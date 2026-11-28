@@ -48,18 +48,15 @@ public static partial class ServerRouteBuilderExtensions
         {
             try
             {
-                const string countNodesQuery = "MATCH (n) RETURN count(n) AS cnt";
-                const string countEdgesQuery = "MATCH ()-[r]->() RETURN count(r) AS cnt";
                 logger.LogInformation("[REST] GET /api/status");
-                var nodeCountRes = await graphClient.ExecuteCypherAsync(countNodesQuery);
-                var edgeCountRes = await graphClient.ExecuteCypherAsync(countEdgesQuery);
+                var (nodesCount, edgesCount) = await graphClient.GetGraphCountsAsync();
                 return Results.Ok(new
                 {
                     status = "ok",
                     version = AppVersionProvider.GetAppVersion(),
                     workspace = wsRoot,
-                    nodes = nodeCountRes.ToJson(),
-                    edges = edgeCountRes.ToJson()
+                    nodes = $"[{{\"cnt\":{nodesCount}}}]",
+                    edges = $"[{{\"cnt\":{edgesCount}}}]"
                 });
             }
             catch (Exception ex)

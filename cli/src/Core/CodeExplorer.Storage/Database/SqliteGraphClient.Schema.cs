@@ -14,17 +14,21 @@ public partial class SqliteGraphClient
         }
     }
 
+    private const long PrimaryMmapSize64Bit = 2147483648L;
+    private const long PrimaryMmapSize32Bit = 268435456L;
+
     private void InitializePragmas()
     {
         using var cmd = _conn.CreateCommand();
+        var mmapSize = Environment.Is64BitProcess ? PrimaryMmapSize64Bit : PrimaryMmapSize32Bit;
 
-        cmd.CommandText = """
+        cmd.CommandText = $"""
                           PRAGMA journal_mode = WAL;
                           PRAGMA synchronous = NORMAL;
                           PRAGMA busy_timeout = 5000;
-                          PRAGMA cache_size = -64000;
+                          PRAGMA cache_size = -131072;
                           PRAGMA temp_store = MEMORY;
-                          PRAGMA mmap_size = 268435456;
+                          PRAGMA mmap_size = {mmapSize};
                           PRAGMA auto_vacuum = INCREMENTAL;
                           """;
         cmd.ExecuteNonQuery();
@@ -93,17 +97,25 @@ public partial class SqliteGraphClient
                 return true;
             }
 
-            var fromVersion = SchemaVersion;
-            var upgraded = await TryRunSchemaMigratorAsync(fromVersion, CurrentSchemaVersion, cancellationToken);
-            if (upgraded)
+            await _readPool.PauseAndDrainAsync(cancellationToken);
+            try
             {
-                WasMigratedOnOpen = true;
-                MigratedFromVersion = fromVersion;
-                SchemaVersion = CurrentSchemaVersion;
-                return true;
-            }
+                var fromVersion = SchemaVersion;
+                var upgraded = await TryRunSchemaMigratorAsync(fromVersion, CurrentSchemaVersion, cancellationToken);
+                if (upgraded)
+                {
+                    WasMigratedOnOpen = true;
+                    MigratedFromVersion = fromVersion;
+                    SchemaVersion = CurrentSchemaVersion;
+                    return true;
+                }
 
-            return false;
+                return false;
+            }
+            finally
+            {
+                _readPool.Resume();
+            }
         }
         finally
         {
@@ -451,20 +463,28 @@ public partial class SqliteGraphClient
                 await CommitBulkLoadUnlockedAsync();
             }
 
-            var wasFreshBulk = _freshBulkLoadJustCommitted;
-            _freshBulkLoadJustCommitted = false;
-
-            if (!wasFreshBulk)
+            await _readPool.PauseAndDrainAsync();
+            try
             {
-                CreateIndices();
+                var wasFreshBulk = _freshBulkLoadJustCommitted;
+                _freshBulkLoadJustCommitted = false;
+
+                if (!wasFreshBulk)
+                {
+                    CreateIndices();
+                }
+
+                await FlushOrPersistTaxonomyUnlockedAsync();
+                if (!wasFreshBulk)
+                {
+                    await using var cmd = _conn.CreateCommand();
+                    cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;";
+                    await cmd.ExecuteNonQueryAsync();
+                }
             }
-
-            await FlushOrPersistTaxonomyUnlockedAsync();
-            if (!wasFreshBulk)
+            finally
             {
-                await using var cmd = _conn.CreateCommand();
-                cmd.CommandText = "PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;";
-                await cmd.ExecuteNonQueryAsync();
+                _readPool.Resume();
             }
         }
         catch (Exception ex)
@@ -482,7 +502,15 @@ public partial class SqliteGraphClient
         await _lock.WaitAsync();
         try
         {
-            await WipeDatabaseFastAsync();
+            await _readPool.PauseAndDrainAsync();
+            try
+            {
+                await WipeDatabaseFastAsync();
+            }
+            finally
+            {
+                _readPool.Resume();
+            }
         }
         finally
         {
@@ -500,6 +528,7 @@ public partial class SqliteGraphClient
         await _lock.WaitAsync();
         try
         {
+            await _readPool.PauseAndDrainAsync();
             if (IsSchemaOutdated)
             {
                 await WipeDatabaseFastAsync();
@@ -617,6 +646,7 @@ public partial class SqliteGraphClient
         }
         finally
         {
+            _readPool.Resume();
             _lock.Release();
         }
     }
@@ -648,6 +678,7 @@ public partial class SqliteGraphClient
 
     private async Task WipeDatabaseFastAsync()
     {
+        _readPool.DrainIdle();
         ResetBulkLoadStateUnlocked();
         await _conn.ExecuteAsync($"""
             DROP TABLE IF EXISTS edges;

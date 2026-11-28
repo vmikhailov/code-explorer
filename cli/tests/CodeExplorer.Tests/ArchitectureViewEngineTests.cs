@@ -1035,20 +1035,46 @@ public class ArchitectureViewEngineTests
                     ["name"] = "PostgreSQL.core",
                     ["engine"] = "PostgreSQL",
                     ["db_type"] = "relational"
+                }),
+                new("ws:suite:twenty-e2e", "TestSuite", new()
+                {
+                    ["name"] = "twenty-e2e",
+                    ["path"] = "packages/twenty-e2e",
+                    ["role"] = "TestSuite"
+                }),
+                new("ws:es:https:orphan-apim.internal.example", "ExternalService", new()
+                {
+                    ["name"] = "instanceEndPoint",
+                    ["is_external"] = "true"
+                }),
+                new("ws:es:https:mock-test-only.example", "ExternalService", new()
+                {
+                    ["name"] = "mock-test-only.example",
+                    ["is_external"] = "true"
+                }),
+                new("ws:es:https:api.stripe.com", "ExternalService", new()
+                {
+                    ["name"] = "api.stripe.com",
+                    ["is_external"] = "true"
                 })
             ]);
 
             await db.UploadRelationshipsAsync([
                 new("ws:lib:monorepo", "ws:db:relational:postgresql:twenty", OntologyConstants.Relationships.UsesDb, new()),
-                new("ws:s:twenty-server", "ws:db:relational:postgresql:core", OntologyConstants.Relationships.UsesDb, new())
+                new("ws:s:twenty-server", "ws:db:relational:postgresql:core", OntologyConstants.Relationships.UsesDb, new()),
+                new("ws:suite:twenty-e2e", "ws:es:https:mock-test-only.example", OntologyConstants.Relationships.ServiceCall, new()),
+                new("ws:s:twenty-server", "ws:es:https:api.stripe.com", OntologyConstants.Relationships.ServiceCall, new())
             ]);
 
             var view = await engine.GetSystemContextViewAsync(includeLibraries: true);
 
             view.Nodes.Should().NotContain(n => n.Id == "ws:lib:monorepo");
             view.Nodes.Should().NotContain(n => n.Id == "ws:db:relational:postgresql:twenty");
+            view.Nodes.Should().NotContain(n => n.Id == "ws:es:https:orphan-apim.internal.example");
+            view.Nodes.Should().NotContain(n => n.Id == "ws:es:https:mock-test-only.example");
             view.Nodes.Should().Contain(n => n.Id == "ws:s:twenty-server");
             view.Nodes.Should().Contain(n => n.Id == "ws:db:relational:postgresql:core");
+            view.Nodes.Should().Contain(n => n.Id == "ws:es:https:api.stripe.com");
         }
         finally
         {

@@ -17,6 +17,7 @@ namespace CodeExplorer.Core.Database;
 public partial class SqliteGraphClient : IGraphClient, IDisposable
 {
     private readonly SqliteConnection _conn;
+    private readonly SqliteReadConnectionPool _readPool;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private ILogger _logger;
     private bool _isDisposed;
@@ -57,6 +58,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         var cs = ResolveConnectionString(connectionStringOrPath);
         _conn = new SqliteConnection(cs);
         _conn.Open();
+        _readPool = new SqliteReadConnectionPool(_conn.DataSource);
 
         InitializePragmas();
         SqliteCypherFunctions.Register(_conn);
@@ -93,6 +95,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         try
         {
             if (_isBulkLoading) return;
+            await _readPool.PauseAndDrainAsync(cancellationToken);
 
             const int wsKind = (int)NodeKind.Workspace;
             var checkNonWsSql = $"SELECT count(*) FROM nodes WHERE kind != {wsKind} LIMIT 1;";
@@ -176,6 +179,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         {
             CreateGraphSecondaryIndices();
         }
+        _readPool.Resume();
     }
 
     private async Task CommitBulkLoadUnlockedAsync(CancellationToken cancellationToken = default)
@@ -427,7 +431,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         await _lock.WaitAsync();
         try
         {
-            var distinctRels = DeduplicateAndMergeRelationships(rels);
+            var distinctRels = SqliteQueryRunner.DeduplicateAndMergeRelationships(rels);
 
             var bufferWriter = new ArrayBufferWriter<byte>(512);
             using var jsonWriter = new Utf8JsonWriter(bufferWriter);
@@ -502,30 +506,6 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         }
     }
 
-    private static List<Relationship> DeduplicateAndMergeRelationships(List<Relationship> rels)
-    {
-        if (rels.Count <= 1) return rels;
-
-        var unique = new List<Relationship>(rels.Count);
-        var byKey = new Dictionary<(string From, string To, RelationshipKind Kind), Relationship>(rels.Count);
-
-        foreach (var rel in rels)
-        {
-            var key = (rel.From, rel.To, rel.Kind);
-            if (!byKey.TryGetValue(key, out var existing))
-            {
-                byKey[key] = rel;
-                unique.Add(rel);
-            }
-            else if (rel.HasTelemetry)
-            {
-                EvidenceProvenanceHelper.MergeRelationships(existing, rel);
-            }
-        }
-
-        return unique;
-    }
-
     public async Task<CypherQueryResult> ExecuteCypherAsync(string query, object? parameters = null, CancellationToken cancellationToken = default)
     {
         return await ExecuteCompiledReaderAsync(
@@ -571,7 +551,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         ThrowIfSchemaOutdated();
         var sw = Stopwatch.StartNew();
         ValidateQuerySecurity(query);
-        var paramDict = ExtractParameters(parameters);
+        var paramDict = SqliteQueryRunner.ExtractParameters(parameters);
 
         string sql;
         IReadOnlyDictionary<string, object?> sqlParams;
@@ -590,6 +570,14 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
             sqlParams = compiled.Parameters;
         }
 
+        if (!_isBulkLoading && _readPool.TryRent(out var readLease))
+        {
+            using (readLease)
+            {
+                return await SqliteQueryRunner.ExecuteReaderAsync(readLease.Connection, query, sql, sqlParams, CommandTimeoutSeconds, _logger, readerFunc, sw, cancellationToken);
+            }
+        }
+
         await _lock.WaitAsync(cancellationToken);
         try
         {
@@ -598,38 +586,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
                 await CommitBulkLoadUnlockedAsync(cancellationToken);
             }
 
-            await using var cmd = _conn.CreateCommand();
-            cmd.CommandTimeout = CommandTimeoutSeconds;
-            cmd.CommandText = sql;
-
-            foreach (var (k, v) in sqlParams)
-            {
-                cmd.Parameters.AddWithValue("@" + k, v ?? DBNull.Value);
-            }
-
-            using var timeoutCts = CommandTimeoutSeconds > 0
-                ? new CancellationTokenSource(TimeSpan.FromSeconds(CommandTimeoutSeconds))
-                : null;
-            using var linkedCts = timeoutCts != null
-                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token)
-                : null;
-            var effectiveCt = linkedCts?.Token ?? cancellationToken;
-
-            await using var reader = await cmd.ExecuteReaderAsync(effectiveCt);
-            var result = await readerFunc(reader, effectiveCt);
-            sw.Stop();
-
-            _logger.LogDebug("[Database   ] Completed in {ElapsedMs:F1}ms: {QueryPreview}",
-                sw.Elapsed.TotalMilliseconds, GetQueryPreview(query));
-
-            return result;
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or SqliteException { SqliteErrorCode: 5 or 9 } || ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
-        {
-            sw.Stop();
-            _logger.LogError(ex, "[Database   ] Query timed out after {ElapsedMs:F1}ms (limit: {Timeout}s): {QueryPreview}",
-                sw.Elapsed.TotalMilliseconds, CommandTimeoutSeconds, GetQueryPreview(query));
-            throw new TimeoutException($"Query execution timed out after {CommandTimeoutSeconds} seconds. Consider narrowing filters or bounding traversal depth.", ex);
+            return await SqliteQueryRunner.ExecuteReaderAsync(_conn, query, sql, sqlParams, CommandTimeoutSeconds, _logger, readerFunc, sw, cancellationToken);
         }
         finally
         {
@@ -643,6 +600,13 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public async Task<int> ExecuteCountAsync(CypherQuery query, IReadOnlyDictionary<string, object?>? parameters = null, CancellationToken ct = default)
     {
         ThrowIfSchemaOutdated();
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                return await DbEntityMaterializer.ExecuteScalarCountAsync(lease.Connection, query, parameters, CommandTimeoutSeconds, ct);
+            }
+        }
         await _lock.WaitAsync(ct);
         try
         {
@@ -658,6 +622,13 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public async Task<bool> ExecuteAnyAsync(CypherQuery query, IReadOnlyDictionary<string, object?>? parameters = null, CancellationToken ct = default)
     {
         ThrowIfSchemaOutdated();
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                return await DbEntityMaterializer.ExecuteScalarAnyAsync(lease.Connection, query, parameters, CommandTimeoutSeconds, ct);
+            }
+        }
         await _lock.WaitAsync(ct);
         try
         {
@@ -673,6 +644,13 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public async Task<List<TElement>> ExecuteListAsync<TElement>(CypherQuery query, IReadOnlyDictionary<string, object?>? parameters = null, CancellationToken ct = default)
     {
         ThrowIfSchemaOutdated();
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                return await DbEntityMaterializer.ExecuteReaderListAsync<TElement>(lease.Connection, query, parameters, CommandTimeoutSeconds, ct);
+            }
+        }
         await _lock.WaitAsync(ct);
         try
         {
@@ -688,6 +666,13 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public async Task<TElement?> ExecuteFirstOrDefaultAsync<TElement>(CypherQuery query, IReadOnlyDictionary<string, object?>? parameters = null, CancellationToken ct = default)
     {
         ThrowIfSchemaOutdated();
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                return await DbEntityMaterializer.ExecuteReaderFirstOrDefaultAsync<TElement>(lease.Connection, query, parameters, CommandTimeoutSeconds, ct);
+            }
+        }
         await _lock.WaitAsync(ct);
         try
         {
@@ -698,14 +683,6 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         {
             _lock.Release();
         }
-    }
-
-    private static readonly Regex WhitespaceCollapseRegex = new(@"\s+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(250));
-
-    private static string GetQueryPreview(string query)
-    {
-        var singleLine = WhitespaceCollapseRegex.Replace(query.Trim(), " ");
-        return singleLine.Length > 80 ? singleLine[..77] + "..." : singleLine;
     }
 
     /// <summary>
@@ -730,7 +707,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public async Task ExecuteWriteAsync(string query, object? parameters = null, CancellationToken cancellationToken = default)
     {
         var sw = Stopwatch.StartNew();
-        var paramDict = ExtractParameters(parameters);
+        var paramDict = SqliteQueryRunner.ExtractParameters(parameters);
 
         await _lock.WaitAsync(cancellationToken);
         try
@@ -754,13 +731,13 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
             sw.Stop();
 
             _logger.LogDebug("[Database   ] Write completed in {ElapsedMs:F1}ms: {QueryPreview}",
-                sw.Elapsed.TotalMilliseconds, GetQueryPreview(query));
+                sw.Elapsed.TotalMilliseconds, SqliteQueryRunner.GetQueryPreview(query));
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == 5 || ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
         {
             sw.Stop();
             _logger.LogError(ex, "[Database   ] Write timed out after {ElapsedMs:F1}ms: {QueryPreview}",
-                sw.Elapsed.TotalMilliseconds, GetQueryPreview(query));
+                sw.Elapsed.TotalMilliseconds, SqliteQueryRunner.GetQueryPreview(query));
             throw new TimeoutException($"Database write timed out after {CommandTimeoutSeconds} seconds.", ex);
         }
         finally
@@ -769,35 +746,24 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
         }
     }
 
-    private static Dictionary<string, object?> ExtractParameters(object? parameters)
-    {
-        if (parameters == null) return new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        if (parameters is Dictionary<string, object?> dict) return dict;
-        if (parameters is IReadOnlyDictionary<string, object?> roDict)
-            return roDict.ToDictionary(k => k.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
-        if (parameters is IDictionary<string, object> idict)
-            return idict.ToDictionary(k => k.Key, v => (object?)v.Value, StringComparer.OrdinalIgnoreCase);
-        if (parameters is IReadOnlyDictionary<string, string> strDict)
-            return strDict.ToDictionary(k => k.Key, v => (object?)v.Value, StringComparer.OrdinalIgnoreCase);
-
-        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var prop in parameters.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            result[prop.Name] = prop.GetValue(parameters);
-        }
-
-        return result;
-    }
-
 
 
     public async Task<Dictionary<string, int>> GetNodesBreakdownAsync(CancellationToken cancellationToken = default)
     {
+        const string sql = "SELECT ce_node_kind(n.kind) AS kind, count(n.rowid) AS count FROM nodes n GROUP BY n.kind ORDER BY count(n.rowid) DESC;";
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                var pooledRows = await lease.Connection.QueryAsync<(string kind, int count)>(new CommandDefinition(sql, cancellationToken: cancellationToken));
+                return pooledRows.ToDictionary(r => r.kind, r => r.count, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
         await _lock.WaitAsync(cancellationToken);
         try
         {
             if (_isBulkLoading) await CommitBulkLoadUnlockedAsync(cancellationToken);
-            const string sql = "SELECT ce_node_kind(kind) AS kind, count(*) AS count FROM nodes GROUP BY kind ORDER BY count(*) DESC;";
             var rows = await _conn.QueryAsync<(string kind, int count)>(new CommandDefinition(sql, cancellationToken: cancellationToken));
             return rows.ToDictionary(r => r.kind, r => r.count, StringComparer.OrdinalIgnoreCase);
         }
@@ -809,11 +775,19 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
 
     public async Task<(int NodesCount, int RelationshipsCount)> GetGraphCountsAsync(CancellationToken cancellationToken = default)
     {
+        const string sql = "SELECT (SELECT count(*) FROM nodes) AS NodesCount, (SELECT count(*) FROM edges) AS RelationshipsCount;";
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
+        {
+            using (lease)
+            {
+                return await lease.Connection.QuerySingleOrDefaultAsync<(int, int)>(new CommandDefinition(sql, cancellationToken: cancellationToken));
+            }
+        }
+
         await _lock.WaitAsync(cancellationToken);
         try
         {
             if (_isBulkLoading) await CommitBulkLoadUnlockedAsync(cancellationToken);
-            const string sql = "SELECT (SELECT count(*) FROM nodes) AS NodesCount, (SELECT count(*) FROM edges) AS RelationshipsCount;";
             return await _conn.QuerySingleOrDefaultAsync<(int, int)>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         }
         finally
@@ -831,6 +805,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     {
         if (_isDisposed) return;
         _isDisposed = true;
+        await _readPool.DisposeAsync();
         if (_isBulkLoading)
         {
             try
@@ -853,6 +828,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     {
         if (_isDisposed) return;
         _isDisposed = true;
+        _readPool.Dispose();
         if (_isBulkLoading)
         {
             ResetBulkLoadStateUnlocked();

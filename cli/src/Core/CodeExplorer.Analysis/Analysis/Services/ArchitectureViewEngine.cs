@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using CodeExplorer.Core.Protocol;
 using Microsoft.Extensions.Logging;
@@ -37,76 +38,6 @@ public class ArchitectureViewRequest
 /// </summary>
 public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = null)
 {
-    private sealed class BoundedViewCache<TValue>(int maxEntries)
-    {
-        private readonly object _gate = new();
-        private readonly Dictionary<string, LinkedListNode<(string Key, TValue Value)>> _map = new(StringComparer.Ordinal);
-        private readonly LinkedList<(string Key, TValue Value)> _lru = new();
-
-        public bool TryGetValue(string key, out TValue value)
-        {
-            lock (_gate)
-            {
-                if (_map.TryGetValue(key, out var node))
-                {
-                    _lru.Remove(node);
-                    _lru.AddFirst(node);
-                    value = node.Value.Value;
-                    return true;
-                }
-            }
-            value = default!;
-            return false;
-        }
-
-        public void Set(string key, TValue value)
-        {
-            lock (_gate)
-            {
-                if (_map.TryGetValue(key, out var existing))
-                {
-                    _lru.Remove(existing);
-                }
-                else if (_map.Count >= maxEntries && _lru.Last != null)
-                {
-                    var oldest = _lru.Last;
-                    _lru.RemoveLast();
-                    _map.Remove(oldest.Value.Key);
-                }
-
-                var added = _lru.AddFirst((key, value));
-                _map[key] = added;
-            }
-        }
-
-        public void Clear()
-        {
-            lock (_gate)
-            {
-                _map.Clear();
-                _lru.Clear();
-            }
-        }
-
-        public void RemoveByPrefix(string prefix)
-        {
-            lock (_gate)
-            {
-                var node = _lru.First;
-                while (node != null)
-                {
-                    var next = node.Next;
-                    if (node.Value.Key.StartWithIC(prefix))
-                    {
-                        _lru.Remove(node);
-                        _map.Remove(node.Value.Key);
-                    }
-                    node = next;
-                }
-            }
-        }
-    }
-
     private static readonly TimeSpan ViewRegexTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly Regex CamelCaseSplitRegex = new("([a-z])([A-Z])", RegexOptions.Compiled, ViewRegexTimeout);
     private static readonly Regex WindowsDrivePrefixRegex = new(@"^[a-zA-Z]:[/]", RegexOptions.Compiled, ViewRegexTimeout);
@@ -119,7 +50,9 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
     private static readonly Regex MermaidIdSanitizerRegex = new(@"[^a-zA-Z0-9_]", RegexOptions.Compiled, ViewRegexTimeout);
 
     private const int MaxCachedSystemContextViews = 64;
+    private const int MaxCachedBaseTopologies = 16;
     private static readonly BoundedViewCache<GraphDataDto> SystemContextCache = new(MaxCachedSystemContextViews);
+    private static readonly BoundedViewCache<GraphDataDto> BaseTopologyCache = new(MaxCachedBaseTopologies);
 
     static ArchitectureViewEngine()
     {
@@ -141,12 +74,18 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
         if (string.IsNullOrWhiteSpace(dbPath))
         {
             SystemContextCache.Clear();
+            BaseTopologyCache.Clear();
+            DomainArchitectureCache.Clear();
             ClusterSnapshotCache.Clear();
             return;
         }
 
-        SystemContextCache.RemoveByPrefix(dbPath + ":");
-        ClusterSnapshotCache.RemoveByPrefix(dbPath + ":");
+        const string colonSep = ":";
+        var prefix = dbPath + colonSep;
+        SystemContextCache.RemoveByPrefix(prefix);
+        BaseTopologyCache.RemoveByPrefix(prefix);
+        DomainArchitectureCache.RemoveByPrefix(prefix);
+        ClusterSnapshotCache.RemoveByPrefix(prefix);
     }
 
     private string ResolveDbCachePrefix()
@@ -160,7 +99,7 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
             return $"{dbPath}:{dbLastWriteTicks}:{walLastWriteTicks}";
         }
 
-        return $"mem:{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(db)}";
+        return $"mem:{RuntimeHelpers.GetHashCode(db)}";
     }
 
     public async Task<GraphDataDto> GetViewAsync(ArchitectureViewRequest request, CancellationToken ct = default)
@@ -187,7 +126,8 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
         Dictionary<string, string> InternalProjectsLookup,
         List<ProjectMatchCandidate> ProjectCandidates,
         List<EndpointMatchCandidate> EndpointCandidates,
-        string? PrimaryRelationalEngine);
+        string? PrimaryRelationalEngine,
+        Dictionary<string, string?> ExternalCallMatchCache);
 
     private async Task<SystemContextDiscoveryState> DiscoverSystemContextCandidatesAsync(
         CypherQueryResult nodesRes,
@@ -238,6 +178,7 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
         var endpointCandidates = new List<EndpointMatchCandidate>();
         try
         {
+            var candidateByPath = ProjectPathOwnerIndex.BuildCandidatePathMap(projectCandidates);
             var epQuery =
                 "MATCH (ep:Endpoint) RETURN ep.id AS id, ep.name AS name, json_extract(ep.properties, '$.route_template') AS route, json_extract(ep.properties, '$.http_method') AS method, json_extract(ep.properties, '$.path') AS path";
             var epRes = await db.ExecuteCypherAsync(epQuery, null, ct);
@@ -258,10 +199,8 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
 
                 if (!string.IsNullOrEmpty(epId) && !string.IsNullOrEmpty(epRoute))
                 {
-                    var ownerProj = !string.IsNullOrEmpty(epPath)
-                        ? projectCandidates.FirstOrDefault(p => !string.IsNullOrEmpty(p.Path) && epPath.StartWithIC(p.Path))
-                        : null;
-                    endpointCandidates.Add(new EndpointMatchCandidate(epId, epRoute, epMethod, ownerProj?.ProjectId));
+                    var ownerProjId = ProjectPathOwnerIndex.FindCandidateOwnerId(epPath, candidateByPath);
+                    endpointCandidates.Add(new EndpointMatchCandidate(epId, epRoute, epMethod, ownerProjId));
                 }
             }
         }
@@ -301,7 +240,12 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
             }
         }
 
-        return new SystemContextDiscoveryState(internalProjectsLookup, projectCandidates, endpointCandidates, primaryRelationalEngine);
+        return new SystemContextDiscoveryState(
+            internalProjectsLookup,
+            projectCandidates,
+            endpointCandidates,
+            primaryRelationalEngine,
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
     }
 
     private static readonly string[] BaseNodePropertyKeys =
@@ -695,12 +639,15 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
 
             if (matchedProjId == null && !isExplicitExternal && (discovery.ProjectCandidates.Count > 0 || discovery.EndpointCandidates.Count > 0))
             {
-                var svcPath = props.GetValueOrDefault("path");
-                var effectiveCall = !string.IsNullOrEmpty(svcPath) && svcPath != "/" ? svcPath : name;
-                var match = EndpointScoringEngine.MatchCall(effectiveCall, null, null, discovery.ProjectCandidates, discovery.EndpointCandidates);
-                if (match.IsInternal && match.Project != null)
+                const string propPathKey = "path";
+                const string rootSlash = "/";
+                var svcPath = props.GetValueOrDefault(propPathKey);
+                var effectiveCall = !string.IsNullOrEmpty(svcPath) && svcPath != rootSlash ? svcPath : name;
+                if (!discovery.ExternalCallMatchCache.TryGetValue(effectiveCall, out matchedProjId))
                 {
-                    matchedProjId = match.Project.ProjectId;
+                    var match = EndpointScoringEngine.MatchCall(effectiveCall, null, null, discovery.ProjectCandidates, discovery.EndpointCandidates);
+                    matchedProjId = match.IsInternal && match.Project != null ? match.Project.ProjectId : null;
+                    discovery.ExternalCallMatchCache[effectiveCall] = matchedProjId;
                 }
             }
 

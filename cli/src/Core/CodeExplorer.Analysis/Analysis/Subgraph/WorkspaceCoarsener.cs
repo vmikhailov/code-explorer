@@ -119,7 +119,19 @@ internal static class WorkspaceCoarsener
         CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        var rawProjects = await LoadRawProjectsAsync(db, ct);
+        var rawProjectsTask = LoadRawProjectsAsync(db, ct);
+        var containsTask = db.ExecuteCypherAsync(QueryProjectContains, cancellationToken: ct);
+        var gitTask = db.ExecuteCypherAsync(QueryGitRepoCount, cancellationToken: ct);
+        var pkgTask = db.ExecuteCypherAsync(QueryInternalPackageDeps, cancellationToken: ct);
+        var depTask = db.ExecuteCypherAsync(QueryDirectProjectDeps, cancellationToken: ct);
+        var svcTask = db.ExecuteCypherAsync(QueryDirectServiceCalls, cancellationToken: ct);
+        var pubsTask = db.ExecuteCypherAsync(QueryTopicPublishers, cancellationToken: ct);
+        var subsTask = db.ExecuteCypherAsync(QueryTopicSubscribers, cancellationToken: ct);
+        var tblTask = db.ExecuteCypherAsync(QueryTableAccess, cancellationToken: ct);
+
+        await Task.WhenAll(rawProjectsTask, containsTask, gitTask, pkgTask, depTask, svcTask, pubsTask, subsTask, tblTask);
+
+        var rawProjects = await rawProjectsTask;
         if (rawProjects.Count == 0)
         {
             return new CoarsenedWorkspaceGraph
@@ -132,18 +144,29 @@ internal static class WorkspaceCoarsener
         }
 
         var projById = rawProjects.ToDictionary(p => p.Id, p => p, StringComparer.OrdinalIgnoreCase);
-        var parentByChild = await LoadParentProjectMapAsync(db, projById, ct);
-        var gitRes = await db.ExecuteCypherAsync(QueryGitRepoCount, cancellationToken: ct);
+        var parentByChild = ParseParentProjectMap(await containsTask, projById);
+        var gitRes = await gitTask;
         var gitRepoCount = gitRes.Rows.Count > 0 ? gitRes.Rows[0][ColCnt].AsInt64() : 0L;
         var (units, unitsByKey, projToUnitKey, groupByTopRepoFolder) = GroupProjectsIntoUnits(rawProjects, parentByChild, projById, gitRepoCount);
 
-        var sortedProjectsByPath = rawProjects
-            .Where(p => !string.IsNullOrEmpty(p.NormPath))
-            .OrderByDescending(p => p.NormPath.Length)
-            .ToList();
+        var unitByNormPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var unitByProjName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < rawProjects.Count; i++)
+        {
+            var p = rawProjects[i];
+            if (!projToUnitKey.TryGetValue(p.Id, out var uKey)) continue;
+            if (!string.IsNullOrEmpty(p.NormPath))
+            {
+                unitByNormPath.TryAdd(p.NormPath, uKey);
+            }
+            if (!string.IsNullOrEmpty(p.Name))
+            {
+                unitByProjName.TryAdd(p.Name, uKey);
+            }
+        }
 
         string? ResolveUnitByPathOrName(string? pathOrName) =>
-            ResolveUnitCore(pathOrName, sortedProjectsByPath, rawProjects, projToUnitKey, unitsByKey, groupByTopRepoFolder);
+            ResolveUnitCore(pathOrName, unitByNormPath, unitByProjName, unitsByKey, groupByTopRepoFolder);
 
         var edgeWeights = new Dictionary<(string From, string To), double>();
         var edgeReasons = new Dictionary<(string From, string To), HashSet<string>>();
@@ -171,9 +194,9 @@ internal static class WorkspaceCoarsener
             }
         }
 
-        await AccumulateProjectAndServiceEdgesAsync(db, projById, projToUnitKey, unitsByKey, ResolveUnitByPathOrName, AccumulateEdge, ct);
-        await AccumulateTopicSignalsAsync(db, ResolveUnitByPathOrName, AccumulateEdge, ct);
-        await AccumulateTableSignalsAsync(db, ResolveUnitByPathOrName, AccumulateEdge, ct);
+        AccumulateProjectAndServiceEdges(await pkgTask, await depTask, await svcTask, projById, projToUnitKey, unitsByKey, ResolveUnitByPathOrName, AccumulateEdge);
+        AccumulateTopicSignals(await pubsTask, await subsTask, ResolveUnitByPathOrName, AccumulateEdge);
+        AccumulateTableSignals(await tblTask, ResolveUnitByPathOrName, AccumulateEdge);
 
         var edges = edgeWeights
             .OrderByDescending(kv => kv.Value)
@@ -219,12 +242,10 @@ internal static class WorkspaceCoarsener
         return rawProjects;
     }
 
-    private static async Task<Dictionary<string, string>> LoadParentProjectMapAsync(
-        IGraphClient db,
-        Dictionary<string, RawProj> projById,
-        CancellationToken ct)
+    private static Dictionary<string, string> ParseParentProjectMap(
+        CypherQueryResult containsRes,
+        Dictionary<string, RawProj> projById)
     {
-        var containsRes = await db.ExecuteCypherAsync(QueryProjectContains, cancellationToken: ct);
         var parentByChild = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in containsRes.Rows)
         {
@@ -309,42 +330,48 @@ internal static class WorkspaceCoarsener
 
     private static string? ResolveUnitCore(
         string? pathOrName,
-        List<RawProj> sortedProjectsByPath,
-        List<RawProj> rawProjects,
-        Dictionary<string, string> projToUnitKey,
+        Dictionary<string, string> unitByNormPath,
+        Dictionary<string, string> unitByProjName,
         Dictionary<string, SubgraphUnit> unitsByKey,
         bool groupByTopRepoFolder)
     {
         if (string.IsNullOrWhiteSpace(pathOrName)) return null;
         var norm = pathOrName.Replace('\\', '/').Trim('/');
-        foreach (var p in sortedProjectsByPath)
+        if (unitByNormPath.TryGetValue(norm, out var exactUnit))
         {
-            if (norm.Equals(p.NormPath, StringComparison.OrdinalIgnoreCase) ||
-                norm.StartsWith(p.NormPath + SlashSep, StringComparison.OrdinalIgnoreCase))
-            {
-                return projToUnitKey.GetValueOrDefault(p.Id);
-            }
+            return exactUnit;
         }
+
+        var slashIdx = norm.LastIndexOf('/');
+        while (slashIdx > 0)
+        {
+            if (unitByNormPath.TryGetValue(norm[..slashIdx], out var ancestorUnit))
+            {
+                return ancestorUnit;
+            }
+            slashIdx = norm.LastIndexOf('/', slashIdx - 1);
+        }
+
         if (groupByTopRepoFolder)
         {
             var repoKey = RepoUnitPrefix + ExtractFirstSegment(norm).ToLowerInvariant();
             if (unitsByKey.ContainsKey(repoKey)) return repoKey;
         }
-        var byName = rawProjects.FirstOrDefault(p => string.Equals(p.Name, norm, StringComparison.OrdinalIgnoreCase));
-        return byName != null ? projToUnitKey.GetValueOrDefault(byName.Id) : null;
+
+        return unitByProjName.GetValueOrDefault(norm);
     }
 
-    private static async Task AccumulateProjectAndServiceEdgesAsync(
-        IGraphClient db,
+    private static void AccumulateProjectAndServiceEdges(
+        CypherQueryResult pkgRes,
+        CypherQueryResult depRes,
+        CypherQueryResult svcRes,
         Dictionary<string, RawProj> projById,
         Dictionary<string, string> projToUnitKey,
         Dictionary<string, SubgraphUnit> unitsByKey,
         Func<string?, string?> resolveUnitByPath,
-        Action<string?, string?, double, string> accumulate,
-        CancellationToken ct)
+        Action<string?, string?, double, string> accumulate)
     {
         // 1. Canonical internal package dependencies first (deduplicated per (consumerUnit, producerUnit, pkgName))
-        var pkgRes = await db.ExecuteCypherAsync(QueryInternalPackageDeps, cancellationToken: ct);
         var pkgConsumers = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var uniquePkgTriples = new HashSet<(string Cu, string Pu, string Pkg)>();
         var seenInternalPkgByPairAndName = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -395,7 +422,6 @@ internal static class WorkspaceCoarsener
         }
 
         // 2. Direct Project -> Project DEPENDS_ON (skipping duplicate package_dep edges already represented by internal_pkg)
-        var depRes = await db.ExecuteCypherAsync(QueryDirectProjectDeps, cancellationToken: ct);
         var seenDirectDeps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in depRes.Rows)
         {
@@ -428,7 +454,6 @@ internal static class WorkspaceCoarsener
         }
 
         // 3. Verified runtime SERVICE_CALL edges (never targeting terraform/shell/library/test units)
-        var svcRes = await db.ExecuteCypherAsync(QueryDirectServiceCalls, cancellationToken: ct);
         var seenSvcCalls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in svcRes.Rows)
         {
@@ -460,15 +485,12 @@ internal static class WorkspaceCoarsener
         }
     }
 
-    private static async Task AccumulateTopicSignalsAsync(
-        IGraphClient db,
+    private static void AccumulateTopicSignals(
+        CypherQueryResult pubs,
+        CypherQueryResult subs,
         Func<string?, string?> resolveUnitByPath,
-        Action<string?, string?, double, string> accumulate,
-        CancellationToken ct)
+        Action<string?, string?, double, string> accumulate)
     {
-        var pubs = await db.ExecuteCypherAsync(QueryTopicPublishers, cancellationToken: ct);
-        var subs = await db.ExecuteCypherAsync(QueryTopicSubscribers, cancellationToken: ct);
-
         var pubUnitsByTopic = GroupUnitsByResource(pubs, ColTopic, IgnoredGenericTopics, resolveUnitByPath);
         var subUnitsByTopic = GroupUnitsByResource(subs, ColTopic, IgnoredGenericTopics, resolveUnitByPath);
 
@@ -491,13 +513,11 @@ internal static class WorkspaceCoarsener
         }
     }
 
-    private static async Task AccumulateTableSignalsAsync(
-        IGraphClient db,
+    private static void AccumulateTableSignals(
+        CypherQueryResult tblRes,
         Func<string?, string?> resolveUnitByPath,
-        Action<string?, string?, double, string> accumulate,
-        CancellationToken ct)
+        Action<string?, string?, double, string> accumulate)
     {
-        var tblRes = await db.ExecuteCypherAsync(QueryTableAccess, cancellationToken: ct);
         var unitsByQualifiedTable = new Dictionary<string, (string DisplayLabel, HashSet<string> Writers, HashSet<string> Readers)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var row in tblRes.Rows)

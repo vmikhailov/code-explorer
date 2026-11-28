@@ -526,7 +526,7 @@ public class MultiLanguageHttpResolutionTests
     }
 
     [Test]
-    public async Task CrossLanguage_LidomaAdmin_Matches_DotNetMicroservices()
+    public async Task CrossLanguage_EsportsAdmin_Matches_DotNetMicroservices()
     {
         RouteDictionaryRegistry.Clear();
 
@@ -624,9 +624,9 @@ public class MultiLanguageHttpResolutionTests
         var playerEndpoint = new EndpointNode("id:ep2", "GET:/api/v1/Profiles/GetAllProfiles", "ProfilesController.cs", "GET", "/api/v1/Profiles/GetAllProfiles");
         var tournamentEndpoint = new EndpointNode("id:ep3", "GET:/api/v1/Games/GetGames", "GamesController.cs", "GET", "/api/v1/Games/GetGames");
 
-        ((bool)isMatchMethod.Invoke(layer5, [identitySvc, identityEndpoint])!).Should().BeTrue("Admin AccountsComponent should match Lidoma.Services.Identity");
-        ((bool)isMatchMethod.Invoke(layer5, [playerSvc, playerEndpoint])!).Should().BeTrue("Admin PlayersComponent should match Lidoma.Services.Player");
-        ((bool)isMatchMethod.Invoke(layer5, [gameSvc, tournamentEndpoint])!).Should().BeTrue("Admin GamesComponent should match Lidoma.Services.Tournament");
+        ((bool)isMatchMethod.Invoke(layer5, [identitySvc, identityEndpoint])!).Should().BeTrue("Admin AccountsComponent should match Esports.Services.Identity");
+        ((bool)isMatchMethod.Invoke(layer5, [playerSvc, playerEndpoint])!).Should().BeTrue("Admin PlayersComponent should match Esports.Services.Player");
+        ((bool)isMatchMethod.Invoke(layer5, [gameSvc, tournamentEndpoint])!).Should().BeTrue("Admin GamesComponent should match Esports.Services.Tournament");
     }
 
     [Test]

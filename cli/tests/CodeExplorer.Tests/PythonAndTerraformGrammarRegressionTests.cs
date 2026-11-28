@@ -116,9 +116,9 @@ public class PythonAndTerraformGrammarRegressionTests
     }
 
     [Test]
-    public async Task WorkspaceIndexAndDoctor_AllThreeBlueYonderRepros_ProduceZeroScanIssuesAndHonorTimeout()
+    public async Task WorkspaceIndexAndDoctor_AllThreeMultiRepoGrammarRepros_ProduceZeroScanIssuesAndHonorTimeout()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "ce_by_repro_" + Guid.NewGuid().ToString("N"));
+        var tempDir = Path.Combine(Path.GetTempPath(), "ce_grammar_repro_" + Guid.NewGuid().ToString("N"));
         var dbPath = Path.Combine(tempDir, ".codeexplorer", "graph.db");
         Directory.CreateDirectory(Path.Combine(tempDir, "py_service"));
         Directory.CreateDirectory(Path.Combine(tempDir, "tf_infra", "tests"));

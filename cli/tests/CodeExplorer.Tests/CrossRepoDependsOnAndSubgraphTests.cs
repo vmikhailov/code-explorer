@@ -21,32 +21,32 @@ public class CrossRepoDependsOnAndSubgraphTests
         var tempDir = CreateTempDir();
         try
         {
-            // 1. Java multi-module repo with ':core' and ':core:common' submodules (exec-ce-commons-data)
-            var javaCommons = Path.Combine(tempDir, "exec-ce-commons-data");
-            Directory.CreateDirectory(Path.Combine(javaCommons, "core", "src", "main", "java", "com", "by", "core"));
-            Directory.CreateDirectory(Path.Combine(javaCommons, "common", "src", "main", "java", "com", "by", "common"));
+            // 1. Java multi-module repo with ':core' and ':core:common' submodules (shared-commons-data)
+            var javaCommons = Path.Combine(tempDir, "shared-commons-data");
+            Directory.CreateDirectory(Path.Combine(javaCommons, "core", "src", "main", "java", "com", "acme", "core"));
+            Directory.CreateDirectory(Path.Combine(javaCommons, "common", "src", "main", "java", "com", "acme", "common"));
             await File.WriteAllTextAsync(Path.Combine(javaCommons, "settings.gradle.kts"), """
-                rootProject.name = "exec-ce-commons-data"
+                rootProject.name = "shared-commons-data"
                 include(":core", ":common")
                 """);
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "core", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.by.commons\"\nversion = \"1.0.0\"\n");
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "core", "src", "main", "java", "com", "by", "core", "CoreEntity.java"), "package com.by.core; public class CoreEntity {}\n");
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "common", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.by.commons\"\nversion = \"1.0.0\"\n");
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "common", "src", "main", "java", "com", "by", "common", "CommonUtil.java"), "package com.by.common; public class CommonUtil {}\n");
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "core", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.acme.commons\"\nversion = \"1.0.0\"\n");
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "core", "src", "main", "java", "com", "acme", "core", "CoreEntity.java"), "package com.acme.core; public class CoreEntity {}\n");
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "common", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.acme.commons\"\nversion = \"1.0.0\"\n");
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "common", "src", "main", "java", "com", "acme", "common", "CommonUtil.java"), "package com.acme.common; public class CommonUtil {}\n");
 
             // 2. C# project nested under .../src
-            var csSrcDir = Path.Combine(tempDir, "plat-apim-api-registry", "actions", "arm_creator", "src");
+            var csSrcDir = Path.Combine(tempDir, "gateway-api-registry", "actions", "arm_creator", "src");
             Directory.CreateDirectory(csSrcDir);
             await File.WriteAllTextAsync(Path.Combine(csSrcDir, "ArmCreator.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>");
             await File.WriteAllTextAsync(Path.Combine(csSrcDir, "Program.cs"), "namespace Arm; public class Builder {}");
 
-            // 3. TypeScript shared library producing @by/plat-lui-portal-utils (also has docs requirements.txt)
-            var tsUtils = Path.Combine(tempDir, "plat-lui-portal-utils");
+            // 3. TypeScript shared library producing @acme/web-portal-utils (also has docs requirements.txt)
+            var tsUtils = Path.Combine(tempDir, "web-portal-utils");
             Directory.CreateDirectory(Path.Combine(tsUtils, "src"));
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "requirements.txt"), "mkdocs==1.6.0\n");
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "package.json"), """
                 {
-                  "name": "@by/plat-lui-portal-utils",
+                  "name": "@acme/web-portal-utils",
                   "version": "1.2.0",
                   "main": "dist/index.js",
                   "types": "dist/index.d.ts"
@@ -55,25 +55,25 @@ public class CrossRepoDependsOnAndSubgraphTests
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "tsconfig.json"), """{"compilerOptions":{"strict":true}}""");
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "src", "index.ts"), "export const formatPortalName = (s: string) => s.trim();\n");
 
-            // 4. TypeScript portal depending on @actions/core (external npm!) and @by/plat-lui-portal-utils (internal npm!)
-            var tsPortal = Path.Combine(tempDir, "plat-lui-portal");
+            // 4. TypeScript portal depending on @actions/core (external npm!) and @acme/web-portal-utils (internal npm!)
+            var tsPortal = Path.Combine(tempDir, "web-portal-app");
             Directory.CreateDirectory(Path.Combine(tsPortal, "src"));
             await File.WriteAllTextAsync(Path.Combine(tsPortal, "package.json"), """
                 {
-                  "name": "@by/plat-lui-portal",
+                  "name": "@acme/web-portal-app",
                   "version": "1.0.0",
                   "dependencies": {
                     "@actions/core": "^1.10.1",
                     "@nestjs/common": "^10.0.0",
-                    "@by/plat-lui-portal-utils": "^1.2.0"
+                    "@acme/web-portal-utils": "^1.2.0"
                   }
                 }
                 """);
             await File.WriteAllTextAsync(Path.Combine(tsPortal, "tsconfig.json"), """{"compilerOptions":{"strict":true}}""");
-            await File.WriteAllTextAsync(Path.Combine(tsPortal, "src", "main.tsx"), "import { formatPortalName } from '@by/plat-lui-portal-utils';\nexport const title = formatPortalName('Portal');\n");
+            await File.WriteAllTextAsync(Path.Combine(tsPortal, "src", "main.tsx"), "import { formatPortalName } from '@acme/web-portal-utils';\nexport const title = formatPortalName('Portal');\n");
 
             // 5. Python repo with generic package names that collide with folder names 'core' / 'src'
-            var pyRepo = Path.Combine(tempDir, "retail-lp-gemini");
+            var pyRepo = Path.Combine(tempDir, "order-optimizer-py");
             Directory.CreateDirectory(Path.Combine(pyRepo, "app"));
             await File.WriteAllTextAsync(Path.Combine(pyRepo, "requirements.txt"), "core==0.1.0\nsrc==0.1.0\ncommon==0.1.0\n");
             await File.WriteAllTextAsync(Path.Combine(pyRepo, "app", "solver.py"), "def solve():\n    return 42\n");
@@ -87,17 +87,17 @@ public class CrossRepoDependsOnAndSubgraphTests
                 "MATCH (a:Project)-[:DEPENDS_ON]->(b:Project) WHERE a.language <> b.language RETURN count(*) AS cnt");
             crossLangCount.Should().Be(0, "@actions/core and @nestjs/common in TypeScript must never bind to Java 'core'/'common' submodules, and Python must never bind to C# 'src'");
 
-            // Verification Checklist #2: exec-ce-commons-data/core has 0 incoming DEPENDS_ON from TypeScript
+            // Verification Checklist #2: shared-commons-data/core has 0 incoming DEPENDS_ON from TypeScript
             var coreInboundFromTs = await client.QueryScalarAsync<long>(
                 "MATCH (ts:Project {language: 'typescript'})-[:DEPENDS_ON]->(j:Project {name: 'core'}) RETURN count(*) AS cnt");
             coreInboundFromTs.Should().Be(0);
 
-            // Same-ecosystem @by/plat-lui-portal -> @by/plat-lui-portal-utils MUST resolve with provenance metadata
+            // Same-ecosystem @acme/web-portal-app -> @acme/web-portal-utils MUST resolve with provenance metadata
             var validSameEco = await client.ExecuteCypherAsync(
-                "MATCH (a:Project {name: 'plat-lui-portal'})-[r:DEPENDS_ON]->(b:Project {name: 'plat-lui-portal-utils'}) RETURN r.reason AS reason, r.source_dep AS source_dep");
+                "MATCH (a:Project {name: 'web-portal-app'})-[r:DEPENDS_ON]->(b:Project {name: 'web-portal-utils'}) RETURN r.reason AS reason, r.source_dep AS source_dep");
             validSameEco.Rows.Should().ContainSingle();
             validSameEco.Rows[0]["reason"].AsString().Should().Be("package_dep");
-            validSameEco.Rows[0]["source_dep"].AsString().Should().Be("@by/plat-lui-portal-utils");
+            validSameEco.Rows[0]["source_dep"].AsString().Should().Be("@acme/web-portal-utils");
         }
         finally
         {
@@ -113,13 +113,13 @@ public class CrossRepoDependsOnAndSubgraphTests
         try
         {
             // 1. Java realm service exposing generic /health and /realms/{id}, plus cucumber-tests submodule
-            var realmRepo = Path.Combine(tempDir, "plat-liam-realm-service");
-            var webDir = Path.Combine(realmRepo, "realm-web", "src", "main", "java", "com", "by", "realm");
-            var cucumberDir = Path.Combine(realmRepo, "cucumber-tests", "src", "test", "java", "com", "by", "bdd");
+            var realmRepo = Path.Combine(tempDir, "auth-iam-realm-service");
+            var webDir = Path.Combine(realmRepo, "realm-web", "src", "main", "java", "com", "acme", "realm");
+            var cucumberDir = Path.Combine(realmRepo, "cucumber-tests", "src", "test", "java", "com", "acme", "bdd");
             Directory.CreateDirectory(webDir);
             Directory.CreateDirectory(cucumberDir);
             await File.WriteAllTextAsync(Path.Combine(realmRepo, "settings.gradle.kts"), """
-                rootProject.name = "plat-liam-realm-service"
+                rootProject.name = "auth-iam-realm-service"
                 include(":realm-web", ":cucumber-tests")
                 """);
             await File.WriteAllTextAsync(Path.Combine(realmRepo, "realm-web", "build.gradle.kts"), """
@@ -127,7 +127,7 @@ public class CrossRepoDependsOnAndSubgraphTests
                 dependencies { implementation("org.springframework.boot:spring-boot-starter-web") }
                 """);
             await File.WriteAllTextAsync(Path.Combine(webDir, "RealmController.java"), """
-                package com.by.realm;
+                package com.acme.realm;
                 import org.springframework.web.bind.annotation.*;
                 @RestController
                 public class RealmController {
@@ -138,12 +138,12 @@ public class CrossRepoDependsOnAndSubgraphTests
                 }
                 """);
             await File.WriteAllTextAsync(Path.Combine(realmRepo, "cucumber-tests", "build.gradle.kts"), "dependencies { testImplementation(\"io.cucumber:cucumber-java:7.0.0\") }\n");
-            await File.WriteAllTextAsync(Path.Combine(cucumberDir, "Steps.java"), "package com.by.bdd; public class Steps {}\n");
+            await File.WriteAllTextAsync(Path.Combine(cucumberDir, "Steps.java"), "package com.acme.bdd; public class Steps {}\n");
 
             // 2. Python agent registry service exposing specific /api/v1/agents/register
-            var agentRepo = Path.Combine(tempDir, "genai-agent-registry");
+            var agentRepo = Path.Combine(tempDir, "ai-agent-registry");
             Directory.CreateDirectory(agentRepo);
-            await File.WriteAllTextAsync(Path.Combine(agentRepo, "pyproject.toml"), "[project]\nname = \"genai-agent-registry\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\"]\n");
+            await File.WriteAllTextAsync(Path.Combine(agentRepo, "pyproject.toml"), "[project]\nname = \"ai-agent-registry\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\"]\n");
             await File.WriteAllTextAsync(Path.Combine(agentRepo, "server.py"), """
                 from fastapi import FastAPI
                 app = FastAPI()
@@ -153,10 +153,10 @@ public class CrossRepoDependsOnAndSubgraphTests
                     return {"status": "registered"}
                 """);
 
-            // 3. Python plan-lde-raq calling generic relative /health & /realms/default, plus explicit host genai-agent-registry
-            var planRepo = Path.Combine(tempDir, "plan-lde-raq");
+            // 3. Python forecast-engine-svc calling generic relative /health & /realms/default, plus explicit host ai-agent-registry
+            var planRepo = Path.Combine(tempDir, "forecast-engine-svc");
             Directory.CreateDirectory(planRepo);
-            await File.WriteAllTextAsync(Path.Combine(planRepo, "pyproject.toml"), "[project]\nname = \"plan-lde-raq\"\nversion = \"0.1.0\"\ndependencies = [\"requests\"]\n");
+            await File.WriteAllTextAsync(Path.Combine(planRepo, "pyproject.toml"), "[project]\nname = \"forecast-engine-svc\"\nversion = \"0.1.0\"\ndependencies = [\"requests\"]\n");
             await File.WriteAllTextAsync(Path.Combine(planRepo, "client.py"), """
                 import requests
 
@@ -165,7 +165,7 @@ public class CrossRepoDependsOnAndSubgraphTests
                     requests.get("http://localhost:8080/realms/default")
 
                 def register():
-                    return requests.post("http://genai-agent-registry/api/v1/agents/register")
+                    return requests.post("http://ai-agent-registry/api/v1/agents/register")
                 """);
 
             var dbPath = Path.Combine(tempDir, "graph.db");
@@ -177,14 +177,14 @@ public class CrossRepoDependsOnAndSubgraphTests
                 "MATCH (a:Project)-[:DEPENDS_ON]->(b:Project) RETURN count(*) AS cnt");
             allProjDependsOn.Should().Be(0);
 
-            // Generic /health and /realms/{id} without host match must NOT link plan-lde-raq -> realm-web
+            // Generic /health and /realms/{id} without host match must NOT link forecast-engine-svc -> realm-web
             var falseRealmCall = await client.QueryScalarAsync<long>(
-                "MATCH (a:Project {name: 'plan-lde-raq'})-[:SERVICE_CALL]->(b:Project {name: 'realm-web'}) RETURN count(*) AS cnt");
+                "MATCH (a:Project {name: 'forecast-engine-svc'})-[:SERVICE_CALL]->(b:Project {name: 'realm-web'}) RETURN count(*) AS cnt");
             falseRealmCall.Should().Be(0);
 
             // Explicit host + specific route DOES emit SERVICE_CALL with reason = runtime_http
             var validAgentCall = await client.ExecuteCypherAsync(
-                "MATCH (a:Project {name: 'plan-lde-raq'})-[r:SERVICE_CALL]->(b:Project {name: 'genai-agent-registry'}) RETURN r.reason AS reason, r.matched_endpoint AS ep");
+                "MATCH (a:Project {name: 'forecast-engine-svc'})-[r:SERVICE_CALL]->(b:Project {name: 'ai-agent-registry'}) RETURN r.reason AS reason, r.matched_endpoint AS ep");
             validAgentCall.Rows.Should().ContainSingle();
             validAgentCall.Rows[0]["reason"].AsString().Should().Be("runtime_http");
         }
@@ -220,54 +220,54 @@ public class CrossRepoDependsOnAndSubgraphTests
                 await File.WriteAllTextAsync(Path.Combine(dir, "src", "index.ts"), $"export const id = '{folder}';\n");
             }
 
-            await CreateTsRepoAsync("shared-telemetry-sdk", "@by/shared-telemetry-sdk", [], isLib: true);
-            await CreateTsRepoAsync("plat-lui-utils", "@by/plat-lui-utils", ["@by/shared-telemetry-sdk"], isLib: true);
-            await CreateTsRepoAsync("plat-lui-portal", "@by/plat-lui-portal", ["@by/plat-lui-utils", "@by/shared-telemetry-sdk"]);
-            await CreateTsRepoAsync("plat-lui-dashboard", "@by/plat-lui-dashboard", ["@by/plat-lui-utils", "@by/shared-telemetry-sdk"]);
+            await CreateTsRepoAsync("shared-telemetry-sdk", "@acme/shared-telemetry-sdk", [], isLib: true);
+            await CreateTsRepoAsync("web-portal-utils", "@acme/web-portal-utils", ["@acme/shared-telemetry-sdk"], isLib: true);
+            await CreateTsRepoAsync("web-portal-app", "@acme/web-portal-app", ["@acme/web-portal-utils", "@acme/shared-telemetry-sdk"]);
+            await CreateTsRepoAsync("web-portal-dashboard", "@acme/web-portal-dashboard", ["@acme/web-portal-utils", "@acme/shared-telemetry-sdk"]);
 
             // Separate Java domain with multi-module Gradle hierarchy (:service + :core:db) + sibling Java repo
-            var liamRealm = Path.Combine(tempDir, "plat-liam-realm-service");
-            Directory.CreateDirectory(Path.Combine(liamRealm, "service", "src", "main", "java", "com", "by"));
-            Directory.CreateDirectory(Path.Combine(liamRealm, "core", "db", "src", "main", "java", "com", "by"));
-            await File.WriteAllTextAsync(Path.Combine(liamRealm, "settings.gradle.kts"), "rootProject.name = \"plat-liam-realm-service\"\ninclude(\":service\", \":core:db\")\n");
-            await File.WriteAllTextAsync(Path.Combine(liamRealm, "core", "db", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.by.liam\"\nversion = \"1.0.0\"\n");
-            await File.WriteAllTextAsync(Path.Combine(liamRealm, "core", "db", "src", "main", "java", "com", "by", "RealmStore.java"), "package com.by; public class RealmStore {}\n");
+            var liamRealm = Path.Combine(tempDir, "auth-iam-realm-service");
+            Directory.CreateDirectory(Path.Combine(liamRealm, "service", "src", "main", "java", "com", "acme"));
+            Directory.CreateDirectory(Path.Combine(liamRealm, "core", "db", "src", "main", "java", "com", "acme"));
+            await File.WriteAllTextAsync(Path.Combine(liamRealm, "settings.gradle.kts"), "rootProject.name = \"auth-iam-realm-service\"\ninclude(\":service\", \":core:db\")\n");
+            await File.WriteAllTextAsync(Path.Combine(liamRealm, "core", "db", "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.acme.iam\"\nversion = \"1.0.0\"\n");
+            await File.WriteAllTextAsync(Path.Combine(liamRealm, "core", "db", "src", "main", "java", "com", "acme", "RealmStore.java"), "package com.acme; public class RealmStore {}\n");
             await File.WriteAllTextAsync(Path.Combine(liamRealm, "service", "build.gradle.kts"), """
                 plugins { id("org.springframework.boot") version "3.3.0" }
-                group = "com.by.liam"
+                group = "com.acme.iam"
                 version = "1.0.0"
                 dependencies { implementation(project(":core:db")) }
                 """);
-            await File.WriteAllTextAsync(Path.Combine(liamRealm, "service", "src", "main", "java", "com", "by", "App.java"), "package com.by; public class App { public static void main(String[] a) {} }\n");
+            await File.WriteAllTextAsync(Path.Combine(liamRealm, "service", "src", "main", "java", "com", "acme", "App.java"), "package com.acme; public class App { public static void main(String[] a) {} }\n");
 
-            var liamCommon = Path.Combine(tempDir, "plat-liam-common-lib");
-            Directory.CreateDirectory(Path.Combine(liamCommon, "src", "main", "java", "com", "by"));
+            var liamCommon = Path.Combine(tempDir, "auth-iam-common-lib");
+            Directory.CreateDirectory(Path.Combine(liamCommon, "src", "main", "java", "com", "acme"));
             await File.WriteAllTextAsync(Path.Combine(liamCommon, "pom.xml"), """
                 <project xmlns="http://maven.apache.org/POM/4.0.0">
-                  <groupId>com.by.liam</groupId>
-                  <artifactId>liam-common</artifactId>
+                  <groupId>com.acme.iam</groupId>
+                  <artifactId>iam-common</artifactId>
                   <version>1.0.0</version>
                 </project>
                 """);
-            await File.WriteAllTextAsync(Path.Combine(liamCommon, "src", "main", "java", "com", "by", "Common.java"), "package com.by; public class Common {}\n");
+            await File.WriteAllTextAsync(Path.Combine(liamCommon, "src", "main", "java", "com", "acme", "Common.java"), "package com.acme; public class Common {}\n");
 
-            var liamJob = Path.Combine(tempDir, "plat-liam-job-service");
-            Directory.CreateDirectory(Path.Combine(liamJob, "src", "main", "java", "com", "by"));
+            var liamJob = Path.Combine(tempDir, "auth-iam-job-service");
+            Directory.CreateDirectory(Path.Combine(liamJob, "src", "main", "java", "com", "acme"));
             await File.WriteAllTextAsync(Path.Combine(liamJob, "pom.xml"), """
                 <project xmlns="http://maven.apache.org/POM/4.0.0">
-                  <groupId>com.by.liam</groupId>
-                  <artifactId>liam-job-service</artifactId>
+                  <groupId>com.acme.iam</groupId>
+                  <artifactId>iam-job-service</artifactId>
                   <version>1.0.0</version>
                   <dependencies>
                     <dependency>
-                      <groupId>com.by.liam</groupId>
-                      <artifactId>liam-common</artifactId>
+                      <groupId>com.acme.iam</groupId>
+                      <artifactId>iam-common</artifactId>
                       <version>1.0.0</version>
                     </dependency>
                   </dependencies>
                 </project>
                 """);
-            await File.WriteAllTextAsync(Path.Combine(liamJob, "src", "main", "java", "com", "by", "JobApp.java"), "package com.by; public class JobApp { public static void main(String[] a) {} }\n");
+            await File.WriteAllTextAsync(Path.Combine(liamJob, "src", "main", "java", "com", "acme", "JobApp.java"), "package com.acme; public class JobApp { public static void main(String[] a) {} }\n");
 
             // Standalone Go CLI repo
             var goCli = Path.Combine(tempDir, "ops-standalone-cli");
@@ -281,31 +281,31 @@ public class CrossRepoDependsOnAndSubgraphTests
 
             var subgraph = new WorkspaceSubgraphService();
 
-            // Step 0: Coarsening rolls up plat-liam-realm-service's 2 Gradle submodules into 1 repo unit (8 projects -> 7 units)
+            // Step 0: Coarsening rolls up auth-iam-realm-service's 2 Gradle submodules into 1 repo unit (8 projects -> 7 units)
             var coarsened = await subgraph.BuildCoarsenedGraphAsync(client);
             coarsened.RawProjectCount.Should().Be(9);
             coarsened.Units.Should().HaveCount(8);
-            coarsened.Units.Single(u => u.Name == "plat-liam-realm-service").MemberProjectCount.Should().Be(2);
+            coarsened.Units.Single(u => u.Name == "auth-iam-realm-service").MemberProjectCount.Should().Be(2);
 
-            // Mode A: Leiden domain partitioning separates shared-telemetry-sdk hub, plat-lui domain, plat-liam domain, and standalone units
+            // Mode A: Leiden domain partitioning separates shared-telemetry-sdk hub, web-portal domain, auth-iam domain, and standalone units
             var partition = await subgraph.PartitionDomainsAsync(client, resolution: 1.0, hubThreshold: 0.20);
             partition.PlatformHubs.Select(h => h.Unit.Name).Should().Contain("shared-telemetry-sdk");
             partition.StandaloneUnits.Select(u => u.Name).Should().Contain("ops-standalone-cli");
 
-            var luiCluster = partition.Domains.Single(d => d.Members.Any(m => m.Name == "plat-lui-portal"));
-            luiCluster.Members.Select(m => m.Name).Should().BeEquivalentTo(["plat-lui-portal", "plat-lui-dashboard", "plat-lui-utils"]);
+            var luiCluster = partition.Domains.Single(d => d.Members.Any(m => m.Name == "web-portal-app"));
+            luiCluster.Members.Select(m => m.Name).Should().BeEquivalentTo(["web-portal-app", "web-portal-dashboard", "web-portal-utils"]);
 
-            var liamCluster = partition.Domains.Single(d => d.Members.Any(m => m.Name == "plat-liam-job-service"));
-            liamCluster.Members.Select(m => m.Name).Should().BeEquivalentTo(["plat-liam-job-service", "plat-liam-common-lib"]);
+            var liamCluster = partition.Domains.Single(d => d.Members.Any(m => m.Name == "auth-iam-job-service"));
+            liamCluster.Members.Select(m => m.Name).Should().BeEquivalentTo(["auth-iam-job-service", "auth-iam-common-lib"]);
 
-            // Mode B: Personalized PageRank slice around 'plat-lui-portal' ranks its TS domain peers first
-            var slice = await subgraph.SliceSubgraphAsync(client, ["plat-lui-portal"], maxRepos: 3);
-            slice.ResolvedSeedUnits.Should().ContainSingle().Which.Should().Be("plat-lui-portal");
+            // Mode B: Personalized PageRank slice around 'web-portal-app' ranks its TS domain peers first
+            var slice = await subgraph.SliceSubgraphAsync(client, ["web-portal-app"], maxRepos: 3);
+            slice.ResolvedSeedUnits.Should().ContainSingle().Which.Should().Be("web-portal-app");
             slice.SelectedUnits.Should().HaveCount(3);
-            slice.SelectedUnits[0].Unit.Name.Should().Be("plat-lui-portal");
+            slice.SelectedUnits[0].Unit.Name.Should().Be("web-portal-app");
             slice.SelectedUnits[0].IsSeed.Should().BeTrue();
-            slice.SelectedUnits.Select(s => s.Unit.Name).Should().Contain("plat-lui-utils");
-            slice.SelectedUnits.Select(s => s.Unit.Name).Should().NotContain("plat-liam-job-service");
+            slice.SelectedUnits.Select(s => s.Unit.Name).Should().Contain("web-portal-utils");
+            slice.SelectedUnits.Select(s => s.Unit.Name).Should().NotContain("auth-iam-job-service");
         }
         finally
         {
@@ -396,25 +396,25 @@ public class CrossRepoDependsOnAndSubgraphTests
         var tempDir = CreateTempDir();
         try
         {
-            // 1. Shell repo (plat-jdp-streaming-github-actions) & Terraform module (ds-artifactory-infra-mgmt/tf/modules/roles) — 0 endpoints!
-            var ghActions = Path.Combine(tempDir, "plat-jdp-streaming-github-actions");
+            // 1. Shell repo (ci-streaming-github-actions) & Terraform module (ops-artifact-infra-mgmt/tf/modules/roles) — 0 endpoints!
+            var ghActions = Path.Combine(tempDir, "ci-streaming-github-actions");
             Directory.CreateDirectory(ghActions);
             await File.WriteAllTextAsync(Path.Combine(ghActions, "deploy.sh"), "#!/usr/bin/env bash\necho 'streaming action'\n");
 
-            var tfRoles = Path.Combine(tempDir, "ds-artifactory-infra-mgmt", "tf", "modules", "roles");
+            var tfRoles = Path.Combine(tempDir, "ops-artifact-infra-mgmt", "tf", "modules", "roles");
             Directory.CreateDirectory(tfRoles);
             await File.WriteAllTextAsync(Path.Combine(tfRoles, "main.tf"), "variable \"role_name\" { type = string }\n");
 
-            // 2. Java library repo with 0 endpoints (exec-ce-commons-data)
-            var javaCommons = Path.Combine(tempDir, "exec-ce-commons-data");
-            Directory.CreateDirectory(Path.Combine(javaCommons, "src", "main", "java", "com", "by", "commons"));
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.by.commons\"\nversion = \"1.0.0\"\n");
-            await File.WriteAllTextAsync(Path.Combine(javaCommons, "src", "main", "java", "com", "by", "commons", "DataDto.java"), "package com.by.commons; public class DataDto {}\n");
+            // 2. Java library repo with 0 endpoints (shared-commons-data)
+            var javaCommons = Path.Combine(tempDir, "shared-commons-data");
+            Directory.CreateDirectory(Path.Combine(javaCommons, "src", "main", "java", "com", "acme", "commons"));
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "build.gradle.kts"), "plugins { `java-library` }\ngroup = \"com.acme.commons\"\nversion = \"1.0.0\"\n");
+            await File.WriteAllTextAsync(Path.Combine(javaCommons, "src", "main", "java", "com", "acme", "commons", "DataDto.java"), "package com.acme.commons; public class DataDto {}\n");
 
-            // 3. GenAI core service exposing /skills/{skill_id}/configurations + noisy Python table patterns
-            var genaiCore = Path.Combine(tempDir, "genai-orch-plat-core-service");
+            // 3. AI workflow core service exposing /skills/{skill_id}/configurations + noisy Python table patterns
+            var genaiCore = Path.Combine(tempDir, "ai-workflow-core-service");
             Directory.CreateDirectory(Path.Combine(genaiCore, "app"));
-            await File.WriteAllTextAsync(Path.Combine(genaiCore, "pyproject.toml"), "[project]\nname = \"genai-orch-plat-core-service\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\"]\n");
+            await File.WriteAllTextAsync(Path.Combine(genaiCore, "pyproject.toml"), "[project]\nname = \"ai-workflow-core-service\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\"]\n");
             await File.WriteAllTextAsync(Path.Combine(genaiCore, "app", "main.py"), """"
                 from fastapi import FastAPI
                 import sqlalchemy as sa
@@ -435,17 +435,17 @@ public class CrossRepoDependsOnAndSubgraphTests
                 def get_skill_configs(skill_id: str, conn):
                     conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'skills'")
                     conn.execute("SELECT id FROM users WHERE id = 1")
-                    conn.execute("SELECT id FROM genai_schema.skill_configs WHERE skill_id = '1'")
+                    conn.execute("SELECT id FROM workflow_schema.skill_configs WHERE skill_id = '1'")
                     bad = f'''SELECT * FROM
                                 f"{skill_id}"'''
                     requests.get("http://localhost:8080/health")
                     return {"id": skill_id}
                 """");
 
-            // 4. Unrelated Python service (plan-lde-raq) touching unqualified 'users'/'locations' & information_schema.TABLES & mentioning 'actions'
-            var planRaq = Path.Combine(tempDir, "plan-lde-raq");
+            // 4. Unrelated Python service (forecast-engine-svc) touching unqualified 'users'/'locations' & information_schema.TABLES & mentioning 'actions'
+            var planRaq = Path.Combine(tempDir, "forecast-engine-svc");
             Directory.CreateDirectory(Path.Combine(planRaq, "src"));
-            await File.WriteAllTextAsync(Path.Combine(planRaq, "pyproject.toml"), "[project]\nname = \"plan-lde-raq\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\", \"requests\"]\n");
+            await File.WriteAllTextAsync(Path.Combine(planRaq, "pyproject.toml"), "[project]\nname = \"forecast-engine-svc\"\nversion = \"0.1.0\"\ndependencies = [\"fastapi\", \"requests\"]\n");
             await File.WriteAllTextAsync(Path.Combine(planRaq, "src", "service.py"), """
                 from fastapi import FastAPI
                 import requests
@@ -461,12 +461,12 @@ public class CrossRepoDependsOnAndSubgraphTests
                     return {"ok": True}
                 """);
 
-            // 5. Unrelated Java service (plat-liam-entitlement-service) touching unqualified 'users'/'roles' & calling '/roles'
-            var liamEnt = Path.Combine(tempDir, "plat-liam-entitlement-service");
-            Directory.CreateDirectory(Path.Combine(liamEnt, "src", "main", "java", "com", "by", "liam"));
+            // 5. Unrelated Java service (auth-iam-entitlement-service) touching unqualified 'users'/'roles' & calling '/roles'
+            var liamEnt = Path.Combine(tempDir, "auth-iam-entitlement-service");
+            Directory.CreateDirectory(Path.Combine(liamEnt, "src", "main", "java", "com", "acme", "iam"));
             await File.WriteAllTextAsync(Path.Combine(liamEnt, "build.gradle.kts"), "plugins { id(\"org.springframework.boot\") version \"3.3.0\" }\n");
-            await File.WriteAllTextAsync(Path.Combine(liamEnt, "src", "main", "java", "com", "by", "liam", "EntitlementController.java"), """
-                package com.by.liam;
+            await File.WriteAllTextAsync(Path.Combine(liamEnt, "src", "main", "java", "com", "acme", "iam", "EntitlementController.java"), """
+                package com.acme.iam;
                 import org.springframework.jdbc.core.JdbcTemplate;
                 import org.springframework.web.bind.annotation.*;
                 import org.springframework.web.client.RestTemplate;
@@ -476,7 +476,7 @@ public class CrossRepoDependsOnAndSubgraphTests
                     private final JdbcTemplate jdbc = new JdbcTemplate();
                     private final RestTemplate rest = new RestTemplate();
 
-                    @GetMapping("/liam/entitlements")
+                    @GetMapping("/iam/entitlements")
                     public String list() {
                         jdbc.queryForList("SELECT column_name FROM information_schema.columns");
                         jdbc.queryForList("SELECT id FROM users");
@@ -487,20 +487,20 @@ public class CrossRepoDependsOnAndSubgraphTests
                 """);
 
             // 6. TypeScript utility library + TypeScript portal calling /skills/{skill_id}/configurations
-            var tsUtils = Path.Combine(tempDir, "plat-lui-portal-utils");
+            var tsUtils = Path.Combine(tempDir, "web-portal-utils");
             Directory.CreateDirectory(Path.Combine(tsUtils, "src"));
-            await File.WriteAllTextAsync(Path.Combine(tsUtils, "package.json"), """{"name":"@jda/lui-portal-utilities","version":"1.0.0","main":"dist/index.js"}""");
+            await File.WriteAllTextAsync(Path.Combine(tsUtils, "package.json"), """{"name":"@acme/web-portal-utilities","version":"1.0.0","main":"dist/index.js"}""");
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "tsconfig.json"), """{"compilerOptions":{"strict":true}}""");
             await File.WriteAllTextAsync(Path.Combine(tsUtils, "src", "index.ts"), "export const fmt = (x: string) => x;\n");
 
-            var tsPortal = Path.Combine(tempDir, "plat-lui-portal");
+            var tsPortal = Path.Combine(tempDir, "web-portal-app");
             Directory.CreateDirectory(Path.Combine(tsPortal, "src"));
             await File.WriteAllTextAsync(Path.Combine(tsPortal, "package.json"), """
                 {
-                  "name": "@jda/plat-lui-portal",
+                  "name": "@acme/web-portal-app",
                   "version": "1.0.0",
                   "dependencies": {
-                    "@jda/lui-portal-utilities": "^1.0.0",
+                    "@acme/web-portal-utilities": "^1.0.0",
                     "axios": "^1.7.0",
                     "react": "^18.0.0"
                   }
@@ -511,7 +511,7 @@ public class CrossRepoDependsOnAndSubgraphTests
                 import axios from 'axios';
                 export async function loadSkillConfig(skillId: string) {
                     await axios.get('http://localhost:3000/ping');
-                    return axios.get(`https://genai-orch-plat-core-service/skills/${skillId}/configurations`);
+                    return axios.get(`https://ai-workflow-core-service/skills/${skillId}/configurations`);
                 }
                 """);
 
@@ -521,7 +521,7 @@ public class CrossRepoDependsOnAndSubgraphTests
 
             // Checklist #2: Zero SERVICE_CALL edges targeting terraform, shell, powershell, or 0-endpoint libraries
             var nonCallableServiceCalls = await client.ExecuteCypherAsync(
-                "MATCH (a)-[:SERVICE_CALL]->(b:Project) WHERE b.language IN ['terraform', 'shell', 'powershell'] OR b.name = 'exec-ce-commons-data' RETURN a.name AS src, b.name AS dst");
+                "MATCH (a)-[:SERVICE_CALL]->(b:Project) WHERE b.language IN ['terraform', 'shell', 'powershell'] OR b.name = 'shared-commons-data' RETURN a.name AS src, b.name AS dst");
             nonCallableServiceCalls.Rows.Should().BeEmpty("terraform modules, shell scripts, and 0-endpoint libraries cannot be SERVICE_CALL targets");
 
             // Checklist #6: Zero Table nodes with newlines, system catalog names ('columns', 'tables'), 'attrs', or '*Plugin'
@@ -536,26 +536,26 @@ public class CrossRepoDependsOnAndSubgraphTests
 
             var subgraph = new WorkspaceSubgraphService();
 
-            // Checklist #1: plat-jdp-streaming-github-actions [shell] is NOT a Shared Platform Hub
+            // Checklist #1: ci-streaming-github-actions [shell] is NOT a Shared Platform Hub
             var domains = await subgraph.PartitionDomainsAsync(client, resolution: 1.0, hubThreshold: 0.15);
-            domains.PlatformHubs.Select(h => h.Unit.Name).Should().NotContain("plat-jdp-streaming-github-actions");
+            domains.PlatformHubs.Select(h => h.Unit.Name).Should().NotContain("ci-streaming-github-actions");
 
-            // Issue #3: Deduplicated internal_pkg vs package_dep on plat-lui-portal -> plat-lui-portal-utils
-            var portalSlice = await subgraph.SliceSubgraphAsync(client, ["plat-lui-portal"], maxRepos: 4);
-            var utilsHit = portalSlice.SelectedUnits.Single(s => s.Unit.Name == "plat-lui-portal-utils");
-            utilsHit.ConnectionReasons.Should().Contain(r => r.Contains("internal_pkg:@jda/lui-portal-utilities"));
-            utilsHit.ConnectionReasons.Should().NotContain(r => r.Contains("package_dep:@jda/lui-portal-utilities"));
+            // Issue #3: Deduplicated internal_pkg vs package_dep on web-portal-app -> web-portal-utils
+            var portalSlice = await subgraph.SliceSubgraphAsync(client, ["web-portal-app"], maxRepos: 4);
+            var utilsHit = portalSlice.SelectedUnits.Single(s => s.Unit.Name == "web-portal-utils");
+            utilsHit.ConnectionReasons.Should().Contain(r => r.Contains("internal_pkg:@acme/web-portal-utilities"));
+            utilsHit.ConnectionReasons.Should().NotContain(r => r.Contains("package_dep:@acme/web-portal-utilities"));
 
-            // Checklist #3 & #4: Endpoint slice on /skills/{skill_id}/configurations stays in genai-orch + plat-lui-portal caller
-            // without pulling plat-liam-entitlement-service, plan-lde-raq, plat-jdp-streaming-github-actions, or ds-artifactory-infra-mgmt
+            // Checklist #3 & #4: Endpoint slice on /skills/{skill_id}/configurations stays in ai-workflow + web-portal-app caller
+            // without pulling auth-iam-entitlement-service, forecast-engine-svc, ci-streaming-github-actions, or ops-artifact-infra-mgmt
             var endpointSlice = await subgraph.SliceSubgraphAsync(client, ["/skills/{skill_id}/configurations"], maxRepos: 6);
             var selectedNames = endpointSlice.SelectedUnits.Select(s => s.Unit.Name).ToList();
-            selectedNames.Should().Contain("genai-orch-plat-core-service");
-            selectedNames.Should().Contain("plat-lui-portal");
-            selectedNames.Should().NotContain("plat-liam-entitlement-service");
-            selectedNames.Should().NotContain("plan-lde-raq");
-            selectedNames.Should().NotContain("plat-jdp-streaming-github-actions");
-            selectedNames.Should().NotContain("ds-artifactory-infra-mgmt");
+            selectedNames.Should().Contain("ai-workflow-core-service");
+            selectedNames.Should().Contain("web-portal-app");
+            selectedNames.Should().NotContain("auth-iam-entitlement-service");
+            selectedNames.Should().NotContain("forecast-engine-svc");
+            selectedNames.Should().NotContain("ci-streaming-github-actions");
+            selectedNames.Should().NotContain("ops-artifact-infra-mgmt");
         }
         finally
         {
@@ -591,7 +591,7 @@ public class CrossRepoDependsOnAndSubgraphTests
             // Shared library hub depended on by 30 integration leaves + 2 candidate core services
             await CreateRepoAsync("ats-shared-kernel", "@ats/shared-kernel", [], isLib: true);
             // Unreferenced library with 0 inbound dependents -> must remain in StandaloneUnits, NOT in SharedLibraries
-            await CreateRepoAsync("plan-fo-documentation", "@ats/plan-fo-documentation", [], isLib: true);
+            await CreateRepoAsync("legacy-docs-archive", "@ats/legacy-docs-archive", [], isLib: true);
             await CreateRepoAsync("ats-candidate-api", "@ats/candidate-api", ["@ats/candidate-domain", "@ats/shared-kernel"]);
             await CreateRepoAsync("ats-candidate-domain", "@ats/candidate-domain", ["@ats/shared-kernel"], isLib: true);
 
@@ -622,8 +622,8 @@ public class CrossRepoDependsOnAndSubgraphTests
             report.SharedLibraries.Should().NotBeNull();
             report.SharedLibraries!.Kind.Should().Be(ClusterKind.SharedLibraries);
             report.SharedLibraries.Members.Select(m => m.Name).Should().Contain("ats-shared-kernel");
-            report.SharedLibraries.Members.Select(m => m.Name).Should().NotContain("plan-fo-documentation");
-            report.StandaloneUnits.Select(u => u.Name).Should().Contain("plan-fo-documentation");
+            report.SharedLibraries.Members.Select(m => m.Name).Should().NotContain("legacy-docs-archive");
+            report.StandaloneUnits.Select(u => u.Name).Should().Contain("legacy-docs-archive");
 
             // 2. All 28 leaf integration services grouped into 1 FanOutPool cluster with automatic SubClusters (> 24 units)
             var integrationPool = report.Clusters.Single(c => c.ClusterId == "integration-service");

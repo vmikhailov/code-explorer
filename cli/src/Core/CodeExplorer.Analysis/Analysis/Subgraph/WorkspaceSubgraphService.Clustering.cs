@@ -203,28 +203,18 @@ public sealed partial class WorkspaceSubgraphService
     {
         if (rawClusters.Count <= 1) return rawClusters;
 
+        var baseLabels = rawClusters.Select(SynthesizeClusterLabel).ToArray();
         var unitClusterIdx = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var baseLabels = new string[rawClusters.Count];
         for (var i = 0; i < rawClusters.Count; i++)
         {
-            baseLabels[i] = SynthesizeClusterLabel(rawClusters[i]);
-            foreach (var u in rawClusters[i])
+            var cluster = rawClusters[i];
+            for (var j = 0; j < cluster.Count; j++)
             {
-                unitClusterIdx[u.Id] = i;
+                unitClusterIdx[cluster[j].Id] = i;
             }
         }
 
         var parent = Enumerable.Range(0, rawClusters.Count).ToArray();
-        int Find(int x)
-        {
-            while (parent[x] != x)
-            {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            return x;
-        }
-
         foreach (var e in edges)
         {
             if (unitClusterIdx.TryGetValue(e.FromUnitId, out var cA) &&
@@ -232,8 +222,20 @@ public sealed partial class WorkspaceSubgraphService
                 cA != cB &&
                 string.Equals(baseLabels[cA], baseLabels[cB], StringComparison.OrdinalIgnoreCase))
             {
-                var rA = Find(cA);
-                var rB = Find(cB);
+                var rA = cA;
+                while (parent[rA] != rA)
+                {
+                    parent[rA] = parent[parent[rA]];
+                    rA = parent[rA];
+                }
+
+                var rB = cB;
+                while (parent[rB] != rB)
+                {
+                    parent[rB] = parent[parent[rB]];
+                    rB = parent[rB];
+                }
+
                 if (rA != rB)
                 {
                     if (rA < rB) parent[rB] = rA;
@@ -247,7 +249,12 @@ public sealed partial class WorkspaceSubgraphService
         var merged = new List<List<SubgraphUnit>>(rawClusters.Count);
         for (var i = 0; i < rawClusters.Count; i++)
         {
-            var root = Find(i);
+            var root = i;
+            while (parent[root] != root)
+            {
+                root = parent[root];
+            }
+
             var slot = slotByRoot[root];
             if (slot < 0)
             {

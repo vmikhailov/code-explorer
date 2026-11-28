@@ -313,7 +313,56 @@ public partial class SqliteCompiler
             return $"({rKindVar}.kind {op} ce_rel_kind_id({rightSql}))";
         }
 
+        if (TryGetNodeKindColumnSql(targetExpr, out var nKindCol) &&
+            valueExpr is StringLiteralExpression nodeKindLit &&
+            TryEncodeExactConcreteNodeKind(nodeKindLit.Value, out var encodedKind))
+        {
+            return $"({nKindCol} {op} {encodedKind.ToString(CultureInfo.InvariantCulture)})";
+        }
+
         return null;
+    }
+
+    private bool TryGetNodeKindColumnSql(Expression expr, out string kindColumnSql)
+    {
+        kindColumnSql = string.Empty;
+        if (expr is FunctionCallExpression { Arguments: [FunctionCallExpression innerLabels, NumberLiteralExpression idxNum] } itemAtFn &&
+            itemAtFn.FunctionName.Equals("item_at", StringComparison.OrdinalIgnoreCase) &&
+            idxNum.Value == 0 &&
+            innerLabels.FunctionName.Equals("labels", StringComparison.OrdinalIgnoreCase) &&
+            innerLabels.Arguments is [IdentifierExpression nodeVar] &&
+            _declaredNodes.Contains(nodeVar.Name))
+        {
+            kindColumnSql = _nodeKindSource.TryGetValue(nodeVar.Name, out var src)
+                ? src
+                : $"{EscapeVar(nodeVar.Name)}.kind";
+            return true;
+        }
+
+        if (expr is FunctionCallExpression { Arguments: [FunctionCallExpression headLabels] } headFn &&
+            headFn.FunctionName.Equals("head", StringComparison.OrdinalIgnoreCase) &&
+            headLabels.FunctionName.Equals("labels", StringComparison.OrdinalIgnoreCase) &&
+            headLabels.Arguments is [IdentifierExpression headNodeVar] &&
+            _declaredNodes.Contains(headNodeVar.Name))
+        {
+            kindColumnSql = _nodeKindSource.TryGetValue(headNodeVar.Name, out var src)
+                ? src
+                : $"{EscapeVar(headNodeVar.Name)}.kind";
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryEncodeExactConcreteNodeKind(string rawLabel, out int encoded)
+    {
+        encoded = 0;
+        if (string.IsNullOrWhiteSpace(rawLabel)) return false;
+        var parsed = EnumExtensions.ParseNodeKind(rawLabel);
+        if (parsed == NodeKind.Unspecified || GraphKindCodec.IsAbstractNodeKind(parsed)) return false;
+        if (!string.Equals(parsed.ToCypherLabel(), rawLabel, StringComparison.Ordinal)) return false;
+        encoded = (int)parsed;
+        return true;
     }
 
     private bool TryGetRelEndpointAccess(Expression expr, out string escapedRelVar, out string columnName)
@@ -398,6 +447,29 @@ public partial class SqliteCompiler
                         ? GraphKindCodec.EncodeRelKind(s.Value).ToString(CultureInfo.InvariantCulture)
                         : $"ce_rel_kind_id({VisitExpression(i)})");
                 return $"({rInVar}.kind IN ({string.Join(", ", relItems)}))";
+            }
+
+            if (TryGetNodeKindColumnSql(leftExpr, out var nInCol) && listExpr.Items.Count > 0)
+            {
+                var encodedNodeKinds = new List<string>(listExpr.Items.Count);
+                var allValidNodeKinds = true;
+                foreach (var item in listExpr.Items)
+                {
+                    if (item is StringLiteralExpression s && TryEncodeExactConcreteNodeKind(s.Value, out var nkId))
+                    {
+                        encodedNodeKinds.Add(nkId.ToString(CultureInfo.InvariantCulture));
+                    }
+                    else
+                    {
+                        allValidNodeKinds = false;
+                        break;
+                    }
+                }
+
+                if (allValidNodeKinds)
+                {
+                    return $"({nInCol} IN ({string.Join(", ", encodedNodeKinds)}))";
+                }
             }
 
             return $"({leftSql} IN ({string.Join(", ", listExpr.Items.Select(VisitExpression))}))";

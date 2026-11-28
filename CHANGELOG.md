@@ -5,6 +5,14 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.2] - 2026-11-28
+
+### Fixed
+- **Large-Workspace Local SQLite & Architecture View Performance (`SqliteCompiler`, `SqliteReadConnectionPool`, `SqliteGraphClient`, `ArchitectureViewEngine`, `WorkspaceCoarsener`, `EndpointScoringEngine`, `ServerRouteBuilderExtensions`)**:
+  - **Cypher-to-SQLite Index Pushdowns**: Compiled `labels(n)[0] = '...'`, `labels(n)[0] IN [...]`, `GROUP BY labels(n)[0]`, and `count(n)` directly to integer `n.kind` / `COUNT(n.rowid)` index scans on `idx_nodes_kind`, eliminated unnecessary `nodes` joins on anonymous unconstrained pattern endpoints (such as `MATCH ()-[r]->() RETURN count(r)`), and anchored unconstrained-head patterns (`MATCH (a)-[r]->(b:Label)`) on the first constrained target node (`15×` faster label breakdown queries on 1M-node graphs).
+  - **Concurrent WAL Read Connection Pool & `2 GB` `mmap_size`**: Added `SqliteReadConnectionPool` for lock-free concurrent read-only SQLite WAL queries (with automatic drain before bulk loads, wipes, and schema migrations), raised 64-bit `mmap_size` to `2 GB`, split `TryGetRawEntityKindCountsAsync` into a covering-index `UNION ALL`, and switched `/api/status` to `GetGraphCountsAsync` (`6.8s -> 4ms` warm, `4.1×` faster concurrent UI request bursts).
+  - **Shared Base Topology Cache, $O(1)$ Path Owner Lookup & Orphan `ExternalService` Pruning**: Added `ProjectPathOwnerIndex`, `GraphTopologyCloner`, and shared LRU caches (`BaseTopologyCache`, `DomainArchitectureCache`), replaced $O(N \times E)$ linear scans in `DomainMap`, `LiftTransitiveSemanticRelations`, `EndpointScoringEngine.MatchCall`, and `WorkspaceCoarsener.ResolveUnitCore`, parallelized coarsener/cluster read queries via `Task.WhenAll`, and pruned disconnected/test-only `ExternalService` nodes from `SystemContext` and `Tiers` (`13.4×` faster cold `DomainMap`, `102×` faster `ServiceFlow`, `125×` faster warm `SystemContext`, and `7.7×` smaller `SystemContext` JSON payloads on 650+ project workspaces).
+
 ## [1.109.1] - 2026-11-28
 
 ### Fixed

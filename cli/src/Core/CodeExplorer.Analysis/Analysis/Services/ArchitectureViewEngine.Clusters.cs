@@ -76,9 +76,12 @@ public partial class ArchitectureViewEngine
             return cached;
         }
 
-        var rawDomain = await GetDomainArchitectureAsync(includeLibraries: true, ct);
+        var rawDomainTask = GetDomainArchitectureAsync(includeLibraries: true, ct);
         var subgraphService = new WorkspaceSubgraphService();
-        var (partition, coarsenedGraph) = await subgraphService.PartitionClustersWithGraphAsync(db, 1.0, 0.15, effectiveRoot, ct);
+        var partitionTask = subgraphService.PartitionClustersWithGraphAsync(db, 1.0, 0.15, effectiveRoot, ct);
+        await Task.WhenAll(rawDomainTask, partitionTask);
+        var rawDomain = await rawDomainTask;
+        var (partition, coarsenedGraph) = await partitionTask;
 
         var built = ClusterSnapshotBuilder.Build(rawDomain, partition, coarsenedGraph);
         ClusterSnapshotCache.Set(cacheKey, built);

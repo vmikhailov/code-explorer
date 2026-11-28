@@ -152,6 +152,14 @@ public partial class SqliteCompiler : ICypherVisitor<string>
             {
                 groupByColumns.Add(GetRelRowIdSql(relId.Name));
             }
+            else if (TryGetNodeKindColumnSql(item.Expression, out var nodeKindColSql))
+            {
+                groupByColumns.Add(nodeKindColSql);
+            }
+            else if (TryGetRelKindAccess(item.Expression, out var relKindVar))
+            {
+                groupByColumns.Add($"{relKindVar}.kind");
+            }
             else if (!string.IsNullOrEmpty(item.Alias) &&
                      !item.Alias.Equals("id", StringComparison.OrdinalIgnoreCase) &&
                      !item.Alias.Equals("kind", StringComparison.OrdinalIgnoreCase) &&

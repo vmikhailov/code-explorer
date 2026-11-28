@@ -280,7 +280,7 @@ public partial class SqliteCompiler
             if (func.Arguments[0] is IdentifierExpression id)
             {
                 if (_declaredNodes.Contains(id.Name))
-                    return $"COUNT({distinctStr}{_nodeIdSource.GetValueOrDefault(id.Name, $"{EscapeVar(id.Name)}.id")})";
+                    return $"COUNT({distinctStr}{_nodeRowIdSource.GetValueOrDefault(id.Name, $"{EscapeVar(id.Name)}.rowid")})";
                 if (_declaredRels.Contains(id.Name))
                     return $"COUNT({distinctStr}{GetRelRowIdSql(id.Name)})";
             }

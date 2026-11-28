@@ -164,10 +164,159 @@ public partial class SqliteCompiler
         var anyDeclared = IsPathAnchored(path);
         if (!anyDeclared)
         {
+            if (TryProcessEdgeDrivenSingleHop(path, isOptional, joinKeyword, fromAndJoins, mainWhereConditions))
+            {
+                return;
+            }
+
+            if (!isOptional && !IsConstrainedNodePattern(path.Head))
+            {
+                var constrainedTargetIdx = FindFirstConstrainedChainTarget(path);
+                if (constrainedTargetIdx >= 0)
+                {
+                    var chosenNode = path.Chain[constrainedTargetIdx].Target;
+                    var chosenVar = chosenNode.Variable ?? $"_n{_varIndex++}";
+                    BindHeadNode(chosenNode, chosenVar, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
+                    ProcessPathChainWithExplicitVar(path, headVar, constrainedTargetIdx + 1, chosenVar, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
+                    return;
+                }
+            }
+
             BindHeadNode(path.Head, headVar, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
         }
 
         ProcessPathChain(path, headVar, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
+    }
+
+    private static bool IsConstrainedNodePattern(NodePattern node) =>
+        node.NodeKinds.Count > 0 || (node.Properties is { Count: > 0 });
+
+    private static bool IsAnonymousUnconstrainedNode(NodePattern node) =>
+        node.Variable == null && !IsConstrainedNodePattern(node);
+
+    private static int FindFirstConstrainedChainTarget(PathPattern path)
+    {
+        for (var i = 0; i < path.Chain.Count; i++)
+        {
+            if (IsConstrainedNodePattern(path.Chain[i].Target))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private bool TryProcessEdgeDrivenSingleHop(
+        PathPattern path,
+        bool isOptional,
+        string joinKeyword,
+        StringBuilder fromAndJoins,
+        List<string> mainWhereConditions)
+    {
+        if (isOptional || path.PathVariable != null || path.Chain.Count != 1 || path.IsShortestPath || path.IsAllShortestPaths)
+        {
+            return false;
+        }
+
+        var elem = path.Chain[0];
+        var rel = elem.Relationship;
+        if (rel.Range.HasValue || rel.Direction == Direction.Undirected)
+        {
+            return false;
+        }
+
+        var headUnconstrained = !IsConstrainedNodePattern(path.Head);
+        var tgtUnconstrained = !IsConstrainedNodePattern(elem.Target);
+        var headAnon = IsAnonymousUnconstrainedNode(path.Head);
+        var tgtAnon = IsAnonymousUnconstrainedNode(elem.Target);
+
+        // Drive directly from `edges` when both endpoints are unconstrained OR at least one endpoint is anonymous `()`
+        if (!(headUnconstrained && tgtUnconstrained) && !headAnon && !tgtAnon)
+        {
+            return false;
+        }
+
+        // If one endpoint IS constrained (e.g. `()-[r]->(b:Package)`), only use edge-first when the other is anonymous `()`;
+        // let constrained-node-first handle `(a)-[r]->(b:Package)` when `a` is named.
+        if (!headUnconstrained && !tgtAnon) return false;
+        if (!tgtUnconstrained && !headAnon) return false;
+
+        var relVar = rel.Variable ?? $"_r{_varIndex++}";
+        var rEsc = EscapeVar(relVar);
+        _declaredRels.Add(relVar);
+
+        if (fromAndJoins.Length == 0)
+        {
+            fromAndJoins.Append($"FROM edges {rEsc}");
+            AddRelKindConditions(rel, relVar, mainWhereConditions);
+        }
+        else
+        {
+            List<string> relConds = [];
+            AddRelKindConditions(rel, relVar, relConds);
+            var onSql = relConds.Count > 0 ? string.Join(AndSeparator, relConds) : TrivialTrueCondition;
+            fromAndJoins.AppendLine();
+            fromAndJoins.Append($"{joinKeyword} edges {rEsc} ON {onSql}");
+        }
+
+        var headFk = rel.Direction == Direction.Outgoing ? "from_id" : "to_id";
+        var tgtFk = rel.Direction == Direction.Outgoing ? "to_id" : "from_id";
+
+        if (!headAnon)
+        {
+            var hVar = path.Head.Variable ?? $"_n{_varIndex++}";
+            var hEsc = EscapeVar(hVar);
+            _declaredNodes.Add(hVar);
+            List<string> hConds = [$"{hEsc}.rowid = {rEsc}.{headFk}"];
+            AddNodeFiltersToConditions(path.Head, hVar, hConds);
+            fromAndJoins.AppendLine();
+            fromAndJoins.Append($"JOIN nodes {hEsc} ON {string.Join(AndSeparator, hConds)}");
+        }
+
+        if (!tgtAnon)
+        {
+            var tVar = elem.Target.Variable ?? $"_n{_varIndex++}";
+            var tEsc = EscapeVar(tVar);
+            _declaredNodes.Add(tVar);
+            List<string> tConds = [$"{tEsc}.rowid = {rEsc}.{tgtFk}"];
+            AddNodeFiltersToConditions(elem.Target, tVar, tConds);
+            fromAndJoins.AppendLine();
+            fromAndJoins.Append($"JOIN nodes {tEsc} ON {string.Join(AndSeparator, tConds)}");
+        }
+
+        return true;
+    }
+
+    private void ProcessPathChainWithExplicitVar(
+        PathPattern path,
+        string headVar,
+        int presetNodeIndex,
+        string presetVar,
+        bool isOptional,
+        string joinKeyword,
+        StringBuilder fromAndJoins,
+        List<string> mainWhereConditions,
+        List<OptionalWhereConjunct> optionalWhereExtra)
+    {
+        var nodes = new NodePattern[path.Chain.Count + 1];
+        var vars = new string[path.Chain.Count + 1];
+        nodes[0] = path.Head;
+        vars[0] = headVar;
+        for (var i = 0; i < path.Chain.Count; i++)
+        {
+            nodes[i + 1] = path.Chain[i].Target;
+            vars[i + 1] = (i + 1 == presetNodeIndex) ? presetVar : (path.Chain[i].Target.Variable ?? $"_n{_varIndex++}");
+        }
+
+        for (var i = presetNodeIndex - 1; i >= 0; i--)
+        {
+            ProcessPathElementAt(path, i, nodes[i], vars[i], nodes[i + 1], vars[i + 1], isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
+        }
+
+        for (var i = presetNodeIndex; i < path.Chain.Count; i++)
+        {
+            ProcessPathElementAt(path, i, nodes[i], vars[i], nodes[i + 1], vars[i + 1], isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra);
+        }
     }
 
     private bool IsPathAnchored(PathPattern path)

@@ -30,13 +30,13 @@ public partial class SqliteGraphClient
                   PRAGMA journal_mode = WAL;
                   PRAGMA synchronous = NORMAL;
                   PRAGMA wal_autocheckpoint = 1000;
-                  PRAGMA cache_size = -64000;
+                  PRAGMA cache_size = -131072;
                   PRAGMA wal_checkpoint(TRUNCATE);
                   """
                 : """
                   PRAGMA synchronous = NORMAL;
                   PRAGMA wal_autocheckpoint = 1000;
-                  PRAGMA cache_size = -64000;
+                  PRAGMA cache_size = -131072;
                   PRAGMA wal_checkpoint(TRUNCATE);
                   """;
             await restoreCmd.ExecuteNonQueryAsync(CancellationToken.None);
@@ -44,6 +44,10 @@ public partial class SqliteGraphClient
         catch (SqliteException)
         {
             // Best effort restore when connection is closing
+        }
+        finally
+        {
+            _readPool.Resume();
         }
     }
 }

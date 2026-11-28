@@ -301,8 +301,17 @@ public partial class ArchitectureViewEngine
         return !string.IsNullOrWhiteSpace(node.Name) ? node.Name : normalizedName;
     }
 
+    private const int MaxCachedDomainArchitectures = 16;
+    private static readonly BoundedViewCache<DomainArchitectureDto> DomainArchitectureCache = new(MaxCachedDomainArchitectures);
+
     public async Task<DomainArchitectureDto> GetDomainArchitectureAsync(bool includeLibraries = false, CancellationToken ct = default)
     {
+        var domainCacheKey = $"{ResolveDbCachePrefix()}:domain_arch:libs={includeLibraries}";
+        if (DomainArchitectureCache.TryGetValue(domainCacheKey, out var cachedDomain))
+        {
+            return cachedDomain;
+        }
+
         var archGraph = await BuildBaseArchitectureTopologyAsync(includeLibraries: true, includeTopics: true, projectFilter: null, sharedDatabasesOnly: false, ct: ct);
         var result = new DomainArchitectureDto();
 
@@ -591,11 +600,17 @@ public partial class ArchitectureViewEngine
             });
         }
 
+        var usedMacroEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in macroEdges.Values)
+        {
+            usedMacroEndpoints.Add(e.Source);
+            usedMacroEndpoints.Add(e.Target);
+        }
+
         // Databases
         foreach (var (dbId, dbNode) in dbNodes)
         {
-            var isUsed = macroEdges.Values.Any(e => e.Target.Equals(dbId, StringComparison.OrdinalIgnoreCase) || e.Source.Equals(dbId, StringComparison.OrdinalIgnoreCase));
-            if (!isUsed) continue;
+            if (!usedMacroEndpoints.Contains(dbId)) continue;
 
             stats.Databases++;
             nodes.Add(new DomainEntityDto
@@ -616,7 +631,7 @@ public partial class ArchitectureViewEngine
         // Topics
         foreach (var (tId, tNode) in topicNodes)
         {
-            var isUsed = macroEdges.Values.Any(e => e.Target.Equals(tId, StringComparison.OrdinalIgnoreCase) || e.Source.Equals(tId, StringComparison.OrdinalIgnoreCase));
+            var isUsed = usedMacroEndpoints.Contains(tId);
             if (!isUsed && topicNodes.Count > 25) continue;
 
             stats.Topics++;
@@ -638,8 +653,7 @@ public partial class ArchitectureViewEngine
         // External Services
         foreach (var (extId, extNode) in extNodes)
         {
-            var isUsed = macroEdges.Values.Any(e => e.Target.Equals(extId, StringComparison.OrdinalIgnoreCase) || e.Source.Equals(extId, StringComparison.OrdinalIgnoreCase));
-            if (!isUsed) continue;
+            if (!usedMacroEndpoints.Contains(extId)) continue;
 
             stats.External++;
             nodes.Add(new DomainEntityDto
@@ -667,6 +681,7 @@ public partial class ArchitectureViewEngine
         result.Nodes = nodes;
         result.Edges = filteredEdges;
         result.Stats = stats;
+        DomainArchitectureCache.Set(domainCacheKey, result);
         return result;
     }
 

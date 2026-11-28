@@ -214,7 +214,7 @@ export function serviceHealthGuard(requiredServices: string[]) {
         var code = """
 import axios from 'axios';
 
-export class DedalosApiClient {
+export class CyclicApiClient {
     private url: string;
     private baseUrl: string;
     private apiUrl: string;

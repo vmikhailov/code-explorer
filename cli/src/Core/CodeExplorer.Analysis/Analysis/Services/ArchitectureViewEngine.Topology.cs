@@ -12,6 +12,52 @@ public partial class ArchitectureViewEngine
         bool sharedDatabasesOnly = false,
         CancellationToken ct = default)
     {
+        var canUseCanonicalCache = includeTopics && string.IsNullOrWhiteSpace(projectFilter);
+        var baseCacheKey = canUseCanonicalCache ? $"{ResolveDbCachePrefix()}:base_topology" : null;
+
+        GraphDataDto graph;
+        if (baseCacheKey != null && BaseTopologyCache.TryGetValue(baseCacheKey, out var cachedCanonical))
+        {
+            graph = GraphTopologyCloner.Clone(cachedCanonical);
+        }
+        else
+        {
+            graph = await BuildUnprunedArchitectureTopologyAsync(includeTopics, projectFilter, ct);
+            if (baseCacheKey != null)
+            {
+                BaseTopologyCache.Set(baseCacheKey, GraphTopologyCloner.Clone(graph));
+            }
+        }
+
+        if (!includeLibraries)
+        {
+            var libOrPkgIds = graph.Nodes
+                .Where(n => (IsLibraryProject(n) && !IsArchitecturalSubsystem(n)) ||
+                            ((n.Kind is NodeKind.Package or NodeKind.Library or NodeKind.SharedLibrary) && !IsArchitecturalSubsystem(n)))
+                .Select(n => n.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (libOrPkgIds.Count > 0)
+            {
+                graph.Nodes.RemoveAll(n => libOrPkgIds.Contains(n.Id));
+                graph.Edges.RemoveAll(e => libOrPkgIds.Contains(e.Source) || libOrPkgIds.Contains(e.Target));
+            }
+        }
+
+        if (sharedDatabasesOnly)
+        {
+            FilterSharedDatabases(graph);
+        }
+
+        PruneOrphanOrTestOnlyDatabases(graph);
+        return graph;
+    }
+
+    private async Task<GraphDataDto> BuildUnprunedArchitectureTopologyAsync(
+        bool includeTopics,
+        string? projectFilter,
+        CancellationToken ct)
+    {
         var graph = new GraphDataDto
         {
             Metadata = new Dictionary<string, string>()
@@ -25,8 +71,11 @@ public partial class ArchitectureViewEngine
             ? " OR (labels(n)[0] = 'Topic' AND (n.broker_type IS NULL OR (n.broker_type <> 'mediatr' AND n.broker_type <> 'in-memory')) AND (n.is_internal IS NULL OR n.is_internal <> 'true'))"
             : "";
 
+        var externalClause =
+            " OR (labels(n)[0] = 'ExternalService' AND ((n)<-[:SERVICE_CALL|INTEGRATES_WITH|CALLS_ENDPOINT|USES_CLOUD|PUBLISHES_TO|SUBSCRIBES_TO|TRIGGERS|DEPENDS_ON]-() OR (n)-[:SERVICE_CALL|INTEGRATES_WITH|CALLS_ENDPOINT|USES_CLOUD|PUBLISHES_TO|SUBSCRIBES_TO|TRIGGERS|DEPENDS_ON]->()))";
+
         var nodesQuery =
-            $"MATCH (n) WHERE labels(n)[0] IN ['Project', 'Service', 'App', 'Library', 'Worker', 'CliTool', 'TestSuite', 'Database', 'ExternalService', 'CloudService']{topicClause} OR (labels(n)[0] = 'Package' AND (n.is_external = 'true' OR n.is_external = true OR (n.is_external IS NULL AND NOT (n)-[:IMPLEMENTED_BY]->(:Project)))) RETURN n.id AS id, labels(n)[0] AS kind, n.name AS name, n.display_name AS display_name, n.path AS path, n.framework AS framework, n.role AS role, n.is_library AS is_library, n.is_build_orchestrator AS is_build_orchestrator, n.db_type AS db_type, n.project_type AS project_type, n.package_type AS package_type, n.type AS pkg_type, n.version AS version, n.properties AS properties, n.layer AS layer, n.layerId AS layerId, n.layerName AS layerName, n.layerOrder AS layerOrder, n.layerColor AS layerColor, n.layerIcon AS layerIcon, n.package_count AS package_count";
+            $"MATCH (n) WHERE labels(n)[0] IN ['Project', 'Service', 'App', 'Library', 'Worker', 'CliTool', 'TestSuite', 'Database', 'CloudService']{externalClause}{topicClause} OR (labels(n)[0] = 'Package' AND (n.is_external = 'true' OR n.is_external = true OR (n.is_external IS NULL AND NOT (n)-[:IMPLEMENTED_BY]->(:Project)))) RETURN n.id AS id, labels(n)[0] AS kind, n.name AS name, n.display_name AS display_name, n.path AS path, n.framework AS framework, n.role AS role, n.is_library AS is_library, n.is_build_orchestrator AS is_build_orchestrator, n.db_type AS db_type, n.project_type AS project_type, n.package_type AS package_type, n.type AS pkg_type, n.version AS version, n.properties AS properties, n.layer AS layer, n.layerId AS layerId, n.layerName AS layerName, n.layerOrder AS layerOrder, n.layerColor AS layerColor, n.layerIcon AS layerIcon, n.package_count AS package_count";
 
         var nodesRes = await db.ExecuteCypherAsync(nodesQuery, null, ct);
 
@@ -54,60 +103,70 @@ public partial class ArchitectureViewEngine
             graph.Edges.RemoveAll(e => orchestratorIds.Contains(e.Source) || orchestratorIds.Contains(e.Target));
         }
 
-        if (!includeLibraries)
+        if (string.IsNullOrWhiteSpace(projectFilter))
         {
-            var libOrPkgIds = graph.Nodes
-                .Where(n => (IsLibraryProject(n) && !IsArchitecturalSubsystem(n)) ||
-                            ((n.Kind is NodeKind.Package or NodeKind.Library or NodeKind.SharedLibrary) && !IsArchitecturalSubsystem(n)))
-                .Select(n => n.Id)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            if (libOrPkgIds.Count > 0)
-            {
-                graph.Nodes.RemoveAll(n => libOrPkgIds.Contains(n.Id));
-                graph.Edges.RemoveAll(e => libOrPkgIds.Contains(e.Source) || libOrPkgIds.Contains(e.Target));
-            }
+            var (allProjects, projectPaths) = GraphTopologyCloner.ExtractProjectCatalog(nodesRes);
+            graph.Metadata["allProjects"] = JsonSerializer.Serialize(allProjects);
+            graph.Metadata["projectPaths"] = JsonSerializer.Serialize(projectPaths);
+        }
+        else
+        {
+            var allProjects = await GetAllProjectsAsync(ct);
+            graph.Metadata["allProjects"] = JsonSerializer.Serialize(allProjects);
+            var projectPaths = await GetProjectPathsMapAsync(ct);
+            graph.Metadata["projectPaths"] = JsonSerializer.Serialize(projectPaths);
         }
 
-        if (sharedDatabasesOnly)
-        {
-            FilterSharedDatabases(graph);
-        }
+        return graph;
+    }
 
-        // Exclude Database nodes that have NO USES_DB / READS_FROM / WRITES_TO edges from non-test workloads
+    private static void PruneOrphanOrTestOnlyDatabases(GraphDataDto graph)
+    {
+        const string propRole = "role";
+        const string propIsTest = "is_test";
+        const string propEntityKind = "entity_kind";
         var nonTestNodeIds = graph.Nodes
             .Where(n => n.Kind != NodeKind.TestSuite &&
-                        (n.Properties == null || (!string.Equals(n.Properties.GetValueOrDefault("role"), "Test", StringComparison.OrdinalIgnoreCase) &&
-                                                  !string.Equals(n.Properties.GetValueOrDefault("role"), "TestSuite", StringComparison.OrdinalIgnoreCase) &&
-                                                  !string.Equals(n.Properties.GetValueOrDefault("is_test"), "true", StringComparison.OrdinalIgnoreCase) &&
-                                                  !string.Equals(n.Properties.GetValueOrDefault("entity_kind"), "Test", StringComparison.OrdinalIgnoreCase))) &&
+                        (n.Properties == null || (!string.Equals(n.Properties.GetValueOrDefault(propRole), "Test", StringComparison.OrdinalIgnoreCase) &&
+                                                  !string.Equals(n.Properties.GetValueOrDefault(propRole), "TestSuite", StringComparison.OrdinalIgnoreCase) &&
+                                                  !string.Equals(n.Properties.GetValueOrDefault(propIsTest), "true", StringComparison.OrdinalIgnoreCase) &&
+                                                  !string.Equals(n.Properties.GetValueOrDefault(propEntityKind), "Test", StringComparison.OrdinalIgnoreCase))) &&
                         !WorkspaceConventions.IsTestFilePath(n.FilePath))
             .Select(n => n.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var usedDbIds = graph.Edges
-            .Where(e => (e.Kind is RelationshipKind.UsesDb or RelationshipKind.ReadsFrom or RelationshipKind.WritesTo or RelationshipKind.AccessesTable || e.Category == GraphEdgeCategory.Database) &&
-                        (nonTestNodeIds.Contains(e.Source) || nonTestNodeIds.Contains(e.Target)))
-            .SelectMany(e => new[] { e.Source, e.Target })
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var usedDbIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedExternalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < graph.Edges.Count; i++)
+        {
+            var e = graph.Edges[i];
+            if (!nonTestNodeIds.Contains(e.Source) && !nonTestNodeIds.Contains(e.Target))
+            {
+                continue;
+            }
 
-        var orphanOrTestOnlyDbs = graph.Nodes
-            .Where(n => n.Kind == NodeKind.Database && !usedDbIds.Contains(n.Id))
+            usedExternalIds.Add(e.Source);
+            usedExternalIds.Add(e.Target);
+
+            if (e.Kind is RelationshipKind.UsesDb or RelationshipKind.ReadsFrom or RelationshipKind.WritesTo or RelationshipKind.AccessesTable ||
+                e.Category == GraphEdgeCategory.Database)
+            {
+                usedDbIds.Add(e.Source);
+                usedDbIds.Add(e.Target);
+            }
+        }
+
+        var orphanOrTestOnlyResources = graph.Nodes
+            .Where(n => (n.Kind == NodeKind.Database && !usedDbIds.Contains(n.Id)) ||
+                        (n.Kind == NodeKind.ExternalService && !usedExternalIds.Contains(n.Id)))
             .Select(n => n.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        if (orphanOrTestOnlyDbs.Count > 0)
+        if (orphanOrTestOnlyResources.Count > 0)
         {
-            graph.Nodes.RemoveAll(n => orphanOrTestOnlyDbs.Contains(n.Id));
-            graph.Edges.RemoveAll(e => orphanOrTestOnlyDbs.Contains(e.Source) || orphanOrTestOnlyDbs.Contains(e.Target));
+            graph.Nodes.RemoveAll(n => orphanOrTestOnlyResources.Contains(n.Id));
+            graph.Edges.RemoveAll(e => orphanOrTestOnlyResources.Contains(e.Source) || orphanOrTestOnlyResources.Contains(e.Target));
         }
-
-        var allProjects = await GetAllProjectsAsync(ct);
-        graph.Metadata["allProjects"] = JsonSerializer.Serialize(allProjects);
-        var projectPaths = await GetProjectPathsMapAsync(ct);
-        graph.Metadata["projectPaths"] = JsonSerializer.Serialize(projectPaths);
-
-        return graph;
     }
 
 
@@ -297,6 +356,12 @@ public partial class ArchitectureViewEngine
 
         var outEdges = new Dictionary<string, List<GraphEdgeDto>>(StringComparer.OrdinalIgnoreCase);
         var inEdges = new Dictionary<string, List<GraphEdgeDto>>(StringComparer.OrdinalIgnoreCase);
+        var existingPairs = new HashSet<(string Source, string Target)>();
+        var existingSubPairs = new HashSet<(string Source, string Target)>();
+        var existingPubPairs = new HashSet<(string Source, string Target)>();
+        var existingSvcCallPairs = new HashSet<(string Source, string Target)>();
+        var existingExtCallPairs = new HashSet<(string Source, string Target)>();
+
         foreach (var edge in graph.Edges)
         {
             if (!outEdges.TryGetValue(edge.Source, out var outList))
@@ -312,6 +377,24 @@ public partial class ArchitectureViewEngine
                 inEdges[edge.Target] = inList;
             }
             inEdges[edge.Target].Add(edge);
+
+            existingPairs.Add((edge.Source, edge.Target));
+            if (edge.Kind is RelationshipKind.SubscribesTo or RelationshipKind.SubscribedBy)
+            {
+                existingSubPairs.Add((edge.Source, edge.Target));
+            }
+            if (edge.Kind is RelationshipKind.Triggers or RelationshipKind.PublishesTo)
+            {
+                existingPubPairs.Add((edge.Source, edge.Target));
+            }
+            if (edge.Kind is RelationshipKind.ServiceCall or RelationshipKind.CallsEndpoint)
+            {
+                existingSvcCallPairs.Add((edge.Source, edge.Target));
+            }
+            if (edge.Kind == RelationshipKind.ServiceCall)
+            {
+                existingExtCallPairs.Add((edge.Source, edge.Target));
+            }
         }
 
         foreach (var service in services)
@@ -346,8 +429,9 @@ public partial class ArchitectureViewEngine
                         if (srcNode.Kind == NodeKind.Topic || inEdge.Kind is RelationshipKind.Triggers or RelationshipKind.SubscribesTo)
                         {
                             if (IsInternalTopic(srcNode) || inEdge.Properties?.GetValueOrDefault("is_internal") == "true") continue;
-                            if (graph.Edges.All(e => !(e.Source == srcNode.Id && e.Target == service.Id && e.Kind is RelationshipKind.SubscribesTo or RelationshipKind.SubscribedBy)))
+                            if (existingSubPairs.Add((srcNode.Id, service.Id)))
                             {
+                                existingPairs.Add((srcNode.Id, service.Id));
                                 graph.Edges.Add(new GraphEdgeDto
                                 {
                                     Id = $"{srcNode.Id}->{service.Id}:SUBSCRIBES_TO",
@@ -379,7 +463,7 @@ public partial class ArchitectureViewEngine
                         // Case 1: Library connects to Database -> Lift direct USES_DB to Service
                         if (targetNode.Kind == NodeKind.Database || edge.Kind == RelationshipKind.UsesDb)
                         {
-                            if (graph.Edges.All(e => !(e.Source == service.Id && e.Target == targetNode.Id)))
+                            if (existingPairs.Add((service.Id, targetNode.Id)))
                             {
                                 graph.Edges.Add(new GraphEdgeDto
                                 {
@@ -406,8 +490,10 @@ public partial class ArchitectureViewEngine
                                  (edge.Kind is RelationshipKind.ServiceCall or RelationshipKind.CallsEndpoint || edge.Category == GraphEdgeCategory.ServiceCall ||
                                   edge.Properties?.GetValueOrDefault("dependency_type") == "service_call"))
                         {
-                            if (graph.Edges.All(e => !(e.Source == service.Id && e.Target == targetNode.Id && e.Kind is RelationshipKind.ServiceCall or RelationshipKind.CallsEndpoint)))
+                            if (existingSvcCallPairs.Add((service.Id, targetNode.Id)))
                             {
+                                existingExtCallPairs.Add((service.Id, targetNode.Id));
+                                existingPairs.Add((service.Id, targetNode.Id));
                                 graph.Edges.Add(new GraphEdgeDto
                                 {
                                     Id = $"{service.Id}->{targetNode.Id}:SERVICE_CALL",
@@ -430,8 +516,10 @@ public partial class ArchitectureViewEngine
                         // Case 3: Library connects to External Service -> Lift direct SERVICE_CALL
                         else if (targetNode.Kind == NodeKind.ExternalService)
                         {
-                            if (graph.Edges.All(e => !(e.Source == service.Id && e.Target == targetNode.Id && e.Kind == RelationshipKind.ServiceCall)))
+                            if (existingExtCallPairs.Add((service.Id, targetNode.Id)))
                             {
+                                existingSvcCallPairs.Add((service.Id, targetNode.Id));
+                                existingPairs.Add((service.Id, targetNode.Id));
                                 graph.Edges.Add(new GraphEdgeDto
                                 {
                                     Id = $"{service.Id}->{targetNode.Id}:SERVICE_CALL",
@@ -455,8 +543,9 @@ public partial class ArchitectureViewEngine
                         else if (targetNode.Kind == NodeKind.Topic)
                         {
                             if (IsInternalTopic(targetNode) || edge.Properties?.GetValueOrDefault("is_internal") == "true") continue;
-                            if (graph.Edges.All(e => !(e.Source == service.Id && e.Target == targetNode.Id && e.Kind is RelationshipKind.Triggers or RelationshipKind.PublishesTo)))
+                            if (existingPubPairs.Add((service.Id, targetNode.Id)))
                             {
+                                existingPairs.Add((service.Id, targetNode.Id));
                                 graph.Edges.Add(new GraphEdgeDto
                                 {
                                     Id = $"{service.Id}->{targetNode.Id}:PUBLISHES_TO",

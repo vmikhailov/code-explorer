@@ -8,11 +8,11 @@ using NUnit.Framework;
 namespace CodeExplorer.Tests;
 
 [TestFixture]
-public class BlueYonderGraphNoiseRegressionTests
+public class MultiRepoGraphNoiseRegressionTests
 {
     private static string CreateTempDir()
     {
-        var path = Path.Combine(Path.GetTempPath(), "ce-by-noise-" + Guid.NewGuid().ToString("N")[..8]);
+        var path = Path.Combine(Path.GetTempPath(), "ce-mr-noise-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(path);
         return path;
     }
@@ -24,8 +24,8 @@ public class BlueYonderGraphNoiseRegressionTests
         var tempDir = CreateTempDir();
         try
         {
-            // Case A: 0 .py files + requirements.txt + package.json + tsconfig.json (e.g. plat-lui-portal-app-gallery-mfe)
-            var mfeZeroPy = Path.Combine(tempDir, "plat-lui-portal-app-gallery-mfe");
+            // Case A: 0 .py files + requirements.txt + package.json + tsconfig.json (e.g. web-portal-app-gallery-mfe)
+            var mfeZeroPy = Path.Combine(tempDir, "web-portal-app-gallery-mfe");
             Directory.CreateDirectory(Path.Combine(mfeZeroPy, "src"));
             await File.WriteAllTextAsync(Path.Combine(mfeZeroPy, "requirements.txt"), "mkdocs==1.6.0\npre-commit==3.8.0\n");
             await File.WriteAllTextAsync(Path.Combine(mfeZeroPy, "package.json"), """{"name":"app-gallery-mfe","dependencies":{"react":"^18.3.0"}}""");
@@ -33,8 +33,8 @@ public class BlueYonderGraphNoiseRegressionTests
             await File.WriteAllTextAsync(Path.Combine(mfeZeroPy, "src", "App.tsx"), "export const App = () => <div>Gallery</div>;\n");
             await File.WriteAllTextAsync(Path.Combine(mfeZeroPy, "src", "api.ts"), "export const fetchGallery = () => '/api/gallery';\n");
 
-            // Case B: 1 .py helper script vs multiple .ts/.tsx files (e.g. plat-liam-user-machine-mfe)
-            var mfeOnePy = Path.Combine(tempDir, "plat-liam-user-machine-mfe");
+            // Case B: 1 .py helper script vs multiple .ts/.tsx files (e.g. auth-iam-user-machine-mfe)
+            var mfeOnePy = Path.Combine(tempDir, "auth-iam-user-machine-mfe");
             Directory.CreateDirectory(Path.Combine(mfeOnePy, "src"));
             Directory.CreateDirectory(Path.Combine(mfeOnePy, "scripts"));
             await File.WriteAllTextAsync(Path.Combine(mfeOnePy, "requirements.txt"), "pyyaml==6.0.1\n");
@@ -57,11 +57,11 @@ public class BlueYonderGraphNoiseRegressionTests
                 r => r["lang"].AsString(),
                 StringComparer.OrdinalIgnoreCase);
 
-            byName.Should().ContainKey("plat-lui-portal-app-gallery-mfe");
-            byName["plat-lui-portal-app-gallery-mfe"].Should().Be("typescript");
+            byName.Should().ContainKey("web-portal-app-gallery-mfe");
+            byName["web-portal-app-gallery-mfe"].Should().Be("typescript");
 
-            byName.Should().ContainKey("plat-liam-user-machine-mfe");
-            byName["plat-liam-user-machine-mfe"].Should().Be("typescript");
+            byName.Should().ContainKey("auth-iam-user-machine-mfe");
+            byName["auth-iam-user-machine-mfe"].Should().Be("typescript");
         }
         finally
         {
@@ -104,7 +104,7 @@ public class BlueYonderGraphNoiseRegressionTests
 
         ConfigurationParser.InferAndCreateServiceFromConnectionString(
             "otel:extensions:oauth2client:token_url",
-            "https://sso.company.org/realms/Stratosphere/protocol/openid-connect/token",
+            "https://sso.company.org/realms/AcmeRealm/protocol/openid-connect/token",
             "local_otel_collector.yaml",
             "ws:file:otel",
             "ws",
@@ -148,7 +148,7 @@ public class BlueYonderGraphNoiseRegressionTests
         var sfQuery = NestedSqlParser.ParseNestedSql(
             "SELECT query_id, warehouse_name FROM snowflake.account_usage.query_history WHERE total_elapsed_time > 1000",
             "ws:q:sf",
-            "plan-lde-raq/queries/usage.sql");
+            "analytics-forecast-svc/queries/usage.sql");
         sfQuery.Should().NotBeNull();
         var sfDbs = sfQuery!.Children.OfType<DatabaseNode>().ToList();
         sfDbs.Should().ContainSingle();
@@ -280,11 +280,11 @@ public class BlueYonderGraphNoiseRegressionTests
         var tempDir = CreateTempDir();
         try
         {
-            var repoRoot = Path.Combine(tempDir, "plat-liam-job-service");
-            var serviceDir = Path.Combine(repoRoot, "service", "src", "main", "java", "com", "by", "job");
-            var coreDbDir = Path.Combine(repoRoot, "core", "database", "src", "main", "java", "com", "by", "db");
-            var coreRestDir = Path.Combine(repoRoot, "core", "rest", "rest-service", "src", "main", "java", "com", "by", "rest");
-            var coreUnitTestDir = Path.Combine(repoRoot, "core", "unit-test", "src", "main", "java", "com", "by", "test");
+            var repoRoot = Path.Combine(tempDir, "auth-iam-job-service");
+            var serviceDir = Path.Combine(repoRoot, "service", "src", "main", "java", "com", "acme", "job");
+            var coreDbDir = Path.Combine(repoRoot, "core", "database", "src", "main", "java", "com", "acme", "db");
+            var coreRestDir = Path.Combine(repoRoot, "core", "rest", "rest-service", "src", "main", "java", "com", "acme", "rest");
+            var coreUnitTestDir = Path.Combine(repoRoot, "core", "unit-test", "src", "main", "java", "com", "acme", "test");
 
             Directory.CreateDirectory(serviceDir);
             Directory.CreateDirectory(coreDbDir);
@@ -292,7 +292,7 @@ public class BlueYonderGraphNoiseRegressionTests
             Directory.CreateDirectory(coreUnitTestDir);
 
             await File.WriteAllTextAsync(Path.Combine(repoRoot, "settings.gradle.kts"), """
-                rootProject.name = "plat-liam-job-service"
+                rootProject.name = "auth-iam-job-service"
                 include(":service", ":core:database", ":core:rest:rest-service", ":core:unit-test")
                 """);
 
@@ -308,7 +308,7 @@ public class BlueYonderGraphNoiseRegressionTests
                 }
                 """);
             await File.WriteAllTextAsync(Path.Combine(serviceDir, "JobServiceApplication.java"), """
-                package com.by.job;
+                package com.acme.job;
                 import org.springframework.boot.autoconfigure.SpringBootApplication;
                 @SpringBootApplication
                 public class JobServiceApplication {}
@@ -323,7 +323,7 @@ public class BlueYonderGraphNoiseRegressionTests
                     api("org.springframework.boot:spring-boot-starter-data-jpa")
                 }
                 """);
-            await File.WriteAllTextAsync(Path.Combine(coreDbDir, "DbConfig.java"), "package com.by.db; public class DbConfig {}\n");
+            await File.WriteAllTextAsync(Path.Combine(coreDbDir, "DbConfig.java"), "package com.acme.db; public class DbConfig {}\n");
 
             await File.WriteAllTextAsync(Path.Combine(repoRoot, "core", "rest", "rest-service", "build.gradle.kts"), """
                 dependencies {
@@ -331,14 +331,14 @@ public class BlueYonderGraphNoiseRegressionTests
                     implementation("io.grpc:grpc-protobuf:1.64.0")
                 }
                 """);
-            await File.WriteAllTextAsync(Path.Combine(coreRestDir, "RestHelper.java"), "package com.by.rest; public class RestHelper {}\n");
+            await File.WriteAllTextAsync(Path.Combine(coreRestDir, "RestHelper.java"), "package com.acme.rest; public class RestHelper {}\n");
 
             await File.WriteAllTextAsync(Path.Combine(repoRoot, "core", "unit-test", "build.gradle.kts"), """
                 dependencies {
                     implementation("org.springframework.boot:spring-boot-starter-test")
                 }
                 """);
-            await File.WriteAllTextAsync(Path.Combine(coreUnitTestDir, "TestFixtures.java"), "package com.by.test; public class TestFixtures {}\n");
+            await File.WriteAllTextAsync(Path.Combine(coreUnitTestDir, "TestFixtures.java"), "package com.acme.test; public class TestFixtures {}\n");
 
             var dbPath = Path.Combine(tempDir, "graph.db");
             await using var client = new SqliteGraphClient(dbPath);

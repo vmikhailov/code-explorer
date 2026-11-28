@@ -171,7 +171,7 @@ public class ResourceReconciliationTests
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("internal-bundle-scheduler").Should().Be("bundle-scheduler");
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("tournament-service").Should().Be("tournament");
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("orders-api").Should().Be("orders");
-        ResourceSemanticAnalyzer.CleanProjectNameToDomain("Lidoma.Tournament").Should().Be("tournament");
+        ResourceSemanticAnalyzer.CleanProjectNameToDomain("Esports.Tournament").Should().Be("tournament");
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("service-billing").Should().Be("billing");
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("srv-users").Should().Be("users");
         ResourceSemanticAnalyzer.CleanProjectNameToDomain("internal--service-networks").Should().Be("networks");

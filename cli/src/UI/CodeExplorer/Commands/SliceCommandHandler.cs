@@ -10,7 +10,7 @@ public sealed class SliceCommandHandler : BaseCommandHandler
     private const string FormatJson = "json";
     private const string FormatYaml = "yaml";
     private const string CommaSep = ", ";
-    private const string MissingSeedError = "Error: Provide at least one seed (e.g. 'ce slice plat-lui-portal --max-repos 8').";
+    private const string MissingSeedError = "Error: Provide at least one seed (e.g. 'ce slice web-portal-app --max-repos 8').";
     private const string Separator = "------------------------------------------------------------------------";
 
     private static readonly JsonSerializerOptions JsonOpts = new()

@@ -103,10 +103,12 @@ public partial class ArchitectureViewEngine
         CancellationToken ct)
     {
         var edgesQuery =
-            "MATCH (src)-[r]->(tgt) WHERE r.kind IN ['SERVICE_CALL', 'DEPENDS_ON', 'USES_DB', 'USES_CLOUD', 'READS_FROM', 'WRITES_TO', 'PUBLISHES_TO', 'TRIGGERS', 'SUBSCRIBES_TO', 'INTEGRATES_WITH', 'CALLS_ENDPOINT', 'LIBRARY', 'SUBSCRIBED_BY', 'PUBLISHED_BY', 'TESTS'] RETURN src.id AS from_id, tgt.id AS to_id, r.kind AS kind, r.properties AS properties";
+            "MATCH (src)-[r]->(tgt) WHERE r.kind IN ['SERVICE_CALL', 'DEPENDS_ON', 'USES_DB', 'USES_CLOUD', 'READS_FROM', 'WRITES_TO', 'PUBLISHES_TO', 'TRIGGERS', 'SUBSCRIBES_TO', 'INTEGRATES_WITH', 'CALLS_ENDPOINT', 'LIBRARY', 'SUBSCRIBED_BY', 'PUBLISHED_BY', 'TESTS'] AND NOT tgt:Table RETURN src.id AS from_id, tgt.id AS to_id, r.kind AS kind, r.properties AS properties";
         var edgesRes = await db.ExecuteCypherAsync(edgesQuery, null, ct);
 
+        var ownerIndex = new ProjectPathOwnerIndex(projectNodes);
         var edgeSet = new HashSet<(string From, string To, string Kind)>();
+        var existingPairs = new HashSet<(string From, string To)>();
 
         foreach (var elem in edgesRes.Rows)
         {
@@ -122,13 +124,13 @@ public partial class ArchitectureViewEngine
 
             if (!nodeMap.ContainsKey(fromId))
             {
-                var owner = FindOwningProject(fromId, projectNodes);
+                var owner = ownerIndex.FindOwner(fromId);
                 if (owner != null) fromId = projectToWorkloadMap.GetValueOrDefault(owner.Id, owner.Id);
             }
 
             if (!nodeMap.ContainsKey(toId))
             {
-                var owner = FindOwningProject(toId, projectNodes);
+                var owner = ownerIndex.FindOwner(toId);
                 if (owner != null) toId = projectToWorkloadMap.GetValueOrDefault(owner.Id, owner.Id);
             }
 
@@ -258,6 +260,7 @@ public partial class ArchitectureViewEngine
 
             if (edgeSet.Add((fromId, toId, outKind)))
             {
+                existingPairs.Add((fromId, toId));
                 graph.Edges.Add(new GraphEdgeDto
                 {
                     Id = $"{fromId}->{toId}:{outKind}",
@@ -274,13 +277,13 @@ public partial class ArchitectureViewEngine
 
         foreach (var (rawDbId, canonicalId) in dbIdToCanonicalId)
         {
-            var owningProj = FindOwningProject(rawDbId, projectNodes);
+            var owningProj = ownerIndex.FindOwner(rawDbId);
 
             if (owningProj != null)
             {
                 var srcId = projectToWorkloadMap.GetValueOrDefault(owningProj.Id, owningProj.Id);
                 if (nodeMap.ContainsKey(srcId) &&
-                    graph.Edges.All(e => !(e.Source == srcId && e.Target == canonicalId)))
+                    existingPairs.Add((srcId, canonicalId)))
                 {
                     graph.Edges.Add(new GraphEdgeDto
                     {
@@ -364,8 +367,29 @@ public partial class ArchitectureViewEngine
     /// </summary>
     public async Task<GraphDataDto> GetServiceFlowViewAsync(string? scope, bool includeLibraries = true, CancellationToken ct = default)
     {
-        var allProjects = await GetAllProjectsAsync(ct);
-        var projectPaths = await GetProjectPathsMapAsync(ct);
+        const string metaAllProjects = "allProjects";
+        const string metaProjectPaths = "projectPaths";
+        var archGraph = await GetSystemContextViewAsync(includeLibraries: true, projectFilter: null, ct: ct);
+
+        List<string> allProjects;
+        string allProjectsJson;
+        string projectPathsJson;
+
+        if (archGraph.Metadata != null &&
+            archGraph.Metadata.TryGetValue(metaAllProjects, out var cachedAllProjJson) &&
+            archGraph.Metadata.TryGetValue(metaProjectPaths, out var cachedPathsJson))
+        {
+            allProjectsJson = cachedAllProjJson;
+            projectPathsJson = cachedPathsJson;
+            allProjects = JsonSerializer.Deserialize<List<string>>(cachedAllProjJson) ?? [];
+        }
+        else
+        {
+            allProjects = await GetAllProjectsAsync(ct);
+            var projectPaths = await GetProjectPathsMapAsync(ct);
+            allProjectsJson = JsonSerializer.Serialize(allProjects);
+            projectPathsJson = JsonSerializer.Serialize(projectPaths);
+        }
 
         var graph = new GraphDataDto
         {
@@ -375,8 +399,8 @@ public partial class ArchitectureViewEngine
                 ["level"] = "C2",
                 ["scope"] = scope ?? "",
                 ["graphType"] = "flow",
-                ["allProjects"] = JsonSerializer.Serialize(allProjects),
-                ["projectPaths"] = JsonSerializer.Serialize(projectPaths)
+                ["allProjects"] = allProjectsJson,
+                ["projectPaths"] = projectPathsJson
             }
         };
 
@@ -386,8 +410,6 @@ public partial class ArchitectureViewEngine
         }
 
         var targetName = string.IsNullOrWhiteSpace(scope) ? allProjects[0] : scope;
-
-        var archGraph = await GetSystemContextViewAsync(includeLibraries: true, projectFilter: null, ct: ct);
 
         var centerNode = archGraph.Nodes.FirstOrDefault(n =>
             IsProjectNodeKind(n.Kind) &&

@@ -269,31 +269,31 @@ require (
         {
             var dbPath = Path.Combine(tempWorkspace, "graph.db").Replace('\\', '/');
 
-            // Simulate Dedalos-like solution: API project references Core and Models
+            // Simulate multi-project solution: API project references Core and Models
             using var db = new SqliteGraphClient(dbPath);
 
             var nodes = new List<Node>
             {
-                new Node("workspace:project:Dobco.PACSONWEB3.API:", "Project",
+                new Node("workspace:project:Acme.Imaging.API:", "Project",
                     new Dictionary<string, object>
                     {
-                        ["name"] = "Dobco.PACSONWEB3.API",
-                        ["path"] = "Dobco.PACSONWEB3.API",
+                        ["name"] = "Acme.Imaging.API",
+                        ["path"] = "Acme.Imaging.API",
                         ["project_type"] = "csharp",
                         ["framework"] = "ASP.NET Core"
                     }),
-                new Node("workspace:project:Dobco.PACSONWEB3.Core:", "Project", new Dictionary<string, object>
+                new Node("workspace:project:Acme.Imaging.Core:", "Project", new Dictionary<string, object>
                 {
-                    ["name"] = "Dobco.PACSONWEB3.Core",
-                    ["path"] = "Dobco.PACSONWEB3.Core",
+                    ["name"] = "Acme.Imaging.Core",
+                    ["path"] = "Acme.Imaging.Core",
                     ["project_type"] = "csharp",
                     ["framework"] = "ASP.NET Core" // even with legacy misassigned framework
                 }),
-                new Node("workspace:project:Dobco.PACSONWEB3.Models:", "Project",
+                new Node("workspace:project:Acme.Imaging.Models:", "Project",
                     new Dictionary<string, object>
                     {
-                        ["name"] = "Dobco.PACSONWEB3.Models",
-                        ["path"] = "Dobco.PACSONWEB3.Models",
+                        ["name"] = "Acme.Imaging.Models",
+                        ["path"] = "Acme.Imaging.Models",
                         ["project_type"] = "csharp"
                     }),
             };
@@ -302,11 +302,11 @@ require (
             // Seed direct project references (even without dependency_type specified, simulating older scans)
             var rels = new List<Relationship>
             {
-                new Relationship("workspace:project:Dobco.PACSONWEB3.API:",
-                    "workspace:project:Dobco.PACSONWEB3.Core:", "DEPENDS_ON",
+                new Relationship("workspace:project:Acme.Imaging.API:",
+                    "workspace:project:Acme.Imaging.Core:", "DEPENDS_ON",
                     new Dictionary<string, object> { ["kind"] = "DEPENDS_ON" }),
-                new Relationship("workspace:project:Dobco.PACSONWEB3.API:",
-                    "workspace:project:Dobco.PACSONWEB3.Models:", "DEPENDS_ON",
+                new Relationship("workspace:project:Acme.Imaging.API:",
+                    "workspace:project:Acme.Imaging.Models:", "DEPENDS_ON",
                     new Dictionary<string, object> { ["kind"] = "DEPENDS_ON" }),
             };
             await db.UploadRelationshipsAsync(rels);
@@ -314,18 +314,18 @@ require (
             // Test Project Flow / Neighborhood Graph for API project
             var flowGraph =
                 await new ArchitectureViewEngine(db).GetServiceFlowViewAsync(
-                    "workspace:project:Dobco.PACSONWEB3.API:", includeLibraries: true);
+                    "workspace:project:Acme.Imaging.API:", includeLibraries: true);
 
             var coreEdge =
-                flowGraph.Edges.FirstOrDefault(e => e.Target == "workspace:project:Dobco.PACSONWEB3.Core:");
-            coreEdge.Should().NotBeNull("Edge to Dobco.PACSONWEB3.Core should exist");
+                flowGraph.Edges.FirstOrDefault(e => e.Target == "workspace:project:Acme.Imaging.Core:");
+            coreEdge.Should().NotBeNull("Edge to Acme.Imaging.Core should exist");
 
             coreEdge!.Kind.Should().Be(RelationshipKind.Library, "Edge to Core must be classified as LIBRARY, not SERVICE_CALL");
             coreEdge.Properties?.GetValueOrDefault("dependency_type").Should().Be("library");
 
             var modelsEdge =
-                flowGraph.Edges.FirstOrDefault(e => e.Target == "workspace:project:Dobco.PACSONWEB3.Models:");
-            modelsEdge.Should().NotBeNull("Edge to Dobco.PACSONWEB3.Models should exist");
+                flowGraph.Edges.FirstOrDefault(e => e.Target == "workspace:project:Acme.Imaging.Models:");
+            modelsEdge.Should().NotBeNull("Edge to Acme.Imaging.Models should exist");
 
             modelsEdge!.Kind.Should().Be(RelationshipKind.Library, "Edge to Models must be classified as LIBRARY, not SERVICE_CALL");
             modelsEdge.Properties?.GetValueOrDefault("dependency_type").Should().Be("library");
@@ -356,7 +356,7 @@ require (
                 new Node("workspace:project:Admin:", "Project",
                     new Dictionary<string, object>
                     {
-                        ["name"] = "lidoma-admin-application",
+                        ["name"] = "esports-admin-application",
                         ["path"] = "Admin",
                         ["project_type"] = "typescript"
                     }),
@@ -383,7 +383,7 @@ require (
             await db.UploadRelationshipsAsync(rels);
 
             // 1. Verify Neighborhood Graph contains external packages
-            var hood = await new ArchitectureViewEngine(db).GetServiceFlowViewAsync("lidoma-admin-application",
+            var hood = await new ArchitectureViewEngine(db).GetServiceFlowViewAsync("esports-admin-application",
                 includeLibraries: true);
             hood.Nodes.Count.Should().Be(3, "Should have center project + 2 packages");
 

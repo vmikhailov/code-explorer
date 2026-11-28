@@ -121,11 +121,12 @@ public static partial class EndpointScoringEngine
         ProjectMatchCandidate? bestProject = null;
         var bestProjScore = 0.0;
 
-        if (projects != null && !string.IsNullOrWhiteSpace(cleanHost) && !GenericHostPlaceholders.Contains(cleanHost))
+        if (projects != null && !string.IsNullOrWhiteSpace(cleanHost) && !GenericHostPlaceholders.Contains(cleanHost) &&
+            TryPrepareHostQuery(cleanHost, out var hostQuery))
         {
             foreach (var proj in projects)
             {
-                var score = ScoreProjectMatch(cleanHost, proj);
+                var score = ScorePreparedProjectMatch(in hostQuery, proj);
                 if (score > bestProjScore)
                 {
                     bestProjScore = score;
@@ -240,28 +241,53 @@ public static partial class EndpointScoringEngine
         return [.. variants];
     }
 
-    /// <summary>
-    /// Scores candidate project against target host string.
-    /// </summary>
-    public static double ScoreProjectMatch(string host, ProjectMatchCandidate project)
+    private readonly record struct PreparedHostQuery(
+        string CleanHost,
+        string PrimaryHostToken,
+        string NormHost,
+        string NormHostPluralTrimmed,
+        bool IsPublicTld);
+
+    private static bool TryPrepareHostQuery(string host, out PreparedHostQuery prepared)
     {
-        if (string.IsNullOrWhiteSpace(host)) return 0.0;
+        prepared = default;
+        if (string.IsNullOrWhiteSpace(host)) return false;
 
         var cleanHost = EnvPrefixRegex().Replace(host.Trim().ToLowerInvariant(), "");
-        if (GenericHostPlaceholders.Contains(cleanHost)) return 0.0;
-        if (cleanHost.StartsWith('/')) return 0.0;
+        if (GenericHostPlaceholders.Contains(cleanHost) || cleanHost.StartsWith('/'))
+        {
+            return false;
+        }
 
         var hostSegments = cleanHost.Split('.', StringSplitOptions.RemoveEmptyEntries);
         var primaryHostToken = hostSegments.Length > 0 ? hostSegments[0] : cleanHost;
-        if (GenericHostPlaceholders.Contains(primaryHostToken)) return 0.0;
+        if (GenericHostPlaceholders.Contains(primaryHostToken))
+        {
+            return false;
+        }
 
-        // If target host ends with a public TLD (e.g. stripe.com, app.workers.dev)
         var isPublicTld = hostSegments.Length > 1 &&
             (PublicThirdPartyTlds.Contains(hostSegments[^1]) ||
              EndsWithPublicThirdPartyTld(cleanHost));
 
         var normHost = NormalizeAlphanumeric(primaryHostToken);
-        var normHostPluralTrimmed = normHost.TrimEnd('s');
+        prepared = new PreparedHostQuery(cleanHost, primaryHostToken, normHost, normHost.TrimEnd('s'), isPublicTld);
+        return true;
+    }
+
+    /// <summary>
+    /// Scores candidate project against target host string.
+    /// </summary>
+    public static double ScoreProjectMatch(string host, ProjectMatchCandidate project) =>
+        TryPrepareHostQuery(host, out var query) ? ScorePreparedProjectMatch(in query, project) : 0.0;
+
+    private static double ScorePreparedProjectMatch(in PreparedHostQuery q, ProjectMatchCandidate project)
+    {
+        var cleanHost = q.CleanHost;
+        var primaryHostToken = q.PrimaryHostToken;
+        var isPublicTld = q.IsPublicTld;
+        var normHost = q.NormHost;
+        var normHostPluralTrimmed = q.NormHostPluralTrimmed;
         string[]? lazyHostTokens = null;
 
         var variants = project.GetPreparedVariants();

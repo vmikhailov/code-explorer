@@ -489,42 +489,17 @@ public partial class SqliteGraphClient
     {
         if (IsSchemaOutdated) return null;
 
-        return await WithSqliteConnectionAsync(async conn =>
+        if (!_isBulkLoading && _readPool.TryRent(out var lease))
         {
-            var nodes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            await using (var cmd = conn.CreateCommand())
+            using (lease)
             {
-                cmd.CommandText = $"SELECT ce_node_kind(kind), count(*) FROM nodes WHERE (kind != {GraphKindCodec.EncodeNodeKind(NodeKind.Topic)} OR (coalesce(json_extract(properties, '$.is_internal'), 'false') != 'true' AND coalesce(json_extract(properties, '$.broker_type'), '') NOT IN ('mediatr', 'in-memory'))) GROUP BY kind";
-                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    var kind = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
-                    var cnt = reader.IsDBNull(1) ? 0L : reader.GetInt64(1);
-                    if (!string.IsNullOrEmpty(kind))
-                    {
-                        nodes[kind] = nodes.GetValueOrDefault(kind, 0) + cnt;
-                    }
-                }
+                return await SqliteQueryRunner.ReadEntityKindCountsAsync(lease.Connection, cancellationToken);
             }
+        }
 
-            var rels = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            await using (var cmd = conn.CreateCommand())
-            {
-                cmd.CommandText = "SELECT ce_rel_kind(kind), count(*) FROM edges GROUP BY kind";
-                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    var kind = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
-                    var cnt = reader.IsDBNull(1) ? 0L : reader.GetInt64(1);
-                    if (!string.IsNullOrEmpty(kind))
-                    {
-                        rels[kind] = cnt;
-                    }
-                }
-            }
-
-            return ((Dictionary<string, long> NodeCounts, Dictionary<string, long> RelationshipCounts)?)(nodes, rels);
-        }, cancellationToken);
+        return await WithSqliteConnectionAsync(
+            conn => SqliteQueryRunner.ReadEntityKindCountsAsync(conn, cancellationToken),
+            cancellationToken);
     }
 
     public async Task<List<(string FromKind, string Rel, string ToKind, long Count)>> QueryRawObservedTriplesAsync(
