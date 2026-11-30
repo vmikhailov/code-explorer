@@ -16,6 +16,7 @@ public partial class SqliteGraphClient
 
     private const long PrimaryMmapSize64Bit = 2147483648L;
     private const long PrimaryMmapSize32Bit = 268435456L;
+    private const string VacuumAndTruncateSql = "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);";
 
     private void InitializePragmas()
     {
@@ -731,6 +732,7 @@ public partial class SqliteGraphClient
             DROP TABLE IF EXISTS identifier_fts;
             PRAGMA user_version = {CurrentSchemaVersion};
             """);
+        await _conn.ExecuteAsync(VacuumAndTruncateSql);
         CreateIndices();
         SchemaVersion = CurrentSchemaVersion;
         ResetTaxonomyInMemory();

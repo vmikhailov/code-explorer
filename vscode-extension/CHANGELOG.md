@@ -5,6 +5,12 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.4] - 2026-11-30
+
+### Fixed
+- **Automatic SQLite `VACUUM` & WAL Truncation on `ce scan --clear` / `ce clear` (`SqliteGraphClient.Schema`)**:
+  - Executed `VACUUM; PRAGMA wal_checkpoint(TRUNCATE);` inside `WipeDatabaseFastAsync` immediately after dropping tables (before recreating indices), reclaiming accumulated SQLite freelist pages in milliseconds so repeated clean rescans never bloat `.codeexplorer/graph.db` (e.g. `957 MB -> 88 MB` on `code-explorer`, `996 MB -> 278 MB` on large multi-repo workspaces).
+
 ## [1.109.3] - 2026-11-30
 
 ### Fixed
