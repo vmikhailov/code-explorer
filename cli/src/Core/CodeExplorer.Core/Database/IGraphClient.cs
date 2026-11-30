@@ -185,7 +185,7 @@ public interface IGraphClient : IAsyncDisposable, ICypherQueryExecutor
         CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
 
-    const int CurrentSchemaVersion = 6;
+    const int CurrentSchemaVersion = 7;
     string? DbPath => null;
     int SchemaVersion => 0;
     bool IsSchemaOutdated => false;

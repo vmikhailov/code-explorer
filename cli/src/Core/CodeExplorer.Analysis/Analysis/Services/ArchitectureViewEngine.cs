@@ -180,7 +180,7 @@ public partial class ArchitectureViewEngine(IGraphClient db, ILogger? logger = n
         {
             var candidateByPath = ProjectPathOwnerIndex.BuildCandidatePathMap(projectCandidates);
             var epQuery =
-                "MATCH (ep:Endpoint) RETURN ep.id AS id, ep.name AS name, json_extract(ep.properties, '$.route_template') AS route, json_extract(ep.properties, '$.http_method') AS method, json_extract(ep.properties, '$.path') AS path";
+                "MATCH (ep:Endpoint) RETURN ep.id AS id, ep.name AS name, ep.route_template AS route, ep.http_method AS method, ep.path AS path";
             var epRes = await db.ExecuteCypherAsync(epQuery, null, ct);
             foreach (var epRow in epRes.Rows)
             {

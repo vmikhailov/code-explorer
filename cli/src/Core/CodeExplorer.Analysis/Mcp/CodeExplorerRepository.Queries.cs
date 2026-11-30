@@ -241,8 +241,8 @@ public partial class CodeExplorerRepository
         await using (var client = new SqliteGraphClient(ws.DbPath))
         {
             await client.ExecuteWriteAsync(
-                $"INSERT INTO nodes (id, kind, properties) VALUES ('workspace', {GraphKindCodec.EncodeNodeKind(NodeKind.Workspace)}, jsonb(json_object('name', @name, 'path', @path))) " +
-                "ON CONFLICT(id) DO UPDATE SET properties = jsonb(json_object('name', @name, 'path', @path));",
+                $"INSERT INTO nodes (id, kind, name, path, properties) VALUES ('workspace', {GraphKindCodec.EncodeNodeKind(NodeKind.Workspace)}, @name, @path, jsonb('{{}}')) " +
+                "ON CONFLICT(id) DO UPDATE SET name = @name, path = @path;",
                 new { name = wsName, path = ws.RootDirectory }, cancellationToken);
         }
 
@@ -423,7 +423,7 @@ public partial class CodeExplorerRepository
                     var props = node.TryGetProperty(JsonPropProperties, out var p) && !p.IsNull ? p.ToJsonString() : "{}";
 
                     await client.ExecuteWriteAsync(
-                        "INSERT INTO nodes (id, kind, properties) VALUES (@id, @kind, jsonb(@props)) ON CONFLICT(id) DO UPDATE SET kind = @kind, properties = jsonb(@props);",
+                        "INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES (@id, @kind, json_extract(@props, '$.name'), json_extract(@props, '$.path'), json_extract(@props, '$.file_path'), jsonb_remove(jsonb(@props), '$.name', '$.path', '$.file_path')) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, path = excluded.path, file_path = excluded.file_path, properties = excluded.properties;",
                         new { id, kind = GraphKindCodec.EncodeNodeKind(kind), props },
                         cancellationToken);
                     nodesIngested++;
@@ -453,7 +453,7 @@ public partial class CodeExplorerRepository
 
                         await client.ExecuteWriteAsync(
                             "INSERT OR IGNORE INTO nodes (id, kind, properties) VALUES (@fromId, 0, jsonb('{}')), (@toId, 0, jsonb('{}')); " +
-                            "INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT rowid FROM nodes WHERE id = @fromId), (SELECT rowid FROM nodes WHERE id = @toId), @kind, jsonb(@props));",
+                            "INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT nid FROM nodes WHERE id = @fromId), (SELECT nid FROM nodes WHERE id = @toId), @kind, jsonb(@props));",
                             new { kind = GraphKindCodec.EncodeRelKind(kind), fromId, toId, props }, cancellationToken);
                         relsIngested++;
                     }

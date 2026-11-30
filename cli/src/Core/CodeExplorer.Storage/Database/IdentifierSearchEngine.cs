@@ -102,13 +102,6 @@ public class IdentifierSearchEngine
             """;
         await initCmd.ExecuteNonQueryAsync(ct);
 
-        var hasNativeColumns = false;
-        await using (var pragmaCmd = conn.CreateCommand())
-        {
-            pragmaCmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('nodes') WHERE name = 'name';";
-            hasNativeColumns = Convert.ToInt32(await pragmaCmd.ExecuteScalarAsync(ct)) > 0;
-        }
-
         // Extract candidate nodes: Type, Function, Member, Endpoint, Table, Topic, Project, ExternalService
         // Use correlated subquery for owner_name to ensure SQLite uses primary key index lookup on nodes(id)
         // rather than full table scanning nodes across tens/hundreds of thousands of candidate rows.
@@ -117,25 +110,14 @@ public class IdentifierSearchEngine
             NodeKind.Table, NodeKind.Topic, NodeKind.Message, NodeKind.Cache, NodeKind.Policy, NodeKind.Job, NodeKind.Project, NodeKind.ExternalService);
         var typeKindId = GraphKindCodec.EncodeNodeKind(NodeKind.Type);
         var hasMethodMemberRelsSql = GraphKindCodec.RelKindsInSql(RelationshipKind.HasMethod, RelationshipKind.HasMember);
-        var candidateQuery = hasNativeColumns
-            ? $"""
+        var candidateQuery = $"""
                SELECT n.id, n.kind,
-                      COALESCE(NULLIF(n.name, ''), json_extract(n.properties, '$.name'), json_extract(n.properties, '$.route_template'), json_extract(n.properties, '$.symbol'), n.id) AS name,
-                      COALESCE(NULLIF(json_extract(n.properties, '$.file_path'), ''), NULLIF(n.path, ''), json_extract(n.properties, '$.path')) AS path,
-                      COALESCE(NULLIF(n.start_line, 0), CAST(json_extract(n.properties, '$.start_line') AS INTEGER), 0) AS start_line,
-                      (SELECT COALESCE(NULLIF(o.name, ''), json_extract(o.properties, '$.name')) FROM nodes o WHERE o.rowid = e.from_id AND o.kind = {typeKindId}) as owner_name
-               FROM nodes n
-               LEFT JOIN edges e ON (e.to_id = n.rowid AND e.kind IN ({hasMethodMemberRelsSql}))
-               WHERE n.kind IN ({candidateKindsSql});
-               """
-            : $"""
-               SELECT n.id, n.kind,
-                      COALESCE(json_extract(n.properties, '$.name'), json_extract(n.properties, '$.route_template'), json_extract(n.properties, '$.symbol'), n.id) AS name,
-                      COALESCE(NULLIF(json_extract(n.properties, '$.file_path'), ''), json_extract(n.properties, '$.path')) AS path,
+                      COALESCE(NULLIF(n.name, ''), json_extract(n.properties, '$.route_template'), json_extract(n.properties, '$.symbol'), n.id) AS name,
+                      COALESCE(NULLIF(n.file_path, ''), NULLIF(n.path, '')) AS path,
                       COALESCE(CAST(json_extract(n.properties, '$.start_line') AS INTEGER), 0) AS start_line,
-                      (SELECT json_extract(o.properties, '$.name') FROM nodes o WHERE o.rowid = e.from_id AND o.kind = {typeKindId}) as owner_name
+                      (SELECT NULLIF(o.name, '') FROM nodes o WHERE o.nid = e.from_id AND o.kind = {typeKindId}) as owner_name
                FROM nodes n
-               LEFT JOIN edges e ON (e.to_id = n.rowid AND e.kind IN ({hasMethodMemberRelsSql}))
+               LEFT JOIN edges e ON (e.to_id = n.nid AND e.kind IN ({hasMethodMemberRelsSql}))
                WHERE n.kind IN ({candidateKindsSql});
                """;
 

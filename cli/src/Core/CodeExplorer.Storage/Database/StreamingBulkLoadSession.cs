@@ -17,10 +17,10 @@ internal sealed class StreamingBulkLoadSession : IDisposable, IAsyncDisposable
     private const string ParamDomains = "@domains";
 
     private const string InsertFreshNodeSql =
-        "INSERT INTO nodes (rowid, id, kind, properties) VALUES (@r, @i, @k, jsonb(@p));";
+        "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES (@r, @i, @k, json_extract(@p, '$.name'), json_extract(@p, '$.path'), json_extract(@p, '$.file_path'), jsonb_remove(jsonb(@p), '$.name', '$.path', '$.file_path'));";
 
     private const string UpdateNodeByRowIdSql =
-        "UPDATE nodes SET kind = @k, properties = jsonb(@p) WHERE rowid = @r;";
+        "UPDATE nodes SET kind = @k, name = json_extract(@p, '$.name'), path = json_extract(@p, '$.path'), file_path = json_extract(@p, '$.file_path'), properties = jsonb_remove(jsonb(@p), '$.name', '$.path', '$.file_path') WHERE nid = @r;";
 
     private const string InsertEmptyEdgeSql =
         "INSERT INTO edges (rowid, from_id, to_id, kind, properties) VALUES (@er, @f, @t, @k, jsonb('{}'));";
@@ -32,13 +32,13 @@ internal sealed class StreamingBulkLoadSession : IDisposable, IAsyncDisposable
         "UPDATE edges SET properties = jsonb(@p) WHERE rowid = @er;";
 
     private const string UpdateProjectApisByRowIdSql =
-        "UPDATE nodes SET properties = jsonb_set(properties, '$.external_apis', jsonb(@domains)) WHERE rowid = @r;";
+        "UPDATE nodes SET properties = jsonb_set(properties, '$.external_apis', jsonb(@domains)) WHERE nid = @r;";
 
     private const string WipeFreshTablesSql =
         "DELETE FROM edges; DELETE FROM nodes;";
 
     private const string PreloadNodeRowIdsSql =
-        "SELECT id, rowid FROM nodes;";
+        "SELECT id, nid FROM nodes;";
 
     private const string PreloadEdgeRowIdsSql =
         "SELECT from_id, to_id, kind, rowid FROM edges;";

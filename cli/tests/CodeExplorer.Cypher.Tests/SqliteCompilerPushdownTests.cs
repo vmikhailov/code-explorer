@@ -23,8 +23,12 @@ public class SqliteCompilerPushdownTests
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = """
             CREATE TABLE nodes (
-                id TEXT PRIMARY KEY,
+                nid INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
                 kind INTEGER NOT NULL,
+                name TEXT,
+                path TEXT,
+                file_path TEXT,
                 properties JSONB NOT NULL
             );
 
@@ -88,7 +92,7 @@ public class SqliteCompilerPushdownTests
             "MATCH (n) RETURN labels(n)[0] AS k, count(n) AS c ORDER BY c DESC"));
 
         compiled.Sql.Should().Contain("GROUP BY n.kind");
-        compiled.Sql.Should().Contain("COUNT(n.rowid)");
+        compiled.Sql.Should().Contain("COUNT(n.nid)");
         ExplainPlan(compiled.Sql).Should().Contain("COVERING INDEX idx_nodes_kind");
 
         var rows = Execute(compiled.Sql, compiled.Parameters);
@@ -113,7 +117,7 @@ public class SqliteCompilerPushdownTests
     private void InsertNode(string id, string kind, Dictionary<string, object> props)
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "INSERT INTO nodes (id, kind, properties) VALUES (@id, @kind, jsonb(@props))";
+        cmd.CommandText = "INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES (@id, @kind, json_extract(@props, '$.name'), json_extract(@props, '$.path'), json_extract(@props, '$.file_path'), jsonb_remove(jsonb(@props), '$.name', '$.path', '$.file_path'))";
         cmd.Parameters.AddWithValue("@id", id);
         cmd.Parameters.AddWithValue("@kind", GraphKindCodec.EncodeNodeKind(kind));
         cmd.Parameters.AddWithValue("@props", JsonSerializer.Serialize(props));
@@ -123,7 +127,7 @@ public class SqliteCompilerPushdownTests
     private void InsertEdge(string fromId, string toId, string kind)
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT rowid FROM nodes WHERE id = @from), (SELECT rowid FROM nodes WHERE id = @to), @kind, jsonb('{}'))";
+        cmd.CommandText = "INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT nid FROM nodes WHERE id = @from), (SELECT nid FROM nodes WHERE id = @to), @kind, jsonb('{}'))";
         cmd.Parameters.AddWithValue("@from", fromId);
         cmd.Parameters.AddWithValue("@to", toId);
         cmd.Parameters.AddWithValue("@kind", GraphKindCodec.EncodeRelKind(kind));

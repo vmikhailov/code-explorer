@@ -46,8 +46,12 @@ public class LinqSqliteExecutionTests
         using var cmd = _conn.CreateCommand();
         cmd.CommandText = @"
             CREATE TABLE nodes (
-                id TEXT PRIMARY KEY,
+                nid INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
                 kind INTEGER NOT NULL,
+                name TEXT,
+                path TEXT,
+                file_path TEXT,
                 properties JSONB NOT NULL
             );
 
@@ -80,7 +84,7 @@ public class LinqSqliteExecutionTests
     private void InsertNode(string id, string kind, Dictionary<string, object?> props)
     {
         using var cmd = _conn.CreateCommand();
-        cmd.CommandText = "INSERT INTO nodes (id, kind, properties) VALUES (@id, @kind, jsonb(@props))";
+        cmd.CommandText = "INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES (@id, @kind, json_extract(@props, '$.name'), json_extract(@props, '$.path'), json_extract(@props, '$.file_path'), jsonb_remove(jsonb(@props), '$.name', '$.path', '$.file_path'))";
         cmd.Parameters.AddWithValue("@id", id);
         cmd.Parameters.AddWithValue("@kind", GraphKindCodec.EncodeNodeKind(kind));
         cmd.Parameters.AddWithValue("@props", JsonSerializer.Serialize(props));

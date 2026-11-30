@@ -247,6 +247,40 @@ public partial class SqliteGraphClient
                     """);
             }
 
+            if (fromVersion < 7)
+            {
+                sb.AppendLine("""
+                    DROP INDEX IF EXISTS idx_nodes_kind;
+                    DROP INDEX IF EXISTS idx_nodes_kind_path;
+                    DROP INDEX IF EXISTS idx_nodes_kind_file_path;
+                    DROP INDEX IF EXISTS idx_nodes_kind_name;
+                    DROP INDEX IF EXISTS idx_nodes_name_kind;
+                    DROP INDEX IF EXISTS idx_nodes_kind_symbol;
+                    DROP INDEX IF EXISTS idx_nodes_kind_lower_path;
+                    CREATE TABLE nodes_v7 (
+                        nid INTEGER PRIMARY KEY,
+                        id TEXT NOT NULL UNIQUE,
+                        kind INTEGER NOT NULL,
+                        name TEXT,
+                        path TEXT,
+                        file_path TEXT,
+                        properties JSONB NOT NULL
+                    );
+                    INSERT INTO nodes_v7 (nid, id, kind, name, path, file_path, properties)
+                    SELECT
+                        rowid,
+                        id,
+                        kind,
+                        json_extract(properties, '$.name'),
+                        json_extract(properties, '$.path'),
+                        json_extract(properties, '$.file_path'),
+                        jsonb_remove(properties, '$.name', '$.path', '$.file_path')
+                    FROM nodes;
+                    DROP TABLE nodes;
+                    ALTER TABLE nodes_v7 RENAME TO nodes;
+                    """);
+            }
+
             sb.AppendLine($"PRAGMA user_version = {toVersion};");
             migrateCmd.CommandText = sb.ToString();
             await migrateCmd.ExecuteNonQueryAsync(cancellationToken);
@@ -262,6 +296,10 @@ public partial class SqliteGraphClient
                     await colCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
 
+                CreateGraphSecondaryIndices();
+            }
+            else if (fromVersion < 7)
+            {
                 CreateGraphSecondaryIndices();
             }
 
@@ -334,8 +372,12 @@ public partial class SqliteGraphClient
 
         cmd.CommandText = """
                           CREATE TABLE IF NOT EXISTS nodes (
-                              id TEXT PRIMARY KEY,
+                              nid INTEGER PRIMARY KEY,
+                              id TEXT NOT NULL UNIQUE,
                               kind INTEGER NOT NULL,
+                              name TEXT,
+                              path TEXT,
+                              file_path TEXT,
                               properties JSONB NOT NULL
                           );
 
@@ -418,12 +460,12 @@ public partial class SqliteGraphClient
         cmd.CommandTimeout = 0;
         cmd.CommandText = """
                           CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
-                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, json_extract(properties, '$.path')) WHERE json_extract(properties, '$.path') IS NOT NULL;
-                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, json_extract(properties, '$.file_path')) WHERE json_extract(properties, '$.file_path') IS NOT NULL;
-                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, json_extract(properties, '$.name')) WHERE json_extract(properties, '$.name') IS NOT NULL;
-                          CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(json_extract(properties, '$.name'), kind) WHERE json_extract(properties, '$.name') IS NOT NULL;
+                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path IS NOT NULL;
+                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;
+                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;
+                          CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(name, kind) WHERE name IS NOT NULL;
                           CREATE INDEX IF NOT EXISTS idx_nodes_kind_symbol ON nodes(kind, json_extract(properties, '$.symbol')) WHERE json_extract(properties, '$.symbol') IS NOT NULL;
-                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_lower_path ON nodes(kind, lower(json_extract(properties, '$.path'))) WHERE lower(json_extract(properties, '$.path')) IS NOT NULL;
+                          CREATE INDEX IF NOT EXISTS idx_nodes_kind_lower_path ON nodes(kind, lower(path)) WHERE lower(path) IS NOT NULL;
 
                           CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);
                           CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);
@@ -552,7 +594,7 @@ public partial class SqliteGraphClient
 
             // Retrieve all workspaces to find if normalized matches or is a subpath of any workspace
             var workspaces = (await _conn.QueryAsync<(string Id, string Path)>(
-                $"SELECT id, json_extract(properties, '$.path') AS Path FROM nodes WHERE kind = {wsKindId};")).AsList();
+                $"SELECT id, path AS Path FROM nodes WHERE kind = {wsKindId};")).AsList();
 
             (string Id, string Path)? matchingWs = null;
 
@@ -602,8 +644,8 @@ public partial class SqliteGraphClient
                         var hasProjectsOutside = await _conn.ExecuteScalarAsync<int>($"""
                             SELECT count(*) FROM nodes
                             WHERE kind = {projKindId}
-                              AND lower(replace(json_extract(properties, '$.path'), '\', '/')) NOT LIKE @normSlash || '%'
-                              AND lower(replace(json_extract(properties, '$.path'), '\', '/')) != @normLower;
+                              AND lower(replace(path, '\', '/')) NOT LIKE @normSlash || '%'
+                              AND lower(replace(path, '\', '/')) != @normLower;
                             """, new { normSlash, normLower = normalized.ToLowerInvariant() });
 
                         if (hasProjectsOutside == 0)
@@ -729,9 +771,9 @@ public partial class SqliteGraphClient
                 CREATE TEMP TABLE IF NOT EXISTS temp_del_subpath_nodes (id INTEGER PRIMARY KEY, is_container INTEGER DEFAULT 0);
                 DELETE FROM temp_del_subpath_nodes;
 
-                -- Pass 1: Deterministic ID prefix matching. If wsPrefix is known, uses primary key index on nodes.id!
+                -- Pass 1: Deterministic ID prefix matching. If wsPrefix is known, uses unique index on nodes.id!
                 INSERT OR IGNORE INTO temp_del_subpath_nodes(id, is_container)
-                SELECT rowid,
+                SELECT nid,
                        CASE WHEN id LIKE '%:dir:%' OR id LIKE '%:p:%' OR id LIKE '%:project:%' OR id LIKE '%:f:%' OR id LIKE '%:file:%' THEN 1 ELSE 0 END
                 FROM nodes
                 WHERE (@hasWsPrefix = 1 AND @hasRel = 1 AND (
@@ -787,21 +829,21 @@ public partial class SqliteGraphClient
 
                 -- Pass 2: Property matching for nodes that don't embed the relative path into their ID
                 INSERT INTO temp_del_subpath_nodes(id, is_container)
-                SELECT rowid, 1 FROM nodes
+                SELECT nid, 1 FROM nodes
                 WHERE kind IN ({containerKindsSql})
                   AND (
-                      lower(replace(json_extract(properties, '$.path'), '\', '/')) = @normPath
+                      lower(replace(path, '\', '/')) = @normPath
                       OR lower(replace(json_extract(properties, '$.full_path'), '\', '/')) = @normPath
-                      OR lower(replace(json_extract(properties, '$.file_path'), '\', '/')) = @normPath
-                      OR lower(replace(json_extract(properties, '$.path'), '\', '/')) LIKE @normPathSlash
+                      OR lower(replace(file_path, '\', '/')) = @normPath
+                      OR lower(replace(path, '\', '/')) LIKE @normPathSlash
                       OR lower(replace(json_extract(properties, '$.full_path'), '\', '/')) LIKE @normPathSlash
-                      OR lower(replace(json_extract(properties, '$.file_path'), '\', '/')) LIKE @normPathSlash
+                      OR lower(replace(file_path, '\', '/')) LIKE @normPathSlash
                       OR (@hasRel = 1 AND (
-                          lower(replace(json_extract(properties, '$.path'), '\', '/')) = @relPath
-                          OR lower(replace(json_extract(properties, '$.file_path'), '\', '/')) = @relPath
-                          OR lower(json_extract(properties, '$.name')) = @relPath
-                          OR lower(replace(json_extract(properties, '$.path'), '\', '/')) LIKE @relPathSlash
-                          OR lower(replace(json_extract(properties, '$.file_path'), '\', '/')) LIKE @relPathSlash
+                          lower(replace(path, '\', '/')) = @relPath
+                          OR lower(replace(file_path, '\', '/')) = @relPath
+                          OR lower(name) = @relPath
+                          OR lower(replace(path, '\', '/')) LIKE @relPathSlash
+                          OR lower(replace(file_path, '\', '/')) LIKE @relPathSlash
                       ))
                   )
                 ON CONFLICT(id) DO UPDATE SET is_container = 1;
@@ -836,7 +878,7 @@ public partial class SqliteGraphClient
                 // Truncate edges instantly instead of performing hundreds of thousands of individual edge deletes!
                 await _conn.ExecuteAsync("""
                     DELETE FROM edges;
-                    DELETE FROM nodes WHERE rowid IN (SELECT id FROM temp_del_subpath_nodes);
+                    DELETE FROM nodes WHERE nid IN (SELECT id FROM temp_del_subpath_nodes);
                     DROP TABLE IF EXISTS temp_del_subpath_nodes;
 
                     DELETE FROM file_registry
@@ -853,7 +895,7 @@ public partial class SqliteGraphClient
                 await _conn.ExecuteAsync("""
                     DELETE FROM edges WHERE from_id IN (SELECT id FROM temp_del_subpath_nodes);
                     DELETE FROM edges WHERE to_id IN (SELECT id FROM temp_del_subpath_nodes);
-                    DELETE FROM nodes WHERE rowid IN (SELECT id FROM temp_del_subpath_nodes);
+                    DELETE FROM nodes WHERE nid IN (SELECT id FROM temp_del_subpath_nodes);
                     DROP TABLE IF EXISTS temp_del_subpath_nodes;
 
                     DELETE FROM file_registry
@@ -885,8 +927,8 @@ public partial class SqliteGraphClient
               AND (
                   id = @raw
                   OR id = @normalized
-                  OR rtrim(replace(lower(json_extract(properties, '$.path')), '\', '/'), '/') = lower(@normalized)
-                  OR lower(json_extract(properties, '$.name')) = lower(@raw)
+                  OR rtrim(replace(lower(path), '\', '/'), '/') = lower(@normalized)
+                  OR lower(name) = lower(@raw)
               )
             LIMIT 1;
             """;
@@ -912,7 +954,7 @@ public partial class SqliteGraphClient
                 DELETE FROM temp_del_ws_nodes;
 
                 WITH RECURSIVE del_nodes(id) AS (
-                    SELECT rowid FROM nodes
+                    SELECT nid FROM nodes
                     WHERE id = @wsId OR id GLOB @wsGlob
                     UNION
                     SELECT e.to_id FROM del_nodes d
@@ -923,7 +965,7 @@ public partial class SqliteGraphClient
 
                 DELETE FROM edges WHERE from_id IN (SELECT id FROM temp_del_ws_nodes);
                 DELETE FROM edges WHERE to_id IN (SELECT id FROM temp_del_ws_nodes);
-                DELETE FROM nodes WHERE rowid IN (SELECT id FROM temp_del_ws_nodes);
+                DELETE FROM nodes WHERE nid IN (SELECT id FROM temp_del_ws_nodes);
 
                 DROP TABLE IF EXISTS temp_del_ws_nodes;
                 """, new { wsId, wsGlob }, transaction: tx);

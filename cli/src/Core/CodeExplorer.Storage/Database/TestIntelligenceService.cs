@@ -257,10 +257,10 @@ public class TestIntelligenceService
         await using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = $"""
-                SELECT tn.id, mn.id, json_extract(tn.properties, '$.name')
+                SELECT tn.id, mn.id, tn.name
                 FROM edges e
-                JOIN nodes tn ON e.from_id = tn.rowid
-                JOIN nodes mn ON e.to_id = mn.rowid
+                JOIN nodes tn ON e.from_id = tn.nid
+                JOIN nodes mn ON e.to_id = mn.nid
                 WHERE e.kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.HasMethod)};
                 """;
 
@@ -277,7 +277,7 @@ public class TestIntelligenceService
         // Query Nodes
         await using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = $"SELECT id, ce_node_kind(kind), json(properties) FROM nodes WHERE kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Type, NodeKind.Function)});";
+            cmd.CommandText = $"SELECT id, ce_node_kind(kind), json_patch(json(properties), json_object('name', name, 'path', path, 'file_path', file_path)) FROM nodes WHERE kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Type, NodeKind.Function)});";
 
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
@@ -372,12 +372,12 @@ public class TestIntelligenceService
                     -- Anchor: direct calls or uses from test methods
                     SELECT
                         t.id AS test_id,
-                        COALESCE(json_extract(n.properties, '$.name'), t.id) AS test_name,
+                        COALESCE(n.name, t.id) AS test_name,
                         e.to_id AS target_rowid,
                         1 AS depth
                     FROM temp_test_ids t
                     JOIN nodes n ON t.id = n.id
-                    JOIN edges e ON n.rowid = e.from_id
+                    JOIN edges e ON n.nid = e.from_id
                     WHERE e.kind IN ({relKindsSql})
 
                     UNION
@@ -398,7 +398,7 @@ public class TestIntelligenceService
                     MIN(r.depth) AS min_depth,
                     GROUP_CONCAT(DISTINCT r.test_name) AS covering_tests
                 FROM reach r
-                JOIN nodes tn ON tn.rowid = r.target_rowid
+                JOIN nodes tn ON tn.nid = r.target_rowid
                 GROUP BY tn.id;
                 """;
 
@@ -552,7 +552,7 @@ public class TestIntelligenceService
             : null;
 
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT id, ce_node_kind(kind), json(properties) FROM nodes WHERE kind IN ({GraphKindCodec.ChangedSymbolKindsSql});";
+        cmd.CommandText = $"SELECT id, ce_node_kind(kind), json_patch(json(properties), json_object('name', name, 'path', path, 'file_path', file_path)) FROM nodes WHERE kind IN ({GraphKindCodec.ChangedSymbolKindsSql});";
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -647,8 +647,8 @@ public class TestIntelligenceService
         {
             cmd.CommandText = """
                 SELECT f.id,
-                       COALESCE(json_extract(n.properties, '$.name'), f.id) AS name,
-                       COALESCE(json_extract(n.properties, '$.path'), json_extract(n.properties, '$.file_path')) AS file_path
+                       COALESCE(n.name, f.id) AS name,
+                       COALESCE(n.path, n.file_path) AS file_path
                 FROM temp_frontier f
                 LEFT JOIN nodes n ON f.id = n.id;
                 """;
@@ -686,13 +686,13 @@ public class TestIntelligenceService
                     SELECT fn.id,
                            tn.id,
                            ce_rel_kind(e.kind),
-                           json(fn.properties),
-                           COALESCE(json_extract(fn.properties, '$.name'), fn.id) AS caller_name,
+                           json_patch(json(fn.properties), json_object('name', fn.name, 'path', fn.path, 'file_path', fn.file_path)),
+                           COALESCE(fn.name, fn.id) AS caller_name,
                            fn.kind
                     FROM temp_frontier f
                     JOIN nodes tn ON tn.id = f.id
-                    JOIN edges e ON e.to_id = tn.rowid
-                    JOIN nodes fn ON e.from_id = fn.rowid
+                    JOIN edges e ON e.to_id = tn.nid
+                    JOIN nodes fn ON e.from_id = fn.nid
                     WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.Calls, RelationshipKind.UsesType, RelationshipKind.Implements, RelationshipKind.InheritsFrom, RelationshipKind.HasMethod)});
                     """;
 
@@ -892,13 +892,13 @@ public class TestIntelligenceService
         {
             cmd.CommandText = $"""
                 SELECT
-                    COALESCE(json_extract(f.properties, '$.name'), '') AS name,
+                    COALESCE(f.name, '') AS name,
                     COALESCE(json_extract(f.properties, '$.symbol'), '') AS symbol,
-                    COALESCE(json_extract(f.properties, '$.path'), json_extract(f.properties, '$.file_path'), '') AS file_path,
-                    COALESCE(json_extract(p.properties, '$.name'), '') AS class_name
+                    COALESCE(f.path, f.file_path, '') AS file_path,
+                    COALESCE(p.name, '') AS class_name
                 FROM nodes f
-                LEFT JOIN edges e ON e.to_id = f.rowid AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.HasMethod, RelationshipKind.Contains)})
-                LEFT JOIN nodes p ON e.from_id = p.rowid AND p.kind IN ({GraphKindCodec.TestContainerTypeKindsSql})
+                LEFT JOIN edges e ON e.to_id = f.nid AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.HasMethod, RelationshipKind.Contains)})
+                LEFT JOIN nodes p ON e.from_id = p.nid AND p.kind IN ({GraphKindCodec.TestContainerTypeKindsSql})
                 WHERE f.kind IN ({GraphKindCodec.TestFunctionKindsSql})
                   AND (
                       json_extract(f.properties, '$.is_test') = 'true'

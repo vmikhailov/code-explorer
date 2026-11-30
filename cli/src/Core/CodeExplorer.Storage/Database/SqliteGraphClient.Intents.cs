@@ -29,16 +29,16 @@ public partial class SqliteGraphClient
                 cmd.CommandTimeout = CommandTimeoutSeconds;
                 cmd.CommandText = $"""
                     SELECT id,
-                           COALESCE(json_extract(properties, '$.name'), '') AS name,
-                           COALESCE(json_extract(properties, '$.path'), '') AS path,
+                           COALESCE(name, '') AS name,
+                           COALESCE(path, '') AS path,
                            COALESCE(json_extract(properties, '$.role'), json_extract(properties, '$.primary_role'), '') AS role,
                            COALESCE(
                                json_extract(properties, '$.intent_domain'),
                                json_extract(properties, '$.domain'),
-                               (SELECT json_extract(d.properties, '$.name')
+                               (SELECT d.name
                                 FROM edges e
-                                JOIN nodes d ON e.to_id = d.rowid AND d.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Domain)}
-                                WHERE e.from_id = nodes.rowid AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.ExposesDomain, RelationshipKind.BelongsToDomain)})
+                                JOIN nodes d ON e.to_id = d.nid AND d.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Domain)}
+                                WHERE e.from_id = nodes.nid AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.ExposesDomain, RelationshipKind.BelongsToDomain)})
                                 LIMIT 1)
                            ) AS intent_domain,
                            json_extract(properties, '$.intent_summary') AS intent_summary
@@ -77,8 +77,8 @@ public partial class SqliteGraphClient
                 cmd.CommandTimeout = CommandTimeoutSeconds;
                 cmd.CommandText = $"""
                     SELECT ce_node_kind(kind) AS kind,
-                           COALESCE(json_extract(properties, '$.name'), '') AS name,
-                           COALESCE(json_extract(properties, '$.path'), json_extract(properties, '$.file_path'), '') AS path,
+                           COALESCE(name, '') AS name,
+                           COALESCE(path, file_path, '') AS path,
                            COALESCE(json_extract(properties, '$.method'), '') AS method
                     FROM nodes
                     WHERE kind IN ({GraphKindCodec.ArchitecturalNodeKindsSql});
@@ -187,20 +187,20 @@ public partial class SqliteGraphClient
 
                 var projKindsSql = GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker);
                 edgeCmd.CommandText = $"""
-                                      SELECT COALESCE(json_extract(p.properties, '$.name'), '') AS proj_name,
+                                      SELECT COALESCE(p.name, '') AS proj_name,
                                              ce_rel_kind(e.kind) AS edge_kind,
-                                             COALESCE(json_extract(target.properties, '$.name'), '') AS target_name
+                                             COALESCE(target.name, '') AS target_name
                                       FROM edges e
-                                      JOIN nodes p ON p.rowid = e.from_id AND p.kind IN ({projKindsSql})
-                                      JOIN nodes target ON target.rowid = e.to_id AND target.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Table, NodeKind.Topic)})
+                                      JOIN nodes p ON p.nid = e.from_id AND p.kind IN ({projKindsSql})
+                                      JOIN nodes target ON target.nid = e.to_id AND target.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Table, NodeKind.Topic)})
                                       WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.UsesDb, RelationshipKind.AccessesTable, RelationshipKind.Publishes, RelationshipKind.Subscribes)})
                                       UNION
-                                      SELECT COALESCE(json_extract(p.properties, '$.name'), '') AS proj_name,
+                                      SELECT COALESCE(p.name, '') AS proj_name,
                                              ce_rel_kind(e.kind) AS edge_kind,
-                                             COALESCE(json_extract(target.properties, '$.name'), '') AS target_name
+                                             COALESCE(target.name, '') AS target_name
                                       FROM edges e
-                                      JOIN nodes target ON target.rowid = e.from_id AND target.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Table)}
-                                      JOIN nodes p ON p.rowid = e.to_id AND p.kind IN ({projKindsSql})
+                                      JOIN nodes target ON target.nid = e.from_id AND target.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Table)}
+                                      JOIN nodes p ON p.nid = e.to_id AND p.kind IN ({projKindsSql})
                                       WHERE e.kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.QueriedBy)};
                                       """;
 
@@ -251,13 +251,13 @@ public partial class SqliteGraphClient
 
                 edgeCmd.CommandTimeout = CommandTimeoutSeconds;
                 edgeCmd.CommandText = $"""
-                                      SELECT COALESCE(json_extract(from_p.properties, '$.name'), '') AS from_proj,
+                                      SELECT COALESCE(from_p.name, '') AS from_proj,
                                              ce_rel_kind(e.kind) AS edge_kind,
-                                             COALESCE(json_extract(to_p.properties, '$.name'), '') AS to_proj,
+                                             COALESCE(to_p.name, '') AS to_proj,
                                              COALESCE(json_extract(to_p.properties, '$.role'), json_extract(to_p.properties, '$.primary_role'), '') AS to_role
                                       FROM edges e
-                                      JOIN nodes from_p ON from_p.rowid = e.from_id AND from_p.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker)})
-                                      JOIN nodes to_p ON to_p.rowid = e.to_id AND to_p.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker, NodeKind.Library)})
+                                      JOIN nodes from_p ON from_p.nid = e.from_id AND from_p.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker)})
+                                      JOIN nodes to_p ON to_p.nid = e.to_id AND to_p.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker, NodeKind.Library)})
                                       WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.DependsOn, RelationshipKind.ServiceCall)});
                                       """;
 
@@ -423,7 +423,7 @@ public partial class SqliteGraphClient
                                            )
                                            WHERE kind IN ({projKindsSql})
                                              AND (
-                                                 lower(json_extract(properties, '$.name')) = lower(@pname)
+                                                 lower(name) = lower(@pname)
                                                  OR lower(json_extract(properties, '$.clean_name')) = lower(@pname)
                                                  OR lower(json_extract(properties, '$.raw_name')) = lower(@pname)
                                                  OR lower(id) = lower(@pname)
@@ -448,8 +448,8 @@ public partial class SqliteGraphClient
                         cmd.CommandTimeout = CommandTimeoutSeconds;
 
                         cmd.CommandText = $"""
-                                           INSERT OR IGNORE INTO nodes(id, kind, properties)
-                                           VALUES (@id, {domainKindId}, jsonb_object('name', @domain));
+                                           INSERT OR IGNORE INTO nodes(id, kind, name, properties)
+                                           VALUES (@id, {domainKindId}, @domain, jsonb_object());
                                            """;
                         cmd.Parameters.AddWithValue("@id", domainId);
                         cmd.Parameters.AddWithValue("@domain", domain);
@@ -465,10 +465,10 @@ public partial class SqliteGraphClient
                                               DELETE FROM edges
                                               WHERE kind = {belongsDomainRelId}
                                                 AND from_id IN (
-                                                    SELECT rowid FROM nodes
+                                                    SELECT nid FROM nodes
                                                     WHERE kind IN ({projKindsSql})
                                                       AND (
-                                                          lower(json_extract(properties, '$.name')) = lower(@pname)
+                                                          lower(name) = lower(@pname)
                                                           OR lower(json_extract(properties, '$.clean_name')) = lower(@pname)
                                                           OR lower(json_extract(properties, '$.raw_name')) = lower(@pname)
                                                           OR lower(id) = lower(@pname)
@@ -488,11 +488,11 @@ public partial class SqliteGraphClient
 
                         cmd.CommandText = $"""
                                            INSERT OR IGNORE INTO edges(from_id, to_id, kind, properties)
-                                           SELECT rowid, (SELECT rowid FROM nodes WHERE id = @domainId), {belongsDomainRelId}, jsonb(json_object())
+                                           SELECT nid, (SELECT nid FROM nodes WHERE id = @domainId), {belongsDomainRelId}, jsonb(json_object())
                                            FROM nodes
                                            WHERE kind IN ({projKindsSql})
                                              AND (
-                                                 lower(json_extract(properties, '$.name')) = lower(@pname)
+                                                 lower(name) = lower(@pname)
                                                  OR lower(json_extract(properties, '$.clean_name')) = lower(@pname)
                                                  OR lower(json_extract(properties, '$.raw_name')) = lower(@pname)
                                                  OR lower(id) = lower(@pname)
@@ -513,11 +513,11 @@ public partial class SqliteGraphClient
 
                         cmd.CommandText = $"""
                                            INSERT OR IGNORE INTO edges(from_id, to_id, kind, properties)
-                                           SELECT n.rowid, (SELECT rowid FROM nodes WHERE id = @domainId), {belongsDomainRelId}, jsonb(json_object())
+                                           SELECT n.nid, (SELECT nid FROM nodes WHERE id = @domainId), {belongsDomainRelId}, jsonb(json_object())
                                            FROM nodes n
                                            JOIN nodes p ON p.kind IN ({projKindsSql})
                                            WHERE (
-                                               lower(json_extract(p.properties, '$.name')) = lower(@pname)
+                                               lower(p.name) = lower(@pname)
                                                OR lower(json_extract(p.properties, '$.clean_name')) = lower(@pname)
                                                OR lower(json_extract(p.properties, '$.raw_name')) = lower(@pname)
                                                OR lower(p.id) = lower(@pname)
@@ -526,8 +526,8 @@ public partial class SqliteGraphClient
                                            )
                                            AND n.kind IN ({archKindsSql})
                                            AND (
-                                               json_extract(n.properties, '$.path') LIKE (json_extract(p.properties, '$.path') || '%')
-                                               OR json_extract(n.properties, '$.file_path') LIKE (json_extract(p.properties, '$.path') || '%')
+                                               n.path LIKE (p.path || '%')
+                                               OR n.file_path LIKE (p.path || '%')
                                            );
                                            """;
                         cmd.Parameters.AddWithValue("@domainId", domainId);
@@ -544,19 +544,19 @@ public partial class SqliteGraphClient
                     pruneCmd.CommandText = $"""
                                             DELETE FROM edges
                                             WHERE from_id IN (
-                                                SELECT rowid FROM nodes
+                                                SELECT nid FROM nodes
                                                 WHERE kind = {domainKindId}
-                                                  AND rowid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId})
+                                                  AND nid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId})
                                             );
                                             DELETE FROM edges
                                             WHERE to_id IN (
-                                                SELECT rowid FROM nodes
+                                                SELECT nid FROM nodes
                                                 WHERE kind = {domainKindId}
-                                                  AND rowid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId})
+                                                  AND nid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId})
                                             );
                                             DELETE FROM nodes
                                             WHERE kind = {domainKindId}
-                                              AND rowid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId});
+                                              AND nid NOT IN (SELECT to_id FROM edges WHERE kind = {belongsDomainRelId});
                                             """;
                     await pruneCmd.ExecuteNonQueryAsync(cancellationToken);
                 }
@@ -685,14 +685,14 @@ public partial class SqliteGraphClient
                                    ce_rel_kind(e.kind) AS EdgeKind,
                                    COUNT(*) AS InteractionCount
                                FROM edges e
-                               JOIN nodes n1 ON e.from_id = n1.rowid
-                               JOIN nodes n2 ON e.to_id = n2.rowid
+                               JOIN nodes n1 ON e.from_id = n1.nid
+                               JOIN nodes n2 ON e.to_id = n2.nid
                                JOIN intents i1 ON (n1.id = i1.file_id 
-                                                  OR json_extract(n1.properties, '$.path') = i1.file_path 
-                                                  OR json_extract(n1.properties, '$.file_path') = i1.file_path)
+                                                  OR n1.path = i1.file_path 
+                                                  OR n1.file_path = i1.file_path)
                                JOIN intents i2 ON (n2.id = i2.file_id 
-                                                  OR json_extract(n2.properties, '$.path') = i2.file_path 
-                                                  OR json_extract(n2.properties, '$.file_path') = i2.file_path)
+                                                  OR n2.path = i2.file_path 
+                                                  OR n2.file_path = i2.file_path)
                                WHERE (@workspaceId = '' OR i1.workspace_id = @workspaceId COLLATE NOCASE OR REPLACE(i1.workspace_id, '\', '/') = REPLACE(@workspaceId, '\', '/') COLLATE NOCASE)
                                  AND (@workspaceId = '' OR i2.workspace_id = @workspaceId COLLATE NOCASE OR REPLACE(i2.workspace_id, '\', '/') = REPLACE(@workspaceId, '\', '/') COLLATE NOCASE)
                                  AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.Calls, RelationshipKind.CallsEndpoint, RelationshipKind.UsesApi, RelationshipKind.Publishes, RelationshipKind.Subscribes, RelationshipKind.Triggers, RelationshipKind.Consumes, RelationshipKind.UsesDb)})

@@ -166,6 +166,10 @@ public partial class SqliteCompiler : ICypherVisitor<string>
                      !item.Alias.Equals("properties", StringComparison.OrdinalIgnoreCase) &&
                      !item.Alias.Equals("from_id", StringComparison.OrdinalIgnoreCase) &&
                      !item.Alias.Equals("to_id", StringComparison.OrdinalIgnoreCase) &&
+                     !item.Alias.Equals("nid", StringComparison.OrdinalIgnoreCase) &&
+                     !item.Alias.Equals("name", StringComparison.OrdinalIgnoreCase) &&
+                     !item.Alias.Equals("path", StringComparison.OrdinalIgnoreCase) &&
+                     !item.Alias.Equals("file_path", StringComparison.OrdinalIgnoreCase) &&
                      !item.Alias.Equals("rowid", StringComparison.OrdinalIgnoreCase))
             {
                 groupByColumns.Add(QuoteIdentifier(item.Alias));
@@ -176,6 +180,14 @@ public partial class SqliteCompiler : ICypherVisitor<string>
             }
         }
     }
+
+    private static bool IsPromotedNodeProperty(string propName) =>
+        propName.Equals("name", StringComparison.OrdinalIgnoreCase) ||
+        propName.Equals("path", StringComparison.OrdinalIgnoreCase) ||
+        propName.Equals("file_path", StringComparison.OrdinalIgnoreCase);
+
+    private static string BuildFullNodePropertiesJsonSql(string escapedVar) =>
+        $"json_patch(json({escapedVar}.properties), json_object('name', {escapedVar}.name, 'path', {escapedVar}.path, 'file_path', {escapedVar}.file_path))";
 
     private void CopyInitialParameters()
     {
@@ -399,10 +411,12 @@ public partial class SqliteCompiler : ICypherVisitor<string>
             if (remainingReferenced.Contains(node))
             {
                 var esc = EscapeVar(node);
-                var rowIdExpr = _nodeRowIdSource.GetValueOrDefault(node, $"{esc}.rowid");
+                var rowIdExpr = _nodeRowIdSource.GetValueOrDefault(node, $"{esc}.nid");
                 var idExpr = _nodeIdSource.GetValueOrDefault(node, $"{esc}.id");
                 var kindExpr = _nodeKindSource.GetValueOrDefault(node, $"{esc}.kind");
-                var propExpr = _nodePropertySource.GetValueOrDefault(node, $"{esc}.properties");
+                var propExpr = _nodePropertySource.TryGetValue(node, out var existingPropSrc)
+                    ? existingPropSrc
+                    : BuildFullNodePropertiesJsonSql(esc);
                 stage1SelectColumns.Add($"{rowIdExpr} AS {node}_rowid");
                 stage1SelectColumns.Add($"{idExpr} AS {node}_id");
                 stage1SelectColumns.Add($"{kindExpr} AS {node}_kind");
@@ -632,7 +646,9 @@ public partial class SqliteCompiler : ICypherVisitor<string>
             {
                 var esc = EscapeVar(rawId.Name);
                 var idSrc = _nodeIdSource.GetValueOrDefault(rawId.Name, $"{esc}.id");
-                var propSrc = _nodePropertySource.GetValueOrDefault(rawId.Name, $"{esc}.properties");
+                var propSrc = _nodePropertySource.TryGetValue(rawId.Name, out var existingRawProps)
+                    ? $"jsonb({existingRawProps})"
+                    : $"jsonb({BuildFullNodePropertiesJsonSql(esc)})";
                 selectColumns.Add($"{idSrc} AS id, {propSrc} AS properties");
                 continue;
             }

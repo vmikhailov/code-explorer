@@ -1,4 +1,5 @@
 using CodeExplorer.Core.Common.Nodes.Layer4_Semantic;
+using Microsoft.Data.Sqlite;
 using NUnit.Framework;
 
 namespace CodeExplorer.Tests;
@@ -190,6 +191,83 @@ public class GraphContextIntegrationTests
             upgradedClient.MigratedFromVersion.Should().Be(previousVersion);
             upgradedClient.SchemaVersion.Should().Be(SqliteGraphClient.CurrentSchemaVersion);
             upgradedClient.IsSchemaOutdated.Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(tempDb)) File.Delete(tempDb);
+        }
+    }
+
+    [Test]
+    public async Task SchemaMigrationV6ToV7_PreservesEdgesAcrossVacuum()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"ce_v6_to_v7_test_{Guid.NewGuid():N}.db");
+        try
+        {
+            var svcKind = GraphKindCodec.EncodeNodeKind(NodeKind.Service);
+            var depKind = GraphKindCodec.EncodeRelKind(RelationshipKind.DependsOn);
+
+            await using (var rawConn = new SqliteConnection($"Data Source={tempDb};Pooling=False"))
+            {
+                await rawConn.OpenAsync();
+                await using var cmd = rawConn.CreateCommand();
+                cmd.CommandText = $$"""
+                    CREATE TABLE nodes (
+                        id TEXT PRIMARY KEY,
+                        kind INTEGER NOT NULL,
+                        properties JSONB NOT NULL
+                    );
+                    CREATE TABLE edges (
+                        from_id INTEGER NOT NULL,
+                        to_id INTEGER NOT NULL,
+                        kind INTEGER NOT NULL,
+                        properties JSONB NOT NULL
+                    );
+                    INSERT INTO nodes (rowid, id, kind, properties) VALUES
+                        (10, 'ws:s:alpha', {{svcKind}}, jsonb('{"name":"alpha"}')),
+                        (50, 'ws:s:beta', {{svcKind}}, jsonb('{"name":"beta"}'));
+                    INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+                        (10, 50, {{depKind}}, jsonb('{}'));
+                    PRAGMA user_version = 6;
+                    """;
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await using (var client = new SqliteGraphClient(tempDb))
+            {
+                client.SchemaVersion.Should().Be(6);
+                client.IsSchemaOutdated.Should().BeTrue();
+                (await client.UpgradeSchemaAsync()).Should().BeTrue();
+                client.SchemaVersion.Should().Be(SqliteGraphClient.CurrentSchemaVersion);
+            }
+
+            await using (var vacConn = new SqliteConnection($"Data Source={tempDb};Pooling=False"))
+            {
+                await vacConn.OpenAsync();
+                await using var vacCmd = vacConn.CreateCommand();
+                vacCmd.CommandText = "VACUUM;";
+                await vacCmd.ExecuteNonQueryAsync();
+
+                await using var checkCmd = vacConn.CreateCommand();
+                checkCmd.CommandText = "SELECT nid, id FROM nodes ORDER BY nid;";
+                await using var reader = await checkCmd.ExecuteReaderAsync();
+                var rows = new List<(long Nid, string Id)>();
+                while (await reader.ReadAsync())
+                {
+                    rows.Add((reader.GetInt64(0), reader.GetString(1)));
+                }
+
+                rows.Should().BeEquivalentTo([(10L, "ws:s:alpha"), (50L, "ws:s:beta")]);
+            }
+
+            await using (var verifiedClient = new SqliteGraphClient(tempDb))
+            {
+                var deps = await verifiedClient.ExecuteCypherAsync(
+                    "MATCH (a:Service)-[:DEPENDS_ON]->(b:Service) RETURN a.id AS src, b.id AS dst");
+                deps.Count.Should().Be(1);
+                deps[0]["src"].ToString().Should().Be("ws:s:alpha");
+                deps[0]["dst"].ToString().Should().Be("ws:s:beta");
+            }
         }
         finally
         {

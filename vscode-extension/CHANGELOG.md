@@ -5,6 +5,13 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.3] - 2026-11-30
+
+### Fixed
+- **SQLite Graph Schema v7 — Explicit `nid` Primary Key & Promoted Node Columns (`SqliteGraphClient`, `StreamingBulkLoadSession`, `SqliteCompiler`, `TestIntelligenceService`, `IdentifierSearchEngine`)**:
+  - Replaced implicit `nodes.rowid` edge references with an explicit `nid INTEGER PRIMARY KEY` alongside `id TEXT NOT NULL UNIQUE`, guaranteeing `edges.from_id / to_id` integrity across SQLite `VACUUM` operations and eliminating accidental rowid renumbering, with an automatic in-place `v6 -> v7` migration.
+  - Promoted the three hottest node attributes (`name`, `path`, `file_path`) to first-class columns on `nodes` and stripped them from `properties` JSONB on write, replacing 5 `json_extract(...)` expression indices with native column indices and compiling Cypher property accesses directly to native columns (`json_patch` reconstruction on whole-node reads). Achieved `1.3×–2.2×` faster name/path/grouping/1-hop SQLite queries and `~10%` faster full 41-gate `ce gate check` runs while reducing compacted database size.
+
 ## [1.109.2] - 2026-11-28
 
 ### Fixed

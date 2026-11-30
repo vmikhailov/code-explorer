@@ -162,7 +162,7 @@ public class ProjectQueryManagerTests
 
         // Seed simple graph data
         await client.ExecuteWriteAsync(
-            $"INSERT INTO nodes (id, kind, properties) VALUES ('ws1', {GraphKindCodec.EncodeNodeKind("Workspace")}, jsonb(json_object('name', 'main_ws', 'path', @path)))",
+            $"INSERT INTO nodes (id, kind, name, path, properties) VALUES ('ws1', {GraphKindCodec.EncodeNodeKind("Workspace")}, 'main_ws', @path, jsonb('{{}}'))",
             new Dictionary<string, object?> { ["path"] = _tempDir });
 
         // 1. Save query via repository

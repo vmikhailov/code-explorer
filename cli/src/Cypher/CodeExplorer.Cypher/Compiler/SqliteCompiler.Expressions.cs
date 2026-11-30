@@ -55,7 +55,7 @@ public partial class SqliteCompiler
 
         if (_pathVariables.TryGetValue(id.Name, out var relVar))
         {
-            return $"(SELECT json_group_array(n.id) FROM json_each({EscapeVar(relVar)}.path_nodes) j JOIN nodes n ON n.rowid = j.value)";
+            return $"(SELECT json_group_array(n.id) FROM json_each({EscapeVar(relVar)}.path_nodes) j JOIN nodes n ON n.nid = j.value)";
         }
 
         return TryVisitNodeIdentifier(id.Name, escaped) ?? TryVisitRelIdentifier(id.Name, escaped) ?? escaped;
@@ -72,7 +72,7 @@ public partial class SqliteCompiler
 
         if (_declaredNodes.Contains(name))
         {
-            return $"json_object('id', {escaped}.id, 'kind', ce_node_kind({escaped}.kind), 'properties', json({escaped}.properties))";
+            return $"json_object('id', {escaped}.id, 'kind', ce_node_kind({escaped}.kind), 'properties', {BuildFullNodePropertiesJsonSql(escaped)})";
         }
 
         return null;
@@ -88,7 +88,7 @@ public partial class SqliteCompiler
 
         if (_declaredRels.Contains(name))
         {
-            return $"json_object('type', ce_rel_kind({escaped}.kind), 'from', (SELECT id FROM nodes WHERE rowid = {escaped}.from_id), 'to', (SELECT id FROM nodes WHERE rowid = {escaped}.to_id), 'properties', json({escaped}.properties))";
+            return $"json_object('type', ce_rel_kind({escaped}.kind), 'from', (SELECT id FROM nodes WHERE nid = {escaped}.from_id), 'to', (SELECT id FROM nodes WHERE nid = {escaped}.to_id), 'properties', json({escaped}.properties))";
         }
 
         return null;
@@ -189,12 +189,12 @@ public partial class SqliteCompiler
 
             if (propName.Equals("from", StringComparison.OrdinalIgnoreCase) || propName.Equals("from_id", StringComparison.OrdinalIgnoreCase))
             {
-                return $"(SELECT id FROM nodes WHERE rowid = {v}.from_id)";
+                return $"(SELECT id FROM nodes WHERE nid = {v}.from_id)";
             }
 
             if (propName.Equals("to", StringComparison.OrdinalIgnoreCase) || propName.Equals("to_id", StringComparison.OrdinalIgnoreCase))
             {
-                return $"(SELECT id FROM nodes WHERE rowid = {v}.to_id)";
+                return $"(SELECT id FROM nodes WHERE nid = {v}.to_id)";
             }
 
             if (propName.Equals("properties", StringComparison.OrdinalIgnoreCase))
@@ -210,6 +210,11 @@ public partial class SqliteCompiler
             return $"{v}.id";
         }
 
+        if (IsPromotedNodeProperty(propName))
+        {
+            return $"{v}.{propName.ToLowerInvariant()}";
+        }
+
         if (propName.Equals("kind", StringComparison.OrdinalIgnoreCase))
         {
             return $"COALESCE(json_extract({v}.properties, '$.kind'), ce_node_kind({v}.kind))";
@@ -217,7 +222,7 @@ public partial class SqliteCompiler
 
         if (propName.Equals("properties", StringComparison.OrdinalIgnoreCase))
         {
-            return $"json({v}.properties)";
+            return BuildFullNodePropertiesJsonSql(v);
         }
 
         if (propName.Equals("language", StringComparison.OrdinalIgnoreCase))
@@ -299,7 +304,7 @@ public partial class SqliteCompiler
         if (TryGetRelEndpointAccess(targetExpr, out var rEndVar, out var colName))
         {
             var rightSql = VisitExpression(valueExpr);
-            return $"({rEndVar}.{colName} {op} (SELECT rowid FROM nodes WHERE id = {rightSql}))";
+            return $"({rEndVar}.{colName} {op} (SELECT nid FROM nodes WHERE id = {rightSql}))";
         }
 
         if (TryGetRelKindAccess(targetExpr, out var rKindVar))
@@ -699,7 +704,9 @@ public partial class SqliteCompiler
             }
             else
             {
-                parts.Add($"'{elem.PropertyName}', json_extract({baseVar}.properties, '$.{elem.PropertyName}')");
+                parts.Add(IsPromotedNodeProperty(elem.PropertyName)
+                    ? $"'{elem.PropertyName}', {baseVar}.{elem.PropertyName.ToLowerInvariant()}"
+                    : $"'{elem.PropertyName}', json_extract({baseVar}.properties, '$.{elem.PropertyName}')");
             }
         }
 

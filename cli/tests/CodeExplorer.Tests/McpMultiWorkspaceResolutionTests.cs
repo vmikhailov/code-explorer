@@ -212,7 +212,7 @@ public class McpMultiWorkspaceResolutionTests
 
         await using var client = new SqliteGraphClient(dbPath);
         await client.ExecuteWriteAsync(
-            $"INSERT INTO nodes (id, kind, properties) VALUES (@id, {GraphKindCodec.EncodeNodeKind("Type")}, jsonb(json_object('name', @name, 'kind', 'Class', 'path', @path, 'start_line', 1, 'end_line', 10)))",
+            $"INSERT INTO nodes (id, kind, name, path, properties) VALUES (@id, {GraphKindCodec.EncodeNodeKind("Type")}, @name, @path, jsonb(json_object('kind', 'Class', 'start_line', 1, 'end_line', 10)))",
             new Dictionary<string, object?>
             {
                 ["id"] = $"urn:ce:type:{folderName}:{className}",

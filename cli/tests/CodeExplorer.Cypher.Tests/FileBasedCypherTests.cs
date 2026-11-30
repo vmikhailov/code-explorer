@@ -23,8 +23,12 @@ public class FileBasedCypherTests
 
         cmd.CommandText = @"
             CREATE TABLE nodes (
-                id TEXT PRIMARY KEY,
+                nid INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
                 kind INTEGER NOT NULL,
+                name TEXT,
+                path TEXT,
+                file_path TEXT,
                 properties JSONB NOT NULL
             );
 

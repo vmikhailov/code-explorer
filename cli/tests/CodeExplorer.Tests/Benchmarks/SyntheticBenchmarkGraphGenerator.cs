@@ -38,7 +38,7 @@ public static class SyntheticBenchmarkGraphGenerator
         {
             _conn = conn;
             _tx = tx;
-            _sb.Append("INSERT OR IGNORE INTO nodes (rowid, id, kind, properties) VALUES ");
+            _sb.Append("INSERT OR IGNORE INTO nodes (nid, id, kind, properties) VALUES ");
         }
 
         public void Add(string id, string kind, string props)
@@ -79,7 +79,7 @@ public static class SyntheticBenchmarkGraphGenerator
 
             _batchCount = 0;
             _sb.Clear();
-            _sb.Append("INSERT OR IGNORE INTO nodes (rowid, id, kind, properties) VALUES ");
+            _sb.Append("INSERT OR IGNORE INTO nodes (nid, id, kind, properties) VALUES ");
         }
     }
 
@@ -328,6 +328,19 @@ public static class SyntheticBenchmarkGraphGenerator
 
         nodeBatcher.Flush();
         edgeBatcher.Flush();
+
+        using (var promoteCmd = conn.CreateCommand())
+        {
+            promoteCmd.Transaction = tx;
+            promoteCmd.CommandText = """
+                UPDATE nodes SET
+                    name = json_extract(properties, '$.name'),
+                    path = json_extract(properties, '$.path'),
+                    file_path = json_extract(properties, '$.file_path'),
+                    properties = jsonb_remove(jsonb(properties), '$.name', '$.path', '$.file_path');
+                """;
+            promoteCmd.ExecuteNonQuery();
+        }
 
         await tx.CommitAsync();
         sw.Stop();

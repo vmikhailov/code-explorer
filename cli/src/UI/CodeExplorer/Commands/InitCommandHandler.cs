@@ -35,8 +35,8 @@ public static class InitCommandHandler
 
         // Initialize DB schema & seed Workspace node
         var upsertWorkspaceSql =
-            $"INSERT INTO nodes (id, kind, properties) VALUES ('workspace', {GraphKindCodec.EncodeNodeKind(NodeKind.Workspace)}, jsonb(json_object('name', @name, 'path', @path))) " +
-            "ON CONFLICT(id) DO UPDATE SET properties = jsonb(json_object('name', @name, 'path', @path));";
+            $"INSERT INTO nodes (id, kind, name, path, properties) VALUES ('workspace', {GraphKindCodec.EncodeNodeKind(NodeKind.Workspace)}, @name, @path, jsonb('{{}}')) " +
+            "ON CONFLICT(id) DO UPDATE SET name = @name, path = @path;";
         await using (var client = new SqliteGraphClient(ws.DbPath))
         {
             await client.ExecuteWriteAsync(

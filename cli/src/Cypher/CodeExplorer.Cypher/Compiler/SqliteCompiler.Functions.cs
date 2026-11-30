@@ -140,13 +140,17 @@ public partial class SqliteCompiler
             var rEsc = EscapeVar(epRelVar.Name);
             if (epPropKey.Value.Equals("id", StringComparison.OrdinalIgnoreCase))
             {
-                return $"(SELECT id FROM nodes WHERE rowid = {rEsc}.{fkCol})";
+                return $"(SELECT id FROM nodes WHERE nid = {rEsc}.{fkCol})";
             }
             if (epPropKey.Value.Equals("kind", StringComparison.OrdinalIgnoreCase))
             {
-                return $"(SELECT ce_node_kind(kind) FROM nodes WHERE rowid = {rEsc}.{fkCol})";
+                return $"(SELECT ce_node_kind(kind) FROM nodes WHERE nid = {rEsc}.{fkCol})";
             }
-            return $"(SELECT json_extract(properties, '$.{epPropKey.Value}') FROM nodes WHERE rowid = {rEsc}.{fkCol})";
+            if (IsPromotedNodeProperty(epPropKey.Value))
+            {
+                return $"(SELECT {epPropKey.Value.ToLowerInvariant()} FROM nodes WHERE nid = {rEsc}.{fkCol})";
+            }
+            return $"(SELECT json_extract(properties, '$.{epPropKey.Value}') FROM nodes WHERE nid = {rEsc}.{fkCol})";
         }
 
         var targetList = VisitExpression(func.Arguments[0]);
@@ -184,6 +188,7 @@ public partial class SqliteCompiler
         if (innerSql.EndsWith(".from_id", StringComparison.OrdinalIgnoreCase) ||
             innerSql.EndsWith(".to_id", StringComparison.OrdinalIgnoreCase) ||
             innerSql.EndsWith(".id", StringComparison.OrdinalIgnoreCase) ||
+            innerSql.EndsWith(".nid", StringComparison.OrdinalIgnoreCase) ||
             innerSql.EndsWith(".rowid", StringComparison.OrdinalIgnoreCase))
         {
             return innerSql;
@@ -280,7 +285,7 @@ public partial class SqliteCompiler
             if (func.Arguments[0] is IdentifierExpression id)
             {
                 if (_declaredNodes.Contains(id.Name))
-                    return $"COUNT({distinctStr}{_nodeRowIdSource.GetValueOrDefault(id.Name, $"{EscapeVar(id.Name)}.rowid")})";
+                    return $"COUNT({distinctStr}{_nodeRowIdSource.GetValueOrDefault(id.Name, $"{EscapeVar(id.Name)}.nid")})";
                 if (_declaredRels.Contains(id.Name))
                     return $"COUNT({distinctStr}{GetRelRowIdSql(id.Name)})";
             }
@@ -333,7 +338,7 @@ public partial class SqliteCompiler
             if (func.Arguments[0] is IdentifierExpression startRelVar)
             {
                 if (_declaredRels.Contains(startRelVar.Name))
-                    return $"(SELECT id FROM nodes WHERE rowid = {_relFromIdSource.GetValueOrDefault(startRelVar.Name, $"{EscapeVar(startRelVar.Name)}.from_id")})";
+                    return $"(SELECT id FROM nodes WHERE nid = {_relFromIdSource.GetValueOrDefault(startRelVar.Name, $"{EscapeVar(startRelVar.Name)}.from_id")})";
                 if (_withAliases.TryGetValue(startRelVar.Name, out var aliasSql))
                     return $"COALESCE(json_extract({aliasSql}, '$.from'), json_extract({aliasSql}, '$.from_id'))";
             }
@@ -345,7 +350,7 @@ public partial class SqliteCompiler
             if (func.Arguments[0] is IdentifierExpression endRelVar)
             {
                 if (_declaredRels.Contains(endRelVar.Name))
-                    return $"(SELECT id FROM nodes WHERE rowid = {_relToIdSource.GetValueOrDefault(endRelVar.Name, $"{EscapeVar(endRelVar.Name)}.to_id")})";
+                    return $"(SELECT id FROM nodes WHERE nid = {_relToIdSource.GetValueOrDefault(endRelVar.Name, $"{EscapeVar(endRelVar.Name)}.to_id")})";
                 if (_withAliases.TryGetValue(endRelVar.Name, out var aliasSql))
                     return $"COALESCE(json_extract({aliasSql}, '$.to'), json_extract({aliasSql}, '$.to_id'))";
             }
@@ -355,7 +360,7 @@ public partial class SqliteCompiler
         if (fn == "nodes" && func.Arguments.Count == 1 &&
             func.Arguments[0] is IdentifierExpression pathVar &&
             _pathVariables.TryGetValue(pathVar.Name, out var relVarNodes))
-            return $"(SELECT json_group_array(n.id) FROM json_each({EscapeVar(relVarNodes)}.path_nodes) j JOIN nodes n ON n.rowid = j.value)";
+            return $"(SELECT json_group_array(n.id) FROM json_each({EscapeVar(relVarNodes)}.path_nodes) j JOIN nodes n ON n.nid = j.value)";
 
         if (fn == "relationships" && func.Arguments.Count == 1)
             return VisitRelationshipsFunction(func.Arguments[0]);
@@ -365,7 +370,9 @@ public partial class SqliteCompiler
             if (func.Arguments[0] is IdentifierExpression nv)
             {
                 if (_declaredNodes.Contains(nv.Name))
-                    return $"json({_nodePropertySource.GetValueOrDefault(nv.Name, $"{EscapeVar(nv.Name)}.properties")})";
+                    return _nodePropertySource.TryGetValue(nv.Name, out var stagedProps)
+                        ? $"json({stagedProps})"
+                        : BuildFullNodePropertiesJsonSql(EscapeVar(nv.Name));
                 if (_declaredRels.Contains(nv.Name))
                     return $"json({_relPropertySource.GetValueOrDefault(nv.Name, $"{EscapeVar(nv.Name)}.properties")})";
                 if (_withAliases.TryGetValue(nv.Name, out var aliasSql))
@@ -387,10 +394,10 @@ public partial class SqliteCompiler
             var rVar = EscapeVar(relVar);
             if (_declaredRels.Contains(relVar))
             {
-                return $"json_array(json_object('type', ce_rel_kind({rVar}.kind), 'from', (SELECT id FROM nodes WHERE rowid = {rVar}.from_id), 'to', (SELECT id FROM nodes WHERE rowid = {rVar}.to_id), 'properties', json({rVar}.properties)))";
+                return $"json_array(json_object('type', ce_rel_kind({rVar}.kind), 'from', (SELECT id FROM nodes WHERE nid = {rVar}.from_id), 'to', (SELECT id FROM nodes WHERE nid = {rVar}.to_id), 'properties', json({rVar}.properties)))";
             }
 
-            return $"(SELECT json_group_array(n.id) FROM json_each({rVar}.path_nodes) j JOIN nodes n ON n.rowid = j.value)";
+            return $"(SELECT json_group_array(n.id) FROM json_each({rVar}.path_nodes) j JOIN nodes n ON n.nid = j.value)";
         }
 
         return $"json({VisitExpression(arg)})";

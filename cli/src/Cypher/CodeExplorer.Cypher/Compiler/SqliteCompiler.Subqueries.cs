@@ -25,7 +25,7 @@ public partial class SqliteCompiler
     private readonly Dictionary<string, string> _relPropertySource = new(StringComparer.OrdinalIgnoreCase);
 
     private string GetNodeRowIdSql(string varName) =>
-        _nodeRowIdSource.TryGetValue(varName, out var src) ? src : $"{EscapeVar(varName)}.rowid";
+        _nodeRowIdSource.TryGetValue(varName, out var src) ? src : $"{EscapeVar(varName)}.nid";
 
     private string GetRelRowIdSql(string varName) =>
         _relRowIdSource.TryGetValue(varName, out var src) ? src : $"{EscapeVar(varName)}.rowid";
@@ -38,8 +38,8 @@ public partial class SqliteCompiler
         }
 
         var kindSrc = _relKindSource.TryGetValue(name, out var k) ? $"ce_rel_kind({k})" : "NULL";
-        var fromSrc = _relFromIdSource.TryGetValue(name, out var f) ? $"(SELECT id FROM nodes WHERE rowid = {f})" : "NULL";
-        var toSrc = _relToIdSource.TryGetValue(name, out var t) ? $"(SELECT id FROM nodes WHERE rowid = {t})" : "NULL";
+        var fromSrc = _relFromIdSource.TryGetValue(name, out var f) ? $"(SELECT id FROM nodes WHERE nid = {f})" : "NULL";
+        var toSrc = _relToIdSource.TryGetValue(name, out var t) ? $"(SELECT id FROM nodes WHERE nid = {t})" : "NULL";
         return $"json_object('type', {kindSrc}, 'from', {fromSrc}, 'to', {toSrc}, 'properties', json({propSrc}))";
     }
 
@@ -64,13 +64,13 @@ public partial class SqliteCompiler
         if (propName.Equals(PropFrom, StringComparison.OrdinalIgnoreCase) ||
             propName.Equals(PropFromId, StringComparison.OrdinalIgnoreCase))
         {
-            return $"(SELECT id FROM nodes WHERE rowid = {_relFromIdSource[variable]})";
+            return $"(SELECT id FROM nodes WHERE nid = {_relFromIdSource[variable]})";
         }
 
         if (propName.Equals(PropTo, StringComparison.OrdinalIgnoreCase) ||
             propName.Equals(PropToId, StringComparison.OrdinalIgnoreCase))
         {
-            return $"(SELECT id FROM nodes WHERE rowid = {_relToIdSource[variable]})";
+            return $"(SELECT id FROM nodes WHERE nid = {_relToIdSource[variable]})";
         }
 
         if (propName.Equals(PropProperties, StringComparison.OrdinalIgnoreCase))

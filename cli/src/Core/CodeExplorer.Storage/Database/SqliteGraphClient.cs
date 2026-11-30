@@ -46,7 +46,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
     public GraphContext Graph => _graph ??= new(this);
     public IGraphRepository AsRepository() => _repository ??= new PersistedGraphRepository(this);
 
-    public const int CurrentSchemaVersion = 6;
+    public const int CurrentSchemaVersion = IGraphClient.CurrentSchemaVersion;
     public int SchemaVersion { get; private set; }
     public bool IsSchemaOutdated => SchemaVersion < CurrentSchemaVersion;
     public bool WasMigratedOnOpen { get; private set; }
@@ -99,7 +99,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
 
             const int wsKind = (int)NodeKind.Workspace;
             var checkNonWsSql = $"SELECT count(*) FROM nodes WHERE kind != {wsKind} LIMIT 1;";
-            var selectWsSql = $"SELECT id AS Id, json(properties) AS PropsJson FROM nodes WHERE kind = {wsKind};";
+            var selectWsSql = $"SELECT id AS Id, json_patch(json(properties), json_object('name', name, 'path', path, 'file_path', file_path)) AS PropsJson FROM nodes WHERE kind = {wsKind};";
             var hasNonWorkspaceNodes = await _conn.ExecuteScalarAsync<int>(checkNonWsSql) > 0;
             var hasEdges = await _conn.ExecuteScalarAsync<int>("SELECT count(*) FROM edges LIMIT 1;") > 0;
             _bulkIsFreshDb = !hasNonWorkspaceNodes && !hasEdges;
@@ -311,7 +311,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
                     if (!_bulkIsFreshDb)
                     {
                         existingName = await _conn.ExecuteScalarAsync<string?>(
-                            "SELECT json_extract(properties, '$.name') FROM nodes WHERE id = @id LIMIT 1;",
+                            "SELECT name FROM nodes WHERE id = @id LIMIT 1;",
                             new { id },
                             transaction: _bulkSession?.Transaction);
                     }
@@ -332,8 +332,9 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
             }
 
             const string sql = """
-                INSERT INTO nodes (id, kind, properties) VALUES (@id, @kind, jsonb(@props))
-                ON CONFLICT(id) DO UPDATE SET properties = jsonb_set(properties, '$.path', @path);
+                INSERT INTO nodes (id, kind, name, path, file_path, properties)
+                VALUES (@id, @kind, json_extract(@props, '$.name'), json_extract(@props, '$.path'), json_extract(@props, '$.file_path'), jsonb_remove(jsonb(@props), '$.name', '$.path', '$.file_path'))
+                ON CONFLICT(id) DO UPDATE SET path = @path;
                 """;
             await _conn.ExecuteAsync(sql, new { id, kind = GraphKindCodec.EncodeNodeKind(NodeKind.Workspace), props = propsJson, path = normalized });
             RecordWorkspaceNodeInTaxonomy(id);
@@ -381,7 +382,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
             await using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText =
-                "INSERT INTO nodes (id, kind, properties) VALUES (@i, @k, jsonb(@p)) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, properties = excluded.properties;";
+                "INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES (@i, @k, json_extract(@p, '$.name'), json_extract(@p, '$.path'), json_extract(@p, '$.file_path'), jsonb_remove(jsonb(@p), '$.name', '$.path', '$.file_path')) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, path = excluded.path, file_path = excluded.file_path, properties = excluded.properties;";
             var pId = cmd.Parameters.Add("@i", SqliteType.Text);
             var pKind = cmd.Parameters.Add("@k", SqliteType.Integer);
             var pProps = cmd.Parameters.Add("@p", SqliteType.Text);
@@ -466,7 +467,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
             await using var cmd = _conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText =
-                "INSERT INTO edges (from_id, to_id, kind, properties) SELECT fn.rowid, tn.rowid, @k, jsonb(@p) FROM nodes fn, nodes tn WHERE fn.id = @f AND tn.id = @t ON CONFLICT(from_id, to_id, kind) DO UPDATE SET properties = excluded.properties;";
+                "INSERT INTO edges (from_id, to_id, kind, properties) SELECT fn.nid, tn.nid, @k, jsonb(@p) FROM nodes fn, nodes tn WHERE fn.id = @f AND tn.id = @t ON CONFLICT(from_id, to_id, kind) DO UPDATE SET properties = excluded.properties;";
             var pFrom = cmd.Parameters.Add("@f", SqliteType.Text);
             var pTo = cmd.Parameters.Add("@t", SqliteType.Text);
             var pKind = cmd.Parameters.Add("@k", SqliteType.Integer);
@@ -750,7 +751,7 @@ public partial class SqliteGraphClient : IGraphClient, IDisposable
 
     public async Task<Dictionary<string, int>> GetNodesBreakdownAsync(CancellationToken cancellationToken = default)
     {
-        const string sql = "SELECT ce_node_kind(n.kind) AS kind, count(n.rowid) AS count FROM nodes n GROUP BY n.kind ORDER BY count(n.rowid) DESC;";
+        const string sql = "SELECT ce_node_kind(n.kind) AS kind, count(n.nid) AS count FROM nodes n GROUP BY n.kind ORDER BY count(n.nid) DESC;";
         if (!_isBulkLoading && _readPool.TryRent(out var lease))
         {
             using (lease)

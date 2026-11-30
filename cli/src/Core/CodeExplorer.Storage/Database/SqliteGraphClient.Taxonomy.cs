@@ -38,7 +38,7 @@ public partial class SqliteGraphClient
         "SELECT DISTINCT n.kind, j.key FROM (SELECT kind, properties FROM nodes GROUP BY kind) n, json_each(n.properties) j;";
 
     private const string SelectAllEdgeEndpointsSql =
-        "SELECT DISTINCT fn.kind, e.kind, tn.kind FROM edges e JOIN nodes fn ON fn.rowid = e.from_id JOIN nodes tn ON tn.rowid = e.to_id;";
+        "SELECT DISTINCT fn.kind, e.kind, tn.kind FROM edges e JOIN nodes fn ON fn.nid = e.from_id JOIN nodes tn ON tn.nid = e.to_id;";
 
     private static readonly JsonSerializerOptions CompactTaxonomyJsonOptions = new()
     {
@@ -509,7 +509,7 @@ public partial class SqliteGraphClient
 
         const string observedTriplesSql =
             "SELECT ce_node_kind(n1.kind), ce_rel_kind(e.kind), ce_node_kind(n2.kind), count(*) " +
-            "FROM edges e JOIN nodes n1 ON n1.rowid = e.from_id JOIN nodes n2 ON n2.rowid = e.to_id " +
+            "FROM edges e JOIN nodes n1 ON n1.nid = e.from_id JOIN nodes n2 ON n2.nid = e.to_id " +
             "GROUP BY n1.kind, e.kind, n2.kind";
 
         return await WithSqliteConnectionAsync(async conn =>
@@ -537,10 +537,10 @@ public partial class SqliteGraphClient
         CancellationToken cancellationToken = default)
     {
         var fastEpQuery = $"""
-            SELECT coalesce(json_extract(s.properties, '$.name'), s.id) AS sName, s.id AS sId, COUNT(ep.rowid) AS epCount
+            SELECT coalesce(s.name, s.id) AS sName, s.id AS sId, COUNT(ep.nid) AS epCount
             FROM nodes ep
-            JOIN edges _r0 ON _r0.to_id = ep.rowid AND _r0.kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.Contains)}
-            JOIN nodes s ON s.rowid = _r0.from_id
+            JOIN edges _r0 ON _r0.to_id = ep.nid AND _r0.kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.Contains)}
+            JOIN nodes s ON s.nid = _r0.from_id
             WHERE ep.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Endpoint)}
               AND (s.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Project, NodeKind.Service, NodeKind.App, NodeKind.Worker, NodeKind.CliTool, NodeKind.TestSuite)}))
             GROUP BY sName, sId;

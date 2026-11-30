@@ -71,7 +71,7 @@ public class PostIndexAnalyzerTests
 
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = $"SELECT fn.id, tn.id, json(e.properties) FROM edges e JOIN nodes fn ON e.from_id = fn.rowid JOIN nodes tn ON e.to_id = tn.rowid WHERE e.kind = {GraphKindCodec.EncodeRelKind("TRANSITIVELY_CALLS")};";
+            cmd.CommandText = $"SELECT fn.id, tn.id, json(e.properties) FROM edges e JOIN nodes fn ON e.from_id = fn.nid JOIN nodes tn ON e.to_id = tn.nid WHERE e.kind = {GraphKindCodec.EncodeRelKind("TRANSITIVELY_CALLS")};";
 
             using (var reader = cmd.ExecuteReader())
             {
@@ -100,7 +100,7 @@ public class PostIndexAnalyzerTests
         // 5. Verify ATTRIBUTED_TO in edges table
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = $"SELECT fn.id, tn.id, json(e.properties) FROM edges e JOIN nodes fn ON e.from_id = fn.rowid JOIN nodes tn ON e.to_id = tn.rowid WHERE e.kind = {GraphKindCodec.EncodeRelKind("ATTRIBUTED_TO")};";
+            cmd.CommandText = $"SELECT fn.id, tn.id, json(e.properties) FROM edges e JOIN nodes fn ON e.from_id = fn.nid JOIN nodes tn ON e.to_id = tn.nid WHERE e.kind = {GraphKindCodec.EncodeRelKind("ATTRIBUTED_TO")};";
 
             using (var reader = cmd.ExecuteReader())
             {
@@ -292,7 +292,7 @@ public class PostIndexAnalyzerTests
 
         // Verify dangling edge from legacy project was removed
         cmd.CommandText =
-            "SELECT COUNT(*) FROM edges e LEFT JOIN nodes fn ON e.from_id = fn.rowid LEFT JOIN nodes tn ON e.to_id = tn.rowid WHERE fn.id IS NULL OR tn.id IS NULL OR fn.id = 'ws:project:app:' OR tn.id = 'ws:project:app:'";
+            "SELECT COUNT(*) FROM edges e LEFT JOIN nodes fn ON e.from_id = fn.nid LEFT JOIN nodes tn ON e.to_id = tn.nid WHERE fn.id IS NULL OR tn.id IS NULL OR fn.id = 'ws:project:app:' OR tn.id = 'ws:project:app:'";
         var count = Convert.ToInt64(cmd.ExecuteScalar());
         count.Should().Be(0);
     }

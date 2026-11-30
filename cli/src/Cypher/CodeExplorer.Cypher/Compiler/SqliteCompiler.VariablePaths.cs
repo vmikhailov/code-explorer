@@ -120,7 +120,7 @@ public partial class SqliteCompiler
 
                                 var nbrConds = new List<string>
                                 {
-                                    nodeIsFrom ? "_ae.from_id = _src_anc.rowid" : "_ae.to_id = _src_anc.rowid"
+                                    nodeIsFrom ? "_ae.from_id = _src_anc.nid" : "_ae.to_id = _src_anc.nid"
                                 };
 
                                 if (step.Relationship.RelationshipKinds.Count == 1)
@@ -138,7 +138,7 @@ public partial class SqliteCompiler
 
                                 AddNeighborNodeFilters(nbrNode, nbrVar, conjuncts, nbrConds);
                                 var joinCol = nodeIsFrom ? "_ae.to_id" : "_ae.from_id";
-                                conditions.Add($"EXISTS (SELECT 1 FROM edges _ae JOIN nodes _nbr_anc ON _nbr_anc.rowid = {joinCol} WHERE {string.Join(" AND ", nbrConds.Distinct())})");
+                                conditions.Add($"EXISTS (SELECT 1 FROM edges _ae JOIN nodes _nbr_anc ON _nbr_anc.nid = {joinCol} WHERE {string.Join(" AND ", nbrConds.Distinct())})");
                             }
                         }
 
@@ -201,9 +201,9 @@ public partial class SqliteCompiler
         {
             if (c.StartsWith("EXISTS (", StringComparison.Ordinal))
             {
-                score += c.Contains("json_extract(", StringComparison.Ordinal) ? 50 : 15;
+                score += HasPropertyPredicate(c) ? 50 : 15;
             }
-            else if (c.Contains("json_extract(", StringComparison.Ordinal) || c.Contains(".id =", StringComparison.Ordinal))
+            else if (HasPropertyPredicate(c) || c.Contains(".id =", StringComparison.Ordinal))
             {
                 score += 20;
             }
@@ -214,6 +214,12 @@ public partial class SqliteCompiler
         }
         return score;
     }
+
+    private static bool HasPropertyPredicate(string condition) =>
+        condition.Contains("json_extract(", StringComparison.Ordinal) ||
+        condition.Contains(".name", StringComparison.Ordinal) ||
+        condition.Contains(".path", StringComparison.Ordinal) ||
+        condition.Contains(".file_path", StringComparison.Ordinal);
 
     private static void CollectTopLevelConjuncts(Expression? expr, List<Expression> conjuncts)
     {
@@ -362,7 +368,7 @@ public partial class SqliteCompiler
         var cols = needsPathNodes
             ? "start_id, end_id, depth, path_visited, path_nodes"
             : "start_id, end_id, depth, path_visited";
-        var zeroNodes = needsPathNodes ? ", json_array(rowid) AS path_nodes" : "";
+        var zeroNodes = needsPathNodes ? ", json_array(nid) AS path_nodes" : "";
         var anchorNodes = needsPathNodes ? ", json_array(e.from_id, e.to_id) AS path_nodes" : "";
         var recNodes = needsPathNodes ? ", json_insert(c.path_nodes, '$[#]', e.to_id)" : "";
 
@@ -370,11 +376,11 @@ public partial class SqliteCompiler
         {
             if (activeAnchorFilters.Count > 0)
             {
-                anchorSb.AppendLine($"    SELECT rowid AS start_id, rowid AS end_id, 0 AS depth, '/' || rowid || '/' AS path_visited{zeroNodes} FROM nodes _src_anc WHERE {string.Join(" AND ", activeAnchorFilters)}");
+                anchorSb.AppendLine($"    SELECT nid AS start_id, nid AS end_id, 0 AS depth, '/' || nid || '/' AS path_visited{zeroNodes} FROM nodes _src_anc WHERE {string.Join(" AND ", activeAnchorFilters)}");
             }
             else
             {
-                anchorSb.AppendLine($"    SELECT rowid AS start_id, rowid AS end_id, 0 AS depth, '/' || rowid || '/' AS path_visited{zeroNodes} FROM nodes");
+                anchorSb.AppendLine($"    SELECT nid AS start_id, nid AS end_id, 0 AS depth, '/' || nid || '/' AS path_visited{zeroNodes} FROM nodes");
             }
             anchorSb.AppendLine("    UNION ALL");
         }
@@ -384,7 +390,7 @@ public partial class SqliteCompiler
             var whereClause = activeAnchorFilters.Count > 0
                 ? $"WHERE {string.Join(" AND ", activeAnchorFilters)} AND {edgeWherePred}"
                 : $"WHERE {edgeWherePred}";
-            anchorSb.Append($"    SELECT e.from_id AS start_id, e.to_id AS end_id, 1 AS depth, '/' || e.from_id || '/' || e.to_id || '/' AS path_visited FROM nodes _src_anc CROSS JOIN {edgeSourceTable} ON e.to_id = _src_anc.rowid {whereClause}");
+            anchorSb.Append($"    SELECT e.from_id AS start_id, e.to_id AS end_id, 1 AS depth, '/' || e.from_id || '/' || e.to_id || '/' AS path_visited FROM nodes _src_anc CROSS JOIN {edgeSourceTable} ON e.to_id = _src_anc.nid {whereClause}");
 
             var maxDepthCond = maxDepth.HasValue ? $" AND c.depth < {maxDepth.Value}" : "";
             var recursiveSql = $@"    SELECT e.from_id, c.end_id, c.depth + 1, '/' || e.from_id || c.path_visited
@@ -412,7 +418,7 @@ public partial class SqliteCompiler
             var wherePart = isUndirected
                 ? string.Join(" AND ", activeAnchorFilters)
                 : $"{string.Join(" AND ", activeAnchorFilters)} AND {edgeWherePred}";
-            anchorSb.Append($"    SELECT e.from_id AS start_id, e.to_id AS end_id, 1 AS depth, '/' || e.from_id || '/' || e.to_id || '/' AS path_visited{anchorNodes} FROM nodes _src_anc CROSS JOIN {edgeSourceTable} ON e.from_id = _src_anc.rowid WHERE {wherePart}");
+            anchorSb.Append($"    SELECT e.from_id AS start_id, e.to_id AS end_id, 1 AS depth, '/' || e.from_id || '/' || e.to_id || '/' AS path_visited{anchorNodes} FROM nodes _src_anc CROSS JOIN {edgeSourceTable} ON e.from_id = _src_anc.nid WHERE {wherePart}");
         }
         else
         {
@@ -462,7 +468,7 @@ public partial class SqliteCompiler
 
         if (isShortestPath)
         {
-            conditions.Add($"{rVar}.depth = (SELECT min(depth) FROM {cteName} WHERE start_id = {pVar}.rowid AND end_id = {tVar}.rowid)");
+            conditions.Add($"{rVar}.depth = (SELECT min(depth) FROM {cteName} WHERE start_id = {pVar}.nid AND end_id = {tVar}.nid)");
         }
 
         return conditions;
@@ -487,7 +493,7 @@ public partial class SqliteCompiler
         var tVar = EscapeVar(targetVar);
         var rVar = EscapeVar(relVar);
 
-        AddVarLenHopEndpoints(rel.Direction, isForward: true, rVar, pRowId, $"{tVar}.rowid", relOnConditions, nodeOnConditions);
+        AddVarLenHopEndpoints(rel.Direction, isForward: true, rVar, pRowId, $"{tVar}.nid", relOnConditions, nodeOnConditions);
         FinishVarLenHop(cteName, relVar, rVar, targetVar, targetNode, isOptional, joinKeyword, fromAndJoins, optionalWhereExtra, relOnConditions, nodeOnConditions, forceCrossJoin);
     }
 
@@ -510,7 +516,7 @@ public partial class SqliteCompiler
         var tRowId = GetNodeRowIdSql(targetVar);
         var rVar = EscapeVar(relVar);
 
-        AddVarLenHopEndpoints(rel.Direction, isForward: false, rVar, $"{pVar}.rowid", tRowId, relOnConditions, nodeOnConditions);
+        AddVarLenHopEndpoints(rel.Direction, isForward: false, rVar, $"{pVar}.nid", tRowId, relOnConditions, nodeOnConditions);
         FinishVarLenHop(cteName, relVar, rVar, prevVar, prevNode, isOptional, joinKeyword, fromAndJoins, optionalWhereExtra, relOnConditions, nodeOnConditions, forceCrossJoin);
     }
 
@@ -666,8 +672,8 @@ public partial class SqliteCompiler
                 }
             }
 
-            var prevIdSrc = _nodeRowIdSource.TryGetValue(prevRawVar, out var pSrc) ? pSrc : $"{EscapeVar(prevRawVar)}.rowid";
-            var targetIdSrc = _nodeRowIdSource.TryGetValue(rawTargetVar, out var tSrc) ? tSrc : $"{escTargetVar}.rowid";
+            var prevIdSrc = _nodeRowIdSource.TryGetValue(prevRawVar, out var pSrc) ? pSrc : $"{EscapeVar(prevRawVar)}.nid";
+            var targetIdSrc = _nodeRowIdSource.TryGetValue(rawTargetVar, out var tSrc) ? tSrc : $"{escTargetVar}.nid";
 
             switch (rel.Direction)
             {

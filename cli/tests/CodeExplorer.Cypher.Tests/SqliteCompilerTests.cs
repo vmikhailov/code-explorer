@@ -23,8 +23,12 @@ public class SqliteCompilerTests
 
         cmd.CommandText = @"
             CREATE TABLE nodes (
-                id TEXT PRIMARY KEY,
+                nid INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
                 kind INTEGER NOT NULL,
+                name TEXT,
+                path TEXT,
+                file_path TEXT,
                 properties JSONB NOT NULL
             );
 
@@ -84,7 +88,7 @@ public class SqliteCompilerTests
     {
         using var cmd = _conn.CreateCommand();
 
-        cmd.CommandText = "INSERT INTO nodes (id, kind, properties) VALUES (@id, @kind, jsonb(@props))";
+        cmd.CommandText = "INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES (@id, @kind, json_extract(@props, '$.name'), json_extract(@props, '$.path'), json_extract(@props, '$.file_path'), jsonb_remove(jsonb(@props), '$.name', '$.path', '$.file_path'))";
         cmd.Parameters.AddWithValue("@id", id);
         cmd.Parameters.AddWithValue("@kind", GraphKindCodec.EncodeNodeKind(kind));
         cmd.Parameters.AddWithValue("@props", JsonSerializer.Serialize(props));
@@ -95,7 +99,7 @@ public class SqliteCompilerTests
     {
         using var cmd = _conn.CreateCommand();
 
-        cmd.CommandText = "INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT rowid FROM nodes WHERE id = @from), (SELECT rowid FROM nodes WHERE id = @to), @kind, jsonb(@props))";
+        cmd.CommandText = "INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT nid FROM nodes WHERE id = @from), (SELECT nid FROM nodes WHERE id = @to), @kind, jsonb(@props))";
         cmd.Parameters.AddWithValue("@from", fromId);
         cmd.Parameters.AddWithValue("@to", toId);
         cmd.Parameters.AddWithValue("@kind", GraphKindCodec.EncodeRelKind(kind));
@@ -251,7 +255,7 @@ public class SqliteCompilerTests
         var compiled = SqliteCompiler.Compile(ast);
 
         // Verify the condition was placed into the LEFT JOIN ON clause, not dropped
-        compiled.Sql.Should().Contain($"LEFT JOIN nodes ep ON 1=1 AND ep.kind = {GraphKindCodec.EncodeNodeKind("Endpoint")} AND (json_extract(ep.properties, '$.path') = json_extract(f.properties, '$.path'))");
+        compiled.Sql.Should().Contain($"LEFT JOIN nodes ep ON 1=1 AND ep.kind = {GraphKindCodec.EncodeNodeKind("Endpoint")} AND (ep.path = f.path)");
 
         var rows = ExecuteCypher(cypher);
 
@@ -284,7 +288,7 @@ public class SqliteCompilerTests
         var compiled = SqliteCompiler.Compile(ast);
 
         // Verify the list comprehension was collapsed to an equality join in the ON clause
-        compiled.Sql.Should().Contain($"LEFT JOIN nodes es ON 1=1 AND es.kind = {GraphKindCodec.EncodeNodeKind("ExternalService")} AND (json_extract(es.properties, '$.file_path') = json_extract(f.properties, '$.path'))");
+        compiled.Sql.Should().Contain($"LEFT JOIN nodes es ON 1=1 AND es.kind = {GraphKindCodec.EncodeNodeKind("ExternalService")} AND (es.file_path = f.path)");
 
         var rows = ExecuteCypher(cypher);
 
@@ -532,7 +536,7 @@ public class SqliteCompilerTests
         using var cmd = _conn.CreateCommand();
 
         cmd.CommandText =
-            $"INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT rowid FROM nodes WHERE id = 'fn:process'), (SELECT rowid FROM nodes WHERE id = 'fn:notify'), {GraphKindCodec.EncodeRelKind("TRIGGERS")}, '{{\"via\":\"rabbitmq\",\"call_chain\":\"process->notify\"}}')";
+            $"INSERT INTO edges (from_id, to_id, kind, properties) VALUES ((SELECT nid FROM nodes WHERE id = 'fn:process'), (SELECT nid FROM nodes WHERE id = 'fn:notify'), {GraphKindCodec.EncodeRelKind("TRIGGERS")}, '{{\"via\":\"rabbitmq\",\"call_chain\":\"process->notify\"}}')";
         cmd.ExecuteNonQuery();
 
         // 1. Direct access to relationship properties: r.via, r.call_chain
@@ -684,8 +688,8 @@ public class SqliteCompilerTests
         var ast = CypherQueryParser.Parse(cypher);
         var compiled = SqliteCompiler.Compile(ast);
 
-        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.from_id = _src_anc.rowid");
-        compiled.Sql.Should().Contain("json_extract(_src_anc.properties, '$.name')");
+        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.from_id = _src_anc.nid");
+        compiled.Sql.Should().Contain("_src_anc.name");
 
         var rows = ExecuteCypher(cypher);
         rows.Should().HaveCount(2);
@@ -705,8 +709,8 @@ public class SqliteCompilerTests
         var ast = CypherQueryParser.Parse(cypher);
         var compiled = SqliteCompiler.Compile(ast);
 
-        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.to_id = _src_anc.rowid");
-        compiled.Sql.Should().Contain("json_extract(_src_anc.properties, '$.name')");
+        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.to_id = _src_anc.nid");
+        compiled.Sql.Should().Contain("_src_anc.name");
 
         var rows = ExecuteCypher(cypher);
         rows.Should().HaveCount(2);
@@ -1063,8 +1067,8 @@ public class SqliteCompilerTests
         var compiled = SqliteCompiler.Compile(ast);
 
         // It should traverse forward from start_id, not walk backwards from end_id
-        compiled.Sql.Should().NotContain("FROM nodes _src_anc CROSS JOIN edges e ON e.to_id = _src_anc.rowid");
-        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.from_id = _src_anc.rowid");
+        compiled.Sql.Should().NotContain("FROM nodes _src_anc CROSS JOIN edges e ON e.to_id = _src_anc.nid");
+        compiled.Sql.Should().Contain("FROM nodes _src_anc CROSS JOIN edges e ON e.from_id = _src_anc.nid");
     }
 
     [Test]

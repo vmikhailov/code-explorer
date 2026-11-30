@@ -113,7 +113,7 @@ public partial class SqliteGraphClient
         }
 
         var edgeQuery =
-            $"SELECT fn.id AS source, tn.id AS target, e.kind AS kind, e.properties FROM edges e JOIN nodes fn ON fn.rowid = e.from_id JOIN nodes tn ON tn.rowid = e.to_id WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.UsesDb, RelationshipKind.Configures, RelationshipKind.DependsOn, RelationshipKind.ServiceCall, RelationshipKind.IntegratesWith, RelationshipKind.CallsEndpoint, RelationshipKind.PublishesTo, RelationshipKind.Triggers, RelationshipKind.SubscribesTo, RelationshipKind.Library)})";
+            $"SELECT fn.id AS source, tn.id AS target, e.kind AS kind, e.properties FROM edges e JOIN nodes fn ON fn.nid = e.from_id JOIN nodes tn ON tn.nid = e.to_id WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.UsesDb, RelationshipKind.Configures, RelationshipKind.DependsOn, RelationshipKind.ServiceCall, RelationshipKind.IntegratesWith, RelationshipKind.CallsEndpoint, RelationshipKind.PublishesTo, RelationshipKind.Triggers, RelationshipKind.SubscribesTo, RelationshipKind.Library)})";
         var edgesRes = await ExecuteCypherAsync(edgeQuery, null, cancellationToken);
         var edges = new List<MacroEdgeSnapshot>(edgesRes.Rows.Count);
 
@@ -173,7 +173,7 @@ public partial class SqliteGraphClient
             for (var j = 0; j < chunk.Count; j++)
             {
                 var u = chunk[j];
-                sb.AppendLine($"UPDATE OR IGNORE edges SET kind = @k{j}, properties = jsonb(@p{j}) WHERE from_id = (SELECT rowid FROM nodes WHERE id = @s{j}) AND to_id = (SELECT rowid FROM nodes WHERE id = @t{j}) AND kind = @rk{j};");
+                sb.AppendLine($"UPDATE OR IGNORE edges SET kind = @k{j}, properties = jsonb(@p{j}) WHERE from_id = (SELECT nid FROM nodes WHERE id = @s{j}) AND to_id = (SELECT nid FROM nodes WHERE id = @t{j}) AND kind = @rk{j};");
                 paramDict[$"k{j}"] = (int)u.NormalizedKind;
                 paramDict[$"p{j}"] = u.PropsJson;
                 paramDict[$"s{j}"] = u.Source;
@@ -210,7 +210,7 @@ public partial class SqliteGraphClient
         var projsRows = await QueryAsync<(string Id, string Name, string? Path)>(projQuery, null, cancellationToken);
 
         const string epQuery =
-            "MATCH (ep:Endpoint) RETURN ep.id AS id, ep.name AS name, json_extract(ep.properties, '$.route_template') AS route, json_extract(ep.properties, '$.http_method') AS method, json_extract(ep.properties, '$.path') AS path";
+            "MATCH (ep:Endpoint) RETURN ep.id AS id, ep.name AS name, json_extract(ep.properties, '$.route_template') AS route, json_extract(ep.properties, '$.http_method') AS method, ep.path AS path";
         var epRows = await QueryAsync<(string Id, string Name, string Route, string Method, string Path)>(epQuery, null, cancellationToken);
         var endpoints = epRows.Select(e => new EndpointCandidateSnapshot(e.Id, e.Name, e.Route, e.Method, e.Path)).ToList();
 
@@ -219,7 +219,7 @@ public partial class SqliteGraphClient
         var servicesCallingEndpoints = new HashSet<string>(callsEpIds.Where(id => !string.IsNullOrEmpty(id)), StringComparer.OrdinalIgnoreCase);
 
         const string extQuery =
-            "MATCH (es:ExternalService) RETURN es.id AS id, es.name AS name, json_extract(es.properties, '$.domain_or_service') AS domain, json_extract(es.properties, '$.path') AS path, json_extract(es.properties, '$.inferred_from_path') AS inferred_from_path, json_extract(es.properties, '$.is_relative_path') AS is_relative_path, json_extract(es.properties, '$.is_external') AS is_ext, json_extract(es.properties, '$.inferred_from_identifier') AS inferred_from_ident";
+            "MATCH (es:ExternalService) RETURN es.id AS id, es.name AS name, json_extract(es.properties, '$.domain_or_service') AS domain, es.path AS path, json_extract(es.properties, '$.inferred_from_path') AS inferred_from_path, json_extract(es.properties, '$.is_relative_path') AS is_relative_path, json_extract(es.properties, '$.is_external') AS is_ext, json_extract(es.properties, '$.inferred_from_identifier') AS inferred_from_ident";
         var extRes = await ExecuteCypherAsync(extQuery, null, cancellationToken);
         var externalServices = new List<ExternalServiceCandidateSnapshot>(extRes.Rows.Count);
 
@@ -298,7 +298,7 @@ public partial class SqliteGraphClient
             }));
 
             var sql =
-                $"DELETE FROM edges WHERE from_id IN (SELECT rowid FROM nodes WHERE id IN ({inParams})); DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE id IN ({inParams})); DELETE FROM nodes WHERE id IN ({inParams});";
+                $"DELETE FROM edges WHERE from_id IN (SELECT nid FROM nodes WHERE id IN ({inParams})); DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE id IN ({inParams})); DELETE FROM nodes WHERE id IN ({inParams});";
             await ExecuteWriteAsync(sql, paramDict, cancellationToken);
         }
     }
@@ -337,21 +337,21 @@ public partial class SqliteGraphClient
 
         await ExecuteWriteAsync($"""
             DELETE FROM edges WHERE from_id IN (
-                SELECT p1.rowid FROM nodes p1
+                SELECT p1.nid FROM nodes p1
                 WHERE p1.kind = {projKindId} AND (p1.id LIKE '%:project:%' OR p1.id LIKE '%:project')
                 AND EXISTS (
                     SELECT 1 FROM nodes p2
                     WHERE p2.kind = {projKindId} AND p2.id LIKE '%:p:%'
-                    AND json_extract(p2.properties, '$.path') = json_extract(p1.properties, '$.path')
+                    AND p2.path = p1.path
                 )
             );
             DELETE FROM edges WHERE to_id IN (
-                SELECT p1.rowid FROM nodes p1
+                SELECT p1.nid FROM nodes p1
                 WHERE p1.kind = {projKindId} AND (p1.id LIKE '%:project:%' OR p1.id LIKE '%:project')
                 AND EXISTS (
                     SELECT 1 FROM nodes p2
                     WHERE p2.kind = {projKindId} AND p2.id LIKE '%:p:%'
-                    AND json_extract(p2.properties, '$.path') = json_extract(p1.properties, '$.path')
+                    AND p2.path = p1.path
                 )
             );
             DELETE FROM nodes
@@ -359,13 +359,13 @@ public partial class SqliteGraphClient
             AND EXISTS (
                 SELECT 1 FROM nodes p2
                 WHERE p2.kind = {projKindId} AND p2.id LIKE '%:p:%'
-                AND json_extract(p2.properties, '$.path') = json_extract(nodes.properties, '$.path')
+                AND p2.path = nodes.path
             );
             DELETE FROM edges WHERE from_id IN (
-                SELECT rowid FROM nodes WHERE kind IN ({projSemSynKindsSql}) AND id LIKE '%:project:%'
+                SELECT nid FROM nodes WHERE kind IN ({projSemSynKindsSql}) AND id LIKE '%:project:%'
             );
             DELETE FROM edges WHERE to_id IN (
-                SELECT rowid FROM nodes WHERE kind IN ({projSemSynKindsSql}) AND id LIKE '%:project:%'
+                SELECT nid FROM nodes WHERE kind IN ({projSemSynKindsSql}) AND id LIKE '%:project:%'
             );
             DELETE FROM nodes WHERE kind IN ({projSemSynKindsSql}) AND id LIKE '%:project:%';
             """, null, cancellationToken);
@@ -464,7 +464,7 @@ public partial class SqliteGraphClient
     public async Task<List<Relationship>> LoadDatabaseCandidateRelationshipsAsync(CancellationToken cancellationToken = default)
     {
         var relEdgesQuery =
-            $"SELECT fn.id AS from_id, tn.id AS to_id, ce_rel_kind(e.kind) AS kind, e.properties FROM edges e JOIN nodes fn ON fn.rowid = e.from_id JOIN nodes tn ON tn.rowid = e.to_id WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.UsesDb, RelationshipKind.Configures, RelationshipKind.DependsOn, RelationshipKind.ReadsFrom, RelationshipKind.WritesTo, RelationshipKind.ImplementedBy, RelationshipKind.Deploys, RelationshipKind.AccessedBy, RelationshipKind.QueriedBy, RelationshipKind.DeclaredIn)})";
+            $"SELECT fn.id AS from_id, tn.id AS to_id, ce_rel_kind(e.kind) AS kind, e.properties FROM edges e JOIN nodes fn ON fn.nid = e.from_id JOIN nodes tn ON tn.nid = e.to_id WHERE e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.UsesDb, RelationshipKind.Configures, RelationshipKind.DependsOn, RelationshipKind.ReadsFrom, RelationshipKind.WritesTo, RelationshipKind.ImplementedBy, RelationshipKind.Deploys, RelationshipKind.AccessedBy, RelationshipKind.QueriedBy, RelationshipKind.DeclaredIn)})";
         return await QueryAsync<Relationship>(relEdgesQuery, null, cancellationToken);
     }
 
@@ -498,7 +498,7 @@ public partial class SqliteGraphClient
         }
 
         await ExecuteWriteAsync(
-            $"DELETE FROM edges WHERE kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.UsesDb)} AND from_id IN (SELECT rowid FROM nodes WHERE id LIKE '%:p:%' OR id LIKE '%:project:%' OR id LIKE '%:svc:%' OR id LIKE '%:app:%' OR id LIKE '%:wrk:%' OR id LIKE '%:lib:%');",
+            $"DELETE FROM edges WHERE kind = {GraphKindCodec.EncodeRelKind(RelationshipKind.UsesDb)} AND from_id IN (SELECT nid FROM nodes WHERE id LIKE '%:p:%' OR id LIKE '%:project:%' OR id LIKE '%:svc:%' OR id LIKE '%:app:%' OR id LIKE '%:wrk:%' OR id LIKE '%:lib:%');",
             null, cancellationToken);
 
         if (relationshipsToUpload.Count > 0)
@@ -509,7 +509,7 @@ public partial class SqliteGraphClient
         foreach (var remap in domainRemaps)
         {
             await ExecuteWriteAsync(
-                "UPDATE OR IGNORE edges SET to_id = (SELECT rowid FROM nodes WHERE id = @winnerId) WHERE to_id = (SELECT rowid FROM nodes WHERE id = @loserId) AND from_id IN (SELECT rowid FROM nodes WHERE id LIKE @pIdPrefix);",
+                "UPDATE OR IGNORE edges SET to_id = (SELECT nid FROM nodes WHERE id = @winnerId) WHERE to_id = (SELECT nid FROM nodes WHERE id = @loserId) AND from_id IN (SELECT nid FROM nodes WHERE id LIKE @pIdPrefix);",
                 new { winnerId = remap.WinnerId, loserId = remap.LoserId, pIdPrefix = remap.Prefix },
                 cancellationToken);
         }
@@ -559,17 +559,17 @@ public partial class SqliteGraphClient
             if (!string.Equals(rawId, canonicalId, StringComparison.Ordinal))
             {
                 await ExecuteWriteAsync("""
-                    UPDATE OR IGNORE edges SET to_id = (SELECT rowid FROM nodes WHERE id = @canonicalId) WHERE to_id = (SELECT rowid FROM nodes WHERE id = @rawId);
-                    DELETE FROM edges WHERE to_id = (SELECT rowid FROM nodes WHERE id = @rawId);
-                    UPDATE OR IGNORE edges SET from_id = (SELECT rowid FROM nodes WHERE id = @canonicalId) WHERE from_id = (SELECT rowid FROM nodes WHERE id = @rawId);
-                    DELETE FROM edges WHERE from_id = (SELECT rowid FROM nodes WHERE id = @rawId);
+                    UPDATE OR IGNORE edges SET to_id = (SELECT nid FROM nodes WHERE id = @canonicalId) WHERE to_id = (SELECT nid FROM nodes WHERE id = @rawId);
+                    DELETE FROM edges WHERE to_id = (SELECT nid FROM nodes WHERE id = @rawId);
+                    UPDATE OR IGNORE edges SET from_id = (SELECT nid FROM nodes WHERE id = @canonicalId) WHERE from_id = (SELECT nid FROM nodes WHERE id = @rawId);
+                    DELETE FROM edges WHERE from_id = (SELECT nid FROM nodes WHERE id = @rawId);
                     DELETE FROM nodes WHERE id = @rawId;
                     """, new { canonicalId, rawId }, cancellationToken);
             }
         }
 
         await ExecuteWriteAsync(
-            $"DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE kind = {dbKindId}) AND kind = {containsRelId} AND from_id NOT IN (SELECT rowid FROM nodes WHERE id LIKE '%semantic_structure%');",
+            $"DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE kind = {dbKindId}) AND kind = {containsRelId} AND from_id NOT IN (SELECT nid FROM nodes WHERE id LIKE '%semantic_structure%');",
             null, cancellationToken);
 
         var validIds = canonicalDatabases.Select(c => c.Id).ToList();
@@ -580,38 +580,38 @@ public partial class SqliteGraphClient
             for (var i = 0; i < validIds.Count; i++) paramDict[$"p{i}"] = validIds[i];
 
             await ExecuteWriteAsync(
-                $"DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders})); DELETE FROM edges WHERE from_id IN (SELECT rowid FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders})); DELETE FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders});",
+                $"DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders})); DELETE FROM edges WHERE from_id IN (SELECT nid FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders})); DELETE FROM nodes WHERE kind = {dbKindId} AND id NOT IN ({placeholders});",
                 paramDict, cancellationToken);
 
             await ExecuteWriteAsync(
-                $"DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders})); DELETE FROM edges WHERE from_id IN (SELECT rowid FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders})); DELETE FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders});",
+                $"DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders})); DELETE FROM edges WHERE from_id IN (SELECT nid FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders})); DELETE FROM nodes WHERE kind = {dbSchemaKindId} AND coalesce(json_extract(properties, '$.database_id'), '') NOT IN ({placeholders});",
                 paramDict, cancellationToken);
         }
         else
         {
             await ExecuteWriteAsync(
-                $"DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId})); DELETE FROM edges WHERE from_id IN (SELECT rowid FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId})); DELETE FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId});",
+                $"DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId})); DELETE FROM edges WHERE from_id IN (SELECT nid FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId})); DELETE FROM nodes WHERE kind IN ({dbKindId}, {dbSchemaKindId});",
                 null, cancellationToken);
         }
 
         // Reroute any direct Database -[:CONTAINS]-> Table/Procedure edges onto the Database's DbSchema node
         await ExecuteWriteAsync($"""
             INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties)
-            SELECT sch.rowid, e.to_id, {containsRelId}, e.properties
+            SELECT sch.nid, e.to_id, {containsRelId}, e.properties
             FROM edges e
-            JOIN nodes dbn ON e.from_id = dbn.rowid AND dbn.kind = {dbKindId}
-            JOIN nodes tbl ON e.to_id = tbl.rowid AND tbl.kind IN ({tableKindId}, {procKindId})
-            JOIN edges es ON es.from_id = dbn.rowid AND es.kind = {containsRelId}
-            JOIN nodes sch ON es.to_id = sch.rowid AND sch.kind = {dbSchemaKindId}
+            JOIN nodes dbn ON e.from_id = dbn.nid AND dbn.kind = {dbKindId}
+            JOIN nodes tbl ON e.to_id = tbl.nid AND tbl.kind IN ({tableKindId}, {procKindId})
+            JOIN edges es ON es.from_id = dbn.nid AND es.kind = {containsRelId}
+            JOIN nodes sch ON es.to_id = sch.nid AND sch.kind = {dbSchemaKindId}
             WHERE e.kind = {containsRelId};
 
             DELETE FROM edges
             WHERE kind = {containsRelId}
-              AND from_id IN (SELECT rowid FROM nodes WHERE kind = {dbKindId})
-              AND to_id IN (SELECT rowid FROM nodes WHERE kind IN ({tableKindId}, {procKindId}))
+              AND from_id IN (SELECT nid FROM nodes WHERE kind = {dbKindId})
+              AND to_id IN (SELECT nid FROM nodes WHERE kind IN ({tableKindId}, {procKindId}))
               AND EXISTS (
                   SELECT 1 FROM edges es
-                  JOIN nodes sch ON es.to_id = sch.rowid AND sch.kind = {dbSchemaKindId}
+                  JOIN nodes sch ON es.to_id = sch.nid AND sch.kind = {dbSchemaKindId}
                   WHERE es.from_id = edges.from_id AND es.kind = {containsRelId}
               );
             """, null, cancellationToken);
@@ -619,7 +619,7 @@ public partial class SqliteGraphClient
         if (propagateChildSchemaProperties)
         {
             await ExecuteWriteAsync(
-                $"DELETE FROM edges WHERE to_id IN (SELECT rowid FROM nodes WHERE kind = {tableKindId} AND json_extract(properties, '$.name') LIKE '% %'); DELETE FROM edges WHERE from_id IN (SELECT rowid FROM nodes WHERE kind = {tableKindId} AND json_extract(properties, '$.name') LIKE '% %'); DELETE FROM nodes WHERE kind = {tableKindId} AND json_extract(properties, '$.name') LIKE '% %';",
+                $"DELETE FROM edges WHERE to_id IN (SELECT nid FROM nodes WHERE kind = {tableKindId} AND name LIKE '% %'); DELETE FROM edges WHERE from_id IN (SELECT nid FROM nodes WHERE kind = {tableKindId} AND name LIKE '% %'); DELETE FROM nodes WHERE kind = {tableKindId} AND name LIKE '% %';",
                 null, cancellationToken);
         }
 
@@ -657,22 +657,22 @@ public partial class SqliteGraphClient
             await ExecuteWriteAsync($"""
                 INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties)
                 SELECT COALESCE(
-                    (SELECT sch.rowid FROM edges es JOIN nodes sch ON es.to_id = sch.rowid AND sch.kind = {dbSchemaKindId} WHERE es.from_id = dbn.rowid AND es.kind = {containsRelId} LIMIT 1),
-                    dbn.rowid
-                ), t.rowid, {containsRelId}, jsonb(json_object())
+                    (SELECT sch.nid FROM edges es JOIN nodes sch ON es.to_id = sch.nid AND sch.kind = {dbSchemaKindId} WHERE es.from_id = dbn.nid AND es.kind = {containsRelId} LIMIT 1),
+                    dbn.nid
+                ), t.nid, {containsRelId}, jsonb(json_object())
                 FROM nodes t, nodes dbn
                 WHERE dbn.id = @dbId
                   AND t.kind = {tableKindId}
                   AND (
-                      instr(replace(lower(coalesce(json_extract(t.properties, '$.path'), '')), '\', '/'), '/' || lower(@cleanDbName) || '/') > 0
-                      OR instr(replace(lower(coalesce(json_extract(t.properties, '$.path'), '')), '\', '/'), '/' || lower(@cleanDbName) || '-') > 0
-                      OR instr(replace(lower(coalesce(json_extract(t.properties, '$.path'), '')), '\', '/'), '/' || lower(@cleanDbName) || '_') > 0
+                      instr(replace(lower(coalesce(t.path, '')), '\', '/'), '/' || lower(@cleanDbName) || '/') > 0
+                      OR instr(replace(lower(coalesce(t.path, '')), '\', '/'), '/' || lower(@cleanDbName) || '-') > 0
+                      OR instr(replace(lower(coalesce(t.path, '')), '\', '/'), '/' || lower(@cleanDbName) || '_') > 0
                       OR instr(lower(t.id), lower(@cleanDbName)) > 0
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM edges e
-                      JOIN nodes d ON e.from_id = d.rowid
-                      WHERE e.to_id = t.rowid AND e.kind = {containsRelId} AND d.kind IN ({dbDataSetKindsSql})
+                      JOIN nodes d ON e.from_id = d.nid
+                      WHERE e.to_id = t.nid AND e.kind = {containsRelId} AND d.kind IN ({dbDataSetKindsSql})
                   );
                 """,
                 new { dbId = dbInfo.Id, cleanDbName, dbKey }, cancellationToken);
@@ -682,31 +682,31 @@ public partial class SqliteGraphClient
         await ExecuteWriteAsync($"""
             INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties)
             SELECT COALESCE(
-                (SELECT sch.rowid FROM edges es JOIN nodes sch ON es.to_id = sch.rowid AND sch.kind = {dbSchemaKindId} WHERE es.from_id = dbn.rowid AND es.kind = {containsRelId} LIMIT 1),
-                dbn.rowid
-            ), t.rowid, {containsRelId}, jsonb(json_object())
+                (SELECT sch.nid FROM edges es JOIN nodes sch ON es.to_id = sch.nid AND sch.kind = {dbSchemaKindId} WHERE es.from_id = dbn.nid AND es.kind = {containsRelId} LIMIT 1),
+                dbn.nid
+            ), t.nid, {containsRelId}, jsonb(json_object())
             FROM nodes t, nodes dbn
             WHERE dbn.id = @primaryCanonicalId
               AND t.kind = {tableKindId}
               AND NOT EXISTS (
                   SELECT 1 FROM edges e
-                  JOIN nodes d ON e.from_id = d.rowid
-                  WHERE e.to_id = t.rowid AND e.kind = {containsRelId} AND d.kind IN ({dbDataSetKindsSql})
+                  JOIN nodes d ON e.from_id = d.nid
+                  WHERE e.to_id = t.nid AND e.kind = {containsRelId} AND d.kind IN ({dbDataSetKindsSql})
               );
             """,
             new { primaryCanonicalId }, cancellationToken);
 
         await ExecuteWriteAsync($"""
             INSERT OR IGNORE INTO edges (from_id, to_id, kind, properties)
-            SELECT p.rowid, t.rowid, {definesRelId}, jsonb(json_object())
+            SELECT p.nid, t.nid, {definesRelId}, jsonb(json_object())
             FROM nodes t
-            JOIN edges e1 ON e1.to_id = t.rowid AND e1.kind = {containsRelId}
-            JOIN nodes f ON e1.from_id = f.rowid AND f.kind = {fileKindId}
-            JOIN edges e2 ON e2.to_id = f.rowid AND e2.kind = {containsRelId}
-            JOIN nodes p ON e2.from_id = p.rowid AND p.kind = {projKindId}
+            JOIN edges e1 ON e1.to_id = t.nid AND e1.kind = {containsRelId}
+            JOIN nodes f ON e1.from_id = f.nid AND f.kind = {fileKindId}
+            JOIN edges e2 ON e2.to_id = f.nid AND e2.kind = {containsRelId}
+            JOIN nodes p ON e2.from_id = p.nid AND p.kind = {projKindId}
             WHERE t.kind = {tableKindId}
               AND NOT EXISTS (
-                SELECT 1 FROM edges ep WHERE ep.from_id = p.rowid AND ep.to_id = t.rowid AND ep.kind = {definesRelId}
+                SELECT 1 FROM edges ep WHERE ep.from_id = p.nid AND ep.to_id = t.nid AND ep.kind = {definesRelId}
             );
             """,
             null, cancellationToken);
@@ -729,9 +729,9 @@ public partial class SqliteGraphClient
 
             await ExecuteWriteAsync($"""
                 UPDATE nodes
-                SET properties = jsonb_set(COALESCE(NULLIF(properties, ''), jsonb(json_object())), '$.engine', @engineToUse, '$.schema', COALESCE(json_extract(properties, '$.name'), @sch))
-                WHERE rowid IN (
-                    SELECT e.to_id FROM edges e JOIN nodes cn ON cn.rowid = e.from_id WHERE cn.id = @canonicalId AND e.kind = {containsRelId}
+                SET properties = jsonb_set(COALESCE(NULLIF(properties, ''), jsonb(json_object())), '$.engine', @engineToUse, '$.schema', COALESCE(name, @sch))
+                WHERE nid IN (
+                    SELECT e.to_id FROM edges e JOIN nodes cn ON cn.nid = e.from_id WHERE cn.id = @canonicalId AND e.kind = {containsRelId}
                 ) AND kind IN ({dataSetKindId}, {dbSchemaKindId});
                 """,
                 new { canonicalId = dbInfo.Id, engineToUse, sch }, cancellationToken);
@@ -739,8 +739,8 @@ public partial class SqliteGraphClient
             await ExecuteWriteAsync($"""
                 UPDATE nodes
                 SET properties = jsonb_set(COALESCE(NULLIF(properties, ''), jsonb(json_object())), '$.engine', @engineToUse, '$.schema', @sch)
-                WHERE rowid IN (
-                    SELECT e.to_id FROM edges e JOIN nodes cn ON cn.rowid = e.from_id WHERE cn.id = @canonicalId AND e.kind = {containsRelId}
+                WHERE nid IN (
+                    SELECT e.to_id FROM edges e JOIN nodes cn ON cn.nid = e.from_id WHERE cn.id = @canonicalId AND e.kind = {containsRelId}
                 ) AND kind = {tableKindId};
                 """,
                 new { canonicalId = dbInfo.Id, engineToUse, sch }, cancellationToken);
@@ -749,11 +749,11 @@ public partial class SqliteGraphClient
                 UPDATE nodes
                 SET properties = jsonb_set(COALESCE(NULLIF(properties, ''), jsonb(json_object())),
                     '$.engine', @engineToUse,
-                    '$.schema', COALESCE((SELECT json_extract(ds.properties, '$.name') FROM nodes ds JOIN edges e2 ON ds.rowid = e2.from_id WHERE e2.to_id = nodes.rowid AND e2.kind = {containsRelId} AND ds.kind IN ({dataSetKindId}, {dbSchemaKindId}) LIMIT 1), @sch)
+                    '$.schema', COALESCE((SELECT ds.name FROM nodes ds JOIN edges e2 ON ds.nid = e2.from_id WHERE e2.to_id = nodes.nid AND e2.kind = {containsRelId} AND ds.kind IN ({dataSetKindId}, {dbSchemaKindId}) LIMIT 1), @sch)
                 )
-                WHERE rowid IN (
+                WHERE nid IN (
                     SELECT e2.to_id FROM edges e1
-                    JOIN nodes cn ON cn.rowid = e1.from_id
+                    JOIN nodes cn ON cn.nid = e1.from_id
                     JOIN edges e2 ON e1.to_id = e2.from_id AND e2.kind = {containsRelId}
                     WHERE cn.id = @canonicalId AND e1.kind = {containsRelId}
                 ) AND kind = {tableKindId};

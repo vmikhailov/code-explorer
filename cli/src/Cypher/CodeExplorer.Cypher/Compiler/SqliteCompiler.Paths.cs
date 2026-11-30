@@ -267,7 +267,7 @@ public partial class SqliteCompiler
             var hVar = path.Head.Variable ?? $"_n{_varIndex++}";
             var hEsc = EscapeVar(hVar);
             _declaredNodes.Add(hVar);
-            List<string> hConds = [$"{hEsc}.rowid = {rEsc}.{headFk}"];
+            List<string> hConds = [$"{hEsc}.nid = {rEsc}.{headFk}"];
             AddNodeFiltersToConditions(path.Head, hVar, hConds);
             fromAndJoins.AppendLine();
             fromAndJoins.Append($"JOIN nodes {hEsc} ON {string.Join(AndSeparator, hConds)}");
@@ -278,7 +278,7 @@ public partial class SqliteCompiler
             var tVar = elem.Target.Variable ?? $"_n{_varIndex++}";
             var tEsc = EscapeVar(tVar);
             _declaredNodes.Add(tVar);
-            List<string> tConds = [$"{tEsc}.rowid = {rEsc}.{tgtFk}"];
+            List<string> tConds = [$"{tEsc}.nid = {rEsc}.{tgtFk}"];
             AddNodeFiltersToConditions(elem.Target, tVar, tConds);
             fromAndJoins.AppendLine();
             fromAndJoins.Append($"JOIN nodes {tEsc} ON {string.Join(AndSeparator, tConds)}");
@@ -511,8 +511,8 @@ public partial class SqliteCompiler
         List<string> nodeOnConditions,
         string? prevVar = null)
     {
-        var fixedRowId = prevVar != null ? GetNodeRowIdSql(prevVar) : $"{pVar}.rowid";
-        AddSingleHopEndpoints(rel.Direction, isForward: true, rVar, fixedRowId, $"{tVar}.rowid", relOnConditions, nodeOnConditions);
+        var fixedRowId = prevVar != null ? GetNodeRowIdSql(prevVar) : $"{pVar}.nid";
+        AddSingleHopEndpoints(rel.Direction, isForward: true, rVar, fixedRowId, $"{tVar}.nid", relOnConditions, nodeOnConditions);
         FinishSingleHop(rel, relVar, rVar, targetVar, targetNode, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra, relOnConditions, nodeOnConditions);
     }
 
@@ -533,8 +533,8 @@ public partial class SqliteCompiler
         List<string> nodeOnConditions,
         string? targetVar = null)
     {
-        var fixedRowId = targetVar != null ? GetNodeRowIdSql(targetVar) : $"{tVar}.rowid";
-        AddSingleHopEndpoints(rel.Direction, isForward: false, rVar, fixedRowId, $"{pVar}.rowid", relOnConditions, nodeOnConditions);
+        var fixedRowId = targetVar != null ? GetNodeRowIdSql(targetVar) : $"{tVar}.nid";
+        AddSingleHopEndpoints(rel.Direction, isForward: false, rVar, fixedRowId, $"{pVar}.nid", relOnConditions, nodeOnConditions);
         FinishSingleHop(rel, relVar, rVar, prevVar, prevNode, isOptional, joinKeyword, fromAndJoins, mainWhereConditions, optionalWhereExtra, relOnConditions, nodeOnConditions);
     }
 
@@ -726,7 +726,9 @@ public partial class SqliteCompiler
             }
             else
             {
-                conditions.Add($"json_extract({nVar}.properties, '$.{k}') = {VisitExpression(v)}");
+                conditions.Add(IsPromotedNodeProperty(k)
+                    ? $"{nVar}.{k.ToLowerInvariant()} = {VisitExpression(v)}"
+                    : $"json_extract({nVar}.properties, '$.{k}') = {VisitExpression(v)}");
             }
         }
     }

@@ -45,11 +45,11 @@ public partial class SqliteGraphClient
             cmd.Parameters.AddWithValue("@widPrefix", widPrefix);
 
             cmd.CommandText = $"""
-                               SELECT n.id, n.kind, json_extract(n.properties, '$.name') AS name, n.rowid
+                               SELECT n.id, n.kind, n.name AS name, n.nid
                                FROM temp_target_names t
-                               JOIN nodes n ON json_extract(n.properties, '$.name') = t.val
+                               JOIN nodes n ON n.name = t.val
                                WHERE n.kind IN ({GraphKindCodec.NodeKindsInSql(NodeKind.Type, NodeKind.Function, NodeKind.Procedure, NodeKind.Table, NodeKind.EntryPoint, NodeKind.Endpoint)}) AND (length(@widPrefix) = 0 OR n.id LIKE @widPrefix || '%')
-                               UNION ALL SELECT n.id, n.kind, json_extract(n.properties, '$.name') AS name, n.rowid FROM nodes n WHERE n.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Table)} AND (length(@widPrefix) = 0 OR n.id LIKE @widPrefix || '%');
+                               UNION ALL SELECT n.id, n.kind, n.name AS name, n.nid FROM nodes n WHERE n.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Table)} AND (length(@widPrefix) = 0 OR n.id LIKE @widPrefix || '%');
                                """;
 
             var functionNodes = new List<(long RowId, string Id, string Name)>();
@@ -96,10 +96,10 @@ public partial class SqliteGraphClient
                 fnCmd.CommandTimeout = CommandTimeoutSeconds;
                 fnCmd.Parameters.AddWithValue("@fnIdsJson", fnIdsJson);
                 fnCmd.CommandText = $"""
-                                     SELECT e.to_id, json_extract(p.properties, '$.name') AS parent_name
+                                     SELECT e.to_id, p.name AS parent_name
                                      FROM json_each(@fnIdsJson) j
                                      JOIN edges e ON e.to_id = CAST(j.value AS INTEGER) AND e.kind IN ({GraphKindCodec.RelKindsInSql(RelationshipKind.HasMethod, RelationshipKind.Contains)})
-                                     JOIN nodes p ON p.rowid = e.from_id AND p.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Type)};
+                                     JOIN nodes p ON p.nid = e.from_id AND p.kind = {GraphKindCodec.EncodeNodeKind(NodeKind.Type)};
                                      """;
 
                 await using var fnReader = await fnCmd.ExecuteReaderAsync(cancellationToken);
@@ -171,12 +171,12 @@ public partial class SqliteGraphClient
             var typeKindId = GraphKindCodec.EncodeNodeKind(NodeKind.Type);
             var implRelId = GraphKindCodec.EncodeRelKind(RelationshipKind.Implements);
             cmd.CommandText = $"""
-                               SELECT json_extract(t_target.properties, '$.name') AS iface_name,
-                                      json_extract(t_impl.properties, '$.name') AS impl_name
+                               SELECT t_target.name AS iface_name,
+                                      t_impl.name AS impl_name
                                FROM temp_target_types tt
-                               JOIN nodes t_target ON json_extract(t_target.properties, '$.name') = tt.val AND t_target.kind = {typeKindId}
-                               JOIN edges e ON e.to_id = t_target.rowid AND e.kind = {implRelId}
-                               JOIN nodes t_impl ON t_impl.rowid = e.from_id AND t_impl.kind = {typeKindId}
+                               JOIN nodes t_target ON t_target.name = tt.val AND t_target.kind = {typeKindId}
+                               JOIN edges e ON e.to_id = t_target.nid AND e.kind = {implRelId}
+                               JOIN nodes t_impl ON t_impl.nid = e.from_id AND t_impl.kind = {typeKindId}
                                WHERE (length(@widPrefix) = 0 OR t_impl.id LIKE @widPrefix || '%');
                                """;
 
@@ -252,7 +252,7 @@ public partial class SqliteGraphClient
             cmd.Parameters.AddWithValue("@needExternalServices", needExternalServices ? 1 : 0);
 
             cmd.CommandText = $"""
-                               SELECT id, kind, properties
+                               SELECT id, kind, jsonb(json_patch(json(properties), json_object('name', name, 'path', path, 'file_path', file_path)))
                                FROM nodes
                                WHERE (length(@widPrefix) = 0 OR id LIKE @widPrefix || '%')
                                  AND (
@@ -367,9 +367,9 @@ public partial class SqliteGraphClient
             {
                 cmd.CommandTimeout = CommandTimeoutSeconds;
                 cmd.CommandText = $"""
-                    SELECT rowid, id, kind,
+                    SELECT nid, id, kind,
                            CASE WHEN kind IN ({GraphKindCodec.SinkKindsSql})
-                                THEN COALESCE(json_extract(properties, '$.domain_or_service'), json_extract(properties, '$.name'))
+                                THEN COALESCE(json_extract(properties, '$.domain_or_service'), name)
                                 ELSE NULL
                            END
                     FROM nodes;
@@ -490,18 +490,18 @@ public partial class SqliteGraphClient
                 cmd.CommandText = $"""
                     SELECT p.id, e.to_id
                     FROM nodes p
-                    JOIN edges e ON e.from_id = p.rowid AND e.kind IN ({containsExposeRels})
+                    JOIN edges e ON e.from_id = p.nid AND e.kind IN ({containsExposeRels})
                     WHERE p.kind = {projKindId} AND (length(@widPrefix) = 0 OR p.id LIKE @widPrefix || '%')
                     UNION
                     SELECT p.id, e2.to_id
                     FROM nodes p
-                    JOIN edges e1 ON e1.from_id = p.rowid AND e1.kind IN ({containsExposeRels})
+                    JOIN edges e1 ON e1.from_id = p.nid AND e1.kind IN ({containsExposeRels})
                     JOIN edges e2 ON e2.from_id = e1.to_id AND e2.kind IN ({containsExposeRels})
                     WHERE p.kind = {projKindId} AND (length(@widPrefix) = 0 OR p.id LIKE @widPrefix || '%')
                     UNION
                     SELECT p.id, e.to_id
                     FROM nodes p
-                    JOIN edges b ON b.to_id = p.rowid AND b.kind IN ({belongsImplRels})
+                    JOIN edges b ON b.to_id = p.nid AND b.kind IN ({belongsImplRels})
                     JOIN edges e ON e.from_id = b.from_id AND e.kind IN ({containsExposeRels})
                     WHERE p.kind = {projKindId} AND (length(@widPrefix) = 0 OR p.id LIKE @widPrefix || '%');
                     """;
@@ -592,7 +592,7 @@ public partial class SqliteGraphClient
                 delCmd.CommandText = $"""
                     DELETE FROM edges
                     WHERE kind IN ({tcRelId}, {attrRelId})
-                      AND (length(@widPrefix) = 0 OR from_id IN (SELECT rowid FROM nodes WHERE id LIKE @widPrefix || '%'));
+                      AND (length(@widPrefix) = 0 OR from_id IN (SELECT nid FROM nodes WHERE id LIKE @widPrefix || '%'));
                     """;
                 delCmd.Parameters.AddWithValue("@widPrefix", widPrefix);
                 await delCmd.ExecuteNonQueryAsync();
@@ -608,7 +608,7 @@ public partial class SqliteGraphClient
 
                 insCmd.CommandText = $"""
                     INSERT OR REPLACE INTO edges (from_id, to_id, kind, properties)
-                    SELECT fn.rowid, tn.rowid, {tcRelId}, jsonb(@props)
+                    SELECT fn.nid, tn.nid, {tcRelId}, jsonb(@props)
                     FROM nodes fn, nodes tn
                     WHERE fn.id = @from AND tn.id = @to;
                     """;
@@ -636,7 +636,7 @@ public partial class SqliteGraphClient
 
                 insCmd.CommandText = $"""
                     INSERT OR REPLACE INTO edges (from_id, to_id, kind, properties)
-                    SELECT fn.rowid, tn.rowid, {attrRelId}, jsonb(@props)
+                    SELECT fn.nid, tn.nid, {attrRelId}, jsonb(@props)
                     FROM nodes fn, nodes tn
                     WHERE fn.id = @from AND tn.id = @to;
                     """;

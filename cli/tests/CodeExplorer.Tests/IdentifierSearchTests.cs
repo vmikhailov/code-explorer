@@ -46,8 +46,12 @@ public class IdentifierSearchTests
             SqliteCypherFunctions.Register(conn);
             setup.CommandText = $$"""
                 CREATE TABLE IF NOT EXISTS nodes (
-                    id TEXT PRIMARY KEY,
+                    nid INTEGER PRIMARY KEY,
+                    id TEXT NOT NULL UNIQUE,
                     kind INTEGER NOT NULL,
+                    name TEXT,
+                    path TEXT,
+                    file_path TEXT,
                     properties JSONB NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS edges (
@@ -56,15 +60,15 @@ public class IdentifierSearchTests
                     kind INTEGER NOT NULL,
                     properties JSONB NOT NULL
                 );
-                INSERT INTO nodes VALUES
-                  ('t1', {{GraphKindCodec.EncodeNodeKind("Type")}}, jsonb('{"name":"GateCommandHandler","path":"cli/Commands/GateCommandHandler.cs","start_line":10}')),
-                  ('f1', {{GraphKindCodec.EncodeNodeKind("Function")}}, jsonb('{"name":"HandleAsync","path":"cli/Commands/GateCommandHandler.cs","start_line":17}')),
-                  ('ep1', {{GraphKindCodec.EncodeNodeKind("Endpoint")}}, jsonb('{"name":"POST:/api/gates/check","route_template":"/api/gates/check","path":"Server.cs","start_line":330}')),
-                  ('m1', {{GraphKindCodec.EncodeNodeKind("Member")}}, jsonb('{"name":"GetGatesRequest","path":"ws:sym:cli/Protocol.cs:Member:GetGatesRequest","file_path":"cli/Protocol.cs","start_line":26}'));
+                INSERT INTO nodes (id, kind, name, path, file_path, properties) VALUES
+                  ('t1', {{GraphKindCodec.EncodeNodeKind("Type")}}, 'GateCommandHandler', 'cli/Commands/GateCommandHandler.cs', NULL, jsonb('{"start_line":10}')),
+                  ('f1', {{GraphKindCodec.EncodeNodeKind("Function")}}, 'HandleAsync', 'cli/Commands/GateCommandHandler.cs', NULL, jsonb('{"start_line":17}')),
+                  ('ep1', {{GraphKindCodec.EncodeNodeKind("Endpoint")}}, 'POST:/api/gates/check', 'Server.cs', NULL, jsonb('{"route_template":"/api/gates/check","start_line":330}')),
+                  ('m1', {{GraphKindCodec.EncodeNodeKind("Member")}}, 'GetGatesRequest', 'ws:sym:cli/Protocol.cs:Member:GetGatesRequest', 'cli/Protocol.cs', jsonb('{"start_line":26}'));
 
                 INSERT INTO edges VALUES
-                  ((SELECT rowid FROM nodes WHERE id = 't1'), (SELECT rowid FROM nodes WHERE id = 'f1'), {{GraphKindCodec.EncodeRelKind("HAS_METHOD")}}, jsonb('{}')),
-                  ((SELECT rowid FROM nodes WHERE id = 't1'), (SELECT rowid FROM nodes WHERE id = 'm1'), {{GraphKindCodec.EncodeRelKind("HAS_MEMBER")}}, jsonb('{}'));
+                  ((SELECT nid FROM nodes WHERE id = 't1'), (SELECT nid FROM nodes WHERE id = 'f1'), {{GraphKindCodec.EncodeRelKind("HAS_METHOD")}}, jsonb('{}')),
+                  ((SELECT nid FROM nodes WHERE id = 't1'), (SELECT nid FROM nodes WHERE id = 'm1'), {{GraphKindCodec.EncodeRelKind("HAS_MEMBER")}}, jsonb('{}'));
                 """;
             setup.ExecuteNonQuery();
         }

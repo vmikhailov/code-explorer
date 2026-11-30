@@ -123,12 +123,12 @@ internal static class SqliteQueryRunner
         await using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = $"""
-                SELECT ce_node_kind(n.kind), count(n.rowid)
+                SELECT ce_node_kind(n.kind), count(n.nid)
                 FROM nodes n
                 WHERE n.kind != {topicKindId}
                 GROUP BY n.kind
                 UNION ALL
-                SELECT ce_node_kind(t.kind), count(t.rowid)
+                SELECT ce_node_kind(t.kind), count(t.nid)
                 FROM nodes t
                 WHERE t.kind = {topicKindId}
                   AND coalesce(json_extract(t.properties, '$.is_internal'), 'false') != 'true'
