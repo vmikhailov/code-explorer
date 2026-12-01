@@ -1,9 +1,9 @@
 # CodeExplorer Documentation Portal 📚
 
-**Make AI Coding Agents Production-Safe.**  
-AI agents see files, not architecture. **CodeExplorer (`ce`)** gives your agents and engineers a live cross-service map of every API, queue, and database in VS Code & MCP—plus hard architectural guardrails in CI.
+**Executable Architecture Intelligence for Engineers & AI Coding Agents.**  
+AI agents and linters see individual files, not system architecture. **CodeExplorer (`ce`)** extracts a deterministic 5-layer graph of every service, module, endpoint, queue, and database table—powering interactive architecture views in VS Code, context-minimal MCP tools, and monotonic Semantic Invariant Gates (`SIG`) in CI.
 
-This portal organizes architectural specifications, system designs, benchmark registries, roadmap tracking, and technical references.
+This portal organizes architectural specifications, active design proposals, benchmark registries, roadmap tracking, and historical archives.
 
 ---
 
@@ -12,98 +12,96 @@ This portal organizes architectural specifications, system designs, benchmark re
 ```
 site/                                         # Interactive Web Documentation Portal (https://code-explorer.app)
 ├── index.html                                # Web Documentation & Interactive Landing Page
-├── logo.svg, favicon.svg                     # Vector Branding Assets
-├── all_services.png                          # Macro Architecture & Concentric Orbits
-├── selected_services.png                     # Sub-Graph Neighborhood & Orbit Legend Reordering
-├── project_flow.png                          # Project Flow, Service Cards & C1 System Context
-├── deploy.sh                                 # One-Click Production VPS Deployment Script
+├── benchmarks.html                           # Reproducible Agent & Engine Benchmark Suite
+├── deploy.sh                                 # Production Deployment Script
 └── README.md                                 # Site Development & Operations Guide
 
 docs/                                         # Technical Architecture & Reference Specifications
 ├── README.md                                 # This Documentation Portal & Index
-├── ontology.md                               # Live Auto-Generated Ontology Reference (32 Nodes)
+├── ontology.md                               # Live Auto-Generated Ontology Reference (50 Nodes, 64 Edges)
 │
 ├── architecture/                             # Core Technical Architecture & Foundations
 │   ├── ontology-model.md                     # 5-Layer Decoupled Graph Ontology Specification
-│   ├── ingestion-pipeline.md                 # 5-Stage Ingestion Pipeline & SQLite Persistence
+│   ├── ingestion-pipeline.md                 # 5-Stage Streaming Ingestion Pipeline & SQLite v7 Persistence
 │   ├── query-engine.md                       # SQLite Graph Database & Cypher-to-SQL Compiler
+│   ├── uast-structure.md                     # Canonical UAST Node Hierarchy & Dataflow Reference
 │   ├── fractal-orthogonal-invariant-matrix.md# Fractal Orthogonal Invariant Matrix (FOIM 5x4) Specification
-│   └── vscode-extension.md                   # Interactive VS Code & Antigravity Extension Architecture
+│   └── vscode-extension.md                   # Interactive VS Code Extension Architecture
 │
-├── proposals/                                # Active Technical Proposals & Design Specs
-│   ├── layered-ontology-and-flow-visualization-proposal.md # Layer 5 ArchLayers, Layered Project Flow & Diagnostic Lenses
-│   ├── entrypoint-vs-endpoint-ontology-proposal.md # Separating Binary EntryPoint (L2) from Endpoint Contracts (L4)
-│   ├── project-map-proposal.md               # Project Map (C3 Internal Architecture View)
-│   ├── universal-parser-proposal.md          # Universal AST Visitor & ILanguageHooks
-│   ├── semantic-archetypes-and-yaml-projections-proposal.md # Declarative YAML Semantic Projections
-│   ├── universal-edge-and-node-evidence-proposal.md # Creation-Time Provenance (evidence_ids)
-│   └── semantic-gates-v2-node-extraction-and-thresholds-proposal.md # Semantic Gates v2 Specification
+├── roadmap/                                  # Product & Engineering Priorities
+│   └── README.md                             # Master Product & Engineering Roadmap (Single Source of Truth)
 │
-├── roadmap/                                  # Engineering Milestones & Task Tracking
-│   ├── README.md                             # Unified Engineering Roadmap, Specs & Backlog
-│   ├── todo.md                               # Active Engineering Task Checklist & Epics
-│   └── semantic-invariant-gates-plan.md      # Semantic Invariant Gates (SIG) Guardrail Specification
+├── proposals/                                # Active Technical Proposals (Not Yet 100% Shipped)
+│   ├── vscode-extension-architecture-v2-proposal.md         # P1: Unified Diagram Shell, RPC Broker & 9-View Suite
+│   ├── layered-ontology-and-flow-visualization-proposal.md  # P1: Directional Layered Flow & Diagnostic Overlays
+│   ├── web-graph-snapshot-and-live-explorer-proposal.md     # P3: ce export --web & Live Browser Explorer
+│   ├── ontology-visualization-and-cypher-intellisense-proposal.md # P3: Cypher & SIG Template IntelliSense
+│   ├── preindexed-library-registry-and-enterprise-graph-branching-proposal.md # P4: Enterprise Server & Package Registry
+│   └── universal-parser-proposal.md          # P5: Profile-Driven UniversalAstVisitor & Swift/C++ PoC
+│
+├── examples/                                 # Reusable Gate Packs & Audit Queries
+│   ├── gates/                                # Starter YAML Semantic Invariant Gates
+│   └── audit-queries/                        # Parameterized Cypher Architecture Audit Queries
 │
 ├── benchmarks/                               # Polyglot Repositories for Autonomous Testing
 │   ├── README.md                             # Benchmark Methodology & Evaluation Guide
 │   ├── flagship-projects.md                  # Top 50 Flagship Projects (Monorepos, Full Stacks)
 │   └── compact-projects.md                   # Top 50 Compact Idiomatic Libraries (~1k–25k LOC)
 │
-└── archive/                                  # Completed Historical Plans & Task Specs
-    ├── cross-service-detection.md            # Cross-Service & Messaging Channel Detection
-    ├── typed-cypher-queries-plan.md          # Strongly-Typed Cypher Queries & LINQ Provider (delivered v1.19.0)
-    ├── domain-cleanup-and-generic-architecture-plan.md # Generic Architecture & De-Hack Plan (v1.27.0)
-    ├── semantic-resolution-and-hacks-cleanup-plan.md   # Universal Value Resolution & UAST (v1.11.10)
-    ├── library-parser-extraction.md          # Extraction of 5 Library Parsers
-    └── self-descriptive-ontology-plan.md     # OntologyGen Build Integration Plan
+└── archive/                                  # Completed Historical Proposals & Plans
+    ├── ecosystem-library-expansion-wave2-proposal.md
+    ├── partial-layer-and-in-memory-scanning-proposal.md
+    ├── project-map-proposal.md
+    ├── semantic-archetypes-and-yaml-projections-proposal.md
+    ├── semantic-gates-v2-node-extraction-and-thresholds-proposal.md
+    ├── uast-completion-and-lightweight-flow-analysis-proposal.md
+    ├── uast-performance-and-loop-semantics-proposal.md
+    ├── universal-edge-and-node-evidence-proposal.md
+    ├── universal-graph-map-and-inspector-unification-proposal.md
+    ├── roadmap-epics-v1.10-v1.55-todo.md
+    ├── cross-service-detection.md
+    ├── typed-cypher-queries-plan.md
+    ├── domain-cleanup-and-generic-architecture-plan.md
+    ├── semantic-resolution-and-hacks-cleanup-plan.md
+    ├── library-parser-extraction.md
+    └── self-descriptive-ontology-plan.md
 ```
 
 ---
 
-## 📑 Document Catalog & Status
+## 📑 Active Document Catalog
 
-| Document | Category | Status | Target Audience | Summary |
-| :--- | :--- | :--- | :--- | :--- |
-| [**`ontology.md`**](ontology.md) | Reference | **Live (Generated)** | All / AI Agents | Auto-generated dictionary of all 32 node types, relationships, properties, and ID schemes. |
-| [**`architecture/ontology-model.md`**](architecture/ontology-model.md) | Architecture | **Active Standard** | Engine Developers / Architects | 5-layer decoupled graph architecture (Physical, Project, Syntactic, Semantic, Late-bound). |
-| [**`architecture/ingestion-pipeline.md`**](architecture/ingestion-pipeline.md) | Architecture | **Active Standard** | Core Developers | 5-stage sequential pipeline (`WorkspaceIndexer`), Tree-sitter visitors, and async channel persistence. |
-| [**`architecture/query-engine.md`**](architecture/query-engine.md) | Architecture | **Active Standard** | Graph Developers | SQLite schema (`nodes`, `edges`), B-Tree indexing, Cypher-to-SQL compiler, and timeout bounds. |
-| [**`architecture/fractal-orthogonal-invariant-matrix.md`**](architecture/fractal-orthogonal-invariant-matrix.md) | Architecture | **Active Standard** | Architects / QA / AI Agents | Formal FOIM 5x4 matrix taxonomy governing semantic invariant rules across all scopes and dimensions. |
-| [**`architecture/vscode-extension.md`**](architecture/vscode-extension.md) | Architecture | **Active Standard** | Extension Developers | Architecture for interactive Cytoscape.js webview extension, host messaging RPC, and native binaries. |
-| [**`proposals/entrypoint-vs-endpoint-ontology-proposal.md`**](proposals/entrypoint-vs-endpoint-ontology-proposal.md) | Proposals | **Active Proposal** | Engine Developers / Architects | Separating binary/process `EntryPoint` (Layer 2) from external `Endpoint` API/MSG contracts (Layer 4). |
-| [**`proposals/layered-ontology-and-flow-visualization-proposal.md`**](proposals/layered-ontology-and-flow-visualization-proposal.md) | Proposals | **Active Proposal** | Engine / Extension Developers | Layer 5 `ArchLayer` & `Component` nodes, unified internal Layered `Project Flow`, diagnostic lenses, and declarative telemetry overlays. |
-| [**`proposals/project-map-proposal.md`**](proposals/project-map-proposal.md) | Proposals | **Active Proposal** | Engine / Extension Developers | Project Map (C3 internal module view), symbol-edge lifting, and Tarjan SCC cycle detection. |
-| [**`proposals/universal-parser-proposal.md`**](proposals/universal-parser-proposal.md) | Proposals | **Active Proposal** | Core Developers | Universal AST Visitor & `ILanguageHooks` reducing per-language parser footprint by ~80%. |
-| [**`roadmap/README.md`**](roadmap/README.md) | Roadmap | **Active Master** | All Contributors / AI Agents | Unified roadmap: delivered milestones, active MCP & CLI semantic architecture spec, and backlog. |
-| [**`roadmap/todo.md`**](roadmap/todo.md) | Roadmap | **Active Checklist** | Contributors / AI Agents | Granular engineering task list, active epics, and release checklists. |
-| [**`roadmap/semantic-invariant-gates-plan.md`**](roadmap/semantic-invariant-gates-plan.md) | Roadmap | **Active Milestone** | Architects / QA | Declarative Cypher-based architectural guardrails and monotonic debt ratchets. |
-| [**`benchmarks/README.md`**](benchmarks/README.md) | Benchmarks | **Active Standard** | AI Agents / Testers | Overview of the 5-language benchmark suites and autonomous testing workflow. |
-| [**`benchmarks/flagship-projects.md`**](benchmarks/flagship-projects.md) | Benchmarks | **Active Reference** | AI Agents / Testers | Top 50 large-scale, high-star open source projects for stress-testing scale and memory. |
-| [**`benchmarks/compact-projects.md`**](benchmarks/compact-projects.md) | Benchmarks | **Active Reference** | AI Agents / Testers | Top 50 compact, idiomatic libraries (~1k–25k LOC) for sub-second parser iteration loops. |
-| [**`archive/cross-service-detection.md`**](archive/cross-service-detection.md) | Archive | **Completed Historical** | Historical Reference | Suffix matching, GCP Pub/Sub, RabbitMQ, and WebSocket event tracing (delivered v1.12.0). |
-| [**`archive/typed-cypher-queries-plan.md`**](archive/typed-cypher-queries-plan.md) | Archive | **Completed Historical** | Historical Reference | Strongly-typed Cypher query execution and LINQ provider (`GraphContext`, delivered v1.19.0). |
-| [**`archive/domain-cleanup-and-generic-architecture-plan.md`**](archive/domain-cleanup-and-generic-architecture-plan.md) | Archive | **Completed Historical** | Historical Reference | Plan for eliminating project-specific keywords and making domain clustering generic (v1.27.0). |
-| [**`archive/semantic-resolution-and-hacks-cleanup-plan.md`**](archive/semantic-resolution-and-hacks-cleanup-plan.md) | Archive | **Completed Historical** | Historical Reference | Plan for universal AST value resolution, constant propagation, and ConfigStore (v1.11.10). |
-| [**`archive/library-parser-extraction.md`**](archive/library-parser-extraction.md) | Archive | **Completed Historical** | Historical Reference | Step-by-step extraction plan for NestJS, Express, Fetch, AspNetCore, and HttpClient parsers. |
-| [**`archive/self-descriptive-ontology-plan.md`**](archive/self-descriptive-ontology-plan.md) | Archive | **Completed Historical** | Historical Reference | Initial design plan for the Roslyn-based `OntologyGen` build tool. |
+| Document | Category | Status | Summary |
+| :--- | :--- | :--- | :--- |
+| [**`ontology.md`**](ontology.md) | Reference | **Live (Generated)** | Auto-generated dictionary of all 50 node types, 64 relationships, properties, and URN schemes. |
+| [**`roadmap/README.md`**](roadmap/README.md) | Roadmap | **Active Master** | Master priority-ordered roadmap (`P1` Visualizations -> `P2` Subgraph Cut -> `P3` Web/CI -> `P4` Enterprise). |
+| [**`architecture/ontology-model.md`**](architecture/ontology-model.md) | Architecture | **Active Standard** | 5-layer decoupled graph ontology (Physical, Project, Syntactic, Semantic, Logical). |
+| [**`architecture/ingestion-pipeline.md`**](architecture/ingestion-pipeline.md) | Architecture | **Active Standard** | Streaming ingestion pipeline (`WorkspaceIndexer`), Tree-sitter/Superpower parsers, and bulk SQLite writer. |
+| [**`architecture/query-engine.md`**](architecture/query-engine.md) | Architecture | **Active Standard** | SQLite v7 schema (`nodes`, `edges`), read connection pool, and OpenCypher-to-SQL compiler. |
+| [**`architecture/uast-structure.md`**](architecture/uast-structure.md) | Architecture | **Active Standard** | Canonical UAST node hierarchy, execution context flags, and intra-procedural dataflow summaries. |
+| [**`architecture/fractal-orthogonal-invariant-matrix.md`**](architecture/fractal-orthogonal-invariant-matrix.md) | Architecture | **Active Standard** | Formal FOIM $5 \times 4$ matrix governing Semantic Invariant Gates across scopes and dimensions. |
+| [**`architecture/vscode-extension.md`**](architecture/vscode-extension.md) | Architecture | **Active Standard** | VS Code extension host supervision, RPC broker, and Webview graph architecture. |
+| [**`proposals/vscode-extension-architecture-v2-proposal.md`**](proposals/vscode-extension-architecture-v2-proposal.md) | Proposal (`P1`) | **In Progress** | Unified diagram session core, renderer adapters, and canonical `System · Modules · Code · Data · Gates` views. |
+| [**`proposals/layered-ontology-and-flow-visualization-proposal.md`**](proposals/layered-ontology-and-flow-visualization-proposal.md) | Proposal (`P1`) | **Active Proposal** | Directional layered `Project Flow`, horizontal `ArchLayer` containers, and diagnostic lenses. |
+| [**`proposals/web-graph-snapshot-and-live-explorer-proposal.md`**](proposals/web-graph-snapshot-and-live-explorer-proposal.md) | Proposal (`P3`) | **Active Proposal** | `ce export --web` compact JSON contract and zero-install browser explorer (`code-explorer.app/demo`). |
+| [**`proposals/ontology-visualization-and-cypher-intellisense-proposal.md`**](proposals/ontology-visualization-and-cypher-intellisense-proposal.md) | Proposal (`P3`) | **Partially Shipped** | `ontology-schema.json` & `OntologyExplorerView` shipped; Cypher & SIG template IntelliSense remaining. |
+| [**`proposals/preindexed-library-registry-and-enterprise-graph-branching-proposal.md`**](proposals/preindexed-library-registry-and-enterprise-graph-branching-proposal.md) | Proposal (`P4`) | **Active Proposal** | PostgreSQL multi-repo server with Git branch delta overlays and pre-indexed package surface registry. |
+| [**`proposals/universal-parser-proposal.md`**](proposals/universal-parser-proposal.md) | Proposal (`P5`) | **Scoped PoC** | Profile-driven `UniversalAstVisitor` parity experiment and `Swift` / `C++` onboarding. |
+| [**`benchmarks/README.md`**](benchmarks/README.md) | Benchmarks | **Active Standard** | Polyglot benchmark suites and evaluation methodology. |
 
 ---
 
 ## 🧭 Where to Start
 
-- **New to CodeExplorer's internals?** Start with [5-Layer Graph Ontology](architecture/ontology-model.md) and the [Ingestion Pipeline](architecture/ingestion-pipeline.md).
-- **Writing or debugging Cypher queries?** Read the [Query Engine Guide](architecture/query-engine.md) and check available nodes in the [Live Ontology Reference](ontology.md).
-- **Contributing a new language or framework parser?** Consult [Ingestion Pipeline: Stage 3 & 4](architecture/ingestion-pipeline.md).
-- **Tracking progress or picking up tasks?** Review the [Engineering Roadmap & Backlog](roadmap/README.md) and [Active Todo Checklist](roadmap/todo.md).
-- **Testing or benchmarking parser coverage?** Check out the [Benchmark Evaluation Suites](benchmarks/README.md).
+- **Checking priorities or picking up next work?** Start with the [Master Product & Engineering Roadmap](roadmap/README.md).
+- **New to CodeExplorer's internals?** Read [5-Layer Graph Ontology](architecture/ontology-model.md) and [Ingestion Pipeline](architecture/ingestion-pipeline.md).
+- **Writing or debugging Cypher queries & SIG gates?** Read the [Query Engine Guide](architecture/query-engine.md) and browse the [Live Ontology Reference](ontology.md).
 
 ---
 
 ## ✍️ Documentation Guidelines
 
-To keep documentation clean, reliable, and uniform across the global codebase:
-
-1. **Strict English**: All documentation, comments, and commit messages must be written in English.
-2. **Never Edit `ontology.md` Manually**: It is regenerated during the build by `OntologyGen` from code attributes.
-3. **Keep Architecture Aligned with Code**: When modifying core classes (e.g. `WorkspaceIndexer`, `SqliteGraphClient`), ensure corresponding documents in `architecture/` are kept in sync.
-4. **Archive Completed Plans**: Once an architectural task or migration is merged, move its design document into `archive/` with an archival status header.
+1. **Strict English**: All documentation, code comments, and commit messages are written in English.
+2. **Never Edit `ontology.md` Manually**: It is regenerated automatically during build by `OntologyGen`.
+3. **Keep Architecture Aligned with Code**: Update `architecture/` whenever core storage, pipeline, or ontology contracts change.
+4. **Archive Completed Proposals**: Once a proposal in `proposals/` is 100% delivered, move it to `archive/` with an `Archived / Completed` status header and record the summary in [`roadmap/README.md`](roadmap/README.md) and [`CHANGELOG.md`](../CHANGELOG.md).

@@ -1,5 +1,7 @@
 # Stratified Ontology Visualization, Schema Audit & OpenCypher IntelliSense (Proposal)
 
+- **Status:** Partially Shipped (`proto/ontology-schema.json`, `/api/ontology`, and `OntologyExplorerView.tsx` shipped; Pillar 3 OpenCypher & SIG template IntelliSense in `CypherEditor.tsx` / `GateEditorView.tsx` remaining)
+
 ## 1. Executive Summary & Motivation
 
 CodeExplorer's graph database is governed by a formal 5-layer ontology (**38 Node Types** and **42 Relationship Types**) defined via C# source attributes (`[OntologyNode]`, `[OntologyEdge<TTo>]`, `[OntologyProperty]`, and `[OntologyRelationship]`). Currently, [`CodeExplorer.OntologyGen`](../../cli/src/Tools/CodeExplorer.OntologyGen/Program.cs) extracts this metadata at build time solely to generate a static Markdown document ([`docs/ontology.md`](../ontology.md)).
@@ -83,7 +85,7 @@ Extend `OntologyGen` with a `JsonSchemaRenderer` that outputs `proto/ontology-sc
 
 ### 2.2. Runtime Workspace Ontology Audit Endpoint (`/api/ontology`)
 
-Add a fast endpoint in [`WebSocketServerHandler.Endpoints.cs`](../../cli/src/UI/CodeExplorer/Server/WebSocketServerHandler.Endpoints.cs) that merges the static ontology schema with live statistics from the active SQLite graph database:
+Add a fast endpoint in [`WebSocketServerHandler.Endpoints.cs`](../../cli/src/Server/CodeExplorer.Server/WebSocketServerHandler.Endpoints.cs) that merges the static ontology schema with live statistics from the active SQLite graph database:
 
 1. **Node Instance Counts**:
    ```sql
@@ -231,7 +233,7 @@ Below the editor (next to the existing Return Contract status bar), `cypherCompl
 1. **[`cli/src/Tools/CodeExplorer.OntologyGen/`](../../cli/src/Tools/CodeExplorer.OntologyGen/Program.cs)**:
    - Add `JsonSchemaRenderer.cs` to generate `proto/ontology-schema.json` alongside `docs/ontology.md` on build.
    - Include standard edge properties (`call_sites`, `call_count`, `ev_ids`) and relationship category classification (`Structural`, `ControlFlow`, `DataFlow`, `TypeHierarchy`).
-2. **[`cli/src/UI/CodeExplorer/Server/WebSocketServerHandler.Endpoints.cs`](../../cli/src/UI/CodeExplorer/Server/WebSocketServerHandler.Endpoints.cs)**:
+2. **[`cli/src/UI/CodeExplorer/Server/WebSocketServerHandler.Endpoints.cs`](../../cli/src/Server/CodeExplorer.Server/WebSocketServerHandler.Endpoints.cs)**:
    - Add `GET /api/ontology` returning the static schema + live workspace counts (`nodeCounts`, `edgeTriples`) + `schemaDriftWarnings` (undeclared edges found in SQLite).
 3. **[`proto/types.ts`](../../proto/types.ts)**:
    - Add TypeScript interfaces `OntologySchemaDto`, `OntologyNodeSchemaDto`, `OntologyEdgeSchemaDto`, `OntologyPropertySchemaDto`, and `OntologyAuditSummaryDto`.

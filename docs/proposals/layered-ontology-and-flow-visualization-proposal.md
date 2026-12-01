@@ -3,7 +3,7 @@
 **Status:** Proposed  
 **Created:** 2026-11-13  
 **Target Subsystems:** Layer 5 Ontology (`CodeExplorer.Core`, `CodeExplorer.Analysis`), `ArchitectureViewEngine`, VS Code Webview (`ProjectFlowView`, `ArchitectureMap`, `UniversalGraphMap`), Semantic Invariant Gates (`SIG`)  
-**Related Docs:** [`project-map-proposal.md`](./project-map-proposal.md), [`uast-performance-and-loop-semantics-proposal.md`](./uast-performance-and-loop-semantics-proposal.md), [`docs/architecture/ontology-model.md`](../architecture/ontology-model.md)
+**Related Docs:** [`../archive/project-map-proposal.md`](../archive/project-map-proposal.md), [`../archive/uast-performance-and-loop-semantics-proposal.md`](../archive/uast-performance-and-loop-semantics-proposal.md), [`docs/architecture/ontology-model.md`](../architecture/ontology-model.md)
 
 ---
 
@@ -12,7 +12,7 @@
 Recent design reviews and real-world architecture audit scenarios exposed three structural limitations across our visualization suite and Layer 5 ontology:
 
 ### 1.1. Why Orbital `Project Map` Fails Cognitively & Geometrically
-While [`project-map-proposal.md`](./project-map-proposal.md) solved C3 data extraction (`ProjectMapBuilder`), rendering a project's internal classes and folders on **concentric orbital rings** (`projectMapLayout.ts` + `TryBuildClassMap`) creates four fundamental mismatches with how engineers read code:
+While [`project-map-proposal.md`](../archive/project-map-proposal.md) solved C3 data extraction (`ProjectMapBuilder`), rendering a project's internal classes and folders on **concentric orbital rings** (`projectMapLayout.ts` + `TryBuildClassMap`) creates four fundamental mismatches with how engineers read code:
 
 1. **Inverted Funnel Geometry:** Real services expose many entry points (`30–80` endpoints/commands) and touch few databases (`1–3` DBs/tables). Concentric orbits place `Orbit 0 (EntryPoints)` on the **smallest inner circle** (cramped) while placing `Orbit 6 (Databases)` on the **huge outer perimeter** (sparse).
 2. **No Directional Execution Axis:** Engineers trace execution as a pipeline (**Left $\rightarrow$ Right** or **Top $\rightarrow$ Bottom**: *Request $\rightarrow$ Orchestration $\rightarrow$ Business Logic $\rightarrow$ Persistence*). Scattering 60–80 classes across $360^\circ$ sends dependency chords across the center at arbitrary angles with no visual start or finish.

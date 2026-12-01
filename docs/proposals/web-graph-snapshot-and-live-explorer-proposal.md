@@ -2,7 +2,7 @@
 
 **Status:** Proposed  
 **Repository:** `code-explorer` (`CodeExplorer.Cli`, `vscode-extension/src/webview`, `site/`)  
-**Related Proposals:** [`partial-layer-and-in-memory-scanning-proposal.md`](./partial-layer-and-in-memory-scanning-proposal.md), [`universal-graph-map-and-inspector-unification-proposal.md`](./universal-graph-map-and-inspector-unification-proposal.md), [`universal-edge-and-node-evidence-proposal.md`](./universal-edge-and-node-evidence-proposal.md)
+**Related Proposals:** [`../archive/partial-layer-and-in-memory-scanning-proposal.md`](../archive/partial-layer-and-in-memory-scanning-proposal.md), [`../archive/universal-graph-map-and-inspector-unification-proposal.md`](../archive/universal-graph-map-and-inspector-unification-proposal.md), [`../archive/universal-edge-and-node-evidence-proposal.md`](../archive/universal-edge-and-node-evidence-proposal.md)
 
 ---
 
@@ -265,7 +265,7 @@ Because `ce` performs static parsing only and **never executes repository code, 
      codeexplorer-worker:latest \
      ce export --web -d /repo --repo-url https://github.com/<owner>/<repo> --commit <sha> -o /tmp/out.json
    ```
-   *(Leveraging [`WorkspaceIndexer.ScanInMemoryAsync`](./partial-layer-and-in-memory-scanning-proposal.md) avoids writing intermediate multi-hundred-MB SQLite databases to disk.)*
+   *(Leveraging [`WorkspaceIndexer.ScanInMemoryAsync`](../archive/partial-layer-and-in-memory-scanning-proposal.md) avoids writing intermediate multi-hundred-MB SQLite databases to disk.)*
 3. **Upload & Immediate Cleanup:**
    - Gzip `/tmp/out.json`, store under `snapshots/v1/<owner>/<repo>/<commit_sha>.json.gz`, and delete `/tmp/job-<id>` immediately in a `finally` block.
 

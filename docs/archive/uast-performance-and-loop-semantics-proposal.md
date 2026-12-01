@@ -1,6 +1,6 @@
 # Proposal: UAST Performance Engineering, Memory Compaction & Algorithmic Loop Semantics
 
-**Status:** Proposed  
+**Status:** Archived — Completed (Per-project AST & scope eviction `SIG-P-B-014`, loop scan gates `SIG-M-R-003`/`004`, and deterministic AST budgets shipped)  
 **Created:** 2026-11-06  
 **Target Layer:** Layer 3 (Syntax / UAST) & Layer 4–5 Pipeline  
 **Related Docs:** [`docs/architecture/uast-structure.md`](../architecture/uast-structure.md), [`uast-completion-and-lightweight-flow-analysis-proposal.md`](./uast-completion-and-lightweight-flow-analysis-proposal.md)

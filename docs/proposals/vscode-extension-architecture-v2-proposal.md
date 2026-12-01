@@ -3,8 +3,8 @@
 
 - **Document Version:** 1.0.0
 - **Date:** 2026-11-11
-- **Status:** Proposed
-- **Supersedes:** [`universal-graph-map-and-inspector-unification-proposal.md`](./universal-graph-map-and-inspector-unification-proposal.md)
+- **Status:** In Progress (`EngineSupervisor` FSM, `HostRpcBroker`, `GraphSessionStore`, `ProjectDependenciesView`, `OntologyExplorerView`, and auto-clustered `System Map` shipped; unified 9-diagram Webview completion active as `P1`)
+- **Supersedes:** [`../archive/universal-graph-map-and-inspector-unification-proposal.md`](../archive/universal-graph-map-and-inspector-unification-proposal.md)
 - **Target Subsystems:** `vscode-extension/src/`, `cli/src/Core/CodeExplorer.Analysis/`, `cli/src/Server/CodeExplorer.Server/`, `.codeexplorer/gates/`
 
 ---

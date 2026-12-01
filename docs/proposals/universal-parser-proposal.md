@@ -2,7 +2,7 @@
 ## Profile-Driven Tree-Sitter Visitor — Proof of Concept
 
 - **Document Version:** 2.0.0
-- **Status:** Proposal — PoC scoped
+- **Status:** Proposal — Low-Priority R&D (`P5`; `CodeExplorer.Parsers.Php`, `CodeExplorer.Parsers.Perl`, `CodeExplorer.Parsers.Terraform`, and 313+ declarative framework detectors are already shipped)
 - **Target Audience:** Core Maintainers, Parser Engineers
 - **Target Subsystems:** `CodeExplorer.Core/Parser` (`TreeSitter/BaseParserVisitor`, `Profiles/LanguageSyntaxProfile`), `CodeExplorer.Parser.Java`, new `CodeExplorer.Parser.Swift`
 
@@ -72,7 +72,7 @@ Kotlin (`KotlinFileParser.cs`, 262 LOC) is regex-based (`UsesTreeSitter => false
   - Swift: `class_declaration` covers class, struct, enum, actor and extension.
   - Kotlin: an interface is a `class_declaration` with an `interface` keyword.
 - Binding semantics: Go method receivers, Rust `impl Trait for X`, TypeScript/Kotlin constructor-parameter properties, Lombok-generated members.
-- Visitor-embedded Layer 4 detection (e.g. Go HTTP client calls, entry-point routes, SQL in string literals). The PoC keeps this behind hooks. Moving it to declarative projections belongs to the [Semantic Archetypes & YAML Projections proposal](./semantic-archetypes-and-yaml-projections-proposal.md).
+- Visitor-embedded Layer 4 detection (e.g. Go HTTP client calls, entry-point routes, SQL in string literals). The PoC keeps this behind hooks. Moving it to declarative projections belongs to the [Semantic Archetypes & YAML Projections proposal](../archive/semantic-archetypes-and-yaml-projections-proposal.md).
 
 ### 2.3 Grammar availability (`TreeSitter.DotNet` 1.3.0)
 
@@ -253,9 +253,9 @@ Steps 1–3 (Track A) come first, so Track B builds on an engine already validat
 
 ## 9. Relationship to Other Proposals
 
-- **[Semantic Archetypes & YAML Projections](./semantic-archetypes-and-yaml-projections-proposal.md):** consumes the uniform Layer 3 output (annotations with arguments, calls, type bindings). It is the intended home for the Layer 4 detection currently embedded in visitors.
-- **[Universal Edge & Node Evidence](./universal-edge-and-node-evidence-proposal.md):** needs exact line spans on Layer 3 symbols. `UniversalAstVisitor` must preserve `start_line` / `end_line` for every symbol it emits. Provenance itself is recorded by Layer 4/5 analyzers, not by this visitor.
-- **[Semantic Invariant Gates](./semantic-invariant-gates-proposal.md):** unaffected; gates operate on the graph regardless of which visitor produced it.
+- **[Semantic Archetypes & YAML Projections](../archive/semantic-archetypes-and-yaml-projections-proposal.md):** consumes the uniform Layer 3 output (annotations with arguments, calls, type bindings). It is the intended home for the Layer 4 detection currently embedded in visitors.
+- **[Universal Edge & Node Evidence](../archive/universal-edge-and-node-evidence-proposal.md):** needs exact line spans on Layer 3 symbols. `UniversalAstVisitor` must preserve `start_line` / `end_line` for every symbol it emits. Provenance itself is recorded by Layer 4/5 analyzers, not by this visitor.
+- **[Semantic Invariant Gates](../architecture/fractal-orthogonal-invariant-matrix.md):** unaffected; gates operate on the graph regardless of which visitor produced it.
 
 ---
 

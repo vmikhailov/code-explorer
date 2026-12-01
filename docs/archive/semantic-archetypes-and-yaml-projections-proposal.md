@@ -2,7 +2,7 @@
 ## Decoupling Layer 3 (Syntactic AST) from Layer 4 (Semantic Architecture) to End the "Infinite Parser Zoo"
 
 - **Document Version:** 1.0.0
-- **Status:** Architecture Proposal
+- **Status:** Archived — Completed (`DeclarativeSemanticExtension` shipped in `v1.74.0`; pluggable `.codeexplorer/detectors/*.yaml` & `ce detector` shipped in `v1.104.0`)
 - **Target Audience:** Core Maintainers, Systems Architects, Compiler Engineers
 - **Target Subsystems:** `CodeExplorer.Core.Common.OntologyConstants`, `CodeExplorer.Core.Parser`, `CodeExplorer.Core.Analysis`
 

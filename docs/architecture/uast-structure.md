@@ -335,7 +335,7 @@ flowchart LR
 
 ### 7.4. План дальнейшего развития пайплайна UAST (Roadmap)
 
-Детальный план развития производительности и алгоритмической семантики UAST зафиксирован в [**docs/proposals/uast-performance-and-loop-semantics-proposal.md**](../proposals/uast-performance-and-loop-semantics-proposal.md):
+Детальная спецификация оптимизаций памяти и алгоритмической семантики UAST (реализована и перенесена в архив) находится в [**docs/archive/uast-performance-and-loop-semantics-proposal.md**](../archive/uast-performance-and-loop-semantics-proposal.md):
 
 1. **Детекция алгоритмических узких мест внутри циклов (has_linear_scan_in_loop, has_alloc_in_loop, max_access_depth):**
    - Вычисление флагов скрытого $O(N^2)$ в памяти (.Contains, .IndexOf, .Any, .includes, .indexOf, .find, slices.Contains внутри цикла), аллокаций в цикле и глубины цепочки обращений (.b.c.d) в FunctionDataflowAnalyzer + гейты SIG-M-P-001 и SIG-M-P-002.

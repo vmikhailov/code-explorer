@@ -1,6 +1,6 @@
 # Proposal: Partial Layer & Pure In-Memory Scanning API (`WorkspaceIndexer.ScanInMemoryAsync`)
 
-**Status:** Proposed (Design Approved)  
+**Status:** Archived — Completed (`MaxLayer` & `WorkspaceIndexer.ScanInMemoryAsync` shipped)  
 **Repository:** `code-explorer` (`CodeExplorer.Core`)  
 **Related Proposals:** [`uast-completion-and-lightweight-flow-analysis-proposal.md`](./uast-completion-and-lightweight-flow-analysis-proposal.md)
 
