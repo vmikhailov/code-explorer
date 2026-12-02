@@ -9,6 +9,14 @@ namespace CodeExplorer.Parsers.Rust.Libraries;
 /// </summary>
 public class AxumLibraryParser : DeclarativeSemanticExtension
 {
+    private const string DefaultMethodGet = "GET";
+    private const string AnyMethodName = "any";
+    private const string RouteMethodName = "route";
+    private const string NestMethodName = "nest";
+    private const string ColonStr = ":";
+    private const string SpaceStr = " ";
+    private const string DoubleColonStr = "::";
+
     private static readonly HashSet<string> AxumHttpMethods = new(StringComparer.OrdinalIgnoreCase)
     {
         "get", "post", "put", "delete", "patch", "head", "options", "trace", "any"
@@ -35,15 +43,13 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
 
     private static void CollectReferencesCore(Node node, string scopeSymbolId, List<Reference> references, SemanticParseContext ctx)
     {
-        if (IsAxumRoute(node, out _, out var fullRoute, out var handlers))
+        if (IsAxumRoute(node, out _, out var fullRoute, out var handlers) && handlers.Count > 0)
         {
-            foreach (var (_, handlerName) in handlers)
+            var (_, handlerName) = handlers[0];
+            if (!string.IsNullOrEmpty(handlerName))
             {
-                if (!string.IsNullOrEmpty(handlerName))
-                {
-                    references.Add(new Reference(handlerName, fullRoute.Replace(":", " "), OntologyConstants.Relationships.Implements));
-                    references.Add(new Reference(scopeSymbolId, handlerName, OntologyConstants.Relationships.Triggers));
-                }
+                references.Add(new Reference(handlerName, fullRoute.Replace(ColonStr, SpaceStr), OntologyConstants.Relationships.Implements));
+                references.Add(new Reference(scopeSymbolId, handlerName, OntologyConstants.Relationships.Triggers));
             }
         }
     }
@@ -54,7 +60,7 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
         out string fullRoute,
         out List<(string Method, string HandlerName)> handlers)
     {
-        primaryMethod = "GET";
+        primaryMethod = DefaultMethodGet;
         fullRoute = "/";
         handlers = [];
 
@@ -68,7 +74,7 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
             return false;
         }
 
-        if (methodName != "route" || args.Count < 2)
+        if (methodName != RouteMethodName || args.Count < 2)
         {
             return false;
         }
@@ -84,7 +90,8 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
         fullRoute = RustAstHelper.CombineRoutes(nestPrefix, rawPath);
 
         var handlerArg = args[1];
-        ExtractMethodRouters(handlerArg, handlers);
+        ExtractMethodRouters(handlerArg, handlers, isTopLevel: true);
+        handlers.Reverse();
 
         if (handlers.Count > 0)
         {
@@ -94,31 +101,37 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
         return true;
     }
 
-    private static void ExtractMethodRouters(Node handlerArg, List<(string Method, string HandlerName)> handlers)
+    private static void ExtractMethodRouters(Node handlerArg, List<(string Method, string HandlerName)> handlers, bool isTopLevel)
     {
         var unwrapped = RustAstHelper.UnwrapCallExpression(handlerArg);
         if (!unwrapped.Is(TreeSitterSyntax.Rust.CallExpression))
         {
-            var text = CleanHandlerName(unwrapped.Text);
-            if (!string.IsNullOrEmpty(text))
+            if (isTopLevel)
             {
-                handlers.Add(("GET", text));
+                var text = CleanHandlerName(unwrapped.Text);
+                if (!string.IsNullOrEmpty(text))
+                {
+                    handlers.Add((DefaultMethodGet, text));
+                }
             }
             return;
         }
 
         if (RustAstHelper.GetMethodCallInfo(unwrapped, out var receiver, out var method, out var args))
         {
-            if (!string.IsNullOrEmpty(method) && AxumHttpMethods.Contains(method))
+            var shortMethod = CleanHandlerName(method ?? string.Empty);
+            if (!string.IsNullOrEmpty(shortMethod) && AxumHttpMethods.Contains(shortMethod))
             {
-                var upperMethod = method.Equals("any", StringComparison.OrdinalIgnoreCase) ? "GET" : method.ToUpperInvariant();
+                var upperMethod = shortMethod.Equals(AnyMethodName, StringComparison.OrdinalIgnoreCase)
+                    ? DefaultMethodGet
+                    : shortMethod.ToUpperInvariant();
                 var handlerName = args.Count > 0 ? CleanHandlerName(args[0].Text) : string.Empty;
                 handlers.Add((upperMethod, handlerName));
             }
 
             if (receiver != null && receiver.IsValid())
             {
-                ExtractMethodRouters(receiver, handlers);
+                ExtractMethodRouters(receiver, handlers, isTopLevel: false);
             }
         }
     }
@@ -130,7 +143,7 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
         {
             if (RustAstHelper.GetMethodCallInfo(current, out var parentReceiver, out var parentMethod, out var parentArgs))
             {
-                if (parentMethod == "nest" && parentArgs.Count > 0)
+                if (parentMethod == NestMethodName && parentArgs.Count > 0)
                 {
                     var nestPrefix = RustAstHelper.ExtractStringLiteral(parentArgs[0]);
                     if (!string.IsNullOrEmpty(nestPrefix))
@@ -153,7 +166,7 @@ public class AxumLibraryParser : DeclarativeSemanticExtension
     {
         if (string.IsNullOrEmpty(raw)) return string.Empty;
         var trimmed = raw.Trim();
-        var doubleColon = trimmed.LastIndexOf("::", StringComparison.Ordinal);
+        var doubleColon = trimmed.LastIndexOf(DoubleColonStr, StringComparison.Ordinal);
         if (doubleColon >= 0)
         {
             trimmed = trimmed[(doubleColon + 2)..];

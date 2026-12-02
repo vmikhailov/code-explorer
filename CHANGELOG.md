@@ -5,6 +5,20 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.5] - 2026-12-02
+
+### Fixed
+- **SQL Tokenizer & Multi-Dialect Parser Resilience (`SqlTokenizer`, `SqlTokenReader`, `BaseSqlParser`, `BaseSqlParser.Schema`)**:
+  - Made `SqlTokenizer.TryTokenizeFast` resilient to dialect-specific operators (`||`, `~`, `!`, `&`, `^`, `\`, `#`, `@>`, `@@ROWCOUNT`, `$` inside identifiers) instead of aborting tokenization and dropping the entire SQL script, and restricted backslash quote escaping to `E'...'` strings.
+  - Fixed data-modifying CTEs (`WITH ... AS (UPDATE/INSERT/DELETE/MERGE ...) SELECT ...`) so write targets inside CTE bodies are captured without swallowing the outer `SELECT`.
+  - Fixed an unconsumed `(` before `SkipToMatchingRightParen()` in `ParseSingleTableReference` that caused `FROM func(...)`, `FROM table (NOLOCK)`, and `JOIN LATERAL (...)` to swallow the remainder of the SQL file to EOF.
+  - Added support for `JOIN LATERAL`, parenthesized top-level queries and joins (`(SELECT ...) UNION (SELECT ...)`, `FROM (a JOIN b)`), `WITHIN GROUP (ORDER BY ...)` before `FROM`, `EXPLAIN`, `CREATE TABLE/VIEW ... PARTITION BY / OPTIONS(...) AS SELECT`, T-SQL `GO` batch separators, `DELETE TOP (N)`, aliased `UPDATE`/`DELETE ... FROM Table AS alias` target resolution, and T-SQL routine bodies (`WITH EXECUTE AS`, `BEGIN TRAN`, semicolon-free `IF`/`WHILE` blocks). Verified across 1,274 real SQL files (7 dialects): Write Recall `33.3% -> 94.2%` (`100%` PostgreSQL), Read Recall `43.4% -> 92.9%` (`97%` PostgreSQL).
+- **Rust / Axum Router Extraction & Cargo Crate Classification (`AxumLibraryParser`, `RustFileVisitor`, `RustProjectParser.Manifest`)**:
+  - Stripped module qualifiers (`routing::delete`, `axum::routing::delete`) so qualified HTTP methods no longer fall back to `GET`, emitted a distinct leaf `EntryPoint` for every method in chained handlers (`get().post()`, `patch().delete()`), and stopped pushing Axum `EntryPoint` nodes onto `SymbolStack` so adjacent `.route(...)` calls no longer cross-bleed handlers.
+  - Included `src/main.rs` and `src/lib.rs` during Cargo manifest capability inspection and classified binary crates (`TcpListener::bind`, `poller`/`processor`/`daemon` workers, and binary-only `CliTool` / migrator crates) accurately instead of falling back to `Library`.
+- **Zero-Gates Warning in `ce gate check` (`GateCommandHandler`)**:
+  - Printed an explicit `[WARN]` message with instructions to rename `*.yaml.example` templates when `0` active semantic invariant gates are evaluated, instead of reporting a green pass.
+
 ## [1.109.4] - 2026-11-30
 
 ### Fixed

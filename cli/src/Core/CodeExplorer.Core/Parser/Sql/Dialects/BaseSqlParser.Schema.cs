@@ -551,6 +551,9 @@ public abstract partial class BaseSqlParser
         return new SqlCreateProcedureStatementAst(procRef, string.Empty, triggerBody, SqlRoutineKind.Trigger, triggerTable, eventSummary) { Ctes = ctes };
     }
 
+    private static bool IsTransactionKeyword(string token) =>
+        token.ToLowerInvariant() is "tran" or "transaction";
+
     protected List<SqlStatementAst> ParseRoutineBodyStatements(SqlTokenReader reader)
     {
         var bodyStatements = new List<SqlStatementAst>();
@@ -595,8 +598,14 @@ public abstract partial class BaseSqlParser
 
             if (reader.Current.ToStringValue().Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
-                beginDepth++;
                 reader.Advance();
+                // T-SQL BEGIN TRAN / BEGIN TRANSACTION is closed by COMMIT/ROLLBACK, not END
+                if (!reader.IsAtEnd && IsTransactionKeyword(reader.Current.ToStringValue()))
+                {
+                    reader.Advance();
+                    continue;
+                }
+                beginDepth++;
                 continue;
             }
 
@@ -630,8 +639,9 @@ public abstract partial class BaseSqlParser
             }
             else
             {
+                // Advance a single token so control-flow headers without semicolons (IF, WHILE, ELSE, DECLARE, SET)
+                // do not swallow subsequent DML statements inside routine bodies.
                 if (reader.Position == posBefore) reader.Advance();
-                reader.SkipToNextStatement();
             }
         }
 
@@ -669,5 +679,154 @@ public abstract partial class BaseSqlParser
         }
 
         return rawLiteral;
+    }
+
+    private SqlStatementAst? ParseCreate(SqlTokenReader reader, List<SqlCteAst> ctes, HashSet<string> cteNames)
+    {
+        reader.Match(SqlToken.Create);
+        reader.Match(SqlToken.Or);
+        reader.Match(SqlToken.Replace);
+
+        var isTemp = reader.MatchAny(SqlToken.Temporary, SqlToken.Temp);
+        reader.Match(SqlToken.External);
+        var isMaterialized = reader.Match(SqlToken.Materialized);
+
+        if (reader.Match(SqlToken.Table))
+        {
+            if (reader.Match(SqlToken.If))
+            {
+                reader.Match(SqlToken.Not);
+                if (!reader.Match(SqlToken.Exists) && !reader.IsAtEnd && reader.Current.ToStringValue().Equals("EXIST", StringComparison.OrdinalIgnoreCase))
+                {
+                    reader.Advance();
+                }
+            }
+
+            var table = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
+            if (table == null) return null;
+
+            CreateTableBodyParseResult? bodyResult = null;
+            if (reader.Match(SqlToken.LParen))
+            {
+                bodyResult = ParseCreateTableBody(reader, cteNames);
+            }
+
+            var asSelect = TryParseAsSelectQuery(reader);
+            return new SqlCreateTableStatementAst(
+                table,
+                isTemp,
+                asSelect,
+                bodyResult?.ReferencedTables,
+                bodyResult?.Columns,
+                bodyResult?.ForeignKeys) { Ctes = ctes };
+        }
+
+        if (reader.Match(SqlToken.View))
+        {
+            const string existTypoKeyword = "EXIST";
+            if (reader.Match(SqlToken.If))
+            {
+                reader.Match(SqlToken.Not);
+                if (!reader.Match(SqlToken.Exists) && reader.CurrentEqualsIgnoreCase(existTypoKeyword))
+                {
+                    reader.Advance();
+                }
+            }
+
+            var rawView = reader.ReadMultipartIdentifier();
+            if (string.IsNullOrWhiteSpace(rawView)) return null;
+            var (vDb, vSchema, vName) = ParseTableIdentifier(rawView);
+            if (string.IsNullOrWhiteSpace(vName)) return null;
+            var view = new SqlTableRefAst(vDb, vSchema, vName, null, IsTemporaryTable(vName), false, false, true);
+
+            var viewSelect = TryParseAsSelectQuery(reader);
+            return new SqlCreateViewStatementAst(view, viewSelect, isMaterialized) { Ctes = ctes };
+        }
+
+        if (reader.Current.Kind is SqlToken.Procedure or SqlToken.Proc or SqlToken.Function)
+        {
+            return ParseCreateRoutine(reader, ctes);
+        }
+
+        if (reader.Match(SqlToken.Trigger))
+        {
+            return ParseCreateTrigger(reader, ctes);
+        }
+
+        return null;
+    }
+
+    private SqlStatementAst? TryParseAsSelectQuery(SqlTokenReader reader)
+    {
+        while (!reader.IsAtEnd && !IsStatementTerminator(reader))
+        {
+            if (reader.Match(SqlToken.As))
+            {
+                while (reader.Match(SqlToken.LParen)) { }
+                if (reader.Current.Kind is SqlToken.Select or SqlToken.With)
+                {
+                    return TryParseNextStatement(reader);
+                }
+                return null;
+            }
+            if (reader.Match(SqlToken.LParen))
+            {
+                reader.SkipToMatchingRightParen();
+                continue;
+            }
+            reader.Advance();
+        }
+
+        return null;
+    }
+
+    private SqlCreateProcedureStatementAst? ParseCreateRoutine(SqlTokenReader reader, List<SqlCteAst> ctes)
+    {
+        var routineKind = reader.Current.Kind == SqlToken.Function ? SqlRoutineKind.Function : SqlRoutineKind.Procedure;
+        reader.Advance();
+
+        if (reader.Match(SqlToken.If))
+        {
+            reader.Match(SqlToken.Not);
+            if (!reader.Match(SqlToken.Exists) && !reader.IsAtEnd && reader.Current.ToStringValue().Equals("EXIST", StringComparison.OrdinalIgnoreCase))
+            {
+                reader.Advance();
+            }
+        }
+
+        var procToken = reader.ReadMultipartIdentifier();
+        if (string.IsNullOrEmpty(procToken)) return null;
+
+        var (db, schema, procName) = ParseTableIdentifier(procToken);
+        var procRef = new SqlProcRefAst(db, schema, procName);
+
+        if (reader.Match(SqlToken.LParen))
+        {
+            reader.SkipToMatchingRightParen();
+        }
+
+        while (!reader.IsAtEnd &&
+               reader.Current.Kind != SqlToken.As &&
+               reader.Current.Kind != SqlToken.Is &&
+               reader.Current.Kind != SqlToken.Semicolon &&
+               !IsBeginToken(reader))
+        {
+            if (reader.Match(SqlToken.LParen))
+            {
+                reader.SkipToMatchingRightParen();
+                continue;
+            }
+            if (reader.MatchAny(SqlToken.Execute, SqlToken.Exec) && reader.Match(SqlToken.As))
+            {
+                reader.ReadIdentifierOrString();
+                continue;
+            }
+            reader.Advance();
+        }
+
+        reader.MatchAny(SqlToken.As, SqlToken.Is);
+
+        var bodyStatements = ParseRoutineBodyStatements(reader);
+        return new SqlCreateProcedureStatementAst(procRef, string.Empty, bodyStatements, routineKind) { Ctes = ctes };
     }
 }

@@ -460,6 +460,17 @@ public partial class GateCommandHandler : BaseCommandHandler
             return 1;
         }
 
+        if (suite.TotalGates == 0)
+        {
+            const string noActiveGatesWarn = "[WARN] No active semantic invariant gates were evaluated (0 gates configured).";
+            const string noActiveGatesHint = "   Run 'ce gate init' and enable gates by renaming *.yaml.example files to *.yaml in .codeexplorer/gates/.";
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine(noActiveGatesWarn);
+            Console.WriteLine(noActiveGatesHint);
+            Console.ResetColor();
+            return 0;
+        }
+
         if (suite.WarningCount > 0)
         {
             Console.WriteLine("Tip: Run 'ce gate details' to view warning details and remediation.");

@@ -180,8 +180,10 @@ public static class SqlTokenizer
                 continue;
             }
 
-            tokens = [];
-            return false;
+            // Preserve resilience across dialect-specific operators (||, ~, !, &, ^, \, #, @>, etc.)
+            // instead of aborting tokenization for the entire SQL script.
+            list.Add(CreateToken(sqlText, pos, 1, SqlToken.None));
+            pos++;
         }
 
         tokens = list.ToArray();
@@ -212,8 +214,9 @@ public static class SqlTokenizer
 
         if (ch == SingleQuoteChar || ((ch == 'e' || ch == 'E') && pos + 1 < span.Length && span[pos + 1] == SingleQuoteChar))
         {
-            var quoteStart = ch == SingleQuoteChar ? pos : pos + 1;
-            if (!TryScanQuotedLiteral(span, quoteStart, SingleQuoteChar, out var strEnd))
+            var isEscapeString = ch != SingleQuoteChar;
+            var quoteStart = isEscapeString ? pos + 1 : pos;
+            if (!TryScanQuotedLiteral(span, quoteStart, SingleQuoteChar, isEscapeString, out var strEnd))
             {
                 hasTokenOrFailure = true;
                 return false;
@@ -273,13 +276,13 @@ public static class SqlTokenizer
         return true;
     }
 
-    private static bool TryScanQuotedLiteral(ReadOnlySpan<char> span, int quotePos, char quoteChar, out int end)
+    private static bool TryScanQuotedLiteral(ReadOnlySpan<char> span, int quotePos, char quoteChar, bool allowBackslashEscape, out int end)
     {
         var i = quotePos + 1;
         while (i < span.Length)
         {
             var c = span[i];
-            if (c == '\\')
+            if (allowBackslashEscape && c == '\\')
             {
                 if (i + 1 >= span.Length)
                 {
@@ -345,6 +348,15 @@ public static class SqlTokenizer
             }
         }
 
+        if (ch == '@' && pos + 2 < span.Length && span[pos + 1] == '@' && IsAsciiIdentPart(span[pos + 2]))
+        {
+            var end = pos + 3;
+            while (end < span.Length && IsAsciiIdentPart(span[end])) end++;
+            token = CreateToken(source, pos, end - pos, SqlToken.ParameterPlaceholder);
+            pos = end;
+            return true;
+        }
+
         if ((ch == '@' || ch == ':') && pos + 1 < span.Length && IsAsciiIdentPart(span[pos + 1]))
         {
             var end = pos + 2;
@@ -403,7 +415,7 @@ public static class SqlTokenizer
 
         if (ch == DoubleQuoteChar)
         {
-            if (!TryScanQuotedLiteral(span, pos, DoubleQuoteChar, out var dblEnd))
+            if (!TryScanQuotedLiteral(span, pos, DoubleQuoteChar, allowBackslashEscape: false, out var dblEnd))
             {
                 token = default;
                 return false;
@@ -500,7 +512,7 @@ public static class SqlTokenizer
         if (IsAsciiIdentStart(ch))
         {
             var end = pos + 1;
-            while (end < span.Length && IsAsciiIdentPart(span[end])) end++;
+            while (end < span.Length && (IsAsciiIdentPart(span[end]) || span[end] == '$')) end++;
             if (span[end - 1] == '_' && end < span.Length && span[end] == '*')
             {
                 end++;

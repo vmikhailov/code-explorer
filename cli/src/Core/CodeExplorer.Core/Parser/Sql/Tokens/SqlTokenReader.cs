@@ -84,7 +84,7 @@ public sealed class SqlTokenReader
         }
 
         // Keywords can also serve as identifiers in many dialects (e.g. "order", "group", "user")
-        if (kind != SqlToken.Semicolon && kind != SqlToken.Comma && kind != SqlToken.Dot &&
+        if (kind != SqlToken.None && kind != SqlToken.Semicolon && kind != SqlToken.Comma && kind != SqlToken.Dot &&
             kind != SqlToken.LParen && kind != SqlToken.RParen)
         {
             var val = Current.ToStringValue();

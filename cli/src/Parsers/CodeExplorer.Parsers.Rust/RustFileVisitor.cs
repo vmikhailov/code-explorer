@@ -89,6 +89,45 @@ public class RustFileVisitor : BaseParserVisitor
         }
     }
 
+    private const string AxumExtensionId = "axum";
+    private const string DefaultAxumMethod = "GET";
+    private const string RouteColon = ":";
+    private const string RouteSpace = " ";
+
+    protected override void VisitNode(Node node, int depth)
+    {
+        if (node.Is(TreeSitterSyntax.Rust.CallExpression) &&
+            Libraries.AxumLibraryParser.IsAxumRoute(node, out _, out var fullRoute, out var handlers))
+        {
+            ResolveAndInjectLibraryParser(AxumExtensionId);
+            var parent = SymbolStack.Peek();
+            var routeLabel = fullRoute.Replace(RouteColon, RouteSpace);
+
+            if (handlers.Count == 0)
+            {
+                parent.Children.Add(new SyntacticSymbol(OntologyConstants.NodeLabels.EntryPoint, $"{DefaultAxumMethod}:{fullRoute}", node));
+            }
+            else
+            {
+                foreach (var (httpMethod, handlerName) in handlers)
+                {
+                    var ep = new SyntacticSymbol(OntologyConstants.NodeLabels.EntryPoint, $"{httpMethod}:{fullRoute}", node);
+                    if (!string.IsNullOrEmpty(handlerName))
+                    {
+                        ep.References.Add(new Reference(handlerName, routeLabel, OntologyConstants.Relationships.Implements));
+                        ep.References.Add(new Reference(string.Empty, handlerName, OntologyConstants.Relationships.Triggers));
+                    }
+                    parent.Children.Add(ep);
+                }
+            }
+
+            VisitChildren(node, depth);
+            return;
+        }
+
+        base.VisitNode(node, depth);
+    }
+
     protected override string? MapNodeType(Node node)
     {
         AutoActivateFromNode(node);

@@ -502,4 +502,48 @@ public class RustSemanticLibraryTests
         queries.Should().NotBeEmpty();
         queries.Any(q => q.QueryText.Contains("SELECT id, name FROM users")).Should().BeTrue();
     }
+
+    [Test]
+    public async Task Axum_ChainedMethods_QualifiedDelete_And_HandlerIsolation()
+    {
+        var code = """
+            use axum::{Router, routing::{self, get, patch, post}};
+
+            pub fn build_router() -> Router {
+                Router::new()
+                    .route("/api/v1/auth/sessions/{session_id}", routing::delete(revoke_session))
+                    .route("/api/v1/items", get(list_items).post(create_item))
+                    .route("/api/v1/items/{id}", patch(update_item).delete(delete_item))
+                    .route("/api/v1/auth/password", post(change_password))
+                    .route("/api/v1/auth/password-reset", post(complete_password_reset))
+            }
+
+            async fn revoke_session() {}
+            async fn list_items() {}
+            async fn create_item() {}
+            async fn update_item() {}
+            async fn delete_item() {}
+            async fn change_password() {}
+            async fn complete_password_reset() {}
+            """;
+
+        var root = await ParseRustSnippetAsync(code);
+        var endpoints = FindNodes<EndpointNode>(root.Children);
+
+        endpoints.Should().HaveCount(7);
+        endpoints.Should().Contain(e => e.HttpMethod == "DELETE" && e.RouteTemplate == "/api/v1/auth/sessions/{session_id}");
+        endpoints.Should().NotContain(e => e.HttpMethod == "GET" && e.RouteTemplate == "/api/v1/auth/sessions/{session_id}");
+        endpoints.Should().Contain(e => e.HttpMethod == "GET" && e.RouteTemplate == "/api/v1/items");
+        endpoints.Should().Contain(e => e.HttpMethod == "POST" && e.RouteTemplate == "/api/v1/items");
+        endpoints.Should().Contain(e => e.HttpMethod == "PATCH" && e.RouteTemplate == "/api/v1/items/{id}");
+        endpoints.Should().Contain(e => e.HttpMethod == "DELETE" && e.RouteTemplate == "/api/v1/items/{id}");
+
+        var pwdEp = endpoints.Single(e => e.HttpMethod == "POST" && e.RouteTemplate == "/api/v1/auth/password");
+        pwdEp.References.Should().Contain(r => r.Kind == RelationshipKind.Triggers && r.TargetName == "change_password");
+        pwdEp.References.Should().NotContain(r => r.TargetName == "complete_password_reset");
+
+        var resetEp = endpoints.Single(e => e.HttpMethod == "POST" && e.RouteTemplate == "/api/v1/auth/password-reset");
+        resetEp.References.Should().Contain(r => r.Kind == RelationshipKind.Triggers && r.TargetName == "complete_password_reset");
+        resetEp.References.Should().NotContain(r => r.TargetName == "change_password");
+    }
 }

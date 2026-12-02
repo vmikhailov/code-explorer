@@ -21,7 +21,8 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
     public virtual bool IsDialectKeyword(string token)
     {
         var lower = token.ToLowerInvariant();
-        return lower is "only" or "final" or "sample" or "lateral" or "dual" or "system" or "as" or "using" or "exist" or "exists";
+        return lower is "only" or "final" or "sample" or "lateral" or "dual" or "system" or "as" or "using" or "exist" or "exists"
+            or "set" or "where" or "on" or "values" or "matched" or "statistics" or "cascade";
     }
 
     public virtual bool IsTemporaryTable(string name)
@@ -160,7 +161,8 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
             if (reader.IsAtEnd) break;
 
             if (reader.CurrentEqualsIgnoreCase(beginKeyword) ||
-                reader.CurrentEqualsIgnoreCase(endKeyword))
+                reader.CurrentEqualsIgnoreCase(endKeyword) ||
+                (Dialect == SqlDialect.TSql && reader.CurrentEqualsIgnoreCase(GoBatchSeparator)))
             {
                 reader.Advance();
                 continue;
@@ -178,12 +180,19 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
             }
             else
             {
+                var isPrivilegeStmt = reader.CurrentEqualsIgnoreCase(GrantKeyword) ||
+                                      reader.CurrentEqualsIgnoreCase(RevokeKeyword) ||
+                                      reader.CurrentEqualsIgnoreCase(DenyKeyword);
                 if (reader.Position == posBefore)
                 {
                     reader.Advance();
                 }
-                // Advance past next semicolon or delimiter
-                reader.SkipToNextStatement();
+                // T-SQL scripts frequently omit semicolons (IF/WHILE/DECLARE/PRINT followed directly by DML),
+                // but privilege statements (GRANT/REVOKE/DENY SELECT, INSERT, UPDATE ON ...) must be skipped cleanly.
+                if (Dialect != SqlDialect.TSql || isPrivilegeStmt)
+                {
+                    reader.SkipToNextStatement();
+                }
             }
         }
 
@@ -192,6 +201,22 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
 
     private SqlStatementAst? TryParseNextStatement(SqlTokenReader reader)
     {
+        // 0. Skip optional EXPLAIN [ANALYZE | VERBOSE | (...)] prefix
+        if (reader.CurrentEqualsIgnoreCase(ExplainKeyword))
+        {
+            reader.Advance();
+            while (!reader.IsAtEnd &&
+                   reader.Current.Kind is not (SqlToken.Select or SqlToken.Insert or SqlToken.Update or SqlToken.Delete or SqlToken.Merge or SqlToken.With or SqlToken.Semicolon))
+            {
+                if (reader.Match(SqlToken.LParen))
+                {
+                    reader.SkipToMatchingRightParen();
+                    continue;
+                }
+                reader.Advance();
+            }
+        }
+
         // 1. Check for WITH (CTEs)
         var ctes = new List<SqlCteAst>();
         var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -210,6 +235,12 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
                 }
             }
             while (reader.Match(SqlToken.Comma));
+        }
+
+        // Unwrap parenthesized top-level query: (SELECT ...) UNION (SELECT ...)
+        while (reader.Current.Kind == SqlToken.LParen)
+        {
+            reader.Advance();
         }
 
         // 2. Dispatch based on initial keyword
@@ -295,12 +326,33 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
 
         if (!reader.Match(SqlToken.LParen)) return null;
 
-        // Parse inner CTE statement or skip to matching RParen
-        var innerStmt = ParseSelect(reader, [], scopedCteNames);
+        // Parse inner CTE statement (SELECT or data-modifying CTE: INSERT/UPDATE/DELETE/MERGE)
+        SqlStatementAst? innerStmt = reader.Current.Kind switch
+        {
+            SqlToken.Insert or SqlToken.Replace => ParseInsert(reader, [], scopedCteNames),
+            SqlToken.Update => ParseUpdate(reader, [], scopedCteNames),
+            SqlToken.Delete => ParseDelete(reader, [], scopedCteNames),
+            SqlToken.Merge => ParseMerge(reader, [], scopedCteNames),
+            SqlToken.With => TryParseNextStatement(reader),
+            _ => ParseSelect(reader, [], scopedCteNames)
+        };
         reader.SkipToMatchingRightParen();
 
         return new SqlCteAst(cteName, columns, innerStmt);
     }
+
+    private const string GoBatchSeparator = "GO";
+    private const string LateralKeyword = "LATERAL";
+    private const string TopKeyword = "TOP";
+    private const string PercentKeyword = "PERCENT";
+    private const string GrantKeyword = "GRANT";
+    private const string RevokeKeyword = "REVOKE";
+    private const string DenyKeyword = "DENY";
+    private const string ExplainKeyword = "EXPLAIN";
+
+    private bool IsStatementTerminator(SqlTokenReader reader) =>
+        reader.Current.Kind == SqlToken.Semicolon ||
+        (Dialect == SqlDialect.TSql && reader.CurrentEqualsIgnoreCase(GoBatchSeparator));
 
     private SqlSelectStatementAst ParseSelect(SqlTokenReader reader, List<SqlCteAst> ctes, HashSet<string> cteNames)
     {
@@ -310,6 +362,7 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
 
         var tables = new List<SqlTableRefAst>();
         var joins = new List<SqlTableRefAst>();
+        var seenFrom = false;
 
         // Scan until FROM, or semicolon, or end
         var depth = 0;
@@ -335,6 +388,7 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
             {
                 if (reader.Match(SqlToken.From))
                 {
+                    seenFrom = true;
                     var fromTables = ParseTableReferenceList(reader, cteNames, isWriteTarget: false);
                     tables.AddRange(fromTables);
                 }
@@ -347,6 +401,7 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
                 else if (reader.MatchAny(SqlToken.Union, SqlToken.Intersect, SqlToken.Except))
                 {
                     reader.Match(SqlToken.All);
+                    while (reader.Match(SqlToken.LParen)) { }
                     if (reader.Current.Kind == SqlToken.Select)
                     {
                         var nextSelect = ParseSelect(reader, [], cteNames);
@@ -355,7 +410,8 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
                     }
                     break;
                 }
-                else if (reader.Current.Kind is SqlToken.Semicolon or SqlToken.Order or SqlToken.Group or SqlToken.Having or SqlToken.Limit or SqlToken.Offset)
+                else if (IsStatementTerminator(reader) ||
+                         (seenFrom && reader.Current.Kind is SqlToken.Order or SqlToken.Group or SqlToken.Having or SqlToken.Limit or SqlToken.Offset))
                 {
                     break;
                 }
@@ -395,10 +451,26 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
 
         var targetTable = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
 
-        // Optional SELECT subquery
+        // Optional SELECT subquery (stop at enclosing CTE closing paren at depth 0)
         SqlStatementAst? sourceQuery = null;
-        while (!reader.IsAtEnd && reader.Current.Kind != SqlToken.Semicolon)
+        var depth = 0;
+        while (!reader.IsAtEnd && !IsStatementTerminator(reader))
         {
+            if (reader.Match(SqlToken.LParen))
+            {
+                depth++;
+                continue;
+            }
+            if (reader.Match(SqlToken.RParen))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+                reader.Backtrack();
+                break;
+            }
             if (reader.Current.Kind == SqlToken.Select)
             {
                 sourceQuery = ParseSelect(reader, [], cteNames);
@@ -421,9 +493,25 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
         var targetTable = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
         var fromTables = new List<SqlTableRefAst>();
 
-        while (!reader.IsAtEnd && reader.Current.Kind != SqlToken.Semicolon)
+        var depth = 0;
+        while (!reader.IsAtEnd && !IsStatementTerminator(reader))
         {
-            if (reader.Match(SqlToken.From) || reader.Match(SqlToken.Join))
+            if (reader.Match(SqlToken.LParen))
+            {
+                depth++;
+                continue;
+            }
+            if (reader.Match(SqlToken.RParen))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+                reader.Backtrack();
+                break;
+            }
+            if (depth == 0 && (reader.Match(SqlToken.From) || reader.Match(SqlToken.Join)))
             {
                 fromTables.AddRange(ParseTableReferenceList(reader, cteNames, isWriteTarget: false));
             }
@@ -439,24 +527,75 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
             }
         }
 
+        targetTable = ResolveAliasedWriteTarget(targetTable, fromTables);
         return new SqlUpdateStatementAst(targetTable ?? new SqlTableRefAst(null, null, ""), fromTables) { Ctes = ctes };
+    }
+
+    private static SqlTableRefAst? ResolveAliasedWriteTarget(SqlTableRefAst? targetTable, List<SqlTableRefAst> sourceTables)
+    {
+        if (targetTable == null || !string.IsNullOrEmpty(targetTable.Schema) || !string.IsNullOrEmpty(targetTable.Database))
+        {
+            return targetTable;
+        }
+
+        for (var i = 0; i < sourceTables.Count; i++)
+        {
+            var src = sourceTables[i];
+            if (!string.IsNullOrEmpty(src.Alias) &&
+                src.Alias.Equals(targetTable.TableName, StringComparison.OrdinalIgnoreCase))
+            {
+                sourceTables.RemoveAt(i);
+                return src with { IsWriteTarget = true };
+            }
+        }
+
+        return targetTable;
     }
 
     private SqlDeleteStatementAst ParseDelete(SqlTokenReader reader, List<SqlCteAst> ctes, HashSet<string> cteNames)
     {
         reader.Match(SqlToken.Delete);
-        if (!reader.Match(SqlToken.From))
+        if (reader.CurrentEqualsIgnoreCase(TopKeyword))
         {
-            reader.ReadIdentifierOrString();
-            reader.Match(SqlToken.From);
+            reader.Advance();
+            if (reader.Match(SqlToken.LParen))
+            {
+                reader.SkipToMatchingRightParen();
+            }
+            else if (!reader.IsAtEnd)
+            {
+                reader.Advance();
+            }
+            if (reader.CurrentEqualsIgnoreCase(PercentKeyword))
+            {
+                reader.Advance();
+            }
         }
+
+        reader.Match(SqlToken.From);
 
         var targetTable = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
         var usingTables = new List<SqlTableRefAst>();
 
-        while (!reader.IsAtEnd && reader.Current.Kind != SqlToken.Semicolon)
+        var depth = 0;
+        while (!reader.IsAtEnd && !IsStatementTerminator(reader))
         {
-            if (reader.Match(SqlToken.Using) || reader.Match(SqlToken.Join))
+            if (reader.Match(SqlToken.LParen))
+            {
+                depth++;
+                continue;
+            }
+            if (reader.Match(SqlToken.RParen))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+                reader.Backtrack();
+                break;
+            }
+            if (depth == 0 && (reader.Match(SqlToken.Using) || reader.Match(SqlToken.From) || reader.Match(SqlToken.Join)))
             {
                 usingTables.AddRange(ParseTableReferenceList(reader, cteNames, isWriteTarget: false));
             }
@@ -472,6 +611,7 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
             }
         }
 
+        targetTable = ResolveAliasedWriteTarget(targetTable, usingTables);
         return new SqlDeleteStatementAst(targetTable ?? new SqlTableRefAst(null, null, ""), usingTables) { Ctes = ctes };
     }
 
@@ -483,9 +623,25 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
         var targetTable = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
         SqlTableRefAst? sourceTable = null;
 
-        while (!reader.IsAtEnd && reader.Current.Kind != SqlToken.Semicolon)
+        var depth = 0;
+        while (!reader.IsAtEnd && !IsStatementTerminator(reader))
         {
-            if (reader.Match(SqlToken.Using))
+            if (reader.Match(SqlToken.LParen))
+            {
+                depth++;
+                continue;
+            }
+            if (reader.Match(SqlToken.RParen))
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+                reader.Backtrack();
+                break;
+            }
+            if (depth == 0 && reader.Match(SqlToken.Using))
             {
                 sourceTable = ParseSingleTableReference(reader, cteNames, isWriteTarget: false);
                 break;
@@ -494,135 +650,6 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
         }
 
         return new SqlMergeStatementAst(targetTable ?? new SqlTableRefAst(null, null, ""), sourceTable) { Ctes = ctes };
-    }
-
-    private SqlStatementAst? ParseCreate(SqlTokenReader reader, List<SqlCteAst> ctes, HashSet<string> cteNames)
-    {
-        reader.Match(SqlToken.Create);
-        reader.Match(SqlToken.Or);
-        reader.Match(SqlToken.Replace);
-
-        var isTemp = reader.MatchAny(SqlToken.Temporary, SqlToken.Temp);
-        reader.Match(SqlToken.External);
-        var isMaterialized = reader.Match(SqlToken.Materialized);
-
-        if (reader.Match(SqlToken.Table))
-        {
-            // Optional IF NOT EXISTS or IF NOT EXIST
-            if (reader.Match(SqlToken.If))
-            {
-                reader.Match(SqlToken.Not);
-                if (!reader.Match(SqlToken.Exists) && !reader.IsAtEnd && reader.Current.ToStringValue().Equals("EXIST", StringComparison.OrdinalIgnoreCase))
-                {
-                    reader.Advance();
-                }
-            }
-
-            var table = ParseSingleTableReference(reader, cteNames, isWriteTarget: true);
-            if (table == null) return null;
-
-            CreateTableBodyParseResult? bodyResult = null;
-            if (reader.Match(SqlToken.LParen))
-            {
-                bodyResult = ParseCreateTableBody(reader, cteNames);
-            }
-
-            SqlStatementAst? asSelect = null;
-            if (reader.Match(SqlToken.As) && reader.Current.Kind is SqlToken.Select or SqlToken.With)
-            {
-                asSelect = TryParseNextStatement(reader);
-            }
-
-            return new SqlCreateTableStatementAst(
-                table,
-                isTemp,
-                asSelect,
-                bodyResult?.ReferencedTables,
-                bodyResult?.Columns,
-                bodyResult?.ForeignKeys) { Ctes = ctes };
-        }
-        else if (reader.Match(SqlToken.View))
-        {
-            const string existTypoKeyword = "EXIST";
-            if (reader.Match(SqlToken.If))
-            {
-                reader.Match(SqlToken.Not);
-                if (!reader.Match(SqlToken.Exists) && reader.CurrentEqualsIgnoreCase(existTypoKeyword))
-                {
-                    reader.Advance();
-                }
-            }
-
-            var rawView = reader.ReadMultipartIdentifier();
-            if (string.IsNullOrWhiteSpace(rawView)) return null;
-            var (vDb, vSchema, vName) = ParseTableIdentifier(rawView);
-            if (string.IsNullOrWhiteSpace(vName)) return null;
-            var view = new SqlTableRefAst(vDb, vSchema, vName, null, IsTemporaryTable(vName), false, false, true);
-
-            SqlStatementAst? viewSelect = null;
-            while (!reader.IsAtEnd && reader.Current.Kind != SqlToken.Semicolon)
-            {
-                if (reader.Match(SqlToken.As) && reader.Current.Kind is SqlToken.Select or SqlToken.With)
-                {
-                    viewSelect = TryParseNextStatement(reader);
-                    break;
-                }
-                reader.Advance();
-            }
-
-            return new SqlCreateViewStatementAst(view, viewSelect, isMaterialized) { Ctes = ctes };
-        }
-        else if (reader.Current.Kind is SqlToken.Procedure or SqlToken.Proc or SqlToken.Function)
-        {
-            var routineKind = reader.Current.Kind == SqlToken.Function ? SqlRoutineKind.Function : SqlRoutineKind.Procedure;
-            reader.Advance();
-
-            if (reader.Match(SqlToken.If))
-            {
-                reader.Match(SqlToken.Not);
-                if (!reader.Match(SqlToken.Exists) && !reader.IsAtEnd && reader.Current.ToStringValue().Equals("EXIST", StringComparison.OrdinalIgnoreCase))
-                {
-                    reader.Advance();
-                }
-            }
-
-            var procToken = reader.ReadMultipartIdentifier();
-            if (string.IsNullOrEmpty(procToken)) return null;
-
-            var (db, schema, procName) = ParseTableIdentifier(procToken);
-            var procRef = new SqlProcRefAst(db, schema, procName);
-
-            if (reader.Match(SqlToken.LParen))
-            {
-                reader.SkipToMatchingRightParen();
-            }
-
-            // Skip optional RETURNS <type> / RETURNS TABLE (...) / LANGUAGE plpgsql before AS/IS/BEGIN
-            while (!reader.IsAtEnd &&
-                   reader.Current.Kind != SqlToken.As &&
-                   reader.Current.Kind != SqlToken.Is &&
-                   reader.Current.Kind != SqlToken.Semicolon &&
-                   !IsBeginToken(reader))
-            {
-                if (reader.Match(SqlToken.LParen))
-                {
-                    reader.SkipToMatchingRightParen();
-                    continue;
-                }
-                reader.Advance();
-            }
-
-            reader.MatchAny(SqlToken.As, SqlToken.Is);
-
-            var bodyStatements = ParseRoutineBodyStatements(reader);
-            return new SqlCreateProcedureStatementAst(procRef, string.Empty, bodyStatements, routineKind) { Ctes = ctes };
-        }
-        else if (reader.Match(SqlToken.Trigger))
-        {
-            return ParseCreateTrigger(reader, ctes);
-        }
-
-        return null;
     }
 
     private SqlAlterTableStatementAst? ParseAlter(SqlTokenReader reader) => ParseAlterTableExtended(reader);
@@ -720,13 +747,16 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
         bool isWriteTarget,
         List<SqlTableRefAst>? derivedTablesCollector = null)
     {
-        // 1. Skip dialect modifiers like ONLY (Postgres) or FINAL/SAMPLE (ClickHouse)
-        if (reader.Match(SqlToken.Only))
+        // 1. Skip dialect modifiers like ONLY / LATERAL (Postgres) or FINAL/SAMPLE (ClickHouse)
+        while (reader.Match(SqlToken.Only) || reader.CurrentEqualsIgnoreCase(LateralKeyword))
         {
-            // FROM ONLY table_name
+            if (reader.CurrentEqualsIgnoreCase(LateralKeyword))
+            {
+                reader.Advance();
+            }
         }
 
-        // 2. Check for Subquery: FROM (SELECT ...) [AS] alias
+        // 2. Check for Subquery: FROM (SELECT ...) [AS] alias or Parenthesized Join: FROM (a JOIN b ON ...)
         if (reader.Match(SqlToken.LParen))
         {
             if (reader.Current.Kind == SqlToken.Select)
@@ -740,6 +770,43 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
                 reader.ReadIdentifierOrString();
                 return null; // Derived table, physical tables added via derivedTablesCollector
             }
+
+            if (derivedTablesCollector != null)
+            {
+                var firstInner = ParseSingleTableReference(reader, cteNames, isWriteTarget, derivedTablesCollector);
+                if (firstInner != null) derivedTablesCollector.Add(firstInner);
+
+                var innerDepth = 1;
+                while (!reader.IsAtEnd && innerDepth > 0)
+                {
+                    if (reader.Match(SqlToken.LParen))
+                    {
+                        innerDepth++;
+                        continue;
+                    }
+                    if (reader.Match(SqlToken.RParen))
+                    {
+                        innerDepth--;
+                        continue;
+                    }
+                    if (innerDepth == 1 && (reader.Match(SqlToken.Join) ||
+                        (reader.MatchAny(SqlToken.Inner, SqlToken.Left, SqlToken.Right, SqlToken.Full, SqlToken.Cross, SqlToken.Natural, SqlToken.Outer, SqlToken.StraightJoin) && reader.Match(SqlToken.Join))))
+                    {
+                        derivedTablesCollector.AddRange(ParseTableReferenceList(reader, cteNames, isWriteTarget: false));
+                        continue;
+                    }
+                    if (reader.Current.Kind == SqlToken.Select)
+                    {
+                        var sub = ParseSelect(reader, [], cteNames);
+                        derivedTablesCollector.AddRange(sub.Tables);
+                        derivedTablesCollector.AddRange(sub.Joins);
+                        continue;
+                    }
+                    reader.Advance();
+                }
+                return null;
+            }
+
             reader.SkipToMatchingRightParen();
             return null;
         }
@@ -758,7 +825,7 @@ public abstract partial class BaseSqlParser : ISqlDialectParser
         }
 
         // Check if followed by '(' -> if not write target, check if TVF or hint like (NOLOCK)
-        if (!isWriteTarget && reader.Current.Kind == SqlToken.LParen)
+        if (!isWriteTarget && reader.Match(SqlToken.LParen))
         {
             if (IsTableValuedFunction(tableName))
             {

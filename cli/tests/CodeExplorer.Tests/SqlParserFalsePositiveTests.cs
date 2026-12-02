@@ -1,5 +1,7 @@
 using CodeExplorer.Core.Common.Nodes;
 using CodeExplorer.Core.Common.Nodes.Layer4_Semantic;
+using CodeExplorer.Core.Parser.Sql;
+using CodeExplorer.Core.Parser.Sql.Ast;
 using NUnit.Framework;
 
 namespace CodeExplorer.Tests;
@@ -167,6 +169,106 @@ public class SqlParserFalsePositiveTests
         var sql = "SELECT * FROM table_";
         var tables = GetExtractedTableNames(sql);
         tables.Should().BeEmpty("identifiers ending in trailing underscore denote cut-off interpolation tokens");
+    }
+
+    [Test]
+    public void TryDetectSqlDependencies_CapturesWritesInsideDataModifyingCtes()
+    {
+        var updateCte = """
+            WITH touched AS (
+                UPDATE user_sessions
+                SET last_seen_at = NOW()
+                WHERE id = $1
+                RETURNING user_id
+            )
+            SELECT u.id, u.email
+            FROM users u
+            JOIN touched t ON t.user_id = u.id
+            """;
+
+        var updateRefs = new List<Reference>();
+        NestedSqlParser.TryDetectSqlDependencies(updateCte, "fn:fetch_session_user", updateRefs);
+        updateRefs.Should().Contain(r => r.Kind == RelationshipKind.WritesTo && r.TargetName == "user_sessions");
+        updateRefs.Should().Contain(r => r.Kind == RelationshipKind.ReadsFrom && r.TargetName == "users");
+        updateRefs.Should().NotContain(r => r.TargetName == "touched");
+
+        var insertCte = """
+            WITH inserted AS (
+                INSERT INTO outbox (event_type, payload)
+                VALUES ($1, $2)
+                RETURNING id
+            )
+            SELECT id FROM inserted
+            """;
+
+        var insertRefs = new List<Reference>();
+        NestedSqlParser.TryDetectSqlDependencies(insertCte, "fn:enqueue", insertRefs);
+        insertRefs.Should().Contain(r => r.Kind == RelationshipKind.WritesTo && r.TargetName == "outbox");
+        insertRefs.Should().NotContain(r => r.TargetName == "inserted");
+
+        var deleteCte = """
+            WITH removed AS (
+                DELETE FROM stale_tokens
+                WHERE expires_at < NOW()
+                RETURNING user_id
+            )
+            SELECT user_id FROM removed
+            """;
+
+        var deleteRefs = new List<Reference>();
+        NestedSqlParser.TryDetectSqlDependencies(deleteCte, "fn:cleanup", deleteRefs);
+        deleteRefs.Should().Contain(r => r.Kind == RelationshipKind.WritesTo && r.TargetName == "stale_tokens");
+        deleteRefs.Should().NotContain(r => r.TargetName == "removed");
+    }
+
+    [Test]
+    public void SqlDialectParser_HandlesRealWorldPostgresAndTSqlConstructsWithoutDroppingStatements()
+    {
+        var pgParser = SqlDialectParserFactory.GetParser(SqlDialect.PostgreSql);
+        var pgSql = """
+            SELECT * FROM pg_input_error_info('junk', 'bool');
+            INSERT INTO foo (bar, baz) VALUES (1, 'var')
+            ON CONFLICT (bar) DO UPDATE SET baz = EXCLUDED.baz || ' (old)';
+            SELECT a.id FROM orders a
+            JOIN LATERAL (SELECT * FROM order_items i WHERE i.order_id = a.id) li ON true
+            LEFT JOIN customers c ON c.id = a.customer_id;
+            """;
+
+        var pgScript = pgParser.Parse(pgSql);
+        pgScript.Statements.Should().HaveCount(3);
+        pgScript.Statements[1].Should().BeOfType<SqlInsertStatementAst>()
+            .Which.TargetTable.TableName.Should().Be("foo");
+        var joinSelect = pgScript.Statements[2].Should().BeOfType<SqlSelectStatementAst>().Subject;
+        joinSelect.Tables.Select(t => t.TableName).Should().Contain("orders");
+        joinSelect.Joins.Select(t => t.TableName).Should().Contain(["order_items", "customers"]);
+
+        var tsqlParser = SqlDialectParserFactory.GetParser(SqlDialect.TSql);
+        var tsql = """
+            DELETE TOP (20) FROM Purchasing.PurchaseOrderDetail WHERE DueDate < '20200101'
+            GO
+            UPDATE cc SET cc.Name = 'x' FROM Integration.CityChanges AS cc
+            GO
+            CREATE PROCEDURE Integration.LoadDates @Year int
+            WITH EXECUTE AS OWNER
+            AS
+            BEGIN
+                BEGIN TRAN;
+                IF NOT EXISTS (SELECT 1 FROM Dimension.[Date])
+                BEGIN
+                    INSERT Dimension.[Date] (Id) VALUES (1);
+                END
+            END
+            """;
+
+        var tsqlScript = tsqlParser.Parse(tsql);
+        tsqlScript.Statements.Should().HaveCount(3);
+        tsqlScript.Statements[0].Should().BeOfType<SqlDeleteStatementAst>()
+            .Which.TargetTable.TableName.Should().Be("PurchaseOrderDetail");
+        tsqlScript.Statements[1].Should().BeOfType<SqlUpdateStatementAst>()
+            .Which.TargetTable.TableName.Should().Be("CityChanges");
+        var proc = tsqlScript.Statements[2].Should().BeOfType<SqlCreateProcedureStatementAst>().Subject;
+        proc.BodyStatements.OfType<SqlInsertStatementAst>().Select(i => i.TargetTable.TableName)
+            .Should().Contain("Date");
     }
 }
 

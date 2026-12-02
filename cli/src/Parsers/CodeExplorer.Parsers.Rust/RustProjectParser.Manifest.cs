@@ -210,16 +210,29 @@ public partial class RustProjectParser
         }
 
         var localRsFiles = filesInDirectory.Where(f => f.EndsWith(".rs", StringComparison.OrdinalIgnoreCase)).ToList();
+        var srcDir = Path.Combine(directoryPath, "src");
+        if (Directory.Exists(srcDir))
+        {
+            var mainRs = Path.Combine(srcDir, "main.rs");
+            var libRs = Path.Combine(srcDir, "lib.rs");
+            if (File.Exists(mainRs)) localRsFiles.Add(mainRs);
+            if (File.Exists(libRs)) localRsFiles.Add(libRs);
+        }
         var allScanFiles = localRsFiles.Concat(companionBinFiles).ToList();
         var combinedSourceText = string.Join(" ", allScanFiles.Select(f => {
             try { return FileStreamReader.ReadTextOnce(f); } catch { return ""; }
         }));
 
-        var hasServerCode = hasCompanionServer || (hasDirectBin && (isWeb || isGrpc || combinedSourceText.Contains("axum::Router") || combinedSourceText.Contains("start_coordination_server")));
+        var hasServerCode = hasCompanionServer || (hasDirectBin && (isWeb || isGrpc ||
+            combinedSourceText.Contains("axum::Router") ||
+            combinedSourceText.Contains("start_coordination_server") ||
+            combinedSourceText.Contains("TcpListener::bind")));
         var hasWorkerCode = hasCompanionWorker || isWorkerDep ||
             dirName.Contains("worker") || dirName.Contains("consumer") || dirName.Contains("scheduler") || dirName.Contains("reaper") ||
-            (hasDirectBin && (combinedSourceText.Contains("CronJob") || combinedSourceText.Contains("receive_message")));
+            (hasDirectBin && (dirName.Contains("poller") || dirName.Contains("processor") || dirName.Contains("daemon") || dirName.Contains("listener") ||
+                              combinedSourceText.Contains("CronJob") || combinedSourceText.Contains("receive_message")));
         var hasCliCode = (hasDirectBin || hasCompanionBin) && (isCliDep ||
+            dirName.Contains("migrat") ||
             companionBinFiles.Any(f => {
                 var fn = Path.GetFileName(f).ToLowerInvariant();
                 return fn.Contains("client") || fn.Contains("cli") || fn.Contains("tool");
@@ -242,7 +255,7 @@ public partial class RustProjectParser
         {
             primaryRole = "Worker";
         }
-        else if (hasCliCapability)
+        else if (hasCliCapability || (hasDirectBin && !hasLibCapability))
         {
             primaryRole = "CliTool";
         }
