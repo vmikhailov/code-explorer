@@ -119,16 +119,37 @@ public partial class Layer2ProjectParser
             ctx.DirectoryManifestDrivers);
     }
 
+    public static bool DoesProjectLanguageMatchExtension(ProjectLanguage projLang, string ext) =>
+        ext.ToLowerInvariant() switch
+        {
+            ".py" or ".pyi" or ".pyx" => projLang == ProjectLanguage.Python,
+            ".go" => projLang == ProjectLanguage.Go,
+            ".ts" or ".tsx" or ".mts" or ".cts" => projLang == ProjectLanguage.TypeScript,
+            ".js" or ".jsx" or ".mjs" or ".cjs" => projLang is ProjectLanguage.JavaScript or ProjectLanguage.TypeScript,
+            ".cs" or ".razor" or ".cshtml" => projLang == ProjectLanguage.CSharp,
+            ".java" or ".groovy" => projLang == ProjectLanguage.Java,
+            ".kt" or ".kts" => projLang is ProjectLanguage.Kotlin or ProjectLanguage.Java,
+            ".rs" => projLang == ProjectLanguage.Rust,
+            ".php" or ".phtml" or ".inc" => projLang == ProjectLanguage.Php,
+            ".pl" or ".pm" => projLang == ProjectLanguage.Perl,
+            ".tf" or ".tofu" or ".hcl" => projLang == ProjectLanguage.Terraform,
+            ".sql" => projLang == ProjectLanguage.Sql,
+            _ => false
+        };
+
     public static ProjectNode? FindProjectForFilePath(string filePath, IEnumerable<ProjectNode> projects)
     {
         if (string.IsNullOrEmpty(filePath)) return null;
         var cleanPath = filePath.NormalizeSlashes().Trim('/');
+        var ext = Path.GetExtension(cleanPath);
         ProjectNode? bestMatch = null;
         var bestMatchLength = -1;
+        var bestMatchesLang = false;
 
         foreach (var p in projects)
         {
             var pPath = p.Path.NormalizeSlashes().Trim('/');
+            var langMatch = !string.IsNullOrEmpty(ext) && DoesProjectLanguageMatchExtension(p.ProjectType, ext);
             if (pPath == "")
             {
                 var isRootScriptFallback = p.EntityKind == ProjectEntityKind.ScriptProject ||
@@ -138,10 +159,11 @@ public partial class Layer2ProjectParser
                 {
                     continue;
                 }
-                if (bestMatchLength < 0)
+                if (bestMatchLength < 0 || (bestMatchLength == 0 && langMatch && !bestMatchesLang))
                 {
                     bestMatch = p;
                     bestMatchLength = 0;
+                    bestMatchesLang = langMatch;
                 }
                 continue;
             }
@@ -149,10 +171,11 @@ public partial class Layer2ProjectParser
             var pPrefix = pPath + "/";
             if (cleanPath.StartWithIC(pPrefix) || cleanPath.Equals(pPath, StringComparison.OrdinalIgnoreCase))
             {
-                if (pPrefix.Length > bestMatchLength)
+                if (pPrefix.Length > bestMatchLength || (pPrefix.Length == bestMatchLength && langMatch && !bestMatchesLang))
                 {
                     bestMatch = p;
                     bestMatchLength = pPrefix.Length;
+                    bestMatchesLang = langMatch;
                 }
             }
         }
@@ -163,13 +186,15 @@ public partial class Layer2ProjectParser
     public static Dictionary<string, ProjectNode> BuildFileToProjectMap(IEnumerable<FileNode> files, IEnumerable<ProjectNode> projects)
     {
         var projList = projects is IReadOnlyList<ProjectNode> ro ? ro : projects.ToList();
-        var (byDir, rootDirectOnly, rootSubtree) = BuildProjectDirectoryIndex(projList);
+        var (byDir, rootDirectOnly, rootSubtree) = BuildProjectDirectoryIndex(projList, out var hasMultiDirCollision);
         var spanLookup = byDir.GetAlternateLookup<ReadOnlySpan<char>>();
         var map = new Dictionary<string, ProjectNode>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var file in files)
         {
-            var p = ResolveProjectFromDirectoryIndex(file.Path, spanLookup, rootDirectOnly, rootSubtree);
+            var p = hasMultiDirCollision
+                ? FindProjectForFilePath(file.Path, projList)
+                : ResolveProjectFromDirectoryIndex(file.Path, spanLookup, rootDirectOnly, rootSubtree);
             if (p != null)
             {
                 map[file.Id] = p;
@@ -183,11 +208,17 @@ public partial class Layer2ProjectParser
     }
 
     internal static (Dictionary<string, ProjectNode> ByDir, ProjectNode? RootDirectOnly, ProjectNode? RootSubtree) BuildProjectDirectoryIndex(
-        IReadOnlyList<ProjectNode> projects)
+        IReadOnlyList<ProjectNode> projects) =>
+        BuildProjectDirectoryIndex(projects, out _);
+
+    internal static (Dictionary<string, ProjectNode> ByDir, ProjectNode? RootDirectOnly, ProjectNode? RootSubtree) BuildProjectDirectoryIndex(
+        IReadOnlyList<ProjectNode> projects,
+        out bool hasCollision)
     {
         var byDir = new Dictionary<string, ProjectNode>(projects.Count, StringComparer.OrdinalIgnoreCase);
         ProjectNode? rootDirectOnly = null;
         ProjectNode? rootSubtree = null;
+        hasCollision = false;
 
         for (var i = 0; i < projects.Count; i++)
         {
@@ -195,18 +226,23 @@ public partial class Layer2ProjectParser
             var pPath = (p.Path ?? string.Empty).NormalizeSlashes().Trim('/');
             if (pPath.Length == 0)
             {
+                if (rootDirectOnly != null) hasCollision = true;
                 rootDirectOnly ??= p;
                 var isRootScriptFallback = p.EntityKind == ProjectEntityKind.ScriptProject ||
                                            p.ProjectType is ProjectLanguage.Script or ProjectLanguage.Batch or ProjectLanguage.PowerShell or ProjectLanguage.Shell;
                 var isRootBuildOrchestrator = p.IsBuildOrchestrator == true;
                 if (!isRootScriptFallback && !isRootBuildOrchestrator)
                 {
+                    if (rootSubtree != null) hasCollision = true;
                     rootSubtree ??= p;
                 }
                 continue;
             }
 
-            byDir.TryAdd(pPath, p);
+            if (!byDir.TryAdd(pPath, p))
+            {
+                hasCollision = true;
+            }
         }
 
         return (byDir, rootDirectOnly, rootSubtree);

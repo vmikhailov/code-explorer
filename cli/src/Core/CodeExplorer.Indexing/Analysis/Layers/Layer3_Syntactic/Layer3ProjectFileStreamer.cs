@@ -134,7 +134,7 @@ internal static class Layer3ProjectFileStreamer
     private static bool IsManagedSourceExtension(string ext) =>
         ext.ToLowerInvariant() is
             ".ts" or ".tsx" or ".mts" or ".cts" or ".js" or ".jsx" or ".mjs" or ".cjs" or
-            ".cs" or ".java" or ".kt" or ".go" or ".rs" or ".php" or ".phtml" or ".inc" or ".pm" or ".pl";
+            ".py" or ".pyi" or ".cs" or ".java" or ".kt" or ".go" or ".rs" or ".php" or ".phtml" or ".inc" or ".pm" or ".pl";
 
     private static void AssignFileToMatchedProjects(
         FileNode file,
@@ -144,7 +144,21 @@ internal static class Layer3ProjectFileStreamer
         Dictionary<string, ProjectNode> primaryOwnerByFilePath,
         List<Relationship> projectRels)
     {
-        var primaryMatch = bestMatches[0];
+        var ext = Path.GetExtension(file.Name);
+        ProjectNode? langMatchedPrimary = null;
+        if (bestMatches.Count > 1 && !string.IsNullOrEmpty(ext))
+        {
+            for (var i = 0; i < bestMatches.Count; i++)
+            {
+                if (Layer2ProjectParser.DoesProjectLanguageMatchExtension(bestMatches[i].ProjectType, ext))
+                {
+                    langMatchedPrimary = bestMatches[i];
+                    break;
+                }
+            }
+        }
+
+        var primaryMatch = langMatchedPrimary ?? bestMatches[0];
         file.IsTest = primaryMatch.IsTest || WorkspaceConventions.IsTestFilePath(file.Path);
         file.ProjectKind = primaryMatch.EntityKind != ProjectEntityKind.Unknown ? primaryMatch.EntityKind : null;
         file.ProjectName = primaryMatch.Name;
@@ -162,6 +176,10 @@ internal static class Layer3ProjectFileStreamer
 
         for (var i = 0; i < bestMatches.Count; i++)
         {
+            if (langMatchedPrimary != null && !Layer2ProjectParser.DoesProjectLanguageMatchExtension(bestMatches[i].ProjectType, ext))
+            {
+                continue;
+            }
             projectRels.Add(new Relationship(bestMatches[i].Id, file.Id, RelationshipKind.Contains));
         }
     }

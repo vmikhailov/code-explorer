@@ -122,17 +122,40 @@ public class PythonFileParser : IFileParser
         if (importPath.StartsWith('.'))
             return ImportType.Internal;
 
-        var dir = Path.GetDirectoryName(filePath);
+        var fullFilePath = !string.IsNullOrEmpty(absoluteWorkspacePath) && !Path.IsPathRooted(filePath)
+            ? Path.Combine(absoluteWorkspacePath, filePath)
+            : filePath;
+        var dir = Path.GetDirectoryName(fullFilePath);
+        var parts = importPath.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return ImportType.External;
+        var firstSegment = parts[0];
+
+        if (!string.IsNullOrEmpty(dir))
+        {
+            var localSiblingNames = _pyRootCache.GetOrAdd(dir, LoadLocalPythonNames);
+            if (localSiblingNames.Contains(firstSegment))
+            {
+                return ImportType.Internal;
+            }
+        }
+
         var projectRoot = FindPythonProjectRoot(dir, absoluteWorkspacePath);
         if (projectRoot != null)
         {
             var internalNames = _pyRootCache.GetOrAdd(projectRoot, LoadLocalPythonNames);
-            var parts = importPath.Split('.');
-            var firstSegment = parts[0];
-
             if (internalNames.Contains(firstSegment))
             {
                 return ImportType.Internal;
+            }
+
+            var srcRoot = Path.Combine(projectRoot, "src");
+            if (Directory.Exists(srcRoot))
+            {
+                var srcNames = _pyRootCache.GetOrAdd(srcRoot, LoadLocalPythonNames);
+                if (srcNames.Contains(firstSegment))
+                {
+                    return ImportType.Internal;
+                }
             }
         }
 

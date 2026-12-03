@@ -560,10 +560,16 @@ public class PythonProjectParser : IProjectParser
         }
 
         var bundle = ReadPythonBundleOnce(dir, files);
-        var name = Path.GetFileName(dir.TrimEnd('/', '\\'));
+        var folderName = Path.GetFileName(dir.TrimEnd('/', '\\'));
         var props = ExtractManifestPropertiesFromBundle(files, bundle);
         var produced = ExtractProducedPackageFromBundle(bundle);
         var deps = ExtractDependenciesFromBundle(bundle);
+        var name = !string.IsNullOrEmpty(produced?.Name) && !ProjectNodeFactory.IsGenericPackageShortName(produced.Name)
+            ? produced.Name
+            : folderName;
+        var meta = produced != null
+            ? new ParsedProjectManifestMetadata(PackageName: produced.Name, PackageVersion: produced.Version)
+            : null;
 
         result = new ProjectParseResult(
             Project: new ParsedProjectDescriptor(
@@ -572,7 +578,8 @@ public class PythonProjectParser : IProjectParser
                 ProjectType: ProjectType,
                 ManifestProperties: props,
                 ProducedPackage: produced,
-                Dependencies: deps),
+                Dependencies: deps,
+                ManifestMetadata: meta),
             ClaimMode: ParserClaimMode.AbsorbSecondaryInDirectory);
         activeIndex?.StoreProjectParse(this, dir, true, result);
         return true;
@@ -707,32 +714,7 @@ public class PythonProjectParser : IProjectParser
 
         if (!string.IsNullOrEmpty(bundle.PyProjectText))
         {
-            var inDependencies = false;
-            foreach (var rawLine in bundle.PyProjectText.Split(['\r', '\n'], StringSplitOptions.None))
-            {
-                var line = rawLine.Trim();
-                if (string.IsNullOrEmpty(line)) continue;
-
-                if (line.StartsWith("[project.dependencies]") || line.StartsWith("[tool.poetry.dependencies]"))
-                {
-                    inDependencies = true;
-                    continue;
-                }
-                if (line.StartsWith('[') && line.EndsWith(']'))
-                {
-                    inDependencies = false;
-                }
-
-                if (!inDependencies) continue;
-                var parts = line.Split('=', 2);
-                if (parts.Length >= 1)
-                {
-                    var name = parts[0].Trim();
-                    if (name.Equals("python", StringComparison.OrdinalIgnoreCase)) continue;
-                    var version = parts.Length == 2 ? parts[1].Trim(' ', '"', '\'') : "unknown";
-                    externalPackages.Add(new ProducedPackageInfo(name, version, pipEcosystem));
-                }
-            }
+            PyProjectTomlDependencyExtractor.ExtractDependencies(bundle.PyProjectText, externalPackages);
         }
 
         if (externalPackages.Count == 0 && !string.IsNullOrEmpty(bundle.RequirementsText))

@@ -626,7 +626,18 @@ public partial class Layer2ProjectParser
             var projectNodeId = $"{state.Ctx.WorkspaceId}:{OntologyConstants.IdPrefixes.Project}:{idKey}:";
             if (state.Projects.Any(p => p.Id.Equals(projectNodeId, StringComparison.OrdinalIgnoreCase)))
             {
-                continue;
+                if (string.IsNullOrEmpty(descriptor.RelativeIdPathOverride) && independentEntries.Count > 1)
+                {
+                    var polyglotKey = string.IsNullOrEmpty(relativeProjectDir)
+                        ? $"#{projectParser.ProjectType}"
+                        : $"{relativeProjectDir}#{projectParser.ProjectType}";
+                    projectNodeId = $"{state.Ctx.WorkspaceId}:{OntologyConstants.IdPrefixes.Project}:{polyglotKey}:";
+                }
+
+                if (state.Projects.Any(p => p.Id.Equals(projectNodeId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
             }
 
             RecordDirectoryManifestMetadata(dir, descriptor.ManifestMetadata, isRoot, state);

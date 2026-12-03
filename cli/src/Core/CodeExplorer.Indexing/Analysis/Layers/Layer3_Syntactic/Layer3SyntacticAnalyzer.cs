@@ -274,7 +274,7 @@ public partial class Layer3SyntacticParser
             const string visitorExceptionName = "VisitorException";
             const string errorSeverity = "error";
 
-            var projectSyntaxId = $"{ctx.WorkspaceId}:{OntologyConstants.IdPrefixes.Project}:{project.Path}:syntax";
+            var projectSyntaxId = project.Id.EndsWith(':') ? $"{project.Id}syntax" : $"{project.Id}:syntax";
             var projectSyntaxNode = new ProjectSyntaxNode(projectSyntaxId, projectSyntaxName, project.Path);
             syntaxStructureNode.Children.Add(projectSyntaxNode);
 

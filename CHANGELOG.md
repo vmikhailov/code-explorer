@@ -5,6 +5,14 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.6] - 2026-12-03
+
+### Fixed
+- **Polyglot Call-Graph Scoping, Function-Local Python Imports & `pyproject.toml` Discovery (`#18`)**:
+  - **Scoped `CALLS_METHOD` & Cross-Language Call Isolation (`Layer3SyntacticAnalyzer.Enrichment`, `Layer5SymbolVisibilityResolver`, `CodeExplorerRepository.Callers`)**: Preserved chained/member receivers (such as `Path(__file__).resolve()`) in `<module_init>` call references instead of stripping them down to bare method names, blocked direct `CALLS` resolution across incompatible language runtimes (e.g. TypeScript $\to$ Python), prevented unqualified calls in module-scoped languages from binding to unrelated class methods, and deduplicated `TypeMethodCallersQuery` when a caller already links directly to the target `Type`.
+  - **Function-Scoped Python Imports & Class Instantiation (`PythonImportAndBindingHelper`, `PythonFileVisitor`, `PythonFileParser`, `Layer5ImportCandidateResolver`, `Layer5AnalysisParser`)**: Extracted full `ImportSpecifier` bindings from top-level and function-local `from ... import ...` / `import ...` statements (including relative and sibling-script modules), added `.py`/`.pyi`/`/__init__.py` candidate resolution, inferred local variable class bindings from Python constructor assignments (`writer = ClassName(...)`), and linked Python class instantiation calls to both the `Type` and its `__init__` method.
+  - **Polyglot Root `pyproject.toml` Coexistence & PEP 621 Dependencies (`PyProjectTomlDependencyExtractor`, `PythonProjectParser`, `Layer2BoundariesAnalyzer`, `Layer3ProjectFileStreamer`, `McpLineageFormatter`)**: Disambiguated `Project` and `ProjectSyntax` node IDs when multiple primary ecosystems share a directory (such as `go.mod` + `pyproject.toml` at workspace root) with language-aware file ownership, extracted `[project].name` and PEP 621 `dependencies = [...]` / `[project.optional-dependencies]` / `[dependency-groups]` arrays, and matched `get_project_dependencies(projectFilter=...)` against package names and normalized hyphen/underscore identifiers.
+
 ## [1.109.5] - 2026-12-02
 
 ### Fixed

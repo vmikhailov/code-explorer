@@ -57,7 +57,7 @@ public partial class Layer3SyntacticParser
         foreach (var call in doc.AllCalls)
         {
             if (!IsTopLevelModuleInitCall(call)) continue;
-            var targetName = ExtractModuleInitCallTarget(call);
+            var (targetName, receiverName, memberName) = ExtractModuleInitCallTarget(call);
             if (string.IsNullOrWhiteSpace(targetName) ||
                 targetName is "require" or "__import__" or "import_module" or "define")
             {
@@ -73,7 +73,9 @@ public partial class Layer3SyntacticParser
                     targetName,
                     OntologyConstants.Relationships.Calls,
                     line,
-                    col));
+                    col,
+                    receiverName: receiverName,
+                    memberName: memberName));
             }
 
             foreach (var arg in call.Arguments)
@@ -102,7 +104,7 @@ public partial class Layer3SyntacticParser
         }
     }
 
-    private static string? ExtractModuleInitCallTarget(CallExprSyntax call)
+    private static (string? TargetName, string? ReceiverName, string? MemberName) ExtractModuleInitCallTarget(CallExprSyntax call)
     {
         if (call.Callee is MemberAccessExprSyntax mem)
         {
@@ -119,7 +121,7 @@ public partial class Layer3SyntacticParser
                 !string.IsNullOrWhiteSpace(reqLit.ValueText) &&
                 !string.IsNullOrWhiteSpace(prop))
             {
-                return $"__req_{reqLit.ValueText}.{prop}";
+                return ($"__req_{reqLit.ValueText}.{prop}", null, null);
             }
 
             if (obj is IdentifierExprSyntax objId)
@@ -127,22 +129,35 @@ public partial class Layer3SyntacticParser
                 var objName = !string.IsNullOrEmpty(objId.Name) ? objId.Name : objId.Text.Trim();
                 if (!string.IsNullOrEmpty(objName) && !string.IsNullOrEmpty(prop))
                 {
-                    return $"{objName}.{prop}";
+                    return ($"{objName}.{prop}", objName, prop);
                 }
+            }
+
+            var receiverPath = call.ExplicitReceiverPath;
+            if (!string.IsNullOrEmpty(receiverPath) && !string.IsNullOrEmpty(prop))
+            {
+                return ($"{receiverPath}.{prop}", receiverPath, prop);
+            }
+
+            // Never strip a non-self member-call receiver (e.g. Path(__file__).resolve()) down to a bare global function name
+            if (obj != null && !obj.IsSelfOrSuper)
+            {
+                return (null, null, null);
             }
         }
 
         if (!string.IsNullOrWhiteSpace(call.MethodName))
         {
-            return call.MethodName;
+            return (call.MethodName, null, null);
         }
 
         if (call.Callee is IdentifierExprSyntax calleeId)
         {
-            return !string.IsNullOrEmpty(calleeId.Name) ? calleeId.Name : calleeId.Text.Trim();
+            var idName = !string.IsNullOrEmpty(calleeId.Name) ? calleeId.Name : calleeId.Text.Trim();
+            return (idName, null, null);
         }
 
-        return null;
+        return (null, null, null);
     }
 
     internal static string ExtractSyntaxFunctionName(FunctionDeclSyntax fnDecl)

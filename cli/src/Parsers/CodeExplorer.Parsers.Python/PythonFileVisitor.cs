@@ -180,24 +180,24 @@ public class PythonFileVisitor : BaseParserVisitor
 
     protected override void VisitImportStatement(Node node, int depth)
     {
-        var moduleNode = node.GetChildForField(TreeSitterSyntax.Fields.ModuleName);
-        if (moduleNode.IsValid())
+        var extracted = PythonImportAndBindingHelper.ExtractRawImports(node);
+        if (extracted.Count > 0)
         {
-            var importPath = moduleNode.Text;
-            RawImports.Add(new RawImport(importPath, "", ImportType.External));
-            ResolveAndInjectLibraryParser(importPath);
-        }
-        else if (node.Is(TreeSitterSyntax.Python.ImportStatement))
-        {
-            foreach (var child in node.Children)
+            for (var i = 0; i < extracted.Count; i++)
             {
-                if (child is Core.Parser.Syntax.MemberAccessExprSyntax or Core.Parser.Syntax.IdentifierExprSyntax or Core.Parser.Syntax.KeyValueExprSyntax ||
-                    child.IsAny(TreeSitterSyntax.Python.DottedName, TreeSitterSyntax.Python.AliasedName))
-                {
-                    var importPath = child.Text;
-                    RawImports.Add(new RawImport(importPath, "", ImportType.External));
-                    ResolveAndInjectLibraryParser(importPath);
-                }
+                var rawImp = extracted[i];
+                RawImports.Add(rawImp);
+                ResolveAndInjectLibraryParser(rawImp.Path);
+            }
+        }
+        else
+        {
+            var moduleNode = node.GetChildForField(TreeSitterSyntax.Fields.ModuleName);
+            if (moduleNode.IsValid())
+            {
+                var importPath = moduleNode.Text;
+                RawImports.Add(new RawImport(importPath, "", ImportType.External));
+                ResolveAndInjectLibraryParser(importPath);
             }
         }
         VisitChildren(node, depth);
@@ -271,6 +271,15 @@ public class PythonFileVisitor : BaseParserVisitor
                     node.StartPosition.Column + 1,
                     node.EndPosition.Column + 1
                 ));
+
+                var inferredClass = PythonImportAndBindingHelper.TryExtractPythonAssignedClassName(node, rightNode);
+                if (!string.IsNullOrEmpty(inferredClass))
+                {
+                    var scopeName = SymbolStack.FirstOrDefault(s => s.Kind == SyntacticSymbolKind.Function)?.Name
+                                    ?? SymbolStack.FirstOrDefault(s => s.Kind == SyntacticSymbolKind.Class)?.Name
+                                    ?? string.Empty;
+                    RawTypeBindings.Add(new RawTypeBinding(name, inferredClass, "", scopeName));
+                }
             }
         }
     }

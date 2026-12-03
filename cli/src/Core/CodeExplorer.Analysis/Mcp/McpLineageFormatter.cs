@@ -54,12 +54,18 @@ internal static class McpLineageFormatter
     private const string FilteredOutboundDepsQuery =
         "MATCH (p:Project)-[r:DEPENDS_ON]->(dep) " +
         "WHERE toLower(p.name) CONTAINS toLower($projectFilter) " +
+        "OR toLower(coalesce(p.package_name, '')) CONTAINS toLower($projectFilter) " +
+        "OR toLower(coalesce(p.raw_name, '')) CONTAINS toLower($projectFilter) " +
+        "OR replace(replace(toLower(p.name), '-', ''), '_', '') CONTAINS replace(replace(toLower($projectFilter), '-', ''), '_', '') " +
         "RETURN p.name AS project, dep.name AS dependency, labels(dep)[0] AS dependencyType, " +
         "coalesce(dep.version, r.version, '') AS version, coalesce(r.dependency_type, '') AS scope";
 
     private const string FilteredInboundDepsQuery =
         "MATCH (inProj:Project)-[:DEPENDS_ON]->(p:Project) " +
         "WHERE toLower(p.name) CONTAINS toLower($projectFilter) " +
+        "OR toLower(coalesce(p.package_name, '')) CONTAINS toLower($projectFilter) " +
+        "OR toLower(coalesce(p.raw_name, '')) CONTAINS toLower($projectFilter) " +
+        "OR replace(replace(toLower(p.name), '-', ''), '_', '') CONTAINS replace(replace(toLower($projectFilter), '-', ''), '_', '') " +
         "RETURN p.name AS project, inProj.name AS inboundProject";
 
     private const string ExactTableIdsQuery =

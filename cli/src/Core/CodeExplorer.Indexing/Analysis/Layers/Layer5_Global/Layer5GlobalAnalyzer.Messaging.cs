@@ -73,6 +73,7 @@ public partial class Layer5AnalysisParser
                     if (nsTargetId != null)
                     {
                         referenceRelationships.Add(CreateCallRel(refItem, nsTargetId));
+                        Layer5SymbolVisibilityResolver.TryAppendPythonInitCall(refItem, nsTargetId, symbols, ctx, referenceRelationships);
                         return;
                     }
                 }
@@ -286,11 +287,24 @@ public partial class Layer5AnalysisParser
                 targetNodeId = localTargetId;
             }
         }
+        else if (!callAdded && !hasExplicitReceiver && !isCallbackArg && normCallerFile != null &&
+                 Layer5SymbolVisibilityResolver.TryResolveSameFilePythonClass(normCallerFile, targetName, ctx) is { } localPyClassId &&
+                 localPyClassId != refItem.ScopeSymbolId)
+        {
+            referenceRelationships.Add(CreateCallRel(refItem, localPyClassId));
+            callAdded = true;
+            targetNodeId = localPyClassId;
+        }
         // 2. Through explicit module imports (e.g. import { pluralize } from './plural' or from '@repro/text')
         else if (!callAdded && normCallerFile != null && (targetNodeId = ResolveFunctionCallThroughImports(normCallerFile, targetName, symbols, imports, ctx)) != null)
         {
             referenceRelationships.Add(CreateCallRel(refItem, targetNodeId));
             callAdded = true;
+        }
+
+        if (callAdded && targetNodeId != null)
+        {
+            Layer5SymbolVisibilityResolver.TryAppendPythonInitCall(refItem, targetNodeId, symbols, ctx, referenceRelationships);
         }
         var isShadowedByLocalBinding = !hasExplicitReceiver &&
                                        !targetName.Contains('.') &&
@@ -1180,6 +1194,11 @@ internal static partial class Layer5SymbolVisibilityResolver
                         !string.IsNullOrEmpty(targetScope.FilePath) &&
                         string.Equals(callerScope.FilePath, targetScope.FilePath, StringComparison.OrdinalIgnoreCase)) ||
                        (string.IsNullOrEmpty(callerScope.FilePath) && string.IsNullOrEmpty(targetScope.FilePath));
+
+        if (!IsCallLanguageAndOwnerCompatible(targetSymbolId, callerScope, targetScope, sameFile, hasExplicitReceiver, symbols, ctx))
+        {
+            return false;
+        }
 
         var sameProject = sameFile || IsSameProjectScope(callerScope, targetScope);
 

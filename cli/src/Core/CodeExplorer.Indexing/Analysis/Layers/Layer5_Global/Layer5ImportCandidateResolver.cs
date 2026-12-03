@@ -11,6 +11,8 @@ internal static class Layer5ImportCandidateResolver
     private const string JsExt = ".js";
     private const string TsExt = ".ts";
     private const string TsxExt = ".tsx";
+    private const string PyExt = ".py";
+    private const string PyiExt = ".pyi";
 
     private static readonly string[] CandidateFileSuffixes =
     [
@@ -21,13 +23,16 @@ internal static class Layer5ImportCandidateResolver
         ".jsx",
         ".mjs",
         ".cjs",
+        ".py",
+        ".pyi",
         ".php",
         ".phtml",
         ".inc",
         "/index.ts",
         "/index.tsx",
         "/index.js",
-        "/index.jsx"
+        "/index.jsx",
+        "/__init__.py"
     ];
 
     public static List<string> ResolveImportCandidateFiles(
@@ -42,6 +47,18 @@ internal static class Layer5ImportCandidateResolver
         }
 
         var results = new List<string>();
+        var isPythonCaller = callerFile.EndsWith(PyExt, StringComparison.OrdinalIgnoreCase) ||
+                             callerFile.EndsWith(PyiExt, StringComparison.OrdinalIgnoreCase);
+
+        if (isPythonCaller)
+        {
+            ResolvePythonModuleCandidates(callerFile, importPath, results, symbols);
+            if (results.Count > 0)
+            {
+                imports.CandidateCache?[(callerFile, importPath)] = results;
+                return results;
+            }
+        }
 
         if (importPath.StartsWith(DotChar) || importPath.StartsWith(SlashChar))
         {
@@ -180,5 +197,62 @@ internal static class Layer5ImportCandidateResolver
                 results.Add(tsxCand);
             }
         }
+    }
+
+    private static void ResolvePythonModuleCandidates(
+        string callerFile,
+        string importPath,
+        List<string> results,
+        Layer5AnalysisParser.SymbolLookups symbols)
+    {
+        if (string.IsNullOrWhiteSpace(importPath)) return;
+        var callerDir = Path.GetDirectoryName(callerFile)?.NormalizeSlashes() ?? string.Empty;
+
+        if (importPath[0] == DotChar)
+        {
+            var leadingDots = 0;
+            while (leadingDots < importPath.Length && importPath[leadingDots] == DotChar)
+            {
+                leadingDots++;
+            }
+
+            var baseDir = callerDir;
+            for (var up = 1; up < leadingDots && !string.IsNullOrEmpty(baseDir); up++)
+            {
+                var slash = baseDir.LastIndexOf(SlashChar);
+                baseDir = slash > 0 ? baseDir[..slash] : string.Empty;
+            }
+
+            var remainder = importPath[leadingDots..].Replace(DotChar, SlashChar);
+            var relTarget = string.IsNullOrEmpty(baseDir)
+                ? remainder
+                : (string.IsNullOrEmpty(remainder) ? baseDir : $"{baseDir}/{remainder}");
+            if (!string.IsNullOrEmpty(relTarget))
+            {
+                AddFileCandidates(Layer5AnalysisParser.NormalizeRelativePath(relTarget), results, symbols);
+            }
+            return;
+        }
+
+        var modSlashPath = importPath.Replace(DotChar, SlashChar);
+        if (!string.IsNullOrEmpty(callerDir))
+        {
+            AddFileCandidates(Layer5AnalysisParser.NormalizeRelativePath($"{callerDir}/{modSlashPath}"), results, symbols);
+
+            // Walk ancestor directories (e.g. scripts/sub/helper.py importing sibling root inside scripts/ or src/)
+            var parentDir = callerDir;
+            while (!string.IsNullOrEmpty(parentDir))
+            {
+                var slash = parentDir.LastIndexOf(SlashChar);
+                parentDir = slash > 0 ? parentDir[..slash] : string.Empty;
+                if (!string.IsNullOrEmpty(parentDir))
+                {
+                    AddFileCandidates(Layer5AnalysisParser.NormalizeRelativePath($"{parentDir}/{modSlashPath}"), results, symbols);
+                }
+            }
+        }
+
+        AddFileCandidates(Layer5AnalysisParser.NormalizeRelativePath(modSlashPath), results, symbols);
+        AddFileCandidates(Layer5AnalysisParser.NormalizeRelativePath($"src/{modSlashPath}"), results, symbols);
     }
 }
