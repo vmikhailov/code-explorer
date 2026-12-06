@@ -857,13 +857,19 @@ const FlowInner: React.FC<ProjectFlowViewProps> = ({
       adjIn.set(n.name, []);
     }
 
+    const seenOutEdges = new Set<string>();
+    const seenInEdges = new Set<string>();
     for (const edge of generatedEdges) {
       const sOut = adjOut.get(edge.source);
-      if (sOut && !sOut.includes(edge.target)) {
+      const outKey = `${edge.source}->${edge.target}`;
+      if (sOut && !seenOutEdges.has(outKey)) {
+        seenOutEdges.add(outKey);
         sOut.push(edge.target);
       }
       const tIn = adjIn.get(edge.target);
-      if (tIn && !tIn.includes(edge.source)) {
+      const inKey = `${edge.target}<-${edge.source}`;
+      if (tIn && !seenInEdges.has(inKey)) {
+        seenInEdges.add(inKey);
         tIn.push(edge.source);
       }
     }
@@ -1075,9 +1081,17 @@ const FlowInner: React.FC<ProjectFlowViewProps> = ({
 
     // If rootNode shares a column with other nodes, place it in the center of that column
     for (const [lvl, list] of levelNodesMap.entries()) {
-      const rootIndex = list.findIndex((n) => n.id === rootNode!.id || n.name === rootNode!.name);
-      if (rootIndex >= 0 && list.length > 1) {
-        const others = list.filter((n) => n.id !== rootNode!.id && n.name !== rootNode!.name);
+      if (list.length <= 1) continue;
+      let hasRoot = false;
+      const others: GraphNode[] = [];
+      for (const n of list) {
+        if (n.id === rootNode!.id || n.name === rootNode!.name) {
+          hasRoot = true;
+        } else {
+          others.push(n);
+        }
+      }
+      if (hasRoot) {
         const mid = Math.floor(others.length / 2);
         levelNodesMap.set(lvl, [
           ...others.slice(0, mid),

@@ -823,6 +823,12 @@ export const App: React.FC = () => {
 
     const checkEdges = (edges?: Array<{ source: string; target: string; kind?: string }>, nodes?: GraphNode[]) => {
       if (!edges) return;
+      const nodeById = new Map<string, GraphNode>();
+      if (nodes) {
+        for (const n of nodes) {
+          nodeById.set(n.id, n);
+        }
+      }
       for (const e of edges) {
         let otherId: string | null = null;
         const sId = selectedDrawerNode.id.toLowerCase();
@@ -836,7 +842,7 @@ export const App: React.FC = () => {
           otherId = e.target;
         }
         if (otherId && otherId !== selectedDrawerNode.id) {
-          const otherNode = nodes?.find((n) => n.id === otherId);
+          const otherNode = nodeById.get(otherId);
           const key = `${otherId}:${e.kind || 'USES'}`;
           if (!seen.has(key)) {
             seen.add(key);
@@ -1108,7 +1114,8 @@ export const App: React.FC = () => {
                     const parsed = JSON.parse(metadata.allProjects) as string[];
                     const seen = new Set<string>();
                     const unique: string[] = [];
-                    for (const p of parsed.filter(Boolean)) {
+                    for (const p of parsed) {
+                      if (!p) continue;
                       const lower = p.toLowerCase();
                       if (!seen.has(lower)) {
                         seen.add(lower);

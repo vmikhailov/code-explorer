@@ -33,7 +33,8 @@ public sealed class CSharpSyntaxConverter : TreeSitterSyntaxConverterBase
             "parameter" => new ParameterDeclSyntax { Span = span },
 
             "field_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Field },
-            "property_declaration" or "indexer_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Property },
+            "property_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Property },
+            "indexer_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Property, Name = "this" },
             "event_declaration" or "event_field_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Event },
             "enum_member_declaration" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.EnumMember },
 

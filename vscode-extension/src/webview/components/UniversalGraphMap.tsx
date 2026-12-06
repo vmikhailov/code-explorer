@@ -2576,8 +2576,9 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       }
 
       // Relabel merged orbits
+      const orbitByFirstLevel = new Map(orbitConfig.orbits.map((o) => [o[0], o]));
       for (const orbit of layoutResult.populatedOrbits) {
-        const entry = orbitConfig.orbits.find((o) => o[0] === orbit.levelIndex);
+        const entry = orbitByFirstLevel.get(orbit.levelIndex);
         if (entry && entry.length > 1) {
           const mergedTitle = orbitTitle(entry, customTitlesByTier);
           orbit.title = mergedTitle;
@@ -2585,7 +2586,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         }
       }
       for (const guide of layoutResult.guides) {
-        const entry = orbitConfig.orbits.find((o) => o[0] === guide.levelIndex);
+        const entry = orbitByFirstLevel.get(guide.levelIndex);
         if (entry && entry.length > 1) {
           const mergedTitle = orbitTitle(entry, customTitlesByTier);
           guide.title = mergedTitle;

@@ -1083,10 +1083,12 @@ public static class InMemoryGraphRepositoryExtensions
         lock (repo.SyncLock)
         {
             var breakdown = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (var node in repo.NodesById.Values)
+            foreach (var (kind, bucket) in repo.NodesByKindEnum)
             {
-                var label = node.Kind.ToCypherLabel();
-                breakdown[label] = breakdown.GetValueOrDefault(label) + 1;
+                if (bucket.Count > 0)
+                {
+                    breakdown[kind.ToCypherLabel()] = bucket.Count;
+                }
             }
             return Task.FromResult(breakdown);
         }

@@ -135,10 +135,13 @@ public class WorkspaceIndexer
         await _dbClient.SetMetadataAsync(IndexerVersionMetadataKey, CurrentIndexerVersion, cancellationToken);
         await _dbClient.SetMetadataAsync(DetectorsHashMetadataKey, detectorCatalog.CombinedHash, cancellationToken);
 
-        sink.ReportProgress(100, CompletedProgressTitle, CompletedProgressMessage, sink.TotalNodesCount, sink.TotalNodesCount);
-        sink.PipelineLog.IndexingCompleted(sink.TotalNodesCount, sink.TotalRelsCount, totalSw.ElapsedMilliseconds);
+        var (finalNodes, finalRels) = await _dbClient.GetGraphCountsAsync(cancellationToken);
+        var finalByKind = await _dbClient.GetNodesBreakdownAsync(cancellationToken);
 
-        return new IndexResult(sink.TotalNodesCount, sink.TotalRelsCount, sink.NodesByKind, plan.Mode, totalSw.ElapsedMilliseconds);
+        sink.ReportProgress(100, CompletedProgressTitle, CompletedProgressMessage, finalNodes, finalNodes);
+        sink.PipelineLog.IndexingCompleted(finalNodes, finalRels, totalSw.ElapsedMilliseconds);
+
+        return new IndexResult(finalNodes, finalRels, finalByKind, plan.Mode, totalSw.ElapsedMilliseconds);
     }
 
     private static (string AbsoluteWorkspacePath, string AbsoluteTargetPath, string? ScanPath) NormalizePaths(

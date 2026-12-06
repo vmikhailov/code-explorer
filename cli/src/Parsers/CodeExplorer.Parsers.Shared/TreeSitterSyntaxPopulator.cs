@@ -23,29 +23,8 @@ internal static class TreeSitterSyntaxPopulator
     private const string KindArgument = "argument";
     private const string OpenBracketToken = "[";
 
-    public static void PopulateDeclarationHeader(DeclarationSyntax decl, SyntaxDocument doc)
-    {
-        var nameChild = decl.GetChildForField(SyntaxFields.Name) ??
-                        decl.FirstChildOfType<IdentifierExprSyntax>();
-        if (nameChild != null)
-        {
-            decl.NameSlice = new SourceSlice(nameChild.Span.StartByte, nameChild.Span.Length);
-        }
-        else if (!decl.HasName && decl.Children.Count == 0 && !decl.Span.IsEmpty)
-        {
-            decl.NameSlice = new SourceSlice(decl.Span.StartByte, decl.Span.Length);
-        }
-
-        if (decl is NamespaceDeclSyntax ns && ns.HasName && string.IsNullOrEmpty(doc.PackageOrNamespace))
-        {
-            doc.PackageOrNamespace = ns.Name;
-        }
-
-        if (decl is not AnnotationSyntax)
-        {
-            decl.Annotations = SyntaxAnnotationPopulator.ExtractAnnotations(decl);
-        }
-    }
+    public static void PopulateDeclarationHeader(DeclarationSyntax decl, SyntaxDocument doc) =>
+        SyntaxDeclarationNamePopulator.PopulateDeclarationHeader(decl, doc);
 
     public static void PopulateImport(ImportDeclSyntax imp)
     {

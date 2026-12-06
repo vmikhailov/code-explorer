@@ -5,6 +5,15 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.109.7] - 2026-12-06
+
+### Fixed
+- **Next.js App Router Wrapped Route Handlers, UAST Scope Enrichment & Go/C# Parity (`NextJsLibraryParser`, `Layer3ScopeTreeEnricher`, `Layer3LambdaScopeEnricher`, `SyntaxDeclarationNamePopulator`, `CSharpSyntaxConverter`, `GoSyntaxConverter`, `GoProjectParser`, `InMemoryGraphMaintenance`, `DumpUastCommandHandler`)**:
+  - Detected wrapped Next.js App Router HTTP method exports (`export const GET = withAuthApiRoute(...)`, `createPreviewGetHandler()`) via `VariableDeclarator` inside `ExportStatement` alongside `export function` handlers.
+  - Extracted dedicated `Layer3LambdaScopeEnricher` and `SyntaxDeclarationNamePopulator`, refined C#/Go UAST syntax conversion and scope-tree enrichment, and added diagnostic `dump-uast` CLI command support.
+- **VS Code Webview $O(1)$ Node Lookup & Graph Rendering Performance (`App.tsx`, `DomainArchitectureView.tsx`, `ProjectFlowView.tsx`, `C1FocusEgoView.tsx`, `UniversalGraphMap.tsx`)**:
+  - Replaced linear `nodes.find(...)` scans inside edge loops with `Map`-backed $O(1)$ lookups across the drawer and architecture views.
+
 ## [1.109.6] - 2026-12-03
 
 ### Fixed

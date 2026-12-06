@@ -879,6 +879,16 @@ public partial class Layer3SyntacticParser
                 }
             }
 
+            var functionsByLineAndShortName = new Dictionary<(int Line, string ShortName), FunctionNode>(functionsByLineAndName.Count);
+            foreach (var (key, fn) in functionsByLineAndName)
+            {
+                var dotIdx = key.Name.LastIndexOf('.');
+                if (dotIdx >= 0 && dotIdx + 1 < key.Name.Length)
+                {
+                    functionsByLineAndShortName.TryAdd((key.Line, key.Name[(dotIdx + 1)..]), fn);
+                }
+            }
+
             foreach (var (lambdaName, lambdaNode) in EnumerateNamedLambdaFunctions(syntaxTree.RootNode))
             {
                 if (lambdaName.StartsWith("<anon_", StringComparison.Ordinal) || FindEnclosingSyntaxFunction(lambdaNode) != null)
@@ -887,7 +897,11 @@ public partial class Layer3SyntacticParser
                 }
 
                 var startLine = lambdaNode.Span.StartLine + 1;
-                if (!functionsByLineAndName.TryGetValue((startLine, lambdaName), out var lambdaFnNode))
+                var parentStartLine = lambdaNode.Parent != null ? lambdaNode.Parent.Span.StartLine + 1 : startLine;
+                if (!functionsByLineAndName.TryGetValue((startLine, lambdaName), out var lambdaFnNode) &&
+                    !functionsByLineAndName.TryGetValue((parentStartLine, lambdaName), out lambdaFnNode) &&
+                    !functionsByLineAndShortName.TryGetValue((startLine, lambdaName), out lambdaFnNode) &&
+                    !functionsByLineAndShortName.TryGetValue((parentStartLine, lambdaName), out lambdaFnNode))
                 {
                     var fnId = $"{workspaceId}:{OntologyConstants.IdPrefixes.Symbol}:{relativePath}:Function:{lambdaName}@{startLine}";
                     lambdaFnNode = new FunctionNode(

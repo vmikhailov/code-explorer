@@ -163,8 +163,19 @@ public partial class Layer3SyntacticParser
     internal static string ExtractSyntaxFunctionName(FunctionDeclSyntax fnDecl)
     {
         if (!string.IsNullOrWhiteSpace(fnDecl.Name)) return fnDecl.Name;
-        var nameNode = fnDecl.GetChildForField(SyntaxFields.Name) ??
-                       fnDecl.FirstChildOfType<IdentifierExprSyntax>();
+        var explicitNameNode = fnDecl.GetChildForField(SyntaxFields.Name);
+        if (explicitNameNode != null)
+        {
+            var span = explicitNameNode.AsSpan().Trim();
+            if (!span.IsEmpty) return SyntaxStringPool.Intern(span);
+        }
+        if (fnDecl.Parent is VariableDeclSyntax or MemberDeclSyntax &&
+            fnDecl.Parent is DeclarationSyntax parentDecl &&
+            !string.IsNullOrWhiteSpace(parentDecl.Name))
+        {
+            return parentDecl.Name;
+        }
+        var nameNode = fnDecl.FirstChildOfType<IdentifierExprSyntax>();
         if (nameNode != null)
         {
             var span = nameNode.AsSpan().Trim();
@@ -412,8 +423,8 @@ public partial class Layer3SyntacticParser
                     varId,
                     rawVar.Name,
                     varId,
-                    fileNode.FullPath,
-                    varId,
+                    relativePath,
+                    relativePath,
                     rawVar.StartLine,
                     rawVar.EndLine,
                     rawVar.StartCol,

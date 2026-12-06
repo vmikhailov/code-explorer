@@ -48,7 +48,7 @@ public class Program
             typeof(TestOptions), typeof(CoverageOptions), typeof(ConfigureOptions), typeof(GateOptions), typeof(CallersOptions),
             typeof(ImpactOptions), typeof(ContextOptions), typeof(SearchOptions), typeof(SymbolOptions), typeof(FindSymbolAliasOptions),
             typeof(TaxonomyOptions), typeof(SchemaOptions), typeof(DoctorOptions), typeof(DetectorOptions),
-            typeof(ClustersOptions), typeof(DomainsOptions), typeof(SliceOptions)
+            typeof(ClustersOptions), typeof(DomainsOptions), typeof(SliceOptions), typeof(DumpUastOptions)
         ]);
 
         if (parseResult is Parsed<object> parsed)
@@ -86,6 +86,7 @@ public class Program
                 DomainsOptions opts => await DomainsCommandHandler.HandleAsync(opts),
                 ClustersOptions opts => await ClustersCommandHandler.HandleAsync(opts),
                 SliceOptions opts => await SliceCommandHandler.HandleAsync(opts),
+                DumpUastOptions opts => await DumpUastCommandHandler.HandleAsync(opts),
                 _ => 1
             };
         }

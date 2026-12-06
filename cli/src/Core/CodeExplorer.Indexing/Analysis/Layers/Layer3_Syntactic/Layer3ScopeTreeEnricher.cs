@@ -64,7 +64,10 @@ internal static class Layer3ScopeTreeEnricher
         ProjectEntityKind? projectKind,
         string? projectName)
     {
-        if (doc.AllFunctions.Count == 0) return;
+        if (functionsByLineAndName.Count == 0) return;
+
+        var enriched = new HashSet<FunctionNode>(ReferenceEqualityComparer.Instance);
+        var targets = new List<(SyntaxNode Body, FunctionNode FnNode)>(functionsByLineAndName.Count);
 
         for (var i = 0; i < doc.AllFunctions.Count; i++)
         {
@@ -73,13 +76,34 @@ internal static class Layer3ScopeTreeEnricher
 
             var fnName = Layer3SyntacticParser.ExtractSyntaxFunctionName(fnDecl);
             var startLine = fnDecl.Span.StartLine + 1;
-            if (!functionsByLineAndName.TryGetValue((startLine, fnName), out var fnNode))
+            if (!functionsByLineAndName.TryGetValue((startLine, fnName), out var fnNode) &&
+                !(fnDecl.Parent is VariableDeclSyntax or MemberDeclSyntax &&
+                  functionsByLineAndName.TryGetValue((fnDecl.Parent.Span.StartLine + 1, fnName), out fnNode)))
             {
                 continue;
             }
 
+            if (enriched.Add(fnNode))
+            {
+                targets.Add(((SyntaxNode?)fnDecl.Body ?? fnDecl, fnNode));
+            }
+        }
+
+        // Also enrich named arrow functions / function expressions (e.g. `export const addDomain = async () => {}`)
+        // which TypeScriptSyntaxConverter represents as LambdaExprSyntax rather than FunctionDeclSyntax.
+        if (enriched.Count < functionsByLineAndName.Count)
+        {
+            targets.AddRange(Layer3LambdaScopeEnricher.CollectUnenrichedNamedLambdas(
+                doc.RootNode,
+                functionsByLineAndName,
+                enriched));
+        }
+
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var (bodyNode, fnNode) = targets[i];
             AnalyzeFunctionAstAndPopulateScopes(
-                fnDecl,
+                bodyNode,
                 fnNode,
                 workspaceId,
                 relativePath,
@@ -104,7 +128,7 @@ internal static class Layer3ScopeTreeEnricher
     }
 
     private static void AnalyzeFunctionAstAndPopulateScopes(
-        FunctionDeclSyntax fnDecl,
+        SyntaxNode bodyNode,
         FunctionNode fnNode,
         string workspaceId,
         string relativePath,
@@ -128,7 +152,6 @@ internal static class Layer3ScopeTreeEnricher
         }
 
         var acc = new FunctionScopeAccumulator();
-        var bodyNode = (SyntaxNode?)fnDecl.Body ?? fnDecl;
         Layer3LoopComplexityClassifier.CollectLocalCollectionHints(bodyNode, out acc.LocalListVars, out acc.PartitionedVars);
 
         WalkSyntaxSubtree(

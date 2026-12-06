@@ -2196,7 +2196,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           }
         }
         if (secondaryRoles.length === 0) {
-          secondaryRoles = rawSecRoles.split(',').map((s) => s.trim()).filter(Boolean);
+          for (const part of rawSecRoles.split(',')) {
+            const trimmed = part.trim();
+            if (trimmed) secondaryRoles.push(trimmed);
+          }
         }
       }
       const primaryRole = node.properties?.primary_role || node.properties?.role;
@@ -2644,9 +2647,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const dMeta = domainNameMap.get(domKey);
       const displayName = dMeta?.displayName || domKey;
 
-      const workloadNodes = entities.filter(
-        (e) => e.kind === 'Service' || e.kind === 'App' || e.kind === 'Worker' || e.kind === 'CliTool' || e.kind === 'TestSuite'
-      );
+      const workloadNodes: SelectedNodeDetail[] = [];
+      for (const e of entities) {
+        if (e.kind === 'Service' || e.kind === 'App' || e.kind === 'Worker' || e.kind === 'CliTool' || e.kind === 'TestSuite') {
+          workloadNodes.push(e);
+        }
+      }
       if (workloadNodes.length === 0) continue;
 
       const domainNodeIds = new Set(workloadNodes.map((n) => n.id));
@@ -2756,7 +2762,14 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     // 1. Custom Groups (precedence over category collapse)
     for (const group of customGroups) {
       if (!group.collapsed) continue;
-      const memberIds = group.nodeIds.filter((id) => unhiddenNodeIds.has(id));
+      const memberIds: string[] = [];
+      const memberNodes: SelectedNodeDetail[] = [];
+      for (const id of group.nodeIds) {
+        if (!unhiddenNodeIds.has(id)) continue;
+        memberIds.push(id);
+        const detail = rawGraph.detailMap.get(id);
+        if (detail) memberNodes.push(detail);
+      }
       if (memberIds.length < 1) continue;
 
       const groupId = `group:custom:${group.id}`;
@@ -2764,13 +2777,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         nodeToGroupId.set(mId, groupId);
       }
 
-      const memberNodes = memberIds
-        .map((id) => rawGraph.detailMap.get(id)!)
-        .filter(Boolean);
       const memberTiers = memberNodes.map((m) => m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2);
       const minTier = memberTiers.length > 0 ? Math.min(...memberTiers) : 2;
 
-      const allSameKind = memberNodes.length > 0 && memberNodes.every((m) => m.kind === memberNodes[0].kind);
+      const firstKind = memberNodes[0]?.kind;
+      let allSameKind = memberNodes.length > 0;
+      for (const m of memberNodes) {
+        if (m.kind !== firstKind) {
+          allSameKind = false;
+          break;
+        }
+      }
       const groupKind: EntityKind = allSameKind ? memberNodes[0].kind : 'Group';
       const badgeMeta = getEntityBadgeMeta(groupKind);
       const displayName = `${group.name} (${memberNodes.length})`;
@@ -2844,26 +2861,32 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       Module: 'Modules',
     };
 
+    const ungroupedIdsByKind = new Map<EntityKind, string[]>();
+    for (const n of unhiddenRawNodes) {
+      const id = n.data.id as string;
+      if (nodeToGroupId.has(id)) continue;
+      const k = (n.data as any).kind as EntityKind;
+      let bucket = ungroupedIdsByKind.get(k);
+      if (!bucket) {
+        bucket = [];
+        ungroupedIdsByKind.set(k, bucket);
+      }
+      bucket.push(id);
+    }
+
     for (const kind of groupedTypes) {
       if (hiddenTypes.has(kind)) continue;
-      const memberIds = unhiddenRawNodes
-        .filter((n) => {
-          const k = (n.data as any).kind as EntityKind;
-          const id = n.data.id as string;
-          return k === kind && !nodeToGroupId.has(id);
-        })
-        .map((n) => n.data.id as string);
+      const memberIds = ungroupedIdsByKind.get(kind) ?? [];
 
       if (memberIds.length < 2) continue; // Only collapse if >= 2 visible nodes
 
       const groupId = `group:kind:${kind}`;
+      const memberNodes: SelectedNodeDetail[] = [];
       for (const mId of memberIds) {
         nodeToGroupId.set(mId, groupId);
+        const detail = rawGraph.detailMap.get(mId);
+        if (detail) memberNodes.push(detail);
       }
-
-      const memberNodes = memberIds
-        .map((id) => rawGraph.detailMap.get(id)!)
-        .filter(Boolean);
       const memberTiers = memberNodes.map((m) => m.tier ?? rawGraph.echelonMap.get(m.id) ?? 2);
       const minTier = memberTiers.length > 0 ? Math.min(...memberTiers) : 2;
 
@@ -2949,6 +2972,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const pairInteractionsMap = new Map<string, RawInteraction[]>();
     const getPairKey = (u: string, v: string) => (u < v ? `${u}--${v}` : `${v}--${u}`);
 
+    const interactionByKey = new Map<string, RawInteraction>();
+
     const recordInteraction = (item: RawInteraction) => {
       const pKey = getPairKey(item.source, item.target);
       let list = pairInteractionsMap.get(pKey);
@@ -2959,22 +2984,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const viaKey = (item.viaNames || []).join('>');
       const origSrc = item.originalSourceId || item.source;
       const origTgt = item.originalTargetId || item.target;
+      const itemKey = `${pKey}\0${item.source}\0${item.target}\0${origSrc}\0${origTgt}\0${item.category}\0${item.kind}\0${viaKey}`;
 
-      const existing = list.find(
-        (x) =>
-          x.source === item.source &&
-          x.target === item.target &&
-          (x.originalSourceId || x.source) === origSrc &&
-          (x.originalTargetId || x.target) === origTgt &&
-          x.category === item.category &&
-          x.kind === item.kind &&
-          (x.viaNames || []).join('>') === viaKey
-      );
+      const existing = interactionByKey.get(itemKey);
       if (existing) {
         existing.count += item.count;
         existing.isTransitive = existing.isTransitive || item.isTransitive;
         existing.isInferred = existing.isInferred || Boolean(item.isInferred);
       } else {
+        interactionByKey.set(itemKey, item);
         list.push(item);
       }
     };
@@ -3119,19 +3137,24 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     }
 
     // 3. Direct service-to-service pub/sub chords (when no visible topic connects them)
+    const visibleTopicPairs = new Set<string>();
+    for (const [tId, pubs] of rawGraph.topicPublishers.entries()) {
+      if (!unhiddenNodeIds.has(tId)) continue;
+      const subs = rawGraph.topicSubscribers.get(tId);
+      if (!subs) continue;
+      for (const pub of pubs) {
+        for (const sub of subs) {
+          visibleTopicPairs.add(`${pub}->${sub}`);
+          visibleTopicPairs.add(`${sub}->${pub}`);
+        }
+      }
+    }
     for (const chord of rawGraph.directPubSubChords.values()) {
       if (unhiddenNodeIds.has(chord.source) && unhiddenNodeIds.has(chord.target)) {
         const effSrc = nodeToGroupId.get(chord.source) ?? chord.source;
         const effTgt = nodeToGroupId.get(chord.target) ?? chord.target;
 
-        const hasVisibleTopic = Array.from(rawGraph.topicPublishers.keys()).some(
-          (tId) =>
-            unhiddenNodeIds.has(tId) &&
-            ((rawGraph.topicPublishers.get(tId)?.has(chord.target) &&
-              rawGraph.topicSubscribers.get(tId)?.has(chord.source)) ||
-              (rawGraph.topicPublishers.get(tId)?.has(chord.source) &&
-                rawGraph.topicSubscribers.get(tId)?.has(chord.target)))
-        );
+        const hasVisibleTopic = visibleTopicPairs.has(`${chord.source}->${chord.target}`);
 
         if (!hasVisibleTopic) {
           if (effSrc === effTgt && chord.source !== chord.target) {
@@ -3180,27 +3203,55 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const edgeDetailMap = new Map<string, SelectedEdgeDetail>();
 
     for (const [pairKey, rawInteractions] of pairInteractionsMap.entries()) {
-      const interactions = showTransitiveEdges
-        ? rawInteractions
-        : rawInteractions.filter((i) => !i.isTransitive);
-
-      if (interactions.length === 0) continue;
-
       const parts = pairKey.split('--');
       const nodeU = parts[0];
       const nodeV = parts[1];
 
-      const hasUtoV = interactions.some((i) => i.source === nodeU && i.target === nodeV);
-      const hasVtoU = interactions.some((i) => i.source === nodeV && i.target === nodeU);
-      const isBidirectional = hasUtoV && hasVtoU;
+      const interactions: RawInteraction[] = [];
+      let hasUtoV = false;
+      let hasVtoU = false;
+      let hasServiceCall = false;
+      let hasMessaging = false;
+      let hasDatabase = false;
+      let allTransitive = true;
+      let totalCount = 0;
+      let serviceCallsCount = 0;
+      let messagingCount = 0;
+      let dbCount = 0;
+      let externalCount = 0;
+      let transitiveCount = 0;
+      let inferredCount = 0;
 
+      for (const item of rawInteractions) {
+        if (!showTransitiveEdges && item.isTransitive) continue;
+        interactions.push(item);
+        if (item.source === nodeU && item.target === nodeV) hasUtoV = true;
+        if (item.source === nodeV && item.target === nodeU) hasVtoU = true;
+        if (item.category === 'service_call' || item.category === 'library') {
+          hasServiceCall = true;
+          serviceCallsCount += item.count;
+        } else if (item.category === 'messaging') {
+          hasMessaging = true;
+          messagingCount += item.count;
+        } else if (item.category === 'database') {
+          hasDatabase = true;
+          dbCount += item.count;
+        } else if (item.category === 'external') {
+          externalCount += item.count;
+        }
+        if (!item.isTransitive) allTransitive = false;
+        if (item.isTransitive) transitiveCount += item.count;
+        if (item.isInferred) inferredCount += item.count;
+        totalCount += item.count;
+      }
+
+      if (interactions.length === 0) continue;
+
+      const isBidirectional = hasUtoV && hasVtoU;
       const edgeSource = hasUtoV ? nodeU : nodeV;
       const edgeTarget = hasUtoV ? nodeV : nodeU;
-
-      const hasServiceCall = interactions.some((i) => i.category === 'service_call' || i.category === 'library');
-      const hasMessaging = interactions.some((i) => i.category === 'messaging');
-      const hasDatabase = interactions.some((i) => i.category === 'database');
-      const allTransitive = interactions.every((i) => i.isTransitive);
+      const hasForward = hasUtoV || hasVtoU;
+      const hasReverse = isBidirectional;
 
       let edgeCategory: 'service_call' | 'database' | 'messaging' | 'external' | 'mixed';
       if (hasServiceCall && hasMessaging) {
@@ -3214,13 +3265,6 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       } else {
         edgeCategory = 'external';
       }
-
-      const totalCount = interactions.reduce((sum, i) => sum + i.count, 0);
-      const serviceCallsCount = interactions.filter((i) => i.category === 'service_call' || i.category === 'library').reduce((s, i) => s + i.count, 0);
-      const messagingCount = interactions.filter((i) => i.category === 'messaging').reduce((s, i) => s + i.count, 0);
-      const dbCount = interactions.filter((i) => i.category === 'database').reduce((s, i) => s + i.count, 0);
-      const transitiveCount = interactions.filter((i) => i.isTransitive).reduce((s, i) => s + i.count, 0);
-      const inferredCount = interactions.filter((i) => i.isInferred).reduce((s, i) => s + i.count, 0);
 
       let edgeLabel: string;
       if (isBidirectional) {
@@ -3280,8 +3324,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         targetTag: tDetail?.displayTag || ':Service',
         targetBgColor: tDetail?.bgColor || '#e53935',
         isBidirectional,
-        hasForward: interactions.some((i) => i.source === edgeSource && i.target === edgeTarget),
-        hasReverse: interactions.some((i) => i.source === edgeTarget && i.target === edgeSource),
+        hasForward,
+        hasReverse,
         totalInteractions: totalCount,
         directCallsCount: serviceCallsCount,
         messagingCount,
@@ -3307,12 +3351,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
       // Update group node metrics (only for client-synthesized groups; server clusters already carry traffic counts)
       if (sDetail?.isGroup && sDetail.groupType !== 'cluster') {
-        sDetail.outboundCallsCount += (serviceCallsCount + interactions.filter(i => i.category === 'external').reduce((s, i) => s + i.count, 0));
+        sDetail.outboundCallsCount += serviceCallsCount + externalCount;
         sDetail.dbCount += dbCount;
         sDetail.messagingCount += messagingCount;
       }
       if (tDetail?.isGroup && tDetail.groupType !== 'cluster') {
-        tDetail.inboundCallsCount += (serviceCallsCount + interactions.filter(i => i.category === 'external').reduce((s, i) => s + i.count, 0));
+        tDetail.inboundCallsCount += serviceCallsCount + externalCount;
         tDetail.dbCount += dbCount;
         tDetail.messagingCount += messagingCount;
       }

@@ -25,7 +25,11 @@ public class NextJsLibraryParser : DeclarativeSemanticExtension
         [
             new CustomAstRule
             {
-                NodeTypes = new[] { TreeSitterSyntax.TypeScript.FunctionDeclaration }.ToFrozenSet(),
+                NodeTypes = new[]
+                {
+                    TreeSitterSyntax.TypeScript.FunctionDeclaration,
+                    TreeSitterSyntax.TypeScript.VariableDeclarator
+                }.ToFrozenSet(),
                 MapNodeType = static (node, ctx) => IsNextRouteHandler(node, node.Document?.RelativePath) ? OntologyConstants.NodeLabels.EntryPoint : null,
                 ExtractIdentifier = static (node, _, _, rel) =>
                 {
@@ -51,15 +55,19 @@ public class NextJsLibraryParser : DeclarativeSemanticExtension
 
     private static bool IsNextRouteHandler(Node node, string? relativePath)
     {
-        // Only match the function_declaration itself (not the enclosing export_statement)
-        if (!node.Is(TreeSitterSyntax.TypeScript.FunctionDeclaration)) return false;
+        var isFuncDecl = node.Is(TreeSitterSyntax.TypeScript.FunctionDeclaration);
+        var isExportedConst = node.Is(TreeSitterSyntax.TypeScript.VariableDeclarator)
+            && node.Parent is { } decl
+            && decl.Parent is { } exp
+            && exp.Is(TreeSitterSyntax.TypeScript.ExportStatement);
+        if (!isFuncDecl && !isExportedConst) return false;
 
         var nameNode = node.GetField(TreeSitterSyntax.Fields.Name);
         if (!nameNode.IsValid()) return false;
 
         var funcName = nameNode.Text;
         var isHttpMethod = HttpMethodFunctions.Contains(funcName);
-        var isHandler = string.Equals(funcName, "handler", StringComparison.OrdinalIgnoreCase);
+        var isHandler = isFuncDecl && string.Equals(funcName, "handler", StringComparison.OrdinalIgnoreCase);
         if (!isHttpMethod && !isHandler) return false;
 
         if (IsNextRouteFilePath(relativePath))

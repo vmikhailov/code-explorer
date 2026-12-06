@@ -61,14 +61,15 @@ export const C1FocusEgoView: React.FC<C1FocusEgoViewProps> = ({
 
     const inList: { node: ClassifiedC1Node; count: number }[] = [];
     const outList: { node: ClassifiedC1Node; count: number }[] = [];
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
 
     for (const e of edges) {
       if (e.target === currentNode.id) {
-        const caller = nodes.find((n) => n.id === e.source);
+        const caller = nodeById.get(e.source);
         if (caller) inList.push({ node: caller, count: e.count });
       }
       if (e.source === currentNode.id) {
-        const callee = nodes.find((n) => n.id === e.target);
+        const callee = nodeById.get(e.target);
         if (callee) outList.push({ node: callee, count: e.count });
       }
     }

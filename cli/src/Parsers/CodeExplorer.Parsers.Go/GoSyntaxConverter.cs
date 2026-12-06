@@ -16,7 +16,7 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
             "import_declaration" or "import_spec" => new ImportDeclSyntax { Span = span },
 
             "type_spec" or "struct_type" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Struct },
-            "interface_type" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Interface },
+            "interface_type" when parentRawKind == "type_spec" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Interface },
 
             "function_declaration" => new FunctionDeclSyntax { Span = span, Kind = FunctionSyntaxKind.Function },
             "method_declaration" => new FunctionDeclSyntax { Span = span, Kind = FunctionSyntaxKind.Method },

@@ -401,7 +401,8 @@ public class GoProjectParser : IProjectParser
         foreach (var sub in Directory.EnumerateDirectories(directoryPath))
         {
             var dirName = Path.GetFileName(sub).ToLowerInvariant();
-            if (dirName is "cmd" or "vendor" or ".git" or ".codeexplorer" or "tests" or "test" or "testing" or "common" or "lib" or "pkg" or "portal" or "scripts" or "docs")
+            if (WorkspaceSettings.DefaultExcludedDirectories.Contains(dirName) ||
+                dirName is "cmd" or "vendor" or "tests" or "test" or "testing" or "common" or "lib" or "pkg" or "portal" or "scripts" or "docs")
             {
                 continue;
             }
