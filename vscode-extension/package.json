@@ -2,7 +2,7 @@
   "name": "code-explorer-vscode",
   "displayName": "CodeExplorer",
   "description": "Make AI coding agents production-safe. Live cross-service map of APIs, queues & databases in VS Code, surgical MCP context (Claude Code, Cursor, Copilot), and CI architecture gates.",
-  "version": "1.110.0",
+  "version": "2.0.0",
   "publisher": "vmikhailov",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -36,14 +36,21 @@
     "linter",
     "csharp",
     "dotnet",
-    "roslyn",
+    "rust",
+    "cpp",
     "typescript",
     "java",
     "kotlin",
     "python",
     "golang",
+    "ruby",
+    "swift",
+    "php",
+    "elixir",
+    "terraform",
     "sql",
     "sqlite",
+    "tree-sitter",
     "ast"
   ],
   "engines": {
@@ -223,11 +230,6 @@
         "command": "codeExplorer.stopIntent",
         "title": "CodeExplorer: Stop Intent Distillation",
         "icon": "$(debug-stop)"
-      },
-      {
-        "command": "codeExplorer.updateEngine",
-        "title": "CodeExplorer: Check & Update Engine",
-        "icon": "$(cloud-download)"
       },
       {
         "command": "codeExplorer.whatsNew",
@@ -440,11 +442,6 @@
           "group": "4_server@1"
         },
         {
-          "command": "codeExplorer.updateEngine",
-          "when": "viewItem == root-management || viewItem == management-server",
-          "group": "4_server@2"
-        },
-        {
           "command": "codeExplorer.refreshTree",
           "when": "viewItem == root-management || viewItem == management-server || viewItem == management-graph || viewItem == management-settings || viewItem == root-gates",
           "group": "4_server@3"
@@ -478,12 +475,7 @@
         "codeExplorer.executablePath": {
           "type": "string",
           "default": "",
-          "description": "Custom path to the 'ce' or 'ce.exe' binary. If empty, searches the workspace and system PATH."
-        },
-        "codeExplorer.engineVersion": {
-          "type": "string",
-          "default": "",
-          "description": "Target engine version or probing pattern (e.g. '1.16.*', '^1.16.0', 'latest', or exact version). If empty, automatically matches the extension's major.minor series with fallback to extension version."
+          "description": "Custom path to the 'ce' or 'ce.exe' binary. Leave empty to use the native binary bundled inside the extension."
         },
         "codeExplorer.serverPort": {
           "type": "number",
@@ -539,10 +531,9 @@
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "esbuild src/webview/commands/CommandManager.test.ts src/webview/layout/concentricLayout.test.ts src/webview/layout/orbitConfig.test.ts src/webview/layout/domainLayouts.test.ts src/webview/layout/projectMapLayout.test.ts src/binaryManager.test.ts src/mcpRegistration.test.ts src/serverTransport.test.ts src/engine/engineLifecycleFsm.test.ts src/rpc/hostRpcBroker.test.ts src/rustEngineContract.test.ts src/webview/core/graphSessionStore.test.ts src/webview/utils/wheelZoom.test.ts src/webview/components/FloatingPanel.test.ts src/webview/components/UniversalGraphMap.test.ts src/webview/components/ProjectMapView.test.ts src/webview/components/OntologyExplorerView.test.ts src/webview/domain/searchUtils.test.ts src/webview/domain/hiddenState.test.ts src/webview/domain/unifiedSidebar.test.ts src/webview/domain/gateState.test.ts src/webview/domain/gateEditor.test.ts src/webview/domain/entityBadges.test.ts src/webview/domain/nodeGrouping.test.ts src/webview/domain/inspectorSchema.test.ts src/webview/domain/ontologyModel.test.ts src/webview/services/webviewTransport.test.ts src/webview/nodePresentation.test.ts --bundle --platform=node --external:vscode --outdir=dist/test --outbase=src && node dist/test/webview/commands/CommandManager.test.js && node dist/test/webview/layout/concentricLayout.test.js && node dist/test/webview/layout/orbitConfig.test.js && node dist/test/webview/layout/domainLayouts.test.js && node dist/test/webview/layout/projectMapLayout.test.js && node dist/test/binaryManager.test.js && node dist/test/mcpRegistration.test.js && node dist/test/serverTransport.test.js && node dist/test/engine/engineLifecycleFsm.test.js && node dist/test/rpc/hostRpcBroker.test.js && node dist/test/rustEngineContract.test.js && node dist/test/webview/core/graphSessionStore.test.js && node dist/test/webview/utils/wheelZoom.test.js && node dist/test/webview/components/FloatingPanel.test.js && node dist/test/webview/components/UniversalGraphMap.test.js && node dist/test/webview/components/ProjectMapView.test.js && node dist/test/webview/components/OntologyExplorerView.test.js && node dist/test/webview/domain/searchUtils.test.js && node dist/test/webview/domain/hiddenState.test.js && node dist/test/webview/domain/unifiedSidebar.test.js && node dist/test/webview/domain/gateState.test.js && node dist/test/webview/domain/gateEditor.test.js && node dist/test/webview/domain/entityBadges.test.js && node dist/test/webview/domain/nodeGrouping.test.js && node dist/test/webview/domain/inspectorSchema.test.js && node dist/test/webview/domain/ontologyModel.test.js && node dist/test/webview/services/webviewTransport.test.js && node dist/test/webview/nodePresentation.test.js",
-    "build:binaries": "node scripts/build-extension-binaries.mjs",
+    "build:binaries": "node scripts/build-extension-binaries.mjs --current",
     "package": "node scripts/package-extension.mjs",
     "package:all": "node scripts/package-extension.mjs --all",
-    "package:universal": "node scripts/package-extension.mjs --universal",
     "publish:marketplace": "node scripts/publish-extension.mjs --marketplace",
     "publish:ovsx": "node scripts/publish-extension.mjs --ovsx",
     "publish:all": "node scripts/publish-extension.mjs"

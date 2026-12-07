@@ -1002,7 +1002,7 @@ foreach (var order in orders) // Layer 3 :Scope { kind: 'loop', loop_depth: 1 }
       },
     ],
     whyGraphBeatsLinters:
-      'No single-language linter can see across a Go service, a .NET service, a Python FastAPI service, and a PostgreSQL schema at the same time. CodeExplorer indexes all 12 languages into one graph, linking polyglot services to shared :Table nodes, :Topic brokers, and Layer 3 :Scope loop blocks.',
+      'No single-language linter can see across a Go service, a .NET service, a Python FastAPI service, and a PostgreSQL schema at the same time. CodeExplorer indexes all 54 languages and formats into one graph, linking polyglot services to shared :Table nodes, :Topic brokers, and Layer 3 :Scope loop blocks.',
     bestFit: [
       'Polyglot microservice monorepos and multi-repo enterprise workspaces',
       'Distributed systems enforcing strict database-per-service ownership',
@@ -1298,7 +1298,7 @@ for _, path := range files {
       },
     ],
     whyGraphBeatsLinters:
-      'CodeExplorer’s Layer 3 Scope Tree Enricher builds the full hierarchy (Function)-[:DECLARES]->(Scope)-[:CONTAINS*]->(Scope) across all 12 languages and computes exact loop_depth, await_count, cyclomatic_complexity, and cognitive_complexity on every function and scope block.',
+      'CodeExplorer’s Layer 3 Scope Tree Enricher builds the full hierarchy (Function)-[:DECLARES]->(Scope)-[:CONTAINS*]->(Scope) across polyglot codebases and computes exact loop_depth, await_count, cyclomatic_complexity, and cognitive_complexity on every function and scope block.',
     bestFit: [
       'High-throughput C#, TypeScript, Go, Python, Rust, and Java backend services',
       'Preventing AI-generated N+1 async waterfalls and resource exhaustion in PR checks',

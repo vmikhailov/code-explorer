@@ -1,0 +1,600 @@
+//! Decorator / attribute rule execution passes for [`crate::semantics_structural`].
+
+use ce_ontology::RelationshipKind;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::ast_common::emit_external_service_call;
+use crate::ir::{ExtractedEdge, ParsedFile};
+use crate::semantics::{DeclarativeExtension, DecoratorSite, SemanticContext};
+use crate::semantics_structural::{
+    DecoratorAction, combine_routes, decorator_arg_by_names, decorator_name_matches,
+    effective_route_prefix, emit_decorator_query, emit_entrypoint_node, emit_server_endpoint,
+    emit_space_endpoint, emit_topic_edge, ensure_table_node, first_decorator_string,
+    join_route_segments, normalize_decorator_name, replace_token_ci,
+};
+
+const ROUTE_ARG_NAMES: &[&str] = &["value", "path", "uri"];
+const ENTRY_ARG_NAMES: &[&str] = &["name", "value"];
+
+pub(crate) fn apply_decorator_rules(
+    extensions: &[DeclarativeExtension],
+    active: &[bool],
+    decorators: &[DecoratorSite<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+) {
+    if decorators.is_empty() {
+        return;
+    }
+
+    let mut query_seq: usize = 0;
+    let (class_prefixes, mut explicit_table_targets) =
+        collect_type_prefixes_and_explicit_tables(extensions, active, decorators, ctx, pf, seen_tables);
+
+    apply_type_level_decorator_actions(
+        extensions,
+        active,
+        decorators,
+        ctx,
+        pf,
+        seen_tables,
+        seen_endpoints,
+        &mut explicit_table_targets,
+        &mut query_seq,
+    );
+
+    let consumed_sites =
+        apply_external_http_decorators(extensions, active, decorators, &class_prefixes, ctx, pf);
+
+    apply_method_level_decorators(
+        extensions,
+        active,
+        decorators,
+        &class_prefixes,
+        &consumed_sites,
+        ctx,
+        pf,
+        seen_tables,
+        seen_endpoints,
+        &mut query_seq,
+    );
+}
+
+fn collect_type_prefixes_and_explicit_tables(
+    extensions: &[DeclarativeExtension],
+    active: &[bool],
+    decorators: &[DecoratorSite<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+) -> (FxHashMap<String, String>, FxHashSet<String>) {
+    let mut class_prefixes: FxHashMap<String, String> = FxHashMap::default();
+    let mut explicit_table_targets: FxHashSet<String> = FxHashSet::default();
+
+    for dec in decorators {
+        if !dec.is_type_level {
+            continue;
+        }
+        let simple = normalize_decorator_name(dec.name);
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for rule in ext.decorator_rules {
+                if (rule.require_import && !active[ext_idx])
+                    || !rule.is_type_level
+                    || !decorator_name_matches(rule.names, dec.name, simple)
+                {
+                    continue;
+                }
+                match rule.action {
+                    DecoratorAction::RoutePrefix {
+                        strip_type_suffix,
+                        type_token,
+                    } => {
+                        if let Some(raw_route) = decorator_arg_by_names(dec, ROUTE_ARG_NAMES) {
+                            let stem = if !strip_type_suffix.is_empty() {
+                                dec.target_name
+                                    .strip_suffix(strip_type_suffix)
+                                    .unwrap_or(&dec.target_name)
+                            } else {
+                                &dec.target_name
+                            };
+                            let resolved = if !type_token.is_empty() {
+                                replace_token_ci(raw_route, type_token, stem)
+                            } else {
+                                raw_route.to_owned()
+                            };
+                            class_prefixes
+                                .entry(dec.target_id.clone())
+                                .or_insert(resolved);
+                        }
+                    }
+                    DecoratorAction::EntityTable { arg_names } => {
+                        if let Some(tbl) = decorator_arg_by_names(dec, arg_names)
+                            && !tbl.is_empty()
+                        {
+                            explicit_table_targets.insert(dec.target_id.clone());
+                            let tbl_id = ensure_table_node(pf, seen_tables, ctx.file_path, tbl);
+                            pf.add_edge(ExtractedEdge::new(
+                                &dec.target_id,
+                                &tbl_id,
+                                RelationshipKind::PersistedIn,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (class_prefixes, explicit_table_targets)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_type_level_decorator_actions(
+    extensions: &[DeclarativeExtension],
+    active: &[bool],
+    decorators: &[DecoratorSite<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+    explicit_table_targets: &mut FxHashSet<String>,
+    query_seq: &mut usize,
+) {
+    for dec in decorators {
+        if !dec.is_type_level {
+            continue;
+        }
+        let simple = normalize_decorator_name(dec.name);
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for rule in ext.decorator_rules {
+                if (rule.require_import && !active[ext_idx])
+                    || !rule.is_type_level
+                    || !decorator_name_matches(rule.names, dec.name, simple)
+                {
+                    continue;
+                }
+                dispatch_single_type_decorator(
+                    rule.action,
+                    dec,
+                    ctx,
+                    pf,
+                    seen_tables,
+                    seen_endpoints,
+                    explicit_table_targets,
+                    query_seq,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_single_type_decorator(
+    action: DecoratorAction,
+    dec: &DecoratorSite<'_>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+    explicit_table_targets: &mut FxHashSet<String>,
+    query_seq: &mut usize,
+) {
+    match action {
+        DecoratorAction::EntityTable { .. } => {
+            if !explicit_table_targets.contains(&dec.target_id) && !dec.target_name.is_empty() {
+                explicit_table_targets.insert(dec.target_id.clone());
+                let tbl_id = ensure_table_node(pf, seen_tables, ctx.file_path, &dec.target_name);
+                pf.add_edge(ExtractedEdge::new(
+                    &dec.target_id,
+                    &tbl_id,
+                    RelationshipKind::PersistedIn,
+                ));
+            }
+        }
+        DecoratorAction::NamedExternalClient {
+            http_method,
+            service_arg_names,
+            url_arg_names,
+        } => {
+            let svc = decorator_arg_by_names(dec, service_arg_names)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dec.target_name);
+            let url = decorator_arg_by_names(dec, url_arg_names).unwrap_or("");
+            emit_external_service_call(
+                pf,
+                ctx.file_path,
+                &dec.target_id,
+                svc,
+                http_method,
+                url,
+                dec.line,
+            );
+        }
+        DecoratorAction::MessagingTopic {
+            broker,
+            arg_names,
+            default_topic,
+            is_publish,
+            ..
+        } => {
+            let topic = decorator_arg_by_names(dec, arg_names)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_topic);
+            emit_topic_edge(pf, &dec.target_id, broker, topic, is_publish, dec.line);
+        }
+        DecoratorAction::SqlQuery { arg_names } => {
+            if let Some(sql) = decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty()) {
+                *query_seq += 1;
+                emit_decorator_query(
+                    pf,
+                    seen_tables,
+                    ctx.file_path,
+                    &dec.target_id,
+                    &dec.target_name,
+                    sql,
+                    dec.line,
+                    *query_seq,
+                );
+            }
+        }
+        DecoratorAction::EntryPoint { kind, label_prefix } => {
+            let target = decorator_arg_by_names(dec, ENTRY_ARG_NAMES)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dec.target_name);
+            let label = format!("{label_prefix}:{target}");
+            emit_entrypoint_node(
+                pf,
+                ctx.project_name,
+                ctx.file_path,
+                kind,
+                target,
+                &label,
+                &dec.target_id,
+                dec.line,
+            );
+        }
+        DecoratorAction::TypedEndpoint {
+            http_method,
+            protocol,
+            framework,
+            arg_names,
+            ..
+        } => {
+            if let Some(raw_route) =
+                decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty())
+            {
+                let route = combine_routes(None, raw_route, &dec.target_name, "");
+                emit_space_endpoint(
+                    pf,
+                    seen_endpoints,
+                    ctx.project_name,
+                    ctx.file_path,
+                    &dec.target_id,
+                    None,
+                    http_method,
+                    &route,
+                    dec.line,
+                    framework,
+                    protocol,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_external_http_decorators(
+    extensions: &[DeclarativeExtension],
+    active: &[bool],
+    decorators: &[DecoratorSite<'_>],
+    class_prefixes: &FxHashMap<String, String>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+) -> FxHashSet<(String, u32)> {
+    let mut consumed_sites: FxHashSet<(String, u32)> = FxHashSet::default();
+    for dec in decorators {
+        if dec.is_type_level {
+            continue;
+        }
+        let simple = normalize_decorator_name(dec.name);
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for rule in ext.decorator_rules {
+                if (rule.require_import && !active[ext_idx])
+                    || rule.is_type_level
+                    || !decorator_name_matches(rule.names, dec.name, simple)
+                {
+                    continue;
+                }
+                if let DecoratorAction::ExternalHttpCall {
+                    http_method,
+                    service_prefix,
+                } = rule.action
+                {
+                    let sub_route = first_decorator_string(dec).unwrap_or("");
+                    let prefix = effective_route_prefix(dec, class_prefixes);
+                    let full_route = combine_routes(prefix, sub_route, &dec.target_name, "");
+                    let svc_name = format!("{service_prefix}:{full_route}");
+                    emit_external_service_call(
+                        pf,
+                        ctx.file_path,
+                        &dec.target_id,
+                        &svc_name,
+                        http_method,
+                        &full_route,
+                        dec.line,
+                    );
+                    consumed_sites.insert((dec.target_id.clone(), dec.line));
+                }
+            }
+        }
+    }
+    consumed_sites
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_method_level_decorators(
+    extensions: &[DeclarativeExtension],
+    active: &[bool],
+    decorators: &[DecoratorSite<'_>],
+    class_prefixes: &FxHashMap<String, String>,
+    consumed_sites: &FxHashSet<(String, u32)>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+    query_seq: &mut usize,
+) {
+    for dec in decorators {
+        if dec.is_type_level || consumed_sites.contains(&(dec.target_id.clone(), dec.line)) {
+            continue;
+        }
+        let simple = normalize_decorator_name(dec.name);
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for rule in ext.decorator_rules {
+                if (rule.require_import && !active[ext_idx])
+                    || rule.is_type_level
+                    || !decorator_name_matches(rule.names, dec.name, simple)
+                {
+                    continue;
+                }
+                dispatch_single_method_decorator(
+                    rule.action,
+                    dec,
+                    class_prefixes,
+                    ctx,
+                    pf,
+                    seen_tables,
+                    seen_endpoints,
+                    query_seq,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_single_method_decorator(
+    action: DecoratorAction,
+    dec: &DecoratorSite<'_>,
+    class_prefixes: &FxHashMap<String, String>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+    query_seq: &mut usize,
+) {
+    match action {
+        DecoratorAction::ServerEndpoint {
+            http_method,
+            framework,
+            action_token,
+            route_prefix_literal,
+            default_arg_fallback,
+        } => {
+            let full_route = if !route_prefix_literal.is_empty() {
+                let arg = first_decorator_string(dec)
+                    .or(default_arg_fallback)
+                    .unwrap_or(&dec.target_name);
+                format!("{route_prefix_literal}{arg}")
+            } else {
+                let sub_route = first_decorator_string(dec).unwrap_or("");
+                let prefix = effective_route_prefix(dec, class_prefixes);
+                combine_routes(prefix, sub_route, &dec.target_name, action_token)
+            };
+            let owner = if dec.owner_id.is_empty() {
+                &dec.target_id
+            } else {
+                &dec.owner_id
+            };
+            emit_server_endpoint(
+                pf,
+                seen_endpoints,
+                ctx.project_name,
+                ctx.file_path,
+                owner,
+                Some(&dec.target_id),
+                http_method,
+                &full_route,
+                dec.line,
+                framework,
+            );
+        }
+        DecoratorAction::TypedEndpoint {
+            http_method,
+            protocol,
+            framework,
+            arg_names,
+            join_with_class_prefix,
+            fallback_to_target_name,
+            leading_slash_for_fallback,
+        } => {
+            let full_route = resolve_typed_endpoint_route(
+                dec,
+                class_prefixes,
+                arg_names,
+                join_with_class_prefix,
+                fallback_to_target_name,
+                leading_slash_for_fallback,
+            );
+            if !full_route.is_empty() {
+                let owner = if dec.owner_id.is_empty() {
+                    &dec.target_id
+                } else {
+                    &dec.owner_id
+                };
+                emit_space_endpoint(
+                    pf,
+                    seen_endpoints,
+                    ctx.project_name,
+                    ctx.file_path,
+                    owner,
+                    Some(&dec.target_id),
+                    http_method,
+                    &full_route,
+                    dec.line,
+                    framework,
+                    protocol,
+                );
+            }
+        }
+        DecoratorAction::SqlQuery { arg_names } => {
+            if let Some(sql) = decorator_arg_by_names(dec, arg_names).filter(|s| !s.is_empty()) {
+                *query_seq += 1;
+                emit_decorator_query(
+                    pf,
+                    seen_tables,
+                    ctx.file_path,
+                    &dec.target_id,
+                    &dec.target_name,
+                    sql,
+                    dec.line,
+                    *query_seq,
+                );
+            }
+        }
+        DecoratorAction::MessagingTopic {
+            broker,
+            arg_names,
+            default_topic,
+            is_publish,
+            emit_entrypoint,
+        } => {
+            emit_method_messaging_decorator(
+                dec,
+                ctx,
+                pf,
+                broker,
+                arg_names,
+                default_topic,
+                is_publish,
+                emit_entrypoint,
+            );
+        }
+        DecoratorAction::EntryPoint { kind, label_prefix } => {
+            let target = decorator_arg_by_names(dec, ENTRY_ARG_NAMES)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dec.target_name);
+            let label = format!("{label_prefix}:{target}");
+            emit_entrypoint_node(
+                pf,
+                ctx.project_name,
+                ctx.file_path,
+                kind,
+                target,
+                &label,
+                &dec.target_id,
+                dec.line,
+            );
+        }
+        DecoratorAction::NamedExternalClient {
+            http_method,
+            service_arg_names,
+            url_arg_names,
+        } => {
+            let svc = decorator_arg_by_names(dec, service_arg_names)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dec.target_name);
+            let url = decorator_arg_by_names(dec, url_arg_names).unwrap_or("");
+            emit_external_service_call(
+                pf,
+                ctx.file_path,
+                &dec.target_id,
+                svc,
+                http_method,
+                url,
+                dec.line,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn resolve_typed_endpoint_route(
+    dec: &DecoratorSite<'_>,
+    class_prefixes: &FxHashMap<String, String>,
+    arg_names: &[&str],
+    join_with_class_prefix: bool,
+    fallback_to_target_name: bool,
+    leading_slash_for_fallback: bool,
+) -> String {
+    let raw_arg = decorator_arg_by_names(dec, arg_names).unwrap_or("");
+    if join_with_class_prefix {
+        let prefix = effective_route_prefix(dec, class_prefixes);
+        join_route_segments(prefix, raw_arg)
+    } else if !raw_arg.is_empty() {
+        if leading_slash_for_fallback && !raw_arg.starts_with('/') {
+            format!("/{raw_arg}")
+        } else {
+            raw_arg.to_owned()
+        }
+    } else if fallback_to_target_name {
+        if leading_slash_for_fallback {
+            format!("/{}", dec.target_name)
+        } else {
+            dec.target_name.clone()
+        }
+    } else {
+        String::new()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_method_messaging_decorator(
+    dec: &DecoratorSite<'_>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    broker: &str,
+    arg_names: &[&str],
+    default_topic: &str,
+    is_publish: bool,
+    emit_entrypoint: bool,
+) {
+    let fallback = if default_topic.is_empty() {
+        dec.target_name.as_str()
+    } else {
+        default_topic
+    };
+    let topic = decorator_arg_by_names(dec, arg_names)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback);
+    emit_topic_edge(pf, &dec.target_id, broker, topic, is_publish, dec.line);
+    if emit_entrypoint && !is_publish {
+        let ep_label = if default_topic.is_empty() {
+            format!("Task:{topic}")
+        } else {
+            format!("{broker}:{topic}")
+        };
+        emit_entrypoint_node(
+            pf,
+            ctx.project_name,
+            ctx.file_path,
+            broker,
+            topic,
+            &ep_label,
+            &dec.target_id,
+            dec.line,
+        );
+    }
+}

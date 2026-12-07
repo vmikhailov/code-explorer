@@ -1,0 +1,33 @@
+[package]
+name = "ce-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ce"
+path = "src/main.rs"
+
+[dependencies]
+ce-analysis = { path = "../ce-analysis" }
+ce-gates = { path = "../ce-gates" }
+ce-http-server = { path = "../ce-http-server" }
+ce-indexing = { path = "../ce-indexing" }
+ce-intent = { path = "../ce-intent" }
+ce-parsers-shared = { path = "../ce-parsers-shared" }
+ce-parsers-oop = { path = "../ce-parsers-oop" }
+ce-parsers-procedural = { path = "../ce-parsers-procedural" }
+ce-parsers-functional = { path = "../ce-parsers-functional" }
+ce-parsers-infra = { path = "../ce-parsers-infra" }
+ce-uast = { path = "../ce-uast" }
+ce-server = { path = "../ce-server" }
+ce-storage = { path = "../ce-storage" }
+clap.workspace = true
+mimalloc.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[lints]
+workspace = true

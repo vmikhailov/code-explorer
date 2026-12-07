@@ -1,0 +1,37 @@
+id: SIG-RS-B-008
+name: Pure Ontology - Zero Heuristic Classifiers or Lookup Tables in ce-ontology
+category: Architectural
+platform: rust
+scope: Module
+severity: error
+description: >
+  `crates/ce-ontology` must remain a pure graph schema crate (canonical node/edge kinds,
+  typed enums, codecs, and schema metadata). Language-, framework-, or domain-specific
+  heuristic classifiers and hardcoded string lookup tables (e.g. `Cache::`, `RedisTemplate`,
+  `BUILD_DEV_PACKAGES`, `SECRET_WORDS`, `IGNORED_CQRS_PARAM_TYPES`) must not live in
+  `ce-ontology`.
+remediation: >
+  Keep only the typed enum definitions and canonical `as_str`/`from_str`/`from_code` codecs in
+  `ce-ontology`. Move framework/library recognition heuristics into per-language parser library
+  profiles (`ce-parsers-tier1`), project taxonomy rules into `ce-indexing/src/projects/`, and
+  sensitivity dictionaries into `ce-analysis` / `ce-indexing`.
+query: |
+  MATCH (n)
+  WHERE (n:Function OR n:Member)
+    AND n.file_path STARTS WITH 'cli/crates/ce-ontology/src/'
+    AND NOT n.file_path ENDS WITH 'tests.rs'
+    AND NOT n.file_path IN [
+      'cli/crates/ce-ontology/src/node_kind.rs',
+      'cli/crates/ce-ontology/src/rel_kind.rs',
+      'cli/crates/ce-ontology/src/schema.rs',
+      'cli/crates/ce-ontology/src/codec.rs',
+      'cli/crates/ce-ontology/src/call_literal_role.rs',
+      'cli/crates/ce-ontology/src/endpoint_verb.rs',
+      'cli/crates/ce-ontology/src/layer.rs'
+    ]
+    AND NOT coalesce(n.is_test, false)
+    AND NOT n.name IN ['as_str', 'label', 'from_str', 'from_label', 'from_code', 'default_framework', 'fmt']
+    AND (coalesce(n.string_literal_count, 0) >= 5 OR coalesce(n.string_match_arms, 0) >= 6)
+  RETURN n.file_path AS file, n.start_line AS line, n.name AS symbol,
+         coalesce(n.string_literal_count, n.string_match_arms) AS target
+  ORDER BY target DESC

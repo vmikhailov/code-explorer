@@ -1,0 +1,387 @@
+//! Architecture map (`overview`) and project dependency analysis.
+
+use std::collections::BTreeSet;
+
+use ce_ontology::{NodeKind, RelationshipKind, PROJECT_ROLE_KINDS};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::error::Result;
+use crate::helpers::{
+    classify_project_layer, contains_ascii_ignore_case, is_build_dependency, normalize_slashes,
+};
+use crate::models::{
+    ArchitectureMapReport, DependencyScope, ProjectArchitectureEntry, ProjectDependenciesReport,
+    ProjectDependencyEdge, ProjectDependencySummary, WorkspaceStats,
+};
+use crate::service::{val_i64, val_str, AnalysisService};
+
+impl<'a> AnalysisService<'a> {
+    /// `get_architecture_map`: flat `overview` inventory of projects, languages,
+    /// layers, dependencies, databases, ingress, and egress.
+    pub fn architecture_map(&self, project_filter: Option<&str>) -> Result<ArchitectureMapReport> {
+        let (total_nodes, _) = self.store.get_graph_counts()?;
+
+        // Workspace metadata
+        let ws_res = self.store.query_workspace_meta()?;
+        let (workspace, ws_path) = if let Some(row) = ws_res.rows.first() {
+            (
+                val_str(&row[0]).to_string(),
+                normalize_slashes(val_str(&row[1])).into_owned(),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+
+        // File count
+        let total_files = self.store.query_node_count_by_kind(NodeKind::File)?;
+
+        // Query concrete workload/module kinds first (C# & Rust materialized workload nodes);
+        // fall back to `NodeKind::Project` if a graph only contains raw `Project` nodes.
+        let mut active_proj_kinds: &[NodeKind] = PROJECT_ROLE_KINDS;
+        let mut proj_res = self.store.query_projects_by_kinds(active_proj_kinds)?;
+        if proj_res.is_empty() {
+            active_proj_kinds = &[NodeKind::Project];
+            proj_res = self.store.query_projects_by_kinds(active_proj_kinds)?;
+        }
+
+        let filter_trimmed = project_filter.map(str::trim).filter(|s| !s.is_empty());
+
+        struct ProjMeta {
+            id: String,
+            name: String,
+            language: String,
+            path: String,
+        }
+
+        let mut all_projects_by_nid: FxHashMap<i64, ProjMeta> =
+            FxHashMap::with_capacity_and_hasher(proj_res.len(), Default::default());
+        let mut selected_nids: FxHashSet<i64> =
+            FxHashSet::with_capacity_and_hasher(proj_res.len(), Default::default());
+
+        for row in &proj_res.rows {
+            let nid = val_i64(&row[0]);
+            let id = val_str(&row[1]).to_string();
+            let name = val_str(&row[2]).to_string();
+            let language = val_str(&row[3]).to_string();
+            let path = normalize_slashes(val_str(&row[4])).into_owned();
+
+            let matches = match filter_trimmed {
+                Some(f) => contains_ascii_ignore_case(&name, &f.to_ascii_lowercase()),
+                None => true,
+            };
+            if matches {
+                selected_nids.insert(nid);
+            }
+            all_projects_by_nid.insert(
+                nid,
+                ProjMeta {
+                    id,
+                    name,
+                    language,
+                    path,
+                },
+            );
+        }
+
+        // Project-to-project DEPENDS_ON edges
+        let dep_res = self
+            .store
+            .query_edges_between_kinds(RelationshipKind::DependsOn, active_proj_kinds)?;
+        let total_project_dependencies = dep_res.len() as u64;
+
+        let mut deps_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();
+        for row in &dep_res.rows {
+            let from_nid = val_i64(&row[0]);
+            let to_nid = val_i64(&row[1]);
+            if selected_nids.contains(&from_nid)
+                && let Some(target) = all_projects_by_nid.get(&to_nid)
+            {
+                deps_by_nid
+                    .entry(from_nid)
+                    .or_default()
+                    .insert(target.name.clone());
+            }
+        }
+
+        // Databases & external services
+        let db_res = self.store.query_named_nodes_by_kind(NodeKind::Database)?;
+        let mut all_databases = BTreeSet::new();
+        let mut db_nodes: Vec<(String, String)> = Vec::with_capacity(db_res.len());
+        for row in &db_res.rows {
+            let db_id = val_str(&row[0]).to_string();
+            let db_name = val_str(&row[1]).to_string();
+            if !db_name.is_empty() {
+                all_databases.insert(db_name.clone());
+                db_nodes.push((db_id, db_name));
+            }
+        }
+
+        let es_res = self
+            .store
+            .query_named_nodes_by_kind(NodeKind::ExternalService)?;
+        let mut all_external_services = BTreeSet::new();
+        for row in &es_res.rows {
+            let es_name = val_str(&row[1]);
+            if !es_name.is_empty() {
+                all_external_services.insert(es_name.to_string());
+            }
+        }
+
+        // Ingress (Endpoint, EntryPoint, Ingress) and Egress (ExternalService) contained in projects
+        let ingress_res = self.store.query_project_edge_targets(
+            &[
+                RelationshipKind::Contains,
+                RelationshipKind::Exposes,
+                RelationshipKind::ExposesEndpoint,
+            ],
+            active_proj_kinds,
+            &[NodeKind::Endpoint, NodeKind::EntryPoint, NodeKind::Ingress],
+        )?;
+        let mut ingress_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();
+        for row in &ingress_res.rows {
+            let from_nid = val_i64(&row[0]);
+            if selected_nids.contains(&from_nid) {
+                ingress_by_nid
+                    .entry(from_nid)
+                    .or_default()
+                    .insert(val_str(&row[1]).to_string());
+            }
+        }
+
+        let egress_res = self.store.query_project_edge_targets(
+            &[RelationshipKind::Contains, RelationshipKind::ServiceCall],
+            active_proj_kinds,
+            &[NodeKind::ExternalService],
+        )?;
+        let mut egress_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();
+        for row in &egress_res.rows {
+            let from_nid = val_i64(&row[0]);
+            if selected_nids.contains(&from_nid) {
+                egress_by_nid
+                    .entry(from_nid)
+                    .or_default()
+                    .insert(val_str(&row[1]).to_string());
+            }
+        }
+
+        // Assemble sorted project entries
+        let mut projects: Vec<ProjectArchitectureEntry> = Vec::with_capacity(selected_nids.len());
+        for &nid in &selected_nids {
+            if let Some(meta) = all_projects_by_nid.get(&nid) {
+                let mut proj_dbs = BTreeSet::new();
+                for (db_id, db_name) in &db_nodes {
+                    if db_id.starts_with(&meta.id) {
+                        proj_dbs.insert(db_name.clone());
+                    }
+                }
+                let layer = classify_project_layer(&meta.name, &meta.path).to_string();
+                projects.push(ProjectArchitectureEntry {
+                    name: meta.name.clone(),
+                    language: meta.language.clone(),
+                    path: meta.path.clone(),
+                    layer,
+                    dependencies: deps_by_nid
+                        .remove(&nid)
+                        .map(|s| s.into_iter().collect())
+                        .unwrap_or_default(),
+                    databases: proj_dbs.into_iter().collect(),
+                    ingress: ingress_by_nid
+                        .remove(&nid)
+                        .map(|s| s.into_iter().collect())
+                        .unwrap_or_default(),
+                    egress: egress_by_nid
+                        .remove(&nid)
+                        .map(|s| s.into_iter().collect())
+                        .unwrap_or_default(),
+                });
+            }
+        }
+
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
+
+        Ok(ArchitectureMapReport {
+            workspace,
+            path: ws_path,
+            stats: WorkspaceStats {
+                total_projects: projects.len(),
+                total_files,
+                total_nodes,
+                total_project_dependencies,
+            },
+            projects,
+            databases: all_databases.into_iter().collect(),
+            external_services: all_external_services.into_iter().collect(),
+        })
+    }
+
+    /// `get_project_dependencies`: directed project-to-project and package edges,
+    /// filtered by `project_filter` and `scope` (`All`, `Runtime`, `Build`).
+    pub fn project_dependencies(
+        &self,
+        project_filter: Option<&str>,
+        scope: DependencyScope,
+        limit: usize,
+    ) -> Result<ProjectDependenciesReport> {
+        let effective_limit = limit.clamp(1, 500);
+        let mut res = self
+            .store
+            .query_project_dependencies_by_kinds(PROJECT_ROLE_KINDS)?;
+        if res.is_empty() {
+            res = self
+                .store
+                .query_project_dependencies_by_kinds(&[NodeKind::Project])?;
+        }
+
+        let filter_trimmed = project_filter.map(str::trim).filter(|s| !s.is_empty());
+
+        if let Some(filter) = filter_trimmed {
+            let filter_lower = filter.to_ascii_lowercase();
+            let filter_compact: String = filter_lower
+                .chars()
+                .filter(|&c| c != '-' && c != '_')
+                .collect();
+
+            let matches_proj = |name: &str, pkg: &str, raw: &str| -> bool {
+                if contains_ascii_ignore_case(name, &filter_lower)
+                    || contains_ascii_ignore_case(pkg, &filter_lower)
+                    || contains_ascii_ignore_case(raw, &filter_lower)
+                {
+                    return true;
+                }
+                let compact: String = name
+                    .chars()
+                    .filter(|&c| c != '-' && c != '_')
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                compact.contains(&filter_compact)
+            };
+
+            let mut outgoing_by_proj: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+            let mut incoming_by_proj: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
+            let mut matched_projects: BTreeSet<String> = BTreeSet::new();
+
+            for row in &res.rows {
+                let proj = val_str(&row[0]);
+                let dep = val_str(&row[1]);
+                let dep_type = val_str(&row[2]);
+                let dep_scope = val_str(&row[4]);
+                let pkg = val_str(&row[5]);
+                let raw = val_str(&row[6]);
+
+                if matches_proj(proj, pkg, raw) {
+                    matched_projects.insert(proj.to_string());
+                    if matches_scope(dep, dep_type, dep_scope, scope) {
+                        outgoing_by_proj
+                            .entry(proj.to_string())
+                            .or_default()
+                            .insert(dep.to_string());
+                    }
+                }
+
+                // Inbound project-to-project dependencies where `dep` matches the filter
+                if is_project_kind_label(dep_type) && matches_proj(dep, "", "") {
+                    matched_projects.insert(dep.to_string());
+                    incoming_by_proj
+                        .entry(dep.to_string())
+                        .or_default()
+                        .insert(proj.to_string());
+                }
+            }
+
+            let mut ordered_names: Vec<String> = matched_projects.into_iter().collect();
+            ordered_names.sort_by(|a, b| {
+                let a_exact = a.eq_ignore_ascii_case(filter);
+                let b_exact = b.eq_ignore_ascii_case(filter);
+                b_exact.cmp(&a_exact).then_with(|| a.cmp(b))
+            });
+
+            let mut total_edges = 0usize;
+            let mut projects = Vec::with_capacity(ordered_names.len());
+            for proj in ordered_names {
+                let out_all: Vec<String> = outgoing_by_proj
+                    .remove(&proj)
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default();
+                let in_all: Vec<String> = incoming_by_proj
+                    .remove(&proj)
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default();
+                let total_out = out_all.len();
+                total_edges += total_out + in_all.len();
+                let shown_out: Vec<String> = out_all.into_iter().take(effective_limit).collect();
+                let more_out = total_out.saturating_sub(shown_out.len());
+                projects.push(ProjectDependencySummary {
+                    project: proj,
+                    total_outgoing: total_out,
+                    more_outgoing: more_out,
+                    outgoing_dependencies: shown_out,
+                    incoming_dependencies: in_all,
+                });
+            }
+
+            return Ok(ProjectDependenciesReport {
+                total_edges,
+                truncated: projects.iter().any(|p| p.more_outgoing > 0),
+                edges: Vec::new(),
+                projects,
+            });
+        }
+
+        // Unfiltered flat edge list
+        let mut all_edges: Vec<ProjectDependencyEdge> = Vec::new();
+        let mut seen: FxHashSet<(String, String, String)> = FxHashSet::default();
+        for row in &res.rows {
+            let proj = val_str(&row[0]);
+            let dep = val_str(&row[1]);
+            let dep_type = val_str(&row[2]);
+            let version = val_str(&row[3]);
+            let dep_scope = val_str(&row[4]);
+
+            if !matches_scope(dep, dep_type, dep_scope, scope) {
+                continue;
+            }
+            if seen.insert((proj.to_string(), dep.to_string(), dep_type.to_string())) {
+                all_edges.push(ProjectDependencyEdge {
+                    project: proj.to_string(),
+                    dependency: dep.to_string(),
+                    dependency_type: dep_type.to_string(),
+                    version: version.to_string(),
+                    scope: dep_scope.to_string(),
+                });
+            }
+        }
+
+        all_edges.sort_by(|a, b| {
+            a.project
+                .cmp(&b.project)
+                .then_with(|| a.dependency.cmp(&b.dependency))
+        });
+
+        let total_edges = all_edges.len();
+        let truncated = total_edges > effective_limit;
+        all_edges.truncate(effective_limit);
+
+        Ok(ProjectDependenciesReport {
+            total_edges,
+            truncated,
+            edges: all_edges,
+            projects: Vec::new(),
+        })
+    }
+}
+
+#[inline]
+fn matches_scope(dep_name: &str, dep_kind: &str, dep_scope: &str, scope: DependencyScope) -> bool {
+    match scope {
+        DependencyScope::All => true,
+        DependencyScope::Build => is_build_dependency(dep_name, dep_kind, dep_scope),
+        DependencyScope::Runtime => !is_build_dependency(dep_name, dep_kind, dep_scope),
+    }
+}
+
+#[inline]
+fn is_project_kind_label(label: &str) -> bool {
+    NodeKind::from_label(label)
+        .map(|k| k == NodeKind::Project || PROJECT_ROLE_KINDS.contains(&k))
+        .unwrap_or(false)
+}

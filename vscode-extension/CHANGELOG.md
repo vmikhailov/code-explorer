@@ -5,6 +5,17 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-07
+
+### Changed
+- **Complete Native Rust Engine Rewrite (`cli/crates/*`)**:
+  - Replaced the v1 C#/.NET indexing, query, MCP, and HTTP/WebSocket daemon engine with a ground-up native Rust workspace (`ce-ontology`, `ce-uast`, `ce-storage`, `ce-gates`, `ce-analysis`, `ce-parsers-shared`, `ce-parsers-oop`, `ce-parsers-procedural`, `ce-parsers-functional`, `ce-parsers-infra`, `ce-indexing`, `ce-intent`, `ce-server`, `ce-http-server`, `ce-cli`, and embedded `cypher-sql`) with zero external runtime dependencies (`1.8s` cold workspace index and `<50ms` 11-gate evaluation on the monorepo). The final C# v1 release (`v1.110.0`) is archived on the `legacy/v1` branch.
+  - Maintained 100% SQLite Graph Schema v7, MCP tool, CLI command, REST endpoint, and WebSocket protocol compatibility with the VS Code Architecture Cockpit and existing `.codeexplorer/` workspaces.
+- **54 Registered Language & Infrastructure Parsers**:
+  - Expanded first-class syntactic and semantic graph extraction to **54 parsers** across OOP (`ABAP`, `C#`, `Razor/Blazor/WebForms`, `XAML/Avalonia`, `C++`, `Dart`, `Groovy/Gradle`, `TypeScript/JS`, `Vue/Svelte/Astro SFC`, `Python`, `Java`, `JSF/JSP`, `Kotlin`, `Objective-C`, `PHP`, `Ruby`, `Swift`, `VB.NET`), procedural/systems (`C`, `COBOL`, `Go`, `Rust`, `Zig`, `Lua`, `Perl`, `ColdFusion`), functional (`Clojure`, `Elixir`, `Erlang`, `F#`, `Haskell`, `OCaml`, `Scala`), and infrastructure/contracts/build formats (`Terraform/HCL`, `Bicep`, `CloudFormation/SAM`, `Ansible`, `Kubernetes/Helm/Kustomize`, `Docker/Compose`, `CI/CD`, `Protobuf`, `Thrift`, `GraphQL`, `OpenAPI/AsyncAPI`, `Prisma`, `SQL`, `Nix`, `CMake`, `Make`, `Bazel`, `OPA Rego`, `Shell/PowerShell`, `Android XML`, `Markdown`), backed by pre-resolved `u16` Tree-sitter CST kind tables and verified across 912 open-source repositories.
+- **Platform-Bundled VS Code Extension VSIX Packages (Zero Runtime Binary Downloads)**:
+  - Bundled the stripped native `ce` binary (`~12 MB` compressed) directly inside 6 platform-specific VSIX packages (`win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`) and removed all runtime GitHub release downloading, lockfiles, and `.NET` global tool probing from the extension.
+
 ## [1.110.0] - 2026-12-07
 
 ### Added
@@ -1541,7 +1552,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Wildcards, Regular Expressions & Select-All in Node Grouping**:
-  - Enhanced the custom group creation search in [`DomainSettingsPanel`](file:///c:/Work/Personal/code-explorer/vscode-extension/src/webview/domain/components/DomainSettingsPanel.tsx) and [`DomainVisibilityPanel`](file:///c:/Work/Personal/code-explorer/vscode-extension/src/webview/domain/components/DomainVisibilityPanel.tsx) with [`matchesSearchPattern`](file:///c:/Work/Personal/code-explorer/vscode-extension/src/webview/domain/searchUtils.ts):
+  - Enhanced the custom group creation search in `DomainSettingsPanel` and `DomainVisibilityPanel` with `matchesSearchPattern`:
     - **Wildcard matching**: Supports `*` and `?` patterns (e.g. `user-*`, `*Service`, `*.Tests`, `api?`).
     - **RegExp literals & expressions**: Supports explicit `/pattern/flags` (e.g. `/^user-\d+$/i`) and implicit regular expressions (e.g. `(auth|billing)`, `^order-`).
     - **Resilient fallback**: Incomplete regex expressions while typing gracefully fall back to substring and token matching without throwing errors.

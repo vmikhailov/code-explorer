@@ -502,14 +502,10 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     let engineVersion = meta?.version;
     if (!engineVersion) {
       const best = this.processManager.getBinaryManager()?.getBestInstalledEngine(wsRoot);
-      if (best) {
-        engineVersion = best.version;
-      } else {
-        engineVersion =
-          this.processManager.getBinaryManager()?.getCachedVersion() ||
-          this.processManager.getBinaryManager()?.getExtensionVersion() ||
-          '';
-      }
+      engineVersion =
+        best?.version ||
+        this.processManager.getBinaryManager()?.getExtensionVersion() ||
+        '';
     }
 
     return buildManagementItems(serverInfo, isStarting, meta, wsRoot, engineVersion, null);

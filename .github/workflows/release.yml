@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.49.4). Leave empty to use pushed tag or latest tag.'
+        description: 'Release tag (e.g. v2.0.0). Leave empty to use pushed tag or latest tag.'
         required: false
         type: string
 
 permissions:
   contents: write
-  id-token: write  # Required for NuGet Trusted Publishing (OIDC)
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_TERM_COLOR: always
 
 jobs:
   resolve-tag:
@@ -42,7 +42,7 @@ jobs:
           else
             TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
             if [ -z "$TAG" ]; then
-              VERSION=$(grep -oPm1 "(?<=<Version>)[^<]+" cli/Directory.Build.props 2>/dev/null || echo "1.0.0")
+              VERSION=$(grep -oPm1 '^version\s*=\s*"\K[^"]+' cli/Cargo.toml 2>/dev/null || echo "2.0.0")
               TAG="v${VERSION}"
             fi
           fi
@@ -56,7 +56,7 @@ jobs:
     name: Build ${{ matrix.rid }}
     needs: resolve-tag
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -64,31 +64,37 @@ jobs:
           # macOS Apple Silicon (M1/M2/M3/M4)
           - os: macos-latest
             rid: osx-arm64
+            rust_target: aarch64-apple-darwin
             archive: tar.gz
             bin_name: ce
           # macOS Intel
           - os: macos-latest
             rid: osx-x64
+            rust_target: x86_64-apple-darwin
             archive: tar.gz
             bin_name: ce
           # Linux x64
           - os: ubuntu-latest
             rid: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
             archive: tar.gz
             bin_name: ce
           # Linux ARM64
           - os: ubuntu-latest
             rid: linux-arm64
+            rust_target: aarch64-unknown-linux-gnu
             archive: tar.gz
             bin_name: ce
           # Windows x64
           - os: windows-latest
             rid: win-x64
+            rust_target: x86_64-pc-windows-msvc
             archive: zip
             bin_name: ce.exe
           # Windows ARM64
           - os: windows-latest
             rid: win-arm64
+            rust_target: aarch64-pc-windows-msvc
             archive: zip
             bin_name: ce.exe
 
@@ -96,59 +102,63 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET 11
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '11.0.x'
-
-      - name: Build Patched Tree-sitter Native Grammars (${{ matrix.rid }})
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-tree-sitter-natives.ps1 -Rids ${{ matrix.rid }}
-
-      - name: Build and Publish Single-File Binary
-        shell: bash
+      - name: Install Linux ARM64 Cross-Toolchain
+        if: matrix.rid == 'linux-arm64'
         run: |
-          VERSION="${{ needs.resolve-tag.outputs.version }}"
-          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
-          echo "Publishing version: $VERSION"
-          dotnet publish cli/src/UI/CodeExplorer/CodeExplorer.csproj \
-            -c Release \
-            -f net11.0 \
-            -r ${{ matrix.rid }} \
-            --self-contained true \
-            -p:Version="$VERSION" \
-            -p:PackageVersion="$VERSION" \
-            -p:AssemblyVersion="$VERSION" \
-            -p:FileVersion="$VERSION" \
-            -p:InformationalVersion="$VERSION" \
-            -p:PublishSingleFile=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:EnableCompressionInSingleFile=true \
-            -p:PublishTrimmed=true \
-            -p:DebugType=none \
-            -o ./cli/.Build/out/${{ matrix.rid }}
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-      - name: Package Artifacts (Unix)
+      - name: Setup Rust Toolchain (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cli -> target"
+          key: ${{ matrix.rid }}
+
+      - name: Build Native Release Binary (${{ matrix.rust_target }})
+        shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+        run: |
+          cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --target ${{ matrix.rust_target }}
+          mkdir -p ./dist-out/raw/${{ matrix.rid }} ./dist-out/archives
+          cp ./cli/target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }} ./dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }}
+
+      - name: Package Release Archive (Unix)
         if: matrix.archive == 'tar.gz'
         run: |
-          cd ./cli/.Build/out/${{ matrix.rid }}
+          cd ./dist-out/raw/${{ matrix.rid }}
           chmod +x ${{ matrix.bin_name }}
-          tar -czf ../ce-${{ matrix.rid }}.tar.gz ${{ matrix.bin_name }}
+          tar -czf ../../archives/ce-${{ matrix.rid }}.tar.gz ${{ matrix.bin_name }}
 
-      - name: Package Artifacts (Windows)
+      - name: Package Release Archive (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          Compress-Archive -Path ./cli/.Build/out/${{ matrix.rid }}/${{ matrix.bin_name }} -DestinationPath ./cli/.Build/out/ce-${{ matrix.rid }}.zip
+          Compress-Archive -Path ./dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }} -DestinationPath ./dist-out/archives/ce-${{ matrix.rid }}.zip
 
-      - name: Upload Artifact to Job
+      - name: Upload Archive Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ce-${{ matrix.rid }}
-          path: cli/.Build/out/ce-${{ matrix.rid }}.${{ matrix.archive }}
+          name: archive-${{ matrix.rid }}
+          path: dist-out/archives/ce-${{ matrix.rid }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+      - name: Upload Raw Binary Artifact (for Platform VSIX Packaging)
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-bin-${{ matrix.rid }}
+          path: dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }}
+          if-no-files-found: error
 
   create-release:
-    name: Create GitHub Release & Publish NuGet
+    name: Create GitHub Release & Update Homebrew
     needs: [resolve-tag, build-matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -156,62 +166,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '11.0.x'
-
-      - name: Build Patched Tree-sitter Native Grammars (All RIDs)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-tree-sitter-natives.ps1
-
-      - name: Download all artifacts
+      - name: Download All Release Archives
         uses: actions/download-artifact@v4
         with:
-          path: ./cli/.Build/dist
+          pattern: archive-*
+          path: ./dist-release
           merge-multiple: true
 
-      - name: Build NuGet Tool & SDK Packages
+      - name: Generate SHA-256 Checksums
         run: |
-          VERSION="${{ needs.resolve-tag.outputs.version }}"
-          if [ -z "$VERSION" ] || [ "$VERSION" = "main" ]; then VERSION="1.0.0"; fi
-          echo "Building and packing NuGet packages version: $VERSION"
-          mkdir -p cli/.Build/doc_Release cli/.Build/dist
-          dotnet build cli/CodeExplorer.slnx -c Release -m:1 \
-            -p:Version="$VERSION" \
-            -p:PackageVersion="$VERSION" \
-            -p:AssemblyVersion="$VERSION" \
-            -p:FileVersion="$VERSION" \
-            -p:InformationalVersion="$VERSION"
-          for proj in \
-            cli/src/UI/CodeExplorer/CodeExplorer.csproj \
-            cli/src/Cypher/CodeExplorer.Cypher/CodeExplorer.Cypher.csproj \
-            cli/src/Core/CodeExplorer.Indexing/CodeExplorer.Indexing.csproj; do
-            dotnet pack "$proj" -c Release --no-build \
-              -p:Version="$VERSION" \
-              -p:PackageVersion="$VERSION" \
-              -o ./cli/.Build/dist
-          done
-
-      - name: Generate Checksums
-        run: |
-          cd ./cli/.Build/dist
-          sha256sum * > checksums.txt || true
+          cd ./dist-release
+          sha256sum * > checksums.txt
           cat checksums.txt
 
       - name: Generate Rich Release Notes
         run: |
           TAG_NAME="${{ needs.resolve-tag.outputs.tag_name }}"
-          python3 .github/scripts/generate-release-notes.py "$TAG_NAME" CHANGELOG.md cli/.Build/RELEASE_BODY.md
+          mkdir -p ./dist-meta
+          python3 .github/scripts/generate-release-notes.py "$TAG_NAME" CHANGELOG.md ./dist-meta/RELEASE_BODY.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve-tag.outputs.tag_name }}
           name: "CodeExplorer ${{ needs.resolve-tag.outputs.tag_name }}"
-          body_path: cli/.Build/RELEASE_BODY.md
+          body_path: ./dist-meta/RELEASE_BODY.md
           files: |
-            ./cli/.Build/dist/*
+            ./dist-release/*
           draft: false
           prerelease: false
 
@@ -227,21 +208,19 @@ jobs:
           fi
 
           for rid in osx-arm64 osx-x64 linux-arm64 linux-x64; do
-            if [ ! -f "./cli/.Build/dist/ce-${rid}.tar.gz" ]; then
-              echo "::warning::./cli/.Build/dist/ce-${rid}.tar.gz not found; skipping Homebrew tap formula update."
+            if [ ! -f "./dist-release/ce-${rid}.tar.gz" ]; then
+              echo "::warning::./dist-release/ce-${rid}.tar.gz not found; skipping Homebrew tap formula update."
               exit 0
             fi
           done
 
           echo "Updating vmikhailov/homebrew-tap formula for ce v${VERSION} (macOS + Linux, arm64 + x64)..."
-
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/vmikhailov/homebrew-tap.git" /tmp/homebrew-tap
-          python3 .github/scripts/generate-homebrew-formula.py "$VERSION" ./cli/.Build/dist /tmp/homebrew-tap/Formula/ce.rb
+          python3 .github/scripts/generate-homebrew-formula.py "$VERSION" ./dist-release /tmp/homebrew-tap/Formula/ce.rb
 
           cd /tmp/homebrew-tap
-
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/ce.rb
 
           if git diff --staged --quiet; then
@@ -252,41 +231,11 @@ jobs:
             echo "Successfully updated and pushed vmikhailov/homebrew-tap."
           fi
 
-      - name: NuGet Login (Trusted Publishing / OIDC)
-        uses: NuGet/login@v1
-        id: nuget-login
-        continue-on-error: true
-        with:
-          user: vmikhailov
-
-      - name: Push to NuGet.org
-        continue-on-error: true
-        env:
-          MANUAL_KEY: ${{ secrets.NUGET_API_KEY }}
-          OIDC_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-        run: |
-          API_KEY="${OIDC_KEY:-$MANUAL_KEY}"
-          if [ -n "$API_KEY" ]; then
-            for pkg in ./cli/.Build/dist/*.nupkg; do
-              echo "Pushing $pkg to NuGet.org..."
-              for i in 1 2 3; do
-                if dotnet nuget push "$pkg" --api-key "$API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate --timeout 180; then
-                  echo "Successfully published $pkg to NuGet.org"
-                  break
-                fi
-                echo "NuGet push attempt $i for $pkg failed. Retrying in 10s..."
-                sleep 10
-              done
-            done
-          else
-            echo "::warning::No NuGet API key or OIDC token available."
-          fi
-
   package-and-publish-extension:
-    name: Package & Publish VS Code Extension
+    name: Package & Publish 6 Platform VSIX Packages
     needs: [resolve-tag, build-matrix, create-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -296,32 +245,41 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install dependencies
+      - name: Download All 6 Prebuilt Platform Binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: raw-bin-*
+          path: ./dist-bins-raw
+
+      - name: Arrange Platform Binaries by RID
+        run: |
+          mkdir -p ./dist-bins
+          for rid in win-x64 win-arm64 linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            mkdir -p "./dist-bins/${rid}"
+            cp ./dist-bins-raw/raw-bin-${rid}/* "./dist-bins/${rid}/"
+          done
+          chmod +x ./dist-bins/linux-x64/ce ./dist-bins/linux-arm64/ce ./dist-bins/osx-x64/ce ./dist-bins/osx-arm64/ce
+
+      - name: Install Extension Dependencies
         working-directory: ./vscode-extension
         run: npm ci
 
-      - name: Typecheck and Test Extension
+      - name: Typecheck and Test Extension (Against Native Linux Engine)
         working-directory: ./vscode-extension
+        env:
+          RUST_CE_BIN: ${{ github.workspace }}/dist-bins/linux-x64/ce
         run: |
           npm run typecheck
           npm run test
 
-      - name: Sync Changelog from Repository Root
-        working-directory: ./vscode-extension
-        run: |
-          if [ -f ../CHANGELOG.md ]; then
-            cp ../CHANGELOG.md ./CHANGELOG.md
-            echo "Synchronized ../CHANGELOG.md -> ./CHANGELOG.md"
-          fi
-
-      - name: Build and Package Extension (Lightweight Universal)
+      - name: Package All 6 Platform-Bundled VSIX Packages
         working-directory: ./vscode-extension
         run: |
           VERSION="${{ needs.resolve-tag.outputs.version }}"
           if [ -n "$VERSION" ] && [ "$VERSION" != "main" ]; then
             npm version "$VERSION" --no-git-tag-version --allow-same-version
           fi
-          npm run package
+          node scripts/package-extension.mjs --all --binaries-dir=../dist-bins
 
       - name: Upload Extension VSIX Artifacts
         uses: actions/upload-artifact@v4
@@ -330,14 +288,14 @@ jobs:
           path: ./vscode-extension/dist-vsix/*.vsix
           if-no-files-found: error
 
-      - name: Upload Extension VSIX Packages to GitHub Release
+      - name: Attach Platform VSIX Packages to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.resolve-tag.outputs.tag_name }}
           files: |
             ./vscode-extension/dist-vsix/*.vsix
 
-      - name: Publish to Marketplaces
+      - name: Publish All 6 Platform VSIX Packages to VS Code Marketplace & Open VSX
         continue-on-error: true
         working-directory: ./vscode-extension
         env:

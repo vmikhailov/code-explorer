@@ -446,7 +446,7 @@ ${renderStaticInspector(schema, defaultKind)}
         <div class="section-head">
           <h2>Typed Relationship Catalog</h2>
           <p class="panel-copy">
-            Auto-generated at build time from C# ontology annotations. Every edge carries source line provenance or transitive call-chain evidence.
+            Auto-generated from the canonical ontology schema (<code>proto/ontology-schema.json</code>). Every edge carries source line provenance or transitive call-chain evidence.
           </p>
         </div>
 

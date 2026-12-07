@@ -1,0 +1,18 @@
+[package]
+name = "cypher-sql"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Embedded read-only OpenCypher to SQL (SQLite, ClickHouse, PostgreSQL) compiler"
+repository = "https://github.com/vmikhailov/cypher-sql-rs"
+
+[dependencies]
+rustc-hash = "2"
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+mimalloc = { version = "0.1", default-features = false }
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[lints]

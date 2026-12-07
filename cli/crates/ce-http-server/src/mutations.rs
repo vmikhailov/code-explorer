@@ -1,0 +1,432 @@
+//! Gate mutations, domain configuration persistence, and live WebSocket scan execution.
+
+use crate::evidence::strip_ui_prefix;
+use crate::routes::{ServerContext, handle_gates_check_json, list_gates_json};
+use ce_gates::{
+    FileGateRepository, GateCategory, GateExecutionEngine, GateFilter, GateRatchetSettings,
+    GateSeverity, InvariantDimension, InvariantScope, SemanticGate,
+};
+use ce_indexing::{CE_DIR, ScanOptions, WorkspaceScanner};
+use ce_parsers_functional::register_functional_parsers;
+use ce_parsers_infra::register_infra_parsers;
+use ce_parsers_oop::register_oop_parsers;
+use ce_parsers_procedural::register_procedural_parsers;
+use ce_parsers_shared::ParserRegistry;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+const STARTER_EXAMPLE_GATE_YAML: &str = r#"# Example Semantic Invariant Gate
+# Rename this file to `.yaml` (removing `.example`) to activate it in `ce gate check` and VS Code.
+id: SIG-CUSTOM-001
+name: No Direct SQL Queries in Controllers
+category: Architectural
+platform: agnostic
+scope: Method
+dimension: Boundaries
+severity: Warning
+description: HTTP controllers should delegate persistence to services/repositories instead of executing raw SQL.
+message: "Controller method '{fn.name}' directly executes SQL query '{q.name}'."
+query: |
+  MATCH (fn:Function)-[:PRODUCES]->(q:Query)
+  WHERE fn.file_path CONTAINS 'Controller'
+  RETURN fn, q
+ratchet:
+  enabled: true
+"#;
+
+/// Saves a gate YAML definition via `FileGateRepository`, returning `SaveGateResponseDto`.
+pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, String> {
+    let gate_obj = body.get("gate").unwrap_or(body);
+    let gate_id = gate_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing 'gate.id' field.".to_owned())?;
+    if gate_id.contains('/') || gate_id.contains('\\') || gate_id.contains("..") {
+        return Err(format!("Invalid gate id '{gate_id}'."));
+    }
+    let query = gate_obj
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing 'gate.query' field.".to_owned())?;
+
+    let gate = SemanticGate {
+        id: gate_id.to_owned(),
+        category: GateCategory::from_lenient(
+            gate_obj
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("Architectural"),
+        ),
+        platform: gate_obj
+            .get("platform")
+            .and_then(Value::as_str)
+            .unwrap_or("agnostic")
+            .to_owned(),
+        scope: InvariantScope::from_lenient(
+            gate_obj
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("Module"),
+        ),
+        dimension: InvariantDimension::from_lenient(
+            gate_obj
+                .get("dimension")
+                .and_then(Value::as_str)
+                .unwrap_or("Boundaries"),
+        ),
+        name: gate_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(gate_id)
+            .to_owned(),
+        severity: GateSeverity::from_lenient(
+            gate_obj
+                .get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("Error"),
+        ),
+        description: gate_obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        remediation: gate_obj
+            .get("remediation")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        message: gate_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        target: gate_obj
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        thresholds: None,
+        query: query.to_owned(),
+        ratchet: GateRatchetSettings {
+            enabled: gate_obj
+                .get("ratchetEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            baseline: gate_obj
+                .get("baselinePath")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
+        parameters: Default::default(),
+        source: gate_obj
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("Workspace")
+            .to_owned(),
+    };
+
+    let target_path = body
+        .get("targetPath")
+        .and_then(Value::as_str)
+        .map(Path::new);
+    let repo = FileGateRepository::new(workspace_root);
+    let rel_path = repo
+        .save_gate(&gate, target_path)
+        .map_err(|e| e.to_string())?;
+    let ctx = ServerContext {
+        workspace_root: workspace_root.to_path_buf(),
+        db_path: None,
+        version: String::new(),
+    };
+    let suite = handle_gates_check_json(&ctx, None, true, 100)
+        .unwrap_or_else(|_| list_gates_json(&ctx));
+    let saved_gate_item = suite
+        .get("gates")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|g| {
+                    g.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(gate_id))
+                })
+                .cloned()
+        })
+        .unwrap_or_else(|| gate_obj.clone());
+
+    Ok(json!({
+        "success": true,
+        "message": format!("Gate '{gate_id}' saved successfully to '{rel_path}'."),
+        "filePath": rel_path,
+        "gate": saved_gate_item,
+        "suite": suite
+    }))
+}
+
+/// Evaluates gates and writes updated canonical `GateBaseline` JSON files via `FileGateRepository`.
+pub fn ratchet_gates(ctx: &ServerContext, gate_id: Option<&str>) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let engine = GateExecutionEngine::new(&store, &ctx.workspace_root);
+
+    let results = if let Some(id) = gate_id.filter(|s| !s.trim().is_empty()) {
+        let gate = engine
+            .repository()
+            .get_gate_by_id(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Gate '{id}' not found."))?;
+        vec![engine.check_gate(&gate)]
+    } else {
+        GateExecutionEngine::check_all_filtered(&store, &ctx.workspace_root, &GateFilter::default())
+            .map_err(|e| e.to_string())?
+            .results
+    };
+
+    let mut updated_count = 0usize;
+    for res in results {
+        if !res.gate.ratchet.enabled {
+            continue;
+        }
+        let mut current_violations =
+            Vec::with_capacity(res.new_violations.len() + res.tolerated_violations.len());
+        current_violations.extend(res.tolerated_violations.iter().cloned());
+        current_violations.extend(res.new_violations.iter().cloned());
+
+        let existing = engine
+            .repository()
+            .load_baseline(&res.gate)
+            .map_err(|e| e.to_string())?;
+        let new_baseline = ce_gates::RatchetService::create_updated_baseline(
+            &res.gate,
+            &current_violations,
+            existing.as_ref(),
+        );
+        engine
+            .repository()
+            .save_baseline(&new_baseline, &res.gate)
+            .map_err(|e| e.to_string())?;
+        updated_count += 1;
+    }
+
+    let suite =
+        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+    Ok(json!({
+        "success": true,
+        "updatedGatesCount": updated_count,
+        "message": if updated_count > 0 {
+            format!("Updated baseline for {updated_count} gate(s).")
+        } else {
+            "Baselines are already up to date.".to_owned()
+        },
+        "suite": suite
+    }))
+}
+
+/// Initializes `.codeexplorer/gates/` with `example-gate.yaml.example` + starter catalog,
+/// returning `RatchetGatesResponseDto` (`{ success, updatedGatesCount, message, suite }`).
+pub fn init_gates_dir(ctx: &ServerContext, overwrite: bool) -> Result<Value, String> {
+    let gates_dir = ctx.workspace_root.join(".codeexplorer").join("gates");
+    std::fs::create_dir_all(&gates_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", gates_dir.display()))?;
+
+    let example_path = gates_dir.join("example-gate.yaml.example");
+    let mut created = 0usize;
+    if overwrite || !example_path.exists() {
+        std::fs::write(&example_path, STARTER_EXAMPLE_GATE_YAML)
+            .map_err(|e| format!("Failed to write {}: {e}", example_path.display()))?;
+        created += 1;
+    }
+    let (written, _) = ce_gates::init_starter_gates(&ctx.workspace_root, None, overwrite)
+        .map_err(|e| e.to_string())?;
+    let total_created = created + written.len();
+    let suite =
+        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+
+    Ok(json!({
+        "success": true,
+        "updatedGatesCount": total_created,
+        "message": if total_created > 0 {
+            "Initialized .codeexplorer/gates/ with starter template (example-gate.yaml.example)."
+        } else {
+            ".codeexplorer/gates/ starter template already exists."
+        },
+        "suite": suite
+    }))
+}
+
+/// Loads `.codeexplorer/domains.json` if present, otherwise returns an empty domain config.
+pub fn load_domains_config(workspace_root: &Path) -> Value {
+    let path = domains_config_path(workspace_root);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        return val;
+    }
+    json!({
+        "domains": [],
+        "overrides": {}
+    })
+}
+
+/// Mutates `.codeexplorer/domains.json`, returning `DomainMutationResponseDto` (`{ success, message }`).
+pub fn mutate_domains_config(
+    workspace_root: &Path,
+    action: &str,
+    payload: &Value,
+) -> Result<Value, String> {
+    let path = domains_config_path(workspace_root);
+    let mut cfg = load_domains_config(workspace_root);
+    if !cfg.is_object() {
+        cfg = json!({ "domains": [], "overrides": {} });
+    }
+    let Some(obj) = cfg.as_object_mut() else {
+        return Err("Invalid domains config object".to_owned());
+    };
+
+    let message = match action {
+        "ADD_DOMAIN_REQUEST" | "ADD_DOMAIN" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Domain 'name' is required.".to_owned())?;
+            let domains = obj
+                .entry("domains")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(arr) = domains.as_array_mut() {
+                arr.retain(|d| {
+                    !d.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                });
+                arr.push(json!({
+                    "name": name,
+                    "displayName": payload.get("displayName").and_then(Value::as_str).unwrap_or(name),
+                    "description": payload.get("description").and_then(Value::as_str).unwrap_or(""),
+                    "icon": payload.get("icon").and_then(Value::as_str).unwrap_or(""),
+                    "color": payload.get("color").and_then(Value::as_str).unwrap_or("#6366f1")
+                }));
+            }
+            format!("Domain '{name}' added/updated.")
+        }
+        "DELETE_DOMAIN_REQUEST" | "DELETE_DOMAIN" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Domain 'name' is required.".to_owned())?;
+            if let Some(arr) = obj.get_mut("domains").and_then(Value::as_array_mut) {
+                arr.retain(|d| {
+                    !d.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                });
+            }
+            format!("Domain '{name}' removed.")
+        }
+        "SET_DOMAIN_OVERRIDE_REQUEST" | "SET_DOMAIN_OVERRIDE" => {
+            let raw_svc = payload
+                .get("serviceName")
+                .or_else(|| payload.get("project"))
+                .or_else(|| payload.get("nodeId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "'serviceName' is required.".to_owned())?;
+            let clean_svc = strip_ui_prefix(raw_svc);
+            let remove = payload
+                .get("removeOverride")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let domain = payload
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let overrides = obj
+                .entry("overrides")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(map) = overrides.as_object_mut() {
+                if remove || domain.is_empty() {
+                    map.remove(raw_svc);
+                    map.remove(&clean_svc);
+                    map.remove(&clean_svc.to_ascii_lowercase());
+                    format!("Override removed for service '{raw_svc}'.")
+                } else {
+                    map.insert(raw_svc.to_owned(), Value::String(domain.to_owned()));
+                    map.insert(clean_svc.clone(), Value::String(domain.to_owned()));
+                    map.insert(
+                        clean_svc.to_ascii_lowercase(),
+                        Value::String(domain.to_owned()),
+                    );
+                    format!("Service '{raw_svc}' assigned to domain '{domain}'.")
+                }
+            } else {
+                "Updated domain override.".to_owned()
+            }
+        }
+        _ => return Err(format!("Unsupported domain mutation: {action}")),
+    };
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| format!("Failed to serialize domains config: {e}"))?;
+    std::fs::write(&path, text)
+        .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+
+    Ok(json!({
+        "success": true,
+        "message": message
+    }))
+}
+
+/// Runs a workspace scan while capturing phase progress messages in order.
+pub fn run_workspace_scan_with_logs(
+    ctx: &ServerContext,
+    clear: bool,
+) -> Result<(ce_indexing::ScanStats, Vec<String>), String> {
+    let mut registry = ParserRegistry::new();
+    register_oop_parsers(&mut registry);
+    register_procedural_parsers(&mut registry);
+    register_functional_parsers(&mut registry);
+    register_infra_parsers(&mut registry);
+
+    let db_path = ctx.db_path.clone().unwrap_or_else(|| {
+        let primary = ctx.workspace_root.join(CE_DIR).join("graph.db");
+        let legacy = ctx.workspace_root.join(".ce").join("graph.db");
+        if primary.exists() || !legacy.exists() {
+            primary
+        } else {
+            legacy
+        }
+    });
+    if clear && db_path.exists() {
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logs_cb = std::sync::Arc::clone(&logs);
+    let mut opts = ScanOptions::new(&ctx.workspace_root).with_output_db(db_path);
+    opts.clear = clear;
+    opts.progress = Some(std::sync::Arc::new(move |msg: &str| {
+        if let Ok(mut guard) = logs_cb.lock() {
+            guard.push(msg.to_owned());
+        }
+    }));
+
+    let scanner = WorkspaceScanner::new(&registry);
+    let stats = scanner
+        .scan(&opts)
+        .map_err(|e| format!("Scan failed: {e}"))?;
+
+    let captured = logs.lock().map(|g| g.clone()).unwrap_or_default();
+    Ok((stats, captured))
+}
+
+fn domains_config_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(".codeexplorer").join("domains.json")
+}

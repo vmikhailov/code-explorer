@@ -1,0 +1,563 @@
+//! Extended MCP tool handlers achieving 100% parity with the C# MCP server:
+//! - `fetch_code_snippets`
+//! - `get_file_outline`
+//! - `get_service_contracts`
+//! - `get_workspace_clusters`
+//! - saved Cypher query loading & structural anomaly checks (`check_semantic_gates`)
+
+use crate::protocol::CallToolResult;
+use crate::workspace::WorkspacePaths;
+use ce_storage::GraphStore;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+struct SnippetRequest {
+    file_path: String,
+    start_line: usize,
+    end_line: usize,
+}
+
+/// Fetches exact 1-based inclusive line ranges from workspace files,
+/// formatted identically to C# `fetch_code_snippets` markdown blocks.
+pub fn fetch_code_snippets(paths: &WorkspacePaths, nodes_yaml: &str) -> CallToolResult {
+    let requests: Vec<SnippetRequest> = match serde_yaml::from_str(nodes_yaml) {
+        Ok(v) => v,
+        Err(e) => {
+            return CallToolResult::error(format!(
+                "Invalid 'nodes' YAML list (expected items with file_path, start_line, end_line): {e}"
+            ));
+        }
+    };
+
+    if requests.is_empty() {
+        return CallToolResult::text("No snippet requests provided.");
+    }
+
+    let root_canon = std::fs::canonicalize(&paths.root).unwrap_or_else(|_| paths.root.clone());
+    let mut out = String::new();
+
+    for req in requests.into_iter().take(50) {
+        let candidate = resolve_safe_path(&root_canon, &req.file_path);
+        let Some(full_path) = candidate else {
+            out.push_str(&format!(
+                "### File: `{}` (Lines {}-{})\nError: Path escapes workspace root or is invalid.\n\n",
+                req.file_path, req.start_line, req.end_line
+            ));
+            continue;
+        };
+
+        let content = match std::fs::read_to_string(&full_path) {
+            Ok(c) => c,
+            Err(e) => {
+                out.push_str(&format!(
+                    "### File: `{}` (Lines {}-{})\nError: Failed to read file: {e}\n\n",
+                    req.file_path, req.start_line, req.end_line
+                ));
+                continue;
+            }
+        };
+
+        let lines: Vec<&str> = content.lines().collect();
+        let total = lines.len();
+        let start = req.start_line.max(1).min(total.max(1));
+        let end = req.end_line.max(start).min(total.max(1));
+        let lang = fence_lang_for_path(&req.file_path);
+        out.push_str(&format!(
+            "### File: `{}` (Lines {}-{})\n```{lang}\n",
+            req.file_path, start, end
+        ));
+        if total > 0 {
+            for line in &lines[start - 1..end] {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("```\n");
+    }
+
+    CallToolResult::text(out.trim_end().to_owned())
+}
+
+fn fence_lang_for_path(path: &str) -> &'static str {
+    match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some("cs") => "csharp",
+        Some("rs") => "rust",
+        Some("ts" | "mts" | "cts") => "typescript",
+        Some("tsx") => "tsx",
+        Some("js" | "mjs" | "cjs") => "javascript",
+        Some("jsx") => "jsx",
+        Some("go") => "go",
+        Some("py") => "python",
+        Some("java") => "java",
+        Some("kt" | "kts") => "kotlin",
+        Some("sql") => "sql",
+        Some("json") => "json",
+        Some("yaml" | "yml") => "yaml",
+        Some("toml") => "toml",
+        Some("tf" | "hcl") => "hcl",
+        Some("sh" | "bash") => "bash",
+        Some("ps1") => "powershell",
+        _ => "",
+    }
+}
+
+/// Returns a structural AST outline in compact tabular YAML (`columns` + `rows`)
+/// matching C# `get_file_outline`.
+pub fn get_file_outline(
+    store: &GraphStore,
+    paths: &WorkspacePaths,
+    raw_path: &str,
+) -> CallToolResult {
+    let norm = normalize_rel_path(&paths.root, raw_path);
+    let empty_params = BTreeMap::new();
+    let cypher = if norm.is_empty() || norm == "." {
+        "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
+         AND n.file_path IS NOT NULL \
+         RETURN n.name AS name, labels(n) AS type, \
+                coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
+                n.id AS symbol \
+         ORDER BY n.file_path, startLine LIMIT 500"
+            .to_owned()
+    } else {
+        let escaped = norm.replace('\'', "''");
+        format!(
+            "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
+             AND (n.file_path = '{escaped}' OR n.file_path STARTS WITH '{escaped}/') \
+             RETURN n.name AS name, labels(n) AS type, \
+                    coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
+                    n.id AS symbol \
+             ORDER BY n.file_path, startLine LIMIT 500"
+        )
+    };
+
+    let res = match store.execute_cypher(&cypher, &empty_params) {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("Failed to query outline: {e}")),
+    };
+
+    let rows: Vec<Vec<Value>> = res
+        .rows
+        .into_iter()
+        .map(|row| {
+            let name = row.first().cloned().unwrap_or(Value::Null);
+            let kind = match row.get(1) {
+                Some(Value::Array(arr)) => arr.first().cloned().unwrap_or(Value::Null),
+                Some(v) => v.clone(),
+                None => Value::Null,
+            };
+            let start_line = row.get(2).cloned().unwrap_or(json!(0));
+            let end_line = row.get(3).cloned().unwrap_or(json!(0));
+            let symbol = row.get(4).cloned().unwrap_or(Value::Null);
+            vec![name, kind, start_line, end_line, symbol]
+        })
+        .collect();
+
+    format_yaml_val(&json!({
+        "columns": ["name", "type", "startLine", "endLine", "symbol"],
+        "rows": rows
+    }))
+}
+
+/// Inspects service contracts (ingress endpoints/topics, egress external services, entry points, and flows).
+pub fn get_service_contracts(
+    store: &GraphStore,
+    service_name: &str,
+    direction: &str,
+    entry_point: Option<&str>,
+    max_depth: usize,
+) -> CallToolResult {
+    let escaped = service_name.replace('\'', "''").to_ascii_lowercase();
+    let proj_q = format!(
+        "MATCH (p:Project) WHERE toLower(p.name) CONTAINS '{escaped}' \
+         RETURN p.id AS id, p.name AS name, p.language AS language, p.path AS path LIMIT 10"
+    );
+    let empty_params = BTreeMap::new();
+    let proj_res = match store.execute_cypher(&proj_q, &empty_params) {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("Service lookup failed: {e}")),
+    };
+
+    if proj_res.rows.is_empty() {
+        return format_yaml_val(&json!({
+            "service": service_name,
+            "direction": direction,
+            "matched_projects": [],
+            "ingress": [],
+            "egress": [],
+            "entry_points": [],
+            "flows": []
+        }));
+    }
+
+    let matched_projects: Vec<Value> = proj_res
+        .rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.first().and_then(Value::as_str).unwrap_or(""),
+                "name": r.get(1).and_then(Value::as_str).unwrap_or(""),
+                "language": r.get(2).and_then(Value::as_str).unwrap_or(""),
+                "path": r.get(3).and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect();
+
+    let project_paths: Vec<String> = proj_res
+        .rows
+        .iter()
+        .filter_map(|r| r.get(3).and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_owned())
+        .collect();
+
+    let mut ingress = Vec::new();
+    let mut egress = Vec::new();
+    let mut entry_points = Vec::new();
+    let mut flows = Vec::new();
+
+    if matches!(direction, "all" | "ingress" | "entry_points" | "flow") {
+        let ep_q = "MATCH (e:Endpoint) RETURN e.name AS name, e.http_method AS method, \
+                    e.route AS route, e.file_path AS file, e.start_line AS line LIMIT 500";
+        if let Ok(r) = store.execute_cypher(ep_q, &empty_params) {
+            for row in r.rows {
+                let file = row.get(3).and_then(Value::as_str).unwrap_or("");
+                if !path_matches_any(file, &project_paths) {
+                    continue;
+                }
+                let name = row.first().and_then(Value::as_str).unwrap_or("");
+                let route = row.get(2).and_then(Value::as_str).unwrap_or("");
+                if let Some(ep_filter) = entry_point {
+                    let f_low = ep_filter.to_ascii_lowercase();
+                    if !name.to_ascii_lowercase().contains(&f_low)
+                        && !route.to_ascii_lowercase().contains(&f_low)
+                    {
+                        continue;
+                    }
+                }
+                let item = json!({
+                    "kind": "Endpoint",
+                    "name": name,
+                    "method": row.get(1).cloned().unwrap_or(Value::Null),
+                    "route": route,
+                    "file": file,
+                    "line": row.get(4).cloned().unwrap_or(Value::Null),
+                });
+                if direction == "entry_points" {
+                    entry_points.push(item);
+                } else {
+                    ingress.push(item);
+                }
+            }
+        }
+    }
+
+    if matches!(direction, "all" | "egress" | "flow") {
+        let eg_q = "MATCH (fn:Function)-[:SERVICE_CALL]->(es:ExternalService) \
+                    RETURN fn.name AS caller, fn.file_path AS file, es.name AS service, \
+                           es.scheme AS scheme, es.host AS host LIMIT 500";
+        if let Ok(r) = store.execute_cypher(eg_q, &empty_params) {
+            for row in r.rows {
+                let file = row.get(1).and_then(Value::as_str).unwrap_or("");
+                if !path_matches_any(file, &project_paths) {
+                    continue;
+                }
+                egress.push(json!({
+                    "kind": "ExternalService",
+                    "caller": row.first().and_then(Value::as_str).unwrap_or(""),
+                    "file": file,
+                    "service": row.get(2).and_then(Value::as_str).unwrap_or(""),
+                    "scheme": row.get(3).cloned().unwrap_or(Value::Null),
+                    "host": row.get(4).cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+    }
+
+    if direction == "flow" {
+        let dep_q = "MATCH (a:Project)-[:DEPENDS_ON]->(b:Project) RETURN a.name, b.name LIMIT 1000";
+        if let Ok(r) = store.execute_cypher(dep_q, &empty_params) {
+            let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+            for row in r.rows {
+                if let (Some(a), Some(b)) = (
+                    row.first().and_then(Value::as_str),
+                    row.get(1).and_then(Value::as_str),
+                ) {
+                    adj.entry(a.to_owned()).or_default().push(b.to_owned());
+                }
+            }
+            let seeds: Vec<String> = proj_res
+                .rows
+                .iter()
+                .filter_map(|r| r.get(1).and_then(Value::as_str).map(str::to_owned))
+                .collect();
+            let mut visited: BTreeSet<String> = BTreeSet::new();
+            let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+            for s in seeds {
+                visited.insert(s.clone());
+                queue.push_back((s, 0));
+            }
+            while let Some((cur, depth)) = queue.pop_front() {
+                if depth >= max_depth {
+                    continue;
+                }
+                if let Some(nexts) = adj.get(&cur) {
+                    for nxt in nexts {
+                        flows.push(json!({ "from": cur, "to": nxt, "hop": depth + 1 }));
+                        if visited.insert(nxt.clone()) {
+                            queue.push_back((nxt.clone(), depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    format_yaml_val(&json!({
+        "service": service_name,
+        "direction": direction,
+        "matched_projects": matched_projects,
+        "ingress": ingress,
+        "egress": egress,
+        "entry_points": entry_points,
+        "flows": flows
+    }))
+}
+
+/// Partitions workspace projects into Leiden modularity clusters & shared-library hubs,
+/// or extracts a Personalized PageRank (`alpha = 0.85`) neighborhood slice around `seeds`.
+pub fn get_workspace_clusters(
+    store: &GraphStore,
+    workspace_root: Option<&Path>,
+    cluster_name: Option<&str>,
+    seeds: &[String],
+    hub_threshold: f64,
+    max_units: usize,
+) -> CallToolResult {
+    let svc = ce_analysis::AnalysisService::new(store);
+    if !seeds.is_empty() {
+        return match svc.slice_workspace_subgraph(seeds, max_units, 0.85) {
+            Ok(report) => match serde_yaml::to_string(&report) {
+                Ok(s) => CallToolResult::text(s),
+                Err(e) => CallToolResult::error(e.to_string()),
+            },
+            Err(e) => CallToolResult::error(e.to_string()),
+        };
+    }
+
+    let manual_cfg: Option<Value> = workspace_root.and_then(|root| {
+        for rel in [".codeexplorer/clusters.json", ".ce/clusters.json"] {
+            if let Ok(raw) = std::fs::read_to_string(root.join(rel))
+                && let Ok(val) = serde_json::from_str::<Value>(&raw)
+            {
+                return Some(val);
+            }
+        }
+        None
+    });
+
+    match svc.partition_workspace_clusters(cluster_name, 1.0, hub_threshold, manual_cfg.as_ref()) {
+        Ok(report) => match serde_yaml::to_string(&report) {
+            Ok(s) => CallToolResult::text(s),
+            Err(e) => CallToolResult::error(e.to_string()),
+        },
+        Err(e) => CallToolResult::error(e.to_string()),
+    }
+}
+
+/// Lists saved `.cypher` queries under `.codeexplorer/queries/` or `.ce/queries/`.
+pub fn list_saved_queries(paths: &WorkspacePaths) -> CallToolResult {
+    let mut queries = Vec::new();
+    for dir_name in [".codeexplorer/queries", ".ce/queries"] {
+        let dir = paths.root.join(dir_name);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("cypher")
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                queries.push(json!({
+                    "name": stem,
+                    "path": p.display().to_string()
+                }));
+            }
+        }
+    }
+    format_yaml_val(&json!({
+        "saved_queries_count": queries.len(),
+        "saved_queries": queries
+    }))
+}
+
+/// Loads a saved Cypher query by name from `.codeexplorer/queries/` or `.ce/queries/`.
+pub fn load_saved_query(paths: &WorkspacePaths, name: &str) -> Result<String, String> {
+    let clean = name.trim().trim_end_matches(".cypher");
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
+        return Err(format!("Invalid savedQuery name '{name}'."));
+    }
+    for dir_name in [".codeexplorer/queries", ".ce/queries"] {
+        let p = paths.root.join(dir_name).join(format!("{clean}.cypher"));
+        if p.is_file() {
+            return std::fs::read_to_string(&p)
+                .map_err(|e| format!("Failed to read {}: {e}", p.display()));
+        }
+    }
+    Err(format!(
+        "Saved query '{clean}' not found in .codeexplorer/queries/ or .ce/queries/."
+    ))
+}
+
+/// Parses `parameters` from either a JSON object or a YAML/JSON string mapping.
+pub fn parse_cypher_parameters(val: Option<&Value>) -> Map<String, Value> {
+    match val {
+        Some(Value::Object(map)) => map.clone(),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            serde_yaml::from_str::<Map<String, Value>>(s).unwrap_or_default()
+        }
+        _ => Map::new(),
+    }
+}
+
+/// Runs structural anomaly detection (`dead_code`, `god_objects`, `empty_catches`, or `all`).
+pub fn check_structural_anomalies(
+    store: &GraphStore,
+    mode: &str,
+    project_name: Option<&str>,
+    limit: usize,
+) -> CallToolResult {
+    let Some(proj) = project_name.filter(|s| !s.trim().is_empty()) else {
+        return CallToolResult::error(
+            "Parameter 'projectName' is required when 'anomalies' is specified.",
+        );
+    };
+    let empty_params = BTreeMap::new();
+    let escaped = proj.replace('\'', "''").to_ascii_lowercase();
+    let mut out = Map::new();
+    out.insert("project".into(), Value::String(proj.to_owned()));
+    out.insert("mode".into(), Value::String(mode.to_owned()));
+
+    if matches!(mode, "all" | "god_objects") {
+        let q = format!(
+            "MATCH (p:Project)-[:CONTAINS*1..3]->(n) \
+             WHERE toLower(p.name) CONTAINS '{escaped}' AND (n:Type OR n:Function) \
+               AND NOT coalesce(n.is_test, false) \
+               AND (coalesce(n.end_line, 0) - coalesce(n.start_line, 0)) >= 300 \
+             RETURN labels(n) AS kind, n.file_path AS file, n.start_line AS line, n.name AS symbol, \
+                    (coalesce(n.end_line, 0) - coalesce(n.start_line, 0)) AS loc \
+             ORDER BY loc DESC LIMIT {limit}"
+        );
+        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+            out.insert("god_objects".into(), rows_to_json(&r.columns, &r.rows));
+        }
+    }
+
+    if matches!(mode, "all" | "empty_catches") {
+        let q = format!(
+            "MATCH (p:Project)-[:CONTAINS*1..4]->(s:Scope) \
+             WHERE toLower(p.name) CONTAINS '{escaped}' \
+               AND s.scope_kind = 'catch' AND coalesce(s.is_empty, false) = true \
+               AND NOT coalesce(s.is_test, false) \
+             RETURN s.file_path AS file, s.line AS line, s.name AS symbol LIMIT {limit}"
+        );
+        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+            out.insert("empty_catches".into(), rows_to_json(&r.columns, &r.rows));
+        }
+    }
+
+    if matches!(mode, "all" | "dead_code") {
+        let q = format!(
+            "MATCH (p:Project)-[:CONTAINS*1..3]->(f:Function) \
+             WHERE toLower(p.name) CONTAINS '{escaped}' \
+               AND NOT coalesce(f.is_test, false) \
+               AND NOT ()-[:CALLS]->(f) \
+             RETURN f.file_path AS file, f.start_line AS line, f.name AS symbol LIMIT {limit}"
+        );
+        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+            out.insert("dead_code".into(), rows_to_json(&r.columns, &r.rows));
+        }
+    }
+
+    format_yaml_val(&Value::Object(out))
+}
+
+/// Extracts modified file paths from a unified `git diff` string (`+++ b/<path>`).
+pub fn extract_paths_from_git_diff(diff: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && trimmed != "/dev/null" {
+                paths.push(trimmed.to_owned());
+            }
+        }
+    }
+    paths
+}
+
+fn rows_to_json(cols: &[String], rows: &[Vec<Value>]) -> Value {
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut m = Map::new();
+            for (i, col) in cols.iter().enumerate() {
+                m.insert(col.clone(), row.get(i).cloned().unwrap_or(Value::Null));
+            }
+            Value::Object(m)
+        })
+        .collect();
+    Value::Array(items)
+}
+
+fn resolve_safe_path(workspace_root: &Path, raw: &str) -> Option<PathBuf> {
+    let p = Path::new(raw);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        // Reject explicit parent-dir escapes before canonicalize.
+        if p.components().any(|c| matches!(c, Component::ParentDir)) {
+            return None;
+        }
+        workspace_root.join(p)
+    };
+    let canon = std::fs::canonicalize(&candidate).ok()?;
+    if canon.starts_with(workspace_root) {
+        Some(canon)
+    } else {
+        None
+    }
+}
+
+fn normalize_rel_path(workspace_root: &Path, raw: &str) -> String {
+    let p = Path::new(raw.trim());
+    let rel = if p.is_absolute() {
+        p.strip_prefix(workspace_root).unwrap_or(p)
+    } else {
+        p
+    };
+    rel.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn path_matches_any(file: &str, prefixes: &[String]) -> bool {
+    if prefixes.is_empty() {
+        return true;
+    }
+    let norm = file.replace('\\', "/");
+    prefixes
+        .iter()
+        .any(|p| p == "." || norm == *p || norm.starts_with(&format!("{p}/")))
+}
+
+fn format_yaml_val(v: &Value) -> CallToolResult {
+    match serde_yaml::to_string(v) {
+        Ok(s) => CallToolResult::text(s),
+        Err(e) => CallToolResult::error(format!("YAML serialization error: {e}")),
+    }
+}

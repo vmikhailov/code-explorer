@@ -11,8 +11,7 @@ const DEFAULT_RUST_BIN = path.resolve(
   '..',
   '..',
   '..',
-  '..',
-  'code-explorer-rs',
+  'cli',
   'target',
   'release',
   process.platform === 'win32' ? 'ce.exe' : 'ce'
@@ -318,7 +317,7 @@ async function runRustEngineContractTests(): Promise<void> {
   const mockContext: any = {
     extensionPath: path.resolve(__dirname, '..', '..'),
     globalStorageUri: { fsPath: path.join(tempWs, '.global-storage') },
-    extension: { packageJSON: { version: '1.110.0' } },
+    extension: { packageJSON: { version: '2.0.0' } },
     subscriptions: [],
   };
 
@@ -532,7 +531,7 @@ async function runRustEngineContractTests(): Promise<void> {
     // 10. Real App.tsx WebSocket flow (`HANDSHAKE` -> `GET_DEPENDENCIES` -> `SET_DOMAIN_OVERRIDE` -> `EXECUTE_CYPHER` -> `TRIGGER_SCAN`)
     const ws = await RawWsClient.connect(info1.wsUrl);
     try {
-      ws.sendJson({ type: 'HANDSHAKE_REQUEST', requestId: 'hs_1', payload: { clientVersion: '1.110.0' } });
+      ws.sendJson({ type: 'HANDSHAKE_REQUEST', requestId: 'hs_1', payload: { clientVersion: '2.0.0' } });
       const hs = await ws.recvJson();
       assert.strictEqual(hs.type, 'HANDSHAKE_RESPONSE');
       assert.strictEqual(hs.payload.isSchemaOutdated, false);

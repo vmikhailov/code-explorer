@@ -15,12 +15,13 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_TERM_COLOR: always
 
 jobs:
   test:
     name: Build & Test
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,26 +31,33 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Setup .NET 11
-        uses: actions/setup-dotnet@v4
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          dotnet-version: '11.0.x'
+          components: clippy
 
-      - name: Build patched Tree-sitter native grammars (linux-x64)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-tree-sitter-natives.ps1 -Rids linux-x64
+      - name: Cache Cargo Dependencies & Target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cli -> target"
 
-      - name: Build solution
-        run: dotnet build cli/CodeExplorer.slnx -c Release
+      - name: Lint Rust Workspace (Clippy)
+        run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
-      - name: Run test suite
-        run: dotnet test cli/CodeExplorer.slnx -c Release --no-build -m:1 --logger "console;verbosity=normal"
+      - name: Build Release Native CLI
+        run: cargo build --release --manifest-path cli/Cargo.toml -p ce-cli
 
-      - name: Verify Architecture Gates
+      - name: Verify Semantic Invariant Gates (Dogfooding)
         run: |
-          dotnet cli/.Build/bin_Release_AnyCPU/CodeExplorer/ce.dll gate check -g SIG-P-B-005,SIG-C-B-002 --auto-init --scan --clear
+          ./cli/target/release/ce scan . --clear
+          ./cli/target/release/ce gate check
 
-      - name: Test VS Code Extension
+      - name: Run Rust Workspace & Cypher-SQL Test Suites
+        run: |
+          cargo test --manifest-path cli/Cargo.toml --workspace
+          cargo test --manifest-path cli/crates/cypher-sql/Cargo.toml
+
+      - name: Test VS Code Extension (Including Live Native Engine E2E)
         working-directory: ./vscode-extension
         run: |
           npm ci

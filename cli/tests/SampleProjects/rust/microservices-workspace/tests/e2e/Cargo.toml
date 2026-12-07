@@ -1,7 +1,0 @@
-[package]
-name = "e2e-tests"
-version.workspace = true
-edition.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true }

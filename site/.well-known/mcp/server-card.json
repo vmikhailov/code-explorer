@@ -1,7 +1,7 @@
 {
   "name": "code-explorer",
   "title": "CodeExplorer (ce): Local Code Architecture Graph & CI Gates",
-  "description": "Indexes polyglot repositories into a single local SQLite graph (.codeexplorer/graph.db). Gives coding agents and engineers cross-service call chains, SQL table lineage, task context packs, and Cypher invariant gates over MCP and CLI.",
+  "description": "Native Rust engine indexing polyglot repositories (54 languages and formats) into a single local SQLite graph (.codeexplorer/graph.db). Gives coding agents and engineers cross-service call chains, SQL table lineage, task context packs, and Cypher invariant gates over MCP and CLI.",
   "homepage": "https://code-explorer.app/",
   "repository": "https://github.com/vmikhailov/code-explorer",
   "documentation": "https://code-explorer.app/llms.txt",
@@ -9,11 +9,13 @@
     "type": "stdio",
     "command": "ce",
     "args": ["mcp"],
-    "env": { "CE_WORKSPACE": "." }
+    "env": { "WORKSPACE_ROOT": "." }
   },
   "install": [
-    { "method": "dotnet-tool", "command": "dotnet tool install -g codeexplorer.cli", "package": "https://www.nuget.org/packages/CodeExplorer.Cli" },
-    { "method": "homebrew", "command": "brew install vmikhailov/tap/ce", "package": "https://github.com/vmikhailov/homebrew-tap" }
+    { "method": "homebrew", "command": "brew install vmikhailov/tap/ce", "package": "https://github.com/vmikhailov/homebrew-tap" },
+    { "method": "shell", "command": "curl -fsSL https://code-explorer.app/install.sh | sh", "package": "https://code-explorer.app/install.sh" },
+    { "method": "powershell", "command": "irm https://code-explorer.app/install.ps1 | iex", "package": "https://code-explorer.app/install.ps1" },
+    { "method": "vscode", "command": "code --install-extension vmikhailov.code-explorer-vscode", "package": "https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode" }
   ],
   "remote": false,
   "authentication": "none",

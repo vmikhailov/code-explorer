@@ -1,7 +1,7 @@
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble
+FROM debian:bookworm-slim
 
 ARG TARGETARCH
-ARG CE_VERSION=1.110.0
+ARG CE_VERSION=2.0.0
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl tar \

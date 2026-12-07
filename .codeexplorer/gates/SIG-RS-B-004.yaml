@@ -1,0 +1,25 @@
+id: SIG-RS-B-004
+name: Parser and UAST In-Memory IO Purity
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Language parsers (`ce-parsers-shared`, `ce-parsers-tier1`, `ce-parsers-tier2`) and `ce-uast`
+  must operate purely on in-memory source slices (`ParseContext.source`) and never perform direct
+  filesystem reads (`read_to_string`, `read`, `read_dir`, `File::open`).
+remediation: >
+  Read files once in `ce-indexing` Layer 1/2 and pass `&str` source text into parsers via
+  `ParseContext`.
+query: |
+  MATCH (fn:Function)-[:CALLS]->(target)
+  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-uast/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-oop/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-procedural/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-functional/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-infra/src/')
+    AND NOT fn.file_path ENDS WITH 'tests.rs'
+    AND NOT fn.is_test = true
+    AND target.name IN ['read_to_string', 'read_dir', 'File::open', 'fs::read_to_string', 'fs::read']
+  RETURN fn.file_path AS file, fn.name AS symbol, target.name AS target

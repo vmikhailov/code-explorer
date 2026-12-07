@@ -105,7 +105,7 @@ Whenever both `Module A -> Module B` and `Module B -> Module A` exist (for examp
 
 ## 6. Bonus Fix Uncovered During `codegraph` Analysis: DDL SQL Table Linking
 
-While inspecting `C:\Work\Github\codegraph\.codeexplorer\graph.db`, we noticed that `src/db/schema.sql` created `:Table` nodes (`nodes`, `edges`, `files`, `unresolved_refs`, `project_metadata`), but:
+While inspecting `./.codeexplorer/graph.db`, we noticed that `src/db/schema.sql` created `:Table` nodes (`nodes`, `edges`, `files`, `unresolved_refs`, `project_metadata`), but:
 1. Tables created via `.sql` DDL files without explicit SQL `SELECT/INSERT` AST nodes were not linked to `Database.dbo` via `(:Database)-[:CONTAINS]->(:Table)` or to the owning `:Project`.
 2. In `Project Map` (and `PostIndexAnalyzer`), any `:Table` defined in a `.sql` file or migration inside module $M$ of project $P$ will automatically be linked via `(:Module)-[:DEFINES_SCHEMA / WRITES_TO]->(:Table)` and `(:Database)-[:CONTAINS]->(:Table)`.
 

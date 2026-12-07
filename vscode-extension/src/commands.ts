@@ -8,7 +8,6 @@ import { CodeExplorerTreeDataProvider } from './codeExplorerTreeProvider';
 import { getModelStatus } from './modelManager';
 import { LlmBridgeService } from './services/llmBridgeService';
 import { isProjectKind } from '../../proto/types';
-import { compareSemver } from './binaryManager';
 import { GateStateManager } from './gateStateManager';
 import { EngineSupervisor } from './engine/engineSupervisor';
 
@@ -492,35 +491,6 @@ export function registerWorkspaceLifecycleCommands(
     }
   );
 
-  // Command: Check / Update CodeExplorer Engine
-  const updateEngineCommand = vscode.commands.registerCommand(
-    'codeExplorer.updateEngine',
-    async () => {
-      const bm = processManager.getBinaryManager();
-      if (!bm) {
-        vscode.window.showErrorMessage('CodeExplorer binary manager is not initialized.');
-        return;
-      }
-      try {
-        const workspaceRoot = getWorkspaceRoot();
-        const result = await bm.checkAndUpdate(false, workspaceRoot);
-        const serverVer = transport.getServerInfo()?.version;
-        const currentEngVer = result.currentVersion;
-        const needsRestart =
-          result.updated || (serverVer && currentEngVer && compareSemver(currentEngVer, serverVer) > 0);
-        if (needsRestart) {
-          if (workspaceRoot && transport.getServerInfo()) {
-            outputChannel.appendLine('[ServerTransport] Restarting server with preferred/updated engine...');
-            await transport.restart(workspaceRoot);
-          }
-          treeDataProvider.refresh();
-        }
-      } catch (err: any) {
-        vscode.window.showErrorMessage(`Failed to check/update CodeExplorer engine: ${err?.message || err}`);
-      }
-    }
-  );
-
   const whatsNewCommand = vscode.commands.registerCommand('codeExplorer.whatsNew', showWhatsNew);
 
   // Command: Initialize & Scan Workspace
@@ -637,7 +607,6 @@ export function registerWorkspaceLifecycleCommands(
     restartServerCommand,
     showLogsCommand,
     showProtocolLogsCommand,
-    updateEngineCommand,
     whatsNewCommand,
     initAndScanCommand,
     upgradeSchemaCommand

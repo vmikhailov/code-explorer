@@ -281,7 +281,14 @@ export function mergeMcpServerConfigFile(
   if (currentEntry && typeof currentEntry === 'object') {
     if (!options.force) {
       const currentCmd = typeof currentEntry.command === 'string' ? currentEntry.command : undefined;
-      if (isCommandReachable(currentCmd, options.platform, options.envPath)) {
+      const normCurrent = (currentCmd || '').replace(/\\/g, '/').toLowerCase();
+      const normDesired = executable.command.replace(/\\/g, '/').toLowerCase();
+      const isStaleManagedPath =
+        normCurrent !== normDesired &&
+        (normCurrent.includes('/.dotnet/tools/') ||
+          normCurrent.includes('globalstorage/vmikhailov.code-explorer-vscode/') ||
+          normCurrent.includes('vmikhailov.code-explorer-vscode-'));
+      if (!isStaleManagedPath && isCommandReachable(currentCmd, options.platform, options.envPath)) {
         return { target, status: 'unchanged' };
       }
       status = 'healed';

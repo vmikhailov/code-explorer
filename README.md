@@ -10,7 +10,6 @@
 [![Website](https://img.shields.io/badge/Website-code--explorer.app-8b5cf6.svg)](https://code-explorer.app)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/vmikhailov/code-explorer/blob/main/LICENSE)
 [![Homebrew](https://img.shields.io/badge/Homebrew-vmikhailov%2Ftap%2Fce-orange.svg)](https://github.com/vmikhailov/homebrew-tap)
-[![NuGet](https://img.shields.io/nuget/v/CodeExplorer.Cli.svg)](https://www.nuget.org/packages/CodeExplorer.Cli)
 [![VS Marketplace](https://vsmarketplacebadges.dev/version/vmikhailov.code-explorer-vscode.svg?label=Marketplace)](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode)
 [![Open VSX](https://img.shields.io/open-vsx/v/vmikhailov/code-explorer-vscode?label=Open%20VSX)](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode)
 [![vmikhailov/code-explorer MCP server](https://glama.ai/mcp/servers/vmikhailov/code-explorer/badges/score.svg)](https://glama.ai/mcp/servers/vmikhailov/code-explorer)
@@ -21,7 +20,7 @@
 
 ## Map, query, and check your codebase architecture
 
-CodeExplorer indexes polyglot repositories into a single local SQLite database (`.codeexplorer/graph.db`) with a built-in OpenCypher-to-SQL compiler. It runs as a standalone native binary and a VS Code extension. No external runtime, Docker container, or graph database server is needed, and your code stays on your machine.
+CodeExplorer v2 is a zero-dependency native Rust engine that indexes polyglot repositories into a single local SQLite database (`.codeexplorer/graph.db`) with a built-in OpenCypher-to-SQL compiler. It ships as a standalone native binary and a platform-bundled VS Code extension — no .NET/JVM/Node runtime, Docker container, or external graph database server is needed, and your code stays on your machine.
 
 1. `VS Code` maps microservices, HTTP/gRPC/GraphQL routes, message broker flows, and SQL table lineage straight from source code.
 2. `CLI & MCP` (`ce` / `ce mcp`) let coding agents query call chains, task context packs, blast radius, and data lineage in milliseconds instead of grepping blindly across files.
@@ -39,7 +38,7 @@ CodeExplorer indexes polyglot repositories into a single local SQLite database (
   <a href="#vs-code-extension">VS Code</a> •
   <a href="#graph-ontology--languages">Ontology &amp; Languages</a> •
   <a href="#benchmarks">Benchmarks</a> •
-  <a href="#scope-limitations--privacy">Scope &amp; SDK</a>
+  <a href="#scope-limitations--privacy">Scope &amp; Privacy</a>
 </p>
 
 ---
@@ -50,7 +49,7 @@ CodeExplorer indexes polyglot repositories into a single local SQLite database (
 # macOS & Linux (Homebrew)
 brew install vmikhailov/tap/ce
 
-# VS Code / Cursor / Windsurf / Antigravity extension (manages 'ce' binary & MCP setup)
+# VS Code / Cursor / Windsurf / Antigravity extension (ships with native 'ce' binary bundled inside)
 code --install-extension vmikhailov.code-explorer-vscode
 
 # Standalone binary installer (macOS / Linux)
@@ -58,12 +57,9 @@ curl -fsSL https://code-explorer.app/install.sh | sh
 
 # Standalone binary installer (Windows PowerShell)
 irm https://code-explorer.app/install.ps1 | iex
-
-# .NET Global Tool (any OS / architecture)
-dotnet tool install -g CodeExplorer.Cli
 ```
 
-Prebuilt standalone archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`) are attached to [GitHub Releases](https://github.com/vmikhailov/code-explorer/releases/latest). Extension builds are published on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode) and [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode). For agent plugins, run `/plugin marketplace add vmikhailov/code-explorer` then `/plugin install code-explorer@code-explorer` in Claude Code, or `gemini extensions install https://github.com/vmikhailov/code-explorer` in Gemini CLI.
+Prebuilt standalone native archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`) and platform-specific VSIX packages are attached to [GitHub Releases](https://github.com/vmikhailov/code-explorer/releases/latest). Extension builds are published on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode) and [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode). For agent plugins, run `/plugin marketplace add vmikhailov/code-explorer` then `/plugin install code-explorer@code-explorer` in Claude Code, or `gemini extensions install https://github.com/vmikhailov/code-explorer` in Gemini CLI. *(Looking for the v1 C#/.NET codebase? It is archived on the [`legacy/v1`](https://github.com/vmikhailov/code-explorer/tree/legacy/v1) branch at `v1.110.0`.)*
 
 ---
 
@@ -93,7 +89,7 @@ ce configure all
 
 ## CLI & MCP Surface
 
-CodeExplorer exposes the same 16 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
+CodeExplorer exposes the same 17 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
 
 ```json
 {
@@ -112,6 +108,7 @@ CodeExplorer exposes the same 16 tools across the terminal CLI (`ce <command> [-
 | `ce context "<task>"` | `get_task_context` | One-shot task subgraph with focal symbols, call chains, SQL table owners, active gates, and file read plan. |
 | `ce taxonomy` | `get_taxonomy` | Active graph ontology schema, node/edge specs (`--kind`), or index status (`--status`). |
 | `ce map [project]` | `get_architecture_map` | Workspace overview, zoomed C1 to C3 / tier topologies, and Mermaid or C4 export. |
+| `ce clusters` | `get_workspace_clusters` | Leiden topological domain clustering and coarsened workspace subgraphs (`ce slice`). |
 | `ce deps [project]` | `get_project_dependencies` | Directed project-to-project and package dependencies (`all`, `runtime`, `build`). |
 | `ce contracts <service>` | `get_service_contracts` | Service ingress/egress contracts, handler coordinates, and cross-service flows. |
 | `ce symbol <name>` / `ce search` | `find_symbol` | Substring AST lookup and hybrid trigram + vector search across symbols, routes, and tables. |
@@ -192,7 +189,7 @@ Every entity in `.codeexplorer/graph.db` belongs to a 5-layer schema (interactiv
   </a>
 </p>
 
-Tree-sitter grammars, SQL/HCL parsers, and framework analyzers extract architectural semantics across 12 ecosystems (see [code-explorer.app/architectures](https://code-explorer.app/architectures)):
+Pre-resolved `u16` Tree-sitter CST grammars, SQL/HCL/YAML parsers, and framework analyzers extract architectural semantics across **54 registered languages and infrastructure formats** (full registry in [`docs/supported-languages.md`](./docs/supported-languages.md) and [code-explorer.app/architectures](https://code-explorer.app/architectures)):
 
 | Language | Maturity | Files & Manifests | Representative Frameworks & Semantics |
 | :--- | :--- | :--- | :--- |
@@ -207,13 +204,14 @@ Tree-sitter grammars, SQL/HCL parsers, and framework analyzers extract architect
 | **Perl** | Stable | `.pl`, `.pm`, `.t`, `cpanfile`, `Makefile.PL` | Packages, cron/CLI entrypoints, `DBI` SQL & heredoc lineage, `Switch`, `LWP::UserAgent`, `Mail::Sendmail` |
 | **SQL** | Stable | `.sql` & embedded SQL strings | PostgreSQL, T-SQL, MySQL, SQLite, ClickHouse, BigQuery DDL & `READS_FROM` / `WRITES_TO` lineage |
 | **Terraform / HCL** | Stable | `.tf`, `.tfvars`, `terragrunt.hcl` | Resources, modules, variables, data sources, outputs, Terragrunt hierarchy, provider & infrastructure links |
-| **ColdFusion** | Beta | `.cfc`, `.cfm` | Components, functions, `cfquery` SQL lineage, outbound HTTP calls |
+| **ColdFusion** | Stable | `.cfc`, `.cfm` | Components, functions, `cfquery` SQL lineage, outbound HTTP calls |
+| **+ 42 Additional Parsers** | Stable | C, C++, COBOL, ABAP, Ruby, Swift, Dart, Scala, Elixir, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, ObjC, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro, Proto, GraphQL, Thrift, OpenAPI, Prisma, Bicep, CloudFormation, K8s/Helm, Ansible, Docker, CI/CD, Nix, CMake, Make, Bazel, Rego, Shell, Android XML, Markdown | Full table in [`docs/supported-languages.md`](./docs/supported-languages.md) |
 
 ### Pluggable YAML Detectors & Coverage Diagnostics (`ce doctor` & `ce detector`)
 
 When onboarding legacy or internal stacks, `ce doctor --gaps` audits `.codeexplorer/graph.db` and the file tree to surface unhandled file extensions, unrecognized XML dialects, unmatched framework packages, and modules missing expected endpoints or database lineage (use `--report --anonymize` for NDA-safe sharing).
 
-Teams and AI agents can close Layer-4 framework gaps without editing or recompiling C# by dropping declarative YAML detectors into `.codeexplorer/detectors/*.yaml` (or `~/.codeexplorer/detectors/*.yaml`):
+Teams and AI agents can close Layer-4 framework gaps without recompiling `ce` by dropping declarative YAML detectors into `.codeexplorer/detectors/*.yaml` (or `~/.codeexplorer/detectors/*.yaml`):
 
 ```yaml
 schema_version: 1
@@ -260,12 +258,12 @@ Reproducible benchmarks across brownfield feature tasks, multi-hop architectural
 ### Limitations
 Analysis is static: reflection, dynamic dispatch, and URLs or topic names assembled at runtime can be missed, though string constants and simple concatenations are resolved. Call resolution relies on Tree-sitter syntax, imports, and DI bindings rather than full compiler type-checking, and cross-service edges are resolved within one indexed workspace (monorepo or multi-repo parent folder).
 
-### .NET SDK Packages
-To embed the indexer or query compiler directly in .NET applications:
-* [`CodeExplorer.Indexing`](https://www.nuget.org/packages/CodeExplorer.Indexing): self-contained polyglot workspace indexer with bundled Tree-sitter native runtimes (`win/linux/osx`, `x64/arm64`) and all language parsers.
-* [`CodeExplorer.Cypher`](https://www.nuget.org/packages/CodeExplorer.Cypher): standalone OpenCypher parser, AST, and SQLite SQL compiler.
+### Building from Source (Rust)
+```bash
+cargo build --release --manifest-path cli/Cargo.toml -p ce-cli
+```
 
 ### Privacy & License
-All parsing, indexing, Cypher execution, gate checks, and MCP requests run locally against `.codeexplorer/graph.db` with zero telemetry. The VS Code extension connects to GitHub Releases only if it needs to download the `ce` binary on first launch.
+All parsing, indexing, Cypher execution, gate checks, and MCP requests run locally against `.codeexplorer/graph.db` with zero telemetry. Every platform VSIX ships with the native `ce` binary bundled inside and makes zero runtime download requests.
 
 Released under the [MIT License](LICENSE).

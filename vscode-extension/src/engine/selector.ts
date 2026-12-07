@@ -8,10 +8,9 @@ import { compareSemver } from './semver';
 import { probeAllInstalledEngines, probeAllInstalledEnginesAsync } from './discovery';
 
 /**
- * Returns the best installed engine candidate across all probed sources.
- * Sorts candidates by SemVer descending.
- * Tie-breaker when versions are equal: downloaded > dotnet-tool > path > bundled.
- * Explicit custom configuration always takes priority if present.
+ * Returns the best available native engine candidate across probed sources.
+ * Explicit `custom` configuration always wins; otherwise `bundled` VSIX binary is preferred,
+ * followed by monorepo `dev-build` and system `path` (`>= 2.0.0`).
  */
 export function getBestInstalledEngine(
   input?: InstalledEngineCandidate[] | ProbeInstalledOptions
@@ -24,7 +23,7 @@ export function getBestInstalledEngine(
 }
 
 /**
- * Asynchronously probes all engine candidates and selects the highest SemVer candidate.
+ * Asynchronously probes available native engine candidates and selects the preferred executable.
  */
 export async function getBestInstalledEngineAsync(
   options?: ProbeInstalledOptions
@@ -41,12 +40,14 @@ function selectBestCandidateFromList(
   const custom = candidates.find((c) => c.source === 'custom');
   if (custom) return custom;
 
+  const bundled = candidates.find((c) => c.source === 'bundled');
+  if (bundled) return bundled;
+
   const sourcePriority: Record<InstalledEngineCandidate['source'], number> = {
     custom: 5,
-    downloaded: 4,
-    'dotnet-tool': 3,
+    bundled: 4,
+    'dev-build': 3,
     path: 2,
-    bundled: 1,
   };
 
   const sorted = [...candidates].sort((a, b) => {
@@ -59,9 +60,11 @@ function selectBestCandidateFromList(
 }
 
 /**
- * Decides whether to use the custom executable, local dotnet tool, or downloaded engine.
- * Rule: If there is a local dotnet tool whose version is HIGHER than the downloaded one,
- * it is used. If dotnet tool is not present or its version is lower, the downloaded engine is used.
+ * Deterministic selection helper prioritizing:
+ * 1. Explicit custom executable (`codeExplorer.executablePath` / `CE_EXECUTABLE`)
+ * 2. Bundled platform binary shipped inside the VSIX (`<extensionPath>/bin/ce[.exe]`)
+ * 3. Monorepo Cargo release build (`../cli/target/release/ce[.exe]`)
+ * 4. System PATH native binary (`>= 2.0.0`)
  */
 export function selectEngineExecutable(input: EngineSelectionInput): EngineSelectionResult {
   if (input.customExecutable) {
@@ -73,53 +76,40 @@ export function selectEngineExecutable(input: EngineSelectionInput): EngineSelec
     };
   }
 
-  const { dotnetTool, downloadedEngine } = input;
-
-  if (dotnetTool && downloadedEngine) {
-    const cmp = compareSemver(dotnetTool.version, downloadedEngine.version);
-    if (cmp > 0) {
-      return {
-        command: dotnetTool.command,
-        args: dotnetTool.args,
-        version: dotnetTool.version,
-        source: 'dotnet-tool',
-        reason: `Local dotnet tool (v${dotnetTool.version}) is higher than downloaded engine (v${downloadedEngine.version}). Using dotnet tool.`,
-      };
-    } else {
-      return {
-        command: downloadedEngine.command,
-        args: downloadedEngine.args,
-        version: downloadedEngine.version,
-        source: 'downloaded',
-        reason: `Downloaded engine (v${downloadedEngine.version}) is >= local dotnet tool (v${dotnetTool.version}). Using downloaded engine.`,
-      };
-    }
-  }
-
-  if (dotnetTool && !downloadedEngine) {
+  if (input.bundledEngine) {
     return {
-      command: dotnetTool.command,
-      args: dotnetTool.args,
-      version: dotnetTool.version,
-      source: 'dotnet-tool',
-      reason: `Using local dotnet tool (v${dotnetTool.version}) (no downloaded engine present).`,
+      command: input.bundledEngine.command,
+      args: input.bundledEngine.args,
+      version: input.bundledEngine.version,
+      source: 'bundled',
+      reason: `Using bundled VSIX native engine (v${input.bundledEngine.version}).`,
     };
   }
 
-  if (!dotnetTool && downloadedEngine) {
+  if (input.devBuildEngine) {
     return {
-      command: downloadedEngine.command,
-      args: downloadedEngine.args,
-      version: downloadedEngine.version,
-      source: 'downloaded',
-      reason: `Using downloaded engine (v${downloadedEngine.version}) (dotnet tool not found).`,
+      command: input.devBuildEngine.command,
+      args: input.devBuildEngine.args,
+      version: input.devBuildEngine.version,
+      source: 'dev-build',
+      reason: `Using monorepo release build (v${input.devBuildEngine.version}).`,
+    };
+  }
+
+  if (input.pathEngine) {
+    return {
+      command: input.pathEngine.command,
+      args: input.pathEngine.args,
+      version: input.pathEngine.version,
+      source: 'path',
+      reason: `Using system PATH native engine (v${input.pathEngine.version}).`,
     };
   }
 
   return {
     command: '',
     args: [],
-    source: 'need-download',
-    reason: 'Neither a local dotnet tool nor a downloaded engine is currently present.',
+    source: 'not-found',
+    reason: 'No bundled or system CodeExplorer native binary was found.',
   };
 }

@@ -1,0 +1,19 @@
+id: SIG-RS-B-002
+name: Tree-sitter Isolation and UAST Boundary
+category: Architectural
+platform: rust
+scope: Module
+severity: error
+description: >
+  `tree-sitter` and language grammar crates (`tree-sitter-*`) are confined strictly to the parser
+  crates (`ce-parsers-shared`, `ce-parsers-tier1`, `ce-parsers-tier2`). Higher-level crates
+  (`ce-uast`, `ce-ontology`, `ce-storage`, `ce-indexing`, `ce-analysis`, `ce-gates`, `ce-intent`,
+  `ce-server`, `ce-cli`) must never depend on `tree-sitter`.
+remediation: >
+  Keep Tree-sitter CST lowering inside `ce-parsers-*` and expose language-agnostic UAST (`ce-uast`)
+  or `ParsedFile` (`ce-parsers-shared`) types across crate boundaries.
+query: |
+  MATCH (p:Project)-[:DEPENDS_ON]->(pkg:Package)
+  WHERE (pkg.name = 'tree-sitter' OR pkg.name STARTS WITH 'tree-sitter-')
+    AND NOT p.name IN ['ce-parsers-shared', 'ce-parsers-oop', 'ce-parsers-procedural', 'ce-parsers-functional', 'ce-parsers-infra']
+  RETURN p.path AS file, p.name AS symbol, pkg.name AS target

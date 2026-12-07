@@ -11,7 +11,7 @@
     {
       "name": "code-explorer",
       "source": "./plugins/code-explorer",
-      "description": "Query your repository's resolved 5-layer architecture graph via MCP & OpenCypher: cross-service HTTP/gRPC/Kafka flows, SQL/ORM table lineage, blast-radius impact, and CI architecture gates. C#, TypeScript/JS, Go, Python, Java, Kotlin, Rust, SQL."
+      "description": "Query your repository's resolved 5-layer architecture graph via MCP & OpenCypher: cross-service HTTP/gRPC/Kafka flows, SQL/ORM table lineage, blast-radius impact, and CI architecture gates across 54 languages and infrastructure formats."
     }
   ]
 }

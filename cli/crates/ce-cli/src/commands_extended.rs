@@ -1,0 +1,590 @@
+//! Extended CLI commands delegating directly to `CodeExplorerDispatcher` so CLI and MCP
+//! share a single implementation with 100% behavioral parity.
+
+use ce_server::{CodeExplorerDispatcher, ToolDispatcher, resolve_workspace};
+use serde_json::{Map, Value, json};
+use std::io::IsTerminal;
+use std::path::Path;
+use std::process::ExitCode;
+
+fn invoke_mcp_tool(
+    tool_name: &str,
+    mut args: Map<String, Value>,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    if let Some(d) = dir {
+        args.insert(
+            "workspacePath".into(),
+            Value::String(d.to_string_lossy().into_owned()),
+        );
+    }
+    let dispatcher = CodeExplorerDispatcher::new(
+        dir.map(Path::to_path_buf),
+        db.map(Path::to_path_buf),
+        std::sync::Arc::new(ce_parsers_shared::ParserRegistry::new()),
+    );
+    let result = dispatcher.call_tool(tool_name, &Value::Object(args));
+    for block in &result.content {
+        let ce_server::ContentBlock::Text { text } = block;
+        if result.is_error {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    }
+    if result.is_error {
+        Ok(ExitCode::FAILURE)
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+pub fn cmd_clusters(
+    cluster: Option<&str>,
+    hub_threshold: f64,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    if let Some(c) = cluster {
+        args.insert("clusterName".into(), json!(c));
+    }
+    args.insert("hubThreshold".into(), json!(hub_threshold));
+    invoke_mcp_tool("get_workspace_clusters", args, dir, db)
+}
+
+pub fn cmd_contracts(
+    service: &str,
+    direction: &str,
+    entry_point: Option<&str>,
+    max_depth: usize,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("serviceName".into(), json!(service));
+    args.insert("direction".into(), json!(direction));
+    if let Some(ep) = entry_point {
+        args.insert("entryPoint".into(), json!(ep));
+    }
+    args.insert("maxDepth".into(), json!(max_depth));
+    invoke_mcp_tool("get_service_contracts", args, dir, db)
+}
+
+pub fn cmd_outline(path: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("filePath".into(), json!(path));
+    invoke_mcp_tool("get_file_outline", args, dir, db)
+}
+
+pub fn cmd_snippets(
+    ranges: &[String],
+    nodes_yaml: Option<&str>,
+    dir: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let yaml_payload = if let Some(raw) = nodes_yaml {
+        raw.to_owned()
+    } else {
+        let mut items = Vec::with_capacity(ranges.len());
+        for spec in ranges {
+            let (file_path, start, end) = parse_range_spec(spec)?;
+            items.push(json!({
+                "file_path": file_path,
+                "start_line": start,
+                "end_line": end
+            }));
+        }
+        serde_yaml::to_string(&items).map_err(|e| format!("Failed to encode snippet specs: {e}"))?
+    };
+    let mut args = Map::new();
+    args.insert("nodes".into(), json!(yaml_payload));
+    invoke_mcp_tool("fetch_code_snippets", args, dir, None)
+}
+
+pub fn cmd_callers(
+    target: &str,
+    method: Option<&str>,
+    include_tests: bool,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("target".into(), json!(target));
+    args.insert("includeTests".into(), json!(include_tests));
+    if let Some(m) = method {
+        args.insert("methodName".into(), json!(m));
+    }
+    invoke_mcp_tool("get_callers", args, dir, db)
+}
+
+pub fn cmd_trace(
+    start: &str,
+    end: &str,
+    max_depth: usize,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("startFunction".into(), json!(start));
+    args.insert("endFunction".into(), json!(end));
+    args.insert("maxDepth".into(), json!(max_depth));
+    invoke_mcp_tool("get_call_chain", args, dir, db)
+}
+
+pub fn cmd_impact(symbol: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("symbolName".into(), json!(symbol));
+    invoke_mcp_tool("analyze_code_impact", args, dir, db)
+}
+
+pub fn cmd_lineage(table: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("tableName".into(), json!(table));
+    invoke_mcp_tool("inspect_data_lineage", args, dir, db)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_test(
+    files: &[String],
+    symbol: Option<&str>,
+    project: Option<&str>,
+    path_prefix: Option<&str>,
+    coverage_status: Option<&str>,
+    limit: Option<usize>,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    if !files.is_empty() {
+        args.insert("filePaths".into(), json!(files));
+    }
+    if let Some(s) = symbol {
+        args.insert("symbolName".into(), json!(s));
+    }
+    if let Some(p) = project {
+        args.insert("projectName".into(), json!(p));
+    }
+    if let Some(pp) = path_prefix {
+        args.insert("pathPrefix".into(), json!(pp));
+    }
+    if let Some(cs) = coverage_status {
+        args.insert("coverageStatus".into(), json!(cs));
+    }
+    if let Some(l) = limit {
+        args.insert("limit".into(), json!(l));
+    }
+    invoke_mcp_tool("get_affected_tests", args, dir, db)
+}
+
+pub fn cmd_status(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("statusOnly".into(), json!(true));
+    invoke_mcp_tool("get_taxonomy", args, dir, db)
+}
+
+pub fn cmd_clear(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+    let paths = resolve_workspace(db, dir)?;
+    if paths.db_path.exists() {
+        std::fs::remove_file(&paths.db_path)
+            .map_err(|e| format!("Failed to remove {}: {e}", paths.db_path.display()))?;
+        println!("Cleared graph database: {}", paths.db_path.display());
+    } else {
+        println!("No graph database found at {}", paths.db_path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn cmd_gate_list(
+    workspace: Option<&Path>,
+    category: Option<&str>,
+    platform: Option<&str>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("listOnly".into(), json!(true));
+    if let Some(c) = category {
+        args.insert("category".into(), json!(c));
+    }
+    if let Some(p) = platform {
+        args.insert("platform".into(), json!(p));
+    }
+    invoke_mcp_tool("check_semantic_gates", args, workspace, None)
+}
+
+pub fn cmd_gate_anomalies(
+    mode: &str,
+    project: &str,
+    limit: usize,
+    workspace: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let mut args = Map::new();
+    args.insert("anomalies".into(), json!(mode));
+    args.insert("projectName".into(), json!(project));
+    args.insert("limit".into(), json!(limit));
+    invoke_mcp_tool("check_semantic_gates", args, workspace, db)
+}
+
+pub fn cmd_gate_ratchet(
+    update: bool,
+    gate: Option<&str>,
+    workspace: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let paths = resolve_workspace(db, workspace)?;
+    if !update {
+        println!("Dry-run: pass --update (-u) to write updated baselines in {}", paths.root.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let ctx = ce_http_server::routes::ServerContext {
+        workspace_root: paths.root,
+        db_path: Some(paths.db_path),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    let res = ce_http_server::mutations::ratchet_gates(&ctx, gate)?;
+    let count = res.get("updatedCount").and_then(Value::as_u64).unwrap_or(0);
+    println!("Successfully ratcheted down and updated baselines for {count} gate(s).");
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Copy, Clone)]
+enum StatusColor {
+    Green,
+    Yellow,
+    Red,
+    Cyan,
+}
+
+#[cfg(windows)]
+fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
+    use std::io::Write;
+
+    if !enabled {
+        print!("{text}");
+        return;
+    }
+
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const FOREGROUND_BLUE: u16 = 0x0001;
+    const FOREGROUND_GREEN: u16 = 0x0002;
+    const FOREGROUND_RED: u16 = 0x0004;
+    const FOREGROUND_INTENSITY: u16 = 0x0008;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct ConsoleScreenBufferInfo {
+        size: Coord,
+        cursor_pos: Coord,
+        attributes: u16,
+        window: SmallRect,
+        max_window_size: Coord,
+    }
+
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+        fn GetConsoleScreenBufferInfo(
+            h_console_output: *mut std::ffi::c_void,
+            lp_console_screen_buffer_info: *mut ConsoleScreenBufferInfo,
+        ) -> i32;
+        fn SetConsoleTextAttribute(h_console_output: *mut std::ffi::c_void, w_attributes: u16)
+            -> i32;
+    }
+
+    let fg = match color {
+        StatusColor::Green => FOREGROUND_GREEN | FOREGROUND_INTENSITY,
+        StatusColor::Yellow => FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY,
+        StatusColor::Red => FOREGROUND_RED | FOREGROUND_INTENSITY,
+        StatusColor::Cyan => FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY,
+    };
+
+    let mut out = std::io::stdout();
+    let _ = out.flush();
+    // SAFETY: Standard Win32 console attribute query/restore on stdout handle; preserves background bits.
+    let applied = unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut info = ConsoleScreenBufferInfo::default();
+        if !handle.is_null()
+            && handle as isize != -1
+            && GetConsoleScreenBufferInfo(handle, &mut info) != 0
+        {
+            let bg = info.attributes & 0x00F0;
+            SetConsoleTextAttribute(handle, bg | fg);
+            print!("{text}");
+            let _ = out.flush();
+            SetConsoleTextAttribute(handle, info.attributes);
+            true
+        } else {
+            false
+        }
+    };
+    if !applied {
+        print!("{text}");
+    }
+}
+
+#[cfg(not(windows))]
+fn print_colored_status(text: &str, color: StatusColor, enabled: bool) {
+    if !enabled {
+        print!("{text}");
+        return;
+    }
+    let code = match color {
+        StatusColor::Green => "92",
+        StatusColor::Yellow => "93",
+        StatusColor::Red => "91",
+        StatusColor::Cyan => "96",
+    };
+    // Reset foreground only (`39m`) so terminal background is never altered.
+    print!("\x1b[{code}m{text}\x1b[39m");
+}
+
+fn use_ansi_colors() -> bool {
+    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+pub fn print_gate_report_table(report: &ce_gates::GateCheckReport) {
+    struct GateTableRow<'a> {
+        status: &'static str,
+        color: StatusColor,
+        id: &'a str,
+        category: &'a str,
+        platform: &'a str,
+        scope: &'a str,
+        viols: String,
+        name: &'a str,
+    }
+
+    let color = use_ansi_colors();
+    let rows: Vec<GateTableRow<'_>> = report
+        .results
+        .iter()
+        .map(|r| {
+            let (status, st_color) = if r.status.is_failed() {
+                ("[FAIL]", StatusColor::Red)
+            } else if !r.tolerated_violations.is_empty() && r.new_violations.is_empty() {
+                ("[TOLERATED]", StatusColor::Yellow)
+            } else {
+                match r.status.badge() {
+                    "WARN" => ("[WARN]", StatusColor::Yellow),
+                    _ => ("[PASS]", StatusColor::Green),
+                }
+            };
+            let viols = if !r.new_violations.is_empty() {
+                format!("{} new", r.new_violations.len())
+            } else if !r.tolerated_violations.is_empty() {
+                format!("{} tol", r.tolerated_violations.len())
+            } else {
+                "0".to_owned()
+            };
+            GateTableRow {
+                status,
+                color: st_color,
+                id: r.gate.id.as_str(),
+                category: r.gate.category.as_str(),
+                platform: r.gate.platform.as_str(),
+                scope: r.gate.scope.as_str(),
+                viols,
+                name: r.gate.name.as_str(),
+            }
+        })
+        .collect();
+
+    let mut w_status = "STATUS".len();
+    let mut w_id = "ID".len();
+    let mut w_cat = "CATEGORY".len();
+    let mut w_plat = "PLATFORM".len();
+    let mut w_scope = "SCOPE".len();
+    let mut w_viols = "VIOLATIONS".len();
+    let mut w_name = "NAME".len();
+    for row in &rows {
+        w_status = w_status.max(row.status.len());
+        w_id = w_id.max(row.id.len());
+        w_cat = w_cat.max(row.category.len());
+        w_plat = w_plat.max(row.platform.len());
+        w_scope = w_scope.max(row.scope.len());
+        w_viols = w_viols.max(row.viols.len());
+        w_name = w_name.max(row.name.chars().count());
+    }
+    let rule_len = w_status + w_id + w_cat + w_plat + w_scope + w_viols + w_name + 12;
+
+    println!("\n--- Semantic Invariant Gates Evaluation ---\n");
+    println!(
+        "{:<w_status$}  {:<w_id$}  {:<w_cat$}  {:<w_plat$}  {:<w_scope$}  {:<w_viols$}  NAME",
+        "STATUS", "ID", "CATEGORY", "PLATFORM", "SCOPE", "VIOLATIONS"
+    );
+    println!("{}", "-".repeat(rule_len));
+    for row in &rows {
+        let padded_status = format!("{:<w_status$}  ", row.status);
+        print_colored_status(&padded_status, row.color, color);
+        println!(
+            "{:<w_id$}  {:<w_cat$}  {:<w_plat$}  {:<w_scope$}  {:<w_viols$}  {}",
+            row.id, row.category, row.platform, row.scope, row.viols, row.name
+        );
+    }
+    println!("{}", "-".repeat(rule_len));
+    println!(
+        "Total: {} gates | Passed: {} | Warnings: {} | Failed: {} | Duration: {}ms\n",
+        report.total_gates,
+        report.passed_count,
+        report.warning_count,
+        report.failed_count,
+        report.total_duration_ms
+    );
+    if report.ratchet_opportunities > 0 {
+        let msg = format!(
+            "{} gate(s) have fewer violations than allowed by baseline.\n   Run 'ce gate ratchet --update' to lock down resolved technical debt.\n",
+            report.ratchet_opportunities
+        );
+        print_colored_status(&msg, StatusColor::Cyan, color);
+    }
+    if report.is_success {
+        print_colored_status(
+            "All architectural semantic gates passed successfully.\n",
+            StatusColor::Green,
+            color,
+        );
+    }
+}
+
+pub fn print_gate_report_markdown(report: &ce_gates::GateCheckReport) {
+    println!("| Status | ID | Category | Platform | Scope | Violations | Name |");
+    println!("|---|---|---|---|---|---|---|");
+    for r in &report.results {
+        let viols = if !r.new_violations.is_empty() {
+            format!("{} new", r.new_violations.len())
+        } else if !r.tolerated_violations.is_empty() {
+            format!("{} tol", r.tolerated_violations.len())
+        } else {
+            "0".to_owned()
+        };
+        println!(
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            r.status.badge(),
+            r.gate.id,
+            r.gate.category.as_str(),
+            r.gate.platform,
+            r.gate.scope.as_str(),
+            viols,
+            r.gate.name
+        );
+    }
+}
+
+pub fn print_gate_report_github(report: &ce_gates::GateCheckReport) {
+    for r in &report.results {
+        let level = if r.status.is_failed() { "error" } else { "warning" };
+        for v in &r.new_violations {
+            println!(
+                "::{level} file={},line={},title={}::{}",
+                v.file.as_deref().unwrap_or(""),
+                v.line.max(1),
+                r.gate.id,
+                v.message.as_deref().unwrap_or("")
+            );
+        }
+    }
+}
+
+pub fn print_gate_report_sarif(report: &ce_gates::GateCheckReport) -> Result<(), String> {
+    let mut results = Vec::new();
+    for r in &report.results {
+        for v in &r.new_violations {
+            results.push(json!({
+                "ruleId": r.gate.id,
+                "level": if r.status.is_failed() { "error" } else { "warning" },
+                "message": { "text": v.message },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": v.file.as_deref().unwrap_or("") },
+                        "region": { "startLine": v.line.max(1) }
+                    }
+                }]
+            }));
+        }
+    }
+    let sarif = json!({
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [{
+            "tool": { "driver": { "name": "CodeExplorer", "version": env!("CARGO_PKG_VERSION") } },
+            "results": results
+        }]
+    });
+    let text = serde_json::to_string_pretty(&sarif).map_err(|e| e.to_string())?;
+    println!("{text}");
+    Ok(())
+}
+
+pub fn print_single_gate_table(res: &ce_gates::GateCheckResult, include_tolerated: bool, limit: usize) {
+    let color = use_ansi_colors();
+    let (badge, status_color) = if res.status.is_failed() {
+        ("[FAIL]", StatusColor::Red)
+    } else if !res.tolerated_violations.is_empty() {
+        ("[TOLERATED]", StatusColor::Yellow)
+    } else {
+        ("[PASS]", StatusColor::Green)
+    };
+    print_colored_status(badge, status_color, color);
+    println!(
+        " {} [{}/{}] - {} ({}ms)",
+        res.gate.id,
+        res.gate.category.as_str(),
+        res.gate.platform,
+        res.gate.name,
+        res.duration_ms
+    );
+    println!(
+        "  Violations: {} new | {} tolerated | baseline: {}",
+        res.new_violations.len(),
+        res.tolerated_violations.len(),
+        res.baseline_count
+    );
+    for v in res.new_violations.iter().take(limit) {
+        println!(
+            "  - {} ({}): {}",
+            v.location(),
+            v.symbol.as_deref().unwrap_or(""),
+            v.message.as_deref().unwrap_or("")
+        );
+    }
+    if include_tolerated {
+        for v in res.tolerated_violations.iter().take(limit) {
+            println!(
+                "  ~ [tol] {} ({}): {}",
+                v.location(),
+                v.symbol.as_deref().unwrap_or(""),
+                v.message.as_deref().unwrap_or("")
+            );
+        }
+    }
+}
+
+fn parse_range_spec(spec: &str) -> Result<(String, usize, usize), String> {
+    let (file, range) = spec
+        .rsplit_once(':')
+        .ok_or_else(|| format!("Invalid snippet range '{spec}' (expected file:start-end)"))?;
+    let (start_s, end_s) = range
+        .split_once('-')
+        .unwrap_or((range, range));
+    let start: usize = start_s
+        .parse()
+        .map_err(|_| format!("Invalid start line in '{spec}'"))?;
+    let end: usize = end_s
+        .parse()
+        .map_err(|_| format!("Invalid end line in '{spec}'"))?;
+    Ok((file.to_owned(), start, end))
+}

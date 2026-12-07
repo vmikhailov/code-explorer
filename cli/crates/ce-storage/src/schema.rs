@@ -1,0 +1,198 @@
+use rusqlite::Connection;
+
+use crate::error::{Result, StorageError};
+
+/// Expected SQLite `PRAGMA user_version` for CodeExplorer `graph.db` v7.
+pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+
+#[cfg(target_pointer_width = "64")]
+const MMAP_SIZE: i64 = 2_147_483_648;
+#[cfg(not(target_pointer_width = "64"))]
+const MMAP_SIZE: i64 = 268_435_456;
+
+/// Applies read-only performance and safety pragmas matching `SqliteReadConnectionPool.cs`.
+pub fn apply_read_only_pragmas(conn: &Connection) -> Result<()> {
+    let sql = format!(
+        "PRAGMA query_only = ON;\n\
+         PRAGMA busy_timeout = 5000;\n\
+         PRAGMA cache_size = -64000;\n\
+         PRAGMA temp_store = MEMORY;\n\
+         PRAGMA mmap_size = {MMAP_SIZE};"
+    );
+    conn.execute_batch(&sql)?;
+    Ok(())
+}
+
+/// Applies read-write WAL, mmap, and cache pragmas matching `SqliteGraphClient.Schema.cs`.
+pub fn apply_read_write_pragmas(conn: &Connection) -> Result<()> {
+    let sql = format!(
+        "PRAGMA journal_mode = WAL;\n\
+         PRAGMA synchronous = NORMAL;\n\
+         PRAGMA busy_timeout = 5000;\n\
+         PRAGMA cache_size = -131072;\n\
+         PRAGMA temp_store = MEMORY;\n\
+         PRAGMA mmap_size = {MMAP_SIZE};\n\
+         PRAGMA auto_vacuum = INCREMENTAL;"
+    );
+    conn.execute_batch(&sql)?;
+    Ok(())
+}
+
+/// Reads `PRAGMA user_version` and validates it against v7.
+///
+/// For writable empty databases (`user_version == 0` and no `nodes` table), initializes the v7 schema.
+pub fn verify_or_init_schema(conn: &Connection, read_only: bool) -> Result<i32> {
+    let ver: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+
+    if ver == 0 {
+        let has_nodes: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='nodes';",
+            [],
+            |row| row.get(0),
+        )?;
+
+        if has_nodes > 0 {
+            return Err(StorageError::OutdatedSchema {
+                found: 1,
+                expected: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        if read_only {
+            return Err(StorageError::OutdatedSchema {
+                found: 0,
+                expected: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        create_v7_schema(conn)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
+        return Ok(CURRENT_SCHEMA_VERSION);
+    }
+
+    if ver < CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::OutdatedSchema {
+            found: ver,
+            expected: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    Ok(ver)
+}
+
+/// Creates the exact `graph.db` v7 tables and secondary indices from `SqliteGraphClient.Schema.cs`.
+pub fn create_v7_schema(conn: &Connection) -> Result<()> {
+    create_v7_tables(conn)?;
+    create_v7_indices(conn)?;
+    Ok(())
+}
+
+/// Creates only the `graph.db` v7 tables (no secondary indices) for fast bulk loading.
+/// Call [`create_v7_indices`] after all rows are inserted so SQLite builds every B-tree
+/// via sequential merge-sort instead of random per-row page splits.
+pub fn create_v7_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch(V7_TABLES_DDL)?;
+    Ok(())
+}
+
+/// Creates all `graph.db` v7 secondary indices (idempotent via `IF NOT EXISTS`).
+pub fn create_v7_indices(conn: &Connection) -> Result<()> {
+    conn.execute_batch(V7_INDICES_DDL)?;
+    Ok(())
+}
+
+/// Creates the compact contentless FTS5 trigram index (`rowid = nodes.nid`, `full_name` only).
+///
+/// Uses `content='', contentless_delete=1` so no duplicate content table or `identifier_index`
+/// embedding BLOBs are stored (~8.9× smaller than legacy `identifier_index` + `identifier_fts`),
+/// while supporting incremental `DELETE FROM identifier_fts WHERE rowid = ?`.
+pub fn create_compact_fts(conn: &Connection) -> Result<()> {
+    conn.execute_batch(COMPACT_FTS_DDL)?;
+    Ok(())
+}
+
+/// Metadata key/value identifying databases whose `identifier_fts` uses `rowid = nodes.nid`.
+pub const META_FTS_MODE_KEY: &str = "fts_mode";
+pub const META_FTS_MODE_CONTENTLESS_NID: &str = "contentless_nid";
+
+const COMPACT_FTS_DDL: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS identifier_fts USING fts5(
+    full_name,
+    content='',
+    contentless_delete=1,
+    tokenize='trigram'
+);
+"#;
+
+const V7_TABLES_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS nodes (
+    nid INTEGER PRIMARY KEY,
+    id TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    name TEXT,
+    path TEXT,
+    file_path TEXT,
+    properties JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS edges (
+    from_id INTEGER NOT NULL,
+    to_id INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    properties JSONB
+);
+
+CREATE TABLE IF NOT EXISTS file_registry (
+    relative_path TEXT PRIMARY KEY,
+    content_hash TEXT NOT NULL,
+    last_modified_utc TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT -1,
+    project_path TEXT NOT NULL,
+    snapshot_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS intents (
+    file_path TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    last_modified_utc TEXT NOT NULL,
+    domain TEXT,
+    layer TEXT,
+    pattern TEXT,
+    operation_type TEXT,
+    capability_tag TEXT,
+    intent_summary TEXT,
+    target_entities TEXT,
+    emitted_events TEXT,
+    is_pure_domain INTEGER,
+    error_count INTEGER DEFAULT 0,
+    last_error TEXT,
+    analyzed_at_utc TEXT
+);
+"#;
+
+const V7_INDICES_DDL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_file_registry_hash ON file_registry(content_hash);
+
+CREATE INDEX IF NOT EXISTS idx_intents_ws ON intents(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_intents_file_id ON intents(file_id);
+CREATE INDEX IF NOT EXISTS idx_intents_file_path ON intents(file_path);
+CREATE INDEX IF NOT EXISTS idx_intents_domain ON intents(domain);
+CREATE INDEX IF NOT EXISTS idx_intents_hash ON intents(content_hash);
+CREATE INDEX IF NOT EXISTS idx_intents_errors ON intents(error_count);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_id ON nodes(id);
+CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);
+"#;

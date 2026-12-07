@@ -4,7 +4,7 @@ export interface MastFooterProps {
   versionLabel?: string;
 }
 
-const DEFAULT_VERSION_LABEL = 'v1.110.0';
+const DEFAULT_VERSION_LABEL = 'v2.0.0';
 
 export const MastFooter: React.FC<MastFooterProps> = ({
   versionLabel = DEFAULT_VERSION_LABEL,
@@ -59,11 +59,11 @@ export const MastFooter: React.FC<MastFooterProps> = ({
         </li>
         <li>
           <a
-            href="https://www.nuget.org/packages/codeexplorer.cli"
+            href="https://github.com/vmikhailov/homebrew-tap"
             target="_blank"
             rel="noopener"
           >
-            NuGet (codeexplorer.cli)
+            Homebrew (vmikhailov/tap)
           </a>
         </li>
         <li>

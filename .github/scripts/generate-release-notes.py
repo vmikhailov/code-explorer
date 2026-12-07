@@ -41,16 +41,28 @@ def main():
 
 ### 🚀 Install & Upgrade
 
-**Universal CLI (.NET Global Tool — all platforms):**
+**Homebrew (macOS & Linux):**
 ```bash
-dotnet tool update -g codeexplorer.cli
+brew install vmikhailov/tap/ce
+# or upgrade:
+brew upgrade ce
 ```
 
-**VS Code Extension:**
-Available on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode) and [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode).
+**Windows (PowerShell):**
+```powershell
+irm https://code-explorer.app/install.ps1 | iex
+```
 
-**Standalone Native Binaries (Self-Contained):**
-Pre-compiled self-contained single-file binaries are attached below for:
+**macOS & Linux (Shell):**
+```bash
+curl -fsSL https://code-explorer.app/install.sh | sh
+```
+
+**VS Code Extension (Bundled Native Engine):**
+Platform-specific VSIX packages with the native `ce` binary bundled inside are available on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode), [Open VSX Registry](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode), and attached below.
+
+**Standalone Native Binaries (Zero Dependencies):**
+Pre-compiled native binaries are attached below for:
 - **macOS:** Apple Silicon (`osx-arm64`), Intel (`osx-x64`)
 - **Linux:** x64 (`linux-x64`), ARM64 (`linux-arm64`)
 - **Windows:** x64 (`win-x64`), ARM64 (`win-arm64`)

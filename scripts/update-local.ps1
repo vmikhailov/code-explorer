@@ -1,16 +1,14 @@
 ﻿<#
 .SYNOPSIS
-    Builds, packs, and updates the local global 'codeexplorer.cli' ('ce') tool.
+    Builds and deploys the local native Rust 'ce' CLI binary and stages it into vscode-extension/bin.
 
 .DESCRIPTION
-    Handles Windows file-locking gracefully by stopping any background 'ce' daemon processes
-    (e.g., spawned by the VS Code extension) during the tool update window, then verifies installation.
-
-.PARAMETER Configuration
-    Build configuration: 'Release' (default) or 'Debug'.
+    Compiles `cli/Cargo.toml` in Release mode (`ce-cli`), gracefully stops any background `ce` daemon
+    processes holding file locks, installs `ce.exe` into `%LOCALAPPDATA%\CodeExplorer\bin\ce.exe` (adding
+    it to User PATH if missing), and copies `ce.exe` into `vscode-extension\bin\ce.exe` for local VS Code testing.
 
 .PARAMETER BumpPatch
-    Automatically increments the PATCH version in Directory.Build.props before packing.
+    Automatically increments the PATCH version via bump-version.ps1 before building.
 
 .EXAMPLE
     pwsh scripts/update-local.ps1
@@ -19,92 +17,92 @@
 
 [CmdletBinding()]
 param(
-    [string]$Configuration = "Release",
     [switch]$BumpPatch
 )
 
 $ErrorActionPreference = "Stop"
 
-# 1. Resolve workspace root
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = (Resolve-Path (Join-Path $scriptDir "..")).Path
-$propsFile = Join-Path $rootDir "cli\Directory.Build.props"
-$cliProj = Join-Path $rootDir "cli\src\UI\CodeExplorer\CodeExplorer.csproj"
-$packagesDir = Join-Path $rootDir "cli\.Packages"
+$cargoManifest = Join-Path $rootDir "cli\Cargo.toml"
+$binName = if ($IsWindows -or $env:OS -eq "Windows_NT") { "ce.exe" } else { "ce" }
+$builtBin = Join-Path $rootDir "cli\target\release\$binName"
+$extBinDir = Join-Path $rootDir "vscode-extension\bin"
+$installDir = if ($env:CE_INSTALL_DIR) {
+    $env:CE_INSTALL_DIR
+} elseif ($IsWindows -or $env:OS -eq "Windows_NT") {
+    Join-Path $env:LOCALAPPDATA "CodeExplorer\bin"
+} else {
+    Join-Path $HOME ".local/bin"
+}
 
-Write-Host "=== CodeExplorer Local Tool Updater ===" -ForegroundColor Cyan
+Write-Host "=== CodeExplorer Native Rust Local Updater ===" -ForegroundColor Cyan
 Write-Host "Workspace: $rootDir"
 
-# 2. Optional: Bump patch version
 if ($BumpPatch) {
-    if (Test-Path $propsFile) {
-        $content = Get-Content $propsFile -Raw
-        if ($content -match '<Version[^>]*>(\d+)\.(\d+)\.(\d+)</Version>') {
-            $major = [int]$matches[1]
-            $minor = [int]$matches[2]
-            $patch = [int]$matches[3] + 1
-            $newVer = "$major.$minor.$patch"
-            $content = $content -replace '<Version[^>]*>\d+\.\d+\.\d+</Version>', "<Version Condition=`"'`$(Version)' == ''`">$newVer</Version>"
-            Set-Content $propsFile $content -NoNewline
-            Write-Host "Bumped version to $newVer in $propsFile" -ForegroundColor Yellow
-        }
+    $bumpScript = Join-Path $rootDir ".agents\skills\versioning\scripts\bump-version.ps1"
+    if (Test-Path $bumpScript) {
+        & pwsh -NoProfile -ExecutionPolicy Bypass -File $bumpScript -Type patch
     }
 }
 
-# 3. Pack the NuGet tool package
-Write-Host "`nPacking codeexplorer.cli ($Configuration)..." -ForegroundColor Cyan
-if (-not (Test-Path $packagesDir)) {
-    New-Item -ItemType Directory -Path $packagesDir -Force | Out-Null
-}
-
-# Clear cached publish output directories so stale dependency DLLs with newer timestamps cannot survive incremental copy
-$buildDir = Join-Path $rootDir "cli\.Build"
-if (Test-Path $buildDir) {
-    Get-ChildItem -Path $buildDir -Directory -Filter "publish_$Configuration*" | ForEach-Object {
-        Write-Host "Cleaning stale publish dir: $($_.FullName)" -ForegroundColor DarkGray
-        Remove-Item -Path $_.FullName -Recurse -Force
-    }
-}
-
-$packArgs = @("pack", $cliProj, "-c", $Configuration, "-o", $packagesDir, "--nologo")
-& dotnet $packArgs
+Write-Host "`nBuilding native Rust CLI (cargo build --release)..." -ForegroundColor Cyan
+& cargo build --release --manifest-path $cargoManifest -p ce-cli
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "Error: dotnet pack failed with exit code $LASTEXITCODE." -ForegroundColor Red
+    Write-Host "Error: cargo build failed with exit code $LASTEXITCODE." -ForegroundColor Red
     exit $LASTEXITCODE
 }
 
-# 4. Reinstall the global tool with background killer to prevent file locks
-Write-Host "`nReinstalling global 'codeexplorer.cli' tool..." -ForegroundColor Cyan
+if (-not (Test-Path $builtBin)) {
+    throw "Built binary not found at: $builtBin"
+}
+
+Write-Host "`nDeploying '$binName' to $installDir and $extBinDir..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+New-Item -ItemType Directory -Path $extBinDir -Force | Out-Null
+
+$targetInstalled = Join-Path $installDir $binName
+$targetStagedExt = Join-Path $extBinDir $binName
+$cargoBinDir = Join-Path $HOME ".cargo\bin"
+$targetCargoBin = if (Test-Path $cargoBinDir) { Join-Path $cargoBinDir $binName } else { $null }
+$ce2BinName = if ($binName -eq "ce.exe") { "ce2.exe" } else { "ce2" }
+$legacyCe2Bin = if (Test-Path $cargoBinDir) { Join-Path $cargoBinDir $ce2BinName } else { $null }
 
 $killer = Start-Job -ScriptBlock {
     while ($true) {
-        Get-Process ce -ErrorAction SilentlyContinue | Stop-Process -Force
-        Start-Sleep -Milliseconds 100
+        Get-Process ce, ce2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 75
     }
 }
 
 try {
-    # Uninstall first to ensure fresh binaries are deployed even if version didn't change
-    & dotnet tool uninstall -g codeexplorer.cli 2>$null
-    & dotnet tool install -g codeexplorer.cli --add-source $packagesDir --no-cache
+    Start-Sleep -Milliseconds 150
+    Copy-Item -Path $builtBin -Destination $targetInstalled -Force
+    Copy-Item -Path $builtBin -Destination $targetStagedExt -Force
+    if ($targetCargoBin) {
+        Copy-Item -Path $builtBin -Destination $targetCargoBin -Force
+    }
+    if ($legacyCe2Bin -and (Test-Path $legacyCe2Bin)) {
+        Remove-Item -Path $legacyCe2Bin -Force
+    }
 } finally {
     Stop-Job $killer -ErrorAction SilentlyContinue
     Remove-Job $killer -ErrorAction SilentlyContinue
 }
 
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Error: dotnet tool update failed." -ForegroundColor Red
-    exit $LASTEXITCODE
+if ($IsWindows -or $env:OS -eq "Windows_NT") {
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($userPath -notlike "*$installDir*") {
+        Write-Host "Adding $installDir to User PATH..." -ForegroundColor Yellow
+        [Environment]::SetEnvironmentVariable("Path", "$userPath;$installDir", "User")
+        $env:Path = "$env:Path;$installDir"
+    }
+} else {
+    chmod +x $targetInstalled $targetStagedExt
 }
 
-# 5. Verify installed version
 Write-Host "`nVerification:" -ForegroundColor Cyan
-try {
-    $verOutput = & ce --version
-    Write-Host "Installed: $verOutput" -ForegroundColor Green
-} catch {
-    Write-Host "Warning: Could not invoke 'ce --version'. You may need to restart your terminal or verify %USERPROFILE%\.dotnet\tools is on your PATH." -ForegroundColor Yellow
-}
-
-Write-Host "`n✓ Local tool redeployed successfully!" -ForegroundColor Green
-
+$verOutput = & $targetInstalled --version
+Write-Host "Installed CLI:       $verOutput ($targetInstalled)" -ForegroundColor Green
+Write-Host "Staged Extension:    $targetStagedExt" -ForegroundColor Green
+Write-Host "`n✓ Native CodeExplorer local tool and VS Code binary updated successfully!" -ForegroundColor Green

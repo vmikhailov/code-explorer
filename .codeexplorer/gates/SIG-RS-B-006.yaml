@@ -1,0 +1,24 @@
+id: SIG-RS-B-006
+name: UAST Scope Single-Ownership Boundary
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Language parsers must emit control-flow `Scope` nodes through `ce-uast` + `emit_uast_scopes`
+  rather than calling low-level `emit_scope_node` directly in per-language AST walkers (except
+  narrow language-unique constructs like Go `select`).
+remediation: >
+  Lower control-flow statements into `UastArena` in `<lang>/uast.rs` and materialize scopes via
+  `ce_uast::enricher::analyze_function_body_scopes` + `ce_parsers_shared::emit_uast_scopes`.
+query: |
+  MATCH (fn:Function)-[:CALLS]->(target)
+  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-parsers-oop/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-procedural/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-functional/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-infra/src/')
+    AND NOT fn.file_path ENDS WITH 'tests.rs'
+    AND NOT fn.is_test = true
+    AND target.name = 'emit_scope_node'
+    AND NOT fn.name IN ['visit_node']
+  RETURN fn.file_path AS file, fn.name AS symbol, target.name AS target

@@ -146,7 +146,7 @@ flowchart TD
 - `IntentOptions.cs`: replace ATS service names with generic placeholders.
 
 ### Phase 5: Update Tests & ATS Configuration
-- Create `.codeexplorer/domains.json` and `.codeexplorer/conventions.json` in `c:\Work\ATS\src\services` with full domain definitions, globs, prefixes, and route functions.
+- Create `.codeexplorer/domains.json` and `.codeexplorer/conventions.json` in `./src/services` with full domain definitions, globs, prefixes, and route functions.
 - Refactor unit tests in `cli/tests/CodeExplorer.Tests` to use clean synthetic names (e.g. `OrderService`, `PaymentGateway`, `InventoryWorker`) instead of ATS service names.
 - Verify compilation with `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`.
 - Run full test suite (460+ unit tests, 220+ Cypher tests).

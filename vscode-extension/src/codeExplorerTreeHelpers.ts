@@ -838,7 +838,7 @@ export function buildManagementItems(
   if (serverInfo) {
     serverItem.description = `Online :${serverInfo.port} (${cleanVersion})`;
     serverItem.iconPath = new vscode.ThemeIcon(TREE_ICONS.PASS);
-    serverItem.tooltip = `CodeExplorer daemon running at ${serverInfo.httpUrl}\nVersion: ${cleanVersion}\nUse inline buttons to restart server or check for engine updates.`;
+    serverItem.tooltip = `CodeExplorer daemon running at ${serverInfo.httpUrl}\nVersion: ${cleanVersion}\nUse inline buttons to restart server.`;
   } else {
     serverItem.description = isStarting ? `Starting... (${cleanVersion})` : `Offline (${cleanVersion})`;
     const offlineIcon = isStarting ? TREE_ICONS.LOADING_SPIN : TREE_ICONS.CIRCLE_SLASH;

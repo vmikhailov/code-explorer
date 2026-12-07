@@ -1,0 +1,17 @@
+id: SIG-RS-B-005
+name: Leaf Crate Purity (Ontology and UAST Zero Internal Dependencies)
+category: Architectural
+platform: rust
+scope: Module
+severity: error
+description: >
+  Core domain leaf crates (`ce-ontology` and `ce-uast`) must have zero dependencies on any other
+  internal `ce-*` workspace crate so they remain pure, reusable foundations.
+remediation: >
+  Move cross-cutting glue code into `ce-parsers-shared` or `ce-indexing` rather than adding
+  internal crate dependencies to `ce-ontology` or `ce-uast`.
+query: |
+  MATCH (p:Project)-[:DEPENDS_ON]->(d:Project)
+  WHERE p.name IN ['ce-ontology', 'ce-uast']
+    AND d.name STARTS WITH 'ce-'
+  RETURN p.path AS file, p.name AS symbol, d.name AS target

@@ -1,0 +1,13 @@
+[package]
+name = "ce-uast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Arena-backed Universal Abstract Syntax Tree (UAST) and unified language-agnostic Layer 3 enrichers for CodeExplorer"
+
+[dependencies]
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

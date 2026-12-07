@@ -7,35 +7,33 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const extensionRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(extensionRoot, '..');
-const csprojPath = path.resolve(repoRoot, 'cli', 'src', 'UI', 'CodeExplorer', 'CodeExplorer.csproj');
+const cargoManifestPath = path.resolve(repoRoot, 'cli', 'Cargo.toml');
 
-/**
- * Mapping of supported platforms and architectures.
- */
 export const TARGET_PLATFORMS = [
-  { rid: 'win-x64', vsceTarget: 'win32-x64', binName: 'ce.exe' },
-  { rid: 'win-arm64', vsceTarget: 'win32-arm64', binName: 'ce.exe' },
-  { rid: 'linux-x64', vsceTarget: 'linux-x64', binName: 'ce' },
-  { rid: 'linux-arm64', vsceTarget: 'linux-arm64', binName: 'ce' },
-  { rid: 'osx-x64', vsceTarget: 'darwin-x64', binName: 'ce' },
-  { rid: 'osx-arm64', vsceTarget: 'darwin-arm64', binName: 'ce' },
+  { rid: 'win-x64', vsceTarget: 'win32-x64', rustTarget: 'x86_64-pc-windows-msvc', binName: 'ce.exe' },
+  { rid: 'win-arm64', vsceTarget: 'win32-arm64', rustTarget: 'aarch64-pc-windows-msvc', binName: 'ce.exe' },
+  { rid: 'linux-x64', vsceTarget: 'linux-x64', rustTarget: 'x86_64-unknown-linux-gnu', binName: 'ce' },
+  { rid: 'linux-arm64', vsceTarget: 'linux-arm64', rustTarget: 'aarch64-unknown-linux-gnu', binName: 'ce' },
+  { rid: 'osx-x64', vsceTarget: 'darwin-x64', rustTarget: 'x86_64-apple-darwin', binName: 'ce' },
+  { rid: 'osx-arm64', vsceTarget: 'darwin-arm64', rustTarget: 'aarch64-apple-darwin', binName: 'ce' },
 ];
 
-/**
- * Parses CLI arguments:
- *   --rid=<rid>        Build only the specified RID
- *   --target=<target>  Build only the specified VS Code target (e.g. win32-x64)
- *   --current          Build only for current host platform/arch
- *   --all              Build all supported platforms (default)
- *   --flat             Output binary directly to bin/<binName> instead of bin/<rid>/<binName>
- */
-const args = process.argv.slice(2);
-let selectedTargets = TARGET_PLATFORMS;
+export function detectCurrentRid() {
+  const { platform, arch } = process;
+  if (platform === 'win32') return arch === 'arm64' ? 'win-arm64' : 'win-x64';
+  if (platform === 'darwin') return arch === 'arm64' ? 'osx-arm64' : 'osx-x64';
+  if (platform === 'linux') return arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+  return 'linux-x64';
+}
 
+const args = process.argv.slice(2);
 const ridArg = args.find((a) => a.startsWith('--rid='));
 const targetArg = args.find((a) => a.startsWith('--target='));
 const currentArg = args.includes('--current');
 const flatArg = args.includes('--flat');
+
+const currentRid = detectCurrentRid();
+let selectedTargets = TARGET_PLATFORMS;
 
 if (ridArg) {
   const rid = ridArg.split('=')[1];
@@ -51,52 +49,27 @@ if (ridArg) {
     console.error(`Unknown target: ${target}. Available targets: ${TARGET_PLATFORMS.map((t) => t.vsceTarget).join(', ')}`);
     process.exit(1);
   }
-} else if (currentArg) {
-  const platform = process.platform;
-  const arch = process.arch;
-  let matchingRid = 'win-x64';
-  if (platform === 'win32') {
-    matchingRid = arch === 'arm64' ? 'win-arm64' : 'win-x64';
-  } else if (platform === 'darwin') {
-    matchingRid = arch === 'arm64' ? 'osx-arm64' : 'osx-x64';
-  } else if (platform === 'linux') {
-    matchingRid = arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
-  }
-  selectedTargets = TARGET_PLATFORMS.filter((t) => t.rid === matchingRid);
+} else if (currentArg || !args.includes('--all')) {
+  selectedTargets = TARGET_PLATFORMS.filter((t) => t.rid === currentRid);
 }
 
-console.log(`[build-binaries] Building self-contained CE binaries for: ${selectedTargets.map((t) => t.rid).join(', ')}`);
+console.log(`[build-binaries] Building native Rust 'ce' binaries for: ${selectedTargets.map((t) => t.rid).join(', ')}`);
 
 for (const target of selectedTargets) {
-  const outDir = flatArg
-    ? path.resolve(extensionRoot, 'bin')
-    : path.resolve(extensionRoot, 'bin', target.rid);
-
-  fs.mkdirSync(outDir, { recursive: true });
-
-  const publishArgs = [
-    'publish',
-    csprojPath,
-    '-c', 'Release',
-    '-r', target.rid,
-    '--self-contained', 'true',
-    '-p:PublishSingleFile=true',
-    '-p:IncludeNativeLibrariesForSelfExtract=true',
-    '-p:EnableCompressionInSingleFile=true',
-    '-p:PublishTrimmed=true',
-    '-p:DebugType=none',
-    '-o', outDir,
-  ];
+  const isHostNative = target.rid === currentRid;
+  const cargoArgs = ['build', '--release', '--manifest-path', cargoManifestPath, '-p', 'ce-cli'];
+  if (!isHostNative) {
+    cargoArgs.push('--target', target.rustTarget);
+  }
 
   console.log(`\n========================================`);
-  console.log(`Building ${target.rid} (${target.vsceTarget}) -> ${outDir}`);
-  console.log(`dotnet ${publishArgs.join(' ')}`);
+  console.log(`Building ${target.rid} (${target.rustTarget})`);
+  console.log(`cargo ${cargoArgs.join(' ')}`);
   console.log(`========================================`);
 
-  const result = spawnSync('dotnet', publishArgs, {
+  const result = spawnSync('cargo', cargoArgs, {
     cwd: repoRoot,
     stdio: 'inherit',
-    shell: true,
   });
 
   if (result.status !== 0) {
@@ -104,17 +77,29 @@ for (const target of selectedTargets) {
     process.exit(result.status || 1);
   }
 
-  // Ensure file permissions on Unix binaries if on POSIX
-  const binFile = path.resolve(outDir, target.binName);
-  if (fs.existsSync(binFile) && target.binName === 'ce') {
+  const builtBin = isHostNative
+    ? path.resolve(repoRoot, 'cli', 'target', 'release', target.binName)
+    : path.resolve(repoRoot, 'cli', 'target', target.rustTarget, 'release', target.binName);
+
+  if (!fs.existsSync(builtBin)) {
+    console.error(`[build-binaries] Built binary not found at ${builtBin}`);
+    process.exit(1);
+  }
+
+  const outDir = flatArg
+    ? path.resolve(extensionRoot, 'bin')
+    : path.resolve(extensionRoot, 'bin', target.rid);
+  fs.mkdirSync(outDir, { recursive: true });
+  const destBin = path.resolve(outDir, target.binName);
+  fs.copyFileSync(builtBin, destBin);
+
+  if (target.binName === 'ce') {
     try {
-      fs.chmodSync(binFile, 0o755);
+      fs.chmodSync(destBin, 0o755);
     } catch {
       // Best effort on Windows hosts
     }
   }
 
-  console.log(`✓ Successfully built ${target.binName} for ${target.rid}`);
+  console.log(`✓ Staged ${target.binName} -> ${destBin}`);
 }
-
-console.log(`\n[build-binaries] All target binaries built successfully.`);

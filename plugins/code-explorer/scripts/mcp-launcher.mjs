@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const GITHUB_REPO = 'vmikhailov/code-explorer';
-const EXTENSION_ID = 'vmikhailov.code-explorer-vscode';
+const EXTENSION_PREFIX = 'vmikhailov.code-explorer-vscode-';
 const MCP_ARGS = ['mcp', '-q', ...process.argv.slice(2)];
 const PROBE_TIMEOUT_MS = 5000;
 const DOWNLOAD_TIMEOUT_MS = 60000;
@@ -41,7 +41,7 @@ function resolveReleaseArchive() {
   return null;
 }
 
-function isRunnable(binPath) {
+function isRunnableV2(binPath, allowCustomAnyVersion = false) {
   try {
     const isWinBatch =
       process.platform === 'win32' &&
@@ -51,8 +51,14 @@ function isRunnable(binPath) {
       timeout: PROBE_TIMEOUT_MS,
       windowsHide: true,
       shell: isWinBatch,
+      encoding: 'utf8',
     });
-    return res.status === 0;
+    if (res.status !== 0) return false;
+    if (allowCustomAnyVersion) return true;
+    const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+    const match = out.match(/(\d+)\.(\d+)\.(\d+)/);
+    if (!match) return true;
+    return Number(match[1]) >= 2;
   } catch {
     return false;
   }
@@ -70,6 +76,33 @@ function getManagedBinDir() {
   return path.join(home, '.local', 'share', 'codeexplorer', 'bin');
 }
 
+function getBundledIdeExtensionCandidates(home, bin) {
+  const extDirs = [
+    path.join(home, '.vscode', 'extensions'),
+    path.join(home, '.cursor', 'extensions'),
+    path.join(home, '.antigravity', 'extensions'),
+    path.join(home, '.windsurf', 'extensions'),
+    path.join(home, '.vscode-insiders', 'extensions'),
+  ];
+  const found = [];
+  for (const extRoot of extDirs) {
+    try {
+      if (!fs.existsSync(extRoot)) continue;
+      const entries = fs
+        .readdirSync(extRoot)
+        .filter((e) => e.startsWith(EXTENSION_PREFIX))
+        .sort()
+        .reverse();
+      for (const entry of entries) {
+        found.push(path.join(extRoot, entry, 'bin', bin));
+      }
+    } catch {
+      // Ignore unreadable extension directories
+    }
+  }
+  return found;
+}
+
 function getCandidatePaths() {
   const home = os.homedir();
   const bin = getBinName();
@@ -77,7 +110,7 @@ function getCandidatePaths() {
 
   for (const envVar of ['CE_EXECUTABLE', 'CODEEXPLORER_BIN']) {
     if (process.env[envVar]) {
-      list.push(process.env[envVar].trim());
+      list.push({ path: process.env[envVar].trim(), custom: true });
     }
   }
 
@@ -86,35 +119,26 @@ function getCandidatePaths() {
   if (fs.existsSync(markerPath)) {
     const tag = fs.readFileSync(markerPath, 'utf8').trim();
     if (tag) {
-      list.push(path.join(managedDir, tag, bin));
+      list.push({ path: path.join(managedDir, tag, bin), custom: false });
     }
   }
-  list.push(path.join(managedDir, bin));
-  list.push(path.join(home, '.dotnet', 'tools', bin));
-  list.push(path.join(home, '.local', 'bin', bin));
-  list.push(path.join(home, '.codeexplorer', 'bin', bin));
+  list.push({ path: path.join(managedDir, bin), custom: false });
+  list.push({ path: path.join(home, '.local', 'bin', bin), custom: false });
+  list.push({ path: path.join(home, '.codeexplorer', 'bin', bin), custom: false });
   if (process.platform !== 'win32') {
-    list.push('/opt/homebrew/bin/ce', '/usr/local/bin/ce');
+    list.push({ path: '/opt/homebrew/bin/ce', custom: false }, { path: '/usr/local/bin/ce', custom: false });
+  }
+
+  for (const bundledPath of getBundledIdeExtensionCandidates(home, bin)) {
+    list.push({ path: bundledPath, custom: false });
   }
 
   const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
   for (const dir of pathDirs) {
+    if (dir.toLowerCase().includes(`${path.sep}.dotnet${path.sep}tools`)) continue;
     for (const ext of exts) {
-      list.push(path.join(dir, `ce${ext}`));
-    }
-  }
-
-  const storageRoots =
-    process.platform === 'win32'
-      ? [process.env.APPDATA || path.join(home, 'AppData', 'Roaming')]
-      : process.platform === 'darwin'
-        ? [path.join(home, 'Library', 'Application Support')]
-        : [path.join(home, '.config')];
-  const ideNames = ['Code', 'Cursor', 'Antigravity', 'Windsurf', 'Code - Insiders'];
-  for (const root of storageRoots) {
-    for (const ide of ideNames) {
-      list.push(path.join(root, ide, 'User', 'globalStorage', EXTENSION_ID, 'bin', bin));
+      list.push({ path: path.join(dir, `ce${ext}`), custom: false });
     }
   }
 
@@ -132,7 +156,7 @@ function httpGetBuffer(urlStr, redirectsLeft = 5) {
       urlStr,
       {
         headers: {
-          'User-Agent': 'CodeExplorer-Plugin-Launcher/1.0',
+          'User-Agent': 'CodeExplorer-Plugin-Launcher/2.0',
           Accept: 'application/vnd.github+json, application/octet-stream, */*',
         },
       },
@@ -166,7 +190,7 @@ function downloadFile(urlStr, destPath, redirectsLeft = 5) {
     const client = urlStr.startsWith('https:') ? https : http;
     const req = client.get(
       urlStr,
-      { headers: { 'User-Agent': 'CodeExplorer-Plugin-Launcher/1.0' } },
+      { headers: { 'User-Agent': 'CodeExplorer-Plugin-Launcher/2.0' } },
       (res) => {
         if (res.statusCode && [301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
@@ -240,7 +264,7 @@ async function installManagedBinary() {
       const tag = releaseJson.tag_name || 'latest';
       const targetDir = path.join(binRoot, tag);
       const targetBin = path.join(targetDir, getBinName());
-      if (fs.existsSync(targetBin) && isRunnable(targetBin)) {
+      if (fs.existsSync(targetBin) && isRunnableV2(targetBin)) {
         fs.writeFileSync(path.join(binRoot, 'current-version.txt'), tag, 'utf8');
         return targetBin;
       }
@@ -271,39 +295,29 @@ async function installManagedBinary() {
       if (process.platform !== 'win32') {
         fs.chmodSync(targetBin, 0o755);
       }
-      if (isRunnable(targetBin)) {
+      if (isRunnableV2(targetBin)) {
         fs.writeFileSync(path.join(binRoot, 'current-version.txt'), tag, 'utf8');
         return targetBin;
       }
     } catch (err) {
-      logStderr(`Direct release download fallback: ${err?.message || err}`);
+      logStderr(`Direct release download failed: ${err?.message || err}`);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
 
-  logStderr('Attempting fallback install via dotnet tool (codeexplorer.cli)...');
-  const dotnetRes = cp.spawnSync('dotnet', ['tool', 'install', '-g', 'codeexplorer.cli'], {
-    stdio: ['ignore', 'ignore', 'pipe'],
-    windowsHide: true,
-  });
-  const dotnetBin = path.join(os.homedir(), '.dotnet', 'tools', getBinName());
-  if ((dotnetRes.status === 0 || fs.existsSync(dotnetBin)) && isRunnable(dotnetBin)) {
-    return dotnetBin;
-  }
-
   throw new Error(
-    'Unable to locate or download CodeExplorer (ce). Install via `brew tap vmikhailov/tap && brew install ce` or `dotnet tool install -g codeexplorer.cli`.'
+    'Unable to locate or download CodeExplorer (ce v2+). Install via `brew install vmikhailov/tap/ce`, `curl -fsSL https://code-explorer.app/install.sh | sh`, or `irm https://code-explorer.app/install.ps1 | iex`.'
   );
 }
 
 async function resolveExecutable() {
   const seen = new Set();
-  for (const candidate of getCandidatePaths()) {
-    if (!candidate || seen.has(candidate)) continue;
-    seen.add(candidate);
-    if (fs.existsSync(candidate) && isRunnable(candidate)) {
-      return candidate;
+  for (const item of getCandidatePaths()) {
+    if (!item.path || seen.has(item.path)) continue;
+    seen.add(item.path);
+    if (fs.existsSync(item.path) && isRunnableV2(item.path, item.custom)) {
+      return item.path;
     }
   }
   return installManagedBinary();

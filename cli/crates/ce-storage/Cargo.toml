@@ -1,0 +1,21 @@
+[package]
+name = "ce-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-ontology = { path = "../ce-ontology" }
+cypher-sql.workspace = true
+regex = "1"
+rusqlite = { workspace = true, features = ["functions"] }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+mimalloc.workspace = true
+
+[lints]
+workspace = true

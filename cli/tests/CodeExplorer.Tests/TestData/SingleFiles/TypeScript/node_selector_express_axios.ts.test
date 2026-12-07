@@ -1,5 +1,0 @@
-app.get('/leads', (req, res) => {
-    fetch('/target');
-    axios.post('/another');
-});
-

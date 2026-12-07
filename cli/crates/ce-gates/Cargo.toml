@@ -1,0 +1,18 @@
+[package]
+name = "ce-gates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-ontology = { path = "../ce-ontology" }
+ce-storage = { path = "../ce-storage" }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

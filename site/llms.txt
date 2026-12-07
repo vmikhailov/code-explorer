@@ -1,11 +1,13 @@
 # CodeExplorer (ce)
 
-> Local code architecture graph, MCP server, and CI invariant gate runner backed by SQLite and Cypher. Maps APIs, message queues, caches, jobs, transactions, and SQL table lineage across polyglot repositories without Docker or external graph servers.
+> Local code architecture graph, MCP server, and CI invariant gate runner written in Rust and backed by SQLite and Cypher. Maps APIs, message queues, caches, jobs, transactions, and SQL table lineage across 54 languages and infrastructure formats without Docker, runtime dependencies, or external graph servers.
 
 ## Get started
 
-- Install (Homebrew): `brew install vmikhailov/tap/ce`
-- Install (NuGet global tool): `dotnet tool install -g CodeExplorer.Cli`
+- Install (Homebrew — macOS & Linux): `brew install vmikhailov/tap/ce`
+- Install (macOS & Linux shell): `curl -fsSL https://code-explorer.app/install.sh | sh`
+- Install (Windows PowerShell): `irm https://code-explorer.app/install.ps1 | iex`
+- Install (VS Code / Cursor / Windsurf — bundles native `ce` binary): `code --install-extension vmikhailov.code-explorer-vscode`
 - Index a repository: `ce scan`
 - Build a task context pack: `ce context "<task>"`
 - Query the graph: `ce query "MATCH (p:Project) RETURN p.name"`
@@ -22,10 +24,7 @@
 
 ## Distribution
 
-- [NuGet: CodeExplorer.Cli](https://www.nuget.org/packages/CodeExplorer.Cli)
+- [Homebrew Tap: vmikhailov/tap/ce](https://github.com/vmikhailov/homebrew-tap)
 - [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode)
 - [Open VSX](https://open-vsx.org/extension/vmikhailov/code-explorer-vscode)
-
-## Optional
-
-- [Presentation](https://code-explorer.app/presentation.html)
+- [GitHub Releases (Standalone Native Binaries)](https://github.com/vmikhailov/code-explorer/releases/latest)

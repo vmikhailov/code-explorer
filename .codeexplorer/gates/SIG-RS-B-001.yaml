@@ -1,0 +1,18 @@
+id: SIG-RS-B-001
+name: Database Driver Isolation (SQLite Only in Storage)
+category: Architectural
+platform: rust
+scope: Module
+severity: error
+description: >
+  Only `ce-storage` may depend on `rusqlite` or execute direct SQLite queries. All other crates
+  (`ce-analysis`, `ce-gates`, `ce-indexing`, `ce-intent`, `ce-server`, `ce-cli`, `ce-uast`,
+  `ce-ontology`, `ce-parsers-*`) must access graph persistence strictly through `ce-storage` APIs.
+remediation: >
+  Remove `rusqlite` from the violating crate's `Cargo.toml` and move any SQLite access into a
+  typed method on `ce_storage::GraphDb` or `ce_storage::GraphWriter`.
+query: |
+  MATCH (p:Project)-[:DEPENDS_ON]->(pkg:Package)
+  WHERE pkg.name = 'rusqlite'
+    AND NOT p.name IN ['ce-storage', 'cypher-sql']
+  RETURN p.path AS file, p.name AS symbol, pkg.name AS target

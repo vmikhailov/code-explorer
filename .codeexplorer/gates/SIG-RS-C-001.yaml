@@ -1,0 +1,25 @@
+id: SIG-RS-C-001
+name: Disallow Stringly-Typed Tree-sitter CST Kind Matching in Parsers
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Tree-sitter language parsers must resolve numeric u16 kind_id tables once per grammar via
+  `ce_parsers_shared::define_node_kinds!` and compare `node.kind_id()` instead of calling
+  `node.kind()` with raw string literals in hot CST walkers.
+remediation: >
+  Add the grammar node kind to the language's `kinds.rs` `define_node_kinds!` table and compare
+  against `node.kind_id()` (or `first_child_of_kind_id` / `is_kind`).
+query: |
+  MATCH (fn:Function)-[:CALLS]->(target)
+  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-parsers-oop/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-procedural/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-functional/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-infra/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/')
+    AND NOT fn.file_path ENDS WITH 'tests.rs'
+    AND NOT fn.is_test = true
+    AND target.name IN ['kind', 'first_child_of_kind', 'first_child_of_kinds', 'find_descendant_of_kind']
+    AND NOT fn.name IN ['emit_syntax_error_issues', 'format_error_snippet']
+  RETURN fn.file_path AS file, fn.name AS symbol, target.name AS target

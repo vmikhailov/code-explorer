@@ -1,4 +1,6 @@
-# --- .NET Build & Publish Outputs ---
+# --- Rust & .NET Build Outputs ---
+target/
+cli/target/
 bin/
 obj/
 [Bb]in/
@@ -26,6 +28,8 @@ Thumbs.db
 db.log
 
 # --- Local Environment & Secrets ---
+.agents/rules/workspace-layout.md
+.agents/rules/*.local.md
 .env
 .env.*
 appsettings.Development.json

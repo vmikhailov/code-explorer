@@ -1,3 +1,0 @@
-def clean_db():
-    query = 'INSERT INTO logs (message, created_at) VALUES ("test", 123)'
-

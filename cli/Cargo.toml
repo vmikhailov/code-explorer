@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+exclude = [
+    "crates/cypher-sql",
+]
+members = [
+    "crates/ce-ontology",
+    "crates/ce-uast",
+    "crates/ce-storage",
+    "crates/ce-gates",
+    "crates/ce-analysis",
+    "crates/ce-parsers-shared",
+    "crates/ce-parsers-oop",
+    "crates/ce-parsers-procedural",
+    "crates/ce-parsers-functional",
+    "crates/ce-parsers-infra",
+    "crates/ce-indexing",
+    "crates/ce-intent",
+    "crates/ce-server",
+    "crates/ce-http-server",
+    "crates/ce-cli",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+cypher-sql = { path = "crates/cypher-sql" }
+clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
+mimalloc = { version = "0.1", default-features = false }
+rayon = "1.10"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+thiserror = "2"
+toml = "0.8"
+tree-sitter = "0.25"
+arborium-clojure = "2.18"
+arborium-cobol = "2.18"
+arborium-dart = "2.18"
+arborium-elixir = "2.18"
+arborium-erlang = "2.18"
+arborium-fsharp = "2.18"
+arborium-groovy = "2.18"
+arborium-haskell = "2.18"
+arborium-lua = "2.18"
+arborium-objc = "2.18"
+arborium-ocaml = "2.18"
+arborium-rego = "2.18"
+arborium-thrift = "2.18"
+arborium-vb = "2.18"
+arborium-zig = "2.18"
+tree-sitter-bash = "0.25"
+tree-sitter-bicep = "1.1"
+tree-sitter-c = "0.24"
+tree-sitter-c-sharp = { git = "https://github.com/vmikhailov/tree-sitter-c-sharp.git", rev = "0976026f355967c25aed57339b43afb0a7d2a6e5" }
+tree-sitter-cmake = "0.7"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = { git = "https://github.com/vmikhailov/tree-sitter-go.git", rev = "b07b8a1baa93183b36db54b7f363bb0d46205145" }
+tree-sitter-graphql = "0.3"
+tree-sitter-java = { git = "https://github.com/tree-sitter/tree-sitter-java.git", rev = "94703d5a6bed02b98e438d7cad1136c01a60ba2c" }
+tree-sitter-javascript = { git = "https://github.com/vmikhailov/tree-sitter-javascript.git", rev = "1f0ac36f28d33be17c1f39bc5f265730d146b525" }
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-make = "1.1"
+tree-sitter-nix = "0.3"
+tree-sitter-php = "0.23"
+tree-sitter-powershell = "0.26"
+tree-sitter-proto = "0.6"
+tree-sitter-python = { git = "https://github.com/vmikhailov/tree-sitter-python.git", rev = "ad4051f796d80ea31ffbf7e6d3b81ad8f57287b3" }
+tree-sitter-ruby = "0.23"
+tree-sitter-rust = { git = "https://github.com/tree-sitter/tree-sitter-rust.git", rev = "77a3747266f4d621d0757825e6b11edcbf991ca5" }
+tree-sitter-scala = "0.26"
+tree-sitter-sequel = "0.3"
+tree-sitter-starlark = "1.3"
+tree-sitter-swift = "0.7"
+tree-sitter-typescript = { git = "https://github.com/vmikhailov/tree-sitter-typescript.git", rev = "7049171754a5c2bdb72d353995d81e9f83dcc5f8" }
+ts-parser-perl = "2.1"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

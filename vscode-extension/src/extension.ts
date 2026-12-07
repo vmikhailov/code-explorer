@@ -39,7 +39,6 @@ const ACTION_DISMISS = 'Dismiss';
 const FILE_CHANGELOG = 'CHANGELOG.md';
 const TOPIC_SERVER_READY = 'server:ready';
 const CFG_EXECUTABLE_PATH = 'codeExplorer.executablePath';
-const CFG_ENGINE_VERSION = 'codeExplorer.engineVersion';
 
 export function activate(context: vscode.ExtensionContext) {
   const outputChannel = vscode.window.createOutputChannel(OUTPUT_CHANNEL_MAIN);
@@ -176,10 +175,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     statusBarController,
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (
-        e.affectsConfiguration(CFG_EXECUTABLE_PATH) ||
-        e.affectsConfiguration(CFG_ENGINE_VERSION)
-      ) {
+      if (e.affectsConfiguration(CFG_EXECUTABLE_PATH)) {
         void engineSupervisor?.onExecutableSettingChanged(getWorkspaceRoot());
       }
     })

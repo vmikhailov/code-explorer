@@ -5,15 +5,6 @@ import * as fs from 'fs';
 import * as readline from 'readline';
 import {
   BinaryManager,
-  matchesEnginePattern,
-  getEngineConfigFromExtensionVersion,
-  parseSemver,
-  cleanSemver,
-  compareSemver,
-  probeDotnetTool,
-  probeDotnetToolAsync,
-  selectEngineExecutable,
-  DotnetToolInfo,
   getExecutableName,
   ensureExecutablePermissions,
 } from './binaryManager';
@@ -35,8 +26,6 @@ export interface ServerStartOptions {
 
 const CONFIG_SECTION_CODE_EXPLORER = 'codeExplorer';
 const CONFIG_KEY_EXECUTABLE_PATH = 'executablePath';
-const CONFIG_KEY_ENGINE_VERSION = 'engineVersion';
-const NATIVE_V2_MIN_VERSION = '2.0.0';
 const STREAM_EVENT_LINE = 'line';
 const PROC_EVENT_ERROR = 'error';
 const PROC_EVENT_EXIT = 'exit';
@@ -77,13 +66,8 @@ export class ProcessManager implements vscode.Disposable {
     return this.binaryManager;
   }
 
-  private cachedDotnetTool: DotnetToolInfo | null = null;
   private cachedExecutable: { command: string; args: string[] } | null = null;
   private findExecutablePromise: Promise<{ command: string; args: string[] } | null> | null = null;
-
-  public getCachedDotnetTool(): DotnetToolInfo | null {
-    return this.cachedDotnetTool;
-  }
 
   public getServerInfo(): ServerInfo | null {
     if (this.serverInfo && this.serverProcess && !this.serverProcess.killed) {
@@ -138,7 +122,7 @@ export class ProcessManager implements vscode.Disposable {
         (executable.command.toLowerCase().endsWith('.cmd') || executable.command.toLowerCase().endsWith('.bat'));
       const child = cp.spawn(executable.command, fullArgs, {
         cwd: workspaceRoot,
-        env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Production' },
+        env: { ...process.env },
         windowsHide: true,
         shell: isBatch,
       });
@@ -185,39 +169,8 @@ export class ProcessManager implements vscode.Disposable {
       throw new Error('No workspace folder is currently open.');
     }
 
-    const extVersion = this.binaryManager?.getExtensionVersion() || '1.18.2';
-    const config = vscode.workspace.getConfiguration(CONFIG_SECTION_CODE_EXPLORER);
-    const customPath = config?.get<string>(CONFIG_KEY_EXECUTABLE_PATH, '')?.trim() || process.env.CE_EXECUTABLE?.trim();
-    const userSetting = config?.get<string>(CONFIG_KEY_ENGINE_VERSION, '')?.trim() || undefined;
-    const { pattern } = getEngineConfigFromExtensionVersion(extVersion, userSetting);
-
     if (this.serverInfo && this.serverProcess && !this.serverProcess.killed) {
-      if (customPath) {
-        return this.serverInfo;
-      }
-      if (this.serverInfo.version) {
-        // Check if a higher preferred engine (e.g. local dotnet tool or v2 Rust engine) is available
-        const bestInstalled = (await this.binaryManager?.getBestInstalledEngineAsync(workspaceRoot)) ?? null;
-        if (bestInstalled && compareSemver(bestInstalled.version, this.serverInfo.version) > 0) {
-          this.outputChannel.appendLine(
-            `[ProcessManager] Active server version (v${this.serverInfo.version}) is lower than available engine (v${bestInstalled.version}, ${bestInstalled.source}). Restarting server with higher engine...`
-          );
-          this.stopServer();
-        } else if (
-          matchesEnginePattern(this.serverInfo.version, pattern) ||
-          (!userSetting && compareSemver(this.serverInfo.version, NATIVE_V2_MIN_VERSION) >= 0)
-        ) {
-          return this.serverInfo;
-        } else {
-          this.outputChannel.appendLine(
-            `[ProcessManager] Active server version (v${this.serverInfo.version}) ` +
-            `does not match required pattern '${pattern}'. Restarting server...`
-          );
-          this.stopServer();
-        }
-      } else {
-        return this.serverInfo;
-      }
+      return this.serverInfo;
     }
 
     if (this.startPromise) {
@@ -275,7 +228,7 @@ export class ProcessManager implements vscode.Disposable {
         (executable.command.toLowerCase().endsWith('.cmd') || executable.command.toLowerCase().endsWith('.bat'));
       const child = cp.spawn(executable.command, serverArgs, {
         cwd: workspaceRoot,
-        env: { ...process.env, ASPNETCORE_ENVIRONMENT: 'Production' },
+        env: { ...process.env },
         windowsHide: true,
         shell: isBatch,
       });
@@ -374,15 +327,12 @@ export class ProcessManager implements vscode.Disposable {
 
   private static readonly CONFIG_SECTION = 'codeExplorer';
   private static readonly SETTING_EXECUTABLE_PATH = 'executablePath';
-  private static readonly SETTING_ENGINE_VERSION = 'engineVersion';
   private static readonly DEFAULT_BIN_NAME = 'ce';
-  private static readonly DOTNET_CMD = 'dotnet';
-  private static readonly DLL_SUFFIX = '.dll';
   private static readonly BIN_SUBDIR = 'bin';
   private static readonly TASKKILL_CMD = 'taskkill';
 
   /**
-   * Synchronously resolves an already-installed CodeExplorer executable (no network download).
+   * Synchronously resolves an available CodeExplorer native executable.
    */
   public resolveInstalledExecutableSync(workspaceRoot?: string): { command: string; args: string[] } | null {
     if (this.cachedExecutable) {
@@ -396,9 +346,7 @@ export class ProcessManager implements vscode.Disposable {
         ? customPath
         : (workspaceRoot ? path.resolve(workspaceRoot, customPath) : path.resolve(customPath));
       if (fs.existsSync(resolved)) {
-        return resolved.endsWith(ProcessManager.DLL_SUFFIX)
-          ? { command: ProcessManager.DOTNET_CMD, args: [resolved] }
-          : { command: resolved, args: [] };
+        return { command: resolved, args: [] };
       }
     }
 
@@ -411,7 +359,7 @@ export class ProcessManager implements vscode.Disposable {
   }
 
   /**
-   * Resolves the CodeExplorer executable, downloading the managed binary if none is installed.
+   * Resolves the bundled or configured CodeExplorer native executable.
    */
   public async resolveExecutable(workspaceRoot?: string): Promise<{ command: string; args: string[] } | null> {
     const config = vscode.workspace.getConfiguration(ProcessManager.CONFIG_SECTION);
@@ -419,10 +367,6 @@ export class ProcessManager implements vscode.Disposable {
     return this.findExecutable(workspaceRoot, customPath);
   }
 
-  /**
-   * Resolves the executable command and arguments to launch CodeExplorer.
-   * Runs once at server start and reuses the result until the next restart.
-   */
   private async findExecutable(
     workspaceRoot?: string,
     customPath?: string
@@ -463,86 +407,39 @@ export class ProcessManager implements vscode.Disposable {
 
     // 1. Explicit path from user settings (codeExplorer.executablePath) or CE_EXECUTABLE
     const targetPath = customPath && customPath.trim().length > 0 ? customPath.trim() : process.env.CE_EXECUTABLE?.trim();
-
     if (targetPath) {
       const resolved = path.isAbsolute(targetPath)
         ? targetPath
         : (workspaceRoot ? path.resolve(workspaceRoot, targetPath) : path.resolve(targetPath));
 
       if (fs.existsSync(resolved)) {
-        const isDll = resolved.endsWith('.dll');
+        ensureExecutablePermissions(resolved);
         this.outputChannel.appendLine(
           `[ProcessManager] Using configured executable (${customPath ? 'settings' : 'CE_EXECUTABLE'}): ${resolved}`
         );
-        const customExecutable = isDll ? { command: 'dotnet', args: [resolved] } : { command: resolved, args: [] };
-        return setAndReturn(customExecutable);
+        return setAndReturn({ command: resolved, args: [] });
       }
     }
 
-    // 2. ALWAYS PROBE INSTALLED ENGINES FIRST BEFORE DOWNLOADING
-    const bestInstalled = (await this.binaryManager?.getBestInstalledEngineAsync(workspaceRoot)) || null;
-    if (bestInstalled?.source === 'dotnet-tool') {
-      this.cachedDotnetTool = {
-        command: bestInstalled.command,
-        args: bestInstalled.args,
-        version: bestInstalled.version,
-      };
-    } else if (!bestInstalled) {
-      this.cachedDotnetTool = await probeDotnetToolAsync(workspaceRoot);
-    }
-
-    if (bestInstalled) {
-      this.outputChannel.appendLine(
-        `[ProcessManager] Best installed engine candidate: v${bestInstalled.version} (${bestInstalled.source}) at ${bestInstalled.command}`
-      );
-      const extVersion = this.binaryManager?.getExtensionVersion() || '1.18.2';
-      const config = vscode.workspace.getConfiguration(ProcessManager.CONFIG_SECTION);
-      const userSetting = config?.get<string>(ProcessManager.SETTING_ENGINE_VERSION, '')?.trim() || undefined;
-      const { pattern } = getEngineConfigFromExtensionVersion(extVersion, userSetting);
-
-      if (matchesEnginePattern(bestInstalled.version, pattern) || compareSemver(bestInstalled.version, extVersion) >= 0) {
-        this.outputChannel.appendLine(
-          `[ProcessManager] Using installed engine matching pattern '${pattern}' (or >= extension version): ${bestInstalled.command}`
-        );
-        return setAndReturn({ command: bestInstalled.command, args: bestInstalled.args });
-      }
-    }
-
-    // 3. Neither present or needs download: use BinaryManager to ensure binary (which probes against remote release)
+    // 2. Bundled VSIX binary (`<extensionRoot>/bin/ce[.exe]`), monorepo dev build, or system PATH
     if (this.binaryManager) {
-      try {
-        const managed = await this.binaryManager.ensureBinary(false, workspaceRoot);
-        if (managed && (fs.existsSync(managed.command) || managed.command === 'dotnet')) {
-          this.outputChannel.appendLine(`[ProcessManager] Using managed CodeExplorer engine: ${managed.command}`);
-          return setAndReturn(managed);
-        }
-      } catch (err: any) {
-        this.outputChannel.appendLine(
-          `[ProcessManager] BinaryManager engine download/resolution failed: ${err?.message || err}`
-        );
+      const resolved = await this.binaryManager.resolveEngine(workspaceRoot);
+      if (resolved && fs.existsSync(resolved.command)) {
+        return setAndReturn(resolved);
       }
     }
 
-    // 4. Fallback: if any installed engine exists (even if lower version), use it rather than failing
-    if (bestInstalled) {
-      this.outputChannel.appendLine(
-        `[ProcessManager] Falling back to installed engine: ${bestInstalled.command} (v${bestInstalled.version}, ${bestInstalled.source})`
-      );
-      return setAndReturn({ command: bestInstalled.command, args: bestInstalled.args });
-    }
-
-    // 5. Bundled platform-specific binary in extension (legacy/offline fallback)
+    // 3. Direct relative fallback (`<extensionRoot>/bin/ce[.exe]`)
     const binName = getExecutableName(ProcessManager.DEFAULT_BIN_NAME);
-    const extensionRoot = path.resolve(__dirname, '..');
+    const extensionRoot = this.binaryManager?.getExtensionRoot() || path.resolve(__dirname, '..');
     const bundledCandidate = path.resolve(extensionRoot, ProcessManager.BIN_SUBDIR, binName);
-
     if (fs.existsSync(bundledCandidate)) {
       ensureExecutablePermissions(bundledCandidate);
       this.outputChannel.appendLine(`[ProcessManager] Using bundled CodeExplorer binary: ${bundledCandidate}`);
       return setAndReturn({ command: bundledCandidate, args: [] });
     }
 
-    // 6. Fallback to system PATH command
+    // 4. Fallback to system PATH command
     this.outputChannel.appendLine('[ProcessManager] Using system PATH "ce".');
     return setAndReturn({ command: 'ce', args: [] });
   }
@@ -650,15 +547,6 @@ export function diagnoseProcessExit(
   args: string[],
   workspaceRoot: string
 ): ProcessDiagnosticReport {
-  const isNetHostFailure =
-    code === 2147516566 ||
-    code === -2147450730 ||
-    code === 150 ||
-    stderr.includes('FrameworkMissingFailure') ||
-    stderr.includes('No frameworks were found') ||
-    stderr.includes('app-launch-failed') ||
-    stderr.includes('80008096');
-
   const isPortConflict =
     stderr.includes('already in use') ||
     stderr.includes('EADDRINUSE') ||
@@ -676,14 +564,7 @@ export function diagnoseProcessExit(
   let summary = `Process exited with code ${code ?? 'unknown'}${signal ? ` (signal: ${signal})` : ''}.`;
   let suggestion = 'Check Output Channel (CodeExplorer) for complete server logs.';
 
-  if (isNetHostFailure) {
-    title = '.NET 11 Runtime Missing (0x80008096)';
-    category = '.NET Host Runtime Failure';
-    summary = 'The .NET runtime host could not find Microsoft.NETCore.App 11.0 runtime.';
-    suggestion =
-      'Install the .NET 11 Runtime or SDK (x64/arm64) from https://dotnet.microsoft.com/download/dotnet/11.0 ' +
-      'or check installed runtimes via `dotnet --list-runtimes`.';
-  } else if (isPortConflict) {
+  if (isPortConflict) {
     title = 'Server Port Already In Use';
     category = 'Network / Port Conflict';
     summary = 'The listening port is already occupied by another application or instance.';
