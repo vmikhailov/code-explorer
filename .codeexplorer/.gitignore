@@ -1,5 +1,6 @@
-# Ignore local SQLite graph database, journal/WAL files, and locks
+# Ignore local SQLite graph database, journal/WAL files, locks, and local UI orbit layout state
 *.db
 *.db-*
 *.lock
 *.tmp
+orbits.json

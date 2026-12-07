@@ -126,6 +126,12 @@ public record FunctionNode(
     [JsonPropertyName("transitive_loop_depth"), OntologyProperty("Inter-procedural polynomial complexity order (caller_loop_depth + effective_loop_depth) across non-recursive CALLS chains.")]
     public int? TransitiveLoopDepth { get; set; }
 
+    [JsonPropertyName("string_literal_count"), OntologyProperty("Total number of string literals inside the function body.")]
+    public int? StringLiteralCount { get; set; }
+
+    [JsonPropertyName("string_match_arms"), OntologyProperty("Number of string literal patterns across switch/match arms inside the function body.")]
+    public int? StringMatchArms { get; set; }
+
     [JsonIgnore]
     public override NodeKind Kind => NodeKind.Function;
 }

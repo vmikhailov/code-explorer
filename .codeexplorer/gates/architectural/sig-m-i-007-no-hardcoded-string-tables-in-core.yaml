@@ -1,0 +1,28 @@
+id: SIG-M-I-007
+category: Architectural
+platform: agnostic
+scope: Method
+dimension: Rules
+name: Disallow Hardcoded String Dispatch & Lookup Tables in Core
+severity: Error
+description: 'Functions and const/static members in language-agnostic Core and Parsers.Shared projects must not embed large hardcoded string lookup arrays (string_literal_count >= 15) or string switch/match dispatch tables (string_match_arms >= 6), which indicate language- or framework-specific classifiers leaking into core logic.'
+remediation: 'Move language- or framework-specific rules into per-language IParser / IProjectParser / DeclarativeExtension registries, use typed ontology enums, and shrink baselines/SIG-M-I-007.json per REFACTORING_HARDCODES_CSHARP.md.'
+query: >-
+  MATCH (n)
+  WHERE (n:Function OR n:Member)
+    AND (n.file_path STARTS WITH 'cli/src/Core/' OR n.file_path STARTS WITH 'cli/src/Parsers/CodeExplorer.Parsers.Shared/')
+    AND NOT coalesce(n.is_test, false)
+    AND NOT n.file_path CONTAINS '/Intent/'
+    AND NOT n.file_path CONTAINS 'BuiltInGateCatalog'
+    AND NOT n.file_path CONTAINS 'StarterGateTemplates'
+    AND NOT n.file_path CONTAINS 'SqlTokenizer.cs'
+    AND (coalesce(n.string_literal_count, 0) >= 15 OR coalesce(n.string_match_arms, 0) >= 6)
+  RETURN
+    n.file_path AS file,
+    coalesce(n.start_line, 0) AS line,
+    n.name AS symbol,
+    coalesce(n.string_literal_count, n.string_match_arms) AS target,
+    'Hardcoded string lookup table or dispatch in Core/Shared (see REFACTORING_HARDCODES_CSHARP.md)' AS message
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-M-I-007.json

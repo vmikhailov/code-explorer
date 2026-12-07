@@ -33,6 +33,14 @@ export interface ServerStartOptions {
   idleTimeout?: number;
 }
 
+const CONFIG_SECTION_CODE_EXPLORER = 'codeExplorer';
+const CONFIG_KEY_EXECUTABLE_PATH = 'executablePath';
+const CONFIG_KEY_ENGINE_VERSION = 'engineVersion';
+const NATIVE_V2_MIN_VERSION = '2.0.0';
+const STREAM_EVENT_LINE = 'line';
+const PROC_EVENT_ERROR = 'error';
+const PROC_EVENT_EXIT = 'exit';
+
 export class ProcessManager implements vscode.Disposable {
   private serverProcess: cp.ChildProcess | null = null;
   private serverInfo: ServerInfo | null = null;
@@ -178,20 +186,27 @@ export class ProcessManager implements vscode.Disposable {
     }
 
     const extVersion = this.binaryManager?.getExtensionVersion() || '1.18.2';
-    const config = vscode.workspace.getConfiguration('codeExplorer');
-    const userSetting = config?.get<string>('engineVersion', '')?.trim() || undefined;
+    const config = vscode.workspace.getConfiguration(CONFIG_SECTION_CODE_EXPLORER);
+    const customPath = config?.get<string>(CONFIG_KEY_EXECUTABLE_PATH, '')?.trim() || process.env.CE_EXECUTABLE?.trim();
+    const userSetting = config?.get<string>(CONFIG_KEY_ENGINE_VERSION, '')?.trim() || undefined;
     const { pattern } = getEngineConfigFromExtensionVersion(extVersion, userSetting);
 
     if (this.serverInfo && this.serverProcess && !this.serverProcess.killed) {
+      if (customPath) {
+        return this.serverInfo;
+      }
       if (this.serverInfo.version) {
-        // Check if a higher preferred engine (e.g. local dotnet tool) is available
+        // Check if a higher preferred engine (e.g. local dotnet tool or v2 Rust engine) is available
         const bestInstalled = (await this.binaryManager?.getBestInstalledEngineAsync(workspaceRoot)) ?? null;
         if (bestInstalled && compareSemver(bestInstalled.version, this.serverInfo.version) > 0) {
           this.outputChannel.appendLine(
             `[ProcessManager] Active server version (v${this.serverInfo.version}) is lower than available engine (v${bestInstalled.version}, ${bestInstalled.source}). Restarting server with higher engine...`
           );
           this.stopServer();
-        } else if (matchesEnginePattern(this.serverInfo.version, pattern)) {
+        } else if (
+          matchesEnginePattern(this.serverInfo.version, pattern) ||
+          (!userSetting && compareSemver(this.serverInfo.version, NATIVE_V2_MIN_VERSION) >= 0)
+        ) {
           return this.serverInfo;
         } else {
           this.outputChannel.appendLine(
@@ -222,8 +237,8 @@ export class ProcessManager implements vscode.Disposable {
    * Spawns `ce serve` with the specified or configured port and resolves when the ready handshake is received.
    */
   private async startServer(workspaceRoot: string, options?: ServerStartOptions): Promise<ServerInfo> {
-    const config = vscode.workspace.getConfiguration('codeExplorer');
-    const customPath = config.get<string>('executablePath', '');
+    const config = vscode.workspace.getConfiguration(CONFIG_SECTION_CODE_EXPLORER);
+    const customPath = config.get<string>(CONFIG_KEY_EXECUTABLE_PATH, '');
     const targetPort = options?.port ?? config.get<number>('serverPort') ?? 0;
     const idleTimeout = options?.idleTimeout ?? config.get<number>('idleTimeout') ?? 0;
 
@@ -278,7 +293,7 @@ export class ProcessManager implements vscode.Disposable {
       // Read stdout line-by-line to capture the ready JSON handshake
       if (child.stdout) {
         const rl = readline.createInterface({ input: child.stdout });
-        rl.on('line', (line) => {
+        rl.on(STREAM_EVENT_LINE, (line) => {
           if (line.trim()) {
             this.outputChannel.appendLine(`[ce] ${line}`);
           }
@@ -303,7 +318,7 @@ export class ProcessManager implements vscode.Disposable {
       const stderrChunks: string[] = [];
       if (child.stderr) {
         const rlErr = readline.createInterface({ input: child.stderr });
-        rlErr.on('line', (line) => {
+        rlErr.on(STREAM_EVENT_LINE, (line) => {
           stderrChunks.push(line + '\n');
           if (line.trim()) {
             this.outputChannel.appendLine(`[ce] ${line}`);
@@ -311,7 +326,7 @@ export class ProcessManager implements vscode.Disposable {
         });
       }
 
-      child.on('error', (err) => {
+      child.on(PROC_EVENT_ERROR, (err) => {
         this.outputChannel.appendLine(`[Server Error] Failed to spawn process: ${err.message}`);
         clearTimeout(timeout);
         if (!isReady) {
@@ -328,7 +343,7 @@ export class ProcessManager implements vscode.Disposable {
         }
       });
 
-      child.on('exit', (code, signal) => {
+      child.on(PROC_EVENT_EXIT, (code, signal) => {
         const wasIntentional = this.isStoppingIntentionally;
         this.outputChannel.appendLine(`[Server] Process exited with code ${code}, signal ${signal}`);
         if (this.serverProcess === child) {

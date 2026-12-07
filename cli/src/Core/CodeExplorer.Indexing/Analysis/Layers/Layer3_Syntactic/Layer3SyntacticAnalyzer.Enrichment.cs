@@ -534,6 +534,8 @@ public partial class Layer3SyntacticParser
                 if ((memDeclSyntax.Modifiers & SyntaxModifiers.Static) != 0) memNode.IsStatic = true;
                 if ((memDeclSyntax.Modifiers & (SyntaxModifiers.Const | SyntaxModifiers.ReadOnly)) != 0) memNode.IsConstant = true;
             }
+            var strLitCount = Layer3LiteralMetricsEnricher.CountStringLiterals(node);
+            if (strLitCount > 0) memNode.StringLiteralCount = strLitCount;
             typedNode = memNode;
         }
         else if (kind == OntologyConstants.NodeLabels.CallLiteral)

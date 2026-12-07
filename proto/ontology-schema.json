@@ -4133,6 +4133,18 @@
           "sourceName": "TransitiveLoopDepth",
           "type": "integer",
           "description": "Inter-procedural polynomial complexity order (caller_loop_depth + effective_loop_depth) across non-recursive CALLS chains."
+        },
+        {
+          "name": "string_literal_count",
+          "sourceName": "StringLiteralCount",
+          "type": "integer",
+          "description": "Total number of string literals inside the function body."
+        },
+        {
+          "name": "string_match_arms",
+          "sourceName": "StringMatchArms",
+          "type": "integer",
+          "description": "Number of string literal patterns across switch/match arms inside the function body."
         }
       ],
       "outEdges": [
@@ -4510,6 +4522,12 @@
           "sourceName": "Attributes",
           "type": "string",
           "description": "Comma-separated annotations, attributes, or decorators applied to this member."
+        },
+        {
+          "name": "string_literal_count",
+          "sourceName": "StringLiteralCount",
+          "type": "integer",
+          "description": "Total number of string literals inside this member's initializer (e.g. hardcoded lookup arrays)."
         }
       ],
       "outEdges": [

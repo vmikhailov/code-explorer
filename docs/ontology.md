@@ -863,6 +863,8 @@ graph TD
 | `HasUnpartitionedLoop` | `bool?` | Indicates whether the function directly iterates over an unpartitioned lookup dictionary or workspace-wide collection. |
 | `CallerLoopDepth` | `int?` | Maximum non-recursive loop nesting depth accumulated along incoming CALLS paths in the condensation DAG. |
 | `TransitiveLoopDepth` | `int?` | Inter-procedural polynomial complexity order (caller_loop_depth + effective_loop_depth) across non-recursive CALLS chains. |
+| `StringLiteralCount` | `int?` | Total number of string literals inside the function body. |
+| `StringMatchArms` | `int?` | Number of string literal patterns across switch/match arms inside the function body. |
 
 ---
 
@@ -903,6 +905,7 @@ graph TD
 | `IsConstant` | `bool?` | Indicates whether the member is a compile-time or immutable constant. |
 | `IsStatic` | `bool?` | Indicates whether the member is declared static or module-global (shared across instances). |
 | `Attributes` | `string?` | Comma-separated annotations, attributes, or decorators applied to this member. |
+| `StringLiteralCount` | `int?` | Total number of string literals inside this member's initializer (e.g. hardcoded lookup arrays). |
 
 ---
 

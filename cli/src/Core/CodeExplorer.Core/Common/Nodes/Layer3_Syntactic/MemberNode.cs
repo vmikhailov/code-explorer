@@ -65,6 +65,9 @@ public record MemberNode(
     [JsonPropertyName("attributes"), OntologyProperty("Comma-separated annotations, attributes, or decorators applied to this member.")]
     public string? Attributes { get; set; }
 
+    [JsonPropertyName("string_literal_count"), OntologyProperty("Total number of string literals inside this member's initializer (e.g. hardcoded lookup arrays).")]
+    public int? StringLiteralCount { get; set; }
+
     [JsonIgnore]
     public override NodeKind Kind => NodeKind.Member;
 }

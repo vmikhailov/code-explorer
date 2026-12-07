@@ -5,6 +5,15 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.110.0] - 2026-12-07
+
+### Added
+- **Syntactic String-Literal Density Metrics & Hardcode Table Gate (`FunctionNode`, `MemberNode`, `Layer3LiteralMetricsEnricher`, `Layer3ScopeTreeEnricher`, `SIG-M-I-007`)**:
+  - Enriched `Function` and `Member` ontology nodes with `string_literal_count` (count of string and raw-string literals inside function bodies and member initializers) and `Function` nodes with `string_match_arms` (count of string literal patterns across `switch`/`match` arms), and regenerated `proto/ontology-schema.json`, `docs/ontology.md`, and the website Ontology Explorer.
+  - Added architectural Semantic Invariant Gate `SIG-M-I-007` (*Disallow Hardcoded String Dispatch & Lookup Tables in Core*) to detect oversized hardcoded string lookup arrays and dispatch tables leaking language- or framework-specific rules into core modules.
+- **VS Code Extension Forward-Compatibility for Native `v2.x` Engine & Contract Test Suite (`processManager.ts`, `rustEngineContract.test.ts`)**:
+  - Preserved active `ce serve` daemon sessions when an explicit `codeExplorer.executablePath` / `CE_EXECUTABLE` override is configured or when connected to a `>= 2.0.0` native engine without restarting on `1.x` SemVer pattern checks, and added a full TypeScript host-to-engine HTTP/WebSocket contract E2E test suite.
+
 ## [1.109.7] - 2026-12-06
 
 ### Fixed

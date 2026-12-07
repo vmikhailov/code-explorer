@@ -1,0 +1,3566 @@
+{
+  "gateId": "SIG-M-I-007",
+  "allowedViolations": 356,
+  "entries": [
+    {
+      "fingerprint": "df25ece75fc2fd963fa4a56b1360b5aa85a1d28ad9f745cfa0945f60154f16cc",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/EvidenceProvenanceHelper.cs",
+      "line": 258,
+      "column": 0,
+      "symbol": "BuildCallSiteExtensions",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "12d8edfd7c6067fcfd767dd77cb2ef9196ef8f74aeb57fc4f7494660937c0033",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Dataflow/FunctionDataflowSummary.cs",
+      "line": 36,
+      "column": 0,
+      "symbol": "ToCompactString",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "020e556cd1d65dd88573f36cc7f7944bcfdfda3e74c0a5e1369c0ecdeff84f43",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/GitIgnoreMatcher.cs",
+      "line": 116,
+      "column": 0,
+      "symbol": "AddPattern",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ba1d1a90dd76e9f079824ed4b53e663cd9ac644d83436318a768b997186343bf",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/GitSettingsParser.cs",
+      "line": 44,
+      "column": 0,
+      "symbol": "Parse",
+      "target": "50",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "881ad8df3a616a1d666ae8e39a13f8bc81e5b23fd93f7107664efcc5359b26ef",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/WorkspaceCandidateEnumerator.cs",
+      "line": 328,
+      "column": 0,
+      "symbol": "IsNonManifestExtensionForParser",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "79b022906b6fabdb326ebe558a3296a12398d970d1d07ec8bcb37b794c985222",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/WorkspaceFileFilter.cs",
+      "line": 214,
+      "column": 0,
+      "symbol": "MatchFileSupportedProjectParsers",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ae38f640da231bf9193e180d78ea99f57ff5455803cb03af19e891a9ea839f97",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/WorkspaceFileFilter.cs",
+      "line": 458,
+      "column": 0,
+      "symbol": "IsVendorArtifactPath",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "26f18fd2ae6c669d3cae8c4d67be2ef469ddf03c2f9ae6c308479453b34e3eb0",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/PackageDescriptor.cs",
+      "line": 27,
+      "column": 0,
+      "symbol": "ParseExtensionType",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "21fc8b9ee2b6e8a5a3fbf0414214624492c9de674580db2583df246b446ab84a",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 37,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "198",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4414578427b5a394fd2baa7bdaa88c7b3b27cb5047eb390df23f09c0183ea01c",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 321,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "43",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c6411e0228c181199abb922a12de5b2cecfd5c3bdc3890e63147f72fc6faa468",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 384,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "46",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2a5317e28bb28010e3b7d2becdaf78bf0e777d73df0b4b0ffb8a964a15c5abed",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 456,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "43",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b6d6ae00fa6440e4e5dc6144e045b2d9e653809e209ae0340f6322fd4febc2d6",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 539,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "894eb7b9759390d24dc7a3316c90c16a030151a96ce7adcde6475b3ae00e56f6",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 585,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3acbf51fe3fb5b2a276e9b4e68d1fc77e6f78e2bfc12891d3d8bb39bcfe98805",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 623,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "482de28831f11a69f3e79016414cc9e9fe334b7718c5efc0d914f4eb9f98a8e5",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectEntityClassifierRegistry.cs",
+      "line": 662,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "68",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4aa04cc433e1d80123fa8606fa70f8d8cced04b029b3d0465a97831ebeec7a63",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectLayerClassifier.cs",
+      "line": 213,
+      "column": 0,
+      "symbol": "IsFoundation",
+      "target": "42",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7fd3ea361277e153c1d220905f6216df3a3564b0b3a11cbcacebf7b15c3806c4",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectLayerClassifier.cs",
+      "line": 274,
+      "column": 0,
+      "symbol": "IsIngress",
+      "target": "33",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0aa5bfe0a9fee8410cac97ce7767223b3936a9b783c4de47294dae9a0a91957a",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectLayerClassifier.cs",
+      "line": 332,
+      "column": 0,
+      "symbol": "IsInternalToolOrUtility",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a8e4048c9bf3c82972023a0ae32f2904f9e51b01a70fe638aa126120f5cd50d1",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectLayerClassifier.cs",
+      "line": 381,
+      "column": 0,
+      "symbol": "IsWorkerOrScheduler",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6e590a544135cf3c654277a1eff6f18b41b30dd27f1b3bc00ffa1f166e943fa8",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectNodeFactory.cs",
+      "line": 27,
+      "column": 0,
+      "symbol": "Create",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f3c5c44ffa43f19d787a9f0a675904245c6634f21cadad41ede84d401f137a94",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectNodeFactory.cs",
+      "line": 211,
+      "column": 0,
+      "symbol": "NormalizeRoleName",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3f8aea27bc9633ec8abe29bc8e5fe3d5055575e494ca2e83a098a401a343f135",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectNodeFactory.cs",
+      "line": 254,
+      "column": 0,
+      "symbol": "NormalizePackageEcosystem",
+      "target": "49",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "35f42d98d88fa821b90e3da8c8844e211e6644d7cae6bdd7d329928670b6e28e",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectRoleDetector.cs",
+      "line": 63,
+      "column": 0,
+      "symbol": "HasProtocolTokens",
+      "target": "35",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8ab59d427f691422902adcc838dc1d64507e9fc82dc67be288dbc48ef01aae57",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/Components/ProjectComponentProfile.cs",
+      "line": 21,
+      "column": 0,
+      "symbol": "Aggregate",
+      "target": "43",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4ae25ffdcd7128f4384381eaaf3e8aae36234cf0a73201ce36daa435b4e18279",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/AstValueResolver.Decoding.cs",
+      "line": 67,
+      "column": 0,
+      "symbol": "ComputeLiteralValueSlice",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d0092f2e786b2ee32c426725e4571a2a932e3ca1409d6e99e05fbb53290611d9",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/AstValueResolver.Decoding.cs",
+      "line": 136,
+      "column": 0,
+      "symbol": "Unquote",
+      "target": "36",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5715f3d62bc5f83a051e00a810e9ebbcb2eb3c72a170719965dcb37ba62405dd",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/AstValueResolver.Decoding.cs",
+      "line": 329,
+      "column": 0,
+      "symbol": "UnescapeQuotedString",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2bf4a95ca0a3baee6b32ba0a04d41f248725bbfafb32e12d1147db93cc1d6b78",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/ConstantRegistry.cs",
+      "line": 585,
+      "column": 0,
+      "symbol": "TryDeriveTopicOrQueueFromEnvVar",
+      "target": "57",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "07f03f68bfb6597d0f9c958f7f3322012b29a798bc243d2bec20d45dec88cb56",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/RouteDictionaryRegistry.cs",
+      "line": 540,
+      "column": 0,
+      "symbol": "ScanServiceDomains",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7da62cb394c2dca6b3fab021fee4ae3d9e4b9cb1d94d190516681b9975b75c61",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/RouteDictionaryRegistry.cs",
+      "line": 645,
+      "column": 0,
+      "symbol": "ScanAndRegister",
+      "target": "52",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9e5066b97ffc23119b5505a7f61da5f7f3a7a7ad632e01e0606d45ae438bd3dd",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/ConfigurationParser.cs",
+      "line": 74,
+      "column": 0,
+      "symbol": "InferAndCreateServiceFromConnectionString",
+      "target": "81",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2bdb6176c2cfdb776e10e974016ddfcc11a3244d697e0497e59b07d9d41b7604",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/ConfigurationParser.cs",
+      "line": 314,
+      "column": 0,
+      "symbol": "ExtractChannelName",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f45b26b1222c15d47b2e2163ef79634148f01a71a4311fc02c66cf10ef811cac",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/ConfigurationParser.cs",
+      "line": 378,
+      "column": 0,
+      "symbol": "CreateDatabaseNode",
+      "target": "44",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "610f8da825b50f427d70cb9109e98866f962683b4eb048115ae9367c78052040",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/DatabaseConfigurationDescriptor.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "TryHandle",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "429f468f70b1f89ebf0a5d0638b8435cf156ad75c6941f25eb80507e4fdf50bb",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/SemanticExtensionType.cs",
+      "line": 39,
+      "column": 0,
+      "symbol": "ToLegacyCategoryString",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "407351bbee2d66d6655fc3f3b2d0a5b797b2047d5cdc751dc21a3e6e53cdcdb9",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeOutboundAndSecurityHelper.cs",
+      "line": 131,
+      "column": 0,
+      "symbol": "IsPrimitiveOrFrameworkParamType",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7857b289d7a90d4c7120c0321352878b4aa6fa6bf3a0cc20f69cdf345d759d96",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 114,
+      "column": 0,
+      "symbol": "Classify",
+      "target": "146",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f272092088c200d62c3e1f198f51bcff5d76866dca8aff9fc728a1d295adfed0",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/NestedSqlParser.cs",
+      "line": 22,
+      "column": 0,
+      "symbol": "FastCheckSqlCandidate",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0813f75298431cdf8c445e617b0ed23b167e4f02ec48860c6f9149cbe08b5811",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/NestedSqlParser.cs",
+      "line": 126,
+      "column": 0,
+      "symbol": "TryParseSql",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a1caf30d6990bb1dcff3cdd649838a8bc7109aa8bcd1026ce1a1694e1183ea21",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/NestedSqlParser.cs",
+      "line": 291,
+      "column": 0,
+      "symbol": "CleanQueryText",
+      "target": "60",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "43312e604b1bc39fda50805e3c84420d081af6ef24e5fd3bafb0e37d2d6a754b",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/NestedSqlParser.cs",
+      "line": 564,
+      "column": 0,
+      "symbol": "BuildSqlHierarchy",
+      "target": "76",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "521ac71d7d2a70196be23d5dccbe86f73da44921dbfb278e5fda9cc0fa53d1d4",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 171,
+      "column": 0,
+      "symbol": "NormalizeEngineName",
+      "target": "66",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "be747c7a6238f71458111dc59bd3e16c299101451513be1af2d7e10cdedc4527",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 255,
+      "column": 0,
+      "symbol": "IsGenericConfigKey",
+      "target": "74",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b6eefb51366b240437dcc865c96b0535287b10e5b853b3d0f2c1da31d7fbca89",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 290,
+      "column": 0,
+      "symbol": "IsKnownDatabaseEngine",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c623f29ae3725548274c56e0dae211bfa01cea91adef7295bea619f55ec50994",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 303,
+      "column": 0,
+      "symbol": "IsDisallowedDatabaseAlias",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a747462e2e8ed5a248d980f4449c27ce5e20877054850f01df99e7b8d737f864",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 326,
+      "column": 0,
+      "symbol": "IsValidTableIdentifier",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "17373dfbb6f1be01826e5d90b8f1eb2f9f617f7d63d4a063877c571a448fca95",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 400,
+      "column": 0,
+      "symbol": "IsSqlKeyword",
+      "target": "50",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d2eaa05d6f186af4c48775b009151ca774f3b6d33ba4a3fec3c6ee8d192e435e",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/Urn.cs",
+      "line": 147,
+      "column": 0,
+      "symbol": "TryParse",
+      "target": "47",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "499bd298e8540f45b532793df84aef7b0d6ee5356c49a760a77fa0e606b74b2d",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/Nodes/IOntologyNode.cs",
+      "line": 20,
+      "column": 0,
+      "symbol": "ApplySyntacticProperty",
+      "target": "66",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1dfc40f9077e054c7219b1f276651f9f8df5ffae8b6f01c9bddad8896eff248e",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/WorkspaceConventionProfile.cs",
+      "line": 114,
+      "column": 0,
+      "symbol": "Load",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c05f945f5d816162a6b33da556166276db9f8345bcaaf7a33584f93800221a5f",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/DomainTaxonomyEngine.cs",
+      "line": 194,
+      "column": 0,
+      "symbol": "CanonicalizeDomain",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4990b31e416e55a014dfd81c64e955620f8d07a8269663a4e3488ed714c79644",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/MessagingConventionService.cs",
+      "line": 36,
+      "column": 0,
+      "symbol": "IsPlaceholderName",
+      "target": "64",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7b48b38483ed16130210d826fc88662d5f73e6c170155e437d0509bba557ea7c",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/MessagingConventionService.cs",
+      "line": 64,
+      "column": 0,
+      "symbol": "IsValidTopicOrQueueName",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0cec5ac2b91d2cd56356058fbc9552ac423b78f6ebb8eccbcfedac4149fb035c",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/NetworkEntityValidator.cs",
+      "line": 63,
+      "column": 0,
+      "symbol": "IsGarbageExternalService",
+      "target": "115",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2b91dcc95476c25b3b505dced6c358a419b39090790c41c61158eb32a8a07850",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/SourcePathClassifier.cs",
+      "line": 16,
+      "column": 0,
+      "symbol": "IsTestFilePath",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "610cc107f6301eaebeaa999b00f1f3debfab3a73a17ae8833a50154f134ae813",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/SourcePathClassifier.cs",
+      "line": 62,
+      "column": 0,
+      "symbol": "IsFrontendFilePath",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "15d2d08fb1782c5adcf99657d5026432ece3a838e679cc0072e29ea101b75e82",
+      "file": "cli/src/Core/CodeExplorer.Core/Database/InMemoryGraphMaintenance.cs",
+      "line": 713,
+      "column": 0,
+      "symbol": "GetNodeStringProperty",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ef12e6f68d292cb2e836ecd5137395d823d8a7a66180ff6df49784c683262527",
+      "file": "cli/src/Core/CodeExplorer.Core/Database/NodeFactory.cs",
+      "line": 152,
+      "column": 0,
+      "symbol": "WriteJsonCustomProperties",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3bfb0f7d833810acafce3b006b35449c5867386bf991a9d9e68dd955e291f9c0",
+      "file": "cli/src/Core/CodeExplorer.Core/Database/NodeFactory.cs",
+      "line": 278,
+      "column": 0,
+      "symbol": "ApplyCustomProperties",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2782885f6bb6ae1daf8b694f194a10af4420ca2edf70ab97c8aaef5e09afc773",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/IProjectParser.cs",
+      "line": 463,
+      "column": 0,
+      "symbol": "DefaultClassifyProject",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e92107b7f94edfbfd76018e916650c5d616bef13dc9ab47c3d783a9fce3e11df",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Canonical/TopicCanonicalParser.cs",
+      "line": 198,
+      "column": 0,
+      "symbol": "Format",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "633390e041444fd80a0df8a9a60cba38d5757a3aca2378753dc87bd49c1ed4a1",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Detectors/DeclarativeDetectorSchemaGenerator.cs",
+      "line": 42,
+      "column": 0,
+      "symbol": "BuildJsonSchema",
+      "target": "165",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "179ef09279dd99bb2e8167b34dd9dc540a109087f5277279f60f69b7c63b6356",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Detectors/WorkspaceDetectorLoader.cs",
+      "line": 323,
+      "column": 0,
+      "symbol": "ParseAndValidateFile",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7f80bfe8e0771dcdb98fd3aab4eb3bf6e7eab7922e00bf06a5ced18992838d37",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Shared/ConfigurationIndex.cs",
+      "line": 341,
+      "column": 0,
+      "symbol": "RegisterConfigValueCore",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5b2579d2aa9495e9e5916d41dba11f9875adad0680d6e91afef60f28c67e89dd",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Shared/ConfigurationIndex.cs",
+      "line": 552,
+      "column": 0,
+      "symbol": "StripServiceOptionsSuffixes",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0c9ac752b19cef55ea4875c7aa49a599f0ee6604a0b1fa45928005001931ec87",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Shared/ConfigurationIndex.cs",
+      "line": 576,
+      "column": 0,
+      "symbol": "ExtractServiceNameFromKeyPath",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "98baf0ae30c645f610c3a90f70bf058bab07f0bc8c85b32c419920d3aa3634ea",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Shared/ConfigurationIndex.cs",
+      "line": 640,
+      "column": 0,
+      "symbol": "IsInboundOrNonServiceConfigKey",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cf8c6270dff21cc710d4e6df14bb8760b14b4fcb4ad6feef30bf4ed484d6fd27",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Sql/SqlDialectDetector.cs",
+      "line": 5,
+      "column": 0,
+      "symbol": "DetectDialect",
+      "target": "36",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6d86be956c91b7c1b8e85271bb56716aec996f53631c1a19cb5e00df37026bcd",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Sql/Dialects/BaseSqlParser.cs",
+      "line": 12,
+      "column": 0,
+      "symbol": "IsTableValuedFunction",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b96f7e5b94ea964dc497aa142c80a0ac5000bb8fb6538a098425766c2c3300fd",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Sql/Dialects/BaseSqlParser.cs",
+      "line": 21,
+      "column": 0,
+      "symbol": "IsDialectKeyword",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "204995e050fb31a8bc9a2d5eb5d59f92f1850780ba44248a06976cb485140687",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Syntax/SyntaxNodes.cs",
+      "line": 1564,
+      "column": 0,
+      "symbol": "Matches",
+      "target": "324",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6b812702551ae01086b7a01429179b861bf9a50ad811687680fc7494e1c0be1f",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Syntax/SyntaxNodes.cs",
+      "line": 1773,
+      "column": 0,
+      "symbol": "GetCanonicalNodeTypes",
+      "target": "448",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b09bcad80388877195fb16a83f101eb33db390bae35e2a1d1f125e9f273b7332",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Syntax/SyntaxValueEvaluator.cs",
+      "line": 117,
+      "column": 0,
+      "symbol": "CreateEmbeddedSqlNode",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "887baf9c086e3ad7d83c2c7f6551b886f3af3321fc55a1c8e59b1761f397e712",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/TreeSitter/BaseParserVisitor.Visitors.cs",
+      "line": 338,
+      "column": 0,
+      "symbol": "CollectCallLiteralArguments",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c84aed2ee4581023be8f2dbca6be10ec77dbc970eabd2f8ae20fabd36d99413e",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/TreeSitter/BaseParserVisitor.Visitors.cs",
+      "line": 511,
+      "column": 0,
+      "symbol": "CleanStringLiteral",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a83de908d7dc0576b52fe7ce770f7f3f4f2f3e5bb854115d22791c18af688ec2",
+      "file": "cli/src/Core/CodeExplorer.Gates/Engine/GateExecutionEngine.cs",
+      "line": 136,
+      "column": 0,
+      "symbol": "ParseViolations",
+      "target": "79",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "33c1c798cf74b6cc0fa0ca74414a5f4d5d882286c155263c6e32a453f2ae5aa5",
+      "file": "cli/src/Core/CodeExplorer.Gates/Engine/GateExecutionEngine.cs",
+      "line": 522,
+      "column": 0,
+      "symbol": "IsSourceNodeName",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "31a098f325a613b554a9b3f60f995416cf3637801c4b860c45a08e698e13d41e",
+      "file": "cli/src/Core/CodeExplorer.Gates/Engine/GateExecutionEngine.cs",
+      "line": 552,
+      "column": 0,
+      "symbol": "IsTargetNodeName",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "47e1f425ad8fcd5abf4c993cb32fc857bd9ce6e54bddf8e7a847766dc766f1b8",
+      "file": "cli/src/Core/CodeExplorer.Gates/Engine/GateExecutionEngine.cs",
+      "line": 669,
+      "column": 0,
+      "symbol": "ResolveTokenValue",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7902afa3edfb82204de35aa8ca557ea079c2eab7c3a128ce92b8b40ce6d68cc9",
+      "file": "cli/src/Core/CodeExplorer.Gates/Models/GateViolation.cs",
+      "line": 42,
+      "column": 0,
+      "symbol": "CleanFilePath",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "68ef201ee7ba6238d66a0e40e6b6d65befab446a6ececa89cabbb57281e7637c",
+      "file": "cli/src/Core/CodeExplorer.Gates/Storage/GateSerializer.cs",
+      "line": 191,
+      "column": 0,
+      "symbol": "ReadYaml",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "be013cef3079270434377bc18bcee3a93f83cdf2f5b72eb2664b5bc05a342973",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.IntentQueries.cs",
+      "line": 119,
+      "column": 0,
+      "symbol": "SaveIntentPredictionsAsync",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "27e35a7dea5bb9be34c9ca87906f0292951061db808c3a96c3064b30f600ecf2",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.IntentQueries.cs",
+      "line": 312,
+      "column": 0,
+      "symbol": "SaveIntentRecordAsync",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1ef70b9c65c7656c3a491cf154dec766bf5e6967980146f1ee564cee2c6cf745",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.IntentQueries.cs",
+      "line": 449,
+      "column": 0,
+      "symbol": "ApplyCachedIntentsToGraphAsync",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "727bb15ae9698d6040e83704b659b66327e9ae2e93aaa6efdeb342b92eee706a",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.Intents.cs",
+      "line": 15,
+      "column": 0,
+      "symbol": "LoadProjectSignaturesAsync",
+      "target": "74",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a4400b1f6fb0e401a5eaf559b2cfa576aa41b30c5439fa20925059b82c53e8e3",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.Intents.cs",
+      "line": 386,
+      "column": 0,
+      "symbol": "SaveProjectIntentsAsync",
+      "target": "36",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "55f8d749d1fe43f073418a540c1f9d1a0367c9cec632e80e83f79e601d003c5b",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndex.cs",
+      "line": 13,
+      "column": 0,
+      "symbol": "LoadSymbolsByNamesAsync",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cb0f7cc128fec358460c42c174ed82aec5e009527323b6db53d4d9213856b5cc",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndex.cs",
+      "line": 225,
+      "column": 0,
+      "symbol": "LoadLateBindingCandidatesAsync",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3c7ed2a2b39caa83d695c55ff403dc99c76388d51255597eb6bb3ba1a09fb0cb",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndex.cs",
+      "line": 354,
+      "column": 0,
+      "symbol": "LoadPostIndexGraphDataAsync",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e9c09deb80579f1b26c243a83fd6bf7f359d7fb27dd5344cbb16246d08f9cbc5",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndex.cs",
+      "line": 540,
+      "column": 0,
+      "symbol": "SavePostIndexResultsAsync",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5446a800f22464845191c439be46f16a335775cb5d2397ea33ad98154dae7653",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndexMaintenance.cs",
+      "line": 518,
+      "column": 0,
+      "symbol": "CleanupAndPropagateDatabaseEntitiesAsync",
+      "target": "46",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e4c62b685c0bd1fd22e389d29e2de2429e2989f83f8ad4ff3a5dfc98a273d65e",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndexMaintenance.cs",
+      "line": 639,
+      "column": 0,
+      "symbol": "LinkOrphanTablesToCanonicalDatabasesAsync",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8dd1b02c1dab3eb78d5f35f0c6c4940ddc513228b0d3b165506dde8d17c53d8f",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.PostIndexMaintenance.cs",
+      "line": 715,
+      "column": 0,
+      "symbol": "PropagateDatabaseEngineAndSchemaToChildrenAsync",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "86d1831d2b12c3ea389e719247e131c51d325aeb33037c408e84b6e4122b6228",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.Schema.cs",
+      "line": 564,
+      "column": 0,
+      "symbol": "ClearWorkspaceAsync",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "85967c90169163b02acf807f9381bad597022877287d82136fa857dd0fb018a3",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/SqliteGraphClient.Schema.cs",
+      "line": 742,
+      "column": 0,
+      "symbol": "DeleteSubpathHierarchyAsync",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "233e2f05dbd1bf229c5deb50a9be44b1100b2b52056d0adfba4d541a79db08e5",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 243,
+      "column": 0,
+      "symbol": "LoadCodebaseSymbolsAsync",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "83bc6ef0a75a26ba430f7c6af0c373dffc985469b9c56c67d9d7eaf0943c4d75",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 824,
+      "column": 0,
+      "symbol": "IsLifecycleOrHelperName",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6fe1d9f116a6e443144fe17acb198d2ad48e3ad1e59657436e8ff2fe0d62b700",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 1028,
+      "column": 0,
+      "symbol": "NormalizeRunnerKey",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "07203f531064141aaa6508fdf334b1606a6879fe6e655f830d34e3454038aa2f",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 1043,
+      "column": 0,
+      "symbol": "BuildRunnerCommands",
+      "target": "117",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0021d4626669f66921bbb9e0ced7579c73d561083db494ff7d35fd5019d3a1f7",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 1191,
+      "column": 0,
+      "symbol": "FormatCoverageMarkdown",
+      "target": "48",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5f1a3b6883cbb968958f7a02b64253c5fb84b94d14800e4501fa4f9089a4ebf8",
+      "file": "cli/src/Core/CodeExplorer.Storage/Database/TestIntelligenceService.cs",
+      "line": 1246,
+      "column": 0,
+      "symbol": "FormatImpactMarkdown",
+      "target": "86",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bce8480e186d86ea54a428cd43fe80bf4c6994352d40d2da3eeec78eb0f91964",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/OpenApiFileParser.cs",
+      "line": 135,
+      "column": 0,
+      "symbol": "ExtractPathsAndEndpoints",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "52ef82396218d4aff6badbb5539752e47daa03a0b7bda0bbdd3253b7adb8973f",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/TreeSitterSyntaxBuilder.cs",
+      "line": 35,
+      "column": 0,
+      "symbol": "InternOperator",
+      "target": "87",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3c773085e768369fed5628b378ab4e2a6f01807e90f7c92c24a880f474397366",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/TreeSitterSyntaxBuilder.cs",
+      "line": 320,
+      "column": 0,
+      "symbol": "ConvertNode",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b11eae51aedf9171db0f6a3e70115799a77e5b0cbe4bc55f43636143678fab9f",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/TreeSitterSyntaxBuilder.cs",
+      "line": 534,
+      "column": 0,
+      "symbol": "ApplyNamedModifierSpan",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "fa5a3cf1cbbd4da12fccf3f3b3df441acd6d6758219e22e73accb212bc98d0c0",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/TreeSitterSyntaxBuilder.cs",
+      "line": 606,
+      "column": 0,
+      "symbol": "ApplyUnnamedTokenMetadata",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9d191c91c21fffa1960cf7ad8298e4ea153ecc8d0a5f8dc71920729a5f47fefb",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/TreeSitterSyntaxPopulator.cs",
+      "line": 810,
+      "column": 0,
+      "symbol": "ClassifyCallValueSemantics",
+      "target": "33",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "118befbb3bb2426bd108f060d729cf94ad07532e1123aeca0db3f3b341f90fe1",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/Android/AndroidManifestParser.cs",
+      "line": 25,
+      "column": 0,
+      "symbol": "ParseContent",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "adb5cb9b969182727ceeea1c06c1688c032d286b816a8ae221b201d76a69310f",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/Android/AndroidManifestParser.cs",
+      "line": 148,
+      "column": 0,
+      "symbol": "ResolveStringResource",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1fcd68cc8804933a197e8fff2d1eb2ce90b1592bed7db650f248e5ccc514c51f",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/Android/GradleBuildScriptParser.cs",
+      "line": 26,
+      "column": 0,
+      "symbol": "ParseDirectory",
+      "target": "61",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e8cd07cdd2cca36c6b7bd770b03e7678e4bc76ba0eb758908cf8805de8743536",
+      "file": "cli/src/Core/CodeExplorer.Intent/CodeIntentAnalyzer.Heuristics.cs",
+      "line": 39,
+      "column": 0,
+      "symbol": "SynthesizeDomainsTopologically",
+      "target": "64",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ca6c6d869bbef120aa351c117dddfb07ffb5ed7cfb57e21b83a0dc5af0d7258b",
+      "file": "cli/src/Core/CodeExplorer.Intent/CodeIntentAnalyzer.Heuristics.cs",
+      "line": 435,
+      "column": 0,
+      "symbol": "GetSignificantPrefixStem",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3b3e7232f8a50032fb5aebc598c54c9a1a667be3271685a7bd172654f9d99478",
+      "file": "cli/src/Core/CodeExplorer.Intent/CodeIntentAnalyzer.cs",
+      "line": 86,
+      "column": 0,
+      "symbol": "RunIncrementalIntentAnalysisAsync",
+      "target": "56",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1807d1c78ecbf72b51f1a0348c439d682cb4e1e69252c8f562789381de99102c",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer1_Physical/UnifiedWorkspaceScanPlan.cs",
+      "line": 151,
+      "column": 0,
+      "symbol": "FromDirectoryFiles",
+      "target": "38",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "62f1ca2b9963d97ef265587ea8ce56000d04af67ecfc330c9b4927ca70334a83",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.Lifecycle.cs",
+      "line": 322,
+      "column": 0,
+      "symbol": "DetectDriverForProjectInLayer2",
+      "target": "65",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "78ddbe18e0874a76f754c8ea4f41d4ba4775ef9c43e8c234c8b4892193a690d7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.PreDiscovered.cs",
+      "line": 191,
+      "column": 0,
+      "symbol": "CountLanguageFilesInSubtree",
+      "target": "37",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "675fd239ba86945773f21278c20833fbb7cf190e2b2c5ebe7e6dcada821ccb7e",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.PreDiscovered.cs",
+      "line": 218,
+      "column": 0,
+      "symbol": "GetParserLanguageFileCount",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8fc56ebfaff344888c13d5ae80f3e3f60601fc742a3d2cf3398bc4d6155320bb",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.Scanning.cs",
+      "line": 9,
+      "column": 0,
+      "symbol": "ScanProjectsInDirectoriesAsync",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "695b51a71bc0129baeacab80894c9f2901046d09597562ab0bc52b5969438e57",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.Scanning.cs",
+      "line": 375,
+      "column": 0,
+      "symbol": "ScanSiblingLibrariesAsync",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "80ce205bd79f265fd453b278cf3ca901c5eed7a3bd96a6040563aaab55d8c5e0",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.TreeWalker.cs",
+      "line": 505,
+      "column": 0,
+      "symbol": "ResolveConfiguredProjectParser",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d819714f49d4c334b47ac7d8f9da76087d1bfeab8e670dd90c1480a9568fa6d8",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.TreeWalker.cs",
+      "line": 741,
+      "column": 0,
+      "symbol": "BuildMergedManifestProperties",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6d7b1d6b8bfe9bc70a7ed4a1819033ca4ac5f6ed3fd6a33f1864ec8d7d00cc66",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.cs",
+      "line": 122,
+      "column": 0,
+      "symbol": "DoesProjectLanguageMatchExtension",
+      "target": "29",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9c620ae93830994153ee2827e22f95ce12d58c83307848d277ea70e820ab244c",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/Layer2BoundariesAnalyzer.cs",
+      "line": 295,
+      "column": 0,
+      "symbol": "IsGenericFolderName",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ac3f853b46cc116a1036e90d9beb8495d3d5320ab853f31f6a903796447aa320",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3ProjectFileStreamer.cs",
+      "line": 134,
+      "column": 0,
+      "symbol": "IsManagedSourceExtension",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "59ca0fd3d32750874ccc07fa83f4d74dd6e3810b7e73aa12fa6c81b21386083f",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3ScopeVisibilityPass.cs",
+      "line": 449,
+      "column": 0,
+      "symbol": "DetermineFunctionVisibility",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "627570c92e7f7f59c2766c95d6d161e856effc7dadab3d255b162af50dbfb7af",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3SyntacticAnalyzer.cs",
+      "line": 244,
+      "column": 0,
+      "symbol": "StreamProjectBatchesAsync",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9400b7d0df439a5d53ff5e131d48c6a3568459e4f4c08188918ccd96995c8cf8",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3SyntacticAnalyzer.cs",
+      "line": 667,
+      "column": 0,
+      "symbol": "EnrichSyntacticParametersPrototypesAndExports",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2a265239cf3ea6c1edad19bec2dbe3a6e41a586057bb28312fbc7b443d981149",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Layer4SemanticAnalyzer.Workloads.cs",
+      "line": 11,
+      "column": 0,
+      "symbol": "InitializeWorkloadsForProjects",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cd6d3d8aa5b432d01e930f267895a0895ebb89b82ec767a9c5e04d540ba0bb1d",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Layer4SemanticAnalyzer.Workloads.cs",
+      "line": 315,
+      "column": 0,
+      "symbol": "EnrichSingleProjectCoreAsync",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "dc335025c300eea2d907b3f6472fc4dd96458ea06578e6785b8331bea82978bd",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/EndpointSemanticAnalyzer.cs",
+      "line": 59,
+      "column": 0,
+      "symbol": "MapSemanticSymbolToOntology",
+      "target": "90",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bf2cd4825b471c1b034e3df95a630e1139865e8e24a57f5058e7b51b4ea4ac90",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/EndpointSemanticAnalyzer.cs",
+      "line": 426,
+      "column": 0,
+      "symbol": "CreateEndpointNode",
+      "target": "77",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4539cc67764c0d843b7a47ddfd0d656f30a2a6d00b073d7a41cfb11017b832c6",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/EndpointSemanticAnalyzer.cs",
+      "line": 566,
+      "column": 0,
+      "symbol": "CreateExternalServiceNode",
+      "target": "110",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "fe50f62543bcdcfc5c35d2eaf89ae38841ce6bf5f8234b59163b6e7c0d51ccda",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/EndpointSemanticAnalyzer.cs",
+      "line": 950,
+      "column": 0,
+      "symbol": "IsRouteOrConfigCandidate",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "66bd78ff6725ea4a5e00edc08c4b002a64cee3b5b9c9a1177031f1a30d36fe92",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.Drivers.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "DetectProjectDatabaseDriver",
+      "target": "46",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "31342a278e6dfef445ecf29871942f7d2fa85d8cb1a9fd2f9190a10c26abdae5",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.Drivers.cs",
+      "line": 139,
+      "column": 0,
+      "symbol": "FindEngineInNodeReferences",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a68f2e834a88d6c2d56a5669d9ad34f4f63f6a43c43f51a07539302c84846670",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.Resources.cs",
+      "line": 167,
+      "column": 0,
+      "symbol": "WalkAst",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "32aa13c36ce92a28a404ebd79246805f3cf6adfffaaf4c3b59d404b95f22ebc5",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.Resources.cs",
+      "line": 447,
+      "column": 0,
+      "symbol": "GetDefaultSchemaForEngine",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5bfba1a1137959ecb0b88370fa0ce5458f7fb734a4002ebfa32ac7b1cff8eb64",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.cs",
+      "line": 227,
+      "column": 0,
+      "symbol": "EnrichAsync",
+      "target": "45",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "23a65ab5ea7846d29c305f2670313d0dfa5e90a9e48c6157b0f2e026eac8e451",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.cs",
+      "line": 730,
+      "column": 0,
+      "symbol": "IsOrmLibrary",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "35d7d5fc3b50acccba4b01649384bd0478351b904c9c9ae6afbcee454f8f2c04",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Databases.cs",
+      "line": 202,
+      "column": 0,
+      "symbol": "BuildSymbolLookups",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f033b6a62617f9e14e39c0f76d7888286d68876f9c5fdf7df7698e69b4c78551",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Databases.cs",
+      "line": 679,
+      "column": 0,
+      "symbol": "BuildBindingLookups",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6e48fd9b227a4c2f73638404fb7fbae1eebf131bebf20467ae33d97dcc53d105",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Databases.cs",
+      "line": 687,
+      "column": 0,
+      "symbol": "IsLikelyMessageTypeName",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bb99d0cefa92a679e5880c4ee6eef9bf17ba6ce94b7cc08fb4e807b71f4b1574",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Helpers.cs",
+      "line": 100,
+      "column": 0,
+      "symbol": "DoesProjectMatchServiceDomain",
+      "target": "41",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "56fc54c82121e2f8d6c5b15918a767429f9f48cb81162d89443ae250cfa30db4",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Helpers.cs",
+      "line": 199,
+      "column": 0,
+      "symbol": "MatchesProject",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3b0e6f7f4b4cd16bc2606758368b2df2597c741579f777344f7b9cd6b485299b",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Helpers.cs",
+      "line": 277,
+      "column": 0,
+      "symbol": "MatchParts",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "604df0844cec1aaf46bd8585c6736b4460ba43c3454ac177ffe2f1549e1f0891",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Helpers.cs",
+      "line": 449,
+      "column": 0,
+      "symbol": "IsMatch",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "990b84a723acfe10aeb7f949d6451b1a79bd8131df85675893e043da2107b4d1",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.HostBoundaries.cs",
+      "line": 5,
+      "column": 0,
+      "symbol": "ResolveInstantiatesReference",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5fe5e3b06d326e2155367069da9709cb1cd4ad3f3372ed954e357948483fe2b9",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Messaging.cs",
+      "line": 715,
+      "column": 0,
+      "symbol": "ResolveMessagingReference",
+      "target": "83",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7e4728662bbc749ae0d996077efac0177a0eeba3f74161c75e529d8bc8fdaa03",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.cs",
+      "line": 179,
+      "column": 0,
+      "symbol": "PerformLateBindingAsync",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "148ef43613a91643d4f6ff7637b70b4ed6534176db656fda98168c6bd5992c60",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.cs",
+      "line": 649,
+      "column": 0,
+      "symbol": "IsNonServiceEntryPoint",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7d7c426adb14075470b2af32f460c72eef7237e4439fe5e6b565014a572d7faf",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5SymbolVisibilityResolver.CallScoping.cs",
+      "line": 174,
+      "column": 0,
+      "symbol": "ClassifyRuntimeLanguageFamily",
+      "target": "46",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "702d8a91fca355cad001ddbb301b8477d0ec70c2e99f1cf20873b0c2aee713c7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.CallGraph.cs",
+      "line": 9,
+      "column": 0,
+      "symbol": "MaterializeDirectProjectRelationships",
+      "target": "66",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d6ebb0268f072f68602c97a4d6f5a7c98d2c8f3821e86f4248275fd6563d9626",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.CallGraph.cs",
+      "line": 565,
+      "column": 0,
+      "symbol": "TryExtractProjectRelativePathFromNodeId",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "10410d40203320850ec4852a0ca7fcdb6c9fc535ac2e42d430527d6b82f6e44b",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.CallGraph.cs",
+      "line": 645,
+      "column": 0,
+      "symbol": "FindOwningProjectForId",
+      "target": "45",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c3770b251e647e6ad2db8167658371ec1c52e781fd88a77ae7d633aa624e4273",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 48,
+      "column": 0,
+      "symbol": "IsLikelyDatabaseName",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7e3d8a75852f8da515cf2c8949638853a896f03b98ed46472ec39d45883a7d60",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 143,
+      "column": 0,
+      "symbol": "CanonicalizeDatabase",
+      "target": "56",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "35d079e2b81c7e38a087c197bd5cd0e30f909bb8e245a464fb1b32bc101147fd",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 278,
+      "column": 0,
+      "symbol": "GetDefaultSchemaForEngine",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "300f1d772469122aa94380dd6e8ae0477eaed610958bf0004fbdf6096df3c680",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 307,
+      "column": 0,
+      "symbol": "CanonicalizeTechnologyOnly",
+      "target": "96",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "740a6650725dba99b3b1a0ed2dcca051093fdf7665c56b3a24f92e69782956d0",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.Databases.Helpers.cs",
+      "line": 310,
+      "column": 0,
+      "symbol": "UploadCanonicalDatabaseNodesAsync",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "41f6b4ee71a3279d34695299a7eefea8110fe9e36e076f26e037e8535c7350a7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.Databases.Helpers.cs",
+      "line": 544,
+      "column": 0,
+      "symbol": "QueryProjectsForCanonicalizationAsync",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2c8a7f0a4888ca2ed473de4f9d53eb1564fa2f1ef08ef09906998a09f91160ff",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.Databases.InMemory.Consolidation.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "PruneUnverifiedConfigDbEdges",
+      "target": "66",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ccb0e2d76620c57dfd0f6280fe710962e81851e7c6b2485f7a3de82927f96b4f",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.Databases.InMemory.cs",
+      "line": 9,
+      "column": 0,
+      "symbol": "CanonicalizeDatabasesInMemoryAsync",
+      "target": "59",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "76812c8a2e1353ae9beaca9cade9bdeef2c4fc6a9763ca4d10858ebd29b92735",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.Databases.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "CanonicalizeDatabasesAsync",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "dcf6793112232af2edda677f37a17423066ad967af572513b8d04b8ab2bd871d",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.EdgeNormalization.cs",
+      "line": 30,
+      "column": 0,
+      "symbol": "NormalizeEdgeCategory",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bd5e647337630c59eac1a58e3557a603476171bf206e78a0da0ff0d74622b686",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.EdgeNormalization.cs",
+      "line": 247,
+      "column": 0,
+      "symbol": "FindMatchingServiceProject",
+      "target": "38",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c7d8a4865d559ed62d1b596df1c11bac9456bdbe653b33ad61d15f08a3d4be05",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.EdgeNormalization.cs",
+      "line": 444,
+      "column": 0,
+      "symbol": "Match",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ac5f0d517d7092251f371d81362ef68e1d517b0d2881a8cb15b293540041de0b",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.cs",
+      "line": 470,
+      "column": 0,
+      "symbol": "LiftTransitiveSemanticRelations",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e13bc77977fecd7618d2a885cf54b82e2c74bc0e73d6dec57e24d01e889703ef",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/IncrementalScanPlanner.cs",
+      "line": 14,
+      "column": 0,
+      "symbol": "PlanAsync",
+      "target": "36",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cb46f6a31749bb8c02564bd555f4341b424e676aad952667d92652f42f32c903",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/IncrementalScanPlanner.cs",
+      "line": 243,
+      "column": 0,
+      "symbol": "EvaluateModifiedFileAsync",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "36a8df5597cfe436bfdeed96e8d35d76f03e41f3bd28583659c2d5f2698398e1",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/IncrementalScanPlanner.cs",
+      "line": 341,
+      "column": 0,
+      "symbol": "FormatStructuralPatchReason",
+      "target": "41",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e320209e691aa63b21b5c24cf9ac92c5c04a0a938603b0cee8a3dab57828cc60",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/OntologyUploader.cs",
+      "line": 233,
+      "column": 0,
+      "symbol": "CollectTreeElements",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "57906b89f7d233017a27e327086bd95cb30545a2acde13386bc88e25ca26cad7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/OntologyUploader.cs",
+      "line": 511,
+      "column": 0,
+      "symbol": "GetRelationship",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7f3f92193881c566b27e2c58e3cb613fc64dbc61f79edebd1d0852a63fad6a05",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Pipeline/OntologyUploader.cs",
+      "line": 749,
+      "column": 0,
+      "symbol": "IsCodeEntityId",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "eef1c9e390f6cb9068a957bf8ab4b4a6c1c9cf2ee3ca5b06992d433d63afac50",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/GraphProjection/GraphProjectionEngine.cs",
+      "line": 24,
+      "column": 0,
+      "symbol": "ProjectComponentMapAsync",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "32d5799faaecb299c37668a1d98c8726671756d5f1a650bc0ca033c97e583131",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/GraphProjection/GraphProjectionEngine.cs",
+      "line": 130,
+      "column": 0,
+      "symbol": "ExtractComponentNodesAsync",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7fc52cde0fac240ee5605b045a4eb666b12866488de9618f0649d7cce4df872c",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapBuilder.ClassMap.cs",
+      "line": 827,
+      "column": 0,
+      "symbol": "AssignBfsDepths",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "aa3e9aa2fb1dd0f6c1f51ce7fddfbe7e9de4aa85c443effa51ce7dfab3a48395",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 55,
+      "column": 0,
+      "symbol": "ClassifyModule",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "720d10a43102c864a08d3a735ce6653f5ceb8350c56916f777953ac3dc5157a5",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapGraphMapper.cs",
+      "line": 26,
+      "column": 0,
+      "symbol": "Populate",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "179b09f2bd9410ecc36d8705f904a8dfa72b3c4751a90ef11b7f183470cf0e72",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapGraphMapper.cs",
+      "line": 87,
+      "column": 0,
+      "symbol": "BuildModuleProperties",
+      "target": "33",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "12949224b7012f64df6bfc5cb24e0c3d87da2ef86da909a385c90e224ed5cd1b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.BoundedContexts.cs",
+      "line": 61,
+      "column": 0,
+      "symbol": "CategorizeBoundedContext",
+      "target": "55",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "58064d3067a475d2701efca9734506cdc73be3b54a31c0e14dcbbbf3b37efd0b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.BoundedContexts.cs",
+      "line": 196,
+      "column": 0,
+      "symbol": "ResolveDomainIcon",
+      "target": "55",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "76a95b7e0465d1f04b4494531a5fb794fd5a17c4baefec5226efb1134a4ad811",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.BoundedContexts.cs",
+      "line": 267,
+      "column": 0,
+      "symbol": "GetBoundedContextMapAsync",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "430adc8ce8bf4da59bb0862122741a9f4e40dab842da6773698691f298f6106a",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.BoundedContexts.cs",
+      "line": 538,
+      "column": 0,
+      "symbol": "BuildAstBoundedContextMapAsync",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2d3c499c8d1b261e3e1ef5ef8a62705ad46445807e948e46df1d87994d87054a",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.BoundedContexts.cs",
+      "line": 728,
+      "column": 0,
+      "symbol": "GetBoundedContextGraphAsync",
+      "target": "43",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7c9e02467f387998730bfd11b8cae38320d78efef217432a54cfbfc325e557a6",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DatabaseEvidence.cs",
+      "line": 8,
+      "column": 0,
+      "symbol": "InferSqlVerb",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "690fe5bf7defb3ed4a9f23a0fa84439a28b72b43dfcedaa52c4736ab1d6ed666",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DatabaseEvidence.cs",
+      "line": 57,
+      "column": 0,
+      "symbol": "GetNodeUsagesAsync",
+      "target": "29",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "74562333c4f747d4f29e17cff386db66f6013ecc4dab79ef74c94fc9eaaae7ab",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DatabaseEvidence.cs",
+      "line": 192,
+      "column": 0,
+      "symbol": "GetDatabaseEvidenceCoreAsync",
+      "target": "160",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "effc40e0093d366f1e0840c9c9ac4f7905a0aec855e15f8e0ffb85e0ac0f9b4f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 47,
+      "column": 0,
+      "symbol": "IsTestOrDocsDomain",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "029bc90a6292150de3df1327ed28ab49c309e05ed8a24cf05e914b66f25790e7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 99,
+      "column": 0,
+      "symbol": "IsTestOrDocsProject",
+      "target": "32",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ceae0d4c433531cc069f75ca1db36121b43ce85069f440d1bb01b6af28085978",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 137,
+      "column": 0,
+      "symbol": "ExtractDomainKey",
+      "target": "47",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8bdbbe57d8a9e2ea06a24880057a039afaa5b3ce0f89f7516b29fede87fce35b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 307,
+      "column": 0,
+      "symbol": "GetDomainArchitectureAsync",
+      "target": "60",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a56673e2b9f9d4dbfa740e3e54bfbc98d24d0a742e959b3af1da1d7e57beecde",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 688,
+      "column": 0,
+      "symbol": "CategorizeProjectsIntoDomains",
+      "target": "50",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "fa2a82ea7dd6ced705ad4283bd42d824be8f4e86479a6af00621f01206b282e7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.DomainMap.cs",
+      "line": 850,
+      "column": 0,
+      "symbol": "GetDomainArchitectureGraphAsync",
+      "target": "46",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4b300e59d5023f72d882f85b3f94ec8e5c9121a5aa2bb2e1a9a526cd5abf7e8e",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.Batch.cs",
+      "line": 7,
+      "column": 0,
+      "symbol": "CollectBatchTopicEvidenceAsync",
+      "target": "32",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "183966b61f437a09d58f02603cebfd9d6fd8293ec9a1c6d0641d7d962bdea3d6",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.Batch.cs",
+      "line": 94,
+      "column": 0,
+      "symbol": "CollectBatchExternalCallEvidenceAsync",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1c4469b1180aa106336c134d97d3eccb7fe151568a4076e0223509daff682292",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.Batch.cs",
+      "line": 186,
+      "column": 0,
+      "symbol": "CollectBatchEndpointCallEvidenceAsync",
+      "target": "90",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b60c12d037125deebde23931ed36d33a384d75e3ae8397465df59957e2975c04",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.Batch.cs",
+      "line": 467,
+      "column": 0,
+      "symbol": "CollectBatchCodeLevelEvidenceAsync",
+      "target": "81",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "087baab4f3a092b83f9b4c720de4b1e84f7fa8a574e654e9df68e0489f7a5a99",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.cs",
+      "line": 203,
+      "column": 0,
+      "symbol": "CollectRecordedRolledUpEdgeEvidenceAsync",
+      "target": "58",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "983bc16fc0544e8494c1c3de2b47587ddb02af46cebde7e5ce8ee131b4e22b3e",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.cs",
+      "line": 445,
+      "column": 0,
+      "symbol": "NodeKindResolutionRank",
+      "target": "64",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "84f35e1a4d720b4a9a65e6e94f15ee52f649bdc490589d454463f72700e1a7e3",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EdgeEvidence.cs",
+      "line": 516,
+      "column": 0,
+      "symbol": "ResolveEvidenceNodesAsync",
+      "target": "51",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "037e175e87e824abbc48e23df1ff7a13d63fafb1f879fb79c4ce07290ba1af59",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EvidenceScope.cs",
+      "line": 116,
+      "column": 0,
+      "symbol": "ResolveServiceScopeAsync",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "07c8552e314ce9828909bf7a5ffa7ef46238123f941150aef15a6570dde940c1",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.NodeEvidence.cs",
+      "line": 119,
+      "column": 0,
+      "symbol": "CollectAllTopicNodeEvidenceAsync",
+      "target": "32",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9e98da04e38d003088c3f2979216c1a2cecf38112bf48477cc7d7babb38b2142",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.NodeEvidence.cs",
+      "line": 189,
+      "column": 0,
+      "symbol": "CollectAllExternalNodeEvidenceAsync",
+      "target": "29",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c71b19f5c21eeb4dfadeeb10644b223aa01ba6b5fca6bc1266580b872b551c40",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.NodeEvidence.cs",
+      "line": 257,
+      "column": 0,
+      "symbol": "CollectServiceOrProjectNodeEvidenceAsync",
+      "target": "49",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bb3d68429cd9a2f7b04ca96495a7081f15e10e326e7c47ecc59eddf47bb03d96",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyQueries.cs",
+      "line": 69,
+      "column": 0,
+      "symbol": "GetMetadataAsync",
+      "target": "64",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "35f958be4970421ebdb2d2634fac1f738c00cecb6c7dbc2f159caf75f16cf6ea",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyQueries.cs",
+      "line": 365,
+      "column": 0,
+      "symbol": "GetNodesAsync",
+      "target": "114",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0a9370e06d8ca3eb7bb18d8f67d0611a4a8c9b7813d131253db1db27a209c0de",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyServices.cs",
+      "line": 12,
+      "column": 0,
+      "symbol": "GetOntologyLayersAsync",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "25bff5b46075fe970ff081c2abaf1165a812c4837eb0a5b2b84106e79b6b1b28",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyServices.cs",
+      "line": 266,
+      "column": 0,
+      "symbol": "GetServicesOntologySummaryAsync",
+      "target": "59",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6942ed7aa8cb0114eed1c0de9bd5dcf81d91a26b0b044ba3d4247d2ea210f879",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyServices.cs",
+      "line": 525,
+      "column": 0,
+      "symbol": "GetServiceCapabilitiesAsync",
+      "target": "71",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "09117a9bbc1c842443e43e8967240f03d1b89bbf4b52f2abcacd20f819ead718",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.ProjectMap.cs",
+      "line": 124,
+      "column": 0,
+      "symbol": "LoadProjectMapProjectsAsync",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "18a76175efa807a321f645cc532b813792af39d6881cfbda4e2ce29d16c92588",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.ProjectMap.cs",
+      "line": 338,
+      "column": 0,
+      "symbol": "LoadProjectMapTypesAndFunctionsAsync",
+      "target": "32",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2adcbb8f5b3b5f265486443cb45fa31112e8cd9368ccd137611b02c333cbe8e3",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.ProjectMap.cs",
+      "line": 426,
+      "column": 0,
+      "symbol": "LoadProjectMapSymbolAndTypeEdgesAsync",
+      "target": "66",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ec90a367fa4c86ec9aada6083f16be09d94ea778b9d9948976a381483ef60d26",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.ProjectMap.cs",
+      "line": 591,
+      "column": 0,
+      "symbol": "LoadProjectMapResourceLinksAsync",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a06b9aa01034623fdaeaca7c0b987525edd7995d6e774381ded2b8320771b390",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.ProjectMap.cs",
+      "line": 636,
+      "column": 0,
+      "symbol": "LoadProjectMapEntryPointsAsync",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "95c30af3a2113e7b21b671a54b0bfd5ee869640f0d13e065bb4dce65faf269ea",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 25,
+      "column": 0,
+      "symbol": "ToMarkdown",
+      "target": "29",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "92159760e476b903fc262f96edf74f3f03a326edf75b3e31473e30f1a1a0c50f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 52,
+      "column": 0,
+      "symbol": "ToToon",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8f71e0dcb1608c9849d071384bfb5e40e6c6f50e2d3abd363956065f8b07a9a6",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 78,
+      "column": 0,
+      "symbol": "BuildShortMermaidIdMap",
+      "target": "61",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e282f1f67ff5dbd4a60add908770a4eabb664cd3ebb874167db88db26d5ac72f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 146,
+      "column": 0,
+      "symbol": "ToMermaid",
+      "target": "72",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7c886b62892f4a711029060daa597aeb39ecfe48eecd3641511c8b8b0cf7229b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 222,
+      "column": 0,
+      "symbol": "ToMarkdown",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d4ae5b1e40ceb62cbe595a91368576a4be3f02fbfb48cbd2925c468c133cd601",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 265,
+      "column": 0,
+      "symbol": "ToToon",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "84b1e485f5e4f46979f830016d8148e5a5b8891bfe9fe033dbe7c2f10f797b7b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 293,
+      "column": 0,
+      "symbol": "ToMarkdown",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "58ec7179627bbf1a0c55e81c3b970615bd6e080e3c1693acd40ec2ae5c0ea2b1",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 333,
+      "column": 0,
+      "symbol": "ToMermaid",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "847c65587c48a1db5fa9c53f01f3fccec6dd3422d4ddfb8b945c5515026cee51",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 376,
+      "column": 0,
+      "symbol": "ToMarkdown",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "41bc86205cbb5775989098b84dc1297f1785df3d9f3c8ef55c650d664a0bdf3d",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 414,
+      "column": 0,
+      "symbol": "ToMermaidBoundedContexts",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8725cfd9f33bcdf32f1047dbf6188413e01c58440823e185bff934baed47e76f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Serialization.cs",
+      "line": 447,
+      "column": 0,
+      "symbol": "ToMarkdownBoundedContexts",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "40bf5a49195b46f2afa6798c9ace7169d4b4b31dd0bb30ace1f7c0e800c4ebb7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Subgraphs.cs",
+      "line": 97,
+      "column": 0,
+      "symbol": "PopulateSystemContextEdgesAsync",
+      "target": "84",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6ae73f18c8ad50a746c71980f8acaa4964aeaf15ee3331316b800108248fa883",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Subgraphs.cs",
+      "line": 368,
+      "column": 0,
+      "symbol": "GetServiceFlowViewAsync",
+      "target": "47",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d95820d78e6e075fd579b6d1c66422b3430c27eccf355d473543e093ee234535",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Subgraphs.cs",
+      "line": 599,
+      "column": 0,
+      "symbol": "GetComponentViewAsync",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e66ea77ac11bed548a6769e011d4ede644f15192dc34d43c81e393fadf4a1039",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Topology.cs",
+      "line": 183,
+      "column": 0,
+      "symbol": "IsLibraryProject",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e29267e27dc7eda099a2bd9e8c56e12246e2a833aeb602dcfe1ca0428a140736",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Topology.cs",
+      "line": 219,
+      "column": 0,
+      "symbol": "FindOwningProject",
+      "target": "52",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "327bd95b4a815dc8d1f7019982c13399c53b8f3f459057695fcfb1cb9959e576",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.Topology.cs",
+      "line": 351,
+      "column": 0,
+      "symbol": "LiftTransitiveSemanticRelations",
+      "target": "52",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8bfd53e3628c6f1d07bd4b0d0acf38f1a7abeafd1b0a4a09e0abaec829c2013b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 132,
+      "column": 0,
+      "symbol": "DiscoverSystemContextCandidatesAsync",
+      "target": "33",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "416be4c119ef39db75f51b3f330af144115dd951f1ce80a4b8221e6345047818",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 294,
+      "column": 0,
+      "symbol": "ProcessDatabaseNode",
+      "target": "55",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cc7492413d81f94b83d906ac8ef12100dc50e4ec499c68d2fb5af0da04383ad6",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 398,
+      "column": 0,
+      "symbol": "ProcessPackageNode",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "418f84737349181371fa42357013c6c4d868318bbcbf4eb790d8d4748bb93aa7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 445,
+      "column": 0,
+      "symbol": "ProcessTopicNode",
+      "target": "35",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1807bad4100ec44e0f35f76002f147061376b613e7b650423ef6f7dce9a27d72",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 511,
+      "column": 0,
+      "symbol": "ProcessCloudServiceNode",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1f58e2f0f8fa3af00048ab01c33167f9d908613819749df08b130170843d4a2f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 550,
+      "column": 0,
+      "symbol": "ProcessCloudNode",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "fac531335b05c105b6bdd04759251da448652f86ea77880c6169bf842c311303",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 592,
+      "column": 0,
+      "symbol": "ProcessExternalServiceNode",
+      "target": "39",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4e02ef576288fd425ac7d76c24d8c23a1de56a0fd40ce27f2b4df7010c881512",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.cs",
+      "line": 715,
+      "column": 0,
+      "symbol": "ProcessProjectOrWorkloadNode",
+      "target": "108",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "71e5a489a386be08ada347be17ef98cabb3fa937686a1fb1909ac25ed10cea67",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ClusterGraphProjector.cs",
+      "line": 360,
+      "column": 0,
+      "symbol": "BuildClusterGraphNode",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "11ea3de6d14bca02b264281b24afd3cdb79d1f5bd2bf6755abfe32ee44444531",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ClusterGraphProjector.cs",
+      "line": 508,
+      "column": 0,
+      "symbol": "BuildUnitGraphNode",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "90ba7a2329ab941b2c9dd11ce2bf223d12da47ed1713236297af684383824a45",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ClusterGraphProjector.cs",
+      "line": 817,
+      "column": 0,
+      "symbol": "ConvertDomainEntityToGraphNode",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "eb835ca23d71d8de15853983af73c9070e6d72129fb068fa95943117cd1bf698",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ProjectPathOwnerIndex.cs",
+      "line": 202,
+      "column": 0,
+      "symbol": "TryExtractComparablePath",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7ad4ea96c70e9350551e7303cd375a15637cf97ef631c1f7f8998bba8bf5e9a3",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 7,
+      "column": 0,
+      "symbol": "ExportAsync",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "181608fb5ea0f071d6bcec6b22ea6482cf59568b80e451d2013ddea80c55e036",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 49,
+      "column": 0,
+      "symbol": "GenerateMermaidArchitectureAsync",
+      "target": "74",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9fea9ca019611e062d70c103668bef9fea82537bc5ea2fa5dd1a265c39d3bbcc",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 221,
+      "column": 0,
+      "symbol": "GenerateC4ArchitectureAsync",
+      "target": "76",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f880fecc06b9ad61e958867787ac02eb5e8acbc7482fa2c918d10c25151827e2",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 345,
+      "column": 0,
+      "symbol": "GenerateDataLineageDiagramAsync",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7ff5147fd5e58ea53a22927910c55bacc96f2c69fff63da3a669e5d3719d4a0b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 510,
+      "column": 0,
+      "symbol": "GenerateErDiagramAsync",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6746ba969425b82423e9c809e144a30af8be83523046c75c32dc8cff1f3e44d6",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Diagrams/DiagramExporter.cs",
+      "line": 582,
+      "column": 0,
+      "symbol": "GenerateCqrsPipelineDiagramAsync",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "dbb78e6533a695e28a876cac64d170c9162be91fd6d3461ea893149d48082b35",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.Clusters.cs",
+      "line": 83,
+      "column": 0,
+      "symbol": "ExportClusterDiagramAsync",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "50a4e19a3a90369696fc9d1f11c7c3708551d4f0a06542c759d5351e606196f7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.Lineage.cs",
+      "line": 386,
+      "column": 0,
+      "symbol": "FormatTaxonomyYaml",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "902b5149124b9a1e748096ff96e11b34959a31efdb8c3f07748ffdbefcf3e191",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.Lineage.cs",
+      "line": 608,
+      "column": 0,
+      "symbol": "FormatCodeSnippet",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f566ad32be1763e8937cc10b06acaa2ae35c11e59188c96313e703149844ccc7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.cs",
+      "line": 209,
+      "column": 0,
+      "symbol": "GetArchitectureOverviewAsync",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "dd2f62c2bb95809c271bb031459cc8575b42b92825ac53ab35a462894ca1330a",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.cs",
+      "line": 327,
+      "column": 0,
+      "symbol": "ClassifyProjectLayer",
+      "target": "35",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f1de7c10ee629709438eb71c90af5219272dac6315461fd00895d0466c802783",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/CodeExplorerRepository.cs",
+      "line": 403,
+      "column": 0,
+      "symbol": "GetArchitectureViewAsync",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ae2651d9c931f09d1d2ffbac0d29e3faa2f8a1610b1a7ebefe0287761de4ed5a",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpGateFormatter.cs",
+      "line": 187,
+      "column": 0,
+      "symbol": "AppendSingleGateHeader",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "29f6f1cf3bbcd7bf3d53c35c59d353236a7ec83bf74fa20becb78776156928d1",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpGateFormatter.cs",
+      "line": 220,
+      "column": 0,
+      "symbol": "AppendViolationsTable",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7d7491aa49941f8c282d6079329c24ff638ca63fe5c4c2b009e37fc48246e2c0",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpLineageFormatter.cs",
+      "line": 77,
+      "column": 0,
+      "symbol": "BuildLineageUnionByIdsQuery",
+      "target": "35",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8e38b7c81b0c99d7377e8566e50c7b0188f2823c0346754ff7042f9a33a5b973",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpLineageFormatter.cs",
+      "line": 319,
+      "column": 0,
+      "symbol": "BuildGroupedTableLineage",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cdb882639f2a05e303bc70deeee93aadafe7a2ebbb4dfa4549891ab6e2e0e048",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/OntologyRegistry.cs",
+      "line": 185,
+      "column": 0,
+      "symbol": "GetNodeDefinition",
+      "target": "37",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0e15e60427138d97d43089e92dc5b0855ab15f3c9eb7cb414325d6ba7c0eb821",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/ToonYamlSerializer.cs",
+      "line": 441,
+      "column": 0,
+      "symbol": "FormatYamlString",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a49388b5b7fe53934adb900516f88432d541dfbac6ee9146130734a6dedca279",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/ToonYamlSerializer.cs",
+      "line": 643,
+      "column": 0,
+      "symbol": "EscapeToonCsvValue",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "19d16222e04d8f3c141e8c9a14dd91afb53712c67749393edf2a9ad2adae316a",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3SyntacticAnalyzer.Enrichment.cs",
+      "line": 54,
+      "column": 0,
+      "symbol": "PopulateModuleInitReferences",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5d08cbddfc3046b66c227b60f0950c19af038770da959f5d83af82128c65f0b5",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3SyntacticAnalyzer.Enrichment.cs",
+      "line": 475,
+      "column": 0,
+      "symbol": "MapSyntacticSymbolToOntology",
+      "target": "35",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4f02832a90ef05ea3014aa67c8412102f5430b96271a01798e56d32caeb8d685",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3SyntacticAnalyzer.Enrichment.cs",
+      "line": 691,
+      "column": 0,
+      "symbol": "IsRouteOrConfigCandidate",
+      "target": "38",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "93d329626f2671dcf84a2fbd2764f41c84ac06fe6caad7939eb7b3ba57f4f451",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer1_Physical/WorkspaceFileFilter.cs",
+      "line": 449,
+      "column": 0,
+      "symbol": "KnownVendoredJsLibraries",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "bf036b98ce9233161e336996af5402a8627a4f948bce4d332cf48ac316419202",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer2_Boundaries/ProjectNodeFactory.cs",
+      "line": 222,
+      "column": 0,
+      "symbol": "GenericPackageOrModuleShortNames",
+      "target": "57",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a42066ead5100841df08d085caa0fe5c1539ed6ce05d7fc9d9b65ff92da66a0f",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/ConstantRegistry.cs",
+      "line": 51,
+      "column": 0,
+      "symbol": "TechSuffixes",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c0e6db025d5cb85972f6cf59f226000e613dee9c5dc806e482f947c1b437335f",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/ConstantRegistry.cs",
+      "line": 73,
+      "column": 0,
+      "symbol": "GenericVariableNames",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "290506920b00cfb2fd061d2657f0ced65a0d429a9bff16ac6d6a8308a3b37cb8",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer3_Syntactic/RouteDictionaryRegistry.cs",
+      "line": 95,
+      "column": 0,
+      "symbol": "_genericVariableNames",
+      "target": "47",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cb8b1d183f287184a5a52845cc00beb16db833519e0384a7ee8f6f80ee4f04a8",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Configuration/MessageBrokerConfigurationDescriptor.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "IgnoredInfraKeys",
+      "target": "29",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "27cb1222354a03b54e616f04772da978e14cda8c756893f6204479b25368b275",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 81,
+      "column": 0,
+      "symbol": "DefaultTargetSelectorMethods",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a4f08a2eb1e104ab34debf2afcf7ab64baa7ab577c1a899969c88d9124c2c095",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 94,
+      "column": 0,
+      "symbol": "DefaultMessagingSelectorMethods",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "97ad877647674aa77c1d3f37a80c2658e73dfbeabe7763ca443dcc2343f24982",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 102,
+      "column": 0,
+      "symbol": "DefaultRouteGroupMethods",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "756af0707aa2a5fc9d1634984430536f6e6b6e63dbc67605e9ce4cdf8a5166a1",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 109,
+      "column": 0,
+      "symbol": "DefaultHttpVerbMethods",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "755baad3b26854ad4e1ae7aee3f56039cb969677c4b6c6503af962e6d4c505da",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 119,
+      "column": 0,
+      "symbol": "DefaultWriteTerminalMethods",
+      "target": "58",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cf1e9cdf380af591fded88d45e67f92b7142df2ea0a357fa61cbac9c46023995",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Extensions/Declarative/DeclarativeCallChainCombinators.cs",
+      "line": 132,
+      "column": 0,
+      "symbol": "DefaultReadTerminalMethods",
+      "target": "63",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e9b9d6db348407115f0b22f8e67c984ccdec49d07ff56672f83a8650630a5219",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 39,
+      "column": 0,
+      "symbol": "RoutingDecorators",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c823444aad26c2def23c0422473767dc8783fa88c2368d5ab022d74fb1438aea",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 47,
+      "column": 0,
+      "symbol": "ParamBindingDecorators",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2af767edef1ae40ec8fa37cb7b321d0e1200e7c619e4f561ecb0be08a2d45dcb",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 72,
+      "column": 0,
+      "symbol": "ValidationDecorators",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "062eabc332cd8ea3824af209d561529c2456277a81a0f7435d7ea18d86d6449d",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 79,
+      "column": 0,
+      "symbol": "LoggingMethodNames",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "74dbba153bd8ba4ce428752c689b449636c3ee47c56a7ef2179706b795c04e21",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 86,
+      "column": 0,
+      "symbol": "FormattingMethodNames",
+      "target": "37",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6c29c36e58dd950e0b2d8a5e4e2d69393149c6913a4ff51a2b274496c32e591a",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/CallSemanticClassifier.cs",
+      "line": 96,
+      "column": 0,
+      "symbol": "QueryBuilderMethodNames",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b2f68d693900aa041032ff2f6ac2377be30c6f43052755a3ce23e1bd9c650904",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Layers/Layer4_Semantic/Sql/NestedSqlParser.cs",
+      "line": 957,
+      "column": 0,
+      "symbol": "ExtendedSqlKeywords",
+      "target": "129",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e19196d5f8ef6df889b022813f54e1b660562bf96cc5c5e073700f18c294329b",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Services/EndpointScoringEngine.cs",
+      "line": 52,
+      "column": 0,
+      "symbol": "GenericHostPlaceholders",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "43400693771834b9b2c3857b1bd011c75a56db1820f17826aba1de339d76fbe5",
+      "file": "cli/src/Core/CodeExplorer.Core/Analysis/Services/EndpointScoringEngine.cs",
+      "line": 61,
+      "column": 0,
+      "symbol": "CommonPrefixes",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c3e3932e988b240be9c64009a78b8aa564668b36685e222e8ac2f90670b6f20a",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/CloudProviderHelper.cs",
+      "line": 28,
+      "column": 0,
+      "symbol": "KnownProviders",
+      "target": "126",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e2796b847d0139802b7e429de72beae74c6238f906920f7fa87000052b582229",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 11,
+      "column": 0,
+      "symbol": "KnownDbEnginesAndNames",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cd135aad5dffd737bfbeaf6ae586dc2b44b75f6b29e75faa37ed55f1daad7950",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 22,
+      "column": 0,
+      "symbol": "AbstractEngineNames",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "52d5e0c0a7b6b44f0bd1e96fe2cc4eca8615179cb9eb14dfe498912003ab343a",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 29,
+      "column": 0,
+      "symbol": "SystemCatalogTables",
+      "target": "48",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "abf73f6013eaae2681395f95a0d58a763cfc07829b78e301211cce5e4b7d0fb9",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 42,
+      "column": 0,
+      "symbol": "KnownTableValuedFunctions",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cc6fae285266a0ec20a972658ae8f401af4571b8ae33fab12b5b6febaf4a45d0",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 53,
+      "column": 0,
+      "symbol": "TechnicalLayerSuffixes",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e772669a050c123114e7247d62772f7c8dd1f978d8186ad4a049b2a967b8f8bc",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/ResourceNamingHelper.cs",
+      "line": 242,
+      "column": 0,
+      "symbol": "DisallowedSingleTableNames",
+      "target": "25",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "58a01ba048fb72c3d31a480e966dc2d713af8b3f69dc7f4aef4ee3f4aab6d8e3",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/WorkspaceConventions.cs",
+      "line": 117,
+      "column": 0,
+      "symbol": "GenericFolderRoots",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d64f3e1b48ed0bc7efcb946e871f28aac4f8c4dca19c7c8e80e4da0608991e18",
+      "file": "cli/src/Core/CodeExplorer.Core/Common/WorkspaceSettings.cs",
+      "line": 29,
+      "column": 0,
+      "symbol": "DefaultExcludedDirectories",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "2cf95c04ffa4e98eab9fefa87308a9851825c16f86b0c737c61dd55d883793f5",
+      "file": "cli/src/Core/CodeExplorer.Core/Conventions/Services/NetworkEntityValidator.cs",
+      "line": 17,
+      "column": 0,
+      "symbol": "GenericUrlVariableStems",
+      "target": "49",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "615861bf3556aa6d3cc91a0a1100d9df858dfdfeb7b4f8c91e7220306682da0e",
+      "file": "cli/src/Core/CodeExplorer.Core/Parser/Detectors/WorkspaceDetectorLoader.cs",
+      "line": 27,
+      "column": 0,
+      "symbol": "AliasToCanonical",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "abf07c14048b373f2da0ddd307bd89a9c6b789062bb543b597a74f64d96c1684",
+      "file": "cli/src/Core/CodeExplorer.Core/Semantics/ConstantValueClassifier.cs",
+      "line": 39,
+      "column": 0,
+      "symbol": "ConnStrIndicators",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4a19ecf561608a5f34529ce60e82996b512c23f4c7ad15b2ce110bc222a67885",
+      "file": "cli/src/Core/CodeExplorer.Core/Semantics/PlatformParameterCatalog.cs",
+      "line": 42,
+      "column": 0,
+      "symbol": "MethodRegistry",
+      "target": "131",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "415487d7048249c86c9d4e0bf600e5272bcb71e08456a6a4133f43c529cca250",
+      "file": "cli/src/Core/CodeExplorer.Core/Semantics/PlatformParameterCatalog.cs",
+      "line": 203,
+      "column": 0,
+      "symbol": "UnambiguousObjectPropertyRoles",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "268ca27aa3cdc20e1fc95b6f9b245da161a2783bf8a7b2e4257adf0bb18538a6",
+      "file": "cli/src/Parsers/CodeExplorer.Parsers.Shared/ConfigurationFileParsers.cs",
+      "line": 181,
+      "column": 0,
+      "symbol": "ExcludedYaml",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "26d2caabcc125f9e98061af6bd59cccfcc22bb43f59baf5db86eb9edf17f58bb",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer1_Physical/UnifiedWorkspaceScanPlan.cs",
+      "line": 279,
+      "column": 0,
+      "symbol": "CandidateTriggerFileNames",
+      "target": "48",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "01653f8c69510d9bb10a1fdf137ccdc0b4c9e6f5aa6906cfdacaf8b209db02c4",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer1_Physical/UnifiedWorkspaceScanPlan.cs",
+      "line": 295,
+      "column": 0,
+      "symbol": "CandidateTriggerExtensions",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6f82ec436e76fcfeca0ac96904cd1249f1d666059f4ea71147e787da88347fb7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer2_Boundaries/SourcelessManifestDetector.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "SourceCodeExtensions",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "3c1bb943d6239e25c29461e4c15649fb378b3a15e5e45e3c056599ee6b210cd4",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3FileSignalEnricher.cs",
+      "line": 166,
+      "column": 0,
+      "symbol": "StandardSqlClientMethodNames",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "f1fae6cb5a600fdc931987ad1f716b4276c76ea2fe5bcc1168e3db86dff65b29",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3FileSignalEnricher.cs",
+      "line": 196,
+      "column": 0,
+      "symbol": "NonSchemaQualifiers",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "49a8620be786070b0506300e5e27a126e73fe030a02c571cff16514f227304f7",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3IncludePathResolver.cs",
+      "line": 20,
+      "column": 0,
+      "symbol": "CandidateSuffixExtensions",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4d521a0bd14679db29558ca40e6824de8d3be85bd43b3e5c90881b9a6fbf0db5",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3LoopComplexityClassifier.cs",
+      "line": 53,
+      "column": 0,
+      "symbol": "UnpartitionedLookupSuffixes",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "416d00e5db521f95105b9bc585a01c0eced8f9082d9dcb1aa8411e0103f3c91e",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer3_Syntactic/Layer3LoopComplexityClassifier.cs",
+      "line": 101,
+      "column": 0,
+      "symbol": "PredicateLinearScanMethods",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "fe0362538052ecf5c1cd23e6792af8893cd29cef02403d02979d6554218ff192",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer4_Semantic/Analyzers/ResourceSemanticAnalyzer.cs",
+      "line": 747,
+      "column": 0,
+      "symbol": "TechnicalLayerSuffixes",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "de119cbf67202d12739a62062236ca9c225c7e738f914d469e31a78a81992f7d",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/CacheLineageEnricher.cs",
+      "line": 35,
+      "column": 0,
+      "symbol": "KnownCacheReceiverNames",
+      "target": "18",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a5ee26f6b92fbe423909a83ca9898ae9093ac47e86588ea3f7e932510976f280",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/CacheLineageEnricher.cs",
+      "line": 42,
+      "column": 0,
+      "symbol": "ReadOnlyCacheMethods",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7e12e36702c02cf214e1322a5b1c4c3d2706b3e8fe5686eb706cb630cc121421",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/CacheLineageEnricher.cs",
+      "line": 54,
+      "column": 0,
+      "symbol": "WriteCacheMethods",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "d3e9bbca04e400b12b6418144dde169c0fe40721863c0dbe1d552b8fbeb65a60",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/CacheLineageEnricher.cs",
+      "line": 60,
+      "column": 0,
+      "symbol": "InvalidateCacheMethods",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "15b971adee383d821c92d2d154a5d09c5f75e2a2ac635b7850c5fb0a0e4bb7e3",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/CqrsMessageEnricher.cs",
+      "line": 58,
+      "column": 0,
+      "symbol": "IgnoredParameterTypes",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "71a0560a139d221f0456e807ea90d644ddcb9e0b073317349bcdf51499f4822b",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/DataSensitivityEnricher.cs",
+      "line": 10,
+      "column": 0,
+      "symbol": "SecretWords",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "943c95fffb70d190c3d1d2ec673eed031762633773111a5e285f0fdeec430bd3",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/DataSensitivityEnricher.cs",
+      "line": 31,
+      "column": 0,
+      "symbol": "ColumnPiiWords",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0f242586c2e2b22f428c020d99ced5f200cc670cd2f98f0645150be7feae4a37",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.Helpers.cs",
+      "line": 54,
+      "column": 0,
+      "symbol": "GenericHostOrEnvNames",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "138588ff0012241d2aaa184cd2d401dbaedf8869540d3c5494e665d768657ecb",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.ParallelRefs.cs",
+      "line": 280,
+      "column": 0,
+      "symbol": "MediatorDispatchMethodNames",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b49f9f5bb054f67b225eb0b059a260a92f0f6de56275324add2507a576d66206",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5GlobalAnalyzer.ParallelRefs.cs",
+      "line": 293,
+      "column": 0,
+      "symbol": "NonMediatorReceiverNames",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "6df41fa58d032d7238c4549de1e49f9d93dc5f4929b8dd482a1ba2cc37dbab53",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5ImportCandidateResolver.cs",
+      "line": 17,
+      "column": 0,
+      "symbol": "CandidateFileSuffixes",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "15c845a9bb4456b6d2556de6e002bc58f936dc00fd209fdff85cbabf46ccbaac",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5RuntimeCallBinder.cs",
+      "line": 25,
+      "column": 0,
+      "symbol": "GenericSingleRouteSegments",
+      "target": "38",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5288b4ab1c6ad8e8ab082a7d28574612ae8faa6089641045239999df0f17cc39",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/Layer5RuntimeCallBinder.cs",
+      "line": 34,
+      "column": 0,
+      "symbol": "AmbiguousBareHostStems",
+      "target": "50",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "69c91d4775dff12685621278aaa9069e6c3500ea1ee8231b7feeb320220a9473",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 7,
+      "column": 0,
+      "symbol": "KnownDbEnginesAndNames",
+      "target": "40",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "9d9ef5d3611809323f35cc98fc0028fe052adebc6655767827df11230872f029",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 18,
+      "column": 0,
+      "symbol": "AbstractEngineNames",
+      "target": "27",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "76df420dc48ac83686f40947d3ee1954eee79ebe8a3076ae944ff738c0a83bb6",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 28,
+      "column": 0,
+      "symbol": "SystemCatalogTables",
+      "target": "34",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "074c3d46eb9b141f17413e4452cc84191a1aea0ab2e04c3d153a21acf70b0981",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/PostIndexAnalyzer.DatabaseConsolidation.cs",
+      "line": 38,
+      "column": 0,
+      "symbol": "KnownTableValuedFunctions",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7de8fe43732425999f7f1c279b5b180753c7b80da40670c0c925872ec9dbc16b",
+      "file": "cli/src/Core/CodeExplorer.Indexing/Analysis/Layers/Layer5_Global/TransactionBoundaryEnricher.cs",
+      "line": 37,
+      "column": 0,
+      "symbol": "ContextualTxReceivers",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "581f4c80f5ede9f6dba4b1c753e82b7c12b8aa242b4a29515188f548701c522a",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 19,
+      "column": 0,
+      "symbol": "IngressNames",
+      "target": "23",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "4d1a1456502b71cf3e53f3bc64cfeb7a5af8f17457c0ec9731f41b9022385da5",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 20,
+      "column": 0,
+      "symbol": "ApplicationNames",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "14be3df15acc461d926203a1234243b528816cb5ec0f46069e780008a91e82bc",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 21,
+      "column": 0,
+      "symbol": "CoreNames",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "7cab45f5b5819c65686390941ed37f19a5ae72182d97e0f5a6946e6be5c6da10",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 22,
+      "column": 0,
+      "symbol": "DataNames",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a8e873933df8bfc5f6e21755ebd50d392204a374cc4017629c9ad2da00815674",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapClassifier.cs",
+      "line": 23,
+      "column": 0,
+      "symbol": "FoundationNames",
+      "target": "20",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "29f26957bc2f8aa0c360dddb46e04304ae3af7113c8482d9220789810c4abdbc",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapPartitioner.cs",
+      "line": 36,
+      "column": 0,
+      "symbol": "NonCodeExtensions",
+      "target": "24",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "405c63c59de77d0469d7ecbcfb6fc8370b897bb083cf29f791a3cf5091238eb2",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/ProjectMap/ProjectMapPartitioner.cs",
+      "line": 52,
+      "column": 0,
+      "symbol": "BuildToolScriptFileNames",
+      "target": "51",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0cce9be92ddc937f4deb7abd77b75a751fe3acd758e48eee93d876690d6940b7",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EvidenceScope.cs",
+      "line": 15,
+      "column": 0,
+      "symbol": "ManifestExtensions",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "db6c1825f1faabfe8b313302f25f0377162120e97deeb2bc92af598e8d618911",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.EvidenceScope.cs",
+      "line": 94,
+      "column": 0,
+      "symbol": "KnownEntityIdPrefixes",
+      "target": "22",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "de937637ccf02c1ddb301f3671d501d0b5b85324e39a971e5e4b23e4b9b316b1",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/ArchitectureViewEngine.OntologyServices.cs",
+      "line": 129,
+      "column": 0,
+      "symbol": "FallbackEmptySchemaJson",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "de9b65d364f3e74ce22a26db37e675e469dd374e95b2e43d1697999f4bde3641",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 93,
+      "column": 0,
+      "symbol": "KeyKindsToReport",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a5f0973496047d43b7cd24778a105aedfb9160be0698a5e697704c7b9a8a6fbb",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 100,
+      "column": 0,
+      "symbol": "IgnoredDirectories",
+      "target": "26",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "0a3184734f89ca2b4b0188c7991d4835ff59739ba4b96df760f8238e3d3decfb",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 108,
+      "column": 0,
+      "symbol": "IgnoredNonCodeExtensions",
+      "target": "126",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "5d146aed3bf7355521d71169b7ab3b5a9798caa70537f9bb3a9591a4277f6ab4",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 125,
+      "column": 0,
+      "symbol": "KnownHandledXmlRoots",
+      "target": "30",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c6bae732cf2634fe91315ef9f7aa80fc644227c7576fbcc42f3a19ee08de5451",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 140,
+      "column": 0,
+      "symbol": "FrameworkHintKeywords",
+      "target": "198",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e27ce2789863f9e2550b75366ee2d1e7ef312e2ae645af28c6949502027d6519",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 243,
+      "column": 0,
+      "symbol": "WebPackageHints",
+      "target": "31",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "8ab4d82caabc1ddd342e9c25f5baaca99943227971648cfb13afa76a86251414",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 251,
+      "column": 0,
+      "symbol": "DbPackageHints",
+      "target": "28",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "b5f8462b3790322d7dd38f8ec12db72155abe2e001a453950d6a51d167dca1b0",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Services/WorkspaceDoctorService.cs",
+      "line": 259,
+      "column": 0,
+      "symbol": "MessagingPackageHints",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c9c2ba5c5dd4e6168502d9f1bd773330bf208172d9196c43ee9934159de747ab",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Subgraph/WorkspaceCoarsener.cs",
+      "line": 31,
+      "column": 0,
+      "symbol": "LayerSliceSuffixes",
+      "target": "17",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "63d77619274bc9a0a4a5268c9db4a1c5bf767c0c3fbbe9aea11bd6530fba3b49",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Subgraph/WorkspaceCoarsener.cs",
+      "line": 81,
+      "column": 0,
+      "symbol": "MonorepoBucketFolders",
+      "target": "21",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "083d66b25d17bc9741c79e30180915e206c97fe9f68275dd9b0edbd0e897761c",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Subgraph/WorkspaceCoarsener.cs",
+      "line": 94,
+      "column": 0,
+      "symbol": "GenericUnqualifiedTableNames",
+      "target": "32",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "cc1329fabdddc18db48d5d79ff189800bf4ae9af68c8283c4bfb257d8f386391",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Subgraph/WorkspaceSubgraphService.Clustering.cs",
+      "line": 14,
+      "column": 0,
+      "symbol": "ConnectorStemKeywords",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "e3b6c478b4455290e8fa6eb075c2fa7da9f4916ab7d1084df1deb029dfc11f75",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Analysis/Subgraph/WorkspaceSubgraphService.cs",
+      "line": 20,
+      "column": 0,
+      "symbol": "StopDomainTokens",
+      "target": "19",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "ee66a110bc0cbb4900dfd566917154ae717e8c9c7821aaff1966b0277f69b6ed",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpContextPackBuilder.cs",
+      "line": 96,
+      "column": 0,
+      "symbol": "StopWords",
+      "target": "64",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "c57f2d1d3b8696d9922b25d32a5ed1b56921104f34d5e45f99f7cda171ae515b",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpContextPackBuilder.cs",
+      "line": 106,
+      "column": 0,
+      "symbol": "ActionVerbs",
+      "target": "16",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "a930322d508074274e8c545e5977f5ab00953b453d63f6fc7c28c408dd9a575f",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/McpLineageFormatter.cs",
+      "line": 119,
+      "column": 0,
+      "symbol": "BuildDevNames",
+      "target": "15",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    },
+    {
+      "fingerprint": "1b4e5624974375ce18fa4e69b30adba65f527a80df7c78b699bc5be4d8fbacbe",
+      "file": "cli/src/Core/CodeExplorer.Analysis/Mcp/Queries.cs",
+      "line": 50,
+      "column": 0,
+      "symbol": "KnownMetadata",
+      "target": "56",
+      "acknowledgedAt": "2026-12-06T20:01:11.6966777+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-06 20:01:11"
+    }
+  ]
+}

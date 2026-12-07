@@ -64,6 +64,8 @@ internal static class Layer3ScopeTreeEnricher
         ProjectEntityKind? projectKind,
         string? projectName)
     {
+        Layer3LiteralMetricsEnricher.EnrichMembersWithStringLiteralCounts(doc.RootNode, fileNode);
+
         if (functionsByLineAndName.Count == 0) return;
 
         var enriched = new HashSet<FunctionNode>(ReferenceEqualityComparer.Instance);
@@ -123,6 +125,8 @@ internal static class Layer3ScopeTreeEnricher
         public int LoopAwaitCount;
         public int LoopLinearScanCount;
         public bool HasUnpartitionedLoop;
+        public int StringLiteralCount;
+        public int StringMatchArms;
         public HashSet<string>? LocalListVars;
         public HashSet<string>? PartitionedVars;
     }
@@ -190,6 +194,8 @@ internal static class Layer3ScopeTreeEnricher
         fnNode.HasUnpartitionedLoop = acc.HasUnpartitionedLoop;
         fnNode.CallerLoopDepth = 0;
         fnNode.TransitiveLoopDepth = acc.MaxEffectiveLoopDepth;
+        if (acc.StringLiteralCount > 0) fnNode.StringLiteralCount = acc.StringLiteralCount;
+        if (acc.StringMatchArms > 0) fnNode.StringMatchArms = acc.StringMatchArms;
     }
 
     private static void WalkSyntaxSubtree(
@@ -214,6 +220,11 @@ internal static class Layer3ScopeTreeEnricher
             {
                 // Nested local function or type has its own FunctionNode / TypeNode
                 continue;
+            }
+
+            if (child is LiteralExprSyntax { LiteralKind: LiteralSyntaxKind.String or LiteralSyntaxKind.RawString })
+            {
+                acc.StringLiteralCount++;
             }
 
             if (child is UnaryExprSyntax { IsAwait: true })
@@ -624,6 +635,10 @@ internal static class Layer3ScopeTreeEnricher
                 case ControlFlowKind.Switch:
                     if (depth > acc.MaxNestingDepth) acc.MaxNestingDepth = depth;
                     var branchPts = cf.Kind == ControlFlowKind.Switch ? CountSwitchArms(cf) : 1;
+                    if (cf.Kind == ControlFlowKind.Switch)
+                    {
+                        acc.StringMatchArms += Layer3LiteralMetricsEnricher.CountStringSwitchPatterns(cf);
+                    }
                     acc.TotalBranchPoints += branchPts;
                     acc.CognitiveComplexity += depth;
                     scopeNode = CreateScopeNodeForAst(
