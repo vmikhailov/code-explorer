@@ -22,11 +22,8 @@ docs/                                         # Technical Architecture & Referen
 │
 ├── architecture/                             # Core Technical Architecture & Foundations
 │   ├── ontology-model.md                     # 5-Layer Decoupled Graph Ontology Specification
-│   ├── ingestion-pipeline.md                 # 5-Stage Streaming Ingestion Pipeline & SQLite v7 Persistence
-│   ├── query-engine.md                       # SQLite Graph Database & Cypher-to-SQL Compiler
-│   ├── uast-structure.md                     # Canonical UAST Node Hierarchy & Dataflow Reference
-│   ├── fractal-orthogonal-invariant-matrix.md# Fractal Orthogonal Invariant Matrix (FOIM 5x4) Specification
-│   └── vscode-extension.md                   # Interactive VS Code Extension Architecture
+│   ├── parser-architecture.md                # UAST-Only Parser Boundary, Trait Contract & Migration Standard
+│   └── fractal-orthogonal-invariant-matrix.md# Fractal Orthogonal Invariant Matrix (FOIM 5x4) Specification
 │
 ├── roadmap/                                  # Product & Engineering Priorities
 │   └── README.md                             # Master Product & Engineering Roadmap (Single Source of Truth)
@@ -76,11 +73,8 @@ docs/                                         # Technical Architecture & Referen
 | [**`ontology.md`**](ontology.md) | Reference | **Live (Generated)** | Auto-generated dictionary of all 50 node types, 64 relationships, properties, and URN schemes. |
 | [**`roadmap/README.md`**](roadmap/README.md) | Roadmap | **Active Master** | Master priority-ordered roadmap (`P1` Visualizations -> `P2` Subgraph Cut -> `P3` Web/CI -> `P4` Enterprise). |
 | [**`architecture/ontology-model.md`**](architecture/ontology-model.md) | Architecture | **Active Standard** | 5-layer decoupled graph ontology (Physical, Project, Syntactic, Semantic, Logical). |
-| [**`architecture/ingestion-pipeline.md`**](architecture/ingestion-pipeline.md) | Architecture | **Active Standard** | Streaming ingestion pipeline (`WorkspaceIndexer`), Tree-sitter/Superpower parsers, and bulk SQLite writer. |
-| [**`architecture/query-engine.md`**](architecture/query-engine.md) | Architecture | **Active Standard** | SQLite v7 schema (`nodes`, `edges`), read connection pool, and OpenCypher-to-SQL compiler. |
-| [**`architecture/uast-structure.md`**](architecture/uast-structure.md) | Architecture | **Active Standard** | Canonical UAST node hierarchy, execution context flags, and intra-procedural dataflow summaries. |
+| [**`architecture/parser-architecture.md`**](architecture/parser-architecture.md) | Architecture | **Active Standard** | UAST-only parser output contract (`Any Frontend Inside -> Only UAST Outside`), trait boundary, and migration playbook. |
 | [**`architecture/fractal-orthogonal-invariant-matrix.md`**](architecture/fractal-orthogonal-invariant-matrix.md) | Architecture | **Active Standard** | Formal FOIM $5 \times 4$ matrix governing Semantic Invariant Gates across scopes and dimensions. |
-| [**`architecture/vscode-extension.md`**](architecture/vscode-extension.md) | Architecture | **Active Standard** | VS Code extension host supervision, RPC broker, and Webview graph architecture. |
 | [**`proposals/vscode-extension-architecture-v2-proposal.md`**](proposals/vscode-extension-architecture-v2-proposal.md) | Proposal (`P1`) | **In Progress** | Unified diagram session core, renderer adapters, and canonical `System · Modules · Code · Data · Gates` views. |
 | [**`proposals/layered-ontology-and-flow-visualization-proposal.md`**](proposals/layered-ontology-and-flow-visualization-proposal.md) | Proposal (`P1`) | **Active Proposal** | Directional layered `Project Flow`, horizontal `ArchLayer` containers, and diagnostic lenses. |
 | [**`proposals/web-graph-snapshot-and-live-explorer-proposal.md`**](proposals/web-graph-snapshot-and-live-explorer-proposal.md) | Proposal (`P3`) | **Active Proposal** | `ce export --web` compact JSON contract and zero-install browser explorer (`code-explorer.app/demo`). |

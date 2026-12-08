@@ -1,0 +1,252 @@
+use ce_uast::{NodeId, TextSpan, UastArena};
+
+use crate::error::ParseResult;
+use crate::registry::ParserRegistry;
+
+/// Maximum recursion depth for composite/embedded parsers (e.g. Razor `@code`, SFC `<script>`,
+/// Markdown fenced blocks) invoking sibling parsers through [`ParseContext::registry`].
+pub const MAX_EMBED_DEPTH: u8 = 4;
+
+/// Strongly-typed parser identifier exported as `pub const ID: ParserId` by every [`FileParser`]
+/// and [`ProjectParser`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ParserId(pub &'static str);
+
+impl ParserId {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for ParserId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Zero-copy, I/O-free context passed into [`FileParser::parse_to_uast`] and
+/// [`ProjectParser::parse_manifest_to_uast`].
+#[derive(Clone, Copy)]
+pub struct ParseContext<'a> {
+    /// Forward-slash normalized relative path within the workspace (e.g. `"src/Program.cs"`).
+    pub file_path: &'a str,
+    /// Full UTF-8 source text of the file or manifest.
+    pub source: &'a str,
+    /// Optional owning project name (Layer 2).
+    pub project_name: Option<&'a str>,
+    /// True when the owning project was classified as a test suite by Layer 2.
+    pub is_test_project: bool,
+    /// Current nesting depth for composite/embedded parsing (guarded by [`MAX_EMBED_DEPTH`]).
+    pub embed_depth: u8,
+    /// Optional read-only registry handle for lazy cross-platform embedded parsing.
+    pub registry: Option<&'a ParserRegistry>,
+}
+
+impl<'a> ParseContext<'a> {
+    #[inline]
+    pub const fn new(file_path: &'a str, source: &'a str) -> Self {
+        Self {
+            file_path,
+            source,
+            project_name: None,
+            is_test_project: false,
+            embed_depth: 0,
+            registry: None,
+        }
+    }
+
+    #[inline]
+    pub const fn with_project_name(mut self, project_name: &'a str) -> Self {
+        self.project_name = Some(project_name);
+        self
+    }
+
+    #[inline]
+    pub const fn with_test_project(mut self, is_test_project: bool) -> Self {
+        self.is_test_project = is_test_project;
+        self
+    }
+
+    #[inline]
+    pub const fn with_registry(mut self, registry: &'a ParserRegistry) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
+    /// Creates a child context for parsing an embedded block (incrementing `embed_depth`).
+    /// Returns `None` if `MAX_EMBED_DEPTH` would be exceeded.
+    #[inline]
+    pub const fn child_embedded(&self, source: &'a str) -> Option<Self> {
+        if self.embed_depth >= MAX_EMBED_DEPTH {
+            return None;
+        }
+        Some(Self {
+            file_path: self.file_path,
+            source,
+            project_name: self.project_name,
+            is_test_project: self.is_test_project,
+            embed_depth: self.embed_depth + 1,
+            registry: self.registry,
+        })
+    }
+
+    /// Extracts the file basename from `self.file_path`.
+    #[inline]
+    pub fn file_name(&self) -> &'a str {
+        self.file_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(self.file_path)
+    }
+
+    /// Extracts the file stem (filename without final extension).
+    #[inline]
+    pub fn file_stem(&self) -> &'a str {
+        let fname = self.file_name();
+        fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname)
+    }
+}
+
+/// Pure, stateless single-file parser: `1 file (&str) -> ParseResult<(UastArena, NodeId)>`.
+///
+/// Must perform zero disk I/O (`std::fs`) and drop all raw frontend ASTs before returning.
+pub trait FileParser: Send + Sync {
+    /// Strongly-typed canonical identifier (e.g. `ParserId("csharp")`).
+    fn id(&self) -> ParserId;
+
+    /// Supported lowercase file extensions without leading dot (e.g. `&["cs"]`).
+    fn extensions(&self) -> &'static [&'static str];
+
+    /// Optional exact filenames matched case-insensitively (e.g. `&["Dockerfile", "Makefile"]`).
+    fn filenames(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Optional custom relative-path matcher for files not disambiguated by extension alone.
+    fn matches_path(&self, _rel_path: &str) -> bool {
+        false
+    }
+
+    /// Returns `true` when `rel_path` is a test file according to this language's conventions.
+    fn is_test_file(&self, rel_path: &str) -> bool {
+        is_test_file_path(rel_path)
+    }
+
+    /// Returns `true` when `rel_path` is a generated/minified artifact that should be skipped.
+    fn should_skip_file(&self, _rel_path: &str) -> bool {
+        false
+    }
+
+    /// Runtime language family identifier (`0` = unknown/infra; `1` = JS/TS, `2` = Python,
+    /// `3` = Go, `4` = .NET, `5` = JVM, `6` = Rust, `7` = PHP, ...).
+    fn runtime_family(&self) -> u8 {
+        0
+    }
+
+    /// The sole parsing method: lowers `ctx.source` into a canonical `(UastArena, NodeId)`.
+    /// Syntax errors MUST produce a best-effort partial `UastArena`; return `Err` only on fatal failures.
+    fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)>;
+}
+
+/// Pure, stateless project/workspace manifest parser + declarative collection of preferred
+/// [`FileParser`] IDs.
+///
+/// Must perform zero disk I/O (`std::fs`) and never walk directories.
+pub trait ProjectParser: Send + Sync {
+    /// Strongly-typed manifest parser identifier (e.g. `ParserId("dotnet.csproj")`).
+    fn id(&self) -> ParserId;
+
+    /// Ecosystem label (e.g. `"dotnet"`, `"js"`, `"rust"`, `"jvm"`).
+    fn ecosystem(&self) -> &'static str;
+
+    /// Glob/filename patterns identifying manifests handled by this parser
+    /// (e.g. `&["*.csproj", "*.fsproj", "*.vbproj", "Directory.Build.props", "Directory.Packages.props"]`).
+    fn manifest_patterns(&self) -> &'static [&'static str];
+
+    /// Returns `true` for aggregator / workspace manifests (e.g. `.sln`, `.slnx`, `go.work`,
+    /// `pnpm-workspace.yaml`) that link projects without directly owning child project files.
+    fn is_aggregator_manifest(&self, _file_name: &str) -> bool {
+        false
+    }
+
+    /// Returns `true` for platform config files owned by projects of this ecosystem
+    /// (e.g. `appsettings.json`, `web.config`, `wrangler.toml`).
+    fn is_config_file(&self, _file_name: &str) -> bool {
+        false
+    }
+
+    /// Build output / vendor directories to skip under projects of this ecosystem.
+    fn ignore_dirs(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Declarative collection of file parsers preferred for files owned by projects of this kind.
+    fn preferred_parsers(&self) -> &'static [ParserId];
+
+    /// Parses a single manifest file into canonical project/workspace UAST nodes (zero `std::fs`).
+    fn parse_manifest_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)>;
+}
+
+/// Entry point implemented once per platform crate (`parsers/<platform>/src/lib.rs`).
+pub trait PlatformPlugin {
+    fn name(&self) -> &'static str;
+    fn register(&self, registry: &mut ParserRegistry);
+}
+
+/// Generic test-directory check shared across language parsers.
+pub fn is_generic_test_dir(rel_path: &str) -> bool {
+    for seg in rel_path.split(['/', '\\']) {
+        let low = seg.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "test" | "tests" | "__tests__" | "spec" | "specs" | "testutils" | "testing"
+        ) || low.ends_with(".tests")
+            || low.ends_with(".test")
+            || low.ends_with("_tests")
+            || low.ends_with("-tests")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Generic test-file path check (directory segments + common filename suffixes).
+pub fn is_test_file_path(rel_path: &str) -> bool {
+    if is_generic_test_dir(rel_path) {
+        return true;
+    }
+    let fname = rel_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(rel_path)
+        .to_ascii_lowercase();
+    fname.contains(".test.")
+        || fname.contains(".spec.")
+        || fname.starts_with("test_")
+        || fname.ends_with("_test.go")
+        || fname.ends_with("_test.rs")
+        || fname.ends_with("_test.py")
+        || fname.ends_with("tests.cs")
+        || fname.ends_with("test.cs")
+}
+
+/// Computes the UTF-8 byte offset of `child` inside `parent` (`child` must be a subslice of `parent`).
+#[inline]
+pub fn subslice_offset(parent: &str, child: &str) -> usize {
+    (child.as_ptr() as usize).saturating_sub(parent.as_ptr() as usize)
+}
+
+/// Constructs a single-line `TextSpan` from byte offsets and 0-based line number.
+#[inline]
+pub fn line_span(start_byte: usize, end_byte: usize, line_0based: u32) -> TextSpan {
+    TextSpan {
+        start_byte: start_byte as u32,
+        end_byte: end_byte as u32,
+        start_line: line_0based,
+        start_col: 0,
+        end_line: line_0based,
+        end_col: end_byte.saturating_sub(start_byte) as u32,
+    }
+}

@@ -1,0 +1,213 @@
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+
+use crate::traits::{FileParser, ParserId, PlatformPlugin, ProjectParser};
+
+/// Central syntax-layer registry holding all registered [`FileParser`]s and [`ProjectParser`]s.
+///
+/// Supports:
+/// - O(1) lookup by [`ParserId`], extension, or exact filename,
+/// - `parsers_for_project` resolution of [`ProjectParser::preferred_parsers`],
+/// - 3-tier file parser dispatch (§3.5 of `docs/architecture/parser-architecture.md`):
+///   1. Project's `preferred_parsers()`,
+///   2. Shared `common` + `infra` parsers,
+///   3. Global registry fallback.
+#[derive(Default)]
+pub struct ParserRegistry {
+    file_parsers: Vec<Arc<dyn FileParser>>,
+    by_id: FxHashMap<ParserId, usize>,
+    by_extension: FxHashMap<String, usize>,
+    by_filename: FxHashMap<String, usize>,
+    shared_ids: Vec<ParserId>,
+    project_parsers: Vec<Arc<dyn ProjectParser>>,
+    project_by_id: FxHashMap<ParserId, usize>,
+}
+
+impl ParserRegistry {
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a [`PlatformPlugin`] (shared, infra, or platform crate).
+    pub fn register_platform<P: PlatformPlugin>(&mut self, plugin: &P) -> &mut Self {
+        plugin.register(self);
+        self
+    }
+
+    /// Registers a concrete [`FileParser`].
+    pub fn register_file_parser<P: FileParser + 'static>(&mut self, parser: P) -> &mut Self {
+        self.register_file_parser_arc(Arc::new(parser), false)
+    }
+
+    /// Registers a shared (`common` / `infra`) [`FileParser`] included in Tier-2 dispatch.
+    pub fn register_shared_file_parser<P: FileParser + 'static>(&mut self, parser: P) -> &mut Self {
+        self.register_file_parser_arc(Arc::new(parser), true)
+    }
+
+    pub fn register_file_parser_arc(
+        &mut self,
+        parser: Arc<dyn FileParser>,
+        is_shared: bool,
+    ) -> &mut Self {
+        let id = parser.id();
+        let idx = self.file_parsers.len();
+        self.by_id.insert(id, idx);
+        for &ext in parser.extensions() {
+            let clean = ext.trim_start_matches('.').to_ascii_lowercase();
+            self.by_extension.insert(clean, idx);
+        }
+        for &fname in parser.filenames() {
+            self.by_filename.insert(fname.to_ascii_lowercase(), idx);
+        }
+        if is_shared {
+            self.shared_ids.push(id);
+        }
+        self.file_parsers.push(parser);
+        self
+    }
+
+    /// Registers a concrete [`ProjectParser`].
+    pub fn register_project_parser<P: ProjectParser + 'static>(&mut self, parser: P) -> &mut Self {
+        let id = parser.id();
+        let idx = self.project_parsers.len();
+        self.project_by_id.insert(id, idx);
+        self.project_parsers.push(Arc::new(parser));
+        self
+    }
+
+    #[inline]
+    pub fn get_file_parser(&self, id: ParserId) -> Option<&Arc<dyn FileParser>> {
+        self.by_id.get(&id).map(|&i| &self.file_parsers[i])
+    }
+
+    #[inline]
+    pub fn get_project_parser(&self, id: ParserId) -> Option<&Arc<dyn ProjectParser>> {
+        self.project_by_id
+            .get(&id)
+            .map(|&i| &self.project_parsers[i])
+    }
+
+    #[inline]
+    pub fn all_file_parsers(&self) -> &[Arc<dyn FileParser>] {
+        &self.file_parsers
+    }
+
+    #[inline]
+    pub fn all_project_parsers(&self) -> &[Arc<dyn ProjectParser>] {
+        &self.project_parsers
+    }
+
+    /// Resolves `project.preferred_parsers()` into references to registered [`FileParser`]s
+    /// with zero duplicate `Arc` instantiation.
+    pub fn parsers_for_project<'a>(
+        &'a self,
+        project: &dyn ProjectParser,
+    ) -> Vec<&'a Arc<dyn FileParser>> {
+        project
+            .preferred_parsers()
+            .iter()
+            .filter_map(|&id| self.get_file_parser(id))
+            .collect()
+    }
+
+    /// Matches a manifest file path against registered [`ProjectParser::manifest_patterns`].
+    pub fn match_manifest_parser(&self, rel_path: &str) -> Option<&Arc<dyn ProjectParser>> {
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        for pp in &self.project_parsers {
+            for &pat in pp.manifest_patterns() {
+                if match_manifest_pattern(fname, pat) {
+                    return Some(pp);
+                }
+            }
+        }
+        None
+    }
+
+    /// Looks up a [`FileParser`] by file extension (case-insensitive, with or without leading `.`).
+    pub fn get_by_extension(&self, ext: &str) -> Option<&Arc<dyn FileParser>> {
+        let clean = ext.trim_start_matches('.').to_ascii_lowercase();
+        self.by_extension.get(&clean).map(|&i| &self.file_parsers[i])
+    }
+
+    /// Global lookup by filename -> path matcher -> extension.
+    pub fn get_for_path(&self, rel_path: &str) -> Option<&Arc<dyn FileParser>> {
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        let fname_low = fname.to_ascii_lowercase();
+        if let Some(&idx) = self.by_filename.get(&fname_low) {
+            return Some(&self.file_parsers[idx]);
+        }
+        for p in &self.file_parsers {
+            if p.matches_path(rel_path) {
+                return Some(p);
+            }
+        }
+        let (_, ext) = fname.rsplit_once('.')?;
+        self.get_by_extension(ext)
+    }
+
+    /// 3-tier [`FileParser`] dispatch (§3.5 of `docs/architecture/parser-architecture.md`):
+    /// 1. `owner_project.preferred_parsers()`,
+    /// 2. Shared `common` + `infra` parsers,
+    /// 3. Global registry fallback.
+    pub fn resolve_file_parser(
+        &self,
+        rel_path: &str,
+        owner_project: Option<&dyn ProjectParser>,
+    ) -> Option<&Arc<dyn FileParser>> {
+        if let Some(proj) = owner_project {
+            for &pid in proj.preferred_parsers() {
+                if let Some(p) = self.get_file_parser(pid)
+                    && parser_matches_path(p.as_ref(), rel_path)
+                {
+                    return Some(p);
+                }
+            }
+        }
+        for &pid in &self.shared_ids {
+            if let Some(p) = self.get_file_parser(pid)
+                && parser_matches_path(p.as_ref(), rel_path)
+            {
+                return Some(p);
+            }
+        }
+        self.get_for_path(rel_path)
+    }
+}
+
+fn parser_matches_path(parser: &dyn FileParser, rel_path: &str) -> bool {
+    let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    if parser
+        .filenames()
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(fname))
+    {
+        return true;
+    }
+    if parser.matches_path(rel_path) {
+        return true;
+    }
+    if let Some((_, ext)) = fname.rsplit_once('.') {
+        return parser
+            .extensions()
+            .iter()
+            .any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext));
+    }
+    false
+}
+
+/// Case-insensitive filename pattern matcher supporting exact names, `*.ext`, and `prefix*.ext`.
+pub fn match_manifest_pattern(file_name: &str, pattern: &str) -> bool {
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        let f_len = file_name.len();
+        let s_len = suffix.len();
+        f_len >= s_len && file_name[f_len - s_len..].eq_ignore_ascii_case(suffix)
+    } else if let Some((prefix, suffix)) = pattern.split_once('*') {
+        file_name.len() >= prefix.len() + suffix.len()
+            && file_name[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && file_name[file_name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    } else {
+        file_name.eq_ignore_ascii_case(pattern)
+    }
+}

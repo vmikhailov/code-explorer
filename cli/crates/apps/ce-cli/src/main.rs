@@ -1,0 +1,1055 @@
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+mod cli;
+mod commands_extended;
+mod dx_commands;
+mod platform_wiring;
+mod workspace_init;
+
+use ce_analysis::{AnalysisService, DependencyScope, OutputFormat as AnalysisFormat, format_report};
+use ce_gates::{GateCategory, GateExecutionEngine, GateFilter};
+use ce_indexing::{ScanOptions, WorkspaceScanner};
+use ce_intent::{TaskContextRequest, get_task_context};
+use ce_parsers_shared::ParserRegistry;
+use ce_parsers_functional::register_functional_parsers;
+use ce_parsers_infra::register_workspace_infra_parsers;
+use ce_parsers_oop::register_oop_parsers;
+use ce_parsers_procedural::register_procedural_parsers;
+use ce_server::{CodeExplorerDispatcher, McpServer, resolve_workspace};
+use ce_storage::GraphStore;
+use clap::Parser;
+use cli::{
+    Cli, Command, GateCommand, GateOutputFormat, MapOutputFormat, OutputFormat, ScanOutputFormat,
+};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use workspace_init::{
+    clean_abs_path, cmd_init, find_nearest_workspace, format_local_hms, initialize_workspace,
+};
+
+fn main() -> ExitCode {
+    let args = Cli::parse();
+    if let Some(ref dd) = args.data_dir {
+        // SAFETY: invoked once on the main thread before any worker threads are spawned.
+        unsafe {
+            std::env::set_var(ce_indexing::CE_DATA_DIR_ENV, dd);
+        }
+    }
+    match run(args) {
+        Ok(code) => code,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Cli) -> Result<ExitCode, String> {
+    match args.command {
+        Command::Init { name, dir, force } => cmd_init(name.as_deref(), dir.as_deref(), force),
+        Command::Query {
+            cypher,
+            db,
+            dir,
+            list,
+            name,
+            format,
+        } => {
+            if list {
+                let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
+                let res = ce_server::handlers_extended::list_saved_queries(&paths);
+                for ce_server::ContentBlock::Text { text } in res.content {
+                    println!("{text}");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let q = if let Some(saved) = name.as_deref() {
+                let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
+                ce_server::handlers_extended::load_saved_query(&paths, saved)?
+            } else {
+                cypher.ok_or_else(|| "Provide a Cypher query, --name <saved>, or --list.".to_owned())?
+            };
+            cmd_query(&q, db.as_deref(), dir.as_deref(), format)
+        }
+        Command::Taxonomy {
+            db,
+            dir,
+            kind,
+            status,
+            format,
+        } => {
+            if status {
+                commands_extended::cmd_status(dir.as_deref(), db.as_deref())
+            } else if let Some(k) = kind.as_deref() {
+                let mut args = Map::new();
+                args.insert("kind".into(), json!(k));
+                let disp = CodeExplorerDispatcher::new(
+                    dir,
+                    db,
+                    std::sync::Arc::new(ParserRegistry::new()),
+                );
+                let res = ce_server::ToolDispatcher::call_tool(&disp, "get_taxonomy", &Value::Object(args));
+                for ce_server::ContentBlock::Text { text } in res.content {
+                    println!("{text}");
+                }
+                Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+            } else {
+                cmd_taxonomy(db.as_deref(), dir.as_deref(), format)
+            }
+        }
+        Command::Map {
+            project_pos,
+            db,
+            dir,
+            view,
+            project,
+            include_libs,
+            format,
+        } => cmd_map(
+            db.as_deref(),
+            dir.as_deref(),
+            Some(view.as_str()),
+            project.as_deref().or(project_pos.as_deref()),
+            include_libs,
+            format,
+        ),
+        Command::Deps {
+            project_pos,
+            db,
+            dir,
+            project,
+            dep_type,
+            limit,
+            format,
+        } => cmd_deps(
+            db.as_deref(),
+            dir.as_deref(),
+            project.as_deref().or(project_pos.as_deref()),
+            &dep_type,
+            limit,
+            format,
+        ),
+        Command::Find {
+            symbol,
+            db,
+            dir,
+            kind,
+            project,
+            mode,
+            limit,
+            format,
+        } => cmd_find(
+            &symbol,
+            db.as_deref(),
+            dir.as_deref(),
+            kind.as_deref(),
+            project.as_deref(),
+            Some(mode.as_str()),
+            limit,
+            format,
+        ),
+        Command::Search {
+            query,
+            db,
+            dir,
+            kind,
+            limit,
+            format,
+        } => cmd_find(
+            &query,
+            db.as_deref(),
+            dir.as_deref(),
+            kind.as_deref(),
+            None,
+            Some("hybrid"),
+            limit,
+            format,
+        ),
+        Command::Clusters {
+            cluster,
+            hub_threshold,
+            dir,
+            db,
+        } => commands_extended::cmd_clusters(
+            cluster.as_deref(),
+            hub_threshold,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Slice {
+            seeds,
+            max_units,
+            dir,
+            db,
+        } => cmd_slice(&seeds, max_units, dir.as_deref(), db.as_deref()),
+        Command::Export {
+            diagram_type,
+            format,
+            project,
+            include_libs,
+            out,
+            dir,
+            db,
+        } => dx_commands::cmd_export(
+            &diagram_type,
+            &format,
+            project.as_deref(),
+            include_libs,
+            out.as_deref(),
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Contracts {
+            service,
+            direction,
+            entry_point,
+            max_depth,
+            dir,
+            db,
+        } => commands_extended::cmd_contracts(
+            &service,
+            &direction,
+            entry_point.as_deref(),
+            max_depth,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Outline { path, dir, db } => {
+            commands_extended::cmd_outline(&path, dir.as_deref(), db.as_deref())
+        }
+        Command::Snippets { ranges, nodes, dir } => {
+            commands_extended::cmd_snippets(&ranges, nodes.as_deref(), dir.as_deref())
+        }
+        Command::Callers {
+            target,
+            method,
+            include_tests,
+            dir,
+            db,
+        } => commands_extended::cmd_callers(
+            &target,
+            method.as_deref(),
+            include_tests,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Trace {
+            start,
+            end,
+            max_depth,
+            dir,
+            db,
+        } => commands_extended::cmd_trace(&start, &end, max_depth, dir.as_deref(), db.as_deref()),
+        Command::Impact { symbol, dir, db } => {
+            commands_extended::cmd_impact(&symbol, dir.as_deref(), db.as_deref())
+        }
+        Command::Lineage { table, dir, db } => {
+            commands_extended::cmd_lineage(&table, dir.as_deref(), db.as_deref())
+        }
+        Command::Test {
+            files,
+            symbol,
+            project,
+            path_prefix,
+            coverage_status,
+            limit,
+            dir,
+            db,
+        } => commands_extended::cmd_test(
+            &files,
+            symbol.as_deref(),
+            project.as_deref(),
+            path_prefix.as_deref(),
+            coverage_status.as_deref(),
+            limit,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Status { dir, db } => commands_extended::cmd_status(dir.as_deref(), db.as_deref()),
+        Command::Clear { dir, db } => commands_extended::cmd_clear(dir.as_deref(), db.as_deref()),
+        Command::Gate { action } => match action {
+            GateCommand::Check {
+                workspace,
+                db,
+                gates_dir,
+                gate,
+                category,
+                platform,
+                include_tolerated,
+                limit,
+                group_by,
+                strict,
+                fail_on_warning,
+                max_warnings,
+                format,
+            } => cmd_gate_check(
+                workspace.as_deref(),
+                db.as_deref(),
+                gates_dir.as_deref(),
+                gate.as_deref(),
+                category.as_deref(),
+                platform.as_deref(),
+                include_tolerated,
+                limit,
+                group_by.as_deref(),
+                strict,
+                fail_on_warning,
+                max_warnings,
+                format,
+            ),
+            GateCommand::Init {
+                workspace,
+                platform,
+                force,
+            } => dx_commands::cmd_gate_init(workspace.as_deref(), platform.as_deref(), force),
+            GateCommand::Ratchet {
+                update,
+                gate,
+                workspace,
+                db,
+            } => commands_extended::cmd_gate_ratchet(
+                update,
+                gate.as_deref(),
+                workspace.as_deref(),
+                db.as_deref(),
+            ),
+            GateCommand::List {
+                workspace,
+                category,
+                platform,
+            } => commands_extended::cmd_gate_list(
+                workspace.as_deref(),
+                category.as_deref(),
+                platform.as_deref(),
+            ),
+            GateCommand::Anomalies {
+                mode,
+                project,
+                limit,
+                workspace,
+                db,
+            } => commands_extended::cmd_gate_anomalies(
+                &mode,
+                &project,
+                limit,
+                workspace.as_deref(),
+                db.as_deref(),
+            ),
+        },
+        Command::Scan {
+            path,
+            workspace,
+            output,
+            init,
+            clear,
+            profile,
+            max_layer,
+            engine,
+            watch,
+            format,
+        } => cmd_scan(
+            path.as_deref().or(workspace.as_deref()),
+            output.as_deref(),
+            init,
+            clear,
+            profile,
+            max_layer,
+            engine,
+            watch,
+            format,
+        ),
+        Command::Doctor {
+            issues,
+            gaps,
+            dir,
+            db,
+        } => dx_commands::cmd_doctor(issues, gaps, dir.as_deref(), db.as_deref()),
+        Command::Detector { action, dir } => dx_commands::cmd_detector(action, dir.as_deref()),
+        Command::Configure {
+            target,
+            scope,
+            remove,
+            dry_run,
+            dir,
+        } => dx_commands::cmd_configure(
+            target.as_deref(),
+            &scope,
+            remove,
+            dry_run,
+            dir.as_deref(),
+        ),
+        Command::Context {
+            query,
+            db,
+            project,
+            format,
+        } => cmd_context(&query, db.as_deref(), project.as_deref(), format),
+        Command::Mcp {
+            workspace,
+            db,
+            quiet: _,
+        } => {
+            let eff_ws = workspace.or_else(|| {
+                std::env::var("WORKSPACE_ROOT")
+                    .or_else(|_| std::env::var("CE_WORKSPACE"))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+            });
+            cmd_serve(eff_ws, db)
+        }
+        Command::Intent {
+            domains_only,
+            stop,
+            clear,
+            reset_errors,
+            endpoint: _,
+            model: _,
+            api_key: _,
+            dir,
+            db,
+        } => dx_commands::cmd_intent(
+            domains_only,
+            stop,
+            clear,
+            reset_errors,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
+        Command::Model { action } => dx_commands::cmd_model(action),
+        Command::Serve {
+            root,
+            port,
+            idle_timeout,
+            host,
+            quiet,
+            db,
+        } => {
+            let ws_root = match root {
+                Some(p) => p,
+                None => std::env::current_dir()
+                    .map_err(|e| format!("Failed to resolve current directory: {e}"))?,
+            };
+            let cfg = ce_http_server::HttpServerConfig {
+                host,
+                port,
+                workspace_root: ws_root,
+                db_path: db,
+                idle_timeout_secs: idle_timeout,
+                quiet,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            };
+            ce_http_server::run_http_server(cfg)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::DumpUast {
+            root,
+            manifest,
+            out,
+        } => dx_commands::cmd_dump_uast(&root, &manifest, &out),
+    }
+}
+
+fn open_store(db: Option<&Path>, workspace: Option<&Path>) -> Result<(ce_server::WorkspacePaths, GraphStore), String> {
+    let paths = resolve_workspace(db, workspace)?;
+    let store = GraphStore::open_read_only(&paths.db_path)
+        .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
+    Ok((paths, store))
+}
+
+fn print_formatted<T: Serialize>(value: &T, format: OutputFormat) -> Result<(), String> {
+    let out = match format {
+        OutputFormat::Yaml => serde_yaml::to_string(value).map_err(|e| e.to_string())?,
+        OutputFormat::Json => serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
+    };
+    print!("{out}");
+    if !out.ends_with('\n') {
+        println!();
+    }
+    Ok(())
+}
+
+fn to_analysis_format(format: OutputFormat) -> AnalysisFormat {
+    match format {
+        OutputFormat::Yaml => AnalysisFormat::Yaml,
+        OutputFormat::Json => AnalysisFormat::Json,
+    }
+}
+
+fn cmd_query(
+    cypher: &str,
+    db: Option<&Path>,
+    dir: Option<&Path>,
+    format: OutputFormat,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let params = BTreeMap::new();
+    let res = store
+        .execute_cypher(cypher, &params)
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<Map<String, Value>> = res
+        .rows
+        .iter()
+        .map(|row| {
+            let mut m = Map::with_capacity(res.columns.len());
+            for (col, val) in res.columns.iter().zip(row.iter()) {
+                m.insert(col.clone(), val.clone());
+            }
+            m
+        })
+        .collect();
+    print_formatted(&rows, format)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_taxonomy(
+    db: Option<&Path>,
+    dir: Option<&Path>,
+    format: OutputFormat,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let tax = store.get_taxonomy().map_err(|e| e.to_string())?;
+    print_formatted(&tax, format)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_map(
+    db: Option<&Path>,
+    dir: Option<&Path>,
+    view: Option<&str>,
+    project: Option<&str>,
+    include_libs: bool,
+    format: MapOutputFormat,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let svc = AnalysisService::new(&store);
+    match format {
+        MapOutputFormat::Mermaid | MapOutputFormat::C4 => {
+            let mut args = Map::new();
+            if let Some(v) = view {
+                args.insert("view".into(), json!(v));
+            }
+            if let Some(p) = project {
+                args.insert("projectName".into(), json!(p));
+            }
+            args.insert("includeLibraries".into(), json!(include_libs));
+            args.insert(
+                "format".into(),
+                json!(if format == MapOutputFormat::C4 { "c4" } else { "mermaid" }),
+            );
+            let disp = CodeExplorerDispatcher::new(
+                dir.map(Path::to_path_buf),
+                db.map(Path::to_path_buf),
+                std::sync::Arc::new(ParserRegistry::new()),
+            );
+            let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
+            for ce_server::ContentBlock::Text { text } in res.content {
+                print!("{text}");
+                if !text.ends_with('\n') {
+                    println!();
+                }
+            }
+            Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        MapOutputFormat::Yaml | MapOutputFormat::Json => {
+            let out_fmt = if format == MapOutputFormat::Json {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Yaml
+            };
+            let view_str = view.unwrap_or("overview");
+            if view_str.eq_ignore_ascii_case("overview") && !include_libs {
+                let report = svc.architecture_map(project).map_err(|e| e.to_string())?;
+                let out =
+                    format_report(&report, to_analysis_format(out_fmt)).map_err(|e| e.to_string())?;
+                print!("{out}");
+                if !out.ends_with('\n') {
+                    println!();
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut args = Map::new();
+            args.insert("view".into(), json!(view_str));
+            if let Some(p) = project {
+                args.insert("projectName".into(), json!(p));
+            }
+            args.insert("includeLibraries".into(), json!(include_libs));
+            args.insert(
+                "format".into(),
+                json!(if out_fmt == OutputFormat::Json { "json" } else { "yaml" }),
+            );
+            let disp = CodeExplorerDispatcher::new(
+                dir.map(Path::to_path_buf),
+                db.map(Path::to_path_buf),
+                std::sync::Arc::new(ParserRegistry::new()),
+            );
+            let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
+            for ce_server::ContentBlock::Text { text } in res.content {
+                print!("{text}");
+                if !text.ends_with('\n') {
+                    println!();
+                }
+            }
+            Ok(if res.is_error { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+    }
+}
+
+fn cmd_slice(
+    seeds: &[String],
+    max_units: usize,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let svc = AnalysisService::new(&store);
+    let report = svc
+        .slice_workspace_subgraph(seeds, max_units, 0.85)
+        .map_err(|e| e.to_string())?;
+    print_formatted(&report, OutputFormat::Yaml)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_deps(
+    db: Option<&Path>,
+    dir: Option<&Path>,
+    project: Option<&str>,
+    dep_type: &str,
+    limit: usize,
+    format: OutputFormat,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let svc = AnalysisService::new(&store);
+    let scope = DependencyScope::parse(dep_type);
+    let report = svc
+        .project_dependencies(project, scope, limit)
+        .map_err(|e| e.to_string())?;
+    let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
+    print!("{out}");
+    if !out.ends_with('\n') {
+        println!();
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_find(
+    symbol: &str,
+    db: Option<&Path>,
+    dir: Option<&Path>,
+    kind: Option<&str>,
+    project: Option<&str>,
+    mode: Option<&str>,
+    limit: usize,
+    format: OutputFormat,
+) -> Result<ExitCode, String> {
+    let (_, store) = open_store(db, dir)?;
+    let svc = AnalysisService::new(&store);
+    let report = svc
+        .find_symbol_with_mode(symbol, kind, project, mode, limit)
+        .map_err(|e| e.to_string())?;
+    let out = format_report(&report, to_analysis_format(format)).map_err(|e| e.to_string())?;
+    print!("{out}");
+    if !out.ends_with('\n') {
+        println!();
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_gate_check(
+    workspace: Option<&Path>,
+    db: Option<&Path>,
+    gates_dir: Option<&Path>,
+    gate_id: Option<&str>,
+    category: Option<&str>,
+    platform: Option<&str>,
+    include_tolerated: bool,
+    limit: usize,
+    group_by: Option<&str>,
+    strict: bool,
+    fail_on_warning: bool,
+    max_warnings: Option<usize>,
+    format: GateOutputFormat,
+) -> Result<ExitCode, String> {
+    let inferred_ws = gates_dir.and_then(|dir| {
+        let parent = dir.parent()?;
+        if parent
+            .file_name()
+            .is_some_and(|n| {
+                n.eq_ignore_ascii_case(ce_indexing::CE_DIR)
+                    || n.eq_ignore_ascii_case(ce_indexing::LEGACY_CE_DIR)
+            })
+        {
+            parent.parent()
+        } else {
+            Some(dir)
+        }
+    });
+    let effective_ws = workspace.or(inferred_ws);
+    let (paths, store) = open_store(db, effective_ws)?;
+    let gate_root = effective_ws.unwrap_or(&paths.root);
+
+    if let Some(id) = gate_id {
+        let engine = GateExecutionEngine::new(&store, gate_root);
+        let gate = engine
+            .repository()
+            .get_gate_by_id(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Gate '{id}' not found."))?;
+        let res = engine.check_gate(&gate);
+        let failed = res.status.is_failed();
+        match format {
+            GateOutputFormat::Table => {
+                commands_extended::print_single_gate_table(&res, include_tolerated, limit);
+            }
+            GateOutputFormat::Json => {
+                let payload = summarize_gate_result(&res, include_tolerated, limit);
+                print_formatted(&payload, OutputFormat::Json)?;
+            }
+            _ => {
+                let payload = summarize_gate_result(&res, include_tolerated, limit);
+                print_formatted(&payload, OutputFormat::Yaml)?;
+            }
+        }
+        return Ok(if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        });
+    }
+
+    let filter = GateFilter {
+        scope: None,
+        dimension: None,
+        category: category.map(GateCategory::from_lenient),
+        platform: platform.map(ToOwned::to_owned),
+    };
+    let report = GateExecutionEngine::check_all_filtered(&store, gate_root, &filter)
+        .map_err(|e| e.to_string())?;
+
+    match format {
+        GateOutputFormat::Table => commands_extended::print_gate_report_table(&report),
+        GateOutputFormat::Markdown => commands_extended::print_gate_report_markdown(&report),
+        GateOutputFormat::Github => commands_extended::print_gate_report_github(&report),
+        GateOutputFormat::Sarif => commands_extended::print_gate_report_sarif(&report)?,
+        GateOutputFormat::Yaml | GateOutputFormat::Json => {
+            let gates: Vec<Value> = report
+                .results
+                .iter()
+                .map(|r| summarize_gate_result(r, include_tolerated, limit))
+                .collect();
+            let payload = json!({
+                "is_success": report.is_success,
+                "total_gates": report.total_gates,
+                "passed": report.passed_count,
+                "warnings": report.warning_count,
+                "failed": report.failed_count,
+                "new_violations": report.new_violations_count,
+                "tolerated_violations": report.tolerated_violations_count,
+                "ratchet_opportunities": report.ratchet_opportunities,
+                "total_duration_ms": report.total_duration_ms,
+                "gates": gates,
+            });
+            let out_fmt = if format == GateOutputFormat::Json {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Yaml
+            };
+            print_formatted(&payload, out_fmt)?;
+        }
+    }
+    if let Some(gb) = group_by {
+        let grouped =
+            ce_gates::group_report_violations(&report, gb, include_tolerated || strict);
+        println!("\nGrouped violations by '{gb}':");
+        for (k, cnt) in &grouped {
+            println!("  {cnt:>5}  {k}");
+        }
+    }
+
+    let failed_policy = !report.is_success
+        || (strict && (report.warning_count > 0 || report.tolerated_violations_count > 0))
+        || (fail_on_warning && report.warning_count > 0)
+        || max_warnings.is_some_and(|mw| report.warning_count > mw);
+
+    Ok(if failed_policy {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn summarize_gate_result(
+    res: &ce_gates::GateCheckResult,
+    include_tolerated: bool,
+    limit: usize,
+) -> Value {
+    let mut obj = json!({
+        "id": res.gate.id,
+        "name": res.gate.name,
+        "status": res.status.badge(),
+        "duration_ms": res.duration_ms,
+        "baseline_count": res.baseline_count,
+        "new_violations_count": res.new_violations.len(),
+        "tolerated_violations_count": res.tolerated_violations.len(),
+    });
+    if let Some(ref err) = res.error_message {
+        obj["error"] = Value::String(err.clone());
+    }
+    if !res.new_violations.is_empty() {
+        obj["new_violations"] = Value::Array(
+            res.new_violations
+                .iter()
+                .take(limit)
+                .map(|v| {
+                    json!({
+                        "location": v.location(),
+                        "symbol": v.symbol,
+                        "message": v.message,
+                    })
+                })
+                .collect(),
+        );
+    }
+    if include_tolerated && !res.tolerated_violations.is_empty() {
+        obj["tolerated_violations"] = Value::Array(
+            res.tolerated_violations
+                .iter()
+                .take(limit)
+                .map(|v| {
+                    json!({
+                        "location": v.location(),
+                        "symbol": v.symbol,
+                        "message": v.message,
+                    })
+                })
+                .collect(),
+        );
+    }
+    obj
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_scan(
+    target: Option<&Path>,
+    output: Option<&Path>,
+    auto_init: bool,
+    clear: bool,
+    profile: cli::ScanProfileArg,
+    max_layer: u8,
+    engine: cli::ScanEngineArg,
+    watch: bool,
+    format: ScanOutputFormat,
+) -> Result<ExitCode, String> {
+    let raw_target = match target {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| format!("Failed to read cwd: {e}"))?,
+    };
+    let target_dir = clean_abs_path(&raw_target);
+
+    let log_to_stderr = format != ScanOutputFormat::Text;
+    let log_line = move |msg: &str| {
+        let ts = format_local_hms();
+        let line = if let Some(rest) = msg.strip_prefix("warn: ") {
+            format!("[{ts}] warn: {rest}")
+        } else {
+            format!("[{ts}] info: {msg}")
+        };
+        if log_to_stderr {
+            let mut err = io::stderr().lock();
+            let _ = writeln!(err, "{line}");
+            let _ = err.flush();
+        } else {
+            let mut out = io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+    };
+
+    let (workspace_root, db_path) = if let Some(explicit_out) = output {
+        (target_dir.clone(), explicit_out.to_path_buf())
+    } else if ce_indexing::custom_ce_data_dir_override().is_some() {
+        let ce_dir = ce_indexing::resolve_ce_data_dir(&target_dir);
+        std::fs::create_dir_all(&ce_dir)
+            .map_err(|e| format!("Failed to create custom data directory '{}': {e}", ce_dir.display()))?;
+        (target_dir.clone(), ce_dir.join(ce_indexing::GRAPH_DB_FILE))
+    } else if let Some(ws_root) = find_nearest_workspace(&target_dir) {
+        let db = ce_indexing::resolve_ce_data_dir(&ws_root).join(ce_indexing::GRAPH_DB_FILE);
+        (ws_root, db)
+    } else if auto_init {
+        let ws_name = target_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_owned();
+        let ws = initialize_workspace(&target_dir, &ws_name)?;
+        log_line(&format!(
+            "Initialized new CodeExplorer workspace at '{}'",
+            ws.root.display()
+        ));
+        (ws.root, ws.db_path)
+    } else {
+        return Err(format!(
+            "No CodeExplorer workspace (.ce) found in '{}'. Run 'ce init' first or pass '--init'.",
+            target_dir.display()
+        ));
+    };
+
+    if clear && db_path.exists() {
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    log_line(&format!(
+        "Workspace: {} ({})",
+        workspace_root.display(),
+        db_path.display()
+    ));
+    log_line(&format!("Scanning:  {}...", target_dir.display()));
+
+    if engine == cli::ScanEngineArg::V2 {
+        if watch {
+            return Err("`--watch` is not yet supported with `--engine v2`".to_owned());
+        }
+        let v2_profile = match profile {
+            cli::ScanProfileArg::Full => ce_indexer_v2::ScanProfile::Full,
+            cli::ScanProfileArg::Compact => ce_indexer_v2::ScanProfile::Compact,
+            cli::ScanProfileArg::Arch => ce_indexer_v2::ScanProfile::Arch,
+        };
+        let v2_opts = ce_indexer_v2::IndexOptions::new(&target_dir, &db_path)
+            .with_clear(clear)
+            .with_profile(v2_profile)
+            .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
+            .with_progress(std::sync::Arc::new(log_line));
+        let (sdk_registry, _legacy_sem) = platform_wiring::build_uast_registries();
+        let v2_semantics = ce_indexer_v2::SemanticsRegistry::new();
+        let indexer = ce_indexer_v2::IndexerV2::new(&sdk_registry, &v2_semantics);
+        let stats = indexer
+            .scan(&v2_opts)
+            .map_err(|e| format!("Scan (v2) failed: {e}"))?;
+        match format {
+            ScanOutputFormat::Text => {
+                if stats.was_noop_fast_path {
+                    println!("\n✓ Workspace unchanged (v2 cache hit in {}ms).", stats.elapsed_ms);
+                } else {
+                    let secs = stats.elapsed_ms as f64 / 1000.0;
+                    println!(
+                        "\n✓ [v2] Indexed {} nodes and {} relationships in {:.2}s ({}ms) [parsed={}, cached_l3={}, re_enriched_l4={}]!",
+                        stats.nodes_written,
+                        stats.edges_written,
+                        secs,
+                        ce_indexing::options::format_thousands(stats.elapsed_ms as u128),
+                        stats.files_parsed,
+                        stats.files_cached_l3,
+                        stats.files_re_enriched_l4,
+                    );
+                    if !stats.nodes_by_kind.is_empty() {
+                        println!("Nodes breakdown:");
+                        let mut rows: Vec<(&String, &usize)> = stats.nodes_by_kind.iter().collect();
+                        rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                        for (kind, count) in rows {
+                            println!("  - {:<20}: {:>6}", kind, count);
+                        }
+                    }
+                }
+            }
+            ScanOutputFormat::Yaml => print_formatted(&stats, OutputFormat::Yaml)?,
+            ScanOutputFormat::Json => print_formatted(&stats, OutputFormat::Json)?,
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let scan_profile = match profile {
+        cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
+        cli::ScanProfileArg::Compact => ce_indexing::ScanProfile::Compact,
+        cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
+    };
+    let opts = ScanOptions::new(&target_dir)
+        .with_output_db(&db_path)
+        .with_clear(clear)
+        .with_profile(scan_profile)
+        .with_max_layer(max_layer)
+        .with_progress(log_line);
+
+    let mut registry = ParserRegistry::new();
+    platform_wiring::register_migrated_platforms(&mut registry);
+    register_oop_parsers(&mut registry);
+    register_procedural_parsers(&mut registry);
+    register_functional_parsers(&mut registry);
+    register_workspace_infra_parsers(&mut registry);
+
+    let scanner = WorkspaceScanner::new(&registry);
+    let stats = scanner.scan(&opts).map_err(|e| format!("Scan failed: {e}"))?;
+
+    match format {
+        ScanOutputFormat::Text => {
+            let secs = stats.elapsed_ms as f64 / 1000.0;
+            println!(
+                "\n✓ Successfully indexed {} nodes and {} relationships in {:.2}s ({}ms)!",
+                stats.nodes_written,
+                stats.edges_written,
+                secs,
+                ce_indexing::options::format_thousands(stats.elapsed_ms as u128)
+            );
+            if !stats.nodes_by_kind.is_empty() {
+                println!("Nodes breakdown:");
+                let mut rows: Vec<(&String, &usize)> = stats.nodes_by_kind.iter().collect();
+                rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                for (kind, count) in rows {
+                    println!("  - {:<20}: {:>6}", kind, count);
+                }
+            }
+        }
+        ScanOutputFormat::Yaml => print_formatted(&stats, OutputFormat::Yaml)?,
+        ScanOutputFormat::Json => print_formatted(&stats, OutputFormat::Json)?,
+    }
+    if watch {
+        return dx_commands::watch_workspace_loop(&scanner, &opts);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_context(
+    query: &str,
+    db: Option<&Path>,
+    project: Option<&str>,
+    format: OutputFormat,
+) -> Result<ExitCode, String> {
+    let (paths, store) = open_store(db, None)?;
+    let mut req = TaskContextRequest::new(query);
+    req.workspace_root = Some(paths.root);
+    if let Some(p) = project {
+        req.project_filter = Some(p.to_owned());
+    }
+    let bundle = get_task_context(&store, &req).map_err(|e| e.to_string())?;
+    print_formatted(&bundle, format)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_serve(
+    workspace: Option<std::path::PathBuf>,
+    db: Option<std::path::PathBuf>,
+) -> Result<ExitCode, String> {
+    let mut registry = ParserRegistry::new();
+    platform_wiring::register_migrated_platforms(&mut registry);
+    register_oop_parsers(&mut registry);
+    register_procedural_parsers(&mut registry);
+    register_functional_parsers(&mut registry);
+    register_workspace_infra_parsers(&mut registry);
+    let dispatcher = CodeExplorerDispatcher::new(workspace, db, std::sync::Arc::new(registry));
+    let server = McpServer::new(dispatcher);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    server
+        .run_stdio(stdin.lock(), stdout.lock())
+        .map_err(|e| format!("MCP stdio error: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}

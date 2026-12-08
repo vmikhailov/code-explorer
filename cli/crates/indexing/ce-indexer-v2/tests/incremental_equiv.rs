@@ -1,0 +1,258 @@
+//! End-to-end verification of:
+//! - Nested project deepest-match ownership & Central Package Management inheritance
+//! - Full Layer 5 pass DAG (route prefixes, late-binding, CQRS, tx, cache, policy, job, PII, DbSchema, runtime family isolation)
+//! - Incremental `FileSnapshot` cache (`noop` fast path, file edits, decoupled L4-only re-enrichment on manifest change)
+//! - Strict equivalence: `incremental_scan == clean_full_scan`
+
+#[path = "fixtures/harness.rs"]
+mod harness;
+
+use std::collections::BTreeMap;
+
+use ce_indexer_v2::{IndexOptions, IndexerV2};
+use ce_ontology::{NodeKind, RelationshipKind};
+use ce_storage::GraphStore;
+
+#[test]
+fn full_pipeline_and_incremental_equivalence() {
+    let ws = harness::TempWorkspace::new("incremental");
+    harness::seed_sample_workspace(&ws);
+    let (parsers, semantics) = harness::build_registries();
+    let indexer = IndexerV2::new(&parsers, &semantics);
+    let inc_db = ws.db_path("inc.db");
+
+    // 1. Clean initial scan.
+    let s1 = indexer
+        .scan(
+            &IndexOptions::new(&ws.root, &inc_db)
+                .with_clear(true)
+                .with_gitignore(false),
+        )
+        .expect("initial scan");
+    assert!(!s1.was_noop_fast_path);
+    assert_eq!(s1.projects_discovered, 3); // Core, Api, nested ClientApp
+    assert!(s1.files_parsed >= 5);
+    assert!(s1.unresolved_refs_resolved > 0);
+    assert_eq!(s1.pass_telemetry.len(), 14);
+
+    // Verify metadata, nested ownership, inheritance, and L5 semantic graph features.
+    {
+        let store = GraphStore::open_read_only(&inc_db).expect("open db");
+        assert_eq!(store.get_metadata("indexer_engine").unwrap().as_deref(), Some("v2"));
+        assert_eq!(
+            store.get_metadata("ontology_schema").unwrap().as_deref(),
+            Some("canonical-v2")
+        );
+
+        let empty = BTreeMap::new();
+        // Nested project ownership: `Api/ClientApp/App.dts` belongs to `ClientApp`, NOT `Api`.
+        let app_proj = store
+            .execute_sql(
+                "SELECT json_extract(properties, '$.project_name') FROM nodes WHERE id = 'file:Api/ClientApp/App.dts'",
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(app_proj, "ClientApp");
+
+        // Central Package Management: `Newtonsoft.Json` version inherited from root `packages.dprops`.
+        let pkg_ver = store
+            .execute_sql(
+                "SELECT json_extract(properties, '$.version') FROM nodes WHERE id = 'pkg:dotnet:newtonsoft.json'",
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(pkg_ver, "13.0.3");
+
+        // Route prefix applied via O(1) NodeIdx rename: `/orders/{id}` -> `/v1/orders/{id}`.
+        let ep_rows = store
+            .execute_sql(
+                "SELECT id FROM nodes WHERE id = 'ep:Api:GET:/v1/orders/{id}'",
+                &empty,
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(ep_rows.len(), 1, "global route prefix should rename endpoint to /v1/orders/{{id}}");
+
+        // Late-binding: `RunSync` calls `/v1/orders/42` -> bound via `CallsEndpoint` to `/v1/orders/{id}`.
+        let bound_calls = store
+            .execute_sql(
+                &format!(
+                    "SELECT COUNT(*) FROM edges e \
+                     JOIN nodes nf ON nf.nid = e.from_id \
+                     JOIN nodes nt ON nt.nid = e.to_id \
+                     WHERE nf.name = 'RunSync' AND e.kind = {} AND nt.id = 'ep:Api:GET:/v1/orders/{{id}}'",
+                    RelationshipKind::CallsEndpoint.id()
+                ),
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(bound_calls, 1);
+
+        // Runtime-family isolation: C# `GetOrder` (family 4) resolves `SaveOrder` to C# `OrderService.SaveOrder`,
+        // NEVER to JS `AppComponent.SaveOrder` (family 1).
+        let cross_family_calls = store
+            .execute_sql(
+                &format!(
+                    "SELECT COUNT(*) FROM edges e \
+                     JOIN nodes nf ON nf.nid = e.from_id \
+                     JOIN nodes nt ON nt.nid = e.to_id \
+                     WHERE nf.id LIKE '%OrdersController.dcs%' AND e.kind = {} AND nt.id LIKE '%App.dts%'",
+                    RelationshipKind::Calls.id()
+                ),
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(cross_family_calls, 0);
+
+        // Domain enrichers: Message, Transaction, Cache, Policy, Job, DbSchema, Database (from JSON UAST config), PII sensitivity on Orders table.
+        for (kind, label) in [
+            (NodeKind::Message, "Message"),
+            (NodeKind::Transaction, "Transaction"),
+            (NodeKind::Cache, "Cache"),
+            (NodeKind::Policy, "Policy"),
+            (NodeKind::Job, "Job"),
+            (NodeKind::DbSchema, "DbSchema"),
+            (NodeKind::Database, "Database"),
+        ] {
+            let cnt = store
+                .execute_sql(
+                    &format!("SELECT COUNT(*) FROM nodes WHERE kind = {}", kind.id()),
+                    &empty,
+                )
+                .unwrap()
+                .rows[0][0]
+                .as_i64()
+                .unwrap();
+            assert!(cnt >= 1, "expected at least one {label} node");
+        }
+
+        let sens = store
+            .execute_sql(
+                "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(sens, "pii");
+
+        // Topic must NOT exist yet because `acme.messaging` is not in Api.dproj packages!
+        let topic_cnt = store
+            .execute_sql(
+                &format!("SELECT COUNT(*) FROM nodes WHERE kind = {}", NodeKind::Topic.id()),
+                &empty,
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(topic_cnt, 0);
+    }
+
+    // 2. Second scan with zero changes hits the instant no-op fast path.
+    let s2 = indexer
+        .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
+        .expect("noop scan");
+    assert!(s2.was_noop_fast_path);
+
+    // 3. Decoupled L4-only re-enrichment: add `acme.messaging` to `Api/Api.dproj` WITHOUT editing `.dcs` files!
+    ws.write(
+        "Api/Api.dproj",
+        "name Api\nref ../Core/Core.dproj\ndep Newtonsoft.Json\ndep acme.messaging=2.1.0\n",
+    );
+    let s3 = indexer
+        .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
+        .expect("manifest-only incremental scan");
+    assert!(!s3.was_noop_fast_path);
+    assert_eq!(s3.files_parsed, 0, "source files must NOT re-parse when only manifest deps change");
+    assert!(s3.files_re_enriched_l4 >= 1, "Api files must re-run L4 enrichment");
+    assert!(s3.files_cached_l3 >= 4);
+
+    // Topic `orders.fetched` MUST now be emitted!
+    {
+        let store = GraphStore::open_read_only(&inc_db).expect("open db");
+        let topic_cnt = store
+            .execute_sql(
+                "SELECT COUNT(*) FROM nodes WHERE id = 'topic:orders.fetched'",
+                &BTreeMap::new(),
+            )
+            .unwrap()
+            .rows[0][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(topic_cnt, 1, "L4 re-enrichment should emit Topic once package is added");
+    }
+
+    // 4. Modify 1 file, add 1 file, delete 1 file -> incremental scan MUST equal clean `--clear` full scan!
+    ws.write(
+        "Core/Order.dcs",
+        "ns Demo.Core\n\
+         type Order\n\
+           member PasswordHash: string\n\
+         end\n\
+         type OrderService\n\
+           fn async SaveOrder(order: Order)\n\
+             call db.Query(\"SELECT * FROM billing.Orders\")\n\
+           end\n\
+         end\n",
+    );
+    ws.write(
+        "Core/Audit.dcs",
+        "ns Demo.Core\n\
+         type AuditLogger\n\
+           fn Log()\n\
+           end\n\
+         end\n",
+    );
+    ws.remove("Api/SyncJob.dcs");
+
+    let s4 = indexer
+        .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
+        .expect("source edit incremental scan");
+    assert_eq!(s4.files_parsed, 2, "only modified Order.dcs and added Audit.dcs should re-parse");
+    assert!(s4.files_cached_l3 >= 3);
+
+    let clean_db = ws.db_path("clean.db");
+    indexer
+        .scan(
+            &IndexOptions::new(&ws.root, &clean_db)
+                .with_clear(true)
+                .with_gitignore(false),
+        )
+        .expect("clean full scan");
+
+    let (inc_nodes, inc_edges) = harness::dump_canonical_graph(&inc_db);
+    let (clean_nodes, clean_edges) = harness::dump_canonical_graph(&clean_db);
+    assert_eq!(inc_nodes, clean_nodes, "incremental nodes must equal clean full scan");
+    assert_eq!(inc_edges, clean_edges, "incremental edges must equal clean full scan");
+
+    // Confirm upgraded sensitivity from `Email` (pii) -> `PasswordHash` (secret) propagated accurately.
+    let store = GraphStore::open_read_only(&inc_db).unwrap();
+    let sens = store
+        .execute_sql(
+            "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .rows[0][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(sens, "secret");
+}

@@ -1,0 +1,18 @@
+[package]
+name = "ce-parser-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+tree-sitter = ["dep:tree-sitter"]
+
+[dependencies]
+ce-uast = { path = "../ce-uast" }
+rustc-hash.workspace = true
+thiserror.workspace = true
+tree-sitter = { workspace = true, optional = true }
+
+[lints]
+workspace = true

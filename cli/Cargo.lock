@@ -323,19 +323,26 @@ dependencies = [
  "ce-analysis",
  "ce-gates",
  "ce-http-server",
+ "ce-indexer-v2",
  "ce-indexing",
  "ce-intent",
+ "ce-ontology",
+ "ce-parser-common",
+ "ce-parser-dotnet",
+ "ce-parser-sdk",
  "ce-parsers-functional",
  "ce-parsers-infra",
  "ce-parsers-oop",
  "ce-parsers-procedural",
  "ce-parsers-shared",
+ "ce-semantics",
  "ce-server",
  "ce-storage",
  "ce-uast",
  "clap",
  "mimalloc",
  "rayon",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -364,16 +371,37 @@ dependencies = [
  "ce-indexing",
  "ce-intent",
  "ce-ontology",
+ "ce-parser-common",
+ "ce-parser-dotnet",
+ "ce-parser-sdk",
  "ce-parsers-functional",
  "ce-parsers-infra",
  "ce-parsers-oop",
  "ce-parsers-procedural",
  "ce-parsers-shared",
+ "ce-semantics",
  "ce-server",
  "ce-storage",
  "serde",
  "serde_json",
  "serde_yaml",
+]
+
+[[package]]
+name = "ce-indexer-v2"
+version = "2.0.0"
+dependencies = [
+ "ce-ontology",
+ "ce-parser-sdk",
+ "ce-storage",
+ "ce-uast",
+ "ignore",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -417,13 +445,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "ce-parser-common"
+version = "2.0.0"
+dependencies = [
+ "ce-parser-sdk",
+ "ce-uast",
+ "serde_json",
+ "serde_yaml",
+ "toml",
+]
+
+[[package]]
+name = "ce-parser-dotnet"
+version = "2.0.0"
+dependencies = [
+ "arborium-fsharp",
+ "arborium-vb",
+ "ce-parser-common",
+ "ce-parser-sdk",
+ "ce-uast",
+ "tree-sitter",
+ "tree-sitter-bicep",
+ "tree-sitter-c-sharp",
+]
+
+[[package]]
+name = "ce-parser-sdk"
+version = "2.0.0"
+dependencies = [
+ "ce-uast",
+ "rustc-hash",
+ "thiserror",
+ "tree-sitter",
+]
+
+[[package]]
 name = "ce-parsers-functional"
 version = "2.0.0"
 dependencies = [
  "arborium-clojure",
  "arborium-elixir",
  "arborium-erlang",
- "arborium-fsharp",
  "arborium-haskell",
  "arborium-ocaml",
  "ce-ontology",
@@ -451,14 +513,12 @@ dependencies = [
  "serde_yaml",
  "tree-sitter",
  "tree-sitter-bash",
- "tree-sitter-bicep",
  "tree-sitter-cmake",
  "tree-sitter-graphql",
  "tree-sitter-make",
  "tree-sitter-nix",
  "tree-sitter-powershell",
  "tree-sitter-proto",
- "tree-sitter-sequel",
  "tree-sitter-starlark",
 ]
 
@@ -469,7 +529,6 @@ dependencies = [
  "arborium-dart",
  "arborium-groovy",
  "arborium-objc",
- "arborium-vb",
  "ce-ontology",
  "ce-parsers-shared",
  "ce-uast",
@@ -477,7 +536,6 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "tree-sitter",
- "tree-sitter-c-sharp",
  "tree-sitter-cpp",
  "tree-sitter-java",
  "tree-sitter-javascript",
@@ -514,12 +572,26 @@ name = "ce-parsers-shared"
 version = "2.0.0"
 dependencies = [
  "ce-ontology",
+ "ce-parser-sdk",
+ "ce-semantics",
  "ce-uast",
  "rustc-hash",
  "serde",
  "serde_json",
  "thiserror",
  "tree-sitter",
+]
+
+[[package]]
+name = "ce-semantics"
+version = "2.0.0"
+dependencies = [
+ "ce-ontology",
+ "ce-parser-sdk",
+ "ce-uast",
+ "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1411,16 +1483,6 @@ name = "tree-sitter-scala"
 version = "0.26.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1221e084be69d1a111bdfbe272395fb980d94703334ef0aafb178477a0f040a3"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-sequel"
-version = "0.3.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "711e236e1ae0708f911d8413c3b5656f522416cba683ea91589aebc49eda1b5a"
 dependencies = [
  "cc",
  "tree-sitter-language",

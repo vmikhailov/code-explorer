@@ -55,7 +55,7 @@ jobs:
       - name: Run Rust Workspace & Cypher-SQL Test Suites
         run: |
           cargo test --manifest-path cli/Cargo.toml --workspace
-          cargo test --manifest-path cli/crates/cypher-sql/Cargo.toml
+          cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
 
       - name: Test VS Code Extension (Including Live Native Engine E2E)
         working-directory: ./vscode-extension

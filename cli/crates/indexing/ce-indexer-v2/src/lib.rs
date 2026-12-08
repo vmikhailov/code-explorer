@@ -1,0 +1,60 @@
+//! `ce-indexer-v2` — Clean, UAST-only, typed-ontology, handle-based indexing pipeline.
+//!
+//! Companion implementation to `docs/architecture/indexer-v2-architecture.md`:
+//! - Accepts only pure [`ce_parser_sdk::FileParser`] and [`ce_parser_sdk::ProjectParser`] frontends
+//!   emitting canonical `ce_uast::UastArena`.
+//! - Stores strictly typed `ce_ontology::NodeData` / `EdgeData` (zero `serde_json::Value` maps,
+//!   zero `finalize_persisted_node_schema`, zero `retain_layers_1_to_3`).
+//! - Isolates ephemeral inter-pass metadata in [`graph::scratch::AnalysisScratch`], dropped before
+//!   persistence.
+//! - Uses opaque [`graph::NodeIdx`] handles (`O(1)` ID rename, zero edge rewriting, direct SQLite
+//!   `nid` compaction).
+//! - Caches versioned per-file [`snapshot::FileSnapshot`] & [`snapshot::ManifestSnapshot`] entries
+//!   in `file_registry` with decoupled Layer 3 (`content_hash`) vs Layer 4 (`layer4_context_hash`)
+//!   invalidation, followed by full in-memory Layer 5 execution (`incremental == clean full scan`).
+
+pub mod discovery;
+pub mod error;
+pub mod extract;
+pub mod graph;
+pub mod ids;
+pub mod options;
+pub mod ownership;
+pub mod passes;
+pub mod persist;
+pub mod pipeline;
+pub mod project_resolver;
+pub mod semantics;
+pub mod snapshot;
+
+use ce_parser_sdk::ParserRegistry;
+
+pub use error::{IndexError, IndexResult};
+pub use graph::{EdgeIdx, GraphEdge, NodeIdx, WorkGraph};
+pub use options::{IndexOptions, IndexStats, PassTelemetry, ProgressSink, ScanProfile};
+pub use ownership::{OwnershipIndex, ResolvedProject};
+pub use passes::{GraphPass, PassContext, PassStats};
+pub use semantics::{
+    CallSemanticAction, CallSemanticRule, DecoratorEndpointRule, DefaultLanguageSemantics,
+    ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,
+    SemanticsRegistry, SEMANTICS_VERSION,
+};
+pub use snapshot::{FileSnapshot, ManifestSnapshot, SNAPSHOT_FORMAT_VERSION};
+
+/// High-level facade orchestrating the v2 UAST indexing pipeline.
+pub struct IndexerV2<'a> {
+    parsers: &'a ParserRegistry,
+    semantics: &'a SemanticsRegistry,
+}
+
+impl<'a> IndexerV2<'a> {
+    #[inline]
+    pub const fn new(parsers: &'a ParserRegistry, semantics: &'a SemanticsRegistry) -> Self {
+        Self { parsers, semantics }
+    }
+
+    /// Executes a full (`options.clear == true`) or incremental snapshot-backed indexing run.
+    pub fn scan(&self, options: &IndexOptions) -> IndexResult<IndexStats> {
+        pipeline::execute_pipeline(options, self.parsers, self.semantics)
+    }
+}

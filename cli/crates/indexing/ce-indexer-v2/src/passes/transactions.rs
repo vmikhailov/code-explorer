@@ -1,0 +1,113 @@
+//! Stage 5.6b: Transaction boundary detection (`Transaction` + `ExecutesInTx`).
+
+use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind, TransactionProps};
+
+use crate::ids;
+use crate::passes::{GraphPass, PassContext, PassStats};
+use crate::semantics::LanguageSemanticProfile;
+
+pub struct TransactionsPass;
+
+impl GraphPass for TransactionsPass {
+    fn name(&self) -> &'static str {
+        "5.6b_transactions"
+    }
+
+    fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
+        let mut stats = PassStats::default();
+        let profile = &LanguageSemanticProfile::EMPTY;
+
+        // 1. Annotation-declared transactional functions (`[Transactional]`, `@Transactional`).
+        let fns = ctx.graph.collect_kind(NodeKind::Function);
+        for fn_idx in fns {
+            let match_info = match ctx.graph.data(fn_idx) {
+                NodeData::Function(fp) => {
+                    let has_tx = fp.attributes.iter().any(|a| {
+                        let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
+                        profile
+                            .transaction_annotations
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case(short))
+                    });
+                    has_tx.then(|| {
+                        (
+                            ctx.graph.node(fn_idx).id.clone(),
+                            ctx.graph.node(fn_idx).file_path.clone(),
+                            fp.start_line,
+                        )
+                    })
+                }
+                _ => None,
+            };
+            if let Some((fn_id, file_path, line)) = match_info {
+                let mut tx_node = GraphNode::new(
+                    ids::transaction_id(&fn_id, line),
+                    format!("tx@{line}"),
+                    NodeData::Transaction(TransactionProps {
+                        scope: Some("annotation".to_owned()),
+                        isolation: None,
+                        line,
+                    }),
+                );
+                tx_node.file_path = file_path;
+                let (tx_idx, inserted) = ctx.graph.add_node_or_get(tx_node);
+                if inserted {
+                    stats.nodes_added += 1;
+                }
+                if ctx
+                    .graph
+                    .add_edge(fn_idx, tx_idx, RelationshipKind::ExecutesInTx, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+        }
+
+        // 2. Programmatic transaction calls (`BeginTransaction`, `BeginTransactionAsync`, ...).
+        let tx_calls: Vec<(crate::graph::NodeIdx, u32)> = ctx
+            .scratch
+            .unresolved_refs
+            .iter()
+            .filter(|r| {
+                r.kind == RelationshipKind::Calls
+                    && profile
+                        .transaction_methods
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(&r.target_name))
+            })
+            .map(|r| (r.source, r.line.unwrap_or(1)))
+            .collect();
+
+        for (src, line) in tx_calls {
+            if !ctx.graph.is_alive(src) {
+                continue;
+            }
+            let src_id = ctx.graph.node(src).id.clone();
+            let file_path = ctx.graph.node(src).file_path.clone();
+            let mut tx_node = GraphNode::new(
+                ids::transaction_id(&src_id, line),
+                format!("tx@{line}"),
+                NodeData::Transaction(TransactionProps {
+                    scope: Some("explicit".to_owned()),
+                    isolation: None,
+                    line,
+                }),
+            );
+            tx_node.file_path = file_path;
+            let (tx_idx, inserted) = ctx.graph.add_node_or_get(tx_node);
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(src, tx_idx, RelationshipKind::ExecutesInTx, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+
+        stats
+    }
+}

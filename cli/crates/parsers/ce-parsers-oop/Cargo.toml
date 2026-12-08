@@ -1,0 +1,29 @@
+[package]
+name = "ce-parsers-oop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-ontology = { path = "../../core/ce-ontology" }
+ce-uast = { path = "../../core/ce-uast" }
+ce-parsers-shared = { path = "../ce-parsers-shared" }
+regex.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+tree-sitter.workspace = true
+arborium-dart.workspace = true
+arborium-groovy.workspace = true
+arborium-objc.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+tree-sitter-php.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-ruby.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-typescript.workspace = true
+
+[lints]
+workspace = true

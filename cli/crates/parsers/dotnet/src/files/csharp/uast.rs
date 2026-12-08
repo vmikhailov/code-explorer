@@ -1,0 +1,1508 @@
+//! Single-pass typed `u16 kind_id` Tree-sitter C# CST -> [`UastArena`] converter.
+//!
+//! Tree-sitter lives exclusively inside this module; the CST is dropped immediately before
+//! returning `(UastArena, NodeId)`.
+
+use std::sync::LazyLock;
+
+use ce_parser_sdk::{
+    ParseResult, extract_uast_modifiers, first_child_of_kind_id, node_text, node_text_trimmed,
+    parse_tree, ts_node_slice, ts_node_span,
+};
+use ce_uast::{
+    CallSyntaxKind, CallValueSemantics, ControlFlowKind, FunctionSyntaxKind, IdentifierRole,
+    LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange, ParameterPassingMode,
+    SourceSlice, SyntaxListKind, SyntaxModifiers, TypeRefKind, TypeSyntaxKind, UastArena,
+};
+use tree_sitter::{Language, Node};
+
+use super::kinds::kinds;
+
+static CSHARP_LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_c_sharp::LANGUAGE.into());
+
+/// Parses a C# source file into a canonical [`UastArena`].
+pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
+    let tree = parse_tree(&CSHARP_LANGUAGE, source, "csharp")?;
+    let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
+    let root = convert_csharp_file_to_uast(&mut arena, tree.root_node(), source);
+    Ok((arena, root))
+}
+
+fn convert_csharp_file_to_uast(arena: &mut UastArena, root: Node<'_>, source: &str) -> NodeId {
+    let k = kinds();
+    let span = ts_node_span(root);
+    let mut kids = Vec::new();
+    let mut cursor = root.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            if c.is_named() && c.kind_id() != k.comment {
+                kids.push(convert_file_node(arena, c, source));
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    let children = arena.push_children(&kids);
+    let doc_id = arena.alloc(span, NodePayload::Document { children });
+    arena.set_parents(children, doc_id);
+    arena.root = Some(doc_id);
+    doc_id
+}
+
+fn extract_csharp_modifiers(node: Node<'_>, source: &str) -> SyntaxModifiers {
+    let k = kinds();
+    let mut mods = SyntaxModifiers::NONE;
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            if c.kind_id() == k.modifier {
+                match node_text_trimmed(c, source) {
+                    "public" => mods.insert(SyntaxModifiers::PUBLIC),
+                    "private" => mods.insert(SyntaxModifiers::PRIVATE),
+                    "protected" => mods.insert(SyntaxModifiers::PROTECTED),
+                    "internal" => mods.insert(SyntaxModifiers::INTERNAL),
+                    "static" => mods.insert(SyntaxModifiers::STATIC),
+                    "abstract" => mods.insert(SyntaxModifiers::ABSTRACT),
+                    "virtual" => mods.insert(SyntaxModifiers::VIRTUAL),
+                    "override" => mods.insert(SyntaxModifiers::OVERRIDE),
+                    "sealed" => mods.insert(SyntaxModifiers::SEALED),
+                    "readonly" => mods.insert(SyntaxModifiers::READONLY),
+                    "const" => mods.insert(SyntaxModifiers::CONST),
+                    "async" => mods.insert(SyntaxModifiers::ASYNC),
+                    "unsafe" => mods.insert(SyntaxModifiers::UNSAFE),
+                    "extern" => mods.insert(SyntaxModifiers::EXTERN),
+                    "partial" => mods.insert(SyntaxModifiers::PARTIAL),
+                    _ => {}
+                }
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    mods
+}
+
+fn is_likely_interface_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() >= 2 && bytes[0] == b'I' && bytes[1].is_ascii_uppercase()
+}
+
+fn strip_generic_args(raw: &str) -> &str {
+    match raw.find('<') {
+        Some(idx) => raw[..idx].trim(),
+        None => raw.trim(),
+    }
+}
+
+fn last_segment(raw: &str) -> &str {
+    raw.rsplit('.').next().unwrap_or(raw).trim()
+}
+
+fn alloc_type_ref(arena: &mut UastArena, node: Node<'_>) -> NodeId {
+    arena.alloc(
+        ts_node_span(node),
+        NodePayload::TypeReference {
+            kind: TypeRefKind::Named,
+            name: ts_node_slice(node),
+            type_args: NodeRange::EMPTY,
+        },
+    )
+}
+
+fn lower_attribute_list(
+    arena: &mut UastArena,
+    attr_list: Node<'_>,
+    source: &str,
+    out: &mut Vec<NodeId>,
+) {
+    let k = kinds();
+    let mut cursor = attr_list.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            if c.is_named() && c.kind_id() != k.comment {
+                out.push(convert_file_node(arena, c, source));
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+}
+
+fn lower_base_list(
+    arena: &mut UastArena,
+    base_list: Node<'_>,
+    source: &str,
+    out_bases: &mut Vec<NodeId>,
+    out_extra_members: &mut Vec<NodeId>,
+) {
+    let k = kinds();
+    let mut cursor = base_list.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        if c.is_named() && c.kind_id() != k.comment {
+            let raw = node_text_trimmed(c, source);
+            let mut type_node = c;
+            if let Some(t) = c.child_by_field_name("type") {
+                type_node = t;
+                let mut pc = c.walk();
+                if pc.goto_first_child() {
+                    loop {
+                        let sub = pc.node();
+                        if sub.is_named() && sub.id() != t.id() && sub.kind_id() != k.comment {
+                            out_extra_members.push(convert_file_node(arena, sub, source));
+                        }
+                        if !pc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let type_raw = node_text_trimmed(type_node, source);
+            let clean = strip_generic_args(if type_raw.is_empty() { raw } else { type_raw });
+            let simple = last_segment(clean);
+            let is_interface = is_likely_interface_name(simple);
+            let tr = alloc_type_ref(arena, type_node);
+            out_bases.push(arena.alloc(
+                ts_node_span(c),
+                NodePayload::BaseTypeClause {
+                    type_ref: tr,
+                    is_interface,
+                },
+            ));
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+}
+
+fn lower_argument_node(arena: &mut UastArena, arg: Node<'_>, source: &str) -> NodeId {
+    let k = kinds();
+    let span = ts_node_span(arg);
+    let name_node = arg.child_by_field_name("name");
+    let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+    let name_id = name_node.map(|n| n.id());
+
+    let mut expr_kids = Vec::new();
+    let mut cursor = arg.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            if c.is_named() && c.kind_id() != k.comment && Some(c.id()) != name_id {
+                expr_kids.push(convert_file_node(arena, c, source));
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    let expression = if expr_kids.len() == 1 {
+        Some(expr_kids[0])
+    } else if !expr_kids.is_empty() {
+        let items = arena.push_children(&expr_kids);
+        Some(arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
+            },
+        ))
+    } else {
+        None
+    };
+
+    arena.alloc(span, NodePayload::Argument { name, expression })
+}
+
+fn lower_argument_list(
+    arena: &mut UastArena,
+    arg_list: Node<'_>,
+    source: &str,
+    out: &mut Vec<NodeId>,
+) {
+    let k = kinds();
+    let mut cursor = arg_list.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        if c.is_named() && c.kind_id() != k.comment {
+            if c.kind_id() == k.argument || c.kind_id() == k.attribute_argument {
+                out.push(lower_argument_node(arena, c, source));
+            } else {
+                out.push(convert_file_node(arena, c, source));
+            }
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+}
+
+fn lower_parameter_list(
+    arena: &mut UastArena,
+    param_list: Node<'_>,
+    source: &str,
+    out: &mut Vec<NodeId>,
+) {
+    let k = kinds();
+    let mut cursor = param_list.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        if c.is_named() && c.kind_id() != k.comment {
+            out.push(convert_file_node(arena, c, source));
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+}
+
+fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
+    let k = kinds();
+    let nid = node.kind_id();
+    let span = ts_node_span(node);
+
+    if nid == k.global_statement {
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let items = arena.push_children(&kids);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::TopLevelStatement,
+                items,
+            },
+        );
+    }
+
+    if nid == k.namespace_declaration || nid == k.file_scoped_namespace_declaration {
+        let name_node = node.child_by_field_name("name");
+        let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let name_id = name_node.map(|n| n.id());
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment && Some(c.id()) != name_id {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let children = arena.push_children(&kids);
+        return arena.alloc(
+            span,
+            NodePayload::NamespaceDeclaration {
+                name,
+                modifiers: extract_uast_modifiers(node, source),
+                is_file_scoped: nid == k.file_scoped_namespace_declaration,
+                children,
+            },
+        );
+    }
+
+    if nid == k.using_directive {
+        let alias_node = node.child_by_field_name("name");
+        let alias = alias_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let alias_id = alias_node.map(|n| n.id());
+        let mut target = SourceSlice::EMPTY;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if Some(c.id()) != alias_id
+                    && (cid == k.qualified_name
+                        || cid == k.generic_name
+                        || cid == k.identifier
+                        || cid == k.alias_qualified_name)
+                {
+                    target = ts_node_slice(c);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        if target.is_empty() {
+            target = alias;
+        }
+        return arena.alloc(
+            span,
+            NodePayload::ImportDeclaration {
+                source: target,
+                alias: if alias_node.is_some() && target != alias {
+                    alias
+                } else {
+                    SourceSlice::EMPTY
+                },
+                modifiers: extract_uast_modifiers(node, source),
+                is_reexport: false,
+                is_wildcard: false,
+                specifiers: NodeRange::EMPTY,
+            },
+        );
+    }
+
+    if nid == k.class_declaration
+        || nid == k.interface_declaration
+        || nid == k.struct_declaration
+        || nid == k.record_declaration
+        || nid == k.enum_declaration
+        || nid == k.delegate_declaration
+    {
+        let kind = if nid == k.interface_declaration {
+            TypeSyntaxKind::Interface
+        } else if nid == k.struct_declaration {
+            TypeSyntaxKind::Struct
+        } else if nid == k.record_declaration {
+            TypeSyntaxKind::Record
+        } else if nid == k.enum_declaration {
+            TypeSyntaxKind::Enum
+        } else if nid == k.delegate_declaration {
+            TypeSyntaxKind::TypeAlias
+        } else {
+            TypeSyntaxKind::Class
+        };
+        let name_node = node
+            .child_by_field_name("name")
+            .or_else(|| first_child_of_kind_id(node, k.identifier));
+        let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let name_id = name_node.map(|n| n.id());
+        let modifiers = extract_csharp_modifiers(node, source);
+
+        let mut ann_ids = Vec::new();
+        let mut base_ids = Vec::new();
+        let mut member_ids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if c.is_named() && cid != k.modifier && cid != k.comment && Some(c.id()) != name_id
+                {
+                    if cid == k.attribute_list {
+                        lower_attribute_list(arena, c, source, &mut ann_ids);
+                    } else if cid == k.base_list {
+                        lower_base_list(arena, c, source, &mut base_ids, &mut member_ids);
+                    } else {
+                        member_ids.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let annotations = arena.push_children(&ann_ids);
+        let base_types = arena.push_children(&base_ids);
+        let members = arena.push_children(&member_ids);
+        return arena.alloc(
+            span,
+            NodePayload::TypeDeclaration {
+                kind,
+                name,
+                modifiers,
+                annotations,
+                base_types,
+                members,
+            },
+        );
+    }
+
+    if nid == k.method_declaration
+        || nid == k.local_function_statement
+        || nid == k.constructor_declaration
+        || nid == k.destructor_declaration
+        || nid == k.accessor_declaration
+        || nid == k.operator_declaration
+        || nid == k.conversion_operator_declaration
+    {
+        let kind = if nid == k.local_function_statement {
+            FunctionSyntaxKind::Function
+        } else if nid == k.constructor_declaration {
+            FunctionSyntaxKind::Constructor
+        } else if nid == k.destructor_declaration {
+            FunctionSyntaxKind::Destructor
+        } else if nid == k.accessor_declaration {
+            FunctionSyntaxKind::Accessor
+        } else if nid == k.operator_declaration || nid == k.conversion_operator_declaration {
+            FunctionSyntaxKind::Operator
+        } else {
+            FunctionSyntaxKind::Method
+        };
+        let name_node = node
+            .child_by_field_name("name")
+            .or_else(|| first_child_of_kind_id(node, k.identifier));
+        let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let name_id = name_node.map(|n| n.id());
+        let ret_node = node
+            .child_by_field_name("returns")
+            .or_else(|| node.child_by_field_name("type"));
+        let ret_id = ret_node.map(|n| n.id());
+        let return_type = ret_node.map(|n| alloc_type_ref(arena, n));
+        let modifiers = extract_csharp_modifiers(node, source);
+
+        let mut ann_ids = Vec::new();
+        let mut param_ids = Vec::new();
+        let mut body_kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if c.is_named()
+                    && cid != k.modifier
+                    && cid != k.comment
+                    && Some(c.id()) != name_id
+                    && Some(c.id()) != ret_id
+                {
+                    if cid == k.attribute_list {
+                        lower_attribute_list(arena, c, source, &mut ann_ids);
+                    } else if cid == k.parameter_list {
+                        lower_parameter_list(arena, c, source, &mut param_ids);
+                    } else {
+                        body_kids.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let annotations = arena.push_children(&ann_ids);
+        let parameters = arena.push_children(&param_ids);
+        let body = if body_kids.len() == 1 {
+            Some(body_kids[0])
+        } else if !body_kids.is_empty() {
+            let items = arena.push_children(&body_kids);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
+        return arena.alloc(
+            span,
+            NodePayload::FunctionDeclaration {
+                kind,
+                name,
+                receiver_type: SourceSlice::EMPTY,
+                modifiers,
+                annotations,
+                parameters,
+                return_type,
+                body,
+            },
+        );
+    }
+
+    if nid == k.field_declaration
+        || nid == k.property_declaration
+        || nid == k.indexer_declaration
+        || nid == k.event_declaration
+        || nid == k.event_field_declaration
+        || nid == k.enum_member_declaration
+    {
+        let kind = if nid == k.property_declaration || nid == k.indexer_declaration {
+            MemberSyntaxKind::Property
+        } else if nid == k.event_declaration || nid == k.event_field_declaration {
+            MemberSyntaxKind::Event
+        } else if nid == k.enum_member_declaration {
+            MemberSyntaxKind::EnumMember
+        } else {
+            MemberSyntaxKind::Field
+        };
+        let name = if nid == k.indexer_declaration {
+            let mut this_slice = SourceSlice::EMPTY;
+            let mut c = node.walk();
+            if c.goto_first_child() {
+                loop {
+                    let ch = c.node();
+                    if !ch.is_named() && node_text_trimmed(ch, source) == "this" {
+                        this_slice = ts_node_slice(ch);
+                        break;
+                    }
+                    if !c.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            this_slice
+        } else {
+            node.child_by_field_name("name")
+                .map(ts_node_slice)
+                .unwrap_or(SourceSlice::EMPTY)
+        };
+        let modifiers = extract_csharp_modifiers(node, source);
+        let direct_type = node.child_by_field_name("type");
+        let direct_type_id = direct_type.map(|n| n.id());
+        let var_decl_type = if direct_type.is_none() {
+            first_child_of_kind_id(node, k.variable_declaration)
+                .and_then(|vd| vd.child_by_field_name("type"))
+        } else {
+            None
+        };
+        let type_ref = direct_type
+            .or(var_decl_type)
+            .map(|t| alloc_type_ref(arena, t));
+
+        let mut ann_ids = Vec::new();
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if c.is_named()
+                    && cid != k.modifier
+                    && cid != k.comment
+                    && Some(c.id()) != direct_type_id
+                {
+                    if cid == k.attribute_list {
+                        lower_attribute_list(arena, c, source, &mut ann_ids);
+                    } else {
+                        kids.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let annotations = arena.push_children(&ann_ids);
+        let init = if kids.len() == 1 {
+            Some(kids[0])
+        } else if !kids.is_empty() {
+            let items = arena.push_children(&kids);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
+        return arena.alloc(
+            span,
+            NodePayload::MemberDeclaration {
+                kind,
+                name,
+                modifiers,
+                type_ref,
+                initializer: init,
+                annotations,
+            },
+        );
+    }
+
+    if nid == k.parameter {
+        let name_node = node.child_by_field_name("name");
+        let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let name_id = name_node.map(|n| n.id());
+        let type_node = node.child_by_field_name("type");
+        let type_id = type_node.map(|n| n.id());
+        let type_ref = type_node.map(|t| alloc_type_ref(arena, t));
+
+        let mut ann_ids = Vec::new();
+        let mut default_val = None;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if cid == k.attribute_list {
+                    lower_attribute_list(arena, c, source, &mut ann_ids);
+                } else if cid != k.modifier
+                    && cid != k.comment
+                    && Some(c.id()) != name_id
+                    && Some(c.id()) != type_id
+                    && c.is_named()
+                {
+                    default_val = Some(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let annotations = arena.push_children(&ann_ids);
+        return arena.alloc(
+            span,
+            NodePayload::ParameterDeclaration {
+                name,
+                modifiers: SyntaxModifiers::NONE,
+                passing_mode: ParameterPassingMode::Value,
+                type_ref,
+                default_value: default_val,
+                pattern: None,
+                annotations,
+            },
+        );
+    }
+
+    if nid == k.attribute {
+        let name = node
+            .child_by_field_name("name")
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY);
+        let mut args = Vec::new();
+        if let Some(arg_list) = first_child_of_kind_id(node, k.attribute_argument_list) {
+            lower_argument_list(arena, arg_list, source, &mut args);
+        }
+        let arguments = arena.push_children(&args);
+        return arena.alloc(span, NodePayload::Annotation { name, arguments });
+    }
+
+    if nid == k.block || nid == k.switch_body {
+        let mut stmts = Vec::new();
+        let mut has_comment = false;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.kind_id() == k.comment {
+                    has_comment = true;
+                } else if c.is_named() {
+                    stmts.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let statements = arena.push_children(&stmts);
+        return arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements,
+                has_comment,
+            },
+        );
+    }
+
+    if nid == k.switch_section || nid == k.switch_expression_arm {
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let items = arena.push_children(&kids);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::SwitchArms,
+                items,
+            },
+        );
+    }
+
+    if nid == k.lambda_expression {
+        let mut is_async = false;
+        let mut param_ids = Vec::new();
+        let mut body = None;
+        let body_id = node.child_by_field_name("body").map(|b| b.id());
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if Some(c.id()) == body_id {
+                    body = Some(convert_file_node(arena, c, source));
+                } else if c.kind_id() == k.modifier || !c.is_named() {
+                    if node_text_trimmed(c, source) == "async" {
+                        is_async = true;
+                    }
+                } else if c.is_named() && c.kind_id() != k.comment {
+                    if c.kind_id() == k.parameter_list {
+                        lower_parameter_list(arena, c, source, &mut param_ids);
+                    } else {
+                        param_ids.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let parameters = arena.push_children(&param_ids);
+        return arena.alloc(
+            span,
+            NodePayload::LambdaExpression {
+                name: SourceSlice::EMPTY,
+                is_async,
+                parameters,
+                body,
+            },
+        );
+    }
+
+    if nid == k.return_statement || nid == k.yield_statement {
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let val = if kids.len() == 1 {
+            Some(kids[0])
+        } else if !kids.is_empty() {
+            let items = arena.push_children(&kids);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
+        return arena.alloc(span, NodePayload::ReturnStatement { expression: val });
+    }
+
+    if nid == k.if_statement {
+        let cond_node = node.child_by_field_name("condition");
+        let body_node = node
+            .child_by_field_name("consequence")
+            .or_else(|| first_child_of_kind_id(node, k.block));
+        let alt_node = node.child_by_field_name("alternative");
+        let cond_id = cond_node.map(|n| n.id());
+        let body_id = body_node.map(|n| n.id());
+        let alt_id = alt_node.map(|n| n.id());
+
+        let condition = cond_node.map(|c| convert_file_node(arena, c, source));
+        let body = body_node.map(|b| convert_file_node(arena, b, source));
+        let else_branch = alt_node.map(|e| convert_file_node(arena, e, source));
+        let mut extra = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named()
+                    && c.kind_id() != k.comment
+                    && Some(c.id()) != cond_id
+                    && Some(c.id()) != body_id
+                    && Some(c.id()) != alt_id
+                {
+                    extra.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let children = arena.push_children(&extra);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::If,
+                is_async: false,
+                condition,
+                body,
+                else_branch,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children,
+            },
+        );
+    }
+
+    if nid == k.for_statement
+        || nid == k.foreach_statement
+        || nid == k.while_statement
+        || nid == k.do_statement
+    {
+        let cond_node = node.child_by_field_name("condition");
+        let body_node = node
+            .child_by_field_name("body")
+            .or_else(|| first_child_of_kind_id(node, k.block));
+        let cond_id = cond_node.map(|n| n.id());
+        let body_id = body_node.map(|n| n.id());
+
+        let condition = cond_node.map(|c| convert_file_node(arena, c, source));
+        let body = body_node.map(|b| convert_file_node(arena, b, source));
+        let mut extra = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named()
+                    && c.kind_id() != k.comment
+                    && Some(c.id()) != cond_id
+                    && Some(c.id()) != body_id
+                {
+                    extra.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let children = arena.push_children(&extra);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Loop,
+                is_async: false,
+                condition,
+                body,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children,
+            },
+        );
+    }
+
+    if nid == k.try_statement {
+        let body_node = node
+            .child_by_field_name("body")
+            .or_else(|| first_child_of_kind_id(node, k.block));
+        let body_id = body_node.map(|n| n.id());
+        let body = body_node.map(|b| convert_file_node(arena, b, source));
+        let mut catches_vec = Vec::new();
+        let mut finally_block = None;
+        let mut extra = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if c.is_named() && cid != k.comment && Some(c.id()) != body_id {
+                    if cid == k.catch_clause {
+                        catches_vec.push(convert_file_node(arena, c, source));
+                    } else if cid == k.finally_clause {
+                        let clause_span = ts_node_span(c);
+                        if let Some(b) = first_child_of_kind_id(c, k.block) {
+                            let inner = convert_file_node(arena, b, source);
+                            arena.nodes[inner.index()].span = clause_span;
+                            finally_block = Some(inner);
+                        } else {
+                            finally_block = Some(convert_file_node(arena, c, source));
+                        }
+                    } else {
+                        extra.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let catches = arena.push_children(&catches_vec);
+        let children = arena.push_children(&extra);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Try,
+                is_async: false,
+                condition: None,
+                body,
+                else_branch: None,
+                catches,
+                finally_block,
+                children,
+            },
+        );
+    }
+
+    if nid == k.switch_statement || nid == k.switch_expression {
+        let body_node = node
+            .child_by_field_name("body")
+            .or_else(|| first_child_of_kind_id(node, k.switch_body));
+        let body_id = body_node.map(|n| n.id());
+        let cond_node = node.child_by_field_name("value");
+        let cond_id = cond_node.map(|n| n.id());
+        let condition = cond_node.map(|c| convert_file_node(arena, c, source));
+        let body = body_node.map(|b| convert_file_node(arena, b, source));
+        let mut extra = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named()
+                    && c.kind_id() != k.comment
+                    && Some(c.id()) != body_id
+                    && Some(c.id()) != cond_id
+                {
+                    extra.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let children = arena.push_children(&extra);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Switch,
+                is_async: false,
+                condition,
+                body,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children,
+            },
+        );
+    }
+
+    if nid == k.using_statement
+        || nid == k.lock_statement
+        || nid == k.throw_statement
+        || nid == k.throw_expression
+        || nid == k.break_statement
+        || nid == k.continue_statement
+        || nid == k.goto_statement
+        || nid == k.empty_statement
+        || nid == k.expression_statement
+    {
+        let cf_kind = if nid == k.using_statement {
+            ControlFlowKind::Using
+        } else if nid == k.lock_statement {
+            ControlFlowKind::Lock
+        } else if nid == k.throw_statement || nid == k.throw_expression {
+            ControlFlowKind::Throw
+        } else if nid == k.break_statement
+            || nid == k.continue_statement
+            || nid == k.goto_statement
+        {
+            ControlFlowKind::Branch
+        } else if nid == k.empty_statement {
+            ControlFlowKind::NoOp
+        } else {
+            ControlFlowKind::Expression
+        };
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let children = arena.push_children(&kids);
+        return arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: cf_kind,
+                is_async: false,
+                condition: None,
+                body: None,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children,
+            },
+        );
+    }
+
+    if nid == k.catch_clause {
+        let mut exception_type = SourceSlice::EMPTY;
+        let mut binding = SourceSlice::EMPTY;
+        let decl_node = first_child_of_kind_id(node, k.catch_declaration);
+        let decl_id = decl_node.map(|n| n.id());
+        if let Some(decl) = decl_node {
+            if let Some(t) = decl.child_by_field_name("type") {
+                exception_type = ts_node_slice(t);
+            }
+            if let Some(b) = decl.child_by_field_name("name") {
+                binding = ts_node_slice(b);
+            }
+        }
+        let body_node = node
+            .child_by_field_name("body")
+            .or_else(|| first_child_of_kind_id(node, k.block));
+        let body_id = body_node.map(|n| n.id());
+        let mut extra = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named()
+                    && c.kind_id() != k.comment
+                    && Some(c.id()) != decl_id
+                    && Some(c.id()) != body_id
+                {
+                    extra.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let lowered_body = body_node.map(|b| convert_file_node(arena, b, source));
+        let body = if extra.is_empty() {
+            lowered_body
+        } else {
+            if let Some(b) = lowered_body {
+                extra.push(b);
+            }
+            let items = arena.push_children(&extra);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        };
+        return arena.alloc(
+            span,
+            NodePayload::CatchClause {
+                exception_type,
+                binding,
+                body,
+            },
+        );
+    }
+
+    if nid == k.invocation_expression || nid == k.object_creation_expression {
+        let call_kind = if nid == k.object_creation_expression {
+            CallSyntaxKind::Constructor
+        } else {
+            CallSyntaxKind::Method
+        };
+        let (receiver, method, callee_node) = if nid == k.invocation_expression {
+            let fn_opt = node.child_by_field_name("function");
+            if let Some(func) = fn_opt {
+                if func.kind_id() == k.member_access_expression || func.kind_id() == k.qualified_name
+                {
+                    let recv = func
+                        .child_by_field_name("expression")
+                        .or_else(|| func.child_by_field_name("qualifier"))
+                        .map(ts_node_slice)
+                        .unwrap_or(SourceSlice::EMPTY);
+                    let meth = func
+                        .child_by_field_name("name")
+                        .map(|n| {
+                            let raw = node_text(n, source);
+                            if let Some(lt) = raw.find('<')
+                                && lt > 0
+                            {
+                                SourceSlice::new(n.start_byte(), n.start_byte() + lt)
+                            } else {
+                                ts_node_slice(n)
+                            }
+                        })
+                        .unwrap_or(SourceSlice::EMPTY);
+                    (recv, meth, Some(func))
+                } else {
+                    let meth = {
+                        let raw = node_text(func, source);
+                        if func.kind_id() == k.generic_name
+                            && let Some(lt) = raw.find('<')
+                            && lt > 0
+                        {
+                            SourceSlice::new(func.start_byte(), func.start_byte() + lt)
+                        } else {
+                            ts_node_slice(func)
+                        }
+                    };
+                    (SourceSlice::EMPTY, meth, Some(func))
+                }
+            } else {
+                (SourceSlice::EMPTY, SourceSlice::EMPTY, None)
+            }
+        } else {
+            let ty_opt = node.child_by_field_name("type");
+            let (recv, meth) = ty_opt
+                .map(|t| {
+                    if t.kind_id() == k.qualified_name {
+                        let recv = t
+                            .child_by_field_name("qualifier")
+                            .map(ts_node_slice)
+                            .unwrap_or(SourceSlice::EMPTY);
+                        let meth = t
+                            .child_by_field_name("name")
+                            .map(|n| {
+                                let raw = node_text(n, source);
+                                if let Some(lt) = raw.find('<')
+                                    && lt > 0
+                                {
+                                    SourceSlice::new(n.start_byte(), n.start_byte() + lt)
+                                } else {
+                                    ts_node_slice(n)
+                                }
+                            })
+                            .unwrap_or_else(|| ts_node_slice(t));
+                        (recv, meth)
+                    } else {
+                        (SourceSlice::EMPTY, ts_node_slice(t))
+                    }
+                })
+                .unwrap_or((SourceSlice::EMPTY, SourceSlice::EMPTY));
+            (recv, meth, ty_opt)
+        };
+
+        let callee_ts_id = callee_node.map(|n| n.id());
+        let callee = callee_node.map(|c| convert_file_node(arena, c, source));
+        let mut arg_ids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment && Some(c.id()) != callee_ts_id {
+                    if c.kind_id() == k.argument_list {
+                        lower_argument_list(arena, c, source, &mut arg_ids);
+                    } else {
+                        arg_ids.push(convert_file_node(arena, c, source));
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let arguments = arena.push_children(&arg_ids);
+        return arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: call_kind,
+                semantics: CallValueSemantics::None,
+                callee,
+                receiver,
+                method,
+                arguments,
+            },
+        );
+    }
+
+    if nid == k.assignment_expression {
+        let left = node
+            .child_by_field_name("left")
+            .map(|c| convert_file_node(arena, c, source));
+        let right = node
+            .child_by_field_name("right")
+            .map(|c| convert_file_node(arena, c, source));
+        let operator = node
+            .child_by_field_name("operator")
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY);
+        return arena.alloc(
+            span,
+            NodePayload::AssignmentExpression {
+                operator,
+                left,
+                right,
+            },
+        );
+    }
+
+    if nid == k.binary_expression {
+        let operator = node
+            .child_by_field_name("operator")
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY);
+        let left = node
+            .child_by_field_name("left")
+            .map(|c| convert_file_node(arena, c, source));
+        let right = node
+            .child_by_field_name("right")
+            .map(|c| convert_file_node(arena, c, source));
+        return arena.alloc(
+            span,
+            NodePayload::BinaryExpression {
+                operator,
+                left,
+                right,
+            },
+        );
+    }
+
+    if nid == k.conditional_expression {
+        let condition = node
+            .child_by_field_name("condition")
+            .map(|c| convert_file_node(arena, c, source));
+        let consequence = node
+            .child_by_field_name("consequence")
+            .map(|c| convert_file_node(arena, c, source));
+        let alternative = node
+            .child_by_field_name("alternative")
+            .map(|c| convert_file_node(arena, c, source));
+        return arena.alloc(
+            span,
+            NodePayload::ConditionalExpression {
+                condition,
+                consequence,
+                alternative,
+            },
+        );
+    }
+
+    if nid == k.await_expression {
+        let mut operand = None;
+        let mut op_slice = SourceSlice::EMPTY;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment && operand.is_none() {
+                    operand = Some(convert_file_node(arena, c, source));
+                } else if !c.is_named() && c.kind() == "await" {
+                    op_slice = ts_node_slice(c);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        return arena.alloc(
+            span,
+            NodePayload::UnaryExpression {
+                operator: op_slice,
+                operand,
+            },
+        );
+    }
+
+    if nid == k.member_access_expression {
+        let obj_node = node.child_by_field_name("expression");
+        let member = node
+            .child_by_field_name("name")
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY);
+        let object = obj_node.map(|o| convert_file_node(arena, o, source));
+        return arena.alloc(
+            span,
+            NodePayload::MemberAccessExpression { object, member },
+        );
+    }
+
+    if nid == k.identifier {
+        return arena.alloc(
+            span,
+            NodePayload::IdentifierExpression {
+                name: ts_node_slice(node),
+                role: IdentifierRole::Symbol,
+            },
+        );
+    }
+
+    if nid == k.interpolated_string_expression {
+        let mut parts_vec = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    parts_vec.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let parts = arena.push_children(&parts_vec);
+        return arena.alloc(span, NodePayload::InterpolatedStringExpression { parts });
+    }
+
+    if nid == k.string_literal
+        || nid == k.string_content
+        || nid == k.escape_sequence
+        || nid == k.verbatim_string_literal
+        || nid == k.raw_string_literal
+        || nid == k.character_literal
+        || nid == k.integer_literal
+        || nid == k.real_literal
+        || nid == k.boolean_literal
+        || nid == k.null_literal
+    {
+        let lit_kind = if nid == k.verbatim_string_literal || nid == k.raw_string_literal {
+            LiteralSyntaxKind::RawString
+        } else if nid == k.character_literal {
+            LiteralSyntaxKind::Char
+        } else if nid == k.integer_literal {
+            LiteralSyntaxKind::Integer
+        } else if nid == k.real_literal {
+            LiteralSyntaxKind::Float
+        } else if nid == k.boolean_literal {
+            LiteralSyntaxKind::Boolean
+        } else if nid == k.null_literal {
+            LiteralSyntaxKind::Null
+        } else {
+            LiteralSyntaxKind::String
+        };
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let lit_id = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: lit_kind,
+                value: ts_node_slice(node),
+            },
+        );
+        if kids.is_empty() {
+            return lit_id;
+        }
+        let mut all = Vec::with_capacity(1 + kids.len());
+        all.push(lit_id);
+        all.extend(kids);
+        let items = arena.push_children(&all);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
+            },
+        );
+    }
+
+    if nid == k.variable_declarator {
+        let name_node = node
+            .child_by_field_name("name")
+            .or_else(|| first_child_of_kind_id(node, k.identifier));
+        let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let name_id = name_node.map(|n| n.id());
+
+        let mut var_mods = SyntaxModifiers::NONE;
+        let mut type_ref = None;
+        if let Some(var_decl) = node.parent() {
+            if let Some(ty_node) = var_decl.child_by_field_name("type") {
+                type_ref = Some(alloc_type_ref(arena, ty_node));
+            }
+            if let Some(enclosing) = var_decl.parent() {
+                let parent_mods = extract_csharp_modifiers(enclosing, source);
+                if parent_mods.contains(SyntaxModifiers::CONST)
+                    || parent_mods.contains(SyntaxModifiers::READONLY)
+                {
+                    if parent_mods.contains(SyntaxModifiers::CONST) {
+                        var_mods.insert(SyntaxModifiers::CONST);
+                    }
+                    if parent_mods.contains(SyntaxModifiers::READONLY) {
+                        var_mods.insert(SyntaxModifiers::READONLY);
+                    }
+                    if parent_mods.contains(SyntaxModifiers::STATIC) {
+                        var_mods.insert(SyntaxModifiers::STATIC);
+                    }
+                }
+            }
+        }
+
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment && Some(c.id()) != name_id {
+                    kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let init = if kids.len() == 1 {
+            Some(kids[0])
+        } else if !kids.is_empty() {
+            let items = arena.push_children(&kids);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::Initializer,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
+        return arena.alloc(
+            span,
+            NodePayload::VariableDeclaration {
+                name,
+                modifiers: var_mods,
+                is_global: false,
+                type_ref,
+                initializer: init,
+            },
+        );
+    }
+
+    let mut kids = Vec::new();
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            if c.is_named() && c.kind_id() != k.comment {
+                kids.push(convert_file_node(arena, c, source));
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    let items = arena.push_children(&kids);
+    arena.alloc(
+        span,
+        NodePayload::SyntaxList {
+            kind: SyntaxListKind::General,
+            items,
+        },
+    )
+}

@@ -62,9 +62,10 @@ With scanning, storage, clustering, gates, and MCP mature at 700-project / 1M-no
   1. **Enterprise Graph Server on PostgreSQL + Git Branch Delta Overlays**: Port PostgreSQL Cypher compilation into `CodeExplorer.Cypher`, store immutable `main` base graphs + lightweight per-PR `branch_tombstones` / `branch_nodes` / `branch_edges` overlays for sub-second multi-repo CI governance and cross-repo contract verification.
   2. **Pre-Indexed Library Registry (with CodePassport)**: Persist compact public API + transitive side-effect snapshots across 70,000+ open-source and private corporate packages so `:Package` boundaries hydrate without indexing `node_modules` or decompiling binaries locally.
 
-### P5 — Profile-Driven `UniversalAstVisitor` & Additional Languages (`Swift`, `C++`)
-- **Proposal:** [`universal-parser-proposal.md`](../proposals/universal-parser-proposal.md)
-- **Status:** ⚪ **Optional R&D** (`PHP`, `Perl`, `Terraform`, `Groovy`, and 313+ declarative detectors are already shipped; remaining scope is validating `UniversalAstVisitor` parity and onboarding `Swift` / `C++` when needed).
+### P5 — Additional Languages & Build Ecosystems (`Starlark` / Bazel / Buck2)
+- **Status:** ⚪ **Backlog** (`Swift`, `C++`, and 54 language/infra parsers are shipped in v2; archived R&D note: [`universal-parser-proposal.md`](../archive/v1-csharp/universal-parser-proposal.md)).
+- **Scope:**
+  - **Starlark Parser & Layer 2 Manifest Discovery** (`.bzl`, `.star`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `MODULE.bazel`): parse Starlark functions, `load()` imports, macros/rules, and Bazel/Buck2 target dependency edges (`deps`, `srcs`, `exports`) into the unified graph and UAST.
 
 ---
 
@@ -77,7 +78,7 @@ flowchart TD
     P3A["P3a. WebGraphSnapshot & Live Demo\n(ce export --web + code-explorer.app/demo)"]
     P3B["P3b. PR Diff Guard, Gate Packs & Cypher IntelliSense\n(ce gate check --since + ce gate install)"]
     P4["P4. Enterprise PostgreSQL Graph & Library Registry\n(Branch Delta Overlays + Pre-Indexed Packages)"]
-    P5["P5. UniversalAstVisitor & Swift / C++"]
+    P5["P5. Additional Languages & Build Ecosystems\n(Starlark / Bazel / Buck2)"]
 
     P1 --> P2
     P1 --> P3A

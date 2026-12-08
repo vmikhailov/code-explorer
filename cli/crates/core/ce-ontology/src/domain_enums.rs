@@ -1,0 +1,358 @@
+//! Pure ontology domain enums for `Cache` engines/operations, CQRS `Message` roles,
+//! `Database` engines/categories, and `Topic` message brokers.
+
+use crate::RelationshipKind;
+
+/// Canonical `Database` storage category (`relational`, `analytics`, `cache`, `document`, `search`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseCategoryKind {
+    Relational,
+    Analytics,
+    Cache,
+    Document,
+    Search,
+}
+
+impl DatabaseCategoryKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Relational => "relational",
+            Self::Analytics => "analytics",
+            Self::Cache => "cache",
+            Self::Document => "document",
+            Self::Search => "search",
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "relational" => Some(Self::Relational),
+            "analytics" => Some(Self::Analytics),
+            "cache" => Some(Self::Cache),
+            "document" => Some(Self::Document),
+            "search" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical `Database` backing engine ontology enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DatabaseEngineKind {
+    PostgreSql,
+    MySql,
+    MariaDb,
+    ClickHouse,
+    BigQuery,
+    Redis,
+    MongoDb,
+    Sqlite,
+    SqlServer,
+    DynamoDb,
+    Elasticsearch,
+    OpenSearch,
+    Snowflake,
+    D1,
+    Redshift,
+    DuckDb,
+    Athena,
+    Trino,
+    Presto,
+    Memcached,
+    Dragonfly,
+    Valkey,
+    KeyDb,
+    Firestore,
+    CosmosDb,
+    CouchDb,
+    Couchbase,
+    Meilisearch,
+    Typesense,
+    Algolia,
+    Solr,
+}
+
+impl DatabaseEngineKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PostgreSql => "PostgreSQL",
+            Self::MySql => "MySQL",
+            Self::MariaDb => "MariaDB",
+            Self::ClickHouse => "ClickHouse",
+            Self::BigQuery => "BigQuery",
+            Self::Redis => "Redis",
+            Self::MongoDb => "MongoDB",
+            Self::Sqlite => "SQLite",
+            Self::SqlServer => "SQL Server",
+            Self::DynamoDb => "DynamoDB",
+            Self::Elasticsearch => "Elasticsearch",
+            Self::OpenSearch => "OpenSearch",
+            Self::Snowflake => "Snowflake",
+            Self::D1 => "D1",
+            Self::Redshift => "Redshift",
+            Self::DuckDb => "DuckDB",
+            Self::Athena => "Athena",
+            Self::Trino => "Trino",
+            Self::Presto => "Presto",
+            Self::Memcached => "Memcached",
+            Self::Dragonfly => "Dragonfly",
+            Self::Valkey => "Valkey",
+            Self::KeyDb => "KeyDB",
+            Self::Firestore => "Firestore",
+            Self::CosmosDb => "CosmosDB",
+            Self::CouchDb => "CouchDB",
+            Self::Couchbase => "Couchbase",
+            Self::Meilisearch => "Meilisearch",
+            Self::Typesense => "Typesense",
+            Self::Algolia => "Algolia",
+            Self::Solr => "Solr",
+        }
+    }
+
+    #[inline]
+    pub const fn category(self) -> DatabaseCategoryKind {
+        match self {
+            Self::BigQuery
+            | Self::ClickHouse
+            | Self::Snowflake
+            | Self::Redshift
+            | Self::DuckDb
+            | Self::Athena
+            | Self::Trino
+            | Self::Presto => DatabaseCategoryKind::Analytics,
+            Self::Redis
+            | Self::Memcached
+            | Self::Dragonfly
+            | Self::Valkey
+            | Self::KeyDb => DatabaseCategoryKind::Cache,
+            Self::MongoDb
+            | Self::DynamoDb
+            | Self::Firestore
+            | Self::CosmosDb
+            | Self::CouchDb
+            | Self::Couchbase => DatabaseCategoryKind::Document,
+            Self::Elasticsearch
+            | Self::OpenSearch
+            | Self::Meilisearch
+            | Self::Typesense
+            | Self::Algolia
+            | Self::Solr => DatabaseCategoryKind::Search,
+            Self::PostgreSql
+            | Self::MySql
+            | Self::MariaDb
+            | Self::Sqlite
+            | Self::SqlServer
+            | Self::D1 => DatabaseCategoryKind::Relational,
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "postgresql" | "postgres" | "pg" => Some(Self::PostgreSql),
+            "mysql" => Some(Self::MySql),
+            "mariadb" => Some(Self::MariaDb),
+            "clickhouse" => Some(Self::ClickHouse),
+            "bigquery" => Some(Self::BigQuery),
+            "redis" => Some(Self::Redis),
+            "mongodb" | "mongo" => Some(Self::MongoDb),
+            "sqlite" => Some(Self::Sqlite),
+            "sqlserver" | "mssql" | "sql server" => Some(Self::SqlServer),
+            "dynamodb" => Some(Self::DynamoDb),
+            "elasticsearch" => Some(Self::Elasticsearch),
+            "opensearch" => Some(Self::OpenSearch),
+            "snowflake" => Some(Self::Snowflake),
+            "d1" => Some(Self::D1),
+            "redshift" => Some(Self::Redshift),
+            "duckdb" => Some(Self::DuckDb),
+            "athena" => Some(Self::Athena),
+            "trino" => Some(Self::Trino),
+            "presto" => Some(Self::Presto),
+            "memcached" => Some(Self::Memcached),
+            "dragonfly" => Some(Self::Dragonfly),
+            "valkey" => Some(Self::Valkey),
+            "keydb" => Some(Self::KeyDb),
+            "firestore" => Some(Self::Firestore),
+            "cosmosdb" => Some(Self::CosmosDb),
+            "couchdb" => Some(Self::CouchDb),
+            "couchbase" => Some(Self::Couchbase),
+            "meilisearch" => Some(Self::Meilisearch),
+            "typesense" => Some(Self::Typesense),
+            "algolia" => Some(Self::Algolia),
+            "solr" => Some(Self::Solr),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical `Topic` message broker ontology enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrokerKind {
+    Gcp,
+    RabbitMq,
+    Kafka,
+    Nats,
+    Sqs,
+    BullMq,
+    Generic,
+    EventEmitter,
+    SocketIo,
+}
+
+impl BrokerKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gcp => "gcp",
+            Self::RabbitMq => "rabbitmq",
+            Self::Kafka => "kafka",
+            Self::Nats => "nats",
+            Self::Sqs => "sqs",
+            Self::BullMq => "bullmq",
+            Self::Generic => "queue",
+            Self::EventEmitter => "eventemitter",
+            Self::SocketIo => "socketio",
+        }
+    }
+
+    #[inline]
+    pub const fn is_in_process(self) -> bool {
+        matches!(self, Self::EventEmitter | Self::SocketIo)
+    }
+
+    #[inline]
+    pub const fn broker_type_str(self) -> &'static str {
+        match self {
+            Self::BullMq | Self::Generic => "generic",
+            other => other.as_str(),
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "gcp" | "pubsub" | "gcp-pubsub" => Some(Self::Gcp),
+            "rabbitmq" | "amqp" => Some(Self::RabbitMq),
+            "kafka" => Some(Self::Kafka),
+            "nats" => Some(Self::Nats),
+            "sqs" => Some(Self::Sqs),
+            "bullmq" => Some(Self::BullMq),
+            "queue" | "generic" => Some(Self::Generic),
+            "eventemitter" => Some(Self::EventEmitter),
+            "socketio" => Some(Self::SocketIo),
+            _ => None,
+        }
+    }
+}
+
+/// Canonical `Cache` backing engine classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CacheEngineKind {
+    Redis,
+    Hybrid,
+    Distributed,
+    Memcached,
+    Memory,
+    HttpOutput,
+}
+
+impl CacheEngineKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Redis => "redis",
+            Self::Hybrid => "hybrid",
+            Self::Distributed => "distributed",
+            Self::Memcached => "memcached",
+            Self::Memory => "memory",
+            Self::HttpOutput => "http-output",
+        }
+    }
+
+    #[inline]
+    pub const fn default_framework(self) -> &'static str {
+        match self {
+            Self::Redis => "redis",
+            Self::Hybrid => "hybrid-cache",
+            Self::Distributed => "distributed-cache",
+            Self::Memcached => "memcached",
+            Self::Memory => "memory-cache",
+            Self::HttpOutput => "http-output-cache",
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "redis" => Some(Self::Redis),
+            "hybrid" | "hybrid-cache" => Some(Self::Hybrid),
+            "distributed" | "distributed-cache" => Some(Self::Distributed),
+            "memcached" => Some(Self::Memcached),
+            "memory" | "memory-cache" => Some(Self::Memory),
+            "http-output" | "http-output-cache" => Some(Self::HttpOutput),
+            _ => None,
+        }
+    }
+}
+
+/// Cache operation polarity emitted as `ReadsCache`, `WritesCache`, or `InvalidatesCache`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheOperationKind {
+    ReadOnly,
+    ReadThrough,
+    Write,
+    Invalidate,
+}
+
+impl CacheOperationKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read",
+            Self::ReadThrough => "read_through",
+            Self::Write => "write",
+            Self::Invalidate => "invalidate",
+        }
+    }
+}
+
+/// Canonical CQRS `Message` operation role (`Query`, `Command`, `Event`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CqrsMessageRole {
+    Query,
+    Command,
+    Event,
+}
+
+impl CqrsMessageRole {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Command => "command",
+            Self::Event => "event",
+        }
+    }
+
+    #[inline]
+    pub const fn handles_rel(self) -> RelationshipKind {
+        match self {
+            Self::Query => RelationshipKind::HandlesQuery,
+            Self::Command => RelationshipKind::HandlesCommand,
+            Self::Event => RelationshipKind::HandlesEvent,
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "query" => Some(Self::Query),
+            "command" => Some(Self::Command),
+            "event" | "notification" => Some(Self::Event),
+            _ => None,
+        }
+    }
+}

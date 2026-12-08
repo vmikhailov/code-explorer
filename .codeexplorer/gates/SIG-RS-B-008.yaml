@@ -18,16 +18,16 @@ remediation: >
 query: |
   MATCH (n)
   WHERE (n:Function OR n:Member)
-    AND n.file_path STARTS WITH 'cli/crates/ce-ontology/src/'
+    AND n.file_path STARTS WITH 'cli/crates/core/ce-ontology/src/'
     AND NOT n.file_path ENDS WITH 'tests.rs'
     AND NOT n.file_path IN [
-      'cli/crates/ce-ontology/src/node_kind.rs',
-      'cli/crates/ce-ontology/src/rel_kind.rs',
-      'cli/crates/ce-ontology/src/schema.rs',
-      'cli/crates/ce-ontology/src/codec.rs',
-      'cli/crates/ce-ontology/src/call_literal_role.rs',
-      'cli/crates/ce-ontology/src/endpoint_verb.rs',
-      'cli/crates/ce-ontology/src/layer.rs'
+      'cli/crates/core/ce-ontology/src/node_kind.rs',
+      'cli/crates/core/ce-ontology/src/rel_kind.rs',
+      'cli/crates/core/ce-ontology/src/schema.rs',
+      'cli/crates/core/ce-ontology/src/codec.rs',
+      'cli/crates/core/ce-ontology/src/call_literal_role.rs',
+      'cli/crates/core/ce-ontology/src/endpoint_verb.rs',
+      'cli/crates/core/ce-ontology/src/layer.rs'
     ]
     AND NOT coalesce(n.is_test, false)
     AND NOT n.name IN ['as_str', 'label', 'from_str', 'from_label', 'from_code', 'default_framework', 'fmt']

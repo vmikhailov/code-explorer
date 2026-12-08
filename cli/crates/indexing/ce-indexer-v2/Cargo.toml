@@ -1,0 +1,22 @@
+[package]
+name = "ce-indexer-v2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clean UAST-only, typed-ontology, handle-based indexing pipeline (v2) for CodeExplorer"
+
+[dependencies]
+ce-ontology = { path = "../../core/ce-ontology" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
+ce-storage = { path = "../../core/ce-storage" }
+ce-uast = { path = "../../core/ce-uast" }
+ignore.workspace = true
+rayon.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

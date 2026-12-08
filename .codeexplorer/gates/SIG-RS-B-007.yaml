@@ -6,23 +6,22 @@ scope: Method
 severity: error
 description: >
   Language-agnostic core crates (`ce-uast`, `ce-parsers-shared`, `ce-analysis`, `ce-gates`) and
-  generic `ce-indexing` pipelines (`scanner`, `post_index`, `resolver`) must not hardcode
-  language-specific file extensions (`.cs`, `.go`, `.ts`, `.spec.ts`, `_test.go`, `.d.ts`,
+  `ce-indexing/src/` (excluding `projects/` manifest detectors) must not hardcode
+  language-specific file extensions (`.cs`, `.go`, `.ts`, `.tsx`, `.spec.ts`, `_test.go`, `.d.ts`,
   `.pb.go`) or framework identifiers (`nestjs`, `vitest`, `jest`, `cargo-test`, `BackgroundJob.*`).
   Per-language conventions belong inside `LanguageParser` / `ProjectDetector` implementations.
 remediation: >
   Move language-specific suffix, test-file, and framework rules to the corresponding
-  `LanguageParser` or `ProjectDetector` implementation in `ce-parsers-tier1` / `ce-parsers-tier2`,
+  `LanguageParser` or `ProjectDetector` implementation in `ce-parsers-*`,
   and read persisted graph properties (e.g. `is_test`, `language`, `framework`) in core crates.
 query: |
   MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
-  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-uast/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-analysis/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-gates/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/scanner/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/post_index/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/resolver/')
+  WHERE (fn.file_path STARTS WITH 'cli/crates/core/ce-uast/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-shared/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
+      OR (fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
+          AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/projects/'))
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(fn.is_test, false)
     AND lit.value IN [

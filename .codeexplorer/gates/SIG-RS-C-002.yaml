@@ -6,21 +6,20 @@ scope: Method
 severity: error
 description: >
   Functions in language-agnostic core crates (`ce-uast`, `ce-parsers-shared`, `ce-analysis`,
-  `ce-gates`) and generic `ce-indexing` pipelines (`scanner`, `post_index`, `resolver`) must not
-  contain large inline hardcoded string literal lists (>= 12 distinct non-logging/formatting call
-  literals), which indicate hand-rolled language/framework classifiers leaking into core logic.
+  `ce-gates`) and anywhere in `ce-indexing/src/` must not contain large inline hardcoded string
+  literal lists (>= 12 distinct non-logging/formatting call literals), which indicate hand-rolled
+  language/framework classifiers leaking into core logic.
 remediation: >
   Delegate classification to typed ontology enums, per-language `LanguageParser` /
-  `ProjectDetector` traits, or declarative data tables instead of inline string-matching chains.
+  `ProjectDetector` traits, or external workspace configuration instead of inline string-matching
+  chains. Never move hardcoded classifiers to sibling modules in `ce-indexing/src/` to bypass gates.
 query: |
   MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
-  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-uast/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-analysis/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-gates/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/scanner/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/post_index/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-indexing/src/resolver/')
+  WHERE (fn.file_path STARTS WITH 'cli/crates/core/ce-uast/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-shared/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/')
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(fn.is_test, false)
     AND NOT (coalesce(lit.role, 'Business') IN ['Logging', 'Exception', 'Formatting', 'Numeric'])

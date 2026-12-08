@@ -1,0 +1,29 @@
+[package]
+name = "ce-http-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-analysis = { path = "../../analysis/ce-analysis" }
+ce-gates = { path = "../../analysis/ce-gates" }
+ce-indexing = { path = "../../indexing/ce-indexing" }
+ce-intent = { path = "../../analysis/ce-intent" }
+ce-ontology = { path = "../../core/ce-ontology" }
+ce-parser-common = { path = "../../parsers/common" }
+ce-parser-dotnet = { path = "../../parsers/dotnet" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
+ce-parsers-shared = { path = "../../parsers/ce-parsers-shared" }
+ce-parsers-oop = { path = "../../parsers/ce-parsers-oop" }
+ce-parsers-procedural = { path = "../../parsers/ce-parsers-procedural" }
+ce-parsers-functional = { path = "../../parsers/ce-parsers-functional" }
+ce-parsers-infra = { path = "../../parsers/ce-parsers-infra" }
+ce-semantics = { path = "../../indexing/ce-semantics" }
+ce-server = { path = "../ce-server" }
+ce-storage = { path = "../../core/ce-storage" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[lints]
+workspace = true

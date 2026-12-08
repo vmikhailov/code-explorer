@@ -1,0 +1,21 @@
+[package]
+name = "ce-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-analysis = { path = "../../analysis/ce-analysis" }
+ce-gates = { path = "../../analysis/ce-gates" }
+ce-indexing = { path = "../../indexing/ce-indexing" }
+ce-intent = { path = "../../analysis/ce-intent" }
+ce-ontology = { path = "../../core/ce-ontology" }
+ce-parsers-shared = { path = "../../parsers/ce-parsers-shared" }
+ce-storage = { path = "../../core/ce-storage" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

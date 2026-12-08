@@ -1,0 +1,593 @@
+//! Pure Layer 2 manifest UAST extractor & cross-manifest inheritance resolver (zero `std::fs`).
+//!
+//! Lowers `WorkspaceDeclaration`, `ProjectDeclaration`, and `PropertySheetDeclaration` nodes
+//! from `ce_uast::UastArena` into cached [`ManifestSnapshot`]s, then resolves ancestor property
+//! sheets (`Directory.Build.props`, `Directory.Packages.props`, Cargo `[workspace.dependencies]`,
+//! parent `pom.xml`, `pnpm-workspace.yaml`, `tsconfig.json` `extends`) and local `ProjectReference`
+//! links strictly in memory.
+
+use ce_ontology::{
+    DependencyEdgeProps, EdgeData, GraphNode, NodeData, NodeKind, PackageProps, ProjectProps,
+    RelationshipKind,
+};
+use ce_parser_sdk::ParserId;
+use ce_uast::{
+    DependencyScope, NodeId, NodePayload, NodeRange, ProjectRefKind, ProjectRoleHint, UastArena,
+};
+use rustc_hash::FxHashMap;
+
+use crate::graph::{NodeIdx, WorkGraph};
+use crate::ids::{self, normalize_rel_path};
+use crate::ownership::{OwnershipIndex, ResolvedProject};
+use crate::snapshot::{
+    ManifestDependency, ManifestKind, ManifestProjectRef, ManifestSnapshot, ParsedManifestData,
+    SNAPSHOT_FORMAT_VERSION,
+};
+
+/// Input metadata for [`extract_manifest_snapshot`].
+pub struct ManifestExtractInput<'a> {
+    pub source: &'a str,
+    pub parser_id: ParserId,
+    pub rel_path: &'a str,
+    pub rel_dir: &'a str,
+    pub content_hash: String,
+    pub default_ecosystem: &'a str,
+    pub is_aggregator_file: bool,
+}
+
+/// Extracts a [`ManifestSnapshot`] from a single manifest file's canonical [`UastArena`].
+pub fn extract_manifest_snapshot(
+    arena: &UastArena,
+    root: NodeId,
+    input: ManifestExtractInput<'_>,
+) -> ManifestSnapshot {
+    let mut declarations = Vec::new();
+    collect_manifest_decls(
+        arena,
+        root,
+        input.source,
+        input.rel_path,
+        input.default_ecosystem,
+        input.is_aggregator_file,
+        &mut declarations,
+    );
+
+    ManifestSnapshot {
+        format_version: SNAPSHOT_FORMAT_VERSION,
+        parser_id: input.parser_id.as_str().to_owned(),
+        rel_path: input.rel_path.to_owned(),
+        rel_dir: input.rel_dir.to_owned(),
+        content_hash: input.content_hash,
+        declarations,
+    }
+}
+
+fn collect_manifest_decls(
+    arena: &UastArena,
+    node_id: NodeId,
+    source: &str,
+    rel_path: &str,
+    default_ecosystem: &str,
+    is_aggregator_file: bool,
+    out: &mut Vec<ParsedManifestData>,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    match &node.payload {
+        NodePayload::WorkspaceDeclaration {
+            name,
+            ecosystem,
+            members,
+            dependencies,
+            properties,
+        } => {
+            let name_s = non_empty_or_stem(arena.slice_trimmed(*name, source), rel_path);
+            let eco = non_empty_or(arena.slice_trimmed(*ecosystem, source), default_ecosystem);
+            out.push(ParsedManifestData {
+                kind: ManifestKind::Workspace,
+                name: name_s,
+                package_name: None,
+                ecosystem: eco,
+                project_type: "workspace".to_owned(),
+                role: NodeKind::Project,
+                is_test: false,
+                is_aggregator: true,
+                extends: None,
+                dependencies: read_dependencies(arena, *dependencies, source),
+                project_refs: read_project_refs(arena, *members, source, true),
+                properties: read_properties(arena, *properties, source),
+            });
+        }
+        NodePayload::ProjectDeclaration {
+            name,
+            package_name,
+            ecosystem,
+            project_type,
+            role_hint,
+            is_test,
+            dependencies,
+            project_refs,
+            properties,
+            ..
+        } => {
+            let name_s = non_empty_or_stem(arena.slice_trimmed(*name, source), rel_path);
+            let pkg = non_empty_opt(arena.slice_trimmed(*package_name, source));
+            let eco = non_empty_or(arena.slice_trimmed(*ecosystem, source), default_ecosystem);
+            let ptype = non_empty_or(arena.slice_trimmed(*project_type, source), &eco);
+            let role = map_role_hint(*role_hint, *is_test);
+            out.push(ParsedManifestData {
+                kind: ManifestKind::Project,
+                name: name_s,
+                package_name: pkg,
+                ecosystem: eco,
+                project_type: ptype,
+                role,
+                is_test: *is_test,
+                is_aggregator: is_aggregator_file,
+                extends: None,
+                dependencies: read_dependencies(arena, *dependencies, source),
+                project_refs: read_project_refs(arena, *project_refs, source, false),
+                properties: read_properties(arena, *properties, source),
+            });
+        }
+        NodePayload::PropertySheetDeclaration {
+            ecosystem,
+            extends,
+            dependencies,
+            properties,
+            ..
+        } => {
+            let eco = non_empty_or(arena.slice_trimmed(*ecosystem, source), default_ecosystem);
+            out.push(ParsedManifestData {
+                kind: ManifestKind::PropertySheet,
+                name: file_stem(rel_path).to_owned(),
+                package_name: None,
+                ecosystem: eco,
+                project_type: "property-sheet".to_owned(),
+                role: NodeKind::Project,
+                is_test: false,
+                is_aggregator: true,
+                extends: non_empty_opt(arena.slice_trimmed(*extends, source)),
+                dependencies: read_dependencies(arena, *dependencies, source),
+                project_refs: Vec::new(),
+                properties: read_properties(arena, *properties, source),
+            });
+        }
+        _ => {
+            let mut kids = Vec::new();
+            arena.visit_direct_children(node_id, |c| kids.push(c));
+            for c in kids {
+                collect_manifest_decls(
+                    arena,
+                    c,
+                    source,
+                    rel_path,
+                    default_ecosystem,
+                    is_aggregator_file,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+fn read_dependencies(arena: &UastArena, range: NodeRange, source: &str) -> Vec<ManifestDependency> {
+    let mut deps = Vec::new();
+    for &cid in arena.children_of(range) {
+        if let Some(n) = arena.get(cid)
+            && let NodePayload::PackageDependency {
+                name,
+                version,
+                scope,
+                is_workspace_inherited,
+            } = &n.payload
+        {
+            let dep_name = arena.slice_trimmed(*name, source);
+            if dep_name.is_empty() {
+                continue;
+            }
+            deps.push(ManifestDependency {
+                name: dep_name.to_owned(),
+                version: non_empty_opt(arena.slice_trimmed(*version, source)),
+                scope: Some(scope_label(*scope).to_owned()),
+                is_workspace_inherited: *is_workspace_inherited,
+            });
+        }
+    }
+    deps
+}
+
+fn read_project_refs(
+    arena: &UastArena,
+    range: NodeRange,
+    source: &str,
+    default_member: bool,
+) -> Vec<ManifestProjectRef> {
+    let mut refs = Vec::new();
+    for &cid in arena.children_of(range) {
+        if let Some(n) = arena.get(cid)
+            && let NodePayload::ProjectReference {
+                target_path,
+                alias,
+                kind,
+            } = &n.payload
+        {
+            let target = arena.slice_trimmed(*target_path, source);
+            if target.is_empty() {
+                continue;
+            }
+            refs.push(ManifestProjectRef {
+                target_path: target.to_owned(),
+                alias: non_empty_opt(arena.slice_trimmed(*alias, source)),
+                is_workspace_member: default_member
+                    || matches!(kind, ProjectRefKind::SolutionMember | ProjectRefKind::WorkspaceGlob),
+            });
+        }
+    }
+    refs
+}
+
+fn read_properties(arena: &UastArena, range: NodeRange, source: &str) -> Vec<(String, String)> {
+    let mut props = Vec::new();
+    for &cid in arena.children_of(range) {
+        if let Some(n) = arena.get(cid)
+            && let NodePayload::BuildProperty { key, value } = &n.payload
+        {
+            let k = arena.slice_trimmed(*key, source);
+            let v = arena.slice_trimmed(*value, source);
+            if !k.is_empty() {
+                props.push((k.to_owned(), v.to_owned()));
+            }
+        }
+    }
+    props
+}
+
+/// Resolves cross-manifest inheritance, emits Layer 2 `Project` / `Package` nodes and
+/// `DEPENDS_ON` / `CONTAINS` / `LOCATED_IN` edges into `graph`, and builds [`OwnershipIndex`].
+pub fn resolve_projects_into_graph(
+    snapshots: &[ManifestSnapshot],
+    graph: &mut WorkGraph,
+    projects_struct_idx: NodeIdx,
+    ws_idx: NodeIdx,
+    semantics_version: &str,
+) -> (OwnershipIndex, usize) {
+    // 1. Index ancestor property sheets & workspace declarations by `(ecosystem, rel_dir)`.
+    let mut inherited_versions: FxHashMap<(String, String), FxHashMap<String, String>> =
+        FxHashMap::default();
+    let mut inherited_props: FxHashMap<(String, String), FxHashMap<String, String>> =
+        FxHashMap::default();
+
+    for snap in snapshots {
+        for decl in &snap.declarations {
+            if matches!(decl.kind, ManifestKind::PropertySheet | ManifestKind::Workspace) {
+                let key = (decl.ecosystem.to_ascii_lowercase(), snap.rel_dir.clone());
+                let ver_map = inherited_versions.entry(key.clone()).or_default();
+                for dep in &decl.dependencies {
+                    if let Some(v) = &dep.version {
+                        ver_map.insert(dep.name.to_ascii_lowercase(), v.clone());
+                    }
+                }
+                let prop_map = inherited_props.entry(key).or_default();
+                for (k, v) in &decl.properties {
+                    prop_map.insert(k.to_ascii_lowercase(), v.clone());
+                }
+            }
+        }
+    }
+
+    // 2. Materialize concrete `Project` and aggregator `Workspace` declarations.
+    struct PendingLinks {
+        proj_idx: NodeIdx,
+        rel_dir: String,
+        ecosystem: String,
+        refs: Vec<ManifestProjectRef>,
+    }
+
+    let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
+    let mut pending_links: Vec<PendingLinks> = Vec::new();
+    let mut proj_by_manifest: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
+
+    for snap in snapshots {
+        for decl in &snap.declarations {
+            if decl.kind == ManifestKind::PropertySheet {
+                continue;
+            }
+            let pid = ids::project_id(&decl.ecosystem, &snap.rel_dir, &decl.name);
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+
+            // Merge ancestor build properties (nearest ancestor wins, local overrides all).
+            let mut merged_props = collect_ancestor_map(&inherited_props, &eco_low, &snap.rel_dir);
+            for (k, v) in &decl.properties {
+                merged_props.insert(k.to_ascii_lowercase(), v.clone());
+            }
+            let ancestor_vers = collect_ancestor_map(&inherited_versions, &eco_low, &snap.rel_dir);
+
+            let target_framework = merged_props
+                .get("targetframework")
+                .or_else(|| merged_props.get("targetframeworks"))
+                .cloned();
+            let package_version = merged_props.get("version").cloned();
+
+            let node = GraphNode::new(
+                pid.clone(),
+                decl.name.clone(),
+                NodeData::Project(ProjectProps {
+                    ecosystem: decl.ecosystem.clone(),
+                    project_type: decl.project_type.clone(),
+                    language: Some(decl.ecosystem.clone()),
+                    role: decl.role.label().to_owned(),
+                    manifest_path: Some(snap.rel_path.clone()),
+                    package_name: decl.package_name.clone(),
+                    package_version: package_version.clone(),
+                    target_framework: target_framework.clone(),
+                    is_test: decl.is_test,
+                    is_aggregator: decl.is_aggregator,
+                    layer: None,
+                }),
+            )
+            .with_path(snap.rel_dir.clone())
+            .with_file_path(snap.rel_path.clone());
+
+            let (proj_node_idx, _) = graph.add_node_or_get(node);
+            graph.add_edge(
+                projects_struct_idx,
+                proj_node_idx,
+                RelationshipKind::Contains,
+                EdgeData::None,
+            );
+            // Physical link: Project -[:LOCATED_IN]-> Folder / Workspace.
+            let folder_target = if snap.rel_dir.is_empty() {
+                ws_idx
+            } else {
+                graph
+                    .get_by_id(&ids::folder_id(&snap.rel_dir))
+                    .unwrap_or(ws_idx)
+            };
+            graph.add_edge(
+                proj_node_idx,
+                folder_target,
+                RelationshipKind::LocatedIn,
+                EdgeData::None,
+            );
+
+            proj_by_manifest.insert(snap.rel_path.to_ascii_lowercase(), proj_node_idx);
+            if !decl.is_aggregator {
+                proj_by_dir
+                    .entry(snap.rel_dir.to_ascii_lowercase())
+                    .or_insert(proj_node_idx);
+            }
+            proj_by_name.insert((eco_low.clone(), decl.name.to_ascii_lowercase()), proj_node_idx);
+            if let Some(pkg) = &decl.package_name {
+                proj_by_name.insert((eco_low.clone(), pkg.to_ascii_lowercase()), proj_node_idx);
+            }
+
+            // Emit external `Package` dependencies with inherited Central Package Management / workspace versions.
+            let mut pkg_names = Vec::with_capacity(decl.dependencies.len());
+            for dep in &decl.dependencies {
+                let dep_low = dep.name.to_ascii_lowercase();
+                pkg_names.push(dep_low.clone());
+                let resolved_ver = dep
+                    .version
+                    .clone()
+                    .or_else(|| ancestor_vers.get(&dep_low).cloned());
+                let inherited = dep.is_workspace_inherited
+                    || (dep.version.is_none() && resolved_ver.is_some());
+
+                let pkg_id = ids::package_id(&decl.ecosystem, &dep.name);
+                let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
+                    pkg_id,
+                    dep.name.clone(),
+                    NodeData::Package(PackageProps {
+                        ecosystem: decl.ecosystem.clone(),
+                        version: resolved_ver.clone(),
+                        scope: dep.scope.clone(),
+                        is_workspace_inherited: inherited,
+                    }),
+                ));
+                graph.add_edge(
+                    proj_node_idx,
+                    pkg_idx,
+                    RelationshipKind::DependsOn,
+                    EdgeData::Dependency(DependencyEdgeProps {
+                        version: resolved_ver,
+                        scope: dep.scope.clone(),
+                        is_workspace_inherited: inherited,
+                    }),
+                );
+            }
+
+            if !decl.project_refs.is_empty() {
+                pending_links.push(PendingLinks {
+                    proj_idx: proj_node_idx,
+                    rel_dir: snap.rel_dir.clone(),
+                    ecosystem: eco_low,
+                    refs: decl.project_refs.clone(),
+                });
+            }
+
+            let pid_static = leak_or_match_parser_id(&snap.parser_id);
+            resolved_projects.push(ResolvedProject {
+                id: pid,
+                name: decl.name.clone(),
+                rel_dir: snap.rel_dir.clone(),
+                manifest_path: snap.rel_path.clone(),
+                ecosystem: decl.ecosystem.clone(),
+                project_type: decl.project_type.clone(),
+                role: decl.role,
+                is_test: decl.is_test,
+                is_aggregator: decl.is_aggregator,
+                parser_id: pid_static,
+                package_name: decl.package_name.clone(),
+                package_version,
+                target_framework,
+                packages: pkg_names,
+                layer4_context_hash: String::new(),
+                graph_node: Some(proj_node_idx),
+                syntax_node: None,
+                semantic_node: None,
+            });
+        }
+    }
+
+    // 3. Link local project-to-project references and workspace members.
+    let mut local_dep_edges = 0usize;
+    for item in pending_links {
+        for pref in item.refs {
+            let joined = join_relative_path(&item.rel_dir, &pref.target_path).to_ascii_lowercase();
+            let target = proj_by_manifest
+                .get(&joined)
+                .or_else(|| proj_by_dir.get(&joined))
+                .or_else(|| {
+                    proj_by_name.get(&(item.ecosystem.clone(), pref.target_path.to_ascii_lowercase()))
+                })
+                .copied();
+            if let Some(target_idx) = target
+                && target_idx != item.proj_idx
+            {
+                let rel = if pref.is_workspace_member {
+                    RelationshipKind::Contains
+                } else {
+                    RelationshipKind::DependsOn
+                };
+                if graph.add_edge(item.proj_idx, target_idx, rel, EdgeData::None).is_some() {
+                    local_dep_edges += 1;
+                }
+            }
+        }
+    }
+
+    (
+        OwnershipIndex::build(resolved_projects, semantics_version),
+        local_dep_edges,
+    )
+}
+
+fn collect_ancestor_map(
+    by_dir: &FxHashMap<(String, String), FxHashMap<String, String>>,
+    ecosystem_low: &str,
+    rel_dir: &str,
+) -> FxHashMap<String, String> {
+    let mut dirs: Vec<&str> = Vec::new();
+    let mut cur = rel_dir;
+    loop {
+        dirs.push(cur);
+        if cur.is_empty() {
+            break;
+        }
+        cur = match cur.rsplit_once('/') {
+            Some((p, _)) => p,
+            None => "",
+        };
+    }
+    // Apply from root down to nearest ancestor so closer sheets override farther ones.
+    let mut merged = FxHashMap::default();
+    for d in dirs.into_iter().rev() {
+        if let Some(map) = by_dir.get(&(ecosystem_low.to_owned(), d.to_owned())) {
+            for (k, v) in map {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// Resolves `../` and `./` segments relative to `base_dir` without touching `std::fs`.
+pub fn join_relative_path(base_dir: &str, rel_ref: &str) -> String {
+    let cleaned_ref = rel_ref.replace('\\', "/");
+    let mut parts: Vec<&str> = if base_dir.is_empty() {
+        Vec::new()
+    } else {
+        base_dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for seg in cleaned_ref.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    normalize_rel_path(&parts.join("/"))
+}
+
+fn map_role_hint(hint: ProjectRoleHint, is_test: bool) -> NodeKind {
+    if is_test {
+        return NodeKind::TestSuite;
+    }
+    match hint {
+        ProjectRoleHint::Service => NodeKind::Service,
+        ProjectRoleHint::Library => NodeKind::Library,
+        ProjectRoleHint::Application | ProjectRoleHint::Frontend => NodeKind::App,
+        ProjectRoleHint::Cli | ProjectRoleHint::Tool => NodeKind::CliTool,
+        ProjectRoleHint::TestSuite => NodeKind::TestSuite,
+        ProjectRoleHint::Infrastructure | ProjectRoleHint::Unknown => NodeKind::Project,
+    }
+}
+
+fn scope_label(scope: DependencyScope) -> &'static str {
+    match scope {
+        DependencyScope::Runtime => "runtime",
+        DependencyScope::Dev => "dev",
+        DependencyScope::Build => "build",
+        DependencyScope::Optional => "optional",
+        DependencyScope::Peer => "peer",
+        DependencyScope::Test => "test",
+    }
+}
+
+fn file_stem(rel_path: &str) -> &str {
+    let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname)
+}
+
+fn non_empty_or_stem(raw: &str, rel_path: &str) -> String {
+    if raw.is_empty() {
+        file_stem(rel_path).to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn non_empty_or(raw: &str, fallback: &str) -> String {
+    if raw.is_empty() {
+        fallback.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn non_empty_opt(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        None
+    } else {
+        Some(raw.to_owned())
+    }
+}
+
+/// Resolves a dynamic snapshot parser ID string to a `'static` [`ParserId`] using a bounded
+/// process-wide intern table (at most ~60 distinct parser IDs ever exist).
+pub(crate) fn leak_or_match_parser_id(id: &str) -> ParserId {
+    use std::sync::{LazyLock, RwLock};
+    static INTERN: LazyLock<RwLock<FxHashMap<&'static str, ParserId>>> =
+        LazyLock::new(|| RwLock::new(FxHashMap::default()));
+    if let Ok(guard) = INTERN.read()
+        && let Some(&pid) = guard.get(id)
+    {
+        return pid;
+    }
+    if let Ok(mut guard) = INTERN.write() {
+        if let Some(&pid) = guard.get(id) {
+            return pid;
+        }
+        let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+        let pid = ParserId(leaked);
+        guard.insert(leaked, pid);
+        return pid;
+    }
+    ParserId("unknown")
+}

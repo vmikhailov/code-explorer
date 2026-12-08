@@ -6,24 +6,23 @@ scope: Method
 severity: error
 description: >
   Functions and `const`/`static` members in language-agnostic core crates (`ce-uast`,
-  `ce-parsers-shared`, `ce-analysis`, `ce-gates`) and generic `ce-indexing` pipelines
-  (`scanner`, `post_index`, `resolver`) must not embed large string `match` dispatch tables
-  (`string_match_arms >= 6`) or large hardcoded string lookup arrays (`string_literal_count >= 10`),
-  which indicate language/framework classifiers leaking into core logic.
+  `ce-parsers-shared`, `ce-analysis`, `ce-gates`) and anywhere in `ce-indexing/src/` must not
+  embed large string `match` dispatch tables (`string_match_arms >= 6`) or large hardcoded string
+  lookup arrays (`string_literal_count >= 10`), which indicate language/framework classifiers
+  leaking into core logic.
 remediation: >
   Delegate classification to typed ontology enums (`NodeKind`, `RelationshipKind`,
   `CallLiteralRole`, `ScopeKind`), per-language `LanguageParser` / `ProjectDetector` traits,
-  or declarative registries inside language parser crates.
+  or external workspace configuration. Never relocate hardcoded tables into sibling files in
+  `ce-indexing/src/` or split literals into `const PROP_*` wrappers to game literal counts.
 query: |
   MATCH (n)
   WHERE (n:Function OR n:Member)
-    AND (n.file_path STARTS WITH 'cli/crates/ce-uast/src/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-analysis/src/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-gates/src/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-indexing/src/scanner/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-indexing/src/post_index/'
-      OR n.file_path STARTS WITH 'cli/crates/ce-indexing/src/resolver/')
+    AND (n.file_path STARTS WITH 'cli/crates/core/ce-uast/src/'
+      OR n.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-shared/src/'
+      OR n.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
+      OR n.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
+      OR n.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/')
     AND NOT n.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(n.is_test, false)
     AND (coalesce(n.string_match_arms, 0) >= 6 OR coalesce(n.string_literal_count, 0) >= 10)

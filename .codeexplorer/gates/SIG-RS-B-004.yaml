@@ -13,12 +13,12 @@ remediation: >
   `ParseContext`.
 query: |
   MATCH (fn:Function)-[:CALLS]->(target)
-  WHERE (fn.file_path STARTS WITH 'cli/crates/ce-uast/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-shared/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-oop/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-procedural/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-functional/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/ce-parsers-infra/src/')
+  WHERE (fn.file_path STARTS WITH 'cli/crates/core/ce-uast/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-shared/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-oop/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-procedural/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-functional/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-infra/src/')
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT fn.is_test = true
     AND target.name IN ['read_to_string', 'read_dir', 'File::open', 'fs::read_to_string', 'fs::read']
