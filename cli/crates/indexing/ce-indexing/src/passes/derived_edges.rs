@@ -56,25 +56,75 @@ impl GraphPass for DerivedEdgesPass {
             }
         };
 
-        // 1. Canonical inverse edges + project-level roll-ups of `CallsEndpoint` & `Project -[:DEPENDS_ON]-> Project`.
+        // 0. Canonical `Role -[:IMPLEMENTED_BY]-> Project` alongside `BELONGS_TO`.
+        for (&proj_idx, &role_idx) in &proj_to_role {
+            to_add.push((role_idx, proj_idx, RelationshipKind::ImplementedBy));
+        }
+
+        // 1. Canonical inverse edges + L4->L5 Workload (`Service`/`Worker`/`App`/`CliTool`) roll-ups.
         for nidx in ctx.graph.alive_nodes() {
             let src_kind = ctx.graph.node(nidx).kind();
+            let src_role_opt = if src_kind == NodeKind::Project {
+                proj_to_role.get(&nidx).copied()
+            } else {
+                ctx.graph
+                    .owner_project(nidx)
+                    .and_then(|p| proj_to_role.get(&p).copied())
+            };
+
+            if src_kind == NodeKind::Endpoint
+                && let Some(role_idx) = src_role_opt
+            {
+                to_add.push((role_idx, nidx, RelationshipKind::Exposes));
+            }
+
             for e in ctx.graph.out_edges(nidx) {
+                let dst_kind = ctx.graph.node(e.to).kind();
                 match e.kind {
                     RelationshipKind::Implements => {
                         to_add.push((e.to, e.from, RelationshipKind::ImplementedBy));
                     }
-                    RelationshipKind::QueriesDb => {
-                        to_add.push((e.to, e.from, RelationshipKind::QueriedBy));
+                    RelationshipKind::PublishesTo | RelationshipKind::Publishes => {
+                        if e.kind == RelationshipKind::PublishesTo {
+                            to_add.push((e.to, e.from, RelationshipKind::PublishedBy));
+                        }
+                        if dst_kind == NodeKind::Topic
+                            && let Some(role_idx) = src_role_opt
+                        {
+                            to_add.push((role_idx, e.to, RelationshipKind::PublishesTo));
+                        }
                     }
-                    RelationshipKind::PublishesTo => {
-                        to_add.push((e.to, e.from, RelationshipKind::PublishedBy));
+                    RelationshipKind::SubscribesTo | RelationshipKind::Consumes => {
+                        if e.kind == RelationshipKind::SubscribesTo {
+                            to_add.push((e.to, e.from, RelationshipKind::SubscribedBy));
+                        }
+                        if dst_kind == NodeKind::Topic
+                            && let Some(role_idx) = src_role_opt
+                        {
+                            to_add.push((role_idx, e.to, RelationshipKind::SubscribesTo));
+                        }
                     }
-                    RelationshipKind::SubscribesTo => {
-                        to_add.push((e.to, e.from, RelationshipKind::SubscribedBy));
+                    RelationshipKind::Owns
+                        if src_kind == NodeKind::Project && dst_kind == NodeKind::Table =>
+                    {
+                        if let Some(role_idx) = src_role_opt {
+                            to_add.push((role_idx, e.to, RelationshipKind::Owns));
+                        }
                     }
-                    RelationshipKind::Calls => {
-                        to_add.push((e.to, e.from, RelationshipKind::CalledBy));
+                    RelationshipKind::UsesDb
+                        if src_kind == NodeKind::Project && dst_kind == NodeKind::Database =>
+                    {
+                        if let Some(role_idx) = src_role_opt {
+                            to_add.push((role_idx, e.to, RelationshipKind::UsesDb));
+                        }
+                    }
+                    RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
+                        if src_kind == NodeKind::Function {
+                            to_add.push((e.to, e.from, RelationshipKind::CalledBy));
+                        }
+                        if let Some(role_idx) = src_role_opt {
+                            to_add.push((role_idx, e.to, RelationshipKind::ServiceCall));
+                        }
                     }
                     RelationshipKind::CallsEndpoint => {
                         if let (Some(sp), Some(dp)) =
@@ -84,8 +134,7 @@ impl GraphPass for DerivedEdgesPass {
                         }
                     }
                     RelationshipKind::DependsOn
-                        if src_kind == NodeKind::Project
-                            && ctx.graph.node(e.to).kind() == NodeKind::Project =>
+                        if src_kind == NodeKind::Project && dst_kind == NodeKind::Project =>
                     {
                         if let (Some(&sr), Some(&dr)) =
                             (proj_to_role.get(&e.from), proj_to_role.get(&e.to))
@@ -127,49 +176,6 @@ impl GraphPass for DerivedEdgesPass {
             for &pub_p in &publishers {
                 for &sub_p in &consumers {
                     push_proj_edge(&mut to_add, pub_p, sub_p, RelationshipKind::ServiceCall);
-                }
-            }
-        }
-
-        // 3. Roll up shared `Table` data coupling (`Writer/Owner -> Table <- Reader/Writer`) into `DependsOn`.
-        for tbl_idx in ctx.graph.collect_kind(NodeKind::Table) {
-            let mut writers: FxHashSet<NodeIdx> = FxHashSet::default();
-            let mut readers: FxHashSet<NodeIdx> = FxHashSet::default();
-            for e in ctx.graph.in_edges(tbl_idx) {
-                let owner = if ctx.graph.node(e.from).kind() == NodeKind::Project {
-                    Some(e.from)
-                } else {
-                    ctx.graph.owner_project(e.from)
-                };
-                let Some(pidx) = owner else {
-                    continue;
-                };
-                match e.kind {
-                    RelationshipKind::WritesTo
-                    | RelationshipKind::Owns
-                    | RelationshipKind::PersistedIn => {
-                        writers.insert(pidx);
-                    }
-                    RelationshipKind::ReadsFrom => {
-                        readers.insert(pidx);
-                    }
-                    _ => {}
-                }
-            }
-            // Only couple small bounded sets of services sharing a table (avoid ultra-generic tables).
-            if writers.len() + readers.len() <= 8 {
-                for &r in &readers {
-                    for &w in &writers {
-                        push_proj_edge(&mut to_add, r, w, RelationshipKind::DependsOn);
-                    }
-                }
-                if writers.len() >= 2 && writers.len() <= 5 {
-                    let wlist: Vec<NodeIdx> = writers.into_iter().collect();
-                    for i in 0..wlist.len() {
-                        for j in (i + 1)..wlist.len() {
-                            push_proj_edge(&mut to_add, wlist[i], wlist[j], RelationshipKind::DependsOn);
-                        }
-                    }
                 }
             }
         }

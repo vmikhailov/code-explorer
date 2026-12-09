@@ -54,7 +54,7 @@ impl TempWorkspace {
     }
 
     pub fn db_path(&self, name: &str) -> PathBuf {
-        self.root.join(".codeexplorer").join(name)
+        self.root.join(".ce").join(name)
     }
 }
 

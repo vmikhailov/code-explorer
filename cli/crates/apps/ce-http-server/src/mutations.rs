@@ -243,10 +243,10 @@ pub fn ratchet_gates_with_all(
     }))
 }
 
-/// Initializes `.codeexplorer/gates/` with `example-gate.yaml.example` + starter catalog,
+/// Initializes `.ce/gates/` with `example-gate.yaml.example` + starter catalog,
 /// returning `RatchetGatesResponseDto` (`{ success, updatedGatesCount, message, suite }`).
 pub fn init_gates_dir(ctx: &ServerContext, overwrite: bool) -> Result<Value, String> {
-    let gates_dir = ctx.workspace_root.join(".codeexplorer").join("gates");
+    let gates_dir = ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join("gates");
     std::fs::create_dir_all(&gates_dir)
         .map_err(|e| format!("Failed to create {}: {e}", gates_dir.display()))?;
 
@@ -267,15 +267,15 @@ pub fn init_gates_dir(ctx: &ServerContext, overwrite: bool) -> Result<Value, Str
         "success": true,
         "updatedGatesCount": total_created,
         "message": if total_created > 0 {
-            "Initialized .codeexplorer/gates/ with starter template (example-gate.yaml.example)."
+            "Initialized .ce/gates/ with starter template (example-gate.yaml.example)."
         } else {
-            ".codeexplorer/gates/ starter template already exists."
+            ".ce/gates/ starter template already exists."
         },
         "suite": suite
     }))
 }
 
-/// Loads `.codeexplorer/domains.json` if present, otherwise returns an empty domain config.
+/// Loads `.ce/domains.json` if present, otherwise returns an empty domain config.
 pub fn load_domains_config(workspace_root: &Path) -> Value {
     let path = domains_config_path(workspace_root);
     if let Ok(raw) = std::fs::read_to_string(&path)
@@ -289,7 +289,7 @@ pub fn load_domains_config(workspace_root: &Path) -> Value {
     })
 }
 
-/// Mutates `.codeexplorer/domains.json`, returning `DomainMutationResponseDto` (`{ success, message }`).
+/// Mutates `.ce/domains.json`, returning `DomainMutationResponseDto` (`{ success, message }`).
 pub fn mutate_domains_config(
     workspace_root: &Path,
     action: &str,
@@ -437,20 +437,7 @@ pub fn run_workspace_scan_with_logs(
     clear: bool,
 ) -> Result<(IndexStats, Vec<String>), String> {
     let db_path = ctx.db_path.clone().unwrap_or_else(|| {
-        let custom = ce_storage::resolve_ce_data_dir(&ctx.workspace_root)
-            .join(ce_storage::GRAPH_DB_FILE);
-        let legacy = ctx
-            .workspace_root
-            .join(ce_storage::CE_DIR)
-            .join(ce_storage::GRAPH_DB_FILE);
-        if ce_storage::custom_ce_data_dir_override().is_some()
-            || custom.exists()
-            || !legacy.exists()
-        {
-            custom
-        } else {
-            legacy
-        }
+        ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join(ce_storage::GRAPH_DB_FILE)
     });
     if clear && db_path.exists() {
         let _ = std::fs::remove_file(&db_path);

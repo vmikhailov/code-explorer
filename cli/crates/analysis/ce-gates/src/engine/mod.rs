@@ -42,7 +42,7 @@ impl<'a> GateExecutionEngine<'a> {
         &self.repo
     }
 
-    /// Loads all workspace gates from `<workspace_root>/.codeexplorer/gates/` and evaluates them
+    /// Loads all workspace gates from `<workspace_root>/.ce/gates/` and evaluates them
     /// read-only against `store`, applying monotonic ratchet baselines.
     pub fn check_all(
         store: &'a GraphStore,

@@ -65,20 +65,28 @@ impl GraphStore {
         }
     }
 
-    /// Loads `(table_name, entity_name, entity_path)` for `(t)-[:IMPLEMENTED_BY]->(e:Type)`.
+    /// Loads `(table_name, entity_name, entity_path)` for both
+    /// `(t:Table)-[:IMPLEMENTED_BY]->(e:Type)` and `(e:Type)-[:PERSISTED_IN]->(t:Table)`.
     pub fn query_table_entities(&self, table_nids: &[i64]) -> Result<QueryResult> {
         if table_nids.is_empty() {
             return Ok(QueryResult::default());
         }
         let in_list = join_i64_csv(table_nids);
+        let type_id = NodeKind::Type.id();
         let sql = format!(
             "SELECT t.name, COALESCE(e.name, ''), COALESCE(e.file_path, e.path, '') \
              FROM edges r \
              JOIN nodes t ON r.from_id = t.nid \
-             JOIN nodes e ON r.to_id = e.nid AND e.kind = {} \
+             JOIN nodes e ON r.to_id = e.nid AND e.kind = {type_id} \
+             WHERE t.nid IN ({in_list}) AND r.kind = {} \
+             UNION \
+             SELECT t.name, COALESCE(e.name, ''), COALESCE(e.file_path, e.path, '') \
+             FROM edges r \
+             JOIN nodes t ON r.to_id = t.nid \
+             JOIN nodes e ON r.from_id = e.nid AND e.kind = {type_id} \
              WHERE t.nid IN ({in_list}) AND r.kind = {}",
-            NodeKind::Type.id(),
-            RelationshipKind::ImplementedBy.id()
+            RelationshipKind::ImplementedBy.id(),
+            RelationshipKind::PersistedIn.id(),
         );
         self.execute_sql(&sql, &BTreeMap::new())
     }
@@ -427,10 +435,21 @@ impl GraphStore {
             }
         }
 
-        let sql_exact = "SELECT nid FROM nodes \
-             WHERE name = @target OR id = @target OR json_extract(properties, '$.symbol') = @target \
-             LIMIT 25";
-        let r_exact = self.query_with_single_param(sql_exact, "target", target)?;
+        let sql_by_name = "SELECT nid FROM nodes WHERE name = @target LIMIT 25";
+        let r_name = self.query_with_single_param(sql_by_name, "target", target)?;
+        if !r_name.is_empty() {
+            return Ok(collect_nids(&r_name));
+        }
+
+        let sql_by_id = "SELECT nid FROM nodes WHERE id = @target LIMIT 25";
+        let r_id = self.query_with_single_param(sql_by_id, "target", target)?;
+        if !r_id.is_empty() {
+            return Ok(collect_nids(&r_id));
+        }
+
+        let sql_by_sym =
+            "SELECT nid FROM nodes WHERE json_extract(properties, '$.symbol') = @target LIMIT 25";
+        let r_exact = self.query_with_single_param(sql_by_sym, "target", target)?;
         if !r_exact.is_empty() {
             return Ok(collect_nids(&r_exact));
         }

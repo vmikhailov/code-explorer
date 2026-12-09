@@ -1,13 +1,12 @@
-//! Phases 3 & 4 (Layers 3 & 4): Parallel streaming UAST file parsing, `FileSnapshot` caching
-//! with decoupled L3 (`content_hash`) vs L4 (`layer4_context_hash`) invalidation, and
-//! deterministic merge into `WorkGraph` + `AnalysisScratch`.
+//! Phases 3 & 4 (Layers 3 & 4): Parallel streaming UAST file parsing, semantic enrichment,
+//! and deterministic merge into `WorkGraph` + `AnalysisScratch`.
 
 use ce_ontology::{
     EdgeData, GraphNode, IssueSeverity, NodeData, OntologyLayer, ProjectSyntaxProps,
     RelationshipKind, ScanIssueProps,
 };
 use ce_parser_sdk::{ParseContext, ParserRegistry};
-use ce_storage::{SnapshotRegistryEntry, StoredSnapshotCache};
+use ce_storage::FileRegistryEntry;
 use rayon::prelude::*;
 
 use crate::discovery::{read_file_and_hash, DiscoveredFile, DiscoveryResult};
@@ -20,21 +19,17 @@ use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
 use crate::semantics::{enrich_file_layer4, SemanticFileContext, SemanticsRegistry};
-use crate::snapshot::{
-    FileSnapshot, LocalNodeIdx, SnapshotNodeRef, StoredSnapshot, SNAPSHOT_FORMAT_VERSION,
-};
+use crate::snapshot::{FileSnapshot, LocalNodeIdx, SnapshotNodeRef};
 
 enum FileWorkOutcome {
     Ready {
         rel_path: String,
         owner_idx: Option<usize>,
         snapshot: Box<FileSnapshot>,
-        entry: SnapshotRegistryEntry,
-        was_parsed: bool,
-        was_re_enriched_l4: bool,
+        entry: FileRegistryEntry,
     },
     UnparsedTracked {
-        entry: SnapshotRegistryEntry,
+        entry: FileRegistryEntry,
     },
     Issue {
         rel_path: String,
@@ -43,21 +38,20 @@ enum FileWorkOutcome {
 }
 
 /// Runs streaming Layer 3 (and Layer 4 when `options.max_layer >= L4`) over all non-manifest files,
-/// merges snapshots into `graph` + `scratch` in strict sorted `rel_path` order, and returns
-/// updated `file_registry` rows.
+/// merges extractions into `graph` + `scratch` in strict sorted `rel_path` order, and returns
+/// updated lightweight `file_registry` rows.
 #[allow(clippy::too_many_arguments)]
 pub fn run_layers_3_and_4(
     options: &IndexOptions,
     discovery: &DiscoveryResult,
     parsers: &ParserRegistry,
     semantics: &SemanticsRegistry,
-    cache: Option<&StoredSnapshotCache>,
     ownership: &mut OwnershipIndex,
     ws_idx: NodeIdx,
     graph: &mut WorkGraph,
     scratch: &mut AnalysisScratch,
     stats: &mut IndexStats,
-) -> Vec<SnapshotRegistryEntry> {
+) -> Vec<FileRegistryEntry> {
     let run_l4 = options.max_layer >= OntologyLayer::L4;
     let has_projects = !ownership.projects().is_empty();
 
@@ -117,7 +111,7 @@ pub fn run_layers_3_and_4(
         .files
         .iter()
         .filter(|f| {
-            !f.is_manifest
+            (!f.is_manifest || parsers.manifest_is_also_source(&f.rel_path))
                 && graph
                     .get_file(&f.rel_path)
                     .is_some_and(|idx| graph.is_alive(idx))
@@ -132,7 +126,6 @@ pub fn run_layers_3_and_4(
                 df,
                 parsers,
                 semantics,
-                cache,
                 ownership,
                 has_projects,
                 run_l4,
@@ -143,7 +136,7 @@ pub fn run_layers_3_and_4(
     // Sort deterministically by `rel_path` before merging into `WorkGraph` & `AnalysisScratch`.
     outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
 
-    let mut registry_entries: Vec<SnapshotRegistryEntry> = Vec::with_capacity(outcomes.len());
+    let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(outcomes.len());
     let mut issue_seq: u32 = 0;
 
     for outcome in outcomes {
@@ -153,17 +146,8 @@ pub fn run_layers_3_and_4(
                 owner_idx,
                 snapshot,
                 entry,
-                was_parsed,
-                was_re_enriched_l4,
             } => {
-                if was_parsed {
-                    stats.files_parsed += 1;
-                } else {
-                    stats.files_cached_l3 += 1;
-                }
-                if was_re_enriched_l4 {
-                    stats.files_re_enriched_l4 += 1;
-                }
+                stats.files_parsed += 1;
                 merge_file_snapshot(
                     &rel_path,
                     owner_idx,
@@ -221,7 +205,6 @@ fn process_one_file(
     df: &DiscoveredFile,
     parsers: &ParserRegistry,
     semantics: &SemanticsRegistry,
-    cache: Option<&StoredSnapshotCache>,
     ownership: &OwnershipIndex,
     has_projects: bool,
     run_l4: bool,
@@ -251,60 +234,10 @@ fn process_one_file(
 
     let parser_id = parser.id();
     let lang_sem = semantics.get(parser_id);
-    let l4_ctx_hash = owner
-        .map(|p| p.layer4_context_hash.as_str())
-        .unwrap_or_else(|| ownership.unowned_l4_hash());
     let project_key = owner.map(|p| p.name.as_str()).unwrap_or("default");
     let project_pkgs: &[String] = owner.map(|p| p.packages.as_slice()).unwrap_or(&[]);
 
-    // 1. Metadata fast-path cache check (`size_bytes` + `mtime_utc`).
-    if let Some(ref cached_hash) = df.cached_hash
-        && let Some(row) = cache.and_then(|c| c.files.get(&df.rel_path))
-        && let Some(mut snap) = try_load_file_snapshot(row, parser_id.as_str(), cached_hash)
-    {
-        if !run_l4 || (snap.layer4.is_some() && snap.layer4_context_hash == l4_ctx_hash) {
-            return FileWorkOutcome::Ready {
-                rel_path: df.rel_path.clone(),
-                owner_idx,
-                snapshot: Box::new(snap),
-                entry: row.clone(),
-                was_parsed: false,
-                was_re_enriched_l4: false,
-            };
-        }
-        // Decoupled L4-only re-enrichment when only manifest dependencies changed!
-        if !lang_sem.requires_live_uast_for_l4() {
-            let sem_ctx = SemanticFileContext {
-                rel_path: &df.rel_path,
-                file_name: &df.file_name,
-                source: None,
-                project_key,
-                project_packages: project_pkgs,
-                is_test: snap.layer3.is_test,
-            };
-            let l4 = enrich_file_layer4(lang_sem, None, None, &sem_ctx, &snap.layer3);
-            snap.layer4_context_hash = l4_ctx_hash.to_owned();
-            snap.layer4 = Some(l4);
-            let snapshot_json = serialize_file_snapshot(options, &snap);
-            return FileWorkOutcome::Ready {
-                rel_path: df.rel_path.clone(),
-                owner_idx,
-                snapshot: Box::new(snap),
-                entry: SnapshotRegistryEntry {
-                    relative_path: df.rel_path.clone(),
-                    content_hash: cached_hash.clone(),
-                    last_modified_utc: df.mtime_utc.clone(),
-                    size_bytes: df.size_bytes as i64,
-                    project_path,
-                    snapshot_json,
-                },
-                was_parsed: false,
-                was_re_enriched_l4: true,
-            };
-        }
-    }
-
-    // 2. Single disk read + SHA-256 verification.
+    // Single disk read + SHA-256 content hash (used for `file_registry` and intent preservation).
     let (source, content_hash) = match read_file_and_hash(&options.workspace_root, &df.rel_path) {
         Ok(pair) => pair,
         Err(err) => {
@@ -315,69 +248,20 @@ fn process_one_file(
         }
     };
 
-    // Content hash matched even though mtime changed (e.g. git branch switch / `touch`).
-    if let Some(row) = cache.and_then(|c| c.files.get(&df.rel_path))
-        && let Some(mut snap) = try_load_file_snapshot(row, parser_id.as_str(), &content_hash)
-    {
-        let mut re_enriched = false;
-        if run_l4 && (snap.layer4.is_none() || snap.layer4_context_hash != l4_ctx_hash) {
-            if !lang_sem.requires_live_uast_for_l4() {
-                let sem_ctx = SemanticFileContext {
-                    rel_path: &df.rel_path,
-                    file_name: &df.file_name,
-                    source: Some(&source),
-                    project_key,
-                    project_packages: project_pkgs,
-                    is_test: snap.layer3.is_test,
-                };
-                snap.layer4 = Some(enrich_file_layer4(lang_sem, None, None, &sem_ctx, &snap.layer3));
-                snap.layer4_context_hash = l4_ctx_hash.to_owned();
-                re_enriched = true;
-            } else {
-                // Fall through to full re-parse so bounded hook gets a live `&UastArena`.
-                return parse_fresh_file(
-                    options,
-                    df,
-                    &source,
-                    content_hash,
-                    parser.as_ref(),
-                    parsers,
-                    lang_sem,
-                    owner_idx,
-                    owner,
-                    project_path,
-                    project_key,
-                    project_pkgs,
-                    l4_ctx_hash,
-                    run_l4,
-                );
-            }
-        }
-        let snapshot_json = if re_enriched {
-            serialize_file_snapshot(options, &snap)
-        } else {
-            row.snapshot_json.clone()
-        };
-        return FileWorkOutcome::Ready {
-            rel_path: df.rel_path.clone(),
-            owner_idx,
-            snapshot: Box::new(snap),
-            entry: SnapshotRegistryEntry {
+    if parser.should_skip_content(&source) {
+        return FileWorkOutcome::UnparsedTracked {
+            entry: FileRegistryEntry {
                 relative_path: df.rel_path.clone(),
                 content_hash,
                 last_modified_utc: df.mtime_utc.clone(),
                 size_bytes: df.size_bytes as i64,
                 project_path,
-                snapshot_json,
             },
-            was_parsed: false,
-            was_re_enriched_l4: re_enriched,
         };
     }
 
-    // 3. Full single-pass parse -> UastArena -> Layer 3 (+ Layer 4) -> drop UastArena immediately.
+    // Full single-pass parse -> UastArena -> Layer 3 (+ Layer 4) -> drop UastArena immediately.
     parse_fresh_file(
-        options,
         df,
         &source,
         content_hash,
@@ -389,14 +273,12 @@ fn process_one_file(
         project_path,
         project_key,
         project_pkgs,
-        l4_ctx_hash,
         run_l4,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn parse_fresh_file(
-    options: &IndexOptions,
     df: &DiscoveredFile,
     source: &str,
     content_hash: String,
@@ -408,7 +290,6 @@ fn parse_fresh_file(
     project_path: String,
     project_key: &str,
     project_pkgs: &[String],
-    l4_ctx_hash: &str,
     run_l4: bool,
 ) -> FileWorkOutcome {
     let mut ctx = ParseContext::new(&df.rel_path, source).with_registry(parsers);
@@ -468,30 +349,24 @@ fn parse_fresh_file(
     drop(arena);
 
     let snap = FileSnapshot {
-        format_version: SNAPSHOT_FORMAT_VERSION,
         parser_id: parser_id.as_str().to_owned(),
         rel_path: df.rel_path.clone(),
         content_hash: content_hash.clone(),
         layer3: l3,
-        layer4_context_hash: l4_ctx_hash.to_owned(),
         layer4: l4,
     };
-    let snapshot_json = serialize_file_snapshot(options, &snap);
 
     FileWorkOutcome::Ready {
         rel_path: df.rel_path.clone(),
         owner_idx,
         snapshot: Box::new(snap),
-        entry: SnapshotRegistryEntry {
+        entry: FileRegistryEntry {
             relative_path: df.rel_path.clone(),
             content_hash,
             last_modified_utc: df.mtime_utc.clone(),
             size_bytes: df.size_bytes as i64,
             project_path,
-            snapshot_json,
         },
-        was_parsed: true,
-        was_re_enriched_l4: false,
     }
 }
 
@@ -668,6 +543,9 @@ fn merge_file_snapshot(
             {
                 graph.add_edge(sp, nidx, RelationshipKind::Contains, EdgeData::None);
             }
+            if kind == ce_ontology::NodeKind::Function {
+                graph.add_edge(syntax_parent, nidx, RelationshipKind::Contains, EdgeData::None);
+            }
             if let Some(pnode) = owner_proj_node
                 && matches!(
                     kind,
@@ -726,39 +604,12 @@ fn merge_file_snapshot(
     }
 }
 
-fn try_load_file_snapshot(
-    row: &SnapshotRegistryEntry,
-    expected_parser_id: &str,
-    expected_hash: &str,
-) -> Option<FileSnapshot> {
-    if row.content_hash != expected_hash {
-        return None;
-    }
-    let raw = row.snapshot_json.as_deref()?;
-    let StoredSnapshot::File(snap) = serde_json::from_str::<StoredSnapshot>(raw).ok()? else {
-        return None;
-    };
-    if snap.format_version != SNAPSHOT_FORMAT_VERSION || snap.parser_id != expected_parser_id {
-        return None;
-    }
-    Some(*snap)
-}
-
-fn serialize_file_snapshot(options: &IndexOptions, snap: &FileSnapshot) -> Option<String> {
-    if options.cache_snapshots {
-        serde_json::to_string(&StoredSnapshot::File(Box::new(snap.clone()))).ok()
-    } else {
-        None
-    }
-}
-
-fn untracked_entry(df: &DiscoveredFile, project_path: String) -> SnapshotRegistryEntry {
-    SnapshotRegistryEntry {
+fn untracked_entry(df: &DiscoveredFile, project_path: String) -> FileRegistryEntry {
+    FileRegistryEntry {
         relative_path: df.rel_path.clone(),
         content_hash: df.cached_hash.clone().unwrap_or_default(),
         last_modified_utc: df.mtime_utc.clone(),
         size_bytes: df.size_bytes as i64,
         project_path,
-        snapshot_json: None,
     }
 }

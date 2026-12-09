@@ -140,6 +140,12 @@ pub trait FileParser: Send + Sync {
         is_default_skipped_file(rel_path)
     }
 
+    /// Returns `true` when loaded file contents indicate a generated/minified bundle that should
+    /// not be parsed into syntax symbols (e.g. minified webpack/UMD JS bundles without `.min.`).
+    fn should_skip_content(&self, _source: &str) -> bool {
+        false
+    }
+
     /// Runtime language family identifier (`0` = unknown/infra; `1` = JS/TS, `2` = Python,
     /// `3` = Go, `4` = .NET, `5` = JVM, `6` = Rust, `7` = PHP, ...).
     fn runtime_family(&self) -> u8 {
@@ -175,6 +181,13 @@ pub trait ProjectParser: Send + Sync {
     /// Returns `true` for platform config files owned by projects of this ecosystem
     /// (e.g. `appsettings.json`, `web.config`, `wrangler.toml`).
     fn is_config_file(&self, _file_name: &str) -> bool {
+        false
+    }
+
+    /// Returns `true` when a manifest file matched by `manifest_patterns()` also contains
+    /// source code that should be parsed by Layer 3/4 file parsers (e.g. `*.tf`, `Application.cfc`,
+    /// `Makefile.PL`).
+    fn manifest_is_also_source(&self, _file_name: &str) -> bool {
         false
     }
 

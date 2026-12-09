@@ -38,8 +38,9 @@ pub fn cmd_blueprint(action: BlueprintCommand) -> Result<ExitCode, String> {
                 spine_min_fan_in: spine_fan_in,
             };
             let bp = extract_blueprint(&store, &opts).map_err(|e| e.to_string())?;
-            let out_path =
-                output.unwrap_or_else(|| paths.root.join(".codeexplorer").join("blueprint.yaml"));
+            let out_path = output.unwrap_or_else(|| {
+                ce_storage::resolve_ce_data_dir(&paths.root).join("blueprint.yaml")
+            });
             save_blueprint_file(&bp, &out_path).map_err(|e| e.to_string())?;
 
             let summary = json!({
@@ -154,7 +155,9 @@ pub fn cmd_blueprint(action: BlueprintCommand) -> Result<ExitCode, String> {
                 bp_path
                     .parent()
                     .and_then(|p| {
-                        if p.file_name().is_some_and(|n| n == ".codeexplorer") {
+                        if p.file_name()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(ce_storage::CE_DIR))
+                        {
                             p.parent()
                         } else {
                             Some(p)
@@ -200,7 +203,7 @@ pub fn resolve_blueprint_path(explicit: Option<&Path>) -> Result<PathBuf, String
         if p.is_file() {
             return Ok(p.to_path_buf());
         }
-        let candidate = p.join(".codeexplorer").join("blueprint.yaml");
+        let candidate = ce_storage::resolve_ce_data_dir(p).join("blueprint.yaml");
         if candidate.is_file() {
             return Ok(candidate);
         }
@@ -216,7 +219,7 @@ pub fn resolve_blueprint_path(explicit: Option<&Path>) -> Result<PathBuf, String
     }
 
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let local_ce = cwd.join(".codeexplorer").join("blueprint.yaml");
+    let local_ce = ce_storage::resolve_ce_data_dir(&cwd).join("blueprint.yaml");
     if local_ce.is_file() {
         return Ok(local_ce);
     }
@@ -225,7 +228,7 @@ pub fn resolve_blueprint_path(explicit: Option<&Path>) -> Result<PathBuf, String
         return Ok(local_direct);
     }
     if let Some(ws_root) = find_nearest_workspace(&cwd) {
-        let ws_bp = ws_root.join(".codeexplorer").join("blueprint.yaml");
+        let ws_bp = ce_storage::resolve_ce_data_dir(&ws_root).join("blueprint.yaml");
         if ws_bp.is_file() {
             return Ok(ws_bp);
         }
@@ -240,7 +243,7 @@ fn scan_target_workspace(target_dir: &Path, explicit_db: Option<&Path>) -> Resul
     let db_path = if let Some(db) = explicit_db {
         db.to_path_buf()
     } else {
-        let ce_db = target_dir.join(".codeexplorer").join("graph.db");
+        let ce_db = ce_storage::resolve_ce_data_dir(target_dir).join(ce_storage::GRAPH_DB_FILE);
         if !ce_db.exists() {
             let name = target_dir
                 .file_name()
@@ -255,7 +258,7 @@ fn scan_target_workspace(target_dir: &Path, explicit_db: Option<&Path>) -> Resul
 
     let opts = IndexOptions::new(target_dir, &db_path)
         .with_clear(true)
-        .with_profile(ScanProfile::Compact);
+        .with_profile(ScanProfile::Full);
 
     let sdk_registry = crate::platform_wiring::build_sdk_registry();
     let semantics = SemanticsRegistry::with_all_platforms();

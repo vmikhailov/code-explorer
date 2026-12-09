@@ -20,7 +20,7 @@ pub struct TaskContextRequest {
     /// Include test files/symbols even when the task does not mention tests (default: false).
     #[serde(default)]
     pub include_tests: bool,
-    /// Optional workspace root used to load `.codeexplorer/domains.json` overrides.
+    /// Optional workspace root used to load `.ce/domains.json` overrides.
     #[serde(skip)]
     pub workspace_root: Option<std::path::PathBuf>,
 }

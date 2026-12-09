@@ -245,7 +245,7 @@ pub fn verify_blueprint(
     let target_snap = target_store.query_blueprint_snapshot()?;
     let mut issues: Vec<ParityIssue> = Vec::new();
 
-    // 1. Run SIG architectural boundary & anti-leak gates if `.codeexplorer/gates` exists
+    // 1. Run SIG architectural boundary & anti-leak gates if `.ce/gates` exists
     if let Some(tdir) = target_dir {
         run_target_sig_gates(tdir, target_store, scope_module.as_deref(), &mut issues);
         check_stub_markers(bp, tdir, scope_module.as_deref(), &mut issues);

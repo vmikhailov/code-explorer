@@ -336,7 +336,7 @@ async function runRustEngineContractTests(): Promise<void> {
 
     // 2. Real CLI lifecycle via ProcessManager.runCliCommand (`init`, `index`, `intent`, `model`)
     await pm.runCliCommand(tempWs, ['init']);
-    assert.strictEqual(pm.hasWorkspace(tempWs), true, 'hasWorkspace(.codeexplorer/graph.db) must be true after Rust ce init');
+    assert.strictEqual(pm.hasWorkspace(tempWs), true, 'hasWorkspace(.ce/graph.db) must be true after Rust ce init');
 
     await pm.runCliCommand(tempWs, ['index']);
     await pm.runCliCommand(tempWs, ['intent', '--domains-only']);
@@ -471,8 +471,8 @@ async function runRustEngineContractTests(): Promise<void> {
     const initGatesRes = await gateMgr.initStarterGates(false);
     assert.strictEqual(initGatesRes.success, true);
     assert.ok(
-      fs.existsSync(path.join(tempWs, '.codeexplorer', 'gates', 'example-gate.yaml.example')),
-      'initStarterGates must write .codeexplorer/gates/example-gate.yaml.example'
+      fs.existsSync(path.join(tempWs, '.ce', 'gates', 'example-gate.yaml.example')),
+      'initStarterGates must write .ce/gates/example-gate.yaml.example'
     );
 
     const saveRes = await gateMgr.saveGate({

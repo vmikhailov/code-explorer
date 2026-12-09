@@ -77,7 +77,7 @@ pub fn clean_parser_fn(node: Node<'_>) -> u16 {
     let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(&parsers, &semantics);
 
-    let db = ws.0.join(".codeexplorer").join("graph.db");
+    let db = ws.0.join(".ce").join("graph.db");
     let opts = IndexOptions::new(&ws.0, &db)
         .with_clear(true)
         .with_gitignore(false);
@@ -157,7 +157,7 @@ fn relative_imports_and_cpp_include_suffix_resolve_to_files() {
     let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(&parsers, &semantics);
 
-    let db = ws.0.join(".codeexplorer").join("graph.db");
+    let db = ws.0.join(".ce").join("graph.db");
     let opts = IndexOptions::new(&ws.0, &db)
         .with_clear(true)
         .with_gitignore(false);

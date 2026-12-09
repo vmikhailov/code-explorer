@@ -75,7 +75,7 @@ impl HelpGroup {
     color = clap::ColorChoice::Never
 )]
 pub struct Cli {
-    /// Custom workspace metadata directory name or path (defaults to `.codeexplorer`; also reads CE_DATA_DIR)
+    /// Custom workspace metadata directory name or path (defaults to `.ce`; also reads CE_DATA_DIR)
     #[arg(long = "data-dir", global = true, help_heading = "Workspace & Configuration")]
     pub data_dir: Option<PathBuf>,
 
@@ -216,8 +216,6 @@ pub enum ScanOutputFormat {
 pub enum ScanProfileArg {
     /// Full lossless graph including all AST scopes, call arguments, and literals
     Full,
-    /// Compact full graph (strips test/formatting/punctuation CallLiteral noise)
-    Compact,
     /// Lean architectural & symbol graph (omits CallLiteral, Scope, CallArgument)
     Arch,
 }
@@ -245,7 +243,7 @@ pub struct QueryArgs {
     /// Execute a saved query by name
     #[arg(short = 'n', long, help_heading = "Saved Queries")]
     pub name: Option<String>,
-    /// List saved queries in .codeexplorer/queries/
+    /// List saved queries in .ce/queries/
     #[arg(short = 'l', long, default_value_t = false, help_heading = "Saved Queries")]
     pub list: bool,
     /// Display the Cypher source code of a saved query by name
@@ -263,7 +261,7 @@ pub struct QueryArgs {
     /// Path to workspace directory (auto-discovered if omitted)
     #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
     pub dir: Option<PathBuf>,
-    /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+    /// Path to .ce/graph.db (auto-discovered if omitted)
     #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
     pub db: Option<PathBuf>,
 }
@@ -373,10 +371,10 @@ pub struct GateCheckArgs {
     /// Path to workspace root (auto-discovered if omitted)
     #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
     pub workspace: Option<PathBuf>,
-    /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+    /// Path to .ce/graph.db (auto-discovered if omitted)
     #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
     pub db: Option<PathBuf>,
-    /// Explicit path to a `.codeexplorer/gates` directory (overrides workspace gate discovery)
+    /// Explicit path to a `.ce/gates` directory (overrides workspace gate discovery)
     #[arg(long, help_heading = "Workspace & Configuration")]
     pub gates_dir: Option<PathBuf>,
 }
@@ -403,7 +401,7 @@ pub enum Command {
     /// Display populated node/edge kinds, counts, and sample properties
     #[command(display_order = HelpGroup::Architecture.order(5))]
     Taxonomy {
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,
         /// Path to workspace directory (auto-discovered if omitted)
@@ -440,7 +438,7 @@ pub enum Command {
         /// Path to workspace directory (auto-discovered if omitted)
         #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
         dir: Option<PathBuf>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
         db: Option<PathBuf>,
     },
@@ -465,7 +463,7 @@ pub enum Command {
         /// Path to workspace directory (auto-discovered if omitted)
         #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
         dir: Option<PathBuf>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
         db: Option<PathBuf>,
     },
@@ -493,7 +491,7 @@ pub enum Command {
         /// Path to workspace directory (auto-discovered if omitted)
         #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
         dir: Option<PathBuf>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
         db: Option<PathBuf>,
     },
@@ -503,7 +501,7 @@ pub enum Command {
     Search {
         /// Search query
         query: String,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,
         /// Path to workspace directory (auto-discovered if omitted)
@@ -802,7 +800,7 @@ pub enum Command {
     Scan {
         /// Path to scan and index (defaults to current working directory)
         path: Option<PathBuf>,
-        /// Automatically initialize workspace (.codeexplorer) if not found
+        /// Automatically initialize workspace (.ce) if not found
         #[arg(long, alias = "auto-init", default_value_t = false, help_heading = "Scan Behavior")]
         init: bool,
         /// Clear previous database before scanning
@@ -811,7 +809,7 @@ pub enum Command {
         /// Continuously watch workspace files and incrementally re-index on changes
         #[arg(long, short = 'w', default_value_t = false, help_heading = "Scan Behavior")]
         watch: bool,
-        /// Storage detail profile: full (SIG-grade AST), compact, or arch (lean architecture graph)
+        /// Storage detail profile: full (SIG-grade AST) or arch (lean architecture graph)
         #[arg(long, value_enum, default_value_t = ScanProfileArg::Full, help_heading = "Indexing Depth")]
         profile: ScanProfileArg,
         /// Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity)
@@ -823,7 +821,7 @@ pub enum Command {
         /// Path to workspace root (alias for positional path)
         #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
         workspace: Option<PathBuf>,
-        /// Explicit output path for graph.db (bypasses .codeexplorer lookup when set)
+        /// Explicit output path for graph.db (bypasses .ce lookup when set)
         #[arg(long, short = 'o', help_heading = "Workspace & Configuration")]
         output: Option<PathBuf>,
     },
@@ -882,7 +880,7 @@ pub enum Command {
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+        /// Path to .ce/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,
         /// Optional project name filter
@@ -997,7 +995,7 @@ pub enum GateCommand {
     #[command(visible_alias = "details", visible_alias = "violations")]
     Check(Box<GateCheckArgs>),
 
-    /// Scaffold starter Semantic Invariant Gate YAML definitions in .codeexplorer/gates/
+    /// Scaffold starter Semantic Invariant Gate YAML definitions in .ce/gates/
     Init {
         /// Path to workspace root
         #[arg(long, alias = "dir")]
@@ -1012,7 +1010,7 @@ pub enum GateCommand {
 
     /// Update ratchet baselines to lock in resolved technical debt
     Ratchet {
-        /// Write updated baseline files to .codeexplorer/gates/baselines/
+        /// Write updated baseline files to .ce/gates/baselines/
         #[arg(short = 'u', long, default_value_t = false)]
         update: bool,
         /// Optional single Gate ID to ratchet
@@ -1065,7 +1063,7 @@ pub enum DetectorAction {
     List,
     /// Validate custom YAML detector syntax and ontology kinds
     Validate,
-    /// Print JSON Schema for .codeexplorer/detectors/*.yaml
+    /// Print JSON Schema for .ce/detectors/*.yaml
     Schema,
 }
 
@@ -1087,7 +1085,7 @@ pub enum BlueprintCommand {
         /// Source workspace directory (auto-discovered if omitted)
         #[arg(short = 'd', long)]
         dir: Option<PathBuf>,
-        /// Explicit path to source .codeexplorer/graph.db
+        /// Explicit path to source .ce/graph.db
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,
         /// Target implementation language (e.g. rust, csharp, go, typescript)
@@ -1099,7 +1097,7 @@ pub enum BlueprintCommand {
         /// Minimum cross-reference fan-in for Conceptual Spine type detection
         #[arg(long = "spine-fan-in", default_value_t = 3)]
         spine_fan_in: usize,
-        /// Output blueprint YAML path (defaults to <workspace>/.codeexplorer/blueprint.yaml)
+        /// Output blueprint YAML path (defaults to <workspace>/.ce/blueprint.yaml)
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
         /// Output summary format
@@ -1109,7 +1107,7 @@ pub enum BlueprintCommand {
 
     /// Stage 2: Apply declarative rearchitecture (splits, merges, renames, spine additions, layer rules, drops)
     Rearchitect {
-        /// Path to input blueprint.yaml (or directory containing .codeexplorer/blueprint.yaml)
+        /// Path to input blueprint.yaml (or directory containing .ce/blueprint.yaml)
         blueprint: Option<PathBuf>,
         /// Path to declarative rearchitect YAML/JSON specification
         #[arg(short = 's', long)]
@@ -1125,9 +1123,9 @@ pub enum BlueprintCommand {
         format: OutputFormat,
     },
 
-    /// Stage 3: Materialize target workspace manifests, SIG boundary gates, BLUEPRINT_MAP.md, and .codeexplorer/blueprint.yaml
+    /// Stage 3: Materialize target workspace manifests, SIG boundary gates, BLUEPRINT_MAP.md, and .ce/blueprint.yaml
     Dump {
-        /// Path to blueprint.yaml (or directory containing .codeexplorer/blueprint.yaml)
+        /// Path to blueprint.yaml (or directory containing .ce/blueprint.yaml)
         blueprint: Option<PathBuf>,
         /// Target workspace root directory to scaffold
         #[arg(short = 't', long)]
@@ -1165,7 +1163,7 @@ pub enum BlueprintCommand {
         /// Target workspace root directory (defaults to blueprint's workspace directory)
         #[arg(short = 't', long)]
         target: Option<PathBuf>,
-        /// Explicit path to target .codeexplorer/graph.db
+        /// Explicit path to target .ce/graph.db
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,
         /// Verify only a single WorkUnit ID (verifies full service blueprint when omitted)

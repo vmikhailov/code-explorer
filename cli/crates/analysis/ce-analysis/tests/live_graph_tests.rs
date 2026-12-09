@@ -1,4 +1,4 @@
-//! Live integration tests running against the monorepo `.codeexplorer/graph.db`.
+//! Live integration tests running against the monorepo `.ce/graph.db`.
 //! Gracefully skips if the database file is not present on disk.
 
 #[global_allocator]
@@ -13,7 +13,7 @@ use ce_analysis::{
 use ce_storage::GraphStore;
 
 fn open_live_store() -> Option<GraphStore> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.codeexplorer/graph.db");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.ce/graph.db");
     if !path.exists() {
         eprintln!("[skip] live graph.db not found at {}", path.display());
         return None;

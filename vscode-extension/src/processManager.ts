@@ -81,12 +81,12 @@ export class ProcessManager implements vscode.Disposable {
   }
 
   /**
-   * Checks if .codeexplorer directory and database exists in the workspace.
+   * Checks if .ce directory and database exists in the workspace.
    */
   hasWorkspace(workspaceRoot?: string): boolean {
     if (!workspaceRoot) return false;
     try {
-      const ceDir = path.join(workspaceRoot, '.codeexplorer');
+      const ceDir = path.join(workspaceRoot, '.ce');
       return fs.existsSync(ceDir);
     } catch {
       return false;
@@ -572,7 +572,7 @@ export function diagnoseProcessExit(
   } else if (isDbMissing) {
     title = 'Graph Database Not Initialized';
     category = 'Database Missing';
-    summary = 'No indexed graph database (.codeexplorer/graph.db) exists in this workspace.';
+    summary = 'No indexed graph database (.ce/graph.db) exists in this workspace.';
     suggestion = 'Run `ce scan` in the workspace root or trigger index from CodeExplorer command palette.';
   } else if (isOom) {
     title = 'Process Terminated by System (Out Of Memory)';

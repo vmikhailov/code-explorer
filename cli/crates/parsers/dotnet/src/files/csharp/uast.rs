@@ -258,6 +258,68 @@ fn lower_argument_list(
     }
 }
 
+fn lower_primary_ctor_params_as_members(
+    arena: &mut UastArena,
+    param_list: Node<'_>,
+    source: &str,
+    is_record: bool,
+    out: &mut Vec<NodeId>,
+) {
+    let k = kinds();
+    let mut cursor = param_list.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        if c.is_named() && c.kind_id() == k.parameter {
+            let pspan = ts_node_span(c);
+            let name_node = c
+                .child_by_field_name("name")
+                .or_else(|| first_child_of_kind_id(c, k.identifier));
+            let name = name_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+            if !name.is_empty() {
+                let type_ref = c
+                    .child_by_field_name("type")
+                    .map(|t| alloc_type_ref(arena, t));
+                let mut ann_ids = Vec::new();
+                let mut pc = c.walk();
+                if pc.goto_first_child() {
+                    loop {
+                        let ch = pc.node();
+                        if ch.kind_id() == k.attribute_list {
+                            lower_attribute_list(arena, ch, source, &mut ann_ids);
+                        }
+                        if !pc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+                let annotations = arena.push_children(&ann_ids);
+                let (mkind, mods) = if is_record {
+                    (MemberSyntaxKind::Property, SyntaxModifiers::PUBLIC)
+                } else {
+                    (MemberSyntaxKind::Field, SyntaxModifiers::PRIVATE)
+                };
+                out.push(arena.alloc(
+                    pspan,
+                    NodePayload::MemberDeclaration {
+                        kind: mkind,
+                        name,
+                        modifiers: mods,
+                        type_ref,
+                        initializer: None,
+                        annotations,
+                    },
+                ));
+            }
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+}
+
 fn lower_parameter_list(
     arena: &mut UastArena,
     param_list: Node<'_>,
@@ -422,6 +484,18 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                         lower_attribute_list(arena, c, source, &mut ann_ids);
                     } else if cid == k.base_list {
                         lower_base_list(arena, c, source, &mut base_ids, &mut member_ids);
+                    } else if cid == k.parameter_list
+                        && (nid == k.record_declaration
+                            || nid == k.class_declaration
+                            || nid == k.struct_declaration)
+                    {
+                        lower_primary_ctor_params_as_members(
+                            arena,
+                            c,
+                            source,
+                            nid == k.record_declaration,
+                            &mut member_ids,
+                        );
                     } else {
                         member_ids.push(convert_file_node(arena, c, source));
                     }

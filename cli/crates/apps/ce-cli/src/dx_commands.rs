@@ -32,7 +32,7 @@ pub fn cmd_doctor(
     let store = GraphStore::open_read_only(&paths.db_path)
         .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
 
-    let tax = store.get_taxonomy().map_err(|e| e.to_string())?;
+    let (total_nodes, total_edges) = store.get_graph_counts().map_err(|e| e.to_string())?;
     let empty_params = BTreeMap::new();
 
     let issues_res = store
@@ -66,8 +66,8 @@ pub fn cmd_doctor(
     );
     report.insert("db_path".into(), json!(paths.db_path.display().to_string()));
     if !issues_only && !gaps_only {
-        report.insert("total_nodes".into(), json!(tax.total_nodes));
-        report.insert("total_edges".into(), json!(tax.total_edges));
+        report.insert("total_nodes".into(), json!(total_nodes));
+        report.insert("total_edges".into(), json!(total_edges));
     }
     if !gaps_only {
         report.insert("scan_issues_count".into(), json!(scan_issues.len()));
@@ -168,7 +168,7 @@ pub fn cmd_detector(action: DetectorAction, dir: Option<&Path>) -> Result<ExitCo
     }
 }
 
-/// `ce gate init`: scaffolds built-in starter SIG gates into `.codeexplorer/gates/`.
+/// `ce gate init`: scaffolds built-in starter SIG gates into `.ce/gates/`.
 pub fn cmd_gate_init(
     workspace: Option<&Path>,
     platform: Option<&str>,
@@ -181,7 +181,7 @@ pub fn cmd_gate_init(
     let (written, skipped) = ce_gates::init_starter_gates(&root, platform, force)
         .map_err(|e| format!("Failed to initialize gates: {e}"))?;
     println!(
-        "✓ Initialized {} Semantic Invariant Gate(s) in .codeexplorer/gates/ ({} existing skipped).",
+        "✓ Initialized {} Semantic Invariant Gate(s) in .ce/gates/ ({} existing skipped).",
         written.len(),
         skipped
     );
@@ -318,12 +318,16 @@ pub fn watch_workspace_loop(
             match indexer.scan(&inc_opts) {
                 Ok(stats) if stats.files_parsed > 0 => {
                     println!(
-                        "[watch] Re-indexed {} changed file(s) in {}ms ({} nodes, {} edges).",
-                        stats.files_parsed, stats.elapsed_ms, stats.nodes_written, stats.edges_written
+                        "{} Re-indexed {} changed file(s) in {}ms ({} nodes, {} edges).",
+                        ce_indexing::log_tags::CE,
+                        stats.files_parsed,
+                        stats.elapsed_ms,
+                        stats.nodes_written,
+                        stats.edges_written
                     );
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("[watch] Scan error: {e}"),
+                Err(e) => eprintln!("{} Scan error: {e}", ce_indexing::log_tags::CE),
             }
         }
     }
@@ -459,7 +463,7 @@ pub fn cmd_intent(
         .partition_workspace_clusters(None, 1.0, 0.15, None)
         .map_err(|e| e.to_string())?;
 
-    let domains_path = paths.root.join(ce_storage::CE_DIR).join("domains.json");
+    let domains_path = ce_storage::resolve_ce_data_dir(&paths.root).join("domains.json");
     let mut cfg = std::fs::read_to_string(&domains_path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -493,7 +497,8 @@ pub fn cmd_intent(
     }
 
     println!(
-        "[CodeIntent] Enriched {} architectural domain cluster(s) across {} units.",
+        "{} Enriched {} architectural domain cluster(s) across {} units.",
+        ce_indexing::log_tags::CE,
         report.clusters.len(),
         report.coarsened_unit_count
     );

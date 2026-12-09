@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use ce_ontology::{GraphNode, NodeData, WorkspaceProps};
-use ce_storage::{IndexedGraphWriter, IndexedNodeRecord, SnapshotRegistryEntry};
+use ce_storage::{FileRegistryEntry, IndexedGraphWriter, IndexedNodeRecord};
 
 use crate::error::IndexResult;
 use crate::graph::compact::compact_for_persistence;
@@ -14,13 +14,11 @@ use crate::graph::scratch::AnalysisScratch;
 use crate::graph::WorkGraph;
 use crate::options::{IndexOptions, IndexStats};
 use crate::semantics::SEMANTICS_VERSION;
-use crate::snapshot::SNAPSHOT_FORMAT_VERSION;
 
 pub const META_INDEXER_ENGINE_KEY: &str = "indexer_engine";
 pub const META_INDEXER_ENGINE_VALUE: &str = "v2";
 pub const META_ONTOLOGY_SCHEMA_KEY: &str = "ontology_schema";
 pub const META_ONTOLOGY_SCHEMA_VALUE: &str = "canonical-v2";
-pub const META_SNAPSHOT_VERSION_KEY: &str = "snapshot_format_version";
 pub const META_SEMANTICS_VERSION_KEY: &str = "semantics_version";
 pub const META_SCAN_PROFILE_KEY: &str = "scan_profile";
 pub const META_MAX_LAYER_KEY: &str = "max_layer";
@@ -30,7 +28,7 @@ pub fn persist_graph(
     options: &IndexOptions,
     graph: &WorkGraph,
     scratch: AnalysisScratch,
-    file_registry: &[SnapshotRegistryEntry],
+    file_registry: &[FileRegistryEntry],
     stats: &mut IndexStats,
 ) -> IndexResult<()> {
     // Law 2: Explicitly drop all ephemeral inter-pass scratch state before persistence.
@@ -45,12 +43,10 @@ pub fn persist_graph(
             .or_insert(0) += 1;
     }
 
-    let snap_ver = SNAPSHOT_FORMAT_VERSION.to_string();
     let max_layer_str = options.max_layer.as_u8().to_string();
     let extra_meta = [
         (META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE),
         (META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE),
-        (META_SNAPSHOT_VERSION_KEY, snap_ver.as_str()),
         (META_SEMANTICS_VERSION_KEY, SEMANTICS_VERSION),
         (META_SCAN_PROFILE_KEY, options.profile.as_str()),
         (META_MAX_LAYER_KEY, max_layer_str.as_str()),

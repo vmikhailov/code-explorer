@@ -1,5 +1,5 @@
 //! Declarative Layer 4 custom YAML detector schema & workspace validator
-//! (`.codeexplorer/detectors/*.yaml` & `.ce/detectors/*.yaml`).
+//! (`.ce/detectors/*.yaml`).
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +41,7 @@ pub struct DetectorValidationIssue {
     pub message: String,
 }
 
-/// Discovers and parses all `.yaml` / `.yml` custom detectors in `.codeexplorer/detectors/` and `.ce/detectors/`.
+/// Discovers and parses all `.yaml` / `.yml` custom detectors in `.ce/detectors/`.
 pub fn load_workspace_detectors(
     workspace_root: &Path,
 ) -> (Vec<YamlDetectorSpec>, Vec<DetectorValidationIssue>) {
@@ -49,11 +49,9 @@ pub fn load_workspace_detectors(
     let mut issues = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
 
-    for dir_rel in [".codeexplorer/detectors", ".ce/detectors"] {
-        let dir = workspace_root.join(dir_rel);
-        if dir.is_dir() {
-            collect_yaml_files(&dir, &mut files);
-        }
+    let dir = ce_storage::resolve_ce_data_dir(workspace_root).join("detectors");
+    if dir.is_dir() {
+        collect_yaml_files(&dir, &mut files);
     }
     files.sort();
 
@@ -129,7 +127,7 @@ fn validate_spec(spec: &YamlDetectorSpec) -> Option<String> {
     None
 }
 
-/// Returns the JSON Schema for `.codeexplorer/detectors/*.yaml`.
+/// Returns the JSON Schema for `.ce/detectors/*.yaml`.
 pub fn detector_json_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

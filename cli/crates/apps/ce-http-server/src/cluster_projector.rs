@@ -3159,7 +3159,7 @@ fn load_manual_cluster_config(
 ) -> (HashMap<String, String>, HashMap<String, String>) {
     let mut assignments = HashMap::new();
     let mut custom_display = HashMap::new();
-    let cfg_path = workspace_root.join(".codeexplorer").join("clusters.json");
+    let cfg_path = ce_storage::resolve_ce_data_dir(workspace_root).join("clusters.json");
     let Ok(text) = std::fs::read_to_string(cfg_path) else {
         return (assignments, custom_display);
     };

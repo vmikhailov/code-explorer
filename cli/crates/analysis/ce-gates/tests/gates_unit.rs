@@ -37,7 +37,7 @@ fn sample_gate() -> SemanticGate {
 fn load_all_real_workspace_gates_and_baselines() {
     let ws_buf = resolve_monorepo_root();
     let ws = ws_buf.as_path();
-    if !ws.join(".codeexplorer").join("gates").is_dir() {
+    if !ws.join(".ce").join("gates").is_dir() {
         return;
     }
 

@@ -27,7 +27,7 @@ impl TempWorkspace {
         let billing_dir = root.join("src").join("Billing.Core");
         std::fs::create_dir_all(&orders_dir).expect("create Orders.Api dir");
         std::fs::create_dir_all(&billing_dir).expect("create Billing.Core dir");
-        std::fs::create_dir_all(root.join(".codeexplorer")).expect("create .codeexplorer dir");
+        std::fs::create_dir_all(root.join(".ce")).expect("create .ce dir");
 
         std::fs::write(
             billing_dir.join("Billing.Core.csproj"),
@@ -540,7 +540,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     let init_res = client.request("INIT_GATES_REQUEST", "req_gates_init", json!({}));
     assert_eq!(init_res["type"], "INIT_GATES_RESPONSE");
     assert!(init_res["payload"]["updatedGatesCount"].as_u64().unwrap_or(0) >= 55);
-    assert!(ws.path().join(".codeexplorer/gates/example-gate.yaml.example").is_file());
+    assert!(ws.path().join(".ce/gates/example-gate.yaml.example").is_file());
 
     // Save custom gate with thresholds (> 126 bytes payload to exercise 16-bit extended masked WS frame).
     let custom_gate_req = json!({

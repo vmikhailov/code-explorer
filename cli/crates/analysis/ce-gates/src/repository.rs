@@ -7,8 +7,8 @@ use crate::error::{GateError, GateResult};
 use crate::models::{GateBaseline, SemanticGate};
 use crate::serializer::GateSerializer;
 
-/// File-based gate repository managing workspace gates in `.codeexplorer/gates/**/*.yaml`
-/// and baselines in `.codeexplorer/baselines/{gate_id}.json` (or custom `ratchet.baseline`).
+/// File-based gate repository managing workspace gates in `.ce/gates/**/*.yaml`
+/// and baselines in `.ce/baselines/{gate_id}.json` (or custom `ratchet.baseline`).
 #[derive(Debug, Clone)]
 pub struct FileGateRepository {
     workspace_root: PathBuf,
@@ -19,7 +19,7 @@ pub struct FileGateRepository {
 impl FileGateRepository {
     pub fn new(workspace_root: impl AsRef<Path>) -> Self {
         let root = workspace_root.as_ref().to_path_buf();
-        let ce_dir = root.join(".codeexplorer");
+        let ce_dir = ce_storage::resolve_ce_data_dir(&root);
         Self {
             gates_dir: ce_dir.join("gates"),
             baselines_dir: ce_dir.join("baselines"),
@@ -39,7 +39,7 @@ impl FileGateRepository {
         &self.baselines_dir
     }
 
-    /// Discovers and loads all `.yaml`/`.yml` gates under `.codeexplorer/gates/`, sorted by gate ID.
+    /// Discovers and loads all `.yaml`/`.yml` gates under `.ce/gates/`, sorted by gate ID.
     pub fn get_all_gates(&self) -> GateResult<Vec<SemanticGate>> {
         if !self.gates_dir.is_dir() {
             return Ok(Vec::new());
@@ -71,7 +71,7 @@ impl FileGateRepository {
                     }
                 }
                 Err(err) => {
-                    eprintln!("[Gate Warning] Failed to load gate from '{rel_path}': {err}");
+                    eprintln!("[CE] warn: Failed to load gate from '{rel_path}': {err}");
                 }
             }
         }
@@ -106,9 +106,7 @@ impl FileGateRepository {
                 if candidate.is_absolute() {
                     return candidate.to_path_buf();
                 }
-                return self
-                    .workspace_root
-                    .join(".codeexplorer")
+                return ce_storage::resolve_ce_data_dir(&self.workspace_root)
                     .join(normalized.trim_start_matches('/'));
             }
         }
@@ -133,7 +131,7 @@ impl FileGateRepository {
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                eprintln!("[Gate Warning] Failed to load baseline from '{rel}': {err}");
+                eprintln!("[CE] warn: Failed to load baseline from '{rel}': {err}");
                 Ok(None)
             }
         }

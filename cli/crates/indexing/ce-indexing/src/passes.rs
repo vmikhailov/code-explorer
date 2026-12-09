@@ -89,13 +89,16 @@ pub fn run_layer5_passes(
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         if pass.name() == "5.3_symbol_resolution" {
             stats.unresolved_refs_resolved = delta.refs_resolved;
-            options.emit(&format!(
-                "[Layer 5    ] Resolved {}/{} global cross-references ({} edges) in {}ms.",
-                stats.unresolved_refs_resolved,
-                stats.unresolved_refs_total,
-                delta.edges_added,
-                elapsed_ms
-            ));
+            options.emit(
+                crate::options::log_tags::L5,
+                format_args!(
+                    "Resolved {}/{} global cross-references ({} edges) in {}ms.",
+                    stats.unresolved_refs_resolved,
+                    stats.unresolved_refs_total,
+                    delta.edges_added,
+                    elapsed_ms
+                ),
+            );
         }
         stats.pass_telemetry.push(PassTelemetry {
             name: pass.name(),

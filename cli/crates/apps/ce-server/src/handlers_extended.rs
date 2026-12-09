@@ -117,7 +117,7 @@ pub fn get_file_outline(
         "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
          AND n.file_path IS NOT NULL \
          RETURN n.name AS name, labels(n) AS type, \
-                coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
+                coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
                 n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
          ORDER BY n.file_path, startLine LIMIT 500"
             .to_owned()
@@ -127,7 +127,7 @@ pub fn get_file_outline(
             "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
              AND (n.file_path = '{escaped}' OR n.file_path STARTS WITH '{escaped}/') \
              RETURN n.name AS name, labels(n) AS type, \
-                    coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
+                    coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
                     n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
              ORDER BY n.file_path, startLine LIMIT 500"
         )
@@ -222,7 +222,25 @@ pub fn get_service_contracts(
         .iter()
         .filter_map(|r| r.get(3).and_then(Value::as_str))
         .filter(|s| !s.is_empty())
-        .map(|s| s.replace('\\', "/").trim_end_matches('/').to_owned())
+        .map(|s| {
+            let norm = s.replace('\\', "/");
+            let trimmed = norm.trim_end_matches('/');
+            // If `p.path` points to a manifest file (e.g. `bff/package.json`), strip the file name
+            // so `path_matches_any` matches sibling source files under `bff/...`.
+            let looks_like_file = trimmed
+                .rsplit('/')
+                .next()
+                .is_some_and(|seg| seg.contains('.'));
+            if looks_like_file {
+                trimmed
+                    .rsplit_once('/')
+                    .map_or("", |(dir, _)| dir)
+                    .to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        })
+        .filter(|s| !s.is_empty())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -234,17 +252,23 @@ pub fn get_service_contracts(
     let mut databases = BTreeSet::new();
     let mut subscribed_topics = BTreeSet::new();
     let mut published_topics = BTreeSet::new();
+    let mut outbound_service_calls = BTreeSet::new();
+    let mut external_services = BTreeSet::new();
 
     if matches!(direction, "all" | "ingress" | "entry_points" | "flow") {
-        let ep_q = "MATCH (e:Endpoint) RETURN e.name AS name, e.http_method AS method, \
+        let ep_q = format!(
+            "MATCH (s)-[:EXPOSES|CONTAINS]->(e:Endpoint) \
+             WHERE (s:Project OR s:Service OR s:App OR s:Worker OR s:CliTool) \
+               AND toLower(s.name) CONTAINS '{escaped}' \
+             RETURN DISTINCT e.name AS name, e.http_method AS method, \
                     coalesce(e.route_template, e.route, '') AS route, \
-                    coalesce(e.file_path, e.path, '') AS file, e.start_line AS line LIMIT 500";
-        if let Ok(r) = store.execute_cypher(ep_q, &empty_params) {
+                    coalesce(e.file_path, e.path, '') AS file, \
+                    coalesce(e.start_line, e.line, 0) AS line \
+             ORDER BY name LIMIT 500"
+        );
+        if let Ok(r) = store.execute_cypher(&ep_q, &empty_params) {
             for row in r.rows {
                 let file = row.get(3).and_then(Value::as_str).unwrap_or("");
-                if !path_matches_any(file, &project_paths) {
-                    continue;
-                }
                 let name = row.first().and_then(Value::as_str).unwrap_or("");
                 let route = row.get(2).and_then(Value::as_str).unwrap_or("");
                 if let Some(ep_filter) = entry_point {
@@ -335,6 +359,27 @@ pub fn get_service_contracts(
             }
         }
 
+        let svc_call_q = format!(
+            "MATCH (s)-[:SERVICE_CALL]->(t) \
+             WHERE (s:Project OR s:Service OR s:App OR s:Worker OR s:CliTool) \
+               AND toLower(s.name) CONTAINS '{escaped}' \
+             RETURN labels(t)[0] AS t_kind, t.name AS t_name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&svc_call_q, &empty_params) {
+            for row in r.rows {
+                let t_kind = row.first().and_then(Value::as_str).unwrap_or("");
+                let t_name = row.get(1).and_then(Value::as_str).unwrap_or("");
+                if t_name.is_empty() {
+                    continue;
+                }
+                if t_kind == "ExternalService" {
+                    external_services.insert(t_name.to_owned());
+                } else {
+                    outbound_service_calls.insert(t_name.to_owned());
+                }
+            }
+        }
+
         let db_q = format!(
             "MATCH (s)-[:USES_DB|QUERIES_DB]->(d:Database) \
              WHERE toLower(s.name) CONTAINS '{escaped}' RETURN d.name LIMIT 200"
@@ -416,6 +461,8 @@ pub fn get_service_contracts(
         "matched_projects": matched_projects,
         "ingress": ingress,
         "egress": egress,
+        "outbound_service_calls": outbound_service_calls.into_iter().collect::<Vec<_>>(),
+        "external_services": external_services.into_iter().collect::<Vec<_>>(),
         "databases": databases.into_iter().collect::<Vec<_>>(),
         "subscribed_topics": subscribed_topics.into_iter().collect::<Vec<_>>(),
         "published_topics": published_topics.into_iter().collect::<Vec<_>>(),
@@ -447,14 +494,10 @@ pub fn get_workspace_clusters(
     }
 
     let manual_cfg: Option<Value> = workspace_root.and_then(|root| {
-        for rel in [".codeexplorer/clusters.json", ".ce/clusters.json"] {
-            if let Ok(raw) = std::fs::read_to_string(root.join(rel))
-                && let Ok(val) = serde_json::from_str::<Value>(&raw)
-            {
-                return Some(val);
-            }
-        }
-        None
+        let path = ce_storage::resolve_ce_data_dir(root).join("clusters.json");
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     });
 
     match svc.partition_workspace_clusters(
@@ -471,14 +514,11 @@ pub fn get_workspace_clusters(
     }
 }
 
-/// Lists saved `.cypher` queries under `.codeexplorer/queries/` or `.ce/queries/`.
+/// Lists saved `.cypher` queries under `.ce/queries/`.
 pub fn list_saved_queries(paths: &WorkspacePaths) -> CallToolResult {
     let mut queries = Vec::new();
-    for dir_name in [".codeexplorer/queries", ".ce/queries"] {
-        let dir = paths.root.join(dir_name);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
+    let dir = ce_storage::resolve_ce_data_dir(&paths.root).join("queries");
+    if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("cypher")
@@ -497,21 +537,21 @@ pub fn list_saved_queries(paths: &WorkspacePaths) -> CallToolResult {
     }))
 }
 
-/// Loads a saved Cypher query by name from `.codeexplorer/queries/` or `.ce/queries/`.
+/// Loads a saved Cypher query by name from `.ce/queries/`.
 pub fn load_saved_query(paths: &WorkspacePaths, name: &str) -> Result<String, String> {
     let clean = name.trim().trim_end_matches(".cypher");
     if clean.is_empty() || clean.contains('/') || clean.contains('\\') || clean.contains("..") {
         return Err(format!("Invalid savedQuery name '{name}'."));
     }
-    for dir_name in [".codeexplorer/queries", ".ce/queries"] {
-        let p = paths.root.join(dir_name).join(format!("{clean}.cypher"));
-        if p.is_file() {
-            return std::fs::read_to_string(&p)
-                .map_err(|e| format!("Failed to read {}: {e}", p.display()));
-        }
+    let p = ce_storage::resolve_ce_data_dir(&paths.root)
+        .join("queries")
+        .join(format!("{clean}.cypher"));
+    if p.is_file() {
+        return std::fs::read_to_string(&p)
+            .map_err(|e| format!("Failed to read {}: {e}", p.display()));
     }
     Err(format!(
-        "Saved query '{clean}' not found in .codeexplorer/queries/ or .ce/queries/."
+        "Saved query '{clean}' not found in .ce/queries/."
     ))
 }
 

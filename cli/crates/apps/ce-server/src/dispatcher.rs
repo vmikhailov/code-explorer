@@ -330,17 +330,7 @@ impl CodeExplorerDispatcher {
         if let Some(kind_str) = str_arg(args, "kind") {
             return match NodeKind::from_label(kind_str) {
                 Some(kind) => {
-                    let concrete: Vec<&'static str> = kind
-                        .expand_concrete()
-                        .iter()
-                        .map(|k| k.label())
-                        .collect();
-                    let payload = json!({
-                        "kind": kind.label(),
-                        "id": kind.id(),
-                        "is_abstract": kind.is_abstract(),
-                        "concrete_kinds": concrete,
-                    });
+                    let payload = crate::taxonomy_meta::build_kind_definition_payload(kind);
                     format_yaml(&payload)
                 }
                 None => CallToolResult::error(format!("Unknown ontology node kind: '{kind_str}'")),
@@ -381,23 +371,53 @@ impl CodeExplorerDispatcher {
                 })
                 .unwrap_or_default();
             let mut node_counts = Map::new();
-            if let Ok(tax) = store.get_taxonomy() {
-                for nk in tax.node_kinds {
-                    node_counts.insert(nk.kind, json!(nk.count));
+            let mut total_nodes = 0u64;
+            if let Ok((tot, counts)) = store.get_node_kind_counts() {
+                total_nodes = tot;
+                for (kind, _, count) in counts {
+                    node_counts.insert(kind, json!(count));
                 }
             }
-            let custom_queries_count = [".codeexplorer/queries", ".ce/queries"]
-                .iter()
-                .filter_map(|d| std::fs::read_dir(paths.root.join(d)).ok())
+            let total_edges = store.get_graph_counts().map(|(_, e)| e).unwrap_or(0);
+            let workspace_name = store
+                .get_metadata("workspace_name")
+                .ok()
                 .flatten()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    paths
+                        .root
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("workspace")
+                        .to_owned()
+                });
+            let last_updated = store
+                .get_metadata("last_updated_utc")
+                .ok()
                 .flatten()
-                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("cypher"))
-                .count();
+                .or_else(|| store.get_metadata("indexed_at_utc").ok().flatten())
+                .unwrap_or_default();
+            let custom_queries_count = std::fs::read_dir(
+                ce_storage::resolve_ce_data_dir(&paths.root).join("queries"),
+            )
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("cypher"))
+            .count();
             let status = json!({
                 "status": "ready",
+                "workspaceName": workspace_name,
                 "workspacePath": paths.root.display().to_string(),
                 "dbPath": paths.db_path.display().to_string(),
+                "databaseSizeBytes": db_bytes,
                 "databaseSizeMb": db_size_mb,
+                "schemaVersion": store.schema_version(),
+                "lastUpdated": last_updated,
+                "totalNodes": total_nodes,
+                "totalEdges": total_edges,
                 "projects": projects,
                 "nodeCounts": node_counts,
                 "customQueriesCount": custom_queries_count,
@@ -406,33 +426,7 @@ impl CodeExplorerDispatcher {
         }
 
         match store.get_taxonomy() {
-            Ok(tax) => {
-                let mut nodes = Map::new();
-                for nk in tax.node_kinds {
-                    nodes.insert(
-                        nk.kind,
-                        json!({
-                            "count": nk.count,
-                            "properties": nk.sample_properties,
-                        }),
-                    );
-                }
-                let mut relationships = Map::new();
-                for rk in tax.relationship_kinds {
-                    relationships.insert(rk.kind, json!(rk.count));
-                }
-                let compact = json!({
-                    "nodes": nodes,
-                    "relationships": relationships,
-                    "common_properties": ["id", "name", "path", "file_path", "start_line", "end_line"],
-                    "relationship_properties": ["line", "http_method", "url"],
-                    "semantics": {
-                        "total_nodes": tax.total_nodes,
-                        "total_edges": tax.total_edges,
-                    }
-                });
-                format_yaml(&compact)
-            }
+            Ok(tax) => CallToolResult::text(crate::taxonomy_meta::format_taxonomy_yaml(&tax)),
             Err(e) => CallToolResult::error(e.to_string()),
         }
     }
@@ -740,20 +734,21 @@ impl CodeExplorerDispatcher {
             if p.is_file() {
                 return Ok(p);
             }
-            let cand = p.join(".codeexplorer").join("blueprint.yaml");
+            let cand = ce_storage::resolve_ce_data_dir(&p).join("blueprint.yaml");
             if cand.is_file() {
                 return Ok(cand);
             }
             return Err(format!("Blueprint file not found at '{}'", p.display()));
         }
         if let Some(tgt) = str_arg(args, "targetWorkspacePath") {
-            let cand = PathBuf::from(tgt).join(".codeexplorer").join("blueprint.yaml");
+            let cand =
+                ce_storage::resolve_ce_data_dir(std::path::Path::new(tgt)).join("blueprint.yaml");
             if cand.is_file() {
                 return Ok(cand);
             }
         }
         let paths = self.resolve(args)?;
-        let cand = paths.root.join(".codeexplorer").join("blueprint.yaml");
+        let cand = ce_storage::resolve_ce_data_dir(&paths.root).join("blueprint.yaml");
         if cand.is_file() {
             Ok(cand)
         } else {
@@ -784,7 +779,7 @@ impl CodeExplorerDispatcher {
                     Err(e) => return CallToolResult::error(e.to_string()),
                 };
                 let out_path = str_arg(args, "blueprintPath").map_or_else(
-                    || paths.root.join(".codeexplorer").join("blueprint.yaml"),
+                    || ce_storage::resolve_ce_data_dir(&paths.root).join("blueprint.yaml"),
                     PathBuf::from,
                 );
                 if let Err(e) = save_blueprint_file(&bp, &out_path) {
@@ -900,7 +895,7 @@ impl CodeExplorerDispatcher {
                     .map(PathBuf::from)
                     .or_else(|| {
                         bp_path.parent().and_then(|p| {
-                            if p.file_name().is_some_and(|n| n == ".codeexplorer") {
+                            if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(ce_storage::CE_DIR)) {
                                 p.parent().map(std::path::Path::to_path_buf)
                             } else {
                                 Some(p.to_path_buf())
@@ -911,7 +906,8 @@ impl CodeExplorerDispatcher {
                 let Some(target_root) = tgt_dir else {
                     return CallToolResult::error("Could not determine target workspace directory.");
                 };
-                let target_db = target_root.join(".codeexplorer").join("graph.db");
+                let target_db =
+                    ce_storage::resolve_ce_data_dir(&target_root).join(ce_storage::GRAPH_DB_FILE);
 
                 if bool_arg(args, "scan", false) {
                     let opts = IndexOptions::new(&target_root, &target_db).with_clear(true);

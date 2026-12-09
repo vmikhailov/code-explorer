@@ -94,7 +94,7 @@ test('GraphSessionStore: focusedNeighborhood slices graph to 1-hop ego neighborh
   assert.deepEqual(visibleIds, ['db:orders', 'svc:api', 'svc:billing']);
 });
 
-test('ViewPersistenceService: saves and loads local workspaceState and shared .codeexplorer/views JSON', async () => {
+test('ViewPersistenceService: saves and loads local workspaceState and shared .ce/views JSON', async () => {
   const mem = new Map<string, unknown>();
   const memento: KeyValueMemento = {
     get: <T>(k: string) => mem.get(k) as T | undefined,

@@ -204,8 +204,8 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
       if (data.suite) {
         applySuite(data.suite);
       }
-      setActionStatus(data.message || 'Starter gate created in .codeexplorer/gates/');
-      onOpenFile?.('.codeexplorer/gates/example-gate.yaml.example', 1);
+      setActionStatus(data.message || 'Starter gate created in .ce/gates/');
+      onOpenFile?.('.ce/gates/example-gate.yaml.example', 1);
     } catch (err: any) {
       setError(err?.message || 'Failed to initialize starter gate');
     } finally {
@@ -488,7 +488,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
               <h4 className="domain-empty-title">No Gates Configured</h4>
               <p className="domain-empty-desc">
                 Define architectural invariants as OpenCypher rules in{' '}
-                <code>.codeexplorer/gates/*.yaml</code> with automatic ratchet baselines.
+                <code>.ce/gates/*.yaml</code> with automatic ratchet baselines.
               </p>
               <div style={{ display: 'flex', gap: '8px', marginTop: '10px', justifyContent: 'center' }}>
                 <button

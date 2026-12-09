@@ -1,10 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use ce_ontology::{expand_concrete_node_kinds, graph_db_schema_config, NodeKind, RelationshipKind};
 use rusqlite::{Connection, OpenFlags};
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::error::{Result, StorageError};
@@ -19,6 +18,7 @@ use crate::types::{
     NodeKindStats, QueryResult, RelationshipKindStats, SymbolMatch, Taxonomy, TaxonomyTriple,
 };
 use crate::value::{json_to_sql_value, sql_ref_to_json};
+use crate::writer_v2::{collect_json_object_keys, META_TAXONOMY_KEY};
 
 /// Thread-safe handle to a CodeExplorer SQLite `graph.db` v7 store.
 pub struct GraphStore {
@@ -221,92 +221,150 @@ impl GraphStore {
         Ok((nodes.max(0) as u64, edges.max(0) as u64))
     }
 
+    /// Fast index-only node counts grouped by `NodeKind` (uses covering `idx_nodes_kind`).
+    pub fn get_node_kind_counts(&self) -> Result<(u64, Vec<(String, i32, u64)>)> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT kind, count(*) FROM nodes GROUP BY kind ORDER BY count(*) DESC;",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut total = 0u64;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let kind_id: i32 = row.get(0)?;
+            let count = row.get::<_, i64>(1)?.max(0) as u64;
+            total += count;
+            let label = NodeKind::from_id(kind_id)
+                .map(|k| k.label().to_string())
+                .unwrap_or_else(|| kind_id.to_string());
+            out.push((label, kind_id, count));
+        }
+        Ok((total, out))
+    }
+
+    /// Returns the populated graph taxonomy without the expensive 3-way `triples` join.
+    /// Ideal for MCP `get_taxonomy` and `ce doctor` where only node/relationship counts and
+    /// sample properties are displayed.
+    pub fn get_taxonomy_summary(&self) -> Result<Taxonomy> {
+        self.get_taxonomy_inner(false)
+    }
+
     /// Returns the populated graph taxonomy: node kinds with counts & sample property keys,
     /// relationship kinds with counts, and observed `(from_kind, rel, to_kind, count)` triples.
     pub fn get_taxonomy(&self) -> Result<Taxonomy> {
+        self.get_taxonomy_inner(true)
+    }
+
+    fn get_taxonomy_inner(&self, include_triples: bool) -> Result<Taxonomy> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
 
-        // 1. Node kind counts + promoted column presence per kind.
-        let mut node_counts: Vec<(i32, u64, bool, bool, bool)> = Vec::new();
+        // Fast path: O(1) read of precomputed taxonomy snapshot persisted at write time.
+        if let Ok(cached_json) = conn.query_row(
+            "SELECT value FROM metadata WHERE key = ?1 LIMIT 1;",
+            rusqlite::params![META_TAXONOMY_KEY],
+            |r| r.get::<_, String>(0),
+        ) && let Ok(mut cached) = serde_json::from_str::<Taxonomy>(&cached_json)
+        {
+            if !include_triples {
+                cached.triples.clear();
+            }
+            return Ok(cached);
+        }
+
+        // 1. Index-only node kind counts (`idx_nodes_kind` covering scan — no full table scan).
+        let mut node_counts: Vec<(i32, u64)> = Vec::new();
         let mut total_nodes = 0u64;
         {
             let mut stmt = conn.prepare_cached(
-                "SELECT kind, count(nid), \
-                        max(name IS NOT NULL), \
-                        max(path IS NOT NULL), \
-                        max(file_path IS NOT NULL) \
-                 FROM nodes \
-                 GROUP BY kind \
-                 ORDER BY count(nid) DESC;",
+                "SELECT kind, count(*) FROM nodes GROUP BY kind ORDER BY count(*) DESC;",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let kind_id: i32 = row.get(0)?;
                 let count = row.get::<_, i64>(1)?.max(0) as u64;
-                let has_name: i64 = row.get::<_, Option<i64>>(2)?.unwrap_or(0);
-                let has_path: i64 = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
-                let has_file_path: i64 = row.get::<_, Option<i64>>(4)?.unwrap_or(0);
                 total_nodes += count;
-                node_counts.push((
+                node_counts.push((kind_id, count));
+            }
+        }
+
+        // 2. Sample property keys per kind across up to 64 rows so optional fields are captured.
+        let mut node_kinds = Vec::with_capacity(node_counts.len());
+        {
+            let mut sample_stmt = conn.prepare_cached(
+                "SELECT name, path, file_path, json(properties) FROM nodes WHERE kind = ?1 LIMIT 64;",
+            )?;
+            let mut has_name_stmt = conn.prepare_cached(
+                "SELECT 1 FROM nodes WHERE kind = ?1 AND name IS NOT NULL LIMIT 1;",
+            )?;
+            let mut has_path_stmt = conn.prepare_cached(
+                "SELECT 1 FROM nodes WHERE kind = ?1 AND path IS NOT NULL LIMIT 1;",
+            )?;
+            let mut has_fp_stmt = conn.prepare_cached(
+                "SELECT 1 FROM nodes WHERE kind = ?1 AND file_path IS NOT NULL LIMIT 1;",
+            )?;
+
+            for (kind_id, count) in node_counts {
+                let mut prop_set = BTreeSet::new();
+                prop_set.insert("id".to_string());
+                let mut has_name = false;
+                let mut has_path = false;
+                let mut has_file_path = false;
+
+                let mut rows = sample_stmt.query([kind_id])?;
+                while let Some(row) = rows.next()? {
+                    if row.get::<_, Option<String>>(0)?.is_some() {
+                        has_name = true;
+                    }
+                    if row.get::<_, Option<String>>(1)?.is_some() {
+                        has_path = true;
+                    }
+                    if row.get::<_, Option<String>>(2)?.is_some() {
+                        has_file_path = true;
+                    }
+                    if let Ok(Some(json_str)) = row.get::<_, Option<String>>(3) {
+                        collect_json_object_keys(&json_str, &mut prop_set);
+                    }
+                }
+                if !has_name && has_name_stmt.query([kind_id])?.next()?.is_some() {
+                    has_name = true;
+                }
+                if !has_path && has_path_stmt.query([kind_id])?.next()?.is_some() {
+                    has_path = true;
+                }
+                if !has_file_path && has_fp_stmt.query([kind_id])?.next()?.is_some() {
+                    has_file_path = true;
+                }
+
+                if has_name {
+                    prop_set.insert("name".to_string());
+                }
+                if has_path {
+                    prop_set.insert("path".to_string());
+                }
+                if has_file_path {
+                    prop_set.insert("file_path".to_string());
+                }
+                let sample_properties: Vec<String> = prop_set.into_iter().collect();
+
+                let kind = NodeKind::from_id(kind_id)
+                    .map(|k| k.label().to_string())
+                    .unwrap_or_else(|| kind_id.to_string());
+
+                node_kinds.push(NodeKindStats {
+                    kind,
                     kind_id,
                     count,
-                    has_name != 0,
-                    has_path != 0,
-                    has_file_path != 0,
-                ));
+                    sample_properties,
+                });
             }
         }
 
-        // 2. Sample JSON property keys per kind (decode JSONB via `json(properties)`).
-        let mut props_by_kind: FxHashMap<i32, Vec<String>> = FxHashMap::default();
-        {
-            let mut stmt = conn.prepare_cached(
-                "SELECT DISTINCT n.kind, j.key \
-                 FROM (SELECT kind, properties FROM nodes GROUP BY kind) n, \
-                      json_each(json(n.properties)) j;",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let kind_id: i32 = row.get(0)?;
-                let key: String = row.get(1)?;
-                props_by_kind.entry(kind_id).or_default().push(key);
-            }
-        }
-
-        let mut node_kinds = Vec::with_capacity(node_counts.len());
-        for (kind_id, count, has_name, has_path, has_file_path) in node_counts {
-            let mut sample_properties = props_by_kind.remove(&kind_id).unwrap_or_default();
-            sample_properties.push("id".to_string());
-            if has_name {
-                sample_properties.push("name".to_string());
-            }
-            if has_path {
-                sample_properties.push("path".to_string());
-            }
-            if has_file_path {
-                sample_properties.push("file_path".to_string());
-            }
-            sample_properties.sort();
-            sample_properties.dedup();
-
-            let kind = NodeKind::from_id(kind_id)
-                .map(|k| k.label().to_string())
-                .unwrap_or_else(|| kind_id.to_string());
-
-            node_kinds.push(NodeKindStats {
-                kind,
-                kind_id,
-                count,
-                sample_properties,
-            });
-        }
-
-        // 3. Relationship kind counts.
+        // 3. Relationship kind counts (covering `idx_edges_kind_from_to` scan).
         let mut relationship_kinds = Vec::new();
         let mut total_edges = 0u64;
         {
             let mut stmt = conn.prepare_cached(
-                "SELECT kind, count(rowid) FROM edges GROUP BY kind ORDER BY count(rowid) DESC;",
+                "SELECT kind, count(*) FROM edges GROUP BY kind ORDER BY count(*) DESC;",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
@@ -324,9 +382,9 @@ impl GraphStore {
             }
         }
 
-        // 4. Observed `(from_kind, rel, to_kind, count)` triples.
+        // 4. Observed `(from_kind, rel, to_kind, count)` triples (optional).
         let mut triples = Vec::new();
-        {
+        if include_triples {
             let mut stmt = conn.prepare_cached(
                 "SELECT n1.kind, e.kind, n2.kind, count(*) \
                  FROM edges e \
@@ -359,12 +417,27 @@ impl GraphStore {
             }
         }
 
+        // 5. Observed edge property keys (bounded sample for fallback DBs without cached taxonomy).
+        let mut rel_prop_set = BTreeSet::new();
+        {
+            let mut stmt = conn.prepare_cached(
+                "SELECT json(properties) FROM edges WHERE properties IS NOT NULL LIMIT 256;",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Ok(Some(json_str)) = row.get::<_, Option<String>>(0) {
+                    collect_json_object_keys(&json_str, &mut rel_prop_set);
+                }
+            }
+        }
+
         Ok(Taxonomy {
             total_nodes,
             total_edges,
             node_kinds,
             relationship_kinds,
             triples,
+            relationship_properties: rel_prop_set.into_iter().collect(),
         })
     }
 

@@ -438,6 +438,25 @@ impl NodeKind {
             Self::Container => &[Self::Container],
         }
     }
+
+    /// Returns `true` for internal structural/container node kinds hidden from compact taxonomy output.
+    #[inline]
+    pub const fn is_system_node(self) -> bool {
+        matches!(
+            self,
+            Self::Unspecified
+                | Self::FilesStructure
+                | Self::ProjectsStructure
+                | Self::SyntaxStructure
+                | Self::ProjectSyntax
+                | Self::SemanticStructure
+                | Self::ProjectSemantic
+                | Self::LogicalStructure
+                | Self::Counter
+                | Self::ApiInUse
+                | Self::CloudService
+        )
+    }
 }
 
 impl fmt::Display for NodeKind {

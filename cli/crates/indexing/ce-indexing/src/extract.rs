@@ -531,6 +531,11 @@ impl<'a> Extractor<'a> {
             }
             return;
         }
+        // Auto-property accessors (`get;`, `set;`, `init;`) carry no executable body;
+        // the enclosing property is already emitted as a `Member` node.
+        if kind == FunctionSyntaxKind::Accessor && body.is_none() {
+            return;
+        }
         let recv_text = self.arena.slice_trimmed(receiver_slice, self.source);
         let eff_enc = if !recv_text.is_empty() {
             Some(recv_text)
@@ -958,6 +963,68 @@ impl<'a> Extractor<'a> {
                 );
                 return;
             }
+        }
+
+        // Emit module-level variable/constant declarations (`enclosing == FILE_LOCAL`) as
+        // `Member` nodes (excluding callable initializers, which are emitted as `Function`).
+        let is_callable_init = initializer
+            .and_then(|id| self.arena.get(id))
+            .is_some_and(|n| {
+                matches!(
+                    n.payload,
+                    NodePayload::FunctionDeclaration { .. } | NodePayload::LambdaExpression { .. }
+                )
+            });
+        if enclosing == FILE_LOCAL && !is_callable_init {
+            let (start_line, end_line, _, _, loc) = span_coords(span);
+            let qualified = self.qualify(None, name);
+            let symbol = self.full_symbol(&qualified);
+            let mid = self.unique_id(ids::member_id(self.rel_path, &qualified, start_line));
+            let dt = type_ref
+                .map(|t| self.type_ref_text(t))
+                .filter(|s| !s.is_empty());
+            let is_upper_const = name.len() >= 2
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                && name.bytes().any(|b| b.is_ascii_uppercase());
+            let eff_const = is_const || is_upper_const;
+            let init_preview = initializer.map(|i| self.node_preview(i));
+            let str_lits = initializer.map_or(0, |i| self.count_string_literals(i, 0));
+            let m_local = self.push_node(
+                GraphNode::new(
+                    mid,
+                    name,
+                    NodeData::Member(MemberProps {
+                        kind: if eff_const {
+                            ce_ontology::MemberKind::Constant
+                        } else {
+                            ce_ontology::MemberKind::Field
+                        },
+                        symbol,
+                        language: Some(self.language.to_owned()),
+                        project_name: self.project_name.map(str::to_owned),
+                        visibility: map_visibility(modifiers),
+                        data_type: dt,
+                        is_static: modifiers.contains(SyntaxModifiers::STATIC),
+                        is_constant: eff_const,
+                        is_readonly: eff_const || modifiers.contains(SyntaxModifiers::READONLY),
+                        is_test: enclosing_is_test,
+                        start_line,
+                        end_line,
+                        loc,
+                        string_literal_count: str_lits.min(u16::MAX as u32) as u16,
+                        initializer_preview: init_preview,
+                        attributes: Vec::new(),
+                    }),
+                )
+                .with_path(self.rel_path)
+                .with_file_path(self.rel_path),
+            );
+            self.push_edge(FILE_LOCAL, m_local, RelationshipKind::Contains, EdgeData::None);
+        }
+
+        if let Some(init_id) = initializer {
             if let Some(val) = self.eval_string_literal(init_id) {
                 if is_const || enclosing == FILE_LOCAL {
                     self.out.consts.push(ConstEntry {

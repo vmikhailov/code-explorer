@@ -304,6 +304,10 @@ impl GraphPass for DatabasesPass {
             }
         }
 
+        // 3c. Link ORM repository/DbSet queries (`Function -[:QUERIES_DB]-> Query`) to target `Table`s
+        //     via generic entity type bindings (`Member`/`Parameter` `Repository<Entity>` + `Type -[:PERSISTED_IN]-> Table`).
+        link_orm_queries_to_tables(ctx, &mut stats);
+
         // 4. Table ownership (`Project -[:OWNS]-> Table`) & database consolidation (`Database -[:CONTAINS]-> Table`).
         let tables_for_own = ctx.graph.collect_kind(NodeKind::Table);
         for tidx in tables_for_own {
@@ -357,4 +361,181 @@ impl GraphPass for DatabasesPass {
 
         stats
     }
+}
+
+/// Resolves ORM repository `Query` calls (`Function -[:QUERIES_DB]-> Query`) to concrete
+/// `(Function)-[ReadsFrom|WritesTo]->(Table)` and `(Query)-[ReadsFrom|WritesTo]->(Table)` edges
+/// using typed generic member/constructor-parameter declarations (`Repository<Entity>`, `DbSet<Entity>`,
+/// `JpaRepository<Entity, ID>`, etc.) and `Type -[:PERSISTED_IN]-> Table` mappings.
+fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    // 1. Index `(project_opt, entity_name_lower) -> table_idx` and global `entity_name_lower -> table_idx`.
+    let mut scoped_entity_table: FxHashMap<(Option<NodeIdx>, String), NodeIdx> = FxHashMap::default();
+    let mut global_entity_table: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
+    for tidx in ctx.graph.collect_kind(NodeKind::Table) {
+        let proj = ctx.graph.owner_project(tidx);
+        for e in ctx.graph.in_edges(tidx) {
+            if e.kind == RelationshipKind::PersistedIn
+                && ctx.graph.node(e.from).kind() == NodeKind::Type
+            {
+                let key = ctx.graph.node(e.from).name.to_ascii_lowercase();
+                if key.is_empty() {
+                    continue;
+                }
+                scoped_entity_table.insert((proj, key.clone()), tidx);
+                global_entity_table
+                    .entry(key)
+                    .and_modify(|slot| {
+                        if *slot != Some(tidx) {
+                            *slot = None;
+                        }
+                    })
+                    .or_insert(Some(tidx));
+            }
+        }
+    }
+    if scoped_entity_table.is_empty() {
+        return;
+    }
+
+    let lookup_entity_table = |proj: Option<NodeIdx>, type_text: &str| -> Option<NodeIdx> {
+        let inner = extract_first_generic_type_arg(type_text)?;
+        let key = inner.to_ascii_lowercase();
+        scoped_entity_table
+            .get(&(proj, key.clone()))
+            .copied()
+            .or_else(|| global_entity_table.get(&key).copied().flatten())
+    };
+
+    // 2. For each Type, map `(type_idx, field_name_lower) -> table_idx` from Members, constructor
+    //    Parameters (TS parameter properties / DI), and inherited generic base types (`this`).
+    let mut member_table_map: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+    for type_idx in ctx.graph.collect_kind(NodeKind::Type) {
+        let proj = ctx.graph.owner_project(type_idx);
+        if let Some(hints) = ctx.scratch.type_hints.get(&type_idx) {
+            for base in &hints.base_types {
+                if let Some(tidx) = lookup_entity_table(proj, base) {
+                    member_table_map.insert((type_idx, String::new()), tidx);
+                    break;
+                }
+            }
+        }
+        for e in ctx.graph.out_edges(type_idx) {
+            match e.kind {
+                RelationshipKind::HasMember => {
+                    if let NodeData::Member(mp) = ctx.graph.data(e.to)
+                        && let Some(ref dt) = mp.data_type
+                        && let Some(tidx) = lookup_entity_table(proj, dt)
+                    {
+                        let mkey = ctx.graph.node(e.to).name.to_ascii_lowercase();
+                        member_table_map.insert((type_idx, mkey), tidx);
+                    }
+                }
+                RelationshipKind::HasMethod => {
+                    let is_ctor = matches!(
+                        ctx.graph.data(e.to),
+                        NodeData::Function(fp)
+                            if fp.kind == ce_ontology::FunctionKind::Constructor
+                    );
+                    if is_ctor {
+                        for pe in ctx.graph.out_edges(e.to) {
+                            if pe.kind == RelationshipKind::HasParameter
+                                && let NodeData::Parameter(pp) = ctx.graph.data(pe.to)
+                                && let Some(ref dt) = pp.data_type
+                                && let Some(tidx) = lookup_entity_table(proj, dt)
+                            {
+                                let pkey = ctx.graph.node(pe.to).name.to_ascii_lowercase();
+                                member_table_map.entry((type_idx, pkey)).or_insert(tidx);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if member_table_map.is_empty() {
+        return;
+    }
+
+    // 3. Resolve `(fn:Function)-[:QUERIES_DB]->(q:Query)` using `QueryProps.operation` (`READ`/`WRITE`)
+    //    and the receiver member name recorded in `q.name` (`"<Engine>: <recv>.<method>:<line>"`).
+    let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+    for fn_idx in ctx.graph.collect_kind(NodeKind::Function) {
+        let owner_type = ctx
+            .graph
+            .in_edges(fn_idx)
+            .find(|e| {
+                e.kind == RelationshipKind::HasMethod
+                    && ctx.graph.node(e.from).kind() == NodeKind::Type
+            })
+            .map(|e| e.from);
+        let Some(type_idx) = owner_type else {
+            continue;
+        };
+
+        for e in ctx.graph.out_edges(fn_idx) {
+            if e.kind != RelationshipKind::QueriesDb
+                || ctx.graph.node(e.to).kind() != NodeKind::Query
+            {
+                continue;
+            }
+            let q_idx = e.to;
+            let op_is_write = match ctx.graph.data(q_idx) {
+                NodeData::Query(qp) if qp.operation == "WRITE" => true,
+                NodeData::Query(qp) if qp.operation == "READ" => false,
+                _ => continue,
+            };
+            let q_name = &ctx.graph.node(q_idx).name;
+            let recv_field = extract_receiver_member_from_query_name(q_name);
+            let target_table = recv_field
+                .and_then(|f| member_table_map.get(&(type_idx, f.to_ascii_lowercase())).copied())
+                .or_else(|| member_table_map.get(&(type_idx, String::new())).copied());
+
+            if let Some(table_idx) = target_table {
+                let rel = if op_is_write {
+                    RelationshipKind::WritesTo
+                } else {
+                    RelationshipKind::ReadsFrom
+                };
+                to_add.push((fn_idx, table_idx, rel));
+                to_add.push((q_idx, table_idx, rel));
+            }
+        }
+    }
+
+    for (from, to, rel) in to_add {
+        if ctx.graph.add_edge(from, to, rel, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+/// Extracts the first generic type argument name from a type expression
+/// (e.g. `"Repository<DomainSettleEntity>"` -> `Some("DomainSettleEntity")`,
+/// `"JpaRepository<Order, Long>"` -> `Some("Order")`).
+fn extract_first_generic_type_arg(dt: &str) -> Option<&str> {
+    let start = dt.find('<')?;
+    let rest = &dt[start + 1..];
+    let end = rest.find([',', '>', '<'])?;
+    let arg = rest[..end].trim();
+    let short = arg.rsplit(['.', ':']).next().unwrap_or(arg).trim();
+    (!short.is_empty()).then_some(short)
+}
+
+/// Extracts the receiver member identifier from an ORM query label such as
+/// `"TypeORM: this.domainSettleRepository.findAndCount:37"` -> `Some("domainSettleRepository")`.
+fn extract_receiver_member_from_query_name(name: &str) -> Option<&str> {
+    let after_colon = name.split_once(": ")?.1;
+    let without_line = after_colon
+        .rsplit_once(':')
+        .map_or(after_colon, |(head, tail)| {
+            if tail.chars().all(|c| c.is_ascii_digit()) {
+                head
+            } else {
+                after_colon
+            }
+        });
+    let (recv, _method) = without_line.rsplit_once('.')?;
+    let leaf = recv.rsplit('.').next().unwrap_or(recv).trim();
+    (!leaf.is_empty()).then_some(leaf)
 }

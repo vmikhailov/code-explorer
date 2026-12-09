@@ -1,7 +1,7 @@
-//! Versioned per-file (`FileSnapshot`) and per-manifest (`ManifestSnapshot`) cache records.
+//! In-memory per-file (`FileSnapshot`) and per-manifest (`ManifestSnapshot`) worker outputs.
 //!
-//! Uses file-local `LocalNodeIdx(u32)` handles so merging cached snapshots into [`WorkGraph`]
-//! is pure integer rebasing with zero re-parsing of unchanged files.
+//! Uses file-local `LocalNodeIdx(u32)` handles so merging parallel Rayon worker results into
+//! [`WorkGraph`] is deterministic integer rebasing.
 
 use ce_ontology::{
     CallLiteralRole, EdgeData, GraphNode, NodeKind, ParameterNature, RelationshipKind,
@@ -11,16 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::graph::scratch::{
     ConfigEntry, ConstEntry, FileDbHints, FunctionScratchHints, TypeScratchHints,
 };
-
-/// Bump whenever [`FileSnapshot`] or [`ManifestSnapshot`] layout changes.
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
-
-/// Wrapper stored in `file_registry.snapshot_json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum StoredSnapshot {
-    File(Box<FileSnapshot>),
-    Manifest(Box<ManifestSnapshot>),
-}
 
 /// File-local dense node index inside a [`FileSnapshot`] (rebased to `NodeIdx` on merge).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -238,17 +228,13 @@ pub struct Layer4FilePayload {
     pub db_hints: Option<FileDbHints>,
 }
 
-/// Complete cached snapshot for a single source or config file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Complete in-memory extraction output for a single source or config file.
+#[derive(Debug, Clone)]
 pub struct FileSnapshot {
-    pub format_version: u32,
     pub parser_id: String,
     pub rel_path: String,
     pub content_hash: String,
     pub layer3: Layer3FilePayload,
-    /// Hash of `(owner_project_id, sorted project_packages, semantics_version)`.
-    pub layer4_context_hash: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer4: Option<Layer4FilePayload>,
 }
 
@@ -299,10 +285,9 @@ pub struct ParsedManifestData {
     pub excluded_paths: Vec<String>,
 }
 
-/// Cached pure extraction output for a single project/workspace manifest file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Pure in-memory extraction output for a single project/workspace manifest file.
+#[derive(Debug, Clone)]
 pub struct ManifestSnapshot {
-    pub format_version: u32,
     pub parser_id: String,
     pub rel_path: String,
     pub rel_dir: String,

@@ -237,7 +237,7 @@ export const TREE_LABELS = {
 
 const ZERO_PAD_CHAR = '0';
 const UTF8_ENCODING: BufferEncoding = 'utf-8';
-const CE_DIR_NAME = '.codeexplorer';
+const CE_DIR_NAME = '.ce';
 const GRAPH_DB_FILE = 'graph.db';
 const GRAPH_WAL_FILE = 'graph.db-wal';
 const SETTINGS_JSON_FILE = 'settings.json';
@@ -266,9 +266,9 @@ export function buildGateRootItems(
       'Initialize Starter Gate (.yaml)',
       vscode.TreeItemCollapsibleState.None
     );
-    initGateItem.description = '.codeexplorer/gates/';
+    initGateItem.description = '.ce/gates/';
     initGateItem.iconPath = new vscode.ThemeIcon('add');
-    initGateItem.tooltip = 'Create a starter Semantic Invariant Gate YAML template in .codeexplorer/gates/';
+    initGateItem.tooltip = 'Create a starter Semantic Invariant Gate YAML template in .ce/gates/';
     initGateItem.command = {
       command: 'codeExplorer.initGates',
       title: 'Initialize Starter Gate',
@@ -892,7 +892,7 @@ export function buildManagementItems(
     };
   } else if (meta && meta.totalNodes > 0) {
     graphItem.description = `${meta.totalNodes.toLocaleString()} nodes · ${updateStr}`;
-    graphItem.tooltip = `Knowledge Graph Storage: .codeexplorer/graph.db\nTotal Nodes: ${meta.totalNodes.toLocaleString()}\nTotal Relationships: ${meta.totalEdges.toLocaleString()}\nLast Updated: ${dbMtime ? dbMtime.toLocaleString() : 'Unknown'}\nUse inline buttons to scan workspace incrementally or run a full re-index.`;
+    graphItem.tooltip = `Knowledge Graph Storage: .ce/graph.db\nTotal Nodes: ${meta.totalNodes.toLocaleString()}\nTotal Relationships: ${meta.totalEdges.toLocaleString()}\nLast Updated: ${dbMtime ? dbMtime.toLocaleString() : 'Unknown'}\nUse inline buttons to scan workspace incrementally or run a full re-index.`;
   } else {
     graphItem.description = 'Not indexed yet';
     graphItem.tooltip = 'Knowledge graph has not been indexed yet. Use inline button to scan workspace.';
@@ -910,7 +910,7 @@ export function buildManagementItems(
         }
       }
     } catch {
-      // ignored: optional .codeexplorer/settings.json may not exist or contain invalid JSON
+      // ignored: optional .ce/settings.json may not exist or contain invalid JSON
     }
   }
 
@@ -922,15 +922,15 @@ export function buildManagementItems(
   settingsItem.description =
     excludeCount > 0
       ? `${excludeCount} excluded ${excludeCount === 1 ? 'path' : 'paths'} · settings.json`
-      : '.codeexplorer/settings.json';
+      : '.ce/settings.json';
   settingsItem.iconPath = new vscode.ThemeIcon(TREE_ICONS.SETTINGS_GEAR);
   settingsItem.tooltip =
-    `Workspace Scan Settings (.codeexplorer/settings.json)\n` +
+    `Workspace Scan Settings (.ce/settings.json)\n` +
     `Excluded paths/patterns: ${excludeCount}\n` +
-    `Click to edit .codeexplorer/settings.json`;
+    `Click to edit .ce/settings.json`;
   settingsItem.command = {
     command: 'codeExplorer.openWorkspaceSettings',
-    title: 'Open Workspace Settings (.codeexplorer/settings.json)',
+    title: 'Open Workspace Settings (.ce/settings.json)',
   };
 
   return [serverItem, graphItem, settingsItem];

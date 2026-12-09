@@ -53,6 +53,8 @@ pub struct Taxonomy {
     pub node_kinds: Vec<NodeKindStats>,
     pub relationship_kinds: Vec<RelationshipKindStats>,
     pub triples: Vec<TaxonomyTriple>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relationship_properties: Vec<String>,
 }
 
 /// Per-node-kind count and sample property keys.

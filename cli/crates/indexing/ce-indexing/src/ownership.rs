@@ -9,7 +9,6 @@ use ce_parser_sdk::{FileParser, ParserId, ParserRegistry};
 use rustc_hash::FxHashMap;
 
 use crate::graph::NodeIdx;
-use crate::ids::sha256_hex;
 
 /// Resolved metadata for a single non-aggregator or aggregator project in the workspace.
 #[derive(Debug, Clone)]
@@ -27,10 +26,8 @@ pub struct ResolvedProject {
     pub package_name: Option<String>,
     pub package_version: Option<String>,
     pub target_framework: Option<String>,
-    /// Sorted unique lowercase dependency names (used for Layer 4 matching & `layer4_context_hash`).
+    /// Sorted unique lowercase dependency names (used for Layer 4 matching).
     pub packages: Vec<String>,
-    /// Precomputed Layer 4 invalidation digest: `sha256(project_id + sorted packages + semantics_version)`.
-    pub layer4_context_hash: String,
     /// `WorkGraph` handle assigned during Phase 2.
     pub graph_node: Option<NodeIdx>,
     /// `ProjectSyntax` handle assigned during Phase 3 (if `max_layer >= L3`).
@@ -45,15 +42,13 @@ pub struct OwnershipIndex {
     projects: Vec<ResolvedProject>,
     /// Non-aggregator projects indexed by normalized directory (`""` for workspace root).
     owner_by_dir: FxHashMap<String, usize>,
-    unowned_l4_hash: String,
 }
 
 impl OwnershipIndex {
-    pub fn build(mut projects: Vec<ResolvedProject>, semantics_version: &str) -> Self {
+    pub fn build(mut projects: Vec<ResolvedProject>) -> Self {
         for p in &mut projects {
             p.packages.sort();
             p.packages.dedup();
-            p.layer4_context_hash = compute_l4_context_hash(&p.id, &p.packages, semantics_version);
         }
         // Sort deterministically by `(rel_dir, manifest_path, id)`.
         projects.sort_by(|a, b| {
@@ -70,11 +65,9 @@ impl OwnershipIndex {
             }
         }
 
-        let unowned_l4_hash = compute_l4_context_hash("__unowned__", &[], semantics_version);
         Self {
             projects,
             owner_by_dir,
-            unowned_l4_hash,
         }
     }
 
@@ -91,11 +84,6 @@ impl OwnershipIndex {
     #[inline]
     pub fn get(&self, idx: usize) -> &ResolvedProject {
         &self.projects[idx]
-    }
-
-    #[inline]
-    pub fn unowned_l4_hash(&self) -> &str {
-        &self.unowned_l4_hash
     }
 
     /// Finds the deepest (nearest-ancestor) non-aggregator project owning `rel_path`.
@@ -133,16 +121,4 @@ impl OwnershipIndex {
             .map(Arc::as_ref);
         registry.resolve_file_parser(rel_path, owner_pp)
     }
-}
-
-fn compute_l4_context_hash(project_id: &str, sorted_packages: &[String], sem_ver: &str) -> String {
-    let mut buf = String::with_capacity(project_id.len() + sem_ver.len() + sorted_packages.len() * 16 + 8);
-    buf.push_str(sem_ver);
-    buf.push('|');
-    buf.push_str(project_id);
-    for pkg in sorted_packages {
-        buf.push('|');
-        buf.push_str(pkg);
-    }
-    sha256_hex(buf.as_bytes())
 }

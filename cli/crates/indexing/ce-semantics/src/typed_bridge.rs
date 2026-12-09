@@ -364,6 +364,24 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
             description: prop_str(node, "description").map(str::to_owned),
             source: prop_str(node, "source").map(str::to_owned),
         }),
+        NodeKind::Function => {
+            let sl = prop_u32(node, "start_line")
+                .or_else(|| prop_u32(node, "line"))
+                .unwrap_or(1);
+            let el = prop_u32(node, "end_line").unwrap_or(sl);
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Function,
+                symbol: prop_str(node, "symbol")
+                    .unwrap_or(&node.name)
+                    .to_owned(),
+                language: prop_str(node, "language").map(str::to_owned),
+                is_test: prop_bool(node, "is_test").unwrap_or(false),
+                start_line: sl,
+                end_line: el,
+                loc: el.saturating_sub(sl).saturating_add(1),
+                ..Default::default()
+            })
+        }
         NodeKind::Procedure => {
             let sl = prop_u32(node, "start_line")
                 .or_else(|| prop_u32(node, "line"))
@@ -444,6 +462,17 @@ fn convert_extracted_edge(edge: ExtractedEdge) -> TypedLayer4Edge {
     } else {
         EdgeData::None
     };
+    // Canonical L4/L5 orientation: `File|Function|Type` is the implementation backing an
+    // `Endpoint` (`Endpoint -[:EXPOSED_BY]-> File|Function|Type`), while `Service|Worker|App`
+    // owns `EXPOSES` (`Workload -[:EXPOSES]-> Endpoint`) materialized in Stage 5.9.
+    if edge.kind == RelationshipKind::Exposes {
+        return TypedLayer4Edge {
+            from_id: edge.to_id,
+            to_id: edge.from_id,
+            kind: RelationshipKind::ExposedBy,
+            data,
+        };
+    }
     TypedLayer4Edge {
         from_id: edge.from_id,
         to_id: edge.to_id,

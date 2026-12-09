@@ -254,7 +254,7 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
 
         const noticeItem = new CodeExplorerTreeItem(
           'empty-notice',
-          'No .codeexplorer directory found',
+          'No .ce directory found',
           vscode.TreeItemCollapsibleState.None
         );
         noticeItem.description = 'Graph not yet generated';

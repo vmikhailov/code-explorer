@@ -514,7 +514,7 @@ export const GateEditorView: React.FC<GateEditorViewProps> = ({
     const filePath =
       gateSource && gateSource !== 'BuiltIn'
         ? gateSource
-        : `.codeexplorer/gates/${id.toLowerCase()}.yaml`;
+        : `.ce/gates/${id.toLowerCase()}.yaml`;
 
     const vscode = getVsCodeApi();
     if (vscode) {
@@ -1166,7 +1166,7 @@ export const GateEditorView: React.FC<GateEditorViewProps> = ({
         }}
       >
         <div style={{ color: '#94a3b8', fontSize: '0.82rem' }}>
-          Files saved directly to <code style={{ color: '#cbd5e1' }}>.codeexplorer/gates/</code>
+          Files saved directly to <code style={{ color: '#cbd5e1' }}>.ce/gates/</code>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>

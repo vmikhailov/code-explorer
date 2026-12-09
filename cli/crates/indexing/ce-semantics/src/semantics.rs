@@ -616,17 +616,17 @@ fn apply_data_store_rules(
                 maybe_emit_dataset_node(call, rule.db_engine, &db_id, pf);
             }
         }
+        let is_write = rule
+            .is_write_methods
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(call.method));
         if rule.emit_query && !emitted_ds_query {
             *query_seq += 1;
-            emit_datastore_query_node(ext, call, rule.db_engine, ctx, *query_seq, pf);
+            emit_datastore_query_node(ext, call, rule.db_engine, is_write, ctx, *query_seq, pf);
             emitted_ds_query = true;
         }
 
         if !ctx.is_test {
-            let is_write = rule
-                .is_write_methods
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(call.method));
             emit_inline_sql_procedures_and_tables(call, is_write, ctx.file_path, pf);
         }
     }
@@ -664,10 +664,12 @@ fn maybe_emit_dataset_node(
     pf.add_edge(ExtractedEdge::new(db_id, &ds_id, RelationshipKind::Contains));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_datastore_query_node(
     ext: &DeclarativeExtension,
     call: &CallSite<'_>,
     db_engine: &str,
+    is_write: bool,
     ctx: &SemanticContext<'_>,
     seq: usize,
     pf: &mut ParsedFile,
@@ -676,10 +678,12 @@ fn emit_datastore_query_node(
     let file_path = ctx.file_path;
     let q_name = format_datastore_query_name(ext.id, ext.name, call, &pf.language);
     let q_id = ids::query_id(file_path, &q_name);
+    let op = if is_write { "WRITE" } else { "READ" };
     let mut q_node = ExtractedNode::new(&q_id, NodeKind::Query, &q_name)
         .with_path(file_path)
         .with_file_path(file_path)
         .with_prop("engine", json!(db_engine))
+        .with_prop("operation", json!(op))
         .with_prop("method", json!(call.method))
         .with_prop("start_line", json!(call.line));
     if ctx.is_test {

@@ -1,5 +1,5 @@
 //! Stage 3 (`Dump`): materializes the target workspace skeleton, compiler-enforced module
-//! manifests, SIG architectural boundary gates, `.codeexplorer/blueprint.yaml`, and
+//! manifests, SIG architectural boundary gates, `.ce/blueprint.yaml`, and
 //! `BLUEPRINT_MAP.md`.
 
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ pub struct DumpSummary {
     pub scaffolded_files: Vec<String>,
 }
 
-/// Writes `.codeexplorer/blueprint.yaml`, auto-generated SIG gates, `BLUEPRINT_MAP.md`,
+/// Writes `.ce/blueprint.yaml`, auto-generated SIG gates, `BLUEPRINT_MAP.md`,
 /// and per-module build manifests & contract checklists into `target_dir`.
 pub fn dump_blueprint_structure(
     bp: &mut ServiceBlueprint,
@@ -34,13 +34,13 @@ pub fn dump_blueprint_structure(
     fs::create_dir_all(target_dir)?;
     bp.target.workspace_path = Some(target_dir.display().to_string());
 
-    let ce_dir = target_dir.join(".codeexplorer");
+    let ce_dir = ce_storage::resolve_ce_data_dir(target_dir);
     let gates_dir = ce_dir.join("gates").join("architectural");
     fs::create_dir_all(&gates_dir)?;
 
     let mut summary = DumpSummary::default();
 
-    // 1. Persist `.codeexplorer/blueprint.yaml`
+    // 1. Persist `.ce/blueprint.yaml`
     let bp_path = ce_dir.join("blueprint.yaml");
     save_blueprint_file(bp, &bp_path)?;
     summary.blueprint_yaml_path = bp_path.display().to_string();

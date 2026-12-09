@@ -512,13 +512,13 @@ export function registerWorkspaceLifecycleCommands(
         async (progress) => {
           try {
             if (!transport.hasWorkspace(workspaceRoot)) {
-              progress.report({ message: 'Initializing .codeexplorer workspace...' });
+              progress.report({ message: 'Initializing .ce workspace...' });
               await processManager.runCliCommand(workspaceRoot, ['init']);
             }
 
             progress.report({ message: 'Parsing ASTs and semantic graph (ce index)...' });
             await processManager.runCliCommand(workspaceRoot, ['index'], (line) => {
-              if (line.includes('[Layer') || line.includes('Successfully') || line.includes('Parsing project')) {
+              if (/\[(?:L[1-5]|DB|CE)\]/.test(line) || line.includes('Successfully') || line.includes('Parsing project')) {
                 progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
               }
             });
@@ -650,7 +650,7 @@ export function registerGateCommands(
 
             if (suite.totalGates === 0) {
               const choice = await vscode.window.showInformationMessage(
-                'No Semantic Invariant Gates configured in .codeexplorer/gates/. Initialize a starter gate?',
+                'No Semantic Invariant Gates configured in .ce/gates/. Initialize a starter gate?',
                 'Init Starter Gate',
                 'Dismiss'
               );
@@ -778,9 +778,9 @@ export function registerGateCommands(
       try {
         const gateStateManager = GateStateManager.getInstance();
         const data = await gateStateManager.initStarterGates(false);
-        const examplePath = path.join(workspaceRoot, '.codeexplorer', 'gates', 'example-gate.yaml.example');
+        const examplePath = path.join(workspaceRoot, '.ce', 'gates', 'example-gate.yaml.example');
         const choice = await vscode.window.showInformationMessage(
-          data?.message || 'Starter gate template created in .codeexplorer/gates/',
+          data?.message || 'Starter gate template created in .ce/gates/',
           'Open Template'
         );
         if (choice === 'Open Template') {
@@ -834,7 +834,7 @@ export function registerGateCommands(
           gates.map((g) => ({
             label: `$(shield) ${g.name || g.id}`,
             description: `${g.id} · ${g.category}`,
-            detail: g.source || `.codeexplorer/gates/${g.id}.yaml`,
+            detail: g.source || `.ce/gates/${g.id}.yaml`,
             gate: g,
           })),
           { placeHolder: 'Select Semantic Invariant Gate to edit YAML' }
@@ -863,7 +863,7 @@ export function registerGateCommands(
       }
 
       if (!resolvedPath && gateId) {
-        const gatesDir = path.join(workspaceRoot, '.codeexplorer', 'gates');
+        const gatesDir = path.join(workspaceRoot, '.ce', 'gates');
         if (fs.existsSync(gatesDir)) {
           const searchPattern = new vscode.RelativePattern(gatesDir, `**/*${gateId}*.y*ml`);
           const found = await vscode.workspace.findFiles(searchPattern, undefined, 1);
@@ -974,7 +974,7 @@ export function registerConfigurationCommands(
     }
   };
 
-  // Command: Open Workspace Settings (.codeexplorer/settings.json)
+  // Command: Open Workspace Settings (.ce/settings.json)
   const openWorkspaceSettingsCommand = vscode.commands.registerCommand(
     'codeExplorer.openWorkspaceSettings',
     async () => {
@@ -984,7 +984,7 @@ export function registerConfigurationCommands(
         return;
       }
 
-      const ceDir = path.join(workspaceRoot, '.codeexplorer');
+      const ceDir = path.join(workspaceRoot, '.ce');
       const settingsPath = path.join(ceDir, 'settings.json');
       try {
         if (!fs.existsSync(ceDir)) {
@@ -999,7 +999,7 @@ export function registerConfigurationCommands(
           preserveFocus: false,
         });
       } catch (err: any) {
-        vscode.window.showErrorMessage(`Failed to open .codeexplorer/settings.json: ${err.message}`);
+        vscode.window.showErrorMessage(`Failed to open .ce/settings.json: ${err.message}`);
       }
     }
   );
@@ -1038,7 +1038,7 @@ export function registerConfigurationCommands(
       const normalized = relativePattern.trim().replace(/\\/g, '/').replace(/^\/+/, '');
       if (!normalized) return;
 
-      const ceDir = path.join(workspaceRoot, '.codeexplorer');
+      const ceDir = path.join(workspaceRoot, '.ce');
       const settingsPath = path.join(ceDir, 'settings.json');
 
       try {
@@ -1067,7 +1067,7 @@ export function registerConfigurationCommands(
         );
 
         if (alreadyExists) {
-          vscode.window.showInformationMessage(`'${normalized}' is already excluded in .codeexplorer/settings.json.`);
+          vscode.window.showInformationMessage(`'${normalized}' is already excluded in .ce/settings.json.`);
           return;
         }
 
@@ -1094,20 +1094,20 @@ export function registerConfigurationCommands(
 
         await rescanAfterSettingsChange(`Added '${normalized}' to exclude list`);
       } catch (err: any) {
-        vscode.window.showErrorMessage(`Failed to update .codeexplorer/settings.json: ${err.message}`);
+        vscode.window.showErrorMessage(`Failed to update .ce/settings.json: ${err.message}`);
       }
     }
   );
 
-  // Auto-rescan when .codeexplorer/settings.json is saved in the editor
+  // Auto-rescan when .ce/settings.json is saved in the editor
   const settingsSaveWatcher = vscode.workspace.onDidSaveTextDocument(async (doc) => {
     if (isUpdatingSettingsProgrammatically) return;
     const workspaceRoot = getWorkspaceRoot();
     if (!workspaceRoot) return;
-    const expectedPath = path.normalize(path.join(workspaceRoot, '.codeexplorer', 'settings.json')).toLowerCase();
+    const expectedPath = path.normalize(path.join(workspaceRoot, '.ce', 'settings.json')).toLowerCase();
     const savedPath = path.normalize(doc.uri.fsPath).toLowerCase();
     if (savedPath === expectedPath) {
-      await rescanAfterSettingsChange('.codeexplorer/settings.json saved');
+      await rescanAfterSettingsChange('.ce/settings.json saved');
     }
   });
 
@@ -1188,7 +1188,7 @@ export function registerIntentCommands(
           try {
             progress.report({ message: `Running intent distillation (${aiSettings.provider})...` });
             await processManager.runCliCommand(workspaceRoot, cliArgs, (line) => {
-              if (line.includes('[CodeIntent]') || line.includes('Enriched') || line.includes('candidate') || line.includes('Compute Device')) {
+              if (line.includes('[CE]') || line.includes('Enriched') || line.includes('candidate') || line.includes('Compute Device')) {
                 progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
               }
             });

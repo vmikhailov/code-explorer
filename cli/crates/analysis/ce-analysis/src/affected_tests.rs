@@ -59,6 +59,8 @@ impl<'a> AnalysisService<'a> {
         let mut changed_symbols: Vec<ChangedSymbolEntry> = Vec::new();
         let mut prod_changed_nids: Vec<i64> = Vec::new();
         let mut prod_seed_info: FxHashMap<i64, (String, Vec<String>)> = FxHashMap::default();
+        let mut impacted_prod_files: FxHashMap<String, (usize, String, Vec<String>)> =
+            FxHashMap::default();
         let mut affected_map: FxHashMap<String, AffectedTestEntry> = FxHashMap::default();
         let mut seen_changed: FxHashSet<i64> = FxHashSet::default();
 
@@ -130,6 +132,11 @@ impl<'a> AnalysisService<'a> {
             } else {
                 prod_changed_nids.push(nid);
                 prod_seed_info.insert(nid, (name.to_string(), vec![name.to_string()]));
+                if !norm_path.is_empty() {
+                    impacted_prod_files
+                        .entry(norm_path)
+                        .or_insert_with(|| (0, name.to_string(), vec![name.to_string()]));
+                }
             }
         }
 
@@ -192,7 +199,7 @@ impl<'a> AnalysisService<'a> {
                             test_name: caller_name.to_string(),
                             test_symbol: eff_symbol.to_string(),
                             class_name: extract_class_name_from_symbol(eff_symbol),
-                            file_path: norm_path,
+                            file_path: norm_path.clone(),
                             start_line,
                             framework: eff_fw.to_string(),
                             depth,
@@ -211,12 +218,107 @@ impl<'a> AnalysisService<'a> {
                     }
 
                     if visited.insert(caller_nid) {
+                        if !is_test && !norm_path.is_empty() {
+                            impacted_prod_files
+                                .entry(norm_path)
+                                .or_insert_with(|| (depth, target_name.clone(), new_path.clone()));
+                        }
                         prod_seed_info.insert(caller_nid, (target_name, new_path));
                         next_frontier.push(caller_nid);
                     }
                 }
 
                 frontier = next_frontier;
+            }
+        }
+
+        // 3. File-level reverse BFS over `File -[:DEPENDS_ON]-> File` to catch dynamic/closure
+        //    test suites (Jest, Vitest, Mocha, Pytest) that import impacted production files.
+        for cf in &clean_files {
+            let norm = normalize_slashes(cf).into_owned();
+            if !is_test_location(&norm, "") {
+                impacted_prod_files
+                    .entry(norm.clone())
+                    .or_insert_with(|| (0, norm.clone(), vec![norm]));
+            }
+        }
+        if !impacted_prod_files.is_empty() {
+            let seed_paths: Vec<String> = impacted_prod_files.keys().cloned().collect();
+            let file_rows = self.store.query_file_nids_by_paths(&seed_paths)?;
+            let mut file_seed_info: FxHashMap<i64, (usize, String, Vec<String>)> =
+                FxHashMap::default();
+            let mut f_visited: FxHashSet<i64> = FxHashSet::default();
+            let mut f_frontier: Vec<i64> = Vec::new();
+            for row in &file_rows.rows {
+                let fnid = val_i64(&row[0]);
+                let fpath = normalize_slashes(val_str(&row[1])).into_owned();
+                if let Some(info) = impacted_prod_files.get(&fpath)
+                    && f_visited.insert(fnid)
+                {
+                    file_seed_info.insert(fnid, info.clone());
+                    f_frontier.push(fnid);
+                }
+            }
+
+            let mut covered_test_files: FxHashSet<String> = affected_map
+                .values()
+                .map(|t| t.file_path.clone())
+                .collect();
+
+            for hop in 1..=depth_cap.min(5) {
+                if f_frontier.is_empty() {
+                    break;
+                }
+                let dep_rows = self.store.query_reverse_file_dependents(&f_frontier)?;
+                let mut next_f: Vec<i64> = Vec::new();
+                for row in &dep_rows.rows {
+                    let dep_nid = val_i64(&row[0]);
+                    let to_nid = val_i64(&row[1]);
+                    let dep_name = val_str(&row[2]);
+                    let dep_path = normalize_slashes(val_str(&row[3])).into_owned();
+                    let is_test_flag = val_bool(&row[4]);
+
+                    let (base_depth, target_name, base_path) = file_seed_info
+                        .get(&to_nid)
+                        .cloned()
+                        .unwrap_or_else(|| (0, String::new(), Vec::new()));
+                    let eff_depth = base_depth + hop;
+
+                    let is_test_file = is_test_flag || is_test_location(&dep_path, "");
+                    if is_test_file {
+                        if covered_test_files.insert(dep_path.clone()) {
+                            let fw = detect_test_framework(&dep_path);
+                            let mut call_path = Vec::with_capacity(base_path.len() + 1);
+                            call_path.push(dep_name.to_string());
+                            call_path.extend(base_path);
+                            let reason = format!(
+                                "Imports impacted module (depth {eff_depth}) reaching {target_name}"
+                            );
+                            affected_map.insert(
+                                format!("file:{dep_path}"),
+                                AffectedTestEntry {
+                                    test_name: dep_name.to_string(),
+                                    test_symbol: dep_path.clone(),
+                                    class_name: None,
+                                    file_path: dep_path,
+                                    start_line: 1,
+                                    framework: fw.to_string(),
+                                    depth: eff_depth,
+                                    reason,
+                                    call_path,
+                                    affected_target: target_name,
+                                },
+                            );
+                        }
+                    } else if f_visited.insert(dep_nid) {
+                        let mut next_path = Vec::with_capacity(base_path.len() + 1);
+                        next_path.push(dep_name.to_string());
+                        next_path.extend(base_path);
+                        file_seed_info.insert(dep_nid, (base_depth, target_name, next_path));
+                        next_f.push(dep_nid);
+                    }
+                }
+                f_frontier = next_f;
             }
         }
 

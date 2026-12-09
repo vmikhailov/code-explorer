@@ -31,6 +31,6 @@ pub use workspace_paths::{
     custom_ce_data_dir_override, resolve_ce_data_dir,
 };
 pub use writer_v2::{
-    IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord, SnapshotRegistryEntry,
-    StoredSnapshotCache, WriteStats,
+    FileRegistryEntry, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord,
+    StoredFileRegistry, WriteStats,
 };

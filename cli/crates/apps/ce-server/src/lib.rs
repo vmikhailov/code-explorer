@@ -4,6 +4,7 @@ pub mod dispatcher;
 pub mod handlers_extended;
 pub mod protocol;
 pub mod server;
+pub mod taxonomy_meta;
 pub mod tools;
 pub mod workspace;
 

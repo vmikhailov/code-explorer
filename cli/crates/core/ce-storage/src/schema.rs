@@ -147,8 +147,7 @@ CREATE TABLE IF NOT EXISTS file_registry (
     content_hash TEXT NOT NULL,
     last_modified_utc TEXT NOT NULL,
     size_bytes INTEGER NOT NULL DEFAULT -1,
-    project_path TEXT NOT NULL,
-    snapshot_json TEXT
+    project_path TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS metadata (
@@ -192,7 +191,9 @@ CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(name, kind) WHERE name IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);
 CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);
+CREATE INDEX IF NOT EXISTS idx_edges_kind_from_to ON edges(kind, from_id, to_id);
 "#;

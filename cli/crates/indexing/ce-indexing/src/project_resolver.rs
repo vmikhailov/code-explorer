@@ -21,7 +21,6 @@ use crate::ids::{self, normalize_rel_path};
 use crate::ownership::{OwnershipIndex, ResolvedProject};
 use crate::snapshot::{
     ManifestDependency, ManifestKind, ManifestProjectRef, ManifestSnapshot, ParsedManifestData,
-    SNAPSHOT_FORMAT_VERSION,
 };
 
 /// Input metadata for [`extract_manifest_snapshot`].
@@ -53,7 +52,6 @@ pub fn extract_manifest_snapshot(
     );
 
     ManifestSnapshot {
-        format_version: SNAPSHOT_FORMAT_VERSION,
         parser_id: input.parser_id.as_str().to_owned(),
         rel_path: input.rel_path.to_owned(),
         rel_dir: input.rel_dir.to_owned(),
@@ -288,7 +286,6 @@ pub fn resolve_projects_into_graph(
     graph: &mut WorkGraph,
     projects_struct_idx: NodeIdx,
     ws_idx: NodeIdx,
-    semantics_version: &str,
 ) -> (OwnershipIndex, usize) {
     // 1. Index ancestor property sheets & workspace declarations by `(ecosystem, rel_dir)`.
     let mut inherited_versions: FxHashMap<(String, String), FxHashMap<String, String>> =
@@ -299,7 +296,19 @@ pub fn resolve_projects_into_graph(
     for snap in snapshots {
         for decl in &snap.declarations {
             if matches!(decl.kind, ManifestKind::PropertySheet | ManifestKind::Workspace) {
-                let key = (decl.ecosystem.to_ascii_lowercase(), snap.rel_dir.clone());
+                let effective_dir = if decl
+                    .properties
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("catalog_root") && v.trim() == "..")
+                {
+                    snap.rel_dir
+                        .rsplit_once('/')
+                        .map(|(p, _)| p.to_owned())
+                        .unwrap_or_default()
+                } else {
+                    snap.rel_dir.clone()
+                };
+                let key = (decl.ecosystem.to_ascii_lowercase(), effective_dir);
                 let ver_map = inherited_versions.entry(key.clone()).or_default();
                 for dep in &decl.dependencies {
                     if let Some(v) = &dep.version {
@@ -365,16 +374,23 @@ pub fn resolve_projects_into_graph(
     let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
 
-    // Count non-aggregator project names across the workspace so copied template names
+    // Count unique `(ecosystem, rel_dir, name)` non-aggregator projects so copied template names
     // (e.g. multiple services sharing `"name": "atstracker"` in `package.json`) are cleanly
-    // disambiguated by their directory name (matching `ce1`, 0 duplicate project names).
+    // disambiguated by their directory name, while multi-file project dirs (e.g. `*.tf`) stay merged.
+    let mut unique_proj_dirs: rustc_hash::FxHashSet<(String, String, String)> =
+        rustc_hash::FxHashSet::default();
     let mut decl_name_counts: FxHashMap<String, usize> = FxHashMap::default();
     for snap in snapshots {
         for decl in &snap.declarations {
             if decl.kind != ManifestKind::PropertySheet && !decl.is_aggregator {
-                *decl_name_counts
-                    .entry(decl.name.to_ascii_lowercase())
-                    .or_insert(0) += 1;
+                let name_low = decl.name.to_ascii_lowercase();
+                if unique_proj_dirs.insert((
+                    decl.ecosystem.to_ascii_lowercase(),
+                    snap.rel_dir.to_ascii_lowercase(),
+                    name_low.clone(),
+                )) {
+                    *decl_name_counts.entry(name_low).or_insert(0) += 1;
+                }
             }
         }
     }
@@ -484,18 +500,26 @@ pub fn resolve_projects_into_graph(
             // version-inheritance catalogs (indexed in step 1) and do not directly depend on catalog packages.
             let mut pkg_names = Vec::with_capacity(decl.dependencies.len());
             if decl.kind != ManifestKind::Workspace {
-                let mut combined_deps = decl.dependencies.clone();
-                let mut seen_dep_low: rustc_hash::FxHashSet<String> = combined_deps
-                    .iter()
-                    .map(|d| d.name.to_ascii_lowercase())
-                    .collect();
+                let mut combined_deps: Vec<ManifestDependency> =
+                    Vec::with_capacity(decl.dependencies.len());
+                let mut seen_dep_low: rustc_hash::FxHashSet<String> =
+                    rustc_hash::FxHashSet::default();
+                let mut push_resolved_dep = |d: ManifestDependency| {
+                    let expanded = resolve_catalog_dependency(&d, &merged_props);
+                    for item in expanded {
+                        if seen_dep_low.insert(item.name.to_ascii_lowercase()) {
+                            combined_deps.push(item);
+                        }
+                    }
+                };
+                for d in &decl.dependencies {
+                    push_resolved_dep(d.clone());
+                }
                 if let Some(extra) =
                     sibling_pkg_configs.get(&(eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
                 {
                     for d in extra {
-                        if seen_dep_low.insert(d.name.to_ascii_lowercase()) {
-                            combined_deps.push(d.clone());
-                        }
+                        push_resolved_dep(d.clone());
                     }
                 }
                 for dep in &combined_deps {
@@ -520,26 +544,33 @@ pub fn resolve_projects_into_graph(
             }
 
             let pid_static = leak_or_match_parser_id(&snap.parser_id);
-            resolved_projects.push(ResolvedProject {
-                id: pid,
-                name: effective_name,
-                rel_dir: snap.rel_dir.clone(),
-                manifest_path: snap.rel_path.clone(),
-                ecosystem: decl.ecosystem.clone(),
-                project_type: decl.project_type.clone(),
-                role: decl.role,
-                is_test: decl.is_test,
-                is_aggregator: decl.is_aggregator,
-                parser_id: pid_static,
-                package_name: decl.package_name.clone(),
-                package_version,
-                target_framework,
-                packages: pkg_names,
-                layer4_context_hash: String::new(),
-                graph_node: Some(proj_node_idx),
-                syntax_node: None,
-                semantic_node: None,
-            });
+            if let Some(existing) = resolved_projects.iter_mut().find(|p| p.id == pid) {
+                for p in pkg_names {
+                    if !existing.packages.contains(&p) {
+                        existing.packages.push(p);
+                    }
+                }
+            } else {
+                resolved_projects.push(ResolvedProject {
+                    id: pid,
+                    name: effective_name,
+                    rel_dir: snap.rel_dir.clone(),
+                    manifest_path: snap.rel_path.clone(),
+                    ecosystem: decl.ecosystem.clone(),
+                    project_type: decl.project_type.clone(),
+                    role: decl.role,
+                    is_test: decl.is_test,
+                    is_aggregator: decl.is_aggregator,
+                    parser_id: pid_static,
+                    package_name: decl.package_name.clone(),
+                    package_version,
+                    target_framework,
+                    packages: pkg_names,
+                    graph_node: Some(proj_node_idx),
+                    syntax_node: None,
+                    semantic_node: None,
+                });
+            }
         }
     }
 
@@ -624,10 +655,51 @@ pub fn resolve_projects_into_graph(
         }
     }
 
-    (
-        OwnershipIndex::build(resolved_projects, semantics_version),
-        local_dep_edges,
-    )
+    (OwnershipIndex::build(resolved_projects), local_dep_edges)
+}
+
+fn resolve_catalog_dependency(
+    dep: &ManifestDependency,
+    props: &FxHashMap<String, String>,
+) -> Vec<ManifestDependency> {
+    let low = dep.name.to_ascii_lowercase();
+    let Some(alias) = low.strip_prefix("libs.") else {
+        return vec![dep.clone()];
+    };
+    if let Some(bundle_name) = alias.strip_prefix("bundles.")
+        && let Some(members) = props.get(&format!("catalog_bundle:{bundle_name}"))
+    {
+        let mut out = Vec::new();
+        for m in members.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(entry) = props.get(&format!("catalog:{m}")) {
+                out.push(catalog_entry_to_dep(entry, dep));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    if let Some(entry) = props.get(&format!("catalog:{alias}")) {
+        return vec![catalog_entry_to_dep(entry, dep)];
+    }
+    vec![dep.clone()]
+}
+
+fn catalog_entry_to_dep(entry: &str, orig: &ManifestDependency) -> ManifestDependency {
+    let mut parts = entry.splitn(3, ':');
+    let (name, ver) = match (parts.next(), parts.next()) {
+        (Some(g), Some(a)) => (
+            format!("{g}:{a}"),
+            parts.next().filter(|v| !v.is_empty()).map(str::to_owned),
+        ),
+        _ => (entry.to_owned(), None),
+    };
+    ManifestDependency {
+        name,
+        version: ver.or_else(|| orig.version.clone()),
+        scope: orig.scope.clone(),
+        is_workspace_inherited: true,
+    }
 }
 
 fn nearest_workspace_dir<'a>(ws_dirs: Option<&'a [String]>, rel_dir: &str) -> &'a str {

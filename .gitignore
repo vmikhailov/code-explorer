@@ -48,6 +48,9 @@ scratch/
 !/scripts/sync-ontology-site.mjs
 !/scripts/ontology-graph-client.mjs
 # --- CodeExplorer local databases & locks ---
+.ce/*.db
+.ce/*.db-*
+.ce/*.lock
 .codeexplorer/*.db
 .codeexplorer/*.db-*
 .codeexplorer/*.lock

@@ -139,6 +139,13 @@ impl ParserRegistry {
         None
     }
 
+    /// Returns `true` when `rel_path` is a dual manifest+source file (`ProjectParser::manifest_is_also_source`).
+    pub fn manifest_is_also_source(&self, rel_path: &str) -> bool {
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        self.match_manifest_parser(rel_path)
+            .is_some_and(|pp| pp.manifest_is_also_source(fname))
+    }
+
     /// Looks up a [`FileParser`] by file extension (case-insensitive, with or without leading `.`).
     pub fn get_by_extension(&self, ext: &str) -> Option<&Arc<dyn FileParser>> {
         let clean = ext.trim_start_matches('.').to_ascii_lowercase();

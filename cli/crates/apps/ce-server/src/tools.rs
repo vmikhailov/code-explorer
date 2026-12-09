@@ -391,7 +391,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "savedQuery": {
                         "type": ["string", "null"],
                         "default": null,
-                        "description": "Optional identifier of a saved query in .codeexplorer/queries/ to execute."
+                        "description": "Optional identifier of a saved query in .ce/queries/ to execute."
                     },
                     "parameters": {
                         "type": ["string", "null"],
@@ -401,7 +401,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "listSaved": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, lists all saved OpenCypher queries in .codeexplorer/queries/."
+                        "description": "When true, lists all saved OpenCypher queries in .ce/queries/."
                     },
                     "workspacePath": {
                         "type": ["string", "null"],
@@ -415,7 +415,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "get_taxonomy",
             title: "Get Graph Ontology Schema and Workspace Status",
-            description: "Inspect the populated node labels, relationship types, counts, and sample property keys in .codeexplorer/graph.db.",
+            description: "Inspect the populated node labels, relationship types, counts, and sample property keys in .ce/graph.db.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -462,7 +462,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "check_semantic_gates",
             title: "Evaluate Semantic Invariant Gates",
-            description: "Evaluate Semantic Invariant Gates (architectural and platform rules) against the ratchet baseline in .codeexplorer/.",
+            description: "Evaluate Semantic Invariant Gates (architectural and platform rules) against the ratchet baseline in .ce/.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -545,7 +545,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "scan_workspace",
             title: "Initialize and Index Workspace into Code Graph",
-            description: "Scan workspace source files, project manifests, AST symbols, call graphs, database schemas, and service contracts into a local .codeexplorer/graph.db SQLite cache.",
+            description: "Scan workspace source files, project manifests, AST symbols, call graphs, database schemas, and service contracts into a local .ce/graph.db SQLite cache.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -670,7 +670,7 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     "blueprintPath": {
                         "type": ["string", "null"],
                         "default": null,
-                        "description": "Optional path to blueprint.yaml (defaults to <workspacePath>/.codeexplorer/blueprint.yaml)."
+                        "description": "Optional path to blueprint.yaml (defaults to <workspacePath>/.ce/blueprint.yaml)."
                     },
                     "targetLanguage": {
                         "type": ["string", "null"],

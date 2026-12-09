@@ -7,6 +7,7 @@ use crate::routes::{
 };
 use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
 use ce_analysis::AnalysisService;
+use ce_indexing::log_tags;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -111,17 +112,17 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
             match crate::mutations::run_workspace_scan_with_logs(ctx, clear) {
                 Ok((stats, logs)) => {
                     for msg in logs {
-                        let pct = if msg.contains("[Layer 1") {
+                        let pct = if msg.contains(log_tags::L1) {
                             15
-                        } else if msg.contains("[Layer 2") {
+                        } else if msg.contains(log_tags::L2) {
                             30
-                        } else if msg.contains("[Layer 3") {
+                        } else if msg.contains(log_tags::L3) {
                             55
-                        } else if msg.contains("[Layer 4") {
+                        } else if msg.contains(log_tags::L4) {
                             75
-                        } else if msg.contains("[Layer 5") || msg.contains("[PostIndex") {
+                        } else if msg.contains(log_tags::L5) {
                             88
-                        } else if msg.contains("[Database") {
+                        } else if msg.contains(log_tags::DB) {
                             95
                         } else {
                             50

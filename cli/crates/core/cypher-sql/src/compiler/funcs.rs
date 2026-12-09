@@ -596,6 +596,22 @@ impl<'a> Compiler<'a> {
                     }
                 }
 
+                // Fast path: `labels(n)[0]` is always the primary decoded node kind
+                // (avoids `json_array` / `json_extract` and touching `n.properties`).
+                if try_get_int_literal(&args[1]) == Some(0)
+                    && let Expr::FunctionCall {
+                        name: ref inner_name,
+                        args: ref inner_args,
+                        ..
+                    } = args[0]
+                    && inner_name.eq_ignore_ascii_case("labels")
+                    && inner_args.len() == 1
+                    && let Expr::Identifier(ref node_var) = inner_args[0]
+                    && self.declared_nodes.contains(node_var.as_ref())
+                {
+                    return Some(Ok(self.get_decoded_node_kind_sql(node_var)));
+                }
+
                 let container_sql = match self.visit_expression(&args[0]) {
                     Ok(s) => s,
                     Err(e) => return Some(Err(e)),
@@ -634,6 +650,18 @@ impl<'a> Compiler<'a> {
                         "head() takes exactly 1 argument, got {}",
                         args.len()
                     ))));
+                }
+                if let Expr::FunctionCall {
+                    name: ref inner_name,
+                    args: ref inner_args,
+                    ..
+                } = args[0]
+                    && inner_name.eq_ignore_ascii_case("labels")
+                    && inner_args.len() == 1
+                    && let Expr::Identifier(ref node_var) = inner_args[0]
+                    && self.declared_nodes.contains(node_var.as_ref())
+                {
+                    return Some(Ok(self.get_decoded_node_kind_sql(node_var)));
                 }
                 Some(self.visit_expression(&args[0]).map(|list_sql| {
                     match self.schema.dialect.name() {

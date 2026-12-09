@@ -4,12 +4,13 @@ pub mod hooks;
 pub mod libraries;
 pub mod profiles;
 
+use ce_ontology::CallLiteralRole;
 use ce_parser_sdk::ParserId;
 use ce_uast::{NodeId, UastArena};
 
 use crate::{
     ExtensionRegistry, LanguageSemanticProfile, LanguageSemantics, PlatformSemantics,
-    SemanticFileContext, SemanticsRegistry, UastExtractOutput,
+    SemanticFileContext, SemanticsRegistry, UastExtractOutput, classify_call_literal_role_generic,
 };
 
 pub use libraries::rust_extension_registry;
@@ -52,5 +53,30 @@ impl LanguageSemantics for RustLangSemantics {
         out: &mut UastExtractOutput<'a>,
     ) {
         hooks::apply_rust_uast_semantics(arena, root, ctx, out);
+    }
+
+    fn classify_call_literal_role(
+        &self,
+        callee: &str,
+        value: &str,
+        is_numeric: bool,
+    ) -> CallLiteralRole {
+        let short = callee
+            .rsplit(['.', ':', '/'])
+            .next()
+            .unwrap_or(callee)
+            .trim_end_matches('!');
+        match short {
+            "format" | "format_args" | "write" | "writeln" => CallLiteralRole::Formatting,
+            "print" | "println" | "eprint" | "eprintln" | "dbg" => CallLiteralRole::Logging,
+            "panic" | "todo" | "unimplemented" | "unreachable" => CallLiteralRole::Exception,
+            "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne" => CallLiteralRole::Assertion,
+            _ => classify_call_literal_role_generic(short, value, is_numeric),
+        }
     }
 }

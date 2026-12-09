@@ -85,6 +85,10 @@ impl FileParser for TypeScriptParser {
             || lower.ends_with("_debug.js")
     }
 
+    fn should_skip_content(&self, source: &str) -> bool {
+        is_minified_js_content(source)
+    }
+
     #[inline]
     fn runtime_family(&self) -> u8 {
         1
@@ -93,6 +97,49 @@ impl FileParser for TypeScriptParser {
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_ts_to_uast(ctx.file_path, ctx.source)
     }
+}
+
+/// Detects minified or pre-bundled JavaScript payloads from the leading 8 KiB prefix
+/// (matching v1 `WorkspaceFileFilter::IsMinifiedBytes` semantics: single line > 5000 bytes,
+/// >= 4096 bytes with <= 3 newlines, or webpack/browserify/UMD minified boilerplate).
+fn is_minified_js_content(source: &str) -> bool {
+    const MAX_LINE_LEN: usize = 5000;
+    const PREFIX_LIMIT: usize = 8192;
+
+    let bytes = source.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let limit = bytes.len().min(PREFIX_LIMIT);
+    let head = &bytes[..limit];
+
+    let mut line_len = 0usize;
+    let mut newlines = 0usize;
+    for &b in head {
+        if b == b'\n' || b == b'\r' {
+            newlines += 1;
+            line_len = 0;
+        } else {
+            line_len += 1;
+            if line_len > MAX_LINE_LEN {
+                return true;
+            }
+        }
+    }
+    if limit >= 4096 && newlines <= 3 {
+        return true;
+    }
+
+    const SIGNATURES: &[&[u8]] = &[
+        b"function(_dereq_,module,exports)",
+        b"__webpack_require__",
+        b"webpackUniversalModuleDefinition",
+        b"typeof exports===\"object\"&&typeof module!==\"undefined\"",
+        b"\"object\"===typeof exports&&\"object\"===typeof module",
+    ];
+    SIGNATURES
+        .iter()
+        .any(|sig| head.windows(sig.len()).any(|w| w == *sig))
 }
 
 #[cfg(test)]
@@ -112,5 +159,19 @@ mod tests {
         assert!(!p.should_skip_file("src/bundle.js"));
         assert!(!p.should_skip_file("src/bundler.ts"));
         assert!(!p.should_skip_file("src/swagger-ui.js"));
+    }
+
+    #[test]
+    fn skips_minified_js_content_and_keeps_normal_js() {
+        let p = TypeScriptParser;
+        let long_line = format!("var a = \"{}\";", "x".repeat(5200));
+        assert!(p.should_skip_content(&long_line));
+        assert!(p.should_skip_content(
+            "/* banner */\n(function(e,t){if(typeof exports===\"object\"&&typeof module!==\"undefined\"){}})"
+        ));
+        assert!(p.should_skip_content("var __webpack_require__ = function(id) { return id; };"));
+        assert!(!p.should_skip_content(
+            "export function greet(name: string) {\n  return `Hello, ${name}`;\n}\n"
+        ));
     }
 }

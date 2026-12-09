@@ -253,11 +253,11 @@ impl<'a> AnalysisService<'a> {
         let effective_limit = limit.clamp(1, 500);
         let mut res = self
             .store
-            .query_project_dependencies_by_kinds(PROJECT_ROLE_KINDS)?;
+            .query_project_dependencies_by_kinds(&[NodeKind::Project])?;
         if res.is_empty() {
             res = self
                 .store
-                .query_project_dependencies_by_kinds(&[NodeKind::Project])?;
+                .query_project_dependencies_by_kinds(PROJECT_ROLE_KINDS)?;
         }
 
         let filter_trimmed = project_filter.map(str::trim).filter(|s| !s.is_empty());

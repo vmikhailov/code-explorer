@@ -15,7 +15,7 @@ pub fn starter_gate_catalog() -> Vec<SemanticGate> {
     GateSerializer::deserialize_gates(STARTER_GATES_YAML, "BuiltIn").unwrap_or_default()
 }
 
-/// Scaffolds starter `.yaml` gates into `.codeexplorer/gates/`, optionally filtered by `platform`.
+/// Scaffolds starter `.yaml` gates into `.ce/gates/`, optionally filtered by `platform`.
 /// Returns `(written_paths, skipped_existing_count)`.
 pub fn init_starter_gates(
     workspace_root: &Path,

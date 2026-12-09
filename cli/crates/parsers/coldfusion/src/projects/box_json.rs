@@ -46,6 +46,10 @@ impl ProjectParser for BoxJsonParser {
         low == "box.json" || low == "server.json" || low == "application.cfc"
     }
 
+    fn manifest_is_also_source(&self, file_name: &str) -> bool {
+        file_name.eq_ignore_ascii_case("Application.cfc")
+    }
+
     fn ignore_dirs(&self) -> &'static [&'static str] {
         &["modules", "coldbox", "testbox", ".git"]
     }

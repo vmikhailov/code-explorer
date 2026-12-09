@@ -8,7 +8,7 @@ use ce_storage::{GraphStore, StorageError, CURRENT_SCHEMA_VERSION};
 use serde_json::Value;
 
 fn resolve_live_graph_db() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.codeexplorer/graph.db")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.ce/graph.db")
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn read_write_open_wal_and_reopen_read_only() {
 fn compact_fts_write_search_and_atomic_swap() {
     use ce_ontology::{NodeKind, RelationshipKind};
     use ce_storage::{
-        IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord, SnapshotRegistryEntry,
+        FileRegistryEntry, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord,
     };
 
     let temp_dir = std::env::temp_dir().join("ce-storage-fts-test");
@@ -212,13 +212,12 @@ fn compact_fts_write_search_and_atomic_swap() {
         kind: RelationshipKind::HasMethod,
         properties_json: None,
     }];
-    let registry = vec![SnapshotRegistryEntry {
+    let registry = vec![FileRegistryEntry {
         relative_path: "src/orders.rs".to_owned(),
         content_hash: "abc".to_owned(),
         last_modified_utc: "100".to_owned(),
         size_bytes: 200,
         project_path: ".".to_owned(),
-        snapshot_json: Some(r#"{"v":1}"#.to_owned()),
     }];
 
     IndexedGraphWriter::write_atomic(&db_path, &temp_dir, &nodes, &edges, &registry, &[], false)
@@ -239,13 +238,10 @@ fn compact_fts_write_search_and_atomic_swap() {
             "expected OrderService.CreateOrder in FTS hits, got: {hits:?}"
         );
 
-        let cache = IndexedGraphWriter::load_snapshot_cache(&db_path)
-            .expect("load_snapshot_cache")
-            .expect("cache present");
-        assert_eq!(
-            cache.files["src/orders.rs"].snapshot_json.as_deref(),
-            Some(r#"{"v":1}"#)
-        );
+        let reg = IndexedGraphWriter::load_file_registry(&db_path)
+            .expect("load_file_registry")
+            .expect("registry present");
+        assert_eq!(reg.files["src/orders.rs"].content_hash, "abc");
     }
 
     // Atomic rebuild replacing src/orders.rs symbols with ProcessRefund

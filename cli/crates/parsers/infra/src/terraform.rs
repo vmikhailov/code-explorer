@@ -9,15 +9,235 @@ mod hcl_ast;
 mod hcl_lexer;
 mod hcl_parser;
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId};
+use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, ProjectParser};
 use ce_uast::{
-    MemberSyntaxKind, NodeId, NodePayload, NodeRange, SyntaxModifiers, TypeSyntaxKind, UastArena,
+    DependencyScope, MemberSyntaxKind, NodeId, NodePayload, NodeRange, ProjectRefKind,
+    ProjectRoleHint, SourceSlice, SyntaxModifiers, TextSpan, TypeSyntaxKind, UastArena,
 };
 
 use crate::uast_util::{LineIndex, make_kv_str, make_tag_ann};
-use hcl_ast::{HclBlock, HclReference};
+use hcl_ast::{HclBlock, HclExpr, HclLiteralKind, HclReference};
 
 pub const ID: ParserId = ParserId("terraform");
+pub const PROJECT_ID: ParserId = ParserId("infra.terraform");
+
+pub const TERRAFORM_PREFERRED_PARSERS: &[ParserId] = &[ID];
+
+/// Stateless Layer 2 manifest parser for Terraform / OpenTofu / Terragrunt directories
+/// (`*.tf`, `*.tofu`, `terragrunt.hcl`). Files are also parsed in Layer 3 as HCL source.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TerraformProjectParser;
+
+impl ProjectParser for TerraformProjectParser {
+    #[inline]
+    fn id(&self) -> ParserId {
+        PROJECT_ID
+    }
+
+    #[inline]
+    fn ecosystem(&self) -> &'static str {
+        "terraform"
+    }
+
+    fn manifest_patterns(&self) -> &'static [&'static str] {
+        &["*.tf", "*.tofu", "terragrunt.hcl"]
+    }
+
+    fn manifest_is_also_source(&self, _file_name: &str) -> bool {
+        true
+    }
+
+    fn ignore_dirs(&self) -> &'static [&'static str] {
+        &[".terraform", ".terragrunt-cache", "terraform.tfstate.d"]
+    }
+
+    fn preferred_parsers(&self) -> &'static [ParserId] {
+        TERRAFORM_PREFERRED_PARSERS
+    }
+
+    fn parse_manifest_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+        let li = LineIndex::new(ctx.source);
+        let doc_span = li.full_span();
+        let mut arena = UastArena::with_capacity(32);
+
+        let mut deps = Vec::new();
+        let mut proj_refs = Vec::new();
+        let mut props = Vec::new();
+
+        if !TerraformParser.should_skip_file(ctx.file_path) {
+            let hcl = hcl_parser::parse_hcl(ctx.source);
+            for block in &hcl.blocks {
+                match block.header.as_str() {
+                    "terraform" => {
+                        if let Some(rv) = block
+                            .find_attribute("required_version")
+                            .and_then(|a| extract_hcl_string(&a.value))
+                        {
+                            let k = arena.intern_str("required_version");
+                            let v = arena.intern_str(rv);
+                            props.push(arena.alloc(
+                                li.span_for_line(block.start_line),
+                                NodePayload::BuildProperty { key: k, value: v },
+                            ));
+                        }
+                        for nb in &block.nested_blocks {
+                            if nb.header == "required_providers" {
+                                for attr in &nb.attributes {
+                                    let (prov_src, prov_ver) = match &attr.value {
+                                        HclExpr::ObjectExpr { entries, .. } => {
+                                            let s = entries
+                                                .iter()
+                                                .find(|e| e.name == "source")
+                                                .and_then(|e| extract_hcl_string(&e.value))
+                                                .unwrap_or(attr.name.as_str());
+                                            let v = entries
+                                                .iter()
+                                                .find(|e| e.name == "version")
+                                                .and_then(|e| extract_hcl_string(&e.value));
+                                            (s, v)
+                                        }
+                                        _ => (attr.name.as_str(), extract_hcl_string(&attr.value)),
+                                    };
+                                    let pkg_name = format!("provider:{prov_src}");
+                                    let name_s = arena.intern_str(&pkg_name);
+                                    let ver_s = match prov_ver {
+                                        Some(v) => arena.intern_str(v),
+                                        None => SourceSlice::EMPTY,
+                                    };
+                                    deps.push(arena.alloc(
+                                        li.span_for_line(attr.line),
+                                        NodePayload::PackageDependency {
+                                            name: name_s,
+                                            version: ver_s,
+                                            scope: DependencyScope::Runtime,
+                                            is_workspace_inherited: false,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    "module" => {
+                        if let Some(src_val) = block
+                            .find_attribute("source")
+                            .and_then(|a| extract_hcl_string(&a.value))
+                        {
+                            let span = li.span_for_line(block.start_line);
+                            if src_val.starts_with("./") || src_val.starts_with("../") {
+                                let target_s = arena.intern_str(src_val);
+                                proj_refs.push(arena.alloc(
+                                    span,
+                                    NodePayload::ProjectReference {
+                                        target_path: target_s,
+                                        alias: SourceSlice::EMPTY,
+                                        kind: ProjectRefKind::ProjectRef,
+                                    },
+                                ));
+                            } else {
+                                let name_s = arena.intern_str(src_val);
+                                let ver_s = block
+                                    .find_attribute("version")
+                                    .and_then(|a| extract_hcl_string(&a.value))
+                                    .map(|v| arena.intern_str(v))
+                                    .unwrap_or(SourceSlice::EMPTY);
+                                deps.push(arena.alloc(
+                                    span,
+                                    NodePayload::PackageDependency {
+                                        name: name_s,
+                                        version: ver_s,
+                                        scope: DependencyScope::Runtime,
+                                        is_workspace_inherited: false,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    "dependency" => {
+                        if let Some(cp) = block
+                            .find_attribute("config_path")
+                            .and_then(|a| extract_hcl_string(&a.value))
+                        {
+                            let target_s = arena.intern_str(cp);
+                            proj_refs.push(arena.alloc(
+                                li.span_for_line(block.start_line),
+                                NodePayload::ProjectReference {
+                                    target_path: target_s,
+                                    alias: SourceSlice::EMPTY,
+                                    kind: ProjectRefKind::ProjectRef,
+                                },
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let proj_name = tf_parent_dir_name(ctx.file_path);
+        let name_s = arena.intern_str(&proj_name);
+        let eco_s = arena.intern_str("terraform");
+        let ptype_s = arena.intern_str(if ctx.file_name().eq_ignore_ascii_case("terragrunt.hcl") {
+            "terragrunt"
+        } else if ctx.file_path.ends_with(".tofu") {
+            "opentofu"
+        } else {
+            "terraform"
+        });
+        let dep_range = arena.push_children(&deps);
+        let ref_range = arena.push_children(&proj_refs);
+        let prop_range = arena.push_children(&props);
+
+        let proj = arena.alloc(
+            TextSpan {
+                start_byte: doc_span.start_byte,
+                end_byte: doc_span.end_byte,
+                start_line: doc_span.start_line,
+                start_col: doc_span.start_col,
+                end_line: doc_span.end_line,
+                end_col: doc_span.end_col,
+            },
+            NodePayload::ProjectDeclaration {
+                name: name_s,
+                package_name: name_s,
+                ecosystem: eco_s,
+                project_type: ptype_s,
+                role_hint: ProjectRoleHint::Infrastructure,
+                is_test: false,
+                dependencies: dep_range,
+                project_refs: ref_range,
+                properties: prop_range,
+                entries: NodeRange::EMPTY,
+            },
+        );
+        let children = arena.push_children(&[proj]);
+        let doc = arena.alloc(doc_span, NodePayload::Document { children });
+        arena.set_parents(children, doc);
+        arena.root = Some(doc);
+        Ok((arena, doc))
+    }
+}
+
+fn extract_hcl_string(expr: &HclExpr) -> Option<&str> {
+    match expr {
+        HclExpr::Literal {
+            kind: HclLiteralKind::String,
+            value,
+            ..
+        } if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn tf_parent_dir_name(file_path: &str) -> String {
+    let trimmed = file_path.trim_matches(['/', '\\']);
+    let mut parts = trimmed.rsplit(['/', '\\']);
+    let _fname = parts.next();
+    parts
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("terraform-root")
+        .to_owned()
+}
 
 /// Pure UAST HCL2 / Terraform / OpenTofu / Terragrunt parser.
 #[derive(Debug, Default, Clone, Copy)]

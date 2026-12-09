@@ -132,7 +132,7 @@ fn get_task_context_on_seeded_in_memory_graph() {
 
 #[test]
 fn get_task_context_live_graph_db_smoke() {
-    let live_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.codeexplorer/graph.db");
+    let live_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.ce/graph.db");
     if !live_path.exists() {
         return;
     }

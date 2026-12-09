@@ -332,7 +332,7 @@ fn stage3_and_stage4_dump_and_verify_catch_all_four_rewrite_failures_then_pass()
     let _ = fs::remove_dir_all(&tmp_dir);
     let dump = dump_blueprint_structure(&mut bp, &tmp_dir, true).expect("dump structure");
 
-    assert!(tmp_dir.join(".codeexplorer/blueprint.yaml").exists());
+    assert!(tmp_dir.join(".ce/blueprint.yaml").exists());
     assert!(tmp_dir.join("BLUEPRINT_MAP.md").exists());
     assert_eq!(dump.generated_gates.len(), 2);
     let oop_cargo = fs::read_to_string(tmp_dir.join("crates/ce-parsers-oop/Cargo.toml"))
@@ -341,7 +341,7 @@ fn stage3_and_stage4_dump_and_verify_catch_all_four_rewrite_failures_then_pass()
     assert!(!oop_cargo.contains("order-api"));
 
     let reloaded =
-        load_blueprint_file(&tmp_dir.join(".codeexplorer/blueprint.yaml")).expect("reload yaml");
+        load_blueprint_file(&tmp_dir.join(".ce/blueprint.yaml")).expect("reload yaml");
     assert_eq!(reloaded.modules.len(), 3);
 
     // =========================================================================

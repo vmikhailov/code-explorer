@@ -1290,7 +1290,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!("ce_evidence_test_{tag}_{nanos}"));
-        let db_path = dir.join(".codeexplorer").join("graph.db");
+        let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
         IndexedGraphWriter::write_atomic(&db_path, &dir, nodes, edges, &[], &[], false)
             .expect("write test graph");
         let ctx = ServerContext {

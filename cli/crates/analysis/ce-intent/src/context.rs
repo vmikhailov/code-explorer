@@ -190,7 +190,7 @@ pub fn get_task_context(
     // 7. Collect data entities (tables, databases, topics, endpoints) from symbols & neighborhood.
     let data_entities = collect_data_entities(&ranked_symbols, &call_neighborhood);
 
-    // 8. Apply `.codeexplorer/domains.json` overrides if workspace_root is supplied.
+    // 8. Apply `.ce/domains.json` overrides if workspace_root is supplied.
     if let Some(ref ws_root) = req.workspace_root {
         apply_configured_domains(ws_root, &mut files, &mut architecture_clusters);
     }
@@ -826,15 +826,10 @@ fn apply_configured_domains(
     files: &mut [RankedFile],
     clusters: &mut [ClusterHit],
 ) {
-    let mut cfg_opt: Option<Value> = None;
-    for rel in [".codeexplorer/domains.json", ".ce/domains.json"] {
-        if let Ok(raw) = std::fs::read_to_string(ws_root.join(rel))
-            && let Ok(val) = serde_json::from_str::<Value>(&raw)
-        {
-            cfg_opt = Some(val);
-            break;
-        }
-    }
+    let domains_path = ce_storage::resolve_ce_data_dir(ws_root).join("domains.json");
+    let cfg_opt: Option<Value> = std::fs::read_to_string(&domains_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
     let Some(cfg) = cfg_opt else {
         return;
     };

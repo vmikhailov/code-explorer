@@ -7,8 +7,8 @@
 
 use ce_parser_sdk::{ParseContext, ParseResult, ParserId, ProjectParser, line_span, subslice_offset};
 use ce_uast::{
-    DependencyScope, NodeId, NodePayload, NodeRange, ProjectRefKind, ProjectRoleHint, SourceSlice,
-    TextSpan, UastArena,
+    DependencyScope, NodeId, NodePayload, NodeRange, ProjectRefKind, ProjectRoleHint,
+    PropertySheetKind, SourceSlice, TextSpan, UastArena,
 };
 
 use crate::files;
@@ -48,12 +48,14 @@ impl ProjectParser for GradleProjectParser {
             "build.gradle.kts",
             "settings.gradle",
             "settings.gradle.kts",
+            "libs.versions.toml",
         ]
     }
 
     fn is_aggregator_manifest(&self, file_name: &str) -> bool {
         file_name.eq_ignore_ascii_case("settings.gradle")
             || file_name.eq_ignore_ascii_case("settings.gradle.kts")
+            || file_name.eq_ignore_ascii_case("libs.versions.toml")
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
@@ -91,7 +93,9 @@ impl ProjectParser for GradleProjectParser {
         };
         let eco = arena.intern_str("jvm");
 
-        let root_child = if is_settings {
+        let root_child = if fname.eq_ignore_ascii_case("libs.versions.toml") {
+            parse_versions_toml(source, ctx.file_path, doc_span, eco, &mut arena)
+        } else if is_settings {
             parse_settings_gradle(source, ctx.file_path, doc_span, eco, &mut arena)
         } else {
             parse_build_gradle(source, ctx.file_path, doc_span, eco, &mut arena)
@@ -115,6 +119,7 @@ fn parse_settings_gradle(
     let mut root_name: Option<&str> = None;
     let mut members = Vec::new();
 
+    let mut in_include_block = false;
     for (idx, raw_line) in source.lines().enumerate() {
         let line_0 = idx as u32;
         let trimmed = raw_line.trim();
@@ -126,7 +131,8 @@ fn parse_settings_gradle(
         {
             root_name = Some(q);
         }
-        if trimmed.starts_with("include(") || trimmed.starts_with("include ") {
+        let is_include_line = trimmed.starts_with("include(") || trimmed.starts_with("include ");
+        if is_include_line || in_include_block {
             for mod_ref in extract_all_quoted(trimmed) {
                 let norm = mod_ref.trim_start_matches(':').replace(':', "/");
                 if !norm.is_empty() {
@@ -141,6 +147,11 @@ fn parse_settings_gradle(
                         },
                     ));
                 }
+            }
+            if is_include_line && trimmed.contains('(') && !trimmed.contains(')') {
+                in_include_block = true;
+            } else if in_include_block && trimmed.contains(')') {
+                in_include_block = false;
             }
         }
     }
@@ -213,6 +224,8 @@ fn parse_build_gradle(
             || trimmed.starts_with("testRuntimeOnly")
             || trimmed.starts_with("testCompileOnly")
             || trimmed.starts_with("androidTestImplementation")
+            || trimmed.starts_with("jvmTestImplementation")
+            || trimmed.starts_with("commonTestImplementation")
         {
             Some(DependencyScope::Test)
         } else if trimmed.starts_with("compileOnly")
@@ -224,6 +237,9 @@ fn parse_build_gradle(
         } else if trimmed.starts_with("implementation")
             || trimmed.starts_with("api")
             || trimmed.starts_with("runtimeOnly")
+            || trimmed.starts_with("compile(")
+            || trimmed.starts_with("compile ")
+            || trimmed.starts_with("add(")
         {
             Some(DependencyScope::Runtime)
         } else {
@@ -253,11 +269,67 @@ fn parse_build_gradle(
             continue;
         }
 
-        if let Some(quoted) = extract_first_quoted(trimmed) {
+        // Gradle type-safe project accessors: `implementation(projects.fooBar)`
+        if let Some(acc) = extract_gradle_accessor(trimmed, "projects.") {
+            let kebab = camel_to_kebab(acc);
+            let t_slice = arena.intern_str(&kebab);
+            let off = subslice_offset(source, acc);
+            proj_refs.push(arena.alloc(
+                line_span(off, off + acc.len(), line_0),
+                NodePayload::ProjectReference {
+                    target_path: t_slice,
+                    alias: SourceSlice::EMPTY,
+                    kind: ProjectRefKind::ProjectRef,
+                },
+            ));
+            continue;
+        }
+
+        // Gradle Version Catalog reference: `implementation(libs.kotlinx.coroutines.core)` or `libs.bundles.*`
+        if let Some(alias) = extract_gradle_accessor(trimmed, "libs.") {
+            let full_alias = format!("libs.{alias}");
+            let name_slice = arena.intern_str(&full_alias);
+            let off = subslice_offset(source, alias);
+            deps.push(arena.alloc(
+                line_span(off, off + alias.len(), line_0),
+                NodePayload::PackageDependency {
+                    name: name_slice,
+                    version: SourceSlice::EMPTY,
+                    scope: sc,
+                    is_workspace_inherited: true,
+                },
+            ));
+            continue;
+        }
+
+        // Kotlin stdlib / test shorthand: `implementation(kotlin("test"))`
+        if let Some(kt_pos) = trimmed.find("kotlin(")
+            && let Some(mod_name) = extract_first_quoted(&trimmed[kt_pos + 7..])
+            && !mod_name.contains(':')
+        {
+            let full = format!("org.jetbrains.kotlin:kotlin-{mod_name}");
+            let name_slice = arena.intern_str(&full);
+            let off = subslice_offset(source, mod_name);
+            deps.push(arena.alloc(
+                line_span(off, off + mod_name.len(), line_0),
+                NodePayload::PackageDependency {
+                    name: name_slice,
+                    version: SourceSlice::EMPTY,
+                    scope: sc,
+                    is_workspace_inherited: true,
+                },
+            ));
+            continue;
+        }
+
+        // Direct `"group:artifact[:version]"` coordinate (also works inside `add("cfg", "g:a:v")`)
+        for quoted in extract_all_quoted(trimmed) {
             let mut parts = quoted.splitn(3, ':');
             if let (Some(g), Some(a)) = (parts.next(), parts.next())
                 && !g.is_empty()
                 && !a.is_empty()
+                && !g.contains(' ')
+                && !a.contains(' ')
             {
                 let ver = parts.next().filter(|v| !v.is_empty());
                 let full = format!("{g}:{a}");
@@ -279,6 +351,7 @@ fn parse_build_gradle(
                         is_workspace_inherited: ver.is_none(),
                     },
                 ));
+                break;
             }
         }
     }
@@ -384,4 +457,234 @@ fn parent_dir_name(file_path: &str) -> &str {
     let mut parts = trimmed.rsplit(['/', '\\']);
     let _fname = parts.next();
     parts.next().filter(|s| !s.is_empty()).unwrap_or("gradle-project")
+}
+
+/// Parses Gradle Version Catalog (`gradle/libs.versions.toml`) into a `PropertySheetDeclaration`
+/// carrying `catalog:<dotted_alias> = "<group:artifact[:version]>"` and
+/// `catalog_bundle:<dotted_bundle> = "<alias1>,<alias2>,..."`.
+fn parse_versions_toml(
+    source: &str,
+    file_path: &str,
+    doc_span: TextSpan,
+    eco: SourceSlice,
+    arena: &mut UastArena,
+) -> NodeId {
+    use std::collections::HashMap;
+
+    let mut versions: HashMap<String, String> = HashMap::new();
+    let mut libs: Vec<(String, String, Option<String>, u32)> = Vec::new();
+    let mut bundles: Vec<(String, Vec<String>, u32)> = Vec::new();
+    let mut section = "";
+
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line_0 = idx as u32;
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim();
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        let key = lhs.trim().trim_matches(['"', '\'']);
+        let val = rhs.trim();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+
+        match section {
+            "versions" => {
+                if let Some(v) = extract_first_quoted(val) {
+                    versions.insert(key.to_owned(), v.to_owned());
+                }
+            }
+            "libraries" => {
+                let alias_norm = normalize_catalog_alias(key);
+                if val.starts_with('"') || val.starts_with('\'') {
+                    if let Some(coord) = extract_first_quoted(val) {
+                        let mut parts = coord.splitn(3, ':');
+                        if let (Some(g), Some(a)) = (parts.next(), parts.next()) {
+                            let ver = parts.next().filter(|v| !v.is_empty()).map(str::to_owned);
+                            libs.push((alias_norm, format!("{g}:{a}"), ver, line_0));
+                        }
+                    }
+                } else if val.starts_with('{') {
+                    let module = extract_toml_inline_str(val, "module");
+                    let group = extract_toml_inline_str(val, "group");
+                    let name = extract_toml_inline_str(val, "name");
+                    let ver_ref = extract_toml_inline_str(val, "version.ref");
+                    let ver_lit = if ver_ref.is_none() {
+                        extract_toml_inline_str(val, "version")
+                    } else {
+                        None
+                    };
+                    let coord = if let Some(m) = module {
+                        let mut parts = m.splitn(3, ':');
+                        match (parts.next(), parts.next()) {
+                            (Some(g), Some(a)) => Some((
+                                format!("{g}:{a}"),
+                                parts.next().filter(|v| !v.is_empty()).map(str::to_owned),
+                            )),
+                            _ => None,
+                        }
+                    } else if let (Some(g), Some(a)) = (group, name) {
+                        Some((format!("{g}:{a}"), None))
+                    } else {
+                        None
+                    };
+                    if let Some((ga, inline_ver)) = coord {
+                        let resolved_ver = inline_ver
+                            .or_else(|| ver_lit.map(str::to_owned))
+                            .or_else(|| ver_ref.and_then(|r| versions.get(r).cloned()));
+                        libs.push((alias_norm, ga, resolved_ver, line_0));
+                    }
+                }
+            }
+            "bundles" => {
+                let alias_norm = normalize_catalog_alias(key);
+                let items: Vec<String> = extract_all_quoted(val)
+                    .into_iter()
+                    .map(normalize_catalog_alias)
+                    .collect();
+                if !items.is_empty() {
+                    bundles.push((alias_norm, items, line_0));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut props = Vec::new();
+    if parent_dir_name(file_path).eq_ignore_ascii_case("gradle") {
+        let k = arena.intern_str("catalog_root");
+        let v = arena.intern_str("..");
+        props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
+    }
+
+    let mut deps = Vec::new();
+    for (alias, ga, ver, line_0) in libs {
+        let key_s = format!("catalog:{alias}");
+        let val_s = match &ver {
+            Some(v) => format!("{ga}:{v}"),
+            None => ga.clone(),
+        };
+        let k = arena.intern_str(&key_s);
+        let v = arena.intern_str(&val_s);
+        props.push(arena.alloc(
+            line_span(0, 0, line_0),
+            NodePayload::BuildProperty { key: k, value: v },
+        ));
+        let name_s = arena.intern_str(&ga);
+        let ver_s = match ver {
+            Some(v) => arena.intern_str(&v),
+            None => SourceSlice::EMPTY,
+        };
+        deps.push(arena.alloc(
+            line_span(0, 0, line_0),
+            NodePayload::PackageDependency {
+                name: name_s,
+                version: ver_s,
+                scope: DependencyScope::Runtime,
+                is_workspace_inherited: false,
+            },
+        ));
+    }
+
+    for (bundle_alias, items, line_0) in bundles {
+        let key_s = format!("catalog_bundle:{bundle_alias}");
+        let val_s = items.join(",");
+        let k = arena.intern_str(&key_s);
+        let v = arena.intern_str(&val_s);
+        props.push(arena.alloc(
+            line_span(0, 0, line_0),
+            NodePayload::BuildProperty { key: k, value: v },
+        ));
+    }
+
+    let prop_range = arena.push_children(&props);
+    let dep_range = arena.push_children(&deps);
+    arena.alloc(
+        doc_span,
+        NodePayload::PropertySheetDeclaration {
+            kind: PropertySheetKind::PackageVersions,
+            ecosystem: eco,
+            extends: SourceSlice::EMPTY,
+            dependencies: dep_range,
+            properties: prop_range,
+        },
+    )
+}
+
+fn normalize_catalog_alias(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['-', '_'], ".")
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_dq = false;
+    let mut in_sq = false;
+    for (i, ch) in line.char_indices() {
+        match ch {
+            '"' if !in_sq => in_dq = !in_dq,
+            '\'' if !in_dq => in_sq = !in_sq,
+            '#' if !in_dq && !in_sq => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn extract_toml_inline_str<'a>(table: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = table;
+    while let Some(pos) = rest.find(key) {
+        let before_ok = pos == 0
+            || !rest.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                && rest.as_bytes()[pos - 1] != b'_'
+                && rest.as_bytes()[pos - 1] != b'.';
+        let after = &rest[pos + key.len()..];
+        let trimmed = after.trim_start();
+        if before_ok && let Some(rhs) = trimmed.strip_prefix('=') {
+            return extract_first_quoted(rhs);
+        }
+        rest = after;
+    }
+    None
+}
+
+fn extract_gradle_accessor<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    let pos = line.find(prefix)?;
+    if pos > 0 {
+        let prev = line.as_bytes()[pos - 1];
+        if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'.' {
+            return None;
+        }
+    }
+    let after = &line[pos + prefix.len()..];
+    let end = after
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
+        .unwrap_or(after.len());
+    let ident = after[..end].trim_end_matches('.');
+    if ident.is_empty() { None } else { Some(ident) }
+}
+
+fn camel_to_kebab(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '.' {
+            out.push('/');
+        } else if ch.is_ascii_uppercase() {
+            if i > 0 && !out.ends_with('/') && !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }

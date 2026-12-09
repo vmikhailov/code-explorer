@@ -11,6 +11,17 @@ use serde::{Deserialize, Serialize};
 /// Real-time progress notification callback.
 pub type ProgressSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Canonical 2-character bracketed log tags emitted during indexing and CLI execution.
+pub mod log_tags {
+    pub const L1: &str = "[L1]";
+    pub const L2: &str = "[L2]";
+    pub const L3: &str = "[L3]";
+    pub const L4: &str = "[L4]";
+    pub const L5: &str = "[L5]";
+    pub const DB: &str = "[DB]";
+    pub const CE: &str = "[CE]";
+}
+
 /// Controls which fine-grained Layer 3 AST nodes are persisted into `graph.db`.
 ///
 /// Never renames or strips properties inside `NodeData`; `Scope` and `CallLiteral` nodes remain
@@ -20,8 +31,6 @@ pub enum ScanProfile {
     /// Full lossless graph (preserves all `CallLiteral`, `Scope`, and `CallArgument` nodes).
     #[default]
     Full,
-    /// Compact graph (drops punctuation/formatting/test-only `CallLiteral` noise while keeping `Scope`).
-    Compact,
     /// Lean architectural & symbol graph (omits `CallLiteral`, `Scope`, and `CallArgument`).
     Arch,
 }
@@ -31,7 +40,6 @@ impl ScanProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
-            Self::Compact => "compact",
             Self::Arch => "arch",
         }
     }
@@ -74,15 +82,13 @@ pub struct IndexOptions {
     pub respect_gitignore: bool,
     /// Additional directory names to ignore (case-insensitive).
     pub extra_ignore_dirs: Vec<String>,
-    /// Ignore existing snapshot cache and force a clean full re-parse (`--clear`).
+    /// Ignore existing `file_registry` metadata and force a clean full re-parse (`--clear`).
     pub clear: bool,
-    /// Persist per-file `FileSnapshot` / `ManifestSnapshot` cache in `file_registry` (default: `true`).
-    pub cache_snapshots: bool,
     /// Preserve matching `intents` rows for unchanged `(file_path, content_hash)` files (default: `true`).
     pub preserve_intents: bool,
     /// Index standalone files outside any discovered project using shared/global parsers (default: `true`).
     pub index_unowned_files: bool,
-    /// Storage detail profile (`Full`, `Compact`, or `Arch`).
+    /// Storage detail profile (`Full` or `Arch`).
     pub profile: ScanProfile,
     /// Highest ontology layer to execute (`L1..=L5`; default: `L5`).
     pub max_layer: OntologyLayer,
@@ -99,7 +105,6 @@ impl IndexOptions {
             respect_gitignore: true,
             extra_ignore_dirs: Vec::new(),
             clear: false,
-            cache_snapshots: true,
             preserve_intents: true,
             index_unowned_files: true,
             profile: ScanProfile::Full,
@@ -150,9 +155,9 @@ impl IndexOptions {
     }
 
     #[inline]
-    pub(crate) fn emit(&self, msg: &str) {
+    pub(crate) fn emit(&self, tag: &str, args: fmt::Arguments<'_>) {
         if let Some(cb) = &self.progress {
-            cb(msg);
+            cb(&format!("{tag} {args}"));
         }
     }
 }
@@ -165,7 +170,6 @@ impl fmt::Debug for IndexOptions {
             .field("max_file_size_bytes", &self.max_file_size_bytes)
             .field("respect_gitignore", &self.respect_gitignore)
             .field("clear", &self.clear)
-            .field("cache_snapshots", &self.cache_snapshots)
             .field("profile", &self.profile)
             .field("max_layer", &self.max_layer)
             .finish()
@@ -189,10 +193,7 @@ pub struct PassTelemetry {
 pub struct IndexStats {
     pub files_discovered: usize,
     pub manifests_parsed: usize,
-    pub manifests_cached: usize,
     pub files_parsed: usize,
-    pub files_cached_l3: usize,
-    pub files_re_enriched_l4: usize,
     pub files_skipped: usize,
     pub projects_discovered: usize,
     pub was_noop_fast_path: bool,

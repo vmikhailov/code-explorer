@@ -681,8 +681,9 @@ fn cmd_taxonomy(
     format: OutputFormat,
 ) -> Result<ExitCode, String> {
     let (_, store) = open_store(db, dir)?;
-    let tax = store.get_taxonomy().map_err(|e| e.to_string())?;
-    print_formatted(&tax, format)?;
+    let tax = store.get_taxonomy_summary().map_err(|e| e.to_string())?;
+    let payload = ce_server::taxonomy_meta::build_taxonomy_payload(&tax);
+    print_formatted(&payload, format)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -855,10 +856,7 @@ fn cmd_gate_check(
         let parent = dir.parent()?;
         if parent
             .file_name()
-            .is_some_and(|n| {
-                n.eq_ignore_ascii_case(ce_storage::CE_DIR)
-                    || n.eq_ignore_ascii_case(ce_storage::LEGACY_CE_DIR)
-            })
+            .is_some_and(|n| n.eq_ignore_ascii_case(ce_storage::CE_DIR))
         {
             parent.parent()
         } else {
@@ -1151,7 +1149,6 @@ fn cmd_scan(
 
     let v2_profile = match profile {
         cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
-        cli::ScanProfileArg::Compact => ce_indexing::ScanProfile::Compact,
         cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
     };
     let v2_opts = ce_indexing::IndexOptions::new(&target_dir, &db_path)

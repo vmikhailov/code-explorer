@@ -43,6 +43,10 @@ impl ProjectParser for CpanParser {
         low == "cpanfile.snapshot" || low == "dist.ini" || low == "manifest" || low == ".perlcriticrc"
     }
 
+    fn manifest_is_also_source(&self, file_name: &str) -> bool {
+        file_name.eq_ignore_ascii_case("Makefile.PL")
+    }
+
     fn ignore_dirs(&self) -> &'static [&'static str] {
         &["local", "blib", "_build", ".carton"]
     }

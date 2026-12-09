@@ -9,6 +9,7 @@
 pub mod ansible;
 pub mod ci_pipeline;
 pub mod cloudformation;
+pub mod dbt;
 pub mod docker;
 pub mod kubernetes;
 pub mod nix;
@@ -44,6 +45,8 @@ impl PlatformPlugin for InfraPlatform {
     }
 
     fn register(&self, registry: &mut ParserRegistry) {
+        registry.register_project_parser(terraform::TerraformProjectParser);
+        registry.register_project_parser(dbt::DbtProjectParser);
         registry.register_shared_file_parser(docker::DockerParser);
         registry.register_shared_file_parser(kubernetes::KubernetesParser);
         registry.register_shared_file_parser(terraform::TerraformParser);

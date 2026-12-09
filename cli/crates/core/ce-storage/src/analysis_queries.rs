@@ -192,6 +192,43 @@ impl GraphStore {
         self.execute_sql(&sql, &BTreeMap::new())
     }
 
+    /// Resolves `File` node `nid`s for workspace-relative file paths.
+    pub fn query_file_nids_by_paths(&self, rel_paths: &[String]) -> Result<QueryResult> {
+        if rel_paths.is_empty() {
+            return Ok(QueryResult::default());
+        }
+        let quoted: Vec<String> = rel_paths
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect();
+        let in_list = quoted.join(", ");
+        let sql = format!(
+            "SELECT nid, COALESCE(file_path, path, '') \
+             FROM nodes \
+             WHERE kind = {} AND (file_path IN ({in_list}) OR path IN ({in_list}))",
+            NodeKind::File.id()
+        );
+        self.execute_sql(&sql, &BTreeMap::new())
+    }
+
+    /// One reverse-BFS hop over `File -[:DEPENDS_ON]-> File` for `get_affected_tests`.
+    pub fn query_reverse_file_dependents(&self, target_file_nids: &[i64]) -> Result<QueryResult> {
+        if target_file_nids.is_empty() {
+            return Ok(QueryResult::default());
+        }
+        let in_list = join_i64_csv(target_file_nids);
+        let sql = format!(
+            "SELECT f.nid, e.to_id, COALESCE(f.name, ''), COALESCE(f.file_path, f.path, ''), \
+             COALESCE(json_extract(f.properties, '$.is_test'), 0) \
+             FROM edges e \
+             JOIN nodes f ON e.from_id = f.nid AND f.kind = {} \
+             WHERE e.to_id IN ({in_list}) AND e.kind = {}",
+            NodeKind::File.id(),
+            RelationshipKind::DependsOn.id()
+        );
+        self.execute_sql(&sql, &BTreeMap::new())
+    }
+
     /// Loads direct inbound impact dependents for `target_nids`.
     pub fn query_impact_direct_dependents(
         &self,

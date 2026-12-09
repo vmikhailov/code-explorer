@@ -4,7 +4,7 @@
 
 use ce_ontology::{NodeKind, RelationshipKind};
 use ce_uast::{
-    CollectionSyntaxKind, NodeId, NodePayload, SyntaxModifiers, UastArena,
+    CollectionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, SyntaxModifiers, UastArena,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
@@ -28,10 +28,6 @@ pub fn apply_ts_uast_semantics<'a>(
     ctx: &SemanticFileContext<'a>,
     out: &mut UastExtractOutput<'a>,
 ) {
-    if out.is_test {
-        return;
-    }
-
     let file_id = ctx.file_id();
     let project_name = ctx.project_name.unwrap_or("default");
 
@@ -42,6 +38,12 @@ pub fn apply_ts_uast_semantics<'a>(
         .iter()
         .map(|r| (r.from_id.clone(), r.target_name.clone(), r.kind))
         .collect();
+
+    apply_js_test_case_semantics(arena, root, ctx, &file_id, out, &mut seen_nodes, &mut seen_refs);
+
+    if out.is_test {
+        return;
+    }
 
     apply_ts_decorator_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_ts_call_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
@@ -114,6 +116,468 @@ pub fn apply_sfc_uast_semantics<'a>(
     });
 
     apply_ts_uast_semantics(arena, root, ctx, out);
+}
+
+/// Pure-UAST extraction of JS/TS test suites and test cases (`describe`/`it`/`test`/`suite`/`context`/`specify`)
+/// for Jest, Vitest, Mocha, Cypress, and Playwright, plus `jest.mock`/`vi.mock` module dependency refs.
+fn apply_js_test_case_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let base_framework = detect_js_test_framework(arena, root, ctx, out);
+    let lang = if ctx.file_path.ends_with(".js")
+        || ctx.file_path.ends_with(".jsx")
+        || ctx.file_path.ends_with(".mjs")
+        || ctx.file_path.ends_with(".cjs")
+    {
+        "javascript"
+    } else {
+        "typescript"
+    };
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return true;
+        };
+        let NodePayload::CallExpression {
+            callee,
+            receiver,
+            method,
+            arguments,
+            ..
+        } = &node.payload
+        else {
+            return true;
+        };
+
+        let recv_str = arena.slice_trimmed(*receiver, src);
+        let meth_str = arena.slice_trimmed(*method, src);
+
+        // `jest.mock('./module')` / `vi.mock('./module')` -> file DEPENDS_ON module
+        if (recv_str == "jest" || recv_str == "vi") && meth_str == "mock" {
+            let args = arena.children_of(*arguments);
+            if let Some(&first_arg) = args.first()
+                && let Some(mod_path) = extract_uast_string_arg(arena, first_arg, src)
+                && !mod_path.is_empty()
+                && seen_refs.insert((
+                    file_id.to_owned(),
+                    mod_path.clone(),
+                    RelationshipKind::DependsOn,
+                ))
+            {
+                let (line, _) = node.span.start_pos_1based();
+                out.parsed.add_unresolved(
+                    UnresolvedRef::new(file_id, mod_path, RelationshipKind::DependsOn)
+                        .with_line(line),
+                );
+            }
+            return true;
+        }
+
+        let Some((is_suite, is_todo, call_fw_hint)) =
+            classify_js_test_call(arena, *callee, recv_str, meth_str, src)
+        else {
+            return true;
+        };
+
+        let args = arena.children_of(*arguments);
+        if args.is_empty() {
+            return true;
+        }
+
+        let title_opt = extract_uast_string_arg(arena, args[0], src);
+        let callback_node = args
+            .iter()
+            .skip(1)
+            .copied()
+            .find_map(|arg_id| unwrap_callback_arg(arena, arg_id));
+
+        // Guard against false positives in production files:
+        // - Always require a callback (unless `.todo`)
+        // - Non-test files also require a string literal title as arg 0
+        if callback_node.is_none() && !is_todo {
+            return true;
+        }
+        if !out.is_test && title_opt.is_none() {
+            return true;
+        }
+
+        let raw_title = title_opt.as_deref().unwrap_or("unnamed");
+        let title = normalize_test_title(raw_title);
+        let framework = call_fw_hint.unwrap_or(base_framework);
+        let prefix = if is_suite { "Suite" } else { "Test" };
+        let fn_name = format!("{framework}:{prefix}:{title}");
+        let (start_line, end_line) = node.span.line_range_1based();
+        let fn_id = ids::function_id(ctx.file_path, &format!("{fn_name}@{start_line}"));
+
+        if seen_nodes.insert(fn_id.clone()) {
+            out.parsed.add_node(
+                ExtractedNode::new(&fn_id, NodeKind::Function, &fn_name)
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language(lang)
+                    .with_symbol(&fn_name)
+                    .with_line_range(start_line, end_line)
+                    .with_prop("is_test", json!(true))
+                    .with_prop("test_framework", json!(framework.to_ascii_lowercase()))
+                    .with_prop("test_kind", json!(if is_suite { "suite" } else { "test" }))
+                    .with_prop("test_title", json!(title)),
+            );
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &fn_id,
+                RelationshipKind::Contains,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &fn_id,
+                file_id,
+                RelationshipKind::DeclaredIn,
+            ));
+
+            // For concrete test cases (`it`/`test`/`specify`), capture direct calls inside
+            // the callback so `get_affected_tests` resolves to individual test cases.
+            if !is_suite
+                && let Some(cb_id) = callback_node
+            {
+                collect_test_callback_calls(arena, cb_id, src, &fn_id, out, seen_refs);
+            }
+        }
+
+        true
+    });
+}
+
+fn detect_js_test_framework(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'_>,
+    out: &UastExtractOutput<'_>,
+) -> &'static str {
+    let lower_path = ctx.file_path.to_ascii_lowercase();
+    if lower_path.contains("/cypress/") || lower_path.contains(".cy.") {
+        return "Cypress";
+    }
+    if lower_path.contains("/playwright/") || lower_path.contains(".pw.") {
+        return "Playwright";
+    }
+
+    let mut has_vitest = false;
+    let mut has_playwright = false;
+    let mut has_mocha = false;
+    let mut has_cypress = false;
+    let mut has_jest = false;
+
+    for imp in &out.imports {
+        check_test_import(
+            imp,
+            &mut has_vitest,
+            &mut has_playwright,
+            &mut has_mocha,
+            &mut has_cypress,
+            &mut has_jest,
+        );
+    }
+
+    if let Some(doc) = arena.get(root)
+        && let NodePayload::Document { children } = &doc.payload
+    {
+        for &cid in arena.children_of(*children) {
+            if let Some(n) = arena.get(cid)
+                && let NodePayload::ImportDeclaration { source: mod_src, .. } = &n.payload
+            {
+                let mp = arena
+                    .slice_trimmed(*mod_src, ctx.source)
+                    .trim_matches(['"', '\'', '`']);
+                check_test_import(
+                    mp,
+                    &mut has_vitest,
+                    &mut has_playwright,
+                    &mut has_mocha,
+                    &mut has_cypress,
+                    &mut has_jest,
+                );
+            }
+        }
+    }
+
+    if has_playwright {
+        "Playwright"
+    } else if has_cypress {
+        "Cypress"
+    } else if has_vitest {
+        "Vitest"
+    } else if has_mocha && !has_jest {
+        "Mocha"
+    } else {
+        "Jest"
+    }
+}
+
+fn check_test_import(
+    imp: &str,
+    has_vitest: &mut bool,
+    has_playwright: &mut bool,
+    has_mocha: &mut bool,
+    has_cypress: &mut bool,
+    has_jest: &mut bool,
+) {
+    let low = imp.to_ascii_lowercase();
+    if low == "vitest" || low.starts_with("vitest/") || low.starts_with("@vitest/") {
+        *has_vitest = true;
+    } else if low == "@playwright/test" || low.starts_with("playwright") {
+        *has_playwright = true;
+    } else if low == "mocha" || low.starts_with("mocha/") {
+        *has_mocha = true;
+    } else if low == "cypress" || low.starts_with("cypress/") {
+        *has_cypress = true;
+    } else if low == "@jest/globals" || low == "jest" {
+        *has_jest = true;
+    }
+}
+
+/// Classifies a `CallExpression` as a JS/TS test suite or test case call.
+/// Returns `Some((is_suite, is_todo, optional_framework_override))`.
+fn classify_js_test_call(
+    arena: &UastArena,
+    callee: Option<NodeId>,
+    receiver: &str,
+    method: &str,
+    src: &str,
+) -> Option<(bool, bool, Option<&'static str>)> {
+    // Handle curried `.each(...)('title', cb)` where `receiver` & `method` are empty on the outer call.
+    if receiver.is_empty() && method.is_empty() {
+        if let Some(cid) = callee
+            && let Some(cn) = arena.get(cid)
+            && let NodePayload::CallExpression {
+                callee: inner_callee,
+                receiver: inner_recv,
+                method: inner_meth,
+                ..
+            } = &cn.payload
+        {
+            let ir = arena.slice_trimmed(*inner_recv, src);
+            let im = arena.slice_trimmed(*inner_meth, src);
+            if im == "each" || im == "for" {
+                return classify_js_test_call(arena, *inner_callee, ir, im, src);
+            }
+        }
+        return None;
+    }
+
+    let (root_id, modifiers): (&str, Vec<&str>) = if receiver.is_empty() {
+        (method, Vec::new())
+    } else {
+        let mut parts = receiver.split('.');
+        let root = parts.next()?;
+        let mut mods: Vec<&str> = parts.collect();
+        if !method.is_empty() {
+            mods.push(method);
+        }
+        (root, mods)
+    };
+
+    // Playwright `test.describe(...)` / `test.describe.only(...)`
+    if root_id == "test" && modifiers.first().copied() == Some("describe") {
+        let rest_valid = modifiers
+            .iter()
+            .skip(1)
+            .all(|m| is_valid_test_modifier(m));
+        if rest_valid {
+            return Some((true, false, Some("Playwright")));
+        }
+        return None;
+    }
+
+    if !modifiers.iter().all(|m| is_valid_test_modifier(m)) {
+        return None;
+    }
+    let is_todo = modifiers.contains(&"todo");
+
+    match root_id {
+        "describe" | "suite" | "fdescribe" | "xdescribe" => Some((true, is_todo, None)),
+        "context" => Some((true, is_todo, Some("Mocha"))),
+        "it" | "test" | "fit" | "xit" => Some((false, is_todo, None)),
+        "specify" => Some((false, is_todo, Some("Mocha"))),
+        _ => None,
+    }
+}
+
+fn is_valid_test_modifier(m: &str) -> bool {
+    matches!(
+        m,
+        "only"
+            | "skip"
+            | "each"
+            | "for"
+            | "concurrent"
+            | "sequential"
+            | "todo"
+            | "failing"
+            | "fixme"
+            | "slow"
+            | "serial"
+            | "parallel"
+    )
+}
+
+fn extract_uast_string_arg(arena: &UastArena, arg_id: NodeId, src: &str) -> Option<String> {
+    let mut cur = arg_id;
+    if let Some(n) = arena.get(cur)
+        && let NodePayload::Argument {
+            expression: Some(expr),
+            ..
+        } = &n.payload
+    {
+        cur = *expr;
+    }
+    let node = arena.get(cur)?;
+    match &node.payload {
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String,
+            value,
+        } => {
+            let raw = arena.slice_trimmed(*value, src);
+            let unquoted = strip_js_quotes(raw);
+            Some(unquoted.to_owned())
+        }
+        NodePayload::InterpolatedStringExpression { .. } => {
+            let raw = src.get(node.span.start_byte as usize..node.span.end_byte as usize)?;
+            let unquoted = strip_js_quotes(raw.trim());
+            Some(unquoted.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn strip_js_quotes(raw: &str) -> &str {
+    if raw.len() >= 2 {
+        let b = raw.as_bytes();
+        let first = b[0];
+        let last = b[b.len() - 1];
+        if (first == b'\'' && last == b'\'')
+            || (first == b'"' && last == b'"')
+            || (first == b'`' && last == b'`')
+        {
+            return &raw[1..raw.len() - 1];
+        }
+    }
+    raw
+}
+
+fn unwrap_callback_arg(arena: &UastArena, arg_id: NodeId) -> Option<NodeId> {
+    let mut cur = arg_id;
+    if let Some(n) = arena.get(cur)
+        && let NodePayload::Argument {
+            expression: Some(expr),
+            ..
+        } = &n.payload
+    {
+        cur = *expr;
+    }
+    let node = arena.get(cur)?;
+    match &node.payload {
+        NodePayload::LambdaExpression { .. } | NodePayload::FunctionDeclaration { .. } => Some(cur),
+        _ => None,
+    }
+}
+
+fn normalize_test_title(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(120));
+    let mut prev_ws = false;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+        if out.len() >= 120 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        out
+    }
+}
+
+fn collect_test_callback_calls(
+    arena: &UastArena,
+    callback_id: NodeId,
+    src: &str,
+    test_fn_id: &str,
+    out: &mut UastExtractOutput<'_>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    arena.walk_preorder_pruning(callback_id, |nid| {
+        let Some(n) = arena.get(nid) else {
+            return true;
+        };
+        if let NodePayload::CallExpression {
+            receiver, method, ..
+        } = &n.payload
+        {
+            let recv = arena.slice_trimmed(*receiver, src);
+            let meth = arena.slice_trimmed(*method, src);
+            if meth.is_empty()
+                || matches!(
+                    meth,
+                    "expect"
+                        | "assert"
+                        | "toBe"
+                        | "toEqual"
+                        | "toStrictEqual"
+                        | "toMatch"
+                        | "toContain"
+                        | "toThrow"
+                        | "toHaveBeenCalled"
+                        | "toHaveBeenCalledWith"
+                        | "toHaveBeenCalledTimes"
+                        | "toBeDefined"
+                        | "toBeUndefined"
+                        | "toBeNull"
+                        | "toBeTruthy"
+                        | "toBeFalsy"
+                        | "toHaveLength"
+                        | "toBeInstanceOf"
+                        | "resolves"
+                        | "rejects"
+                )
+            {
+                return true;
+            }
+            if matches!(recv, "expect" | "assert" | "console" | "jest" | "vi" | "cy") {
+                return true;
+            }
+            let target = if recv.is_empty() {
+                meth.to_owned()
+            } else {
+                format!("{recv}.{meth}")
+            };
+            if seen_refs.insert((
+                test_fn_id.to_owned(),
+                target.clone(),
+                RelationshipKind::Calls,
+            )) {
+                let (line, _) = n.span.start_pos_1based();
+                out.parsed.add_unresolved(
+                    UnresolvedRef::new(test_fn_id, target, RelationshipKind::Calls)
+                        .with_line(line),
+                );
+            }
+        }
+        true
+    });
 }
 
 fn apply_ts_decorator_semantics<'a>(
@@ -841,14 +1305,17 @@ fn extract_obj_prop_string(args: &[crate::CallArg<'_>], prop: &str) -> Option<St
         return None;
     }
     let bytes = raw.as_bytes();
+    let prop_bytes = prop.as_bytes();
     let mut i = 0;
-    while i + prop.len() < bytes.len() {
-        if raw[i..].starts_with(prop) {
+    while i + prop_bytes.len() < bytes.len() {
+        if bytes[i..].starts_with(prop_bytes) {
             let before_ok = i == 0
-                || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
-            let after_idx = i + prop.len();
-            if before_ok {
-                let rest = raw[after_idx..].trim_start();
+                || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+            let after_idx = i + prop_bytes.len();
+            if before_ok
+                && let Some(tail) = raw.get(after_idx..)
+            {
+                let rest = tail.trim_start();
                 if let Some(after_colon) = rest.strip_prefix(':') {
                     let val = after_colon.trim_start();
                     let quote = val.as_bytes().first().copied();
@@ -1023,5 +1490,145 @@ mod tests {
             Some(("/api/auth/[...nextauth]".to_owned(), true))
         );
         assert_eq!(extract_nextjs_route_from_path("app/api/links/page.tsx"), None);
+    }
+
+    #[test]
+    fn extract_obj_prop_string_handles_multibyte_utf8_without_panicking() {
+        let arg = crate::CallArg {
+            raw: "{ comment: 'Таблица настроек — тест', name: 'users_table' }",
+            string_value: None,
+            is_numeric: false,
+        };
+        assert_eq!(
+            extract_obj_prop_string(&[arg], "name"),
+            Some("users_table".to_owned())
+        );
+    }
+
+    #[test]
+    fn extracts_jest_suite_and_test_functions_from_uast() {
+        use ce_uast::{CallSyntaxKind, CallValueSemantics, TextSpan};
+
+        let src = "describe('Awilix', () => { it('resolves singleton', () => { createContainer(); }); });";
+        let mut arena = UastArena::with_capacity(16);
+        let inner_call = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Function,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: ce_uast::SourceSlice::EMPTY,
+                method: slice_for(src, "createContainer"),
+                arguments: ce_uast::NodeRange::EMPTY,
+            },
+        );
+        let it_cb = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::LambdaExpression {
+                name: ce_uast::SourceSlice::EMPTY,
+                is_async: false,
+                parameters: ce_uast::NodeRange::EMPTY,
+                body: Some(inner_call),
+            },
+        );
+        let it_title = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_for(src, "'resolves singleton'"),
+            },
+        );
+        let it_args = arena.push_children(&[it_title, it_cb]);
+        let it_call = arena.alloc(
+            TextSpan {
+                start_byte: 27,
+                end_byte: 82,
+                start_line: 1,
+                start_col: 27,
+                end_line: 1,
+                end_col: 82,
+            },
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Function,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: ce_uast::SourceSlice::EMPTY,
+                method: slice_for(src, "it"),
+                arguments: it_args,
+            },
+        );
+        let desc_cb = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::LambdaExpression {
+                name: ce_uast::SourceSlice::EMPTY,
+                is_async: false,
+                parameters: ce_uast::NodeRange::EMPTY,
+                body: Some(it_call),
+            },
+        );
+        let desc_title = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_for(src, "'Awilix'"),
+            },
+        );
+        let desc_args = arena.push_children(&[desc_title, desc_cb]);
+        let desc_call = arena.alloc(
+            TextSpan {
+                start_byte: 0,
+                end_byte: src.len() as u32,
+                start_line: 0,
+                start_col: 0,
+                end_line: 1,
+                end_col: 86,
+            },
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Function,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: ce_uast::SourceSlice::EMPTY,
+                method: slice_for(src, "describe"),
+                arguments: desc_args,
+            },
+        );
+        let kids = arena.push_children(&[desc_call]);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let rel_path = "src/__tests__/awilix.test.ts";
+        let ctx = SemanticFileContext::new(rel_path, src);
+        let mut out = UastExtractOutput {
+            parsed: crate::ParsedFile::new(rel_path, "typescript"),
+            imports: Vec::new(),
+            semantics: crate::FileSemantics::default(),
+            is_test: true,
+            file_namespace: None,
+            first_top_level_stmt_line: None,
+        };
+
+        apply_ts_uast_semantics(&arena, root, &ctx, &mut out);
+
+        let fns: Vec<&str> = out
+            .parsed
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Function)
+            .map(|n| n.name.as_str())
+            .collect();
+        assert!(
+            fns.contains(&"Jest:Suite:Awilix"),
+            "expected Jest:Suite:Awilix, got {fns:?}"
+        );
+        assert!(
+            fns.contains(&"Jest:Test:resolves singleton"),
+            "expected Jest:Test:resolves singleton, got {fns:?}"
+        );
+        assert!(
+            out.parsed
+                .unresolved_refs
+                .iter()
+                .any(|r| r.kind == RelationshipKind::Calls && r.target_name == "createContainer"),
+            "expected test case to record Calls -> createContainer"
+        );
     }
 }

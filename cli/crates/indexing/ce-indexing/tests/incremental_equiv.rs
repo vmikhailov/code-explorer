@@ -171,18 +171,16 @@ fn full_pipeline_and_incremental_equivalence() {
         .expect("noop scan");
     assert!(s2.was_noop_fast_path);
 
-    // 3. Decoupled L4-only re-enrichment: add `acme.messaging` to `Api/Api.dproj` WITHOUT editing `.dcs` files!
+    // 3. Manifest change: add `acme.messaging` to `Api/Api.dproj` without editing `.dcs` files.
     ws.write(
         "Api/Api.dproj",
         "name Api\nref ../Core/Core.dproj\ndep Newtonsoft.Json\ndep acme.messaging=2.1.0\n",
     );
     let s3 = indexer
         .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
-        .expect("manifest-only incremental scan");
+        .expect("manifest change rescan");
     assert!(!s3.was_noop_fast_path);
-    assert_eq!(s3.files_parsed, 0, "source files must NOT re-parse when only manifest deps change");
-    assert!(s3.files_re_enriched_l4 >= 1, "Api files must re-run L4 enrichment");
-    assert!(s3.files_cached_l3 >= 4);
+    assert!(s3.files_parsed >= 1, "rescan parses workspace freshly without snapshot caching");
 
     // Topic `orders.fetched` MUST now be emitted!
     {
@@ -224,9 +222,9 @@ fn full_pipeline_and_incremental_equivalence() {
 
     let s4 = indexer
         .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
-        .expect("source edit incremental scan");
-    assert_eq!(s4.files_parsed, 2, "only modified Order.dcs and added Audit.dcs should re-parse");
-    assert!(s4.files_cached_l3 >= 3);
+        .expect("source edit rescan");
+    assert!(!s4.was_noop_fast_path);
+    assert!(s4.files_parsed >= 5, "rescan re-parses workspace cleanly");
 
     let clean_db = ws.db_path("clean.db");
     indexer

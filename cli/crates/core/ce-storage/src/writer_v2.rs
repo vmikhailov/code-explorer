@@ -1,10 +1,11 @@
-//! Direct integer-indexed (`nid`) atomic SQLite `graph.db` writer and `FileSnapshot` cache loader
-//! for `ce-indexing`.
+//! Direct integer-indexed (`nid`) atomic SQLite `graph.db` writer and lightweight `file_registry`
+//! loader for `ce-indexing`.
 //!
 //! Keeps all `rusqlite` access inside `ce-storage` (`SIG-P-B-002` / `SIG-S-B-001`), preserves
 //! `intents` rows for unchanged `(file_path, content_hash)` entries across rebuilds, and reuses
 //! the v7 table DDL, secondary indices, and contentless FTS5 trigram index.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +18,10 @@ use crate::schema::{
     create_compact_fts, create_v7_indices, create_v7_tables, CURRENT_SCHEMA_VERSION,
     META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
 };
+use crate::types::{NodeKindStats, RelationshipKindStats, Taxonomy, TaxonomyTriple};
+
+/// Metadata key storing the precomputed canonical `Taxonomy` snapshot JSON.
+pub const META_TAXONOMY_KEY: &str = "taxonomy_v2_json";
 
 /// Counts and sub-phase timings returned after writing `graph.db`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -49,22 +54,21 @@ pub struct IndexedEdgeRecord {
     pub properties_json: Option<String>,
 }
 
-/// `file_registry` row carrying an optional serialized `FileSnapshot` / `ManifestSnapshot`.
+/// Lightweight `file_registry` row used for zero-change fast-path checks and intent preservation.
 #[derive(Debug, Clone)]
-pub struct SnapshotRegistryEntry {
+pub struct FileRegistryEntry {
     pub relative_path: String,
     pub content_hash: String,
     pub last_modified_utc: String,
     pub size_bytes: i64,
     pub project_path: String,
-    pub snapshot_json: Option<String>,
 }
 
-/// Metadata + per-file snapshot cache loaded from an existing `graph.db` for incremental scans.
+/// Metadata + per-file registry rows loaded from an existing `graph.db`.
 #[derive(Debug, Default)]
-pub struct StoredSnapshotCache {
+pub struct StoredFileRegistry {
     pub metadata: FxHashMap<String, String>,
-    pub files: FxHashMap<String, SnapshotRegistryEntry>,
+    pub files: FxHashMap<String, FileRegistryEntry>,
 }
 
 /// Preserved `intents` table row carried across atomic full/incremental DB swaps.
@@ -88,13 +92,13 @@ struct PreservedIntentRow {
     analyzed_at_utc: Option<String>,
 }
 
-/// Atomic bulk writer and snapshot cache loader backed by v7-compatible SQLite tables.
+/// Atomic bulk writer and file-registry loader backed by v7-compatible SQLite tables.
 pub struct IndexedGraphWriter;
 
 impl IndexedGraphWriter {
-    /// Loads `metadata` and `file_registry` (including `snapshot_json`) from `db_path`.
-    /// Returns `Ok(None)` when `db_path` does not exist or cannot provide a v7+ snapshot table.
-    pub fn load_snapshot_cache(db_path: &Path) -> Result<Option<StoredSnapshotCache>> {
+    /// Loads `metadata` and `file_registry` metadata rows from `db_path`.
+    /// Returns `Ok(None)` when `db_path` does not exist or cannot provide a v7+ table.
+    pub fn load_file_registry(db_path: &Path) -> Result<Option<StoredFileRegistry>> {
         if !db_path.exists() {
             return Ok(None);
         }
@@ -110,7 +114,7 @@ impl IndexedGraphWriter {
             return Ok(None);
         }
 
-        let mut cache = StoredSnapshotCache::default();
+        let mut cache = StoredFileRegistry::default();
         if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM metadata")
             && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         {
@@ -120,17 +124,16 @@ impl IndexedGraphWriter {
         }
 
         let mut stmt = conn.prepare(
-            "SELECT relative_path, content_hash, last_modified_utc, size_bytes, project_path, snapshot_json \
+            "SELECT relative_path, content_hash, last_modified_utc, size_bytes, project_path \
              FROM file_registry",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(SnapshotRegistryEntry {
+            Ok(FileRegistryEntry {
                 relative_path: r.get(0)?,
                 content_hash: r.get(1)?,
                 last_modified_utc: r.get(2)?,
                 size_bytes: r.get(3)?,
                 project_path: r.get(4)?,
-                snapshot_json: r.get(5)?,
             })
         })?;
         for row in rows {
@@ -140,14 +143,14 @@ impl IndexedGraphWriter {
         Ok(Some(cache))
     }
 
-    /// Atomically writes compacted `nodes`, `edges`, `file_registry` (with snapshots), and
-    /// `metadata` entries to `output_db` using a sibling temp database and safe `.bak` swap.
+    /// Atomically writes compacted `nodes`, `edges`, `file_registry`, and `metadata` entries
+    /// to `output_db` using a sibling temp database and safe `.bak` swap.
     pub fn write_atomic(
         output_db: &Path,
         workspace_root: &Path,
         nodes: &[IndexedNodeRecord<'_>],
         edges: &[IndexedEdgeRecord],
-        file_registry: &[SnapshotRegistryEntry],
+        file_registry: &[FileRegistryEntry],
         extra_metadata: &[(&str, &str)],
         preserve_intents: bool,
     ) -> Result<WriteStats> {
@@ -223,12 +226,12 @@ fn write_into_connection(
     workspace_root: &Path,
     nodes: &[IndexedNodeRecord<'_>],
     edges: &[IndexedEdgeRecord],
-    file_registry: &[SnapshotRegistryEntry],
+    file_registry: &[FileRegistryEntry],
     extra_metadata: &[(&str, &str)],
     preserved_intents: &[PreservedIntentRow],
 ) -> Result<WriteStats> {
     conn.execute_batch(
-        "PRAGMA page_size = 16384;\n\
+        "PRAGMA page_size = 4096;\n\
          PRAGMA journal_mode = OFF;\n\
          PRAGMA synchronous = OFF;\n\
          PRAGMA locking_mode = EXCLUSIVE;\n\
@@ -308,8 +311,8 @@ fn write_into_connection(
     if !file_registry.is_empty() {
         let mut stmt_reg = tx.prepare_cached(
             "INSERT OR REPLACE INTO file_registry \
-             (relative_path, content_hash, last_modified_utc, size_bytes, project_path, snapshot_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (relative_path, content_hash, last_modified_utc, size_bytes, project_path) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for entry in file_registry {
             stmt_reg.execute(params![
@@ -318,7 +321,6 @@ fn write_into_connection(
                 entry.last_modified_utc.as_str(),
                 entry.size_bytes,
                 entry.project_path.as_str(),
-                entry.snapshot_json.as_deref(),
             ])?;
         }
     }
@@ -360,6 +362,10 @@ fn write_into_connection(
         let root_str = workspace_root.to_string_lossy();
         stmt_meta.execute(params!["workspace_root", root_str.as_ref()])?;
         stmt_meta.execute(params![META_FTS_MODE_KEY, META_FTS_MODE_CONTENTLESS_NID])?;
+        let cached_taxonomy = build_cached_taxonomy(nodes, edges);
+        if let Ok(tax_json) = serde_json::to_string(&cached_taxonomy) {
+            stmt_meta.execute(params![META_TAXONOMY_KEY, tax_json.as_str()])?;
+        }
         for &(k, v) in extra_metadata {
             stmt_meta.execute(params![k, v])?;
         }
@@ -411,7 +417,7 @@ fn is_fts_indexed_kind(kind: NodeKind) -> bool {
 
 fn read_matching_intents(
     db_path: &Path,
-    file_registry: &[SnapshotRegistryEntry],
+    file_registry: &[FileRegistryEntry],
 ) -> Vec<PreservedIntentRow> {
     let valid: FxHashSet<(&str, &str)> = file_registry
         .iter()
@@ -517,6 +523,228 @@ fn online_backup_replace(src_path: &Path, dst_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Extracts top-level JSON object keys into `out` without allocating a full `serde_json::Value`
+/// tree (and allocating zero `String`s once a key has already been observed).
+pub(crate) fn collect_json_object_keys(json: &str, out: &mut BTreeSet<String>) {
+    let bytes = json.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= len || bytes[i] != b'{' {
+        return;
+    }
+    i += 1;
+
+    let mut depth: usize = 1;
+    let mut expect_key = true;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' {
+            let start = i + 1;
+            i += 1;
+            let mut has_escape = false;
+            while i < len {
+                match bytes[i] {
+                    b'\\' => {
+                        has_escape = true;
+                        i += 2;
+                    }
+                    b'"' => break,
+                    _ => i += 1,
+                }
+            }
+            if i >= len {
+                return;
+            }
+            let end = i;
+            i += 1;
+
+            if depth == 1 && expect_key {
+                while i < len && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < len && bytes[i] == b':' {
+                    i += 1;
+                    expect_key = false;
+                    let key_raw = &json[start..end];
+                    if !has_escape {
+                        if !key_raw.is_empty() && !out.contains(key_raw) {
+                            out.insert(key_raw.to_owned());
+                        }
+                    } else if let Ok(unescaped) =
+                        serde_json::from_str::<String>(&json[start - 1..=end])
+                        && !unescaped.is_empty()
+                        && !out.contains(unescaped.as_str())
+                    {
+                        out.insert(unescaped);
+                    }
+                }
+            }
+            continue;
+        }
+
+        match b {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return;
+                }
+            }
+            b',' if depth == 1 => expect_key = true,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn build_cached_taxonomy(nodes: &[IndexedNodeRecord<'_>], edges: &[IndexedEdgeRecord]) -> Taxonomy {
+    let mut node_counts = [0u64; NodeKind::SLOT_COUNT];
+    let mut has_name = [false; NodeKind::SLOT_COUNT];
+    let mut has_path = [false; NodeKind::SLOT_COUNT];
+    let mut has_file_path = [false; NodeKind::SLOT_COUNT];
+    let mut node_props: [BTreeSet<String>; NodeKind::SLOT_COUNT] =
+        std::array::from_fn(|_| BTreeSet::new());
+    let mut is_contiguous_1_based = true;
+
+    for (idx, node) in nodes.iter().enumerate() {
+        if node.nid != (idx as i64) + 1 {
+            is_contiguous_1_based = false;
+        }
+        let slot = node.kind.slot_index();
+        node_counts[slot] += 1;
+        if !node.name.is_empty() {
+            has_name[slot] = true;
+        }
+        if node.path.is_some() {
+            has_path[slot] = true;
+        }
+        if node.file_path.is_some() {
+            has_file_path[slot] = true;
+        }
+        if !node.properties_json.is_empty() && node.properties_json != "{}" {
+            collect_json_object_keys(&node.properties_json, &mut node_props[slot]);
+        }
+    }
+
+    let mut node_kinds = Vec::new();
+    for (slot, &count) in node_counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let kind_id = slot as i32;
+        let kind_label = NodeKind::from_id(kind_id)
+            .map(|k| k.label().to_owned())
+            .unwrap_or_else(|| kind_id.to_string());
+        let props = &mut node_props[slot];
+        props.insert("id".to_owned());
+        if has_name[slot] {
+            props.insert("name".to_owned());
+        }
+        if has_path[slot] {
+            props.insert("path".to_owned());
+        }
+        if has_file_path[slot] {
+            props.insert("file_path".to_owned());
+        }
+        let sample_properties: Vec<String> = std::mem::take(props).into_iter().collect();
+        node_kinds.push(NodeKindStats {
+            kind: kind_label,
+            kind_id,
+            count,
+            sample_properties,
+        });
+    }
+    node_kinds.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.kind_id.cmp(&b.kind_id)));
+
+    let sparse_nid_kind: Option<FxHashMap<i64, NodeKind>> = if is_contiguous_1_based {
+        None
+    } else {
+        Some(nodes.iter().map(|n| (n.nid, n.kind)).collect())
+    };
+    let resolve_kind = |nid: i64| -> Option<NodeKind> {
+        if let Some(ref map) = sparse_nid_kind {
+            map.get(&nid).copied()
+        } else if nid >= 1 {
+            nodes.get((nid - 1) as usize).map(|n| n.kind)
+        } else {
+            None
+        }
+    };
+
+    let mut rel_counts: FxHashMap<i32, u64> = FxHashMap::default();
+    let mut triple_counts: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
+    let mut rel_props: BTreeSet<String> = BTreeSet::new();
+
+    for edge in edges {
+        let rel_id = edge.kind.id();
+        *rel_counts.entry(rel_id).or_insert(0) += 1;
+        if let (Some(from_k), Some(to_k)) = (resolve_kind(edge.from_nid), resolve_kind(edge.to_nid))
+        {
+            *triple_counts
+                .entry((from_k.id(), rel_id, to_k.id()))
+                .or_insert(0) += 1;
+        }
+        if let Some(json) = edge.properties_json.as_deref()
+            && !json.is_empty()
+            && json != "{}"
+        {
+            collect_json_object_keys(json, &mut rel_props);
+        }
+    }
+
+    let mut relationship_kinds: Vec<RelationshipKindStats> = rel_counts
+        .into_iter()
+        .map(|(kind_id, count)| {
+            let kind = RelationshipKind::from_id(kind_id)
+                .map(|k| k.label().to_owned())
+                .unwrap_or_else(|| kind_id.to_string());
+            RelationshipKindStats {
+                kind,
+                kind_id,
+                count,
+            }
+        })
+        .collect();
+    relationship_kinds.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.kind_id.cmp(&b.kind_id)));
+
+    let mut triples: Vec<TaxonomyTriple> = triple_counts
+        .into_iter()
+        .map(|((from_id, rel_id, to_id), count)| TaxonomyTriple {
+            from_kind: NodeKind::from_id(from_id)
+                .map(|k| k.label().to_owned())
+                .unwrap_or_else(|| from_id.to_string()),
+            relationship: RelationshipKind::from_id(rel_id)
+                .map(|k| k.label().to_owned())
+                .unwrap_or_else(|| rel_id.to_string()),
+            to_kind: NodeKind::from_id(to_id)
+                .map(|k| k.label().to_owned())
+                .unwrap_or_else(|| to_id.to_string()),
+            count,
+        })
+        .collect();
+    triples.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.from_kind.cmp(&b.from_kind))
+            .then_with(|| a.relationship.cmp(&b.relationship))
+            .then_with(|| a.to_kind.cmp(&b.to_kind))
+    });
+
+    Taxonomy {
+        total_nodes: nodes.len() as u64,
+        total_edges: edges.len() as u64,
+        node_kinds,
+        relationship_kinds,
+        triples,
+        relationship_properties: rel_props.into_iter().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,6 +807,77 @@ mod tests {
             .expect("read v2");
         assert_eq!(name_after, "v2");
         drop(verify);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collect_json_object_keys_extracts_only_top_level_keys() {
+        let mut keys = BTreeSet::new();
+        collect_json_object_keys(
+            r#"{"a": 1, "b": {"inner": "x:y", "deep": [1, {"z": 2}]}, "c": "hello, \"world\": \\", "d\"e": true}"#,
+            &mut keys,
+        );
+        let list: Vec<&str> = keys.iter().map(String::as_str).collect();
+        assert_eq!(list, vec!["a", "b", "c", "d\"e"]);
+    }
+
+    #[test]
+    fn write_atomic_persists_complete_taxonomy_across_all_rows_and_edge_props() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce_writer_v2_tax_cache_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("graph.db");
+        let _ = std::fs::remove_file(&db_path);
+
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "fn:1",
+                kind: NodeKind::Function,
+                name: "a",
+                path: Some("src/a.rs"),
+                file_path: Some("src/a.rs"),
+                properties_json: r#"{"loc":10,"start_line":1,"end_line":10}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "fn:2",
+                kind: NodeKind::Function,
+                name: "b",
+                path: Some("src/a.rs"),
+                file_path: Some("src/a.rs"),
+                properties_json: r#"{"is_async":true,"attributes":"inline"}"#.to_owned(),
+            },
+        ];
+        let edges = vec![IndexedEdgeRecord {
+            from_nid: 1,
+            to_nid: 2,
+            kind: RelationshipKind::Calls,
+            properties_json: Some(r#"{"line":4,"is_dynamic":false}"#.to_owned()),
+        }];
+
+        IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+            .expect("write");
+
+        let store = crate::GraphStore::open_read_only(&db_path).expect("open");
+        let tax = store.get_taxonomy().expect("taxonomy");
+        assert_eq!(tax.total_nodes, 2);
+        assert_eq!(tax.total_edges, 1);
+        let fn_stats = tax
+            .node_kinds
+            .iter()
+            .find(|k| k.kind == "Function")
+            .expect("Function kind");
+        assert!(fn_stats.sample_properties.contains(&"is_async".to_owned()));
+        assert!(fn_stats.sample_properties.contains(&"attributes".to_owned()));
+        assert!(fn_stats.sample_properties.contains(&"loc".to_owned()));
+        assert_eq!(tax.relationship_properties, vec!["is_dynamic", "line"]);
+        assert_eq!(tax.triples.len(), 1);
+        assert_eq!(tax.triples[0].relationship, "CALLS");
+
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

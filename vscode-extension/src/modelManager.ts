@@ -31,8 +31,8 @@ export function getModelStatus(workspaceRoot?: string): ModelStatus {
     }
   }
 
-  // 2. Default user profile cache: ~/.codeexplorer/models/ce-intent-v2-q4_k_m.gguf
-  const defaultDir = path.join(os.homedir(), '.codeexplorer', 'models');
+  // 2. Default user profile cache: ~/.ce/models/ce-intent-v2-q4_k_m.gguf
+  const defaultDir = path.join(os.homedir(), '.ce', 'models');
   const defaultPath = path.join(defaultDir, MODEL_FILE_NAME);
   if (fs.existsSync(defaultPath)) {
     try {

@@ -164,7 +164,7 @@ description: >
   Core analysis engines, classifiers, and convention algorithms must not contain hardcoded
   company/customer domain literals.
 remediation: >
-  Move customer or workspace-specific tokens into .codeexplorer/conventions.json or resolve them
+  Move customer or workspace-specific tokens into .ce/conventions.json or resolve them
   dynamically from graph metadata.
 target: "{lit.value}"
 message: "Illegal hardcoded customer/domain literal in core algorithm: {lit.value}"

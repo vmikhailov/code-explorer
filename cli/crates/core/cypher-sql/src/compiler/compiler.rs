@@ -366,6 +366,43 @@ impl<'a> Compiler<'a> {
             return Ok(());
         }
 
+        // Fast path: anonymous directed single-hop `MATCH ()-[r]->()` or `MATCH ()-[r:TYPE]->()`
+        // queries `edges` directly without joining two unconstrained `nodes` aliases.
+        if self.from_table.is_empty()
+            && !is_optional
+            && path.chain.len() == 1
+            && path.path_variable.is_empty()
+            && !path.is_shortest_path
+            && !path.is_all_shortest_paths
+            && path.head.variable.is_empty()
+            && path.head.labels.is_empty()
+            && path.head.properties.is_empty()
+        {
+            let elem = &path.chain[0];
+            let rel = &elem.relationship;
+            let tgt = &elem.target;
+            if tgt.variable.is_empty()
+                && tgt.labels.is_empty()
+                && tgt.properties.is_empty()
+                && rel.min_hops.is_none()
+                && rel.max_hops.is_none()
+                && rel.direction != Direction::Undirected
+            {
+                let rel_var = if rel.variable.is_empty() {
+                    self.var_index += 1;
+                    format!("_r{}", self.var_index)
+                } else {
+                    rel.variable.to_string()
+                };
+                let esc_rel = self.escape_var(&rel_var).into_owned();
+                self.from_table = self.schema.edges_table.to_string();
+                self.from_alias = esc_rel.clone();
+                self.declared_rels.insert(rel_var);
+                self.add_rel_filters_to_conditions(rel, &esc_rel, main_where_conditions);
+                return Ok(());
+            }
+        }
+
         if !self.is_path_anchored(path) {
             self.bind_head_node(
                 &path.head,
@@ -1098,7 +1135,9 @@ impl<'a> Compiler<'a> {
                     if self.has_aggregation(&item.expression) {
                         continue;
                     }
-                    if let Expr::Identifier(ref name) = item.expression {
+                    if let Some(kind_col) = self.try_indexable_kind_group_key(&item.expression) {
+                        group_by_columns.push(kind_col);
+                    } else if let Expr::Identifier(ref name) = item.expression {
                         if self.declared_nodes.contains(name.as_ref()) {
                             group_by_columns.push(self.get_node_id_sql(name));
                         } else if self.declared_rels.contains(name.as_ref()) {
@@ -1363,7 +1402,9 @@ impl<'a> Compiler<'a> {
             {
                 continue;
             }
-            if let Expr::Identifier(ref name) = item.expression {
+            if let Some(kind_col) = self.try_indexable_kind_group_key(&item.expression) {
+                group_by_columns.push(kind_col);
+            } else if let Expr::Identifier(ref name) = item.expression {
                 if self.declared_nodes.contains(name.as_ref()) {
                     group_by_columns.push(self.get_node_id_sql(name));
                 } else if self.declared_rels.contains(name.as_ref()) {
@@ -1400,6 +1441,53 @@ impl<'a> Compiler<'a> {
                 }
             }
         }
+    }
+
+    /// When a `GROUP BY` key is a bijective decode of an indexed integer `kind` column
+    /// (`labels(n)[0]`, `head(labels(n))`, or `type(r)`), returns the raw `kind` column
+    /// expression so SQLite can use covering `idx_nodes_kind` / `idx_edges_kind_from_to`.
+    fn try_indexable_kind_group_key(&self, expr: &Expr<'_>) -> Option<String> {
+        let Expr::FunctionCall { name, args, .. } = expr else {
+            return None;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower == "type" && args.len() == 1 {
+            if let Expr::Identifier(ref rel_var) = args[0]
+                && self.declared_rels.contains(rel_var.as_ref())
+            {
+                return Some(format!(
+                    "{}.{}",
+                    self.escape_var(rel_var),
+                    self.schema.edge_kind_col
+                ));
+            }
+            return None;
+        }
+        let inner_labels = if lower == "item_at" && args.len() == 2 {
+            let is_zero = matches!(
+                &args[1],
+                Expr::Literal(lit)
+                    if lit.kind == LiteralKind::Number && lit.is_integer && lit.num_val == 0.0
+            );
+            if is_zero { Some(&args[0]) } else { None }
+        } else if lower == "head" && args.len() == 1 {
+            Some(&args[0])
+        } else {
+            None
+        };
+        if let Some(Expr::FunctionCall {
+            name: inner_name,
+            args: inner_args,
+            ..
+        }) = inner_labels
+            && inner_name.eq_ignore_ascii_case("labels")
+            && inner_args.len() == 1
+            && let Expr::Identifier(ref node_var) = inner_args[0]
+            && self.declared_nodes.contains(node_var.as_ref())
+        {
+            return Some(self.get_node_kind_sql(node_var));
+        }
+        None
     }
 
     fn format_default_column_alias(expr: &Expr<'_>) -> Option<String> {

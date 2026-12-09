@@ -704,7 +704,7 @@ export class GraphPanel {
   }
 
   private orbitConfigPath(): string {
-    return path.join(this.workspaceRoot, '.codeexplorer', 'orbits.json');
+    return path.join(this.workspaceRoot, '.ce', 'orbits.json');
   }
 
   private async handleOpenFile(filePath: string, lineStart?: number, lineEnd?: number) {

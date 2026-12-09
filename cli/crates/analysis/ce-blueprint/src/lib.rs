@@ -8,7 +8,7 @@
 //!    and strict module DAG acyclicity.
 //! 3. **Dump** ([`dump_blueprint_structure`]): materializes compiler-enforced target workspace
 //!    manifests, auto-generated SIG architectural boundary & anti-leak gates, `BLUEPRINT_MAP.md`,
-//!    and `.codeexplorer/blueprint.yaml`.
+//!    and `.ce/blueprint.yaml`.
 //! 4. **Follow** ([`blueprint_status`], [`next_work_unit`], [`verify_blueprint`]): drives the
 //!    agent unit-by-unit and blocks completion when concepts are bypassed (e.g. dead UAST stub),
 //!    public contracts/parameters/lineage drift, functions collapse into stubs, or abstractions leak.

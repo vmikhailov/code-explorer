@@ -186,7 +186,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (!workspaceRoot || !serverTransport || !engineSupervisor) return;
     const hasCe = serverTransport.hasWorkspace(workspaceRoot);
     if (!hasCe) {
-      outputChannel.appendLine(`[CodeExplorer] No .codeexplorer directory found in: ${workspaceRoot}`);
+      outputChannel.appendLine(`[CodeExplorer] No .ce directory found in: ${workspaceRoot}`);
       if (context.workspaceState.get<boolean>(STATE_KEY_INIT_DISMISSED)) {
         return;
       }

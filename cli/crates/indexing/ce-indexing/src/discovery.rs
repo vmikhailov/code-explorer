@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use ce_ontology::{ArtifactRole, GitSettingsProps};
 use ce_parser_sdk::ParserRegistry;
-use ce_storage::StoredSnapshotCache;
+use ce_storage::StoredFileRegistry;
 use ignore::WalkBuilder;
 use rustc_hash::FxHashMap;
 
@@ -53,7 +53,7 @@ pub struct DiscoveryResult {
 pub fn discover_workspace(
     options: &IndexOptions,
     parsers: &ParserRegistry,
-    cache: Option<&StoredSnapshotCache>,
+    cache: Option<&StoredFileRegistry>,
 ) -> IndexResult<DiscoveryResult> {
     let root = &options.workspace_root;
     if !root.is_dir() {

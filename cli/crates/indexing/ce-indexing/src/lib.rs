@@ -9,9 +9,8 @@
 //!   persistence.
 //! - Uses opaque [`graph::NodeIdx`] handles (`O(1)` ID rename, zero edge rewriting, direct SQLite
 //!   `nid` compaction).
-//! - Caches versioned per-file [`snapshot::FileSnapshot`] & [`snapshot::ManifestSnapshot`] entries
-//!   in `file_registry` with decoupled Layer 3 (`content_hash`) vs Layer 4 (`layer4_context_hash`)
-//!   invalidation, followed by full in-memory Layer 5 execution (`incremental == clean full scan`).
+//! - Tracks lightweight per-file `(size_bytes, mtime_utc, content_hash)` metadata in `file_registry`
+//!   for instant zero-change no-op detection, parsing freshly in parallel whenever files change.
 
 mod ce_bridge;
 pub mod discovery;
@@ -34,7 +33,7 @@ pub use error::{IndexError, IndexResult};
 pub use graph::{EdgeIdx, GraphEdge, NodeIdx, WorkGraph};
 pub use options::{
     IndexOptions, IndexStats, PassTelemetry, ProgressSink, ScanProfile, format_thousands,
-    is_default_ignored_dir,
+    is_default_ignored_dir, log_tags,
 };
 pub use ownership::{OwnershipIndex, ResolvedProject};
 pub use passes::{GraphPass, PassContext, PassStats};
@@ -44,7 +43,7 @@ pub use semantics::{
     ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,
     SemanticsRegistry, SEMANTICS_VERSION,
 };
-pub use snapshot::{FileSnapshot, ManifestSnapshot, SNAPSHOT_FORMAT_VERSION};
+pub use snapshot::{FileSnapshot, ManifestSnapshot};
 
 /// High-level facade orchestrating the v2 UAST indexing pipeline.
 pub struct IndexerV2<'a> {

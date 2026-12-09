@@ -1,8 +1,8 @@
-//! Workspace and `.ce/graph.db` (with `.codeexplorer/graph.db` fallback) path resolution.
+//! Workspace and `.ce/graph.db` path resolution.
 
 use std::path::{Path, PathBuf};
 
-pub use ce_storage::{CE_DIR, GRAPH_DB_FILE, LEGACY_CE_DIR};
+pub use ce_storage::{CE_DIR, GRAPH_DB_FILE};
 
 #[derive(Debug, Clone)]
 pub struct WorkspacePaths {
@@ -68,7 +68,7 @@ pub fn resolve_workspace(
     }
 
     Err(format!(
-        "No .ce/graph.db or .codeexplorer/graph.db found at or above '{}'",
+        "No .ce/graph.db found at or above '{}'",
         start.display()
     ))
 }
@@ -87,7 +87,7 @@ fn infer_workspace_root_from_db(db_path: &Path) -> Option<PathBuf> {
     let parent = db_path.parent()?;
     if parent
         .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case(CE_DIR) || n.eq_ignore_ascii_case(LEGACY_CE_DIR))
+        .is_some_and(|n| n.eq_ignore_ascii_case(CE_DIR))
     {
         return parent.parent().map(Path::to_path_buf);
     }
@@ -123,14 +123,12 @@ fn find_upward(start: &Path) -> Option<WorkspacePaths> {
     };
 
     loop {
-        for dir_name in [CE_DIR, LEGACY_CE_DIR] {
-            let candidate = cur.join(dir_name).join(GRAPH_DB_FILE);
-            if candidate.is_file() {
-                return Some(WorkspacePaths {
-                    root: cur,
-                    db_path: candidate,
-                });
-            }
+        let candidate = cur.join(CE_DIR).join(GRAPH_DB_FILE);
+        if candidate.is_file() {
+            return Some(WorkspacePaths {
+                root: cur,
+                db_path: candidate,
+            });
         }
         if !cur.pop() {
             return None;

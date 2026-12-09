@@ -26,9 +26,9 @@ export interface KeyValueMemento {
 /**
  * Two-tier view state persistence:
  * 1. Local auto-save in VS Code workspaceState (0 Git noise).
- * 2. Explicit team-shared view saved to .codeexplorer/views/<diagramId>.json.
+ * 2. Explicit team-shared view saved to .ce/views/<diagramId>.json.
  */
-const SHARED_VIEWS_ROOT_DIR = '.codeexplorer';
+const SHARED_VIEWS_ROOT_DIR = '.ce';
 const SHARED_VIEWS_SUBDIR = 'views';
 const UTF8_ENCODING = 'utf8';
 

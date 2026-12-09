@@ -40,6 +40,18 @@ impl OntologyLayer {
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
+
+    /// Canonical YAML grouping key for compact taxonomy output.
+    #[inline]
+    pub const fn taxonomy_key(self) -> &'static str {
+        match self {
+            Self::L1 => "L1_physical",
+            Self::L2 => "L2_boundaries",
+            Self::L3 => "L3_syntactic",
+            Self::L4 => "L4_semantic",
+            Self::L5 => "L5_logical",
+        }
+    }
 }
 
 impl NodeKind {

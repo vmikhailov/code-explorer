@@ -68,7 +68,7 @@
     "onStartupFinished",
     "onView:codeExplorerView",
     "onView:codeExplorerInspectorView",
-    "workspaceContains:.codeexplorer/graph.db",
+    "workspaceContains:.ce/graph.db",
     "onWebviewPanel:codeExplorerGraph.semantic",
     "onWebviewPanel:codeExplorerGraph.contexts",
     "onWebviewPanel:codeExplorerGraph.layers",

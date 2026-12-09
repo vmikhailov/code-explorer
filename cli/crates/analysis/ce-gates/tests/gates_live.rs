@@ -14,8 +14,8 @@ fn resolve_monorepo_root() -> std::path::PathBuf {
 fn execute_real_workspace_gates_against_live_graph_db() {
     let ws_buf = resolve_monorepo_root();
     let ws = ws_buf.as_path();
-    let db_path = ws.join(".codeexplorer").join("graph.db");
-    if !db_path.is_file() || !ws.join(".codeexplorer").join("gates").is_dir() {
+    let db_path = ws.join(".ce").join("graph.db");
+    if !db_path.is_file() || !ws.join(".ce").join("gates").is_dir() {
         eprintln!("Skipping live gates test: real workspace or graph.db not present.");
         return;
     }

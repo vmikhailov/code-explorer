@@ -126,7 +126,7 @@ fn stdio_loop_handles_multiple_lines() {
 #[test]
 fn live_mcp_dispatcher_smoke_against_code_explorer_repo() {
     let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    if !ws.join(".codeexplorer").join("graph.db").is_file() {
+    if !ws.join(".ce").join("graph.db").is_file() {
         return;
     }
 
