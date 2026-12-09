@@ -447,6 +447,9 @@ fn canonicalize_l4_node(ctx: &SemanticFileContext<'_>, node: &mut GraphNode) {
         NodeData::Cache(_) => Some(ids::cache_id(&node.name)),
         NodeData::Endpoint(p) => {
             let norm = ids::normalize_route("", &p.route);
+            if p.protocol.is_rest() {
+                node.name = format!("{}:{norm}", p.http_method.as_str());
+            }
             Some(ids::endpoint_id(ctx.project_key, p.http_method.as_str(), &norm))
         }
         NodeData::EntryPoint(p) => Some(ids::entrypoint_id(ctx.project_key, &p.kind, &node.name)),

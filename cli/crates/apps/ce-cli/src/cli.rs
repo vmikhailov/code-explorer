@@ -580,6 +580,9 @@ pub enum Command {
     Context {
         /// Task symptom, feature description, or domain keywords
         query: String,
+        /// Path to workspace directory
+        #[arg(long, short = 'd')]
+        dir: Option<PathBuf>,
         /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
         #[arg(long, alias = "db-path")]
         db: Option<PathBuf>,

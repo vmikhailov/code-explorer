@@ -697,5 +697,26 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
+        DeclarativeExtension {
+            id: "di-container-python",
+            name: "Dependency Injector & Dishka",
+            supported_patterns: &["dependency_injector*", "dishka*"],
+            is_built_in: false,
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "python-test",
+            name: "Python Test Frameworks (Pytest / Unittest / Hypothesis)",
+            supported_patterns: &[
+                "pytest",
+                "pytest-*",
+                "pytest_*",
+                "unittest",
+                "unittest2",
+                "hypothesis",
+            ],
+            is_built_in: true,
+            ..DeclarativeExtension::EMPTY
+        },
     ]
 }

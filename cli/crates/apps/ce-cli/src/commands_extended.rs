@@ -13,16 +13,10 @@ use crate::cli::OutputFormat;
 
 fn invoke_mcp_tool(
     tool_name: &str,
-    mut args: Map<String, Value>,
+    args: Map<String, Value>,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
-    if let Some(d) = dir {
-        args.insert(
-            "workspacePath".into(),
-            Value::String(d.to_string_lossy().into_owned()),
-        );
-    }
     let dispatcher = CodeExplorerDispatcher::new(
         dir.map(Path::to_path_buf),
         db.map(Path::to_path_buf),

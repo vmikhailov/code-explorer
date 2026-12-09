@@ -724,5 +724,41 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
+        DeclarativeExtension {
+            id: "go-kit-kratos",
+            name: "Go-Kit & Go-Kratos",
+            supported_patterns: &[
+                "github.com/go-kit/kit*",
+                "github.com/go-kratos/kratos*",
+            ],
+            is_built_in: false,
+            http_route_rules: &[HttpRouteRule {
+                methods: &["Handle", "GET", "POST", "PUT", "DELETE", "PATCH", "Route"],
+                receiver_hints: &["srv", "server", "router", "r"],
+                route_arg_index: 0,
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "otel-prometheus-go",
+            name: "OpenTelemetry & Prometheus (Go)",
+            supported_patterns: &[
+                "go.opentelemetry.io/otel*",
+                "github.com/prometheus/client_golang*",
+            ],
+            is_built_in: false,
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "go-test",
+            name: "Go Test Frameworks (Testify / Ginkgo / Gomega)",
+            supported_patterns: &[
+                "github.com/stretchr/testify*",
+                "github.com/onsi/ginkgo*",
+                "github.com/onsi/gomega*",
+            ],
+            is_built_in: false,
+            ..DeclarativeExtension::EMPTY
+        },
     ]
 }

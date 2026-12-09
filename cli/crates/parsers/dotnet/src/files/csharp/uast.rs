@@ -563,14 +563,6 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
             this_slice
         } else {
             node.child_by_field_name("name")
-                .or_else(|| {
-                    first_child_of_kind_id(node, k.variable_declaration)
-                        .and_then(|vd| first_child_of_kind_id(vd, k.variable_declarator))
-                        .and_then(|decl| {
-                            decl.child_by_field_name("name")
-                                .or_else(|| first_child_of_kind_id(decl, k.identifier))
-                        })
-                })
                 .map(ts_node_slice)
                 .unwrap_or(SourceSlice::EMPTY)
         };

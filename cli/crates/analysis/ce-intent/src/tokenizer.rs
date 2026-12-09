@@ -144,6 +144,21 @@ pub fn parse_task_query(task: &str) -> ParsedTaskQuery {
         }
     }
 
+    // Second-chance fallback: if every token in the query was a stop word (e.g. `"Add"`, `"Get"`, `"Create"`),
+    // keep the cleaned tokens so symbol lookup still matches methods/types with those names.
+    if raw_tokens.is_empty() && exact_identifiers.is_empty() {
+        for raw in task.split_whitespace() {
+            let clean = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            let lower = clean.to_ascii_lowercase();
+            if lower.len() >= 2 && seen_tokens.insert(lower.clone()) {
+                raw_tokens.push(lower);
+                if seen_exact.insert(clean.to_ascii_lowercase()) {
+                    exact_identifiers.push(clean.to_string());
+                }
+            }
+        }
+    }
+
     // Order keywords: longer/more specific tokens first, deterministic tie-break.
     raw_tokens.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     raw_tokens.truncate(16);

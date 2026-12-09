@@ -91,5 +91,23 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
+        DeclarativeExtension {
+            id: "spring-cloud-gateway",
+            name: "Spring Cloud Gateway",
+            supported_patterns: &["org.springframework.cloud.gateway.*"],
+            is_built_in: false,
+            http_route_rules: &[HttpRouteRule {
+                methods: &["path", "route"],
+                receiver_hints: &["routes", "builder", "r", "p"],
+                route_arg_index: 0,
+            }],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["uri"],
+                receiver_hints: &[],
+                url_arg_index: 0,
+                service_label: "gateway-upstream",
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
     ]
 }

@@ -746,6 +746,51 @@ impl<'a> Extractor<'a> {
     ) {
         let name = self.arena.slice_trimmed(name_slice, self.source);
         if name.is_empty() {
+            // Field declarations (e.g. C# `private readonly Foo bar;`, `int a, b;`) wrap one or
+            // more `VariableDeclaration` children inside `initializer` while keeping `MemberDecl.name` empty.
+            if let Some(init_id) = initializer {
+                let mut var_ids: Vec<NodeId> = Vec::new();
+                if let Some(init_node) = self.arena.get(init_id) {
+                    match &init_node.payload {
+                        NodePayload::VariableDeclaration { .. } => var_ids.push(init_id),
+                        NodePayload::SyntaxList { items, .. } => {
+                            for &cid in self.arena.children_of(*items) {
+                                if let Some(cn) = self.arena.get(cid)
+                                    && matches!(cn.payload, NodePayload::VariableDeclaration { .. })
+                                {
+                                    var_ids.push(cid);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for vid in var_ids {
+                    if let Some(vn) = self.arena.get(vid)
+                        && let NodePayload::VariableDeclaration {
+                            name: vname,
+                            modifiers: vmods,
+                            type_ref: vtr,
+                            initializer: vinit,
+                            ..
+                        } = vn.payload
+                    {
+                        let vspan = vn.span;
+                        self.extract_member(
+                            vspan,
+                            kind,
+                            vname,
+                            modifiers.union(vmods),
+                            type_ref.or(vtr),
+                            vinit,
+                            annotations,
+                            parent,
+                            enclosing_type,
+                            enclosing_is_test,
+                        );
+                    }
+                }
+            }
             return;
         }
         let qualified = self.qualify(enclosing_type, name);

@@ -428,10 +428,11 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         ),
         Command::Context {
             query,
+            dir,
             db,
             project,
             format,
-        } => cmd_context(&query, db.as_deref(), project.as_deref(), format),
+        } => cmd_context(&query, dir.as_deref(), db.as_deref(), project.as_deref(), format),
         Command::Mcp {
             workspace,
             db,
@@ -1012,11 +1013,12 @@ fn cmd_scan(
 
 fn cmd_context(
     query: &str,
+    dir: Option<&Path>,
     db: Option<&Path>,
     project: Option<&str>,
     format: OutputFormat,
 ) -> Result<ExitCode, String> {
-    let (paths, store) = open_store(db, None)?;
+    let (paths, store) = open_store(db, dir)?;
     let mut req = TaskContextRequest::new(query);
     req.workspace_root = Some(paths.root);
     if let Some(p) = project {
