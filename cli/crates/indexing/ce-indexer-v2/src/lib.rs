@@ -13,6 +13,7 @@
 //!   in `file_registry` with decoupled Layer 3 (`content_hash`) vs Layer 4 (`layer4_context_hash`)
 //!   invalidation, followed by full in-memory Layer 5 execution (`incremental == clean full scan`).
 
+mod ce_bridge;
 pub mod discovery;
 pub mod error;
 pub mod extract;

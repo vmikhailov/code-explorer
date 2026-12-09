@@ -4,7 +4,6 @@ use ce_ontology::{CacheProps, EdgeData, GraphNode, NodeData, RelationshipKind};
 
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
-use crate::semantics::LanguageSemanticProfile;
 
 pub struct CachesPass;
 
@@ -15,7 +14,6 @@ impl GraphPass for CachesPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        let profile = &LanguageSemanticProfile::EMPTY;
 
         let hits: Vec<(crate::graph::NodeIdx, String, RelationshipKind)> = ctx
             .scratch
@@ -23,6 +21,12 @@ impl GraphPass for CachesPass {
             .iter()
             .filter(|r| r.kind == RelationshipKind::Calls)
             .filter_map(|r| {
+                let lang = match ctx.graph.data(r.source) {
+                    NodeData::Function(fp) => fp.language.as_deref().unwrap_or(""),
+                    NodeData::Type(tp) => tp.language.as_deref().unwrap_or(""),
+                    _ => "",
+                };
+                let profile = ctx.semantics.profile_for_language(lang);
                 let rel = if profile
                     .cache_read_methods
                     .iter()

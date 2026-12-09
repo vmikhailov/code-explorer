@@ -208,6 +208,11 @@ impl SemanticsRegistry {
             .cloned()
             .unwrap_or_else(|| Arc::new(DefaultLanguageSemantics(id)))
     }
+
+    #[inline]
+    pub fn entries(&self) -> impl Iterator<Item = (ParserId, &Arc<dyn LanguageSemantics>)> {
+        self.by_id.iter().map(|(&id, sem)| (id, sem))
+    }
 }
 
 /// Builds the canonical Layer 1 `File` node for `ctx` (zero `tree-sitter`).

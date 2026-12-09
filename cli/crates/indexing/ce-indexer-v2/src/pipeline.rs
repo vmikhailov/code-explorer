@@ -60,13 +60,21 @@ pub fn execute_pipeline(
         Vec::with_capacity(discovery.files.len());
 
     // Phase 1 (Layer 1): Physical filesystem topology.
-    options.emit("[Layer 1    ] Building physical topology...");
+    options.emit("[Layer 1    ] Starting physical scan of directory topology...");
+    let l1_t = Instant::now();
     let l1 = layer1::build_layer1_topology(options, &discovery, &mut graph);
+    options.emit(&format!(
+        "[Layer 1    ] Physical topology scan complete in {}ms. Found {} files, {} folders.",
+        l1_t.elapsed().as_millis(),
+        discovery.files.len(),
+        discovery.folders.len(),
+    ));
 
     // Early stop if `--max-layer 1` — zero higher-layer nodes ever created.
     if options.max_layer >= OntologyLayer::L2 {
         // Phase 2 (Layer 2): Manifest UAST parsing & cross-manifest inheritance resolution.
-        options.emit("[Layer 2    ] Parsing project manifests and resolving ownership...");
+        options.emit("[Layer 2    ] Starting project boundary detection and dependency scan...");
+        let l2_t = Instant::now();
         let mut l2 = layer2::run_layer2_projects(
             options,
             &discovery,
@@ -76,11 +84,20 @@ pub fn execute_pipeline(
             &mut graph,
             &mut stats,
         );
+        options.emit(&format!(
+            "[Layer 2    ] Project detection scan complete in {}ms. Found {} projects.",
+            l2_t.elapsed().as_millis(),
+            l2.ownership.projects().len(),
+        ));
         all_registry_entries.extend(l2.manifest_registry_entries);
 
         // Phase 3 (+ Phase 4 when `max_layer >= L4`): Streaming file extraction & snapshot merge.
         if options.max_layer >= OntologyLayer::L3 {
-            options.emit("[Layer 3/4  ] Streaming file extraction via canonical UAST...");
+            options.emit("[Layer 3    ] Starting tree-sitter AST syntactic parsing pass...");
+            if options.max_layer >= OntologyLayer::L4 {
+                options.emit("[Layer 4    ] Starting semantic enrichment pass...");
+            }
+            let l3_t = Instant::now();
             let file_entries = layer3_4::run_layers_3_and_4(
                 options,
                 &discovery,
@@ -93,6 +110,11 @@ pub fn execute_pipeline(
                 &mut scratch,
                 &mut stats,
             );
+            options.emit(&format!(
+                "[Layer 3    ] Syntactic parsing pass complete in {}ms. Parsed {} files.",
+                l3_t.elapsed().as_millis(),
+                stats.files_parsed,
+            ));
             all_registry_entries.extend(file_entries);
         } else {
             // Still record non-manifest file metadata for fast change detection.
@@ -115,11 +137,21 @@ pub fn execute_pipeline(
         // Phase 5 (Layer 5): Explicit `GraphPass` DAG over indexed `WorkGraph` + `AnalysisScratch`.
         if options.max_layer >= OntologyLayer::L5 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
+            options.emit("[Layer 5    ] Starting Layer 5 (Late Binding, Cross-References & Post-Indexing Analysis)...");
             options.emit(&format!(
-                "[Layer 5    ] Running GraphPass DAG ({} unresolved refs, {} local project deps)...",
-                stats.unresolved_refs_total, l2.local_dep_edges
+                "[Layer 5    ] Uploading {} local project dependency relationships...",
+                l2.local_dep_edges
             ));
+            options.emit(&format!(
+                "[Layer 5    ] Resolving {} global cross-references...",
+                stats.unresolved_refs_total
+            ));
+            let l5_t = Instant::now();
             run_layer5_passes(options, parsers, semantics, &mut graph, &mut scratch, &mut stats);
+            options.emit(&format!(
+                "[Layer 5    ] Late binding and post-indexing analysis pass complete in {}ms.",
+                l5_t.elapsed().as_millis()
+            ));
         }
     } else {
         for df in &discovery.files {
@@ -138,9 +170,22 @@ pub fn execute_pipeline(
     all_registry_entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
     // Phase 6: Drop `AnalysisScratch`, project `ScanProfile`, compact `NodeIdx -> nid`, atomic write.
-    options.emit("[Persist    ] Compacting WorkGraph and writing graph.db atomically...");
+    let db_t = Instant::now();
     persist_graph(options, &graph, scratch, &all_registry_entries, &mut stats)?;
+    options.emit(&format!(
+        "[Database   ] Bulk-flushed {} nodes and {} relationships in {}ms.",
+        stats.nodes_written,
+        stats.edges_written,
+        db_t.elapsed().as_millis()
+    ));
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
+    options.emit(&format!(
+        "[Indexer    ] Indexing process completed successfully in {}ms ({:.2}s)! Total Nodes: {}, Total Relationships: {}.",
+        stats.elapsed_ms,
+        stats.elapsed_ms as f64 / 1000.0,
+        stats.nodes_written,
+        stats.edges_written
+    ));
     Ok(stats)
 }
 

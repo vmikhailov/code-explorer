@@ -58,6 +58,15 @@ pub fn build_layer1_topology(
         EdgeData::None,
     );
 
+    if let Some(git_props) = discovery.git_settings.clone() {
+        let (git_idx, _) = graph.add_node_or_get(GraphNode::new(
+            ids::GIT_SETTINGS_ID,
+            "Git Settings",
+            NodeData::GitSettings(git_props),
+        ));
+        graph.add_edge(files_struct, git_idx, RelationshipKind::Contains, EdgeData::None);
+    }
+
     // Folders are sorted lexicographically so parents precede children.
     for rel_dir in &discovery.folders {
         let name = rel_dir.rsplit('/').next().unwrap_or(rel_dir);

@@ -222,6 +222,17 @@ impl EndpointProtocol {
     pub const fn is_rest(self) -> bool {
         matches!(self, Self::Rest)
     }
+
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "grpc" => Self::Grpc,
+            "graphql" => Self::GraphQl,
+            "ws" | "websocket" => Self::WebSocket,
+            "rpc" => Self::Rpc,
+            "message" => Self::Message,
+            _ => Self::Rest,
+        }
+    }
 }
 
 /// Discriminated union of strongly-typed properties for every concrete `NodeKind`.

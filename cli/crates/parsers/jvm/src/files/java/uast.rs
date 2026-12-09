@@ -1172,7 +1172,7 @@ fn lower_local_var_decl(arena: &mut UastArena, node: Node<'_>, source: &str) -> 
             .child_by_field_name("value")
             .map(|v| convert_node(arena, v, source));
         return arena.alloc(
-            span,
+            ts_node_span(vd),
             NodePayload::VariableDeclaration {
                 name,
                 modifiers,
@@ -1255,6 +1255,11 @@ fn lower_call_expr(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
         .or_else(|| first_child_of_kind_id(node, k.argument_list))
     {
         lower_argument_list(arena, arg_list, source, &mut args);
+    }
+    if nid == k.object_creation_expression
+        && let Some(body) = first_child_of_kind_id(node, k.class_body)
+    {
+        args.push(convert_node(arena, body, source));
     }
     let arguments = arena.push_children(&args);
 

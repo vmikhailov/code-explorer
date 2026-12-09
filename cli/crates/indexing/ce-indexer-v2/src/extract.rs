@@ -169,7 +169,12 @@ impl<'a> Extractor<'a> {
                     self.namespace_stack.pop();
                 }
             }
-            NodePayload::ImportDeclaration { source: imp, .. } => {
+            NodePayload::ImportDeclaration {
+                source: imp,
+                is_reexport,
+                specifiers,
+                ..
+            } => {
                 let target = self
                     .arena
                     .slice_trimmed(*imp, self.source)
@@ -184,6 +189,11 @@ impl<'a> Extractor<'a> {
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
                     });
+                }
+                if *is_reexport {
+                    for &spec in self.arena.children_of(*specifiers) {
+                        self.visit_top(spec, parent, enclosing_type, enclosing_is_test, depth + 1);
+                    }
                 }
             }
             NodePayload::TypeDeclaration {
@@ -296,6 +306,8 @@ impl<'a> Extractor<'a> {
                     *type_ref,
                     *initializer,
                     parent,
+                    enclosing_is_test,
+                    depth,
                 );
             }
             NodePayload::SqlStatement { operation, raw_sql } => {
@@ -512,6 +524,9 @@ impl<'a> Extractor<'a> {
     ) {
         let name = self.arena.slice_trimmed(name_slice, self.source);
         if name.is_empty() {
+            if let Some(b) = body {
+                self.visit_expr(b, parent, enclosing_is_test, depth + 1);
+            }
             return;
         }
         let recv_text = self.arena.slice_trimmed(receiver_slice, self.source);
@@ -813,6 +828,7 @@ impl<'a> Extractor<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_variable(
         &mut self,
         span: ce_uast::TextSpan,
@@ -821,6 +837,8 @@ impl<'a> Extractor<'a> {
         type_ref: Option<NodeId>,
         initializer: Option<NodeId>,
         enclosing: LocalNodeIdx,
+        enclosing_is_test: bool,
+        depth: usize,
     ) {
         let name = self.arena.slice_trimmed(name_slice, self.source);
         if name.is_empty() {
@@ -848,6 +866,37 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(init_id) = initializer {
+            if let Some(init_node) = self.arena.get(init_id)
+                && let NodePayload::FunctionDeclaration {
+                    kind,
+                    name: fn_name,
+                    receiver_type,
+                    modifiers: fn_mods,
+                    annotations,
+                    parameters,
+                    return_type,
+                    body,
+                } = &init_node.payload
+                && self.arena.slice_trimmed(*fn_name, self.source).is_empty()
+            {
+                let init_span = init_node.span;
+                self.extract_function(
+                    init_span,
+                    *kind,
+                    name_slice,
+                    *receiver_type,
+                    modifiers.union(*fn_mods),
+                    *annotations,
+                    *parameters,
+                    *return_type,
+                    *body,
+                    enclosing,
+                    None,
+                    enclosing_is_test,
+                    depth + 1,
+                );
+                return;
+            }
             if let Some(val) = self.eval_string_literal(init_id) {
                 if is_const || enclosing == FILE_LOCAL {
                     self.out.consts.push(ConstEntry {
@@ -885,6 +934,29 @@ impl<'a> Extractor<'a> {
         };
         let span = node.span;
         match &node.payload {
+            NodePayload::TypeDeclaration {
+                kind,
+                name,
+                modifiers,
+                annotations,
+                base_types,
+                members,
+                ..
+            } => {
+                self.extract_type(
+                    span,
+                    *kind,
+                    *name,
+                    *modifiers,
+                    *annotations,
+                    *base_types,
+                    *members,
+                    enclosing,
+                    None,
+                    enclosing_is_test,
+                    depth + 1,
+                );
+            }
             NodePayload::FunctionDeclaration {
                 kind,
                 name,
@@ -919,7 +991,16 @@ impl<'a> Extractor<'a> {
                 initializer,
                 ..
             } => {
-                self.extract_variable(span, *name, *modifiers, *type_ref, *initializer, enclosing);
+                self.extract_variable(
+                    span,
+                    *name,
+                    *modifiers,
+                    *type_ref,
+                    *initializer,
+                    enclosing,
+                    enclosing_is_test,
+                    depth,
+                );
             }
             NodePayload::SqlStatement { operation, raw_sql } => {
                 let raw = self.arena.slice_trimmed(*raw_sql, self.source);

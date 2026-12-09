@@ -601,7 +601,11 @@ fn lower_parameter_list(
     loop {
         let c = cursor.node();
         let cid = c.kind_id();
-        if c.is_named() && cid != k.comment {
+        if c.is_named()
+            && cid != k.comment
+            && cid != k.keyword_separator
+            && cid != k.positional_separator
+        {
             out.push(lower_parameter(arena, c, source, idx == 0));
             idx += 1;
         }
@@ -621,8 +625,19 @@ fn lower_parameter(
     let nid = node.kind_id();
     let span = ts_node_span(node);
 
+    let splat_node = if nid == k.typed_parameter {
+        first_child_of_kind_id(node, k.list_splat_pattern)
+            .or_else(|| first_child_of_kind_id(node, k.dictionary_splat_pattern))
+    } else {
+        None
+    };
+
     let name = if nid == k.identifier {
         ts_node_slice(node)
+    } else if let Some(sp) = splat_node {
+        first_child_of_kind_id(sp, k.identifier)
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY)
     } else {
         node.child_by_field_name("name")
             .or_else(|| first_child_of_kind_id(node, k.identifier))
@@ -633,9 +648,13 @@ fn lower_parameter(
 
     let passing_mode = if is_first && matches!(name_str, "self" | "cls") {
         ParameterPassingMode::Receiver
-    } else if nid == k.list_splat_pattern {
+    } else if nid == k.list_splat_pattern
+        || splat_node.is_some_and(|s| s.kind_id() == k.list_splat_pattern)
+    {
         ParameterPassingMode::VariadicArgs
-    } else if nid == k.dictionary_splat_pattern {
+    } else if nid == k.dictionary_splat_pattern
+        || splat_node.is_some_and(|s| s.kind_id() == k.dictionary_splat_pattern)
+    {
         ParameterPassingMode::VariadicKwargs
     } else {
         ParameterPassingMode::Value
@@ -1188,6 +1207,38 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
             .or_else(|| node.child_by_field_name("operators"))
             .map(ts_node_slice)
             .unwrap_or(SourceSlice::EMPTY);
+        if nid == k.comparison_operator && node.named_child_count() > 2 {
+            let mut acc: Option<NodeId> = None;
+            let mut cur_op = operator;
+            let mut cursor = node.walk();
+            if cursor.goto_first_child() {
+                loop {
+                    let c = cursor.node();
+                    if cursor.field_name() == Some("operators") {
+                        cur_op = ts_node_slice(c);
+                    } else if c.is_named() && c.kind_id() != k.comment {
+                        let cid = convert_node(arena, c, source, false);
+                        acc = Some(match acc {
+                            None => cid,
+                            Some(prev) => arena.alloc(
+                                span,
+                                NodePayload::BinaryExpression {
+                                    operator: cur_op,
+                                    left: Some(prev),
+                                    right: Some(cid),
+                                },
+                            ),
+                        });
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            if let Some(root_bin) = acc {
+                return root_bin;
+            }
+        }
         let left = node
             .child_by_field_name("left")
             .or_else(|| node.named_child(0))
@@ -1317,7 +1368,48 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
         return arena.alloc(span, NodePayload::KeyValueExpression { key, value });
     }
 
-    if nid == k.string || nid == k.concatenated_string {
+    if nid == k.concatenated_string {
+        let mut has_interp = false;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.kind_id() == k.string && first_child_of_kind_id(c, k.interpolation).is_some() {
+                    has_interp = true;
+                    break;
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        if has_interp {
+            let mut parts = Vec::new();
+            let mut part_cursor = node.walk();
+            if part_cursor.goto_first_child() {
+                loop {
+                    let c = part_cursor.node();
+                    if c.is_named() && c.kind_id() != k.comment {
+                        parts.push(convert_node(arena, c, source, false));
+                    }
+                    if !part_cursor.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            let range = arena.push_children(&parts);
+            return arena.alloc(span, NodePayload::InterpolatedStringExpression { parts: range });
+        }
+        return arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: ts_node_slice(node),
+            },
+        );
+    }
+
+    if nid == k.string {
         let mut has_interp = false;
         let mut cursor = node.walk();
         if cursor.goto_first_child() {

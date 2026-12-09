@@ -4,7 +4,6 @@ use ce_ontology::{EdgeData, GraphNode, JobProps, NodeData, NodeKind, PolicyProps
 
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
-use crate::semantics::LanguageSemanticProfile;
 
 pub struct JobsPoliciesPass;
 
@@ -15,17 +14,19 @@ impl GraphPass for JobsPoliciesPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        let profile = &LanguageSemanticProfile::EMPTY;
 
         // 1. Authorization policies on `Type` and `Function` declarations.
         for kind in [NodeKind::Type, NodeKind::Function] {
             let indices = ctx.graph.collect_kind(kind);
             for idx in indices {
-                let attrs = match ctx.graph.data(idx) {
-                    NodeData::Type(tp) => tp.attributes.clone(),
-                    NodeData::Function(fp) => fp.attributes.clone(),
+                let (attrs, lang) = match ctx.graph.data(idx) {
+                    NodeData::Type(tp) => (tp.attributes.clone(), tp.language.clone()),
+                    NodeData::Function(fp) => (fp.attributes.clone(), fp.language.clone()),
                     _ => continue,
                 };
+                let profile = ctx
+                    .semantics
+                    .profile_for_language(lang.as_deref().unwrap_or(""));
                 for attr in attrs {
                     let short = attr.rsplit(['.', ':']).next().unwrap_or(&attr).trim();
                     let clean = short.strip_suffix("Attribute").unwrap_or(short);

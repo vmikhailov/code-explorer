@@ -291,6 +291,38 @@ fn parse_msbuild_line<'a>(
         ));
     }
 
+    // `<Reference Include="System.Buffers, Version=4.0.3.0, ..." />` (legacy .NET Framework `.csproj`)
+    if trimmed.starts_with("<Reference ")
+        && let Some(inc) = extract_xml_attr(trimmed, "Include")
+    {
+        let pkg = inc.split(',').next().unwrap_or(inc).trim();
+        if !pkg.is_empty() {
+            let ver = inc
+                .split(',')
+                .skip(1)
+                .find_map(|part| part.trim().strip_prefix("Version="))
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let p_off = subslice_offset(source, pkg);
+            let v_slice = match ver {
+                Some(v) => {
+                    let v_off = subslice_offset(source, v);
+                    SourceSlice::new(v_off, v_off + v.len())
+                }
+                None => SourceSlice::EMPTY,
+            };
+            deps.push(arena.alloc(
+                sp,
+                NodePayload::PackageDependency {
+                    name: SourceSlice::new(p_off, p_off + pkg.len()),
+                    version: v_slice,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: false,
+                },
+            ));
+        }
+    }
+
     // `<ProjectReference Include="..\Core\Core.csproj" />`
     if trimmed.contains("<ProjectReference")
         && let Some(inc) = extract_xml_attr(trimmed, "Include")

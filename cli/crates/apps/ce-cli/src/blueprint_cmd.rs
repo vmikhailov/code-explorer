@@ -258,7 +258,7 @@ fn scan_target_workspace(target_dir: &Path, explicit_db: Option<&Path>) -> Resul
         .with_profile(ScanProfile::Compact);
 
     let sdk_registry = crate::platform_wiring::build_sdk_registry();
-    let semantics = SemanticsRegistry::new();
+    let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(&sdk_registry, &semantics);
     indexer
         .scan(&opts)

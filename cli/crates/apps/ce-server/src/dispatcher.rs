@@ -571,7 +571,7 @@ impl CodeExplorerDispatcher {
                 ce_storage::resolve_ce_data_dir(&root).join(ce_storage::GRAPH_DB_FILE)
             });
         let opts = IndexOptions::new(&root, out_db);
-        let semantics = SemanticsRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
         let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
         match indexer.scan(&opts) {
             Ok(stats) => format_yaml(&stats),
@@ -858,7 +858,7 @@ impl CodeExplorerDispatcher {
 
                 if bool_arg(args, "scan", false) {
                     let opts = IndexOptions::new(&target_root, &target_db).with_clear(true);
-                    let semantics = SemanticsRegistry::new();
+                    let semantics = SemanticsRegistry::with_all_platforms();
                     let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
                     if let Err(e) = indexer.scan(&opts) {
                         return CallToolResult::error(format!("Target scan failed: {e}"));

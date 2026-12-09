@@ -436,6 +436,7 @@ version = "2.0.0"
 dependencies = [
  "ce-ontology",
  "ce-parser-sdk",
+ "ce-semantics",
  "ce-storage",
  "ce-uast",
  "ignore",

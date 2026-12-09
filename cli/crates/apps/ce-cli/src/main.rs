@@ -921,7 +921,7 @@ fn cmd_scan(
         .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
         .with_progress(std::sync::Arc::new(log_line));
     let sdk_registry = platform_wiring::build_sdk_registry();
-    let v2_semantics = ce_indexer_v2::SemanticsRegistry::new();
+    let v2_semantics = ce_indexer_v2::SemanticsRegistry::with_all_platforms();
     let indexer = ce_indexer_v2::IndexerV2::new(&sdk_registry, &v2_semantics);
     let stats = indexer
         .scan(&v2_opts)
@@ -936,14 +936,11 @@ fn cmd_scan(
             } else {
                 let secs = stats.elapsed_ms as f64 / 1000.0;
                 println!(
-                    "\n✓ [v2] Indexed {} nodes and {} relationships in {:.2}s ({}ms) [parsed={}, cached_l3={}, re_enriched_l4={}]!",
+                    "\n✓ Successfully indexed {} nodes and {} relationships in {:.2}s ({}ms)!",
                     stats.nodes_written,
                     stats.edges_written,
                     secs,
                     ce_indexer_v2::format_thousands(stats.elapsed_ms as u128),
-                    stats.files_parsed,
-                    stats.files_cached_l3,
-                    stats.files_re_enriched_l4,
                 );
                 if !stats.nodes_by_kind.is_empty() {
                     println!("Nodes breakdown:");

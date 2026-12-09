@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use ce_ontology::{
     BrokerKind, CacheEngineKind, CallLiteralRole, DatabaseEngineKind, EdgeData, EndpointProtocol,
-    EndpointProps, EndpointVerb, EntryPointProps, ExternalServiceProps, GraphNode, NodeData,
-    ParameterNature, QueryProps, RelationshipKind, TableProps, TopicProps,
+    EndpointProps, EndpointVerb, EntryPointProps, ExternalServiceProps, FunctionKind, GraphNode,
+    NodeData, ParameterNature, QueryProps, RelationshipKind, TableProps, TopicProps,
 };
 use ce_parser_sdk::ParserId;
 use ce_uast::enricher::ScopeAnalysisProfile;
@@ -80,8 +80,8 @@ pub struct SemanticFileContext<'a> {
 /// Declarative Layer 4 call rule mapping `(receiver/method)` to an emitted semantic resource.
 #[derive(Debug, Clone, Copy)]
 pub struct CallSemanticRule {
-    pub required_package: Option<&'static str>,
-    pub receiver_contains: Option<&'static str>,
+    pub required_packages: &'static [&'static str],
+    pub receiver_hints: &'static [&'static str],
     pub method: &'static str,
     pub action: CallSemanticAction,
 }
@@ -198,9 +198,17 @@ impl LanguageSemantics for DefaultLanguageSemantics {
     }
 }
 
+fn normalize_lang_key(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '-' && c != '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// Registry mapping [`ParserId`] to its pure UAST-only [`LanguageSemantics`].
 pub struct SemanticsRegistry {
     by_id: FxHashMap<ParserId, Arc<dyn LanguageSemantics>>,
+    by_lang_lower: FxHashMap<String, &'static LanguageSemanticProfile>,
     default_sem: DefaultLanguageSemantics,
 }
 
@@ -214,13 +222,28 @@ impl SemanticsRegistry {
     pub fn new() -> Self {
         Self {
             by_id: FxHashMap::default(),
+            by_lang_lower: FxHashMap::default(),
             default_sem: DefaultLanguageSemantics::new(ParserId("default")),
         }
     }
 
-    pub fn register<S: LanguageSemantics + 'static>(&mut self, sem: S) -> &mut Self {
-        self.by_id.insert(sem.parser_id(), Arc::new(sem));
+    /// Builds a [`SemanticsRegistry`] pre-populated with all 21 `ce-semantics` platform bundles.
+    pub fn with_all_platforms() -> Self {
+        let mut reg = Self::new();
+        crate::ce_bridge::register_all_platforms(&mut reg);
+        reg
+    }
+
+    pub fn register_shared(&mut self, sem: Arc<dyn LanguageSemantics>) -> &mut Self {
+        let id = sem.parser_id();
+        let profile = sem.semantic_profile();
+        self.by_lang_lower.insert(normalize_lang_key(id.0), profile);
+        self.by_id.insert(id, sem);
         self
+    }
+
+    pub fn register<S: LanguageSemantics + 'static>(&mut self, sem: S) -> &mut Self {
+        self.register_shared(Arc::new(sem))
     }
 
     #[inline]
@@ -234,7 +257,26 @@ impl SemanticsRegistry {
     /// Returns the union profile for a `ParserId`, defaulting to [`LanguageSemanticProfile::EMPTY`].
     #[inline]
     pub fn profile_for(&self, id: ParserId) -> &'static LanguageSemanticProfile {
-        self.get(id).semantic_profile()
+        self.by_id
+            .get(&id)
+            .map(|s| s.semantic_profile())
+            .unwrap_or(&LanguageSemanticProfile::EMPTY)
+    }
+
+    /// Looks up a language's [`LanguageSemanticProfile`] by parser/language name (case- and separator-insensitive).
+    #[inline]
+    pub fn profile_for_language(&self, lang: &str) -> &'static LanguageSemanticProfile {
+        if lang.is_empty() {
+            return &LanguageSemanticProfile::EMPTY;
+        }
+        if let Some(&profile) = self.by_lang_lower.get(lang) {
+            return profile;
+        }
+        let normalized = normalize_lang_key(lang);
+        self.by_lang_lower
+            .get(normalized.as_str())
+            .copied()
+            .unwrap_or(&LanguageSemanticProfile::EMPTY)
     }
 }
 
@@ -256,7 +298,7 @@ pub fn enrich_file_layer4(
         ..Default::default()
     };
 
-    apply_top_level_entrypoint(ctx, sem, &mut l4);
+    apply_top_level_entrypoint(ctx, l3, sem, &mut l4);
     apply_decorator_endpoints(ctx, sem, semantics.extension_rules(), &mut l4);
     apply_entity_set_tables(ctx, sem, profile, &mut l4, &mut db_hints);
     apply_sql_sites(ctx, sem, &mut l4, &mut db_hints);
@@ -284,11 +326,42 @@ fn push_l4_node(l4: &mut Layer4FilePayload, node: GraphNode) -> u32 {
 
 fn apply_top_level_entrypoint(
     ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
     sem: &CachedFileSemantics,
     l4: &mut Layer4FilePayload,
 ) {
     if ctx.is_test {
         return;
+    }
+    for node in &l3.nodes {
+        if let NodeData::Function(fp) = &node.data
+            && !fp.is_test
+            && (fp.kind == FunctionKind::Function || fp.is_static)
+            && (node.name == "Main" || node.name == "main")
+        {
+            let ep_id = ids::entrypoint_id(ctx.project_key, "main-method", &node.name);
+            let idx = push_l4_node(
+                l4,
+                GraphNode::new(
+                    ep_id,
+                    node.name.clone(),
+                    NodeData::EntryPoint(EntryPointProps {
+                        kind: "main-method".to_owned(),
+                        project_name: Some(ctx.project_key.to_owned()),
+                        line: fp.start_line,
+                    }),
+                )
+                .with_path(ctx.rel_path)
+                .with_file_path(ctx.rel_path),
+            );
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::File,
+                to: SnapshotNodeRef::Layer4(idx),
+                kind: RelationshipKind::HasEntrypoint,
+                data: EdgeData::None,
+            });
+            return;
+        }
     }
     let Some(line) = sem.first_top_level_line else {
         return;
@@ -325,11 +398,15 @@ fn apply_decorator_endpoints(
     rules: Option<&ExtensionRuleSet>,
     l4: &mut Layer4FilePayload,
 ) {
-    // Collect class/controller-level route prefixes keyed by LocalNodeIdx.
+    // Collect class/controller-level route prefixes and method-level `[Route("...")]` overrides.
     let mut type_prefix: FxHashMap<LocalNodeIdx, String> = FxHashMap::default();
+    let mut method_route_override: FxHashMap<LocalNodeIdx, String> = FxHashMap::default();
+    let mut method_has_http_verb: rustc_hash::FxHashSet<LocalNodeIdx> = rustc_hash::FxHashSet::default();
+
+    let custom_rules = rules.map(|r| r.decorator_endpoints.as_slice()).unwrap_or(&[]);
     for dec in &sem.decorators {
+        let short = short_attr_name(&dec.name);
         if dec.is_type_level {
-            let short = short_attr_name(&dec.name);
             if matches!(
                 short,
                 "Route" | "RequestMapping" | "Controller" | "RestController" | "Path" | "RoutePrefix"
@@ -343,15 +420,27 @@ fn apply_decorator_endpoints(
                 );
                 type_prefix.insert(dec.target, resolved);
             }
+        } else if short.eq_ignore_ascii_case("Route") {
+            if let Some(raw) = dec.args.first().and_then(|a| a.string_value.as_deref()) {
+                method_route_override.insert(dec.target, raw.to_owned());
+            }
+        } else if custom_rules
+            .iter()
+            .chain(DEFAULT_DECORATOR_ENDPOINT_RULES.iter())
+            .any(|r| r.annotation.eq_ignore_ascii_case(short))
+        {
+            method_has_http_verb.insert(dec.target);
         }
     }
 
-    let custom_rules = rules.map(|r| r.decorator_endpoints.as_slice()).unwrap_or(&[]);
     for dec in &sem.decorators {
         if dec.is_type_level {
             continue;
         }
         let short = short_attr_name(&dec.name);
+        if short.eq_ignore_ascii_case("Route") && method_has_http_verb.contains(&dec.target) {
+            continue;
+        }
         let matched = custom_rules
             .iter()
             .chain(DEFAULT_DECORATOR_ENDPOINT_RULES.iter())
@@ -364,6 +453,7 @@ fn apply_decorator_endpoints(
             .args
             .first()
             .and_then(|a| a.string_value.as_deref())
+            .or_else(|| method_route_override.get(&dec.target).map(String::as_str))
             .unwrap_or("");
         let norm = normalize_route(prefix, method_route);
         let ep_id = ids::endpoint_id(ctx.project_key, rule.verb.as_str(), &norm);
@@ -371,7 +461,7 @@ fn apply_decorator_endpoints(
             l4,
             GraphNode::new(
                 ep_id,
-                format!("{} {norm}", rule.verb.as_str()),
+                format!("{}:{norm}", rule.verb.as_str()),
                 NodeData::Endpoint(EndpointProps {
                     protocol: rule.protocol,
                     http_method: rule.verb,
@@ -583,18 +673,24 @@ fn apply_call_semantics(
             if !rule.method.eq_ignore_ascii_case(&call.method) {
                 continue;
             }
-            if let Some(pkg) = rule.required_package
-                && !ctx
-                    .project_packages
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case(pkg))
+            if !rule.required_packages.is_empty()
+                && !rule.required_packages.iter().any(|pkg| {
+                    ctx.project_packages
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(pkg))
+                })
             {
                 continue;
             }
-            if let Some(recv) = rule.receiver_contains
-                && !call.receiver.to_ascii_lowercase().contains(&recv.to_ascii_lowercase())
-            {
-                continue;
+            if !rule.receiver_hints.is_empty() {
+                let recv_low = call.receiver.to_ascii_lowercase();
+                if !rule
+                    .receiver_hints
+                    .iter()
+                    .any(|hint| recv_low.contains(&hint.to_ascii_lowercase()))
+                {
+                    continue;
+                }
             }
             emit_call_rule_action(ctx, call, rule.action, l4);
         }
@@ -621,7 +717,7 @@ fn emit_call_rule_action(
                     l4,
                     GraphNode::new(
                         ep_id,
-                        format!("{} {norm}", verb.as_str()),
+                        format!("{}:{norm}", verb.as_str()),
                         NodeData::Endpoint(EndpointProps {
                             protocol,
                             http_method: verb,

@@ -3,8 +3,9 @@
 //! Zero repository-specific strings — uses strictly `is_test`, exposed endpoints, UI component
 //! `Renders` edges, database links, and inbound/outbound project dependency topology.
 
-use ce_ontology::{NodeData, NodeKind, ProjectLayer, RelationshipKind};
+use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, ProjectLayer, RelationshipKind};
 
+use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
 
 pub struct AttributionPass;
@@ -15,28 +16,79 @@ impl GraphPass for AttributionPass {
     }
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
+        let mut stats = PassStats::default();
         let projects = ctx.graph.collect_kind(NodeKind::Project);
+        let git_idx = ctx.graph.get_by_id(ids::GIT_SETTINGS_ID);
+        let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
+
+        let mut name_counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+        for &pidx in &projects {
+            if matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_aggregator) {
+                continue;
+            }
+            let lower = ctx.graph.node(pidx).name.to_ascii_lowercase();
+            *name_counts.entry(lower).or_insert(0) += 1;
+        }
+
         for pidx in projects {
+            if let Some(gidx) = git_idx
+                && ctx
+                    .graph
+                    .add_edge(pidx, gidx, RelationshipKind::UsesGit, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
             let is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test);
             if is_test {
                 if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
                     p.layer = Some(ProjectLayer::Tests);
                 }
+                if let Some(ss) = sem_struct
+                    && let NodeData::Project(props) = ctx.graph.data(pidx).clone()
+                    && !props.is_aggregator
+                {
+                    let lower = ctx.graph.node(pidx).name.to_ascii_lowercase();
+                    let role_id = project_role_id(
+                        "ws:test",
+                        &lower,
+                        ctx.graph.node(pidx).path.as_deref(),
+                        name_counts.get(&lower).copied().unwrap_or(0) > 1,
+                    );
+                    let (ridx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                        role_id,
+                        lower,
+                        NodeData::ProjectRole {
+                            role_kind: NodeKind::TestSuite,
+                            props,
+                        },
+                    ));
+                    if inserted {
+                        stats.nodes_added += 1;
+                    }
+                    if ctx.graph.add_edge(ss, ridx, RelationshipKind::Contains, EdgeData::None).is_some() {
+                        stats.edges_added += 1;
+                    }
+                    if ctx.graph.add_edge(ridx, pidx, RelationshipKind::BelongsTo, EdgeData::None).is_some() {
+                        stats.edges_added += 1;
+                    }
+                }
                 continue;
             }
 
-            let mut exposes_endpoints = false;
+            let mut has_http_endpoints = false;
+            let mut has_entrypoint = false;
             let mut uses_db = false;
             let mut out_proj_deps = 0usize;
             for e in ctx.graph.out_edges(pidx) {
                 match e.kind {
-                    RelationshipKind::Contains
-                        if matches!(
-                            ctx.graph.node(e.to).kind(),
-                            NodeKind::Endpoint | NodeKind::EntryPoint
-                        ) =>
-                    {
-                        exposes_endpoints = true;
+                    RelationshipKind::Contains => {
+                        let k = ctx.graph.node(e.to).kind();
+                        if k == NodeKind::Endpoint {
+                            has_http_endpoints = true;
+                        } else if k == NodeKind::EntryPoint {
+                            has_entrypoint = true;
+                        }
                     }
                     RelationshipKind::UsesDb => uses_db = true,
                     RelationshipKind::DependsOn
@@ -47,6 +99,7 @@ impl GraphPass for AttributionPass {
                     _ => {}
                 }
             }
+            let exposes_endpoints = has_http_endpoints || has_entrypoint;
             let in_proj_deps = ctx
                 .graph
                 .in_edges(pidx)
@@ -79,8 +132,54 @@ impl GraphPass for AttributionPass {
             if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
                 p.layer = Some(layer);
             }
+
+            if let Some(ss) = sem_struct
+                && let NodeData::Project(props) = ctx.graph.data(pidx).clone()
+                && !props.is_aggregator
+            {
+                let lower = ctx.graph.node(pidx).name.to_ascii_lowercase();
+                let (role_kind, prefix) = match layer {
+                    ProjectLayer::ServicesBackend | ProjectLayer::UiPresentation => {
+                        if has_entrypoint && !has_http_endpoints && !has_ui_renders {
+                            (NodeKind::CliTool, "ws:cli")
+                        } else {
+                            (NodeKind::Service, "ws:s")
+                        }
+                    }
+                    _ => (NodeKind::Library, "ws:lib"),
+                };
+                let role_id = project_role_id(
+                    prefix,
+                    &lower,
+                    ctx.graph.node(pidx).path.as_deref(),
+                    name_counts.get(&lower).copied().unwrap_or(0) > 1,
+                );
+                let (ridx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                    role_id,
+                    lower,
+                    NodeData::ProjectRole { role_kind, props },
+                ));
+                if inserted {
+                    stats.nodes_added += 1;
+                }
+                if ctx.graph.add_edge(ss, ridx, RelationshipKind::Contains, EdgeData::None).is_some() {
+                    stats.edges_added += 1;
+                }
+                if ctx.graph.add_edge(ridx, pidx, RelationshipKind::BelongsTo, EdgeData::None).is_some() {
+                    stats.edges_added += 1;
+                }
+            }
         }
 
-        PassStats::default()
+        stats
     }
+}
+
+fn project_role_id(prefix: &str, lower_name: &str, rel_path: Option<&str>, is_duplicate: bool) -> String {
+    if is_duplicate
+        && let Some(p) = rel_path.filter(|s| !s.is_empty())
+    {
+        return format!("{prefix}:{lower_name}@{}", p.to_ascii_lowercase());
+    }
+    format!("{prefix}:{lower_name}")
 }

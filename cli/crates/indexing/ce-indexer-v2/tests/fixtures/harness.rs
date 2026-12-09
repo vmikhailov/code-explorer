@@ -803,16 +803,16 @@ pub fn build_registries() -> (ParserRegistry, SemanticsRegistry) {
     semantics.register(DemoCodeSemantics {
         rules: ExtensionRuleSet {
             call_rules: vec![CallSemanticRule {
-                required_package: Some("acme.messaging"),
-                receiver_contains: Some("bus"),
+                required_packages: &["acme.messaging"],
+                receiver_hints: &["bus"],
                 method: "EmitEvent",
                 action: CallSemanticAction::PublishTopic {
                     broker: None,
                     channel_arg: 0,
                 },
             }, CallSemanticRule {
-                required_package: None,
-                receiver_contains: Some("app"),
+                required_packages: &[],
+                receiver_hints: &["app"],
                 method: "MapGet",
                 action: CallSemanticAction::ExposeEndpoint {
                     verb: EndpointVerb::Get,

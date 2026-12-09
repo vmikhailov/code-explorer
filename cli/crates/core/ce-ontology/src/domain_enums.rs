@@ -238,7 +238,7 @@ impl BrokerKind {
             "rabbitmq" | "amqp" => Some(Self::RabbitMq),
             "kafka" => Some(Self::Kafka),
             "nats" => Some(Self::Nats),
-            "sqs" => Some(Self::Sqs),
+            "sqs" | "sns" => Some(Self::Sqs),
             "bullmq" => Some(Self::BullMq),
             "queue" | "generic" => Some(Self::Generic),
             "eventemitter" => Some(Self::EventEmitter),
@@ -291,8 +291,8 @@ impl CacheEngineKind {
             "hybrid" | "hybrid-cache" => Some(Self::Hybrid),
             "distributed" | "distributed-cache" => Some(Self::Distributed),
             "memcached" => Some(Self::Memcached),
-            "memory" | "memory-cache" => Some(Self::Memory),
-            "http-output" | "http-output-cache" => Some(Self::HttpOutput),
+            "memory" | "memory-cache" | "inmemory" | "memorycache" => Some(Self::Memory),
+            "http-output" | "http-output-cache" | "outputcache" => Some(Self::HttpOutput),
             _ => None,
         }
     }

@@ -70,7 +70,7 @@ pub const PROJECTS_STRUCT_ID: &str = "ws:struct:projects";
 pub const SYNTAX_STRUCT_ID: &str = "ws:struct:syntax";
 pub const SEMANTIC_STRUCT_ID: &str = "ws:struct:semantic";
 pub const LOGICAL_STRUCT_ID: &str = "ws:struct:logical";
-pub const GIT_SETTINGS_ID: &str = "ws:git:settings";
+pub const GIT_SETTINGS_ID: &str = "ws:git";
 
 pub fn folder_id(rel_dir: &str) -> String {
     format!("folder:{rel_dir}")

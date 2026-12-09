@@ -64,6 +64,7 @@ define_node_kinds! {
         match_block => "match_block",
         match_expression => "match_expression",
         mod_item => "mod_item",
+        mut_pattern => "mut_pattern",
         mutable_specifier => "mutable_specifier",
         parameter => "parameter",
         parameters => "parameters",

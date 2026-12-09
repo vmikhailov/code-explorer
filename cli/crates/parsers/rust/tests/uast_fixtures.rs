@@ -208,3 +208,36 @@ fn preferred_parsers_all_resolve_in_registry() {
         }
     }
 }
+
+#[test]
+fn rust_let_else_and_mut_closure_params() {
+    let src = "fn demo(opt: Option<i32>) -> i32 {\n    let Some(v) = opt else { return fallback(); };\n    let add = |mut x, mut\ty| { x += y; x };\n    add(v, 1)\n}\n";
+    let ctx = ParseContext::new("src/demo.rs", src);
+    let (arena, root) = rust::RustParser
+        .parse_to_uast(&ctx)
+        .expect("parse Rust");
+
+    let mut has_fallback_call = false;
+    let mut mut_params = Vec::new();
+    arena.walk_preorder_pruning(root, |id| {
+        if let Some(n) = arena.get(id) {
+            match &n.payload {
+                NodePayload::CallExpression { method, .. }
+                    if arena.slice_trimmed(*method, src) == "fallback" =>
+                {
+                    has_fallback_call = true;
+                }
+                NodePayload::ParameterDeclaration {
+                    name, modifiers, ..
+                } if modifiers.contains(ce_uast::SyntaxModifiers::MUTABLE) => {
+                    mut_params.push(arena.slice_trimmed(*name, src).to_owned());
+                }
+                _ => {}
+            }
+        }
+        true
+    });
+
+    assert!(has_fallback_call, "let-else alternative call must be preserved");
+    assert_eq!(mut_params, vec!["x".to_owned(), "y".to_owned()]);
+}

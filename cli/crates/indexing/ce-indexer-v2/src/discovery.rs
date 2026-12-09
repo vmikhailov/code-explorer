@@ -4,13 +4,15 @@
 //! when incremental caching is active (`!options.clear`).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use ce_ontology::ArtifactRole;
+use ce_ontology::{ArtifactRole, GitSettingsProps};
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::StoredSnapshotCache;
 use ignore::WalkBuilder;
+use rustc_hash::FxHashMap;
 
 use crate::error::{IndexError, IndexResult};
 use crate::ids::{normalize_rel_path, sha256_hex};
@@ -41,6 +43,8 @@ pub struct DiscoveryResult {
     pub files: Vec<DiscoveredFile>,
     /// Manifest paths present in cache previously that no longer exist on disk.
     pub deleted_paths: Vec<String>,
+    /// Optional `.git` metadata discovered at workspace root.
+    pub git_settings: Option<GitSettingsProps>,
 }
 
 /// Walks `options.workspace_root` once respecting `.gitignore` and ignore directories.
@@ -54,15 +58,6 @@ pub fn discover_workspace(
         return Err(IndexError::InvalidWorkspaceRoot(root.clone()));
     }
 
-    let mut ecosystem_ignores: Vec<&'static str> = Vec::new();
-    for pp in parsers.all_project_parsers() {
-        for &d in pp.ignore_dirs() {
-            if !ecosystem_ignores.iter().any(|x| x.eq_ignore_ascii_case(d)) {
-                ecosystem_ignores.push(d);
-            }
-        }
-    }
-
     let mut builder = WalkBuilder::new(root);
     builder
         .hidden(false)
@@ -72,6 +67,34 @@ pub fn discover_workspace(
         .git_exclude(options.respect_gitignore)
         .ignore(options.respect_gitignore)
         .parents(options.respect_gitignore);
+
+    // Map non-default ecosystem ignore_dirs -> manifest filename patterns that own them so we prune
+    // matching project-local directories during `WalkBuilder::filter_entry` without descending.
+    let mut scoped_rules: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for pp in parsers.all_project_parsers() {
+        for &ig in pp.ignore_dirs() {
+            if crate::options::DEFAULT_IGNORE_DIRS
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(ig))
+            {
+                continue;
+            }
+            if let Some((_, pats)) = scoped_rules
+                .iter_mut()
+                .find(|(d, _)| d.eq_ignore_ascii_case(ig))
+            {
+                for &pat in pp.manifest_patterns() {
+                    if !pats.contains(&pat) {
+                        pats.push(pat);
+                    }
+                }
+            } else {
+                scoped_rules.push((ig, pp.manifest_patterns().to_vec()));
+            }
+        }
+    }
+    let parent_entries_cache: Mutex<FxHashMap<PathBuf, Vec<String>>> =
+        Mutex::new(FxHashMap::default());
 
     let extra_ignores = options.extra_ignore_dirs.clone();
     builder.filter_entry(move |entry| {
@@ -94,7 +117,15 @@ pub fn discover_workspace(
         if extra_ignores.iter().any(|d| d.eq_ignore_ascii_case(name)) {
             return false;
         }
-        !ecosystem_ignores.iter().any(|d| d.eq_ignore_ascii_case(name))
+        if let Some((_, patterns)) = scoped_rules
+            .iter()
+            .find(|(ig, _)| ig.eq_ignore_ascii_case(name))
+            && let Some(parent) = entry.path().parent()
+            && dir_contains_any_manifest(parent, patterns, &parent_entries_cache)
+        {
+            return false;
+        }
+        true
     });
 
     let mut folder_set: BTreeSet<String> = BTreeSet::new();
@@ -185,6 +216,49 @@ pub fn discover_workspace(
         folders: folder_set.into_iter().collect(),
         files,
         deleted_paths,
+        git_settings: read_git_settings(root),
+    })
+}
+
+fn read_git_settings(root: &Path) -> Option<GitSettingsProps> {
+    let git_dir = root.join(".git");
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let mut branch = None;
+    let mut commit_sha = None;
+    if let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) {
+        let trimmed = head.trim();
+        if let Some(b) = trimmed.strip_prefix("ref: refs/heads/") {
+            if !b.is_empty() {
+                branch = Some(b.to_owned());
+            }
+        } else if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            commit_sha = Some(trimmed.to_owned());
+        }
+    }
+    let mut remote_url = None;
+    if let Ok(cfg) = std::fs::read_to_string(git_dir.join("config")) {
+        let mut in_origin = false;
+        for line in cfg.lines() {
+            let t = line.trim();
+            if t.starts_with('[') {
+                in_origin = t.eq_ignore_ascii_case("[remote \"origin\"]");
+            } else if let Some(url) = t.strip_prefix("url =").or_else(|| t.strip_prefix("url=")) {
+                let u = url.trim();
+                if !u.is_empty() && (in_origin || remote_url.is_none()) {
+                    remote_url = Some(u.to_owned());
+                    if in_origin {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Some(GitSettingsProps {
+        branch,
+        remote_url,
+        commit_sha,
     })
 }
 
@@ -272,4 +346,111 @@ fn classify_artifact_role(
         return ArtifactRole::Asset;
     }
     ArtifactRole::Source
+}
+
+fn dir_contains_any_manifest(
+    dir: &Path,
+    patterns: &[&'static str],
+    cache: &Mutex<FxHashMap<PathBuf, Vec<String>>>,
+) -> bool {
+    let Ok(mut guard) = cache.lock() else {
+        return false;
+    };
+    let entries = guard.entry(dir.to_path_buf()).or_insert_with(|| {
+        std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let is_file = e.file_type().ok().is_some_and(|ft| ft.is_file());
+                is_file.then(|| e.file_name().to_string_lossy().to_ascii_lowercase())
+            })
+            .collect()
+    });
+    entries
+        .iter()
+        .any(|fname| patterns.iter().any(|pat| matches_manifest_pattern(fname, pat)))
+}
+
+#[inline]
+fn matches_manifest_pattern(fname_lower: &str, pattern: &str) -> bool {
+    let pat = pattern.to_ascii_lowercase();
+    if let Some(suffix) = pat.strip_prefix('*') {
+        if let Some(mid) = suffix.strip_suffix('*') {
+            fname_lower.contains(mid)
+        } else {
+            fname_lower.ends_with(suffix)
+        }
+    } else if let Some(prefix) = pat.strip_suffix('*') {
+        fname_lower.starts_with(prefix)
+    } else {
+        fname_lower == pat
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_parser_sdk::{ParseContext, ParseResult, ParserId, ProjectParser};
+    use ce_uast::{NodeId, NodePayload, NodeRange, TextSpan, UastArena};
+
+    struct DummyManifestParser;
+    impl ProjectParser for DummyManifestParser {
+        fn id(&self) -> ParserId {
+            ParserId("dummy.manifest")
+        }
+        fn ecosystem(&self) -> &'static str {
+            "dummy"
+        }
+        fn manifest_patterns(&self) -> &'static [&'static str] {
+            &["dummy.mod", "*.dproj"]
+        }
+        fn ignore_dirs(&self) -> &'static [&'static str] {
+            &["scoped_cache"]
+        }
+        fn preferred_parsers(&self) -> &'static [ParserId] {
+            &[]
+        }
+        fn parse_manifest_to_uast(
+            &self,
+            _ctx: &ParseContext<'_>,
+        ) -> ParseResult<(UastArena, NodeId)> {
+            let mut arena = UastArena::with_capacity(4);
+            let root = arena.alloc(
+                TextSpan::default(),
+                NodePayload::Document {
+                    children: NodeRange::EMPTY,
+                },
+            );
+            Ok((arena, root))
+        }
+    }
+
+    #[test]
+    fn scoped_ignore_prunes_only_matching_project_dir() {
+        let tmp = std::env::temp_dir().join(format!("ce_disc_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("owned/scoped_cache")).unwrap();
+        std::fs::create_dir_all(tmp.join("glob_owned/scoped_cache")).unwrap();
+        std::fs::create_dir_all(tmp.join("unowned/scoped_cache")).unwrap();
+        std::fs::write(tmp.join("owned/dummy.mod"), "").unwrap();
+        std::fs::write(tmp.join("owned/scoped_cache/skip.txt"), "").unwrap();
+        std::fs::write(tmp.join("glob_owned/app.dproj"), "").unwrap();
+        std::fs::write(tmp.join("glob_owned/scoped_cache/skip2.txt"), "").unwrap();
+        std::fs::write(tmp.join("unowned/scoped_cache/keep.txt"), "").unwrap();
+
+        let mut reg = ParserRegistry::new();
+        reg.register_project_parser(DummyManifestParser);
+        let opts = IndexOptions::new(&tmp, tmp.join("out.db")).with_clear(true);
+        let res = discover_workspace(&opts, &reg, None).expect("discover");
+        let paths: Vec<&str> = res.files.iter().map(|f| f.rel_path.as_str()).collect();
+
+        assert!(paths.contains(&"unowned/scoped_cache/keep.txt"), "paths={paths:?}");
+        assert!(!paths.contains(&"owned/scoped_cache/skip.txt"), "paths={paths:?}");
+        assert!(!paths.contains(&"glob_owned/scoped_cache/skip2.txt"), "paths={paths:?}");
+        assert!(!res.folders.iter().any(|d| d == "owned/scoped_cache" || d == "glob_owned/scoped_cache"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

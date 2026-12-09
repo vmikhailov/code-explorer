@@ -216,3 +216,47 @@ fn plain_python_string_does_not_allocate_orphan_literal() {
         "expected 1 LiteralExpression without orphan string_content node, got {lit_count}"
     );
 }
+
+#[test]
+fn python_chained_comparison_typed_splats_and_concat_fstring() {
+    let src = "def f(x, /, *args: int, y=1, **kwargs: str):\n    ok = a < b == c\n    msg = \"hi \" f\"{x}\"\n";
+    let ctx = ParseContext::new("edges.py", src);
+    let (arena, root) = python::PythonParser
+        .parse_to_uast(&ctx)
+        .expect("parse Python");
+
+    let mut params = Vec::new();
+    let mut ops = Vec::new();
+    let mut has_interp = false;
+    arena.walk_preorder_pruning(root, |id| {
+        if let Some(n) = arena.get(id) {
+            match &n.payload {
+                NodePayload::ParameterDeclaration {
+                    name, passing_mode, ..
+                } => {
+                    params.push((arena.slice_trimmed(*name, src).to_owned(), *passing_mode));
+                }
+                NodePayload::BinaryExpression { operator, .. } => {
+                    ops.push(arena.slice_trimmed(*operator, src).to_owned());
+                }
+                NodePayload::InterpolatedStringExpression { .. } => {
+                    has_interp = true;
+                }
+                _ => {}
+            }
+        }
+        true
+    });
+
+    assert_eq!(
+        params,
+        vec![
+            ("x".to_owned(), ParameterPassingMode::Value),
+            ("args".to_owned(), ParameterPassingMode::VariadicArgs),
+            ("y".to_owned(), ParameterPassingMode::Value),
+            ("kwargs".to_owned(), ParameterPassingMode::VariadicKwargs),
+        ]
+    );
+    assert!(ops.contains(&"<".to_owned()) && ops.contains(&"==".to_owned()), "ops={ops:?}");
+    assert!(has_interp, "expected InterpolatedStringExpression for concatenated f-string");
+}

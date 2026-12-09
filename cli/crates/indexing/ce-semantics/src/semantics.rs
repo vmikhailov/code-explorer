@@ -268,6 +268,11 @@ impl ExtensionRegistry {
         self.extensions.is_empty()
     }
 
+    #[inline]
+    pub fn extensions(&self) -> &[DeclarativeExtension] {
+        &self.extensions
+    }
+
     /// Evaluates all matching extensions against full file semantic sites
     /// (member types, base types, decorators, method conventions, and calls).
     pub fn apply(

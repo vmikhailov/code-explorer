@@ -4,7 +4,6 @@ use ce_ontology::{CqrsMessageRole, EdgeData, GraphNode, MessageProps, NodeData, 
 
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
-use crate::semantics::LanguageSemanticProfile;
 
 pub struct CqrsPass;
 
@@ -15,7 +14,6 @@ impl GraphPass for CqrsPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        let default_profile = &LanguageSemanticProfile::EMPTY;
 
         // 1. Handlers declared via generic base types (`IRequestHandler<CreateOrderCommand, ...>`).
         let hints: Vec<(crate::graph::NodeIdx, Vec<String>)> = ctx
@@ -29,12 +27,17 @@ impl GraphPass for CqrsPass {
             if !ctx.graph.is_alive(type_idx) {
                 continue;
             }
+            let lang = match ctx.graph.data(type_idx) {
+                NodeData::Type(tp) => tp.language.as_deref().unwrap_or(""),
+                _ => "",
+            };
+            let profile = ctx.semantics.profile_for_language(lang);
             for base_raw in bases {
                 let Some((head, rest)) = base_raw.split_once('<') else {
                     continue;
                 };
                 let short_head = head.rsplit(['.', ':']).next().unwrap_or(head).trim();
-                if !default_profile
+                if !profile
                     .cqrs_handler_bases
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(short_head))
@@ -81,7 +84,12 @@ impl GraphPass for CqrsPass {
             if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
                 continue;
             }
-            if !default_profile
+            let lang = match ctx.graph.data(cs.caller) {
+                NodeData::Function(fp) => fp.language.as_deref().unwrap_or(""),
+                _ => "",
+            };
+            let profile = ctx.semantics.profile_for_language(lang);
+            if !profile
                 .cqrs_publish_methods
                 .iter()
                 .any(|m| m.eq_ignore_ascii_case(&cs.callee_name))

@@ -4,7 +4,6 @@ use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind, Tra
 
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
-use crate::semantics::LanguageSemanticProfile;
 
 pub struct TransactionsPass;
 
@@ -15,13 +14,15 @@ impl GraphPass for TransactionsPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        let profile = &LanguageSemanticProfile::EMPTY;
 
         // 1. Annotation-declared transactional functions (`[Transactional]`, `@Transactional`).
         let fns = ctx.graph.collect_kind(NodeKind::Function);
         for fn_idx in fns {
             let match_info = match ctx.graph.data(fn_idx) {
                 NodeData::Function(fp) => {
+                    let profile = ctx
+                        .semantics
+                        .profile_for_language(fp.language.as_deref().unwrap_or(""));
                     let has_tx = fp.attributes.iter().any(|a| {
                         let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
                         profile
@@ -70,11 +71,19 @@ impl GraphPass for TransactionsPass {
             .unresolved_refs
             .iter()
             .filter(|r| {
-                r.kind == RelationshipKind::Calls
-                    && profile
-                        .transaction_methods
-                        .iter()
-                        .any(|m| m.eq_ignore_ascii_case(&r.target_name))
+                if r.kind != RelationshipKind::Calls {
+                    return false;
+                }
+                let lang = match ctx.graph.data(r.source) {
+                    NodeData::Function(fp) => fp.language.as_deref().unwrap_or(""),
+                    NodeData::Type(tp) => tp.language.as_deref().unwrap_or(""),
+                    _ => "",
+                };
+                let profile = ctx.semantics.profile_for_language(lang);
+                profile
+                    .transaction_methods
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(&r.target_name))
             })
             .map(|r| (r.source, r.line.unwrap_or(1)))
             .collect();

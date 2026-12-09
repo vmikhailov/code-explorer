@@ -439,7 +439,7 @@ pub fn run_workspace_scan_with_logs(
             }
         }));
 
-    let semantics = SemanticsRegistry::new();
+    let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(&sdk, &semantics);
     let stats = indexer
         .scan(&opts)

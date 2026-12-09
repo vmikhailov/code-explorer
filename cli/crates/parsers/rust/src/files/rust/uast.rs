@@ -782,9 +782,25 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
         let type_ref = node
             .child_by_field_name("type")
             .map(|t| alloc_type_ref(arena, t, k));
-        let initializer = node
-            .child_by_field_name("value")
-            .map(|v| convert_node(arena, v, source));
+        let val_node = node.child_by_field_name("value");
+        let alt_node = node.child_by_field_name("alternative");
+        let initializer = match (val_node, alt_node) {
+            (Some(v), Some(a)) => {
+                let vid = convert_node(arena, v, source);
+                let aid = convert_node(arena, a, source);
+                let items = arena.push_children(&[vid, aid]);
+                Some(arena.alloc(
+                    span,
+                    NodePayload::SyntaxList {
+                        kind: SyntaxListKind::General,
+                        items,
+                    },
+                ))
+            }
+            (Some(v), None) => Some(convert_node(arena, v, source)),
+            (None, Some(a)) => Some(convert_node(arena, a, source)),
+            (None, None) => None,
+        };
         return arena.alloc(
             span,
             NodePayload::VariableDeclaration {
@@ -977,11 +993,27 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
                             lower_rust_parameters(arena, pl, source, &mut param_ids);
                             break;
                         }
+                        let (p_name, p_mods) = if c.kind_id() == k.mut_pattern {
+                            let inner = first_rust_ident_child(c, k)
+                                .map(ts_node_slice)
+                                .unwrap_or_else(|| {
+                                    let raw_p = node_text_trimmed(c, source);
+                                    let rest = raw_p
+                                        .strip_prefix("mut")
+                                        .map(str::trim_start)
+                                        .unwrap_or(raw_p);
+                                    let off = ce_parser_sdk::subslice_offset(source, rest);
+                                    SourceSlice::new(off, off + rest.len())
+                                });
+                            (inner, SyntaxModifiers::MUTABLE)
+                        } else {
+                            (ts_node_slice(c), SyntaxModifiers::NONE)
+                        };
                         param_ids.push(arena.alloc(
                             ts_node_span(c),
                             NodePayload::ParameterDeclaration {
-                                name: ts_node_slice(c),
-                                modifiers: SyntaxModifiers::NONE,
+                                name: p_name,
+                                modifiers: p_mods,
                                 passing_mode: ParameterPassingMode::Value,
                                 type_ref: None,
                                 default_value: None,
