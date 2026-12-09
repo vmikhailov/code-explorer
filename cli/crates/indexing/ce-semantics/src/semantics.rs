@@ -171,6 +171,18 @@ pub struct HttpRouteRule {
     pub route_arg_index: usize,
 }
 
+/// Declarative rule matching an external runtime/library capability call (`ApiInUse` + `CALLS`).
+#[derive(Debug, Clone)]
+pub struct ApiCapabilityRule {
+    pub methods: &'static [&'static str],
+    /// Exact receiver leaf names (case-insensitive, after `::` or `.`); empty allows any receiver.
+    pub receiver_hints: &'static [&'static str],
+    pub require_receiver: bool,
+    pub require_empty_args: bool,
+    pub qualify_with_receiver: bool,
+    pub capability: &'static str,
+}
+
 /// Declarative semantic extension definition (1-to-1 with C# `DeclarativeSemanticExtension`).
 #[derive(Debug, Clone)]
 pub struct DeclarativeExtension {
@@ -183,6 +195,7 @@ pub struct DeclarativeExtension {
     pub outbound_http_rules: &'static [OutboundHttpRule],
     pub sql_sink_rules: &'static [SqlSinkRule],
     pub http_route_rules: &'static [HttpRouteRule],
+    pub api_capability_rules: &'static [ApiCapabilityRule],
     pub entity_set_rules: &'static [EntitySetRule],
     pub base_type_rules: &'static [BaseTypeRule],
     pub decorator_rules: &'static [DecoratorRule],
@@ -200,6 +213,7 @@ impl DeclarativeExtension {
         outbound_http_rules: &[],
         sql_sink_rules: &[],
         http_route_rules: &[],
+        api_capability_rules: &[],
         entity_set_rules: &[],
         base_type_rules: &[],
         decorator_rules: &[],
@@ -249,6 +263,11 @@ impl ExtensionRegistry {
                 }
             }
             for r in ext.http_route_rules {
+                for m in r.methods {
+                    register(m);
+                }
+            }
+            for r in ext.api_capability_rules {
                 for m in r.methods {
                     register(m);
                 }
@@ -453,17 +472,74 @@ impl ExtensionRegistry {
                 continue;
             }
 
-            // 2. Non-DB semantic rules (messaging, outbound HTTP, HTTP routes) remain gated on file_active.
+            // 2. Non-DB semantic rules (messaging, outbound HTTP, HTTP routes) remain gated on file_active;
+            //    API capability rules also activate when the crate/package is declared at project level.
             for &ext_idx in ext_indices {
-                if !file_active[ext_idx] {
-                    continue;
-                }
                 let ext = &self.extensions[ext_idx];
-                apply_messaging_rules(ext, call, &recv_lower, pf);
-                apply_outbound_http_rules(ext, call, &recv_lower, ctx, pf);
-                apply_http_route_rules(ext, call, &recv_lower, ctx, pf);
+                if file_active[ext_idx] {
+                    apply_messaging_rules(ext, call, &recv_lower, pf);
+                    apply_outbound_http_rules(ext, call, &recv_lower, ctx, pf);
+                    apply_http_route_rules(ext, call, &recv_lower, ctx, pf);
+                }
+                if !ext.api_capability_rules.is_empty()
+                    && (file_active[ext_idx]
+                        || ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
+                {
+                    apply_api_capability_rules(ext, call, pf);
+                }
             }
         }
+    }
+}
+
+fn apply_api_capability_rules(
+    ext: &DeclarativeExtension,
+    call: &CallSite<'_>,
+    pf: &mut ParsedFile,
+) {
+    let recv = call.receiver.trim();
+    let recv_leaf = recv
+        .rsplit("::")
+        .next()
+        .unwrap_or(recv)
+        .rsplit('.')
+        .next()
+        .unwrap_or(recv)
+        .trim();
+
+    for rule in ext.api_capability_rules {
+        if !rule.methods.contains(&call.method) {
+            continue;
+        }
+        if rule.require_receiver && recv_leaf.is_empty() {
+            continue;
+        }
+        if rule.require_empty_args && !call.args.is_empty() {
+            continue;
+        }
+        if !rule.receiver_hints.is_empty()
+            && !rule
+                .receiver_hints
+                .iter()
+                .any(|h| recv_leaf.eq_ignore_ascii_case(h))
+        {
+            continue;
+        }
+        let api_name = if rule.qualify_with_receiver && !recv_leaf.is_empty() {
+            format!("{recv_leaf}::{}", call.method)
+        } else {
+            call.method.to_owned()
+        };
+        let api_id = format!("api:{}:{api_name}", pf.language);
+        pf.add_node(
+            ExtractedNode::new(&api_id, NodeKind::ApiInUse, &api_name)
+                .with_prop("target", api_name.as_str())
+                .with_prop("protocol", rule.capability),
+        );
+        pf.add_edge(
+            ExtractedEdge::new(&call.enclosing_id, &api_id, RelationshipKind::Calls)
+                .with_prop("line", call.line),
+        );
     }
 }
 

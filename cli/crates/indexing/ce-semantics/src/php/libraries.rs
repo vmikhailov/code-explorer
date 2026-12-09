@@ -163,5 +163,86 @@ fn build_php_extensions() -> ExtensionRegistry {
             }],
             ..DeclarativeExtension::EMPTY
         },
+        // 6. Slim Framework Router
+        DeclarativeExtension {
+            id: "slim-router",
+            name: "Slim Framework",
+            supported_patterns: &["slim/slim*", "slim\\*"],
+            is_built_in: true,
+            http_route_rules: &[HttpRouteRule {
+                methods: &["get", "post", "put", "delete", "patch", "options", "any", "map"],
+                receiver_hints: &["app", "group", "router"],
+                route_arg_index: 0,
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 7. Doctrine ORM & DBAL
+        DeclarativeExtension {
+            id: "doctrine-orm-dbal",
+            name: "Doctrine ORM & DBAL",
+            supported_patterns: &["doctrine/orm*", "doctrine/dbal*", "doctrine\\*"],
+            is_built_in: true,
+            data_store_rules: &[DataStoreRule {
+                methods: &[
+                    "persist",
+                    "flush",
+                    "remove",
+                    "find",
+                    "findBy",
+                    "findOneBy",
+                    "createQueryBuilder",
+                    "executeQuery",
+                    "executeStatement",
+                    "fetchAllAssociative",
+                    "fetchAssociative",
+                    "insert",
+                    "update",
+                    "delete",
+                ],
+                receiver_hints: &["em", "entitymanager", "conn", "connection", "repo", "repository"],
+                db_engine: "doctrine",
+                static_target: Some("doctrine-db"),
+                is_write_methods: &["persist", "flush", "remove", "executeStatement", "insert", "update", "delete"],
+                emit_query: true,
+                emit_dataset: false,
+            }],
+            sql_sink_rules: &[SqlSinkRule {
+                methods: &["executeQuery", "executeStatement", "createNativeQuery", "fetchAllAssociative"],
+                receiver_hints: &["em", "entitymanager", "conn", "connection"],
+                db_engine: "sql",
+                require_sql_text: true,
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 8. Symfony HTTP Client & Messenger
+        DeclarativeExtension {
+            id: "symfony-http-messenger",
+            name: "Symfony HTTP Client & Messenger",
+            supported_patterns: &["symfony/http-client*", "symfony/messenger*", "symfony\\component\\messenger*", "symfony\\contracts\\httpclient*"],
+            is_built_in: true,
+            messaging_rules: &[MessagingRule {
+                broker: "symfony-messenger",
+                publish_methods: &["dispatch"],
+                subscribe_methods: &[],
+                receiver_hints: &["bus", "messagebus", "messenger"],
+                topic_arg_index: 0,
+                static_topic: Some("symfony-messenger"),
+            }],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["request"],
+                receiver_hints: &["httpclient", "client"],
+                url_arg_index: 1,
+                service_label: "symfony-http",
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 9. PHPUnit & Pest
+        DeclarativeExtension {
+            id: "php-test",
+            name: "PHPUnit & Pest",
+            supported_patterns: &["phpunit/phpunit*", "pestphp/pest*"],
+            is_built_in: true,
+            ..DeclarativeExtension::EMPTY
+        },
     ])
 }

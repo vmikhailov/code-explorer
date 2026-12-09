@@ -282,5 +282,91 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
+        DeclarativeExtension {
+            id: "rust-std-io-capabilities",
+            name: "Rust Filesystem & Process IO Capabilities",
+            supported_patterns: &[],
+            is_built_in: true,
+            api_capability_rules: &[
+                crate::ApiCapabilityRule {
+                    methods: &[
+                        "read_to_string",
+                        "read",
+                        "read_dir",
+                        "write",
+                        "metadata",
+                        "canonicalize",
+                        "create_dir_all",
+                        "remove_file",
+                        "remove_dir_all",
+                        "rename",
+                        "copy",
+                    ],
+                    receiver_hints: &["fs"],
+                    require_receiver: true,
+                    require_empty_args: false,
+                    qualify_with_receiver: true,
+                    capability: "fs:io",
+                },
+                crate::ApiCapabilityRule {
+                    methods: &["open", "create"],
+                    receiver_hints: &["File"],
+                    require_receiver: true,
+                    require_empty_args: false,
+                    qualify_with_receiver: true,
+                    capability: "fs:io",
+                },
+            ],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "rust-std-fs-imports",
+            name: "Rust Direct std::fs Imports",
+            supported_patterns: &["std::fs*", "fs::*"],
+            is_built_in: false,
+            api_capability_rules: &[crate::ApiCapabilityRule {
+                methods: &["read_to_string", "read_dir"],
+                receiver_hints: &[],
+                require_receiver: false,
+                require_empty_args: false,
+                qualify_with_receiver: false,
+                capability: "fs:io",
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "rust-tree-sitter-cst-capabilities",
+            name: "Tree-sitter CST Kind Capabilities",
+            supported_patterns: &[
+                "tree_sitter*",
+                "tree-sitter*",
+                "ce_parser_sdk*",
+                "ce-parser-sdk*",
+            ],
+            is_built_in: false,
+            api_capability_rules: &[
+                crate::ApiCapabilityRule {
+                    methods: &[
+                        "first_child_of_kind",
+                        "first_child_of_kinds",
+                        "find_descendant_of_kind",
+                    ],
+                    receiver_hints: &[],
+                    require_receiver: false,
+                    require_empty_args: false,
+                    qualify_with_receiver: false,
+                    capability: "cst:kind",
+                },
+                crate::ApiCapabilityRule {
+                    methods: &["kind"],
+                    receiver_hints: &[],
+                    require_receiver: true,
+                    require_empty_args: true,
+                    qualify_with_receiver: false,
+                    capability: "cst:kind",
+                },
+            ],
+            ..DeclarativeExtension::EMPTY
+        },
     ]
 }

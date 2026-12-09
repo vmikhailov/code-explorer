@@ -26,6 +26,14 @@ pub enum OutputFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum QueryOutputFormat {
+    Yaml,
+    Json,
+    Csv,
+    Tsv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum MapOutputFormat {
     Yaml,
     Json,
@@ -60,6 +68,155 @@ pub enum GateOutputFormat {
     Github,
 }
 
+#[derive(Debug, clap::Args)]
+pub struct QueryArgs {
+    /// OpenCypher query string (e.g. "MATCH (p:Project) RETURN p.name LIMIT 10")
+    pub cypher: Option<String>,
+    /// OpenCypher query string (alternative to positional argument)
+    #[arg(short = 'q', long = "query")]
+    pub query_opt: Option<String>,
+    /// Path to a .cypher file to execute
+    #[arg(short = 'f', long = "file")]
+    pub file: Option<PathBuf>,
+    /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path")]
+    pub db: Option<PathBuf>,
+    /// Path to workspace directory (auto-discovered if omitted)
+    #[arg(long, short = 'd')]
+    pub dir: Option<PathBuf>,
+    /// List saved queries in .codeexplorer/queries/
+    #[arg(short = 'l', long, default_value_t = false)]
+    pub list: bool,
+    /// Execute a saved query by name
+    #[arg(short = 'n', long)]
+    pub name: Option<String>,
+    /// Display the Cypher source code of a saved query by name
+    #[arg(long)]
+    pub show: Option<String>,
+    /// Key=value parameters to pass to the Cypher query (repeatable)
+    #[arg(short = 'p', long = "param")]
+    pub params: Vec<String>,
+    /// Maximum number of rows to return
+    #[arg(long)]
+    pub limit: Option<usize>,
+    /// Output format (yaml, json, csv, tsv)
+    #[arg(long, value_enum, default_value_t = QueryOutputFormat::Yaml)]
+    pub format: QueryOutputFormat,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct TestArgs {
+    /// Optional subcommand ('impact' or 'coverage') or modified file path
+    #[arg(value_name = "MODE_OR_FILE")]
+    pub subcommand: Option<String>,
+    /// Modified file path(s) (repeatable or comma-separated)
+    #[arg(long = "file", alias = "files")]
+    pub files: Vec<String>,
+    /// Inspect working git diff against HEAD
+    #[arg(long, default_value_t = false)]
+    pub git: bool,
+    /// Base branch or commit for git diff (e.g. 'origin/main', 'HEAD~1')
+    #[arg(long = "git-base")]
+    pub git_base: Option<String>,
+    /// Modified symbol name(s)
+    #[arg(long, alias = "symbols")]
+    pub symbol: Option<String>,
+    /// Maximum call traversal depth
+    #[arg(long = "max-depth")]
+    pub max_depth: Option<usize>,
+    /// Project filter for coverage mode
+    #[arg(short = 'p', long)]
+    pub project: Option<String>,
+    /// Path prefix filter for coverage mode
+    #[arg(long = "path-prefix", alias = "path")]
+    pub path_prefix: Option<String>,
+    /// Coverage filter: all, covered, uncovered
+    #[arg(long = "coverage-status", alias = "status")]
+    pub coverage_status: Option<String>,
+    /// Display only uncovered items (coverage mode)
+    #[arg(long = "uncovered-only", default_value_t = false)]
+    pub uncovered_only: bool,
+    /// Display only covered items (coverage mode)
+    #[arg(long = "covered-only", default_value_t = false)]
+    pub covered_only: bool,
+    /// Minimum required coverage percentage (fails with exit code 1 if below)
+    #[arg(long)]
+    pub threshold: Option<f64>,
+    /// Maximum entries to return
+    #[arg(short = 'l', long)]
+    pub limit: Option<usize>,
+    /// Output format ('yaml', 'json', 'list', 'commands')
+    #[arg(short = 'f', long, default_value = "yaml")]
+    pub format: String,
+    /// Path to workspace directory
+    #[arg(long, short = 'd')]
+    pub dir: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct GateCheckArgs {
+    /// Path to workspace root (auto-discovered if omitted)
+    #[arg(long, alias = "dir")]
+    pub workspace: Option<PathBuf>,
+    /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path")]
+    pub db: Option<PathBuf>,
+    /// Explicit path to a `.codeexplorer/gates` directory (overrides workspace gate discovery)
+    #[arg(long)]
+    pub gates_dir: Option<PathBuf>,
+    /// Optional single Gate ID to evaluate
+    #[arg(short = 'g', long)]
+    pub gate: Option<String>,
+    /// Optional category filter (Architectural | Platform)
+    #[arg(short = 'c', long)]
+    pub category: Option<String>,
+    /// Optional platform filter
+    #[arg(short = 'p', long)]
+    pub platform: Option<String>,
+    /// Optional scope filter (Method | Class | Module | Service | System)
+    #[arg(short = 's', long)]
+    pub scope: Option<String>,
+    /// Optional dimension filter (Boundaries | Rules | Contract | Resources)
+    #[arg(long)]
+    pub dimension: Option<String>,
+    /// Include baseline-tolerated technical debt violations
+    #[arg(long, alias = "all", default_value_t = false)]
+    pub include_tolerated: bool,
+    /// Maximum violations to show per gate
+    #[arg(short = 'l', long, default_value_t = 50)]
+    pub limit: usize,
+    /// Offset for pagination of violations
+    #[arg(short = 'o', long, default_value_t = 0)]
+    pub offset: usize,
+    /// Filter violations by file path substring
+    #[arg(long = "file")]
+    pub file_filter: Option<String>,
+    /// Filter violations by caller symbol substring
+    #[arg(long = "symbol")]
+    pub symbol_filter: Option<String>,
+    /// Filter violations by target/callee substring
+    #[arg(long = "target")]
+    pub target_filter: Option<String>,
+    /// Group violation counts by file, symbol, or callee
+    #[arg(long = "group-by")]
+    pub group_by: Option<String>,
+    /// Treat any warning or tolerated debt as a failure
+    #[arg(long, default_value_t = false)]
+    pub strict: bool,
+    /// Exit with non-zero code when any gate produces a warning
+    #[arg(long = "fail-on-warning", default_value_t = false)]
+    pub fail_on_warning: bool,
+    /// Maximum allowed warning gates before failing
+    #[arg(long = "max-warnings")]
+    pub max_warnings: Option<usize>,
+    /// Output format (default: table, matching C# ce gate check)
+    #[arg(short = 'f', long, value_enum, default_value_t = GateOutputFormat::Table)]
+    pub format: GateOutputFormat,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Initialize a .ce workspace in the current or specified directory
@@ -76,25 +233,7 @@ pub enum Command {
 
     /// Execute a read-only or saved OpenCypher query against graph.db
     #[command(visible_alias = "queries")]
-    Query {
-        /// OpenCypher query string (e.g. "MATCH (p:Project) RETURN p.name LIMIT 10")
-        cypher: Option<String>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
-        #[arg(long, alias = "db-path")]
-        db: Option<PathBuf>,
-        /// Path to workspace directory (auto-discovered if omitted)
-        #[arg(long, short = 'd')]
-        dir: Option<PathBuf>,
-        /// List saved queries in .codeexplorer/queries/
-        #[arg(long, default_value_t = false)]
-        list: bool,
-        /// Execute a saved query by name
-        #[arg(long)]
-        name: Option<String>,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
-        format: OutputFormat,
-    },
+    Query(Box<QueryArgs>),
 
     /// Display populated node kinds, relationship kinds, counts, and sample properties
     Taxonomy {
@@ -377,32 +516,7 @@ pub enum Command {
     },
 
     /// Select affected tests for code changes or audit static test coverage
-    Test {
-        /// Modified file path(s)
-        #[arg(long = "file")]
-        files: Vec<String>,
-        /// Modified symbol name
-        #[arg(long)]
-        symbol: Option<String>,
-        /// Project filter for coverage mode
-        #[arg(long)]
-        project: Option<String>,
-        /// Path prefix filter for coverage mode
-        #[arg(long = "path-prefix")]
-        path_prefix: Option<String>,
-        /// Coverage filter: all, covered, uncovered
-        #[arg(long = "coverage-status")]
-        coverage_status: Option<String>,
-        /// Maximum entries to return
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Path to workspace directory
-        #[arg(long, short = 'd')]
-        dir: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path")]
-        db: Option<PathBuf>,
-    },
+    Test(Box<TestArgs>),
 
     /// Analyze static test reachability coverage: list covered and uncovered classes & methods
     Coverage {
@@ -498,7 +612,7 @@ pub enum Command {
     /// Semantic Invariant Gates commands
     Gate {
         #[command(subcommand)]
-        action: GateCommand,
+        action: Box<GateCommand>,
     },
 
     /// Scan and index a workspace into a local graph.db v7 SQLite cache
@@ -683,7 +797,7 @@ pub enum Command {
     /// Service Blueprint & Cross-Graph Parity workflow (Extract -> Rearchitect -> Dump -> Follow)
     Blueprint {
         #[command(subcommand)]
-        action: BlueprintCommand,
+        action: Box<BlueprintCommand>,
     },
 }
 
@@ -691,47 +805,7 @@ pub enum Command {
 pub enum GateCommand {
     /// Evaluate Semantic Invariant Gates against the workspace ratchet baseline
     #[command(visible_alias = "details", visible_alias = "violations")]
-    Check {
-        /// Path to workspace root (auto-discovered if omitted)
-        #[arg(long, alias = "dir")]
-        workspace: Option<PathBuf>,
-        /// Path to .codeexplorer/graph.db (auto-discovered if omitted)
-        #[arg(long, alias = "db-path")]
-        db: Option<PathBuf>,
-        /// Explicit path to a `.codeexplorer/gates` directory (overrides workspace gate discovery)
-        #[arg(long)]
-        gates_dir: Option<PathBuf>,
-        /// Optional single Gate ID to evaluate
-        #[arg(short = 'g', long)]
-        gate: Option<String>,
-        /// Optional category filter (Architectural | Platform)
-        #[arg(short = 'c', long)]
-        category: Option<String>,
-        /// Optional platform filter
-        #[arg(short = 'p', long)]
-        platform: Option<String>,
-        /// Include baseline-tolerated technical debt violations
-        #[arg(long, alias = "all", default_value_t = false)]
-        include_tolerated: bool,
-        /// Maximum violations to show per gate
-        #[arg(short = 'l', long, default_value_t = 50)]
-        limit: usize,
-        /// Group violation counts by file, symbol, or callee
-        #[arg(long = "group-by")]
-        group_by: Option<String>,
-        /// Treat any warning or tolerated debt as a failure
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-        /// Exit with non-zero code when any gate produces a warning
-        #[arg(long = "fail-on-warning", default_value_t = false)]
-        fail_on_warning: bool,
-        /// Maximum allowed warning gates before failing
-        #[arg(long = "max-warnings")]
-        max_warnings: Option<usize>,
-        /// Output format (default: table, matching C# ce gate check)
-        #[arg(short = 'f', long, value_enum, default_value_t = GateOutputFormat::Table)]
-        format: GateOutputFormat,
-    },
+    Check(Box<GateCheckArgs>),
 
     /// Scaffold starter Semantic Invariant Gate YAML definitions in .codeexplorer/gates/
     Init {

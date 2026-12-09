@@ -10,14 +10,17 @@ mod platform_wiring;
 mod workspace_init;
 
 use ce_analysis::{AnalysisService, DependencyScope, OutputFormat as AnalysisFormat, format_report};
-use ce_gates::{GateCategory, GateExecutionEngine, GateFilter};
+use ce_gates::{
+    GateCategory, GateExecutionEngine, GateFilter, InvariantDimension, InvariantScope,
+};
 use ce_intent::{TaskContextRequest, get_task_context};
 use ce_parser_sdk::ParserRegistry;
 use ce_server::{CodeExplorerDispatcher, McpServer, resolve_workspace};
 use ce_storage::GraphStore;
 use clap::Parser;
 use cli::{
-    Cli, Command, GateCommand, GateOutputFormat, MapOutputFormat, OutputFormat, ScanOutputFormat,
+    Cli, Command, GateCommand, GateOutputFormat, MapOutputFormat, OutputFormat, QueryOutputFormat,
+    ScanOutputFormat,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -49,14 +52,20 @@ fn main() -> ExitCode {
 fn run(args: Cli) -> Result<ExitCode, String> {
     match args.command {
         Command::Init { name, dir, force } => cmd_init(name.as_deref(), dir.as_deref(), force),
-        Command::Query {
-            cypher,
-            db,
-            dir,
-            list,
-            name,
-            format,
-        } => {
+        Command::Query(q_args) => {
+            let cli::QueryArgs {
+                cypher,
+                query_opt,
+                file,
+                db,
+                dir,
+                list,
+                name,
+                show,
+                params,
+                limit,
+                format,
+            } = *q_args;
             if list {
                 let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
                 let res = ce_server::handlers_extended::list_saved_queries(&paths);
@@ -65,13 +74,24 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            if let Some(show_name) = show.as_deref() {
+                let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
+                let src = ce_server::handlers_extended::load_saved_query(&paths, show_name)?;
+                println!("{src}");
+                return Ok(ExitCode::SUCCESS);
+            }
             let q = if let Some(saved) = name.as_deref() {
                 let paths = resolve_workspace(db.as_deref(), dir.as_deref())?;
                 ce_server::handlers_extended::load_saved_query(&paths, saved)?
+            } else if let Some(path) = file.as_deref() {
+                std::fs::read_to_string(path)
+                    .map_err(|e| format!("Failed to read query file {}: {e}", path.display()))?
             } else {
-                cypher.ok_or_else(|| "Provide a Cypher query, --name <saved>, or --list.".to_owned())?
+                query_opt
+                    .or(cypher)
+                    .ok_or_else(|| "Provide a Cypher query, -q/--query, -f/--file, --name <saved>, --show <saved>, or --list.".to_owned())?
             };
-            cmd_query(&q, db.as_deref(), dir.as_deref(), format)
+            cmd_query(&q, db.as_deref(), dir.as_deref(), &params, limit, format)
         }
         Command::Taxonomy {
             db,
@@ -248,25 +268,44 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Lineage { table, dir, db } => {
             commands_extended::cmd_lineage(&table, dir.as_deref(), db.as_deref())
         }
-        Command::Test {
-            files,
-            symbol,
-            project,
-            path_prefix,
-            coverage_status,
-            limit,
-            dir,
-            db,
-        } => commands_extended::cmd_test(
-            &files,
-            symbol.as_deref(),
-            project.as_deref(),
-            path_prefix.as_deref(),
-            coverage_status.as_deref(),
-            limit,
-            dir.as_deref(),
-            db.as_deref(),
-        ),
+        Command::Test(t_args) => {
+            let cli::TestArgs {
+                subcommand,
+                files,
+                git,
+                git_base,
+                symbol,
+                max_depth,
+                project,
+                path_prefix,
+                coverage_status,
+                uncovered_only,
+                covered_only,
+                threshold,
+                limit,
+                format,
+                dir,
+                db,
+            } = *t_args;
+            commands_extended::cmd_test(
+                subcommand.as_deref(),
+                &files,
+                git,
+                git_base.as_deref(),
+                symbol.as_deref(),
+                max_depth,
+                project.as_deref(),
+                path_prefix.as_deref(),
+                coverage_status.as_deref(),
+                uncovered_only,
+                covered_only,
+                threshold,
+                limit,
+                &format,
+                dir.as_deref(),
+                db.as_deref(),
+            )
+        }
         Command::Coverage {
             project,
             path_prefix,
@@ -317,36 +356,51 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         ),
         Command::Status { dir, db } => commands_extended::cmd_status(dir.as_deref(), db.as_deref()),
         Command::Clear { dir, db } => commands_extended::cmd_clear(dir.as_deref(), db.as_deref()),
-        Command::Gate { action } => match action {
-            GateCommand::Check {
-                workspace,
-                db,
-                gates_dir,
-                gate,
-                category,
-                platform,
-                include_tolerated,
-                limit,
-                group_by,
-                strict,
-                fail_on_warning,
-                max_warnings,
-                format,
-            } => cmd_gate_check(
-                workspace.as_deref(),
-                db.as_deref(),
-                gates_dir.as_deref(),
-                gate.as_deref(),
-                category.as_deref(),
-                platform.as_deref(),
-                include_tolerated,
-                limit,
-                group_by.as_deref(),
-                strict,
-                fail_on_warning,
-                max_warnings,
-                format,
-            ),
+        Command::Gate { action } => match *action {
+            GateCommand::Check(g_args) => {
+                let cli::GateCheckArgs {
+                    workspace,
+                    db,
+                    gates_dir,
+                    gate,
+                    category,
+                    platform,
+                    scope,
+                    dimension,
+                    include_tolerated,
+                    limit,
+                    offset,
+                    file_filter,
+                    symbol_filter,
+                    target_filter,
+                    group_by,
+                    strict,
+                    fail_on_warning,
+                    max_warnings,
+                    format,
+                } = *g_args;
+                cmd_gate_check(
+                    workspace.as_deref(),
+                    db.as_deref(),
+                    gates_dir.as_deref(),
+                    gate.as_deref(),
+                    category.as_deref(),
+                    platform.as_deref(),
+                    scope.as_deref(),
+                    dimension.as_deref(),
+                    include_tolerated,
+                    limit,
+                    offset,
+                    file_filter.as_deref(),
+                    symbol_filter.as_deref(),
+                    target_filter.as_deref(),
+                    group_by.as_deref(),
+                    strict,
+                    fail_on_warning,
+                    max_warnings,
+                    format,
+                )
+            }
             GateCommand::Init {
                 workspace,
                 platform,
@@ -498,7 +552,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             manifest,
             out,
         } => dx_commands::cmd_dump_uast(&root, &manifest, &out),
-        Command::Blueprint { action } => blueprint_cmd::cmd_blueprint(action),
+        Command::Blueprint { action } => blueprint_cmd::cmd_blueprint(*action),
     }
 }
 
@@ -532,25 +586,67 @@ fn cmd_query(
     cypher: &str,
     db: Option<&Path>,
     dir: Option<&Path>,
-    format: OutputFormat,
+    raw_params: &[String],
+    limit: Option<usize>,
+    format: QueryOutputFormat,
 ) -> Result<ExitCode, String> {
     let (_, store) = open_store(db, dir)?;
-    let params = BTreeMap::new();
+    let mut params = BTreeMap::new();
+    for kv in raw_params {
+        if let Some((k, v)) = kv.split_once('=') {
+            params.insert(k.trim().to_owned(), Value::String(v.trim().to_owned()));
+        } else {
+            return Err(format!("Invalid --param '{kv}': expected key=value"));
+        }
+    }
     let res = store
         .execute_cypher(cypher, &params)
         .map_err(|e| e.to_string())?;
-    let rows: Vec<Map<String, Value>> = res
-        .rows
-        .iter()
-        .map(|row| {
-            let mut m = Map::with_capacity(res.columns.len());
-            for (col, val) in res.columns.iter().zip(row.iter()) {
-                m.insert(col.clone(), val.clone());
+    let row_slice = match limit {
+        Some(n) if n < res.rows.len() => &res.rows[..n],
+        _ => &res.rows[..],
+    };
+    match format {
+        QueryOutputFormat::Csv | QueryOutputFormat::Tsv => {
+            let sep = if format == QueryOutputFormat::Csv { ',' } else { '\t' };
+            println!("{}", res.columns.join(&sep.to_string()));
+            for row in row_slice {
+                let cells: Vec<String> = row
+                    .iter()
+                    .map(|v| match v {
+                        Value::Null => String::new(),
+                        Value::String(s) => {
+                            if format == QueryOutputFormat::Csv && (s.contains(',') || s.contains('"') || s.contains('\n')) {
+                                format!("\"{}\"", s.replace('"', "\"\""))
+                            } else {
+                                s.clone()
+                            }
+                        }
+                        other => other.to_string(),
+                    })
+                    .collect();
+                println!("{}", cells.join(&sep.to_string()));
             }
-            m
-        })
-        .collect();
-    print_formatted(&rows, format)?;
+        }
+        QueryOutputFormat::Yaml | QueryOutputFormat::Json => {
+            let rows: Vec<Map<String, Value>> = row_slice
+                .iter()
+                .map(|row| {
+                    let mut m = Map::with_capacity(res.columns.len());
+                    for (col, val) in res.columns.iter().zip(row.iter()) {
+                        m.insert(col.clone(), val.clone());
+                    }
+                    m
+                })
+                .collect();
+            let out_fmt = if format == QueryOutputFormat::Json {
+                OutputFormat::Json
+            } else {
+                OutputFormat::Yaml
+            };
+            print_formatted(&rows, out_fmt)?;
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -716,8 +812,14 @@ fn cmd_gate_check(
     gate_id: Option<&str>,
     category: Option<&str>,
     platform: Option<&str>,
+    scope: Option<&str>,
+    dimension: Option<&str>,
     include_tolerated: bool,
     limit: usize,
+    offset: usize,
+    file_filter: Option<&str>,
+    symbol_filter: Option<&str>,
+    target_filter: Option<&str>,
     group_by: Option<&str>,
     strict: bool,
     fail_on_warning: bool,
@@ -742,6 +844,40 @@ fn cmd_gate_check(
     let (paths, store) = open_store(db, effective_ws)?;
     let gate_root = effective_ws.unwrap_or(&paths.root);
 
+    let matches_violation = |v: &ce_gates::GateViolation| -> bool {
+        if let Some(ff) = file_filter
+            && !v
+                .file
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains(&ff.to_ascii_lowercase())
+        {
+            return false;
+        }
+        if let Some(sf) = symbol_filter
+            && !v
+                .symbol
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains(&sf.to_ascii_lowercase())
+        {
+            return false;
+        }
+        if let Some(tf) = target_filter
+            && !v
+                .target
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains(&tf.to_ascii_lowercase())
+        {
+            return false;
+        }
+        true
+    };
+
     if let Some(id) = gate_id {
         let engine = GateExecutionEngine::new(&store, gate_root);
         let gate = engine
@@ -749,7 +885,21 @@ fn cmd_gate_check(
             .get_gate_by_id(id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Gate '{id}' not found."))?;
-        let res = engine.check_gate(&gate);
+        let mut res = engine.check_gate(&gate);
+        if file_filter.is_some() || symbol_filter.is_some() || target_filter.is_some() || offset > 0 {
+            res.new_violations = res
+                .new_violations
+                .into_iter()
+                .filter(&matches_violation)
+                .skip(offset)
+                .collect();
+            res.tolerated_violations = res
+                .tolerated_violations
+                .into_iter()
+                .filter(&matches_violation)
+                .skip(offset)
+                .collect();
+        }
         let failed = res.status.is_failed();
         match format {
             GateOutputFormat::Table => {
@@ -772,13 +922,27 @@ fn cmd_gate_check(
     }
 
     let filter = GateFilter {
-        scope: None,
-        dimension: None,
+        scope: scope.map(InvariantScope::from_lenient),
+        dimension: dimension.map(InvariantDimension::from_lenient),
         category: category.map(GateCategory::from_lenient),
         platform: platform.map(ToOwned::to_owned),
     };
-    let report = GateExecutionEngine::check_all_filtered(&store, gate_root, &filter)
+    let mut report = GateExecutionEngine::check_all_filtered(&store, gate_root, &filter)
         .map_err(|e| e.to_string())?;
+    if file_filter.is_some() || symbol_filter.is_some() || target_filter.is_some() || offset > 0 {
+        for r in &mut report.results {
+            r.new_violations = std::mem::take(&mut r.new_violations)
+                .into_iter()
+                .filter(&matches_violation)
+                .skip(offset)
+                .collect();
+            r.tolerated_violations = std::mem::take(&mut r.tolerated_violations)
+                .into_iter()
+                .filter(&matches_violation)
+                .skip(offset)
+                .collect();
+        }
+    }
 
     match format {
         GateOutputFormat::Table => commands_extended::print_gate_report_table(&report),

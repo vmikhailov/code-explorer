@@ -45,7 +45,9 @@ impl GraphPass for SymbolResolutionPass {
                 {
                     stats.edges_added += 1;
                 }
-                if let Some(src_file) = ctx.graph.owner_file(uref.source) {
+                if let Some(src_file) = ctx.graph.owner_file(uref.source)
+                    && ctx.graph.node(target_idx).kind() == NodeKind::File
+                {
                     table.record_file_import(src_file, target_idx);
                 }
             }
@@ -98,6 +100,14 @@ struct SymbolIndex {
     /// `interface_or_base_name -> implementing / derived type simple names`.
     type_impls: FxHashMap<String, Vec<String>>,
     files_by_stem: FxHashMap<String, Vec<NodeIdx>>,
+    /// Normalized lowercase relative path -> `File` node.
+    files_by_path: FxHashMap<String, NodeIdx>,
+    /// Exact lowercase filename (`foo.h`, `utils.ts`) -> candidate `File` nodes for `#include` suffix matching.
+    files_by_filename: FxHashMap<String, Vec<NodeIdx>>,
+    /// Directory path -> index/module entry files (`index`, `mod`, `__init__`).
+    files_by_dir_index: FxHashMap<String, Vec<NodeIdx>>,
+    /// `(project_idx, normalized_pkg_name)` -> `Package` node for external `use`/`import` resolution.
+    project_packages: FxHashMap<(NodeIdx, String), NodeIdx>,
     /// `src_file -> explicitly imported target files` populated during Pass 1.
     imported_files: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// `(scope_node_idx, var_name) -> type_name`.
@@ -124,6 +134,9 @@ impl SymbolIndex {
         let mut type_bases: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut type_impls: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut files_by_stem: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        let mut files_by_path: FxHashMap<String, NodeIdx> = FxHashMap::default();
+        let mut files_by_filename: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        let mut files_by_dir_index: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
 
         for tidx in graph.nodes_of_kind(NodeKind::Type) {
@@ -162,10 +175,25 @@ impl SymbolIndex {
 
         for file_idx in graph.nodes_of_kind(NodeKind::File) {
             if let Some(p) = graph.node(file_idx).path.as_deref() {
-                let no_ext = p.rsplit_once('.').map(|(s, _)| s).unwrap_or(p);
+                let norm = p.replace('\\', "/");
+                let lower = norm.to_ascii_lowercase();
+                files_by_path.insert(lower.clone(), file_idx);
+                if let Some(fname) = lower.rsplit('/').next() {
+                    files_by_filename.entry(fname.to_owned()).or_default().push(file_idx);
+                }
+                let no_ext = norm.rsplit_once('.').map(|(s, _)| s).unwrap_or(&norm);
                 files_by_stem.entry(no_ext.to_owned()).or_default().push(file_idx);
+                let no_ext_low = no_ext.to_ascii_lowercase();
+                if no_ext_low != no_ext {
+                    files_by_stem.entry(no_ext_low.clone()).or_default().push(file_idx);
+                }
                 let stem = no_ext.rsplit('/').next().unwrap_or(no_ext);
                 files_by_stem.entry(stem.to_owned()).or_default().push(file_idx);
+                if matches!(stem, "index" | "mod" | "__init__")
+                    && let Some((dir, _)) = no_ext_low.rsplit_once('/')
+                {
+                    files_by_dir_index.entry(dir.to_owned()).or_default().push(file_idx);
+                }
             }
         }
 
@@ -175,18 +203,30 @@ impl SymbolIndex {
         }
 
         let mut direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
+        let mut project_packages: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
             for e in graph.out_edges(pidx) {
-                if e.kind == RelationshipKind::DependsOn
-                    && graph.node(e.to).kind() == NodeKind::Project
-                    && e.to != pidx
-                {
-                    direct_proj_deps.entry(pidx).or_default().insert(e.to);
-                    if let Some(eco) = src_eco {
-                        strict_ecosystems.insert(eco.to_ascii_lowercase());
+                if e.kind != RelationshipKind::DependsOn || e.to == pidx {
+                    continue;
+                }
+                match graph.node(e.to).kind() {
+                    NodeKind::Project => {
+                        direct_proj_deps.entry(pidx).or_default().insert(e.to);
+                        if let Some(eco) = src_eco {
+                            strict_ecosystems.insert(eco.to_ascii_lowercase());
+                        }
                     }
+                    NodeKind::Package => {
+                        let pkg_low = graph.node(e.to).name.to_ascii_lowercase();
+                        project_packages.insert((pidx, pkg_low.clone()), e.to);
+                        let underscored = pkg_low.replace('-', "_");
+                        if underscored != pkg_low {
+                            project_packages.insert((pidx, underscored), e.to);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -213,6 +253,10 @@ impl SymbolIndex {
             type_bases,
             type_impls,
             files_by_stem,
+            files_by_path,
+            files_by_filename,
+            files_by_dir_index,
+            project_packages,
             imported_files: FxHashMap::default(),
             var_types,
             fn_owner_type,
@@ -344,16 +388,7 @@ impl SymbolIndex {
                 self.pick_best(graph, cands, src_file, src_proj, src_family, true)
             }
             RelationshipKind::DependsOn => {
-                let norm = target_name.trim_start_matches("./").trim_start_matches("../");
-                let tail = norm.rsplit(['.', '/', ':']).next().unwrap_or(norm);
-                if let Some(cands) = self.files_by_stem.get(norm)
-                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
-                {
-                    return Some(hit);
-                }
-                self.files_by_stem
-                    .get(tail)
-                    .and_then(|c| self.pick_best(graph, c, src_file, src_proj, src_family, false))
+                self.resolve_import_target(graph, target_name, src_file, src_proj, src_family)
             }
             RelationshipKind::Calls => {
                 if let Some(recv) = receiver {
@@ -532,6 +567,167 @@ impl SymbolIndex {
             _ => None,
         }
     }
+
+    fn resolve_import_target(
+        &self,
+        graph: &WorkGraph,
+        raw_spec: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let spec = raw_spec.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
+        if spec.is_empty() {
+            return None;
+        }
+        let spec_slash = spec.replace('\\', "/");
+        let src_path = src_file.and_then(|f| graph.node(f).path.as_deref()).unwrap_or("");
+
+        // 1. Relative file imports (`./foo`, `../bar/baz`) resolved against importer's directory.
+        if spec_slash.starts_with("./") || spec_slash.starts_with("../") {
+            if let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash) {
+                let low = rel_path.to_ascii_lowercase();
+                if let Some(&hit) = self.files_by_path.get(&low) {
+                    return Some(hit);
+                }
+                if let Some(cands) = self.files_by_stem.get(&low)
+                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+                if let Some(cands) = self.files_by_dir_index.get(&low)
+                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+
+        // 2. Exact path or C/C++/PHP `#include "sub/header.h"` suffix match.
+        let clean = spec_slash.trim_start_matches("./").trim_start_matches('/');
+        let clean_low = clean.to_ascii_lowercase();
+        if let Some(&hit) = self.files_by_path.get(&clean_low) {
+            return Some(hit);
+        }
+        if let Some(fname) = clean_low.rsplit('/').next()
+            && fname.contains('.')
+            && let Some(cands) = self.files_by_filename.get(fname)
+        {
+            let suffix = format!("/{clean_low}");
+            let mut best: Option<(usize, NodeIdx)> = None;
+            for &cand in cands {
+                let cpath = graph
+                    .node(cand)
+                    .path
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if cpath == clean_low || cpath.ends_with(&suffix) {
+                    let prefix_score = common_path_prefix_len(src_path, &cpath);
+                    if best.is_none_or(|(bs, bi)| prefix_score > bs || (prefix_score == bs && cand.0 < bi.0)) {
+                        best = Some((prefix_score, cand));
+                    }
+                }
+            }
+            if let Some((_, hit)) = best {
+                return Some(hit);
+            }
+        }
+
+        // 3. Stem / directory-index match for language module paths (`foo::bar`, `pkg.mod`).
+        let trimmed = clean.trim_start_matches("../");
+        if let Some(cands) = self.files_by_stem.get(trimmed)
+            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
+        {
+            return Some(hit);
+        }
+        if let Some(cands) = self.files_by_dir_index.get(&clean_low)
+            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
+        {
+            return Some(hit);
+        }
+        let tail = trimmed.rsplit(['.', '/', ':']).next().unwrap_or(trimmed);
+        if let Some(cands) = self.files_by_stem.get(tail)
+            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
+        {
+            return Some(hit);
+        }
+
+        // 4. External package dependency resolution (`File -[:DEPENDS_ON]-> Package`).
+        if let Some(proj) = src_proj {
+            if let Some(hit) = self.resolve_external_package(proj, clean) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    fn resolve_external_package(&self, proj: NodeIdx, spec: &str) -> Option<NodeIdx> {
+        let low = spec.to_ascii_lowercase();
+        if let Some(&pkg) = self.project_packages.get(&(proj, low.clone())) {
+            return Some(pkg);
+        }
+        // Scoped packages (`@scope/pkg/subpath` -> `@scope/pkg`).
+        if low.starts_with('@') {
+            let mut parts = low.split('/');
+            if let (Some(scope), Some(name)) = (parts.next(), parts.next()) {
+                let scoped = format!("{scope}/{name}");
+                if let Some(&pkg) = self.project_packages.get(&(proj, scoped)) {
+                    return Some(pkg);
+                }
+            }
+        }
+        // Root crate / module / package segment (`tree_sitter::Node` -> `tree_sitter`, `lodash/fp` -> `lodash`).
+        let root = low
+            .split("::")
+            .next()
+            .unwrap_or(&low)
+            .split('/')
+            .next()
+            .unwrap_or(&low);
+        if !root.is_empty()
+            && let Some(&pkg) = self.project_packages.get(&(proj, root.to_owned()))
+        {
+            return Some(pkg);
+        }
+        None
+    }
+}
+
+fn resolve_relative_import_path(importer_path: &str, spec: &str) -> Option<String> {
+    let base_dir = importer_path
+        .replace('\\', "/")
+        .rsplit_once('/')
+        .map(|(d, _)| d.to_owned())
+        .unwrap_or_default();
+    let combined = if base_dir.is_empty() {
+        spec.to_owned()
+    } else {
+        format!("{base_dir}/{spec}")
+    };
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            stack.pop();
+        } else {
+            stack.push(seg);
+        }
+    }
+    if stack.is_empty() {
+        None
+    } else {
+        Some(stack.join("/"))
+    }
+}
+
+fn common_path_prefix_len(a: &str, b: &str) -> usize {
+    a.bytes()
+        .zip(b.bytes())
+        .take_while(|(x, y)| x.eq_ignore_ascii_case(y))
+        .count()
 }
 
 /// Strips generic type arguments (`<T>`), nullable/slice/pointer decorators (`?`, `[]`, `&`, `*`),

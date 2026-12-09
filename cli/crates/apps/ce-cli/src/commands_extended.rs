@@ -144,21 +144,99 @@ pub fn cmd_lineage(table: &str, dir: Option<&Path>, db: Option<&Path>) -> Result
 
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_test(
+    subcommand: Option<&str>,
     files: &[String],
+    git: bool,
+    git_base: Option<&str>,
     symbol: Option<&str>,
+    max_depth: Option<usize>,
     project: Option<&str>,
     path_prefix: Option<&str>,
     coverage_status: Option<&str>,
+    uncovered_only: bool,
+    covered_only: bool,
+    threshold: Option<f64>,
     limit: Option<usize>,
+    format: &str,
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
+    let is_coverage = subcommand.is_some_and(|s| s.eq_ignore_ascii_case("coverage"))
+        || uncovered_only
+        || covered_only
+        || threshold.is_some();
+    if is_coverage {
+        let out_fmt = if format.eq_ignore_ascii_case("json") {
+            OutputFormat::Json
+        } else {
+            OutputFormat::Yaml
+        };
+        return cmd_coverage(
+            project,
+            path_prefix,
+            coverage_status,
+            limit.unwrap_or(100),
+            uncovered_only,
+            covered_only,
+            threshold,
+            out_fmt,
+            dir,
+            db,
+        );
+    }
+
+    let mut effective_files: Vec<String> = Vec::new();
+    if let Some(sub) = subcommand
+        && !sub.eq_ignore_ascii_case("impact")
+    {
+        for part in sub.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                effective_files.push(trimmed.to_owned());
+            }
+        }
+    }
+    for entry in files {
+        for part in entry.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                effective_files.push(trimmed.to_owned());
+            }
+        }
+    }
+    if git || git_base.is_some() {
+        let mut cmd = std::process::Command::new("git");
+        if let Some(d) = dir {
+            cmd.current_dir(d);
+        }
+        cmd.arg("diff").arg("--name-only");
+        if let Some(base) = git_base {
+            cmd.arg(base);
+        } else {
+            cmd.arg("HEAD");
+        }
+        if let Ok(output) = cmd.output()
+            && output.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !effective_files.iter().any(|f| f == trimmed) {
+                    effective_files.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+
     let mut args = Map::new();
-    if !files.is_empty() {
-        args.insert("filePaths".into(), json!(files));
+    if !effective_files.is_empty() {
+        args.insert("filePaths".into(), json!(effective_files));
     }
     if let Some(s) = symbol {
         args.insert("symbolName".into(), json!(s));
+    }
+    if let Some(md) = max_depth {
+        args.insert("maxDepth".into(), json!(md));
     }
     if let Some(p) = project {
         args.insert("projectName".into(), json!(p));

@@ -14,10 +14,7 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         q.command,
-        Command::Query {
-            format: OutputFormat::Json,
-            ..
-        }
+        Command::Query(ref a) if a.format == QueryOutputFormat::Json
     ));
 
     let t = Cli::try_parse_from(["ce", "taxonomy", "--db", "graph.db"]).unwrap();
@@ -44,9 +41,7 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         g.command,
-        Command::Gate {
-            action: GateCommand::Check { .. }
-        }
+        Command::Gate { action } if matches!(*action, GateCommand::Check(_))
     ));
 
     let s = Cli::try_parse_from(["ce", "serve", "--workspace", "."]).unwrap();
@@ -95,9 +90,7 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         bp_ext.command,
-        Command::Blueprint {
-            action: BlueprintCommand::Extract { .. }
-        }
+        Command::Blueprint { action } if matches!(*action, BlueprintCommand::Extract { .. })
     ));
 
     let bp_re =
@@ -105,9 +98,7 @@ fn parses_all_required_cli_subcommands() {
             .unwrap();
     assert!(matches!(
         bp_re.command,
-        Command::Blueprint {
-            action: BlueprintCommand::Rearchitect { .. }
-        }
+        Command::Blueprint { action } if matches!(*action, BlueprintCommand::Rearchitect { .. })
     ));
 
     let bp_dump = Cli::try_parse_from([
@@ -122,9 +113,7 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         bp_dump.command,
-        Command::Blueprint {
-            action: BlueprintCommand::Dump { overwrite: true, .. }
-        }
+        Command::Blueprint { action } if matches!(*action, BlueprintCommand::Dump { overwrite: true, .. })
     ));
 
     let bp_ver = Cli::try_parse_from([
@@ -139,9 +128,7 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         bp_ver.command,
-        Command::Blueprint {
-            action: BlueprintCommand::Verify { scan: true, .. }
-        }
+        Command::Blueprint { action } if matches!(*action, BlueprintCommand::Verify { scan: true, .. })
     ));
 
     let cov = Cli::try_parse_from([
@@ -179,4 +166,75 @@ fn parses_all_required_cli_subcommands() {
 
     let aliases_ingest = Cli::try_parse_from(["ce", "ingest", "."]).unwrap();
     assert!(matches!(aliases_ingest.command, Command::Scan { .. }));
+}
+
+#[test]
+fn parses_extended_query_test_and_gate_flags() {
+    let q_flags = Cli::try_parse_from([
+        "ce",
+        "query",
+        "-q",
+        "MATCH (n) RETURN n.name",
+        "-p",
+        "name=Foo",
+        "--limit",
+        "5",
+        "--format",
+        "csv",
+    ])
+    .unwrap();
+    assert!(matches!(
+        q_flags.command,
+        Command::Query(ref a)
+            if a.query_opt.is_some()
+                && a.limit == Some(5)
+                && a.format == QueryOutputFormat::Csv
+    ));
+
+    let t_flags = Cli::try_parse_from([
+        "ce",
+        "test",
+        "--files",
+        "src/a.rs,src/b.rs",
+        "--git",
+        "--max-depth",
+        "8",
+        "-f",
+        "list",
+    ])
+    .unwrap();
+    assert!(matches!(
+        t_flags.command,
+        Command::Test(ref a) if a.git && a.max_depth == Some(8)
+    ));
+
+    let g_flags = Cli::try_parse_from([
+        "ce",
+        "gate",
+        "check",
+        "--scope",
+        "Method",
+        "--dimension",
+        "Boundaries",
+        "--file",
+        "parsers",
+        "--symbol",
+        "parse",
+        "--target",
+        "kind",
+        "--offset",
+        "2",
+    ])
+    .unwrap();
+    assert!(matches!(
+        g_flags.command,
+        Command::Gate { action } if matches!(
+            *action,
+            GateCommand::Check(ref a)
+                if a.scope.is_some()
+                    && a.dimension.is_some()
+                    && a.file_filter.is_some()
+                    && a.offset == 2
+        )
+    ));
 }

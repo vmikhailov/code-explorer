@@ -459,7 +459,7 @@ fn canonicalize_l4_node(ctx: &SemanticFileContext<'_>, node: &mut GraphNode) {
     if let Some(cid) = new_id {
         node.id = cid;
     }
-    if node.file_path.is_none() {
+    if node.file_path.is_none() && !matches!(node.data, NodeData::ApiInUse(_)) {
         node.file_path = Some(ctx.rel_path.to_owned());
     }
 }

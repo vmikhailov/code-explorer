@@ -67,9 +67,9 @@ pub use project_resolver::{
     resolve_projects_from_uast,
 };
 pub use semantics::{
-    BaseTypeRule, BaseTypeSite, BaseTypeTarget, CallArg, CallSite, DataStoreRule,
-    DeclarativeExtension, DecoratorAction, DecoratorRule, DecoratorSite, EntitySetRule,
-    ExtensionRegistry, FileSemantics, HttpRouteRule, MemberTypeSite, MessagingRule,
+    ApiCapabilityRule, BaseTypeRule, BaseTypeSite, BaseTypeTarget, CallArg, CallSite,
+    DataStoreRule, DeclarativeExtension, DecoratorAction, DecoratorRule, DecoratorSite,
+    EntitySetRule, ExtensionRegistry, FileSemantics, HttpRouteRule, MemberTypeSite, MessagingRule,
     MethodConventionRule, MethodSite, OutboundHttpRule, SemanticContext, SqlSinkRule,
 };
 pub use sql::{
