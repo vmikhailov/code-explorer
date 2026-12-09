@@ -85,6 +85,8 @@ struct CqrsMessageItemDto {
 struct DomainMapViewDto {
     view: &'static str,
     bounded_contexts: Vec<WorkspaceClusterDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    standalone_units: Vec<String>,
     shared_libraries: Option<WorkspaceClusterDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     platform_hubs: Vec<PlatformHubDto>,
@@ -290,6 +292,7 @@ impl<'a> AnalysisService<'a> {
         let dto = DomainMapViewDto {
             view: view.as_str(),
             bounded_contexts: clusters.clusters,
+            standalone_units: clusters.standalone_units,
             shared_libraries: clusters.shared_libraries,
             platform_hubs: clusters.platform_hubs,
             context_links: clusters.boundary_edges,
@@ -666,19 +669,88 @@ impl<'a> AnalysisService<'a> {
     }
 
     fn export_lineage_mermaid(&self, filter: Option<&str>) -> Result<String> {
-        let report = self.inspect_data_lineage(filter.unwrap_or("*"))?;
         let mut sb = String::from("flowchart LR\n");
-        for tbl in &report.tables {
-            let tid = prefixed_id("tbl_", &tbl.table_name);
-            let _ = writeln!(sb, "  {tid}[(\"{}\")]", tbl.table_name);
-            for w in tbl.writers.iter().take(15) {
-                let wid = prefixed_id("fn_", w);
-                let _ = writeln!(sb, "  {wid}[\"{w}\"] -->|WRITES_TO| {tid}");
+        let filter_low = filter
+            .map(str::trim)
+            .filter(|f| !f.is_empty() && *f != "*")
+            .map(str::to_ascii_lowercase);
+
+        let mut entities: BTreeMap<String, String> = BTreeMap::new();
+        let mut tables: BTreeMap<String, String> = BTreeMap::new();
+        let mut edges: BTreeSet<String> = BTreeSet::new();
+
+        // 1. ORM entity mappings: (Type)-[:PERSISTED_IN]->(Table) and (Table)-[:IMPLEMENTED_BY]->(Type)
+        let orm_res = self.store.execute_cypher(
+            "MATCH (e:Type)-[:PERSISTED_IN]->(t:Table) \
+             RETURN e.id, e.name, t.id, t.name LIMIT 1500",
+            &BTreeMap::new(),
+        )?;
+        for row in &orm_res.rows {
+            let eid = row_str(row, 0);
+            let ename = row_str(row, 1);
+            let tid = row_str(row, 2);
+            let tname = row_str(row, 3);
+            if ename.is_empty() || tname.is_empty() {
+                continue;
             }
-            for r in tbl.readers.iter().take(15) {
-                let rid = prefixed_id("fn_", r);
-                let _ = writeln!(sb, "  {tid} -->|READ_BY| {rid}[\"{r}\"]");
+            if let Some(ref fl) = filter_low
+                && !tname.to_ascii_lowercase().contains(fl)
+                && !ename.to_ascii_lowercase().contains(fl)
+            {
+                continue;
             }
+            let e_mid = sanitize_id(eid);
+            let t_mid = sanitize_id(tid);
+            entities.entry(e_mid.clone()).or_insert_with(|| ename.to_owned());
+            tables.entry(t_mid.clone()).or_insert_with(|| tname.to_owned());
+            edges.insert(format!("  {e_mid} -->|PERSISTED_IN| {t_mid}"));
+        }
+
+        // 2. Direct function reads/writes: (fn:Function)-[r:READS_FROM|WRITES_TO]->(t:Table)
+        let rw_res = self.store.execute_cypher(
+            "MATCH (fn:Function)-[r:READS_FROM|WRITES_TO]->(t:Table) \
+             RETURN fn.id, fn.name, type(r), t.id, t.name LIMIT 2000",
+            &BTreeMap::new(),
+        )?;
+        for row in &rw_res.rows {
+            let fid = row_str(row, 0);
+            let fname = row_str(row, 1);
+            let rtype = row_str(row, 2);
+            let tid = row_str(row, 3);
+            let tname = row_str(row, 4);
+            if fname.is_empty() || tname.is_empty() {
+                continue;
+            }
+            if let Some(ref fl) = filter_low
+                && !tname.to_ascii_lowercase().contains(fl)
+                && !fname.to_ascii_lowercase().contains(fl)
+            {
+                continue;
+            }
+            let f_mid = sanitize_id(fid);
+            let t_mid = sanitize_id(tid);
+            entities.entry(f_mid.clone()).or_insert_with(|| fname.to_owned());
+            tables.entry(t_mid.clone()).or_insert_with(|| tname.to_owned());
+            edges.insert(format!("  {f_mid} -->|{rtype}| {t_mid}"));
+        }
+
+        if !entities.is_empty() {
+            sb.push_str("  subgraph Entities [Entities & Data Accessors]\n");
+            for (id, label) in &entities {
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(label));
+            }
+            sb.push_str("  end\n");
+        }
+        if !tables.is_empty() {
+            sb.push_str("  subgraph Tables [Database Tables]\n");
+            for (id, label) in &tables {
+                let _ = writeln!(sb, "    {id}[(\"{}\")]", escape_mermaid(label));
+            }
+            sb.push_str("  end\n");
+        }
+        for edge in &edges {
+            sb.push_str(edge);
+            sb.push('\n');
         }
         Ok(sb)
     }
@@ -699,21 +771,95 @@ impl<'a> AnalysisService<'a> {
     }
 
     fn export_cqrs_mermaid(&self) -> Result<String> {
-        let mut sb = String::from("flowchart LR\n");
-        let res = self.store.execute_cypher(
-            "MATCH (fn:Function)-[r:HANDLES_COMMAND|HANDLES_QUERY|HANDLES_EVENT]->(m:Message) \
-             RETURN m.name, type(r), fn.name LIMIT 200",
+        let mut graph = CqrsMermaidGraph::default();
+        self.collect_cqrs_topic_flows(&mut graph)?;
+        self.collect_cqrs_message_flows(&mut graph)?;
+        Ok(graph.render())
+    }
+
+    fn collect_cqrs_topic_flows(&self, g: &mut CqrsMermaidGraph) -> Result<()> {
+        let pub_res = self.store.execute_cypher(
+            "MATCH (p)-[:PUBLISHES]->(t:Topic) \
+             WHERE p:Function OR p:File OR p:Project \
+             RETURN p.id, p.name, t.id, t.name, coalesce(t.broker, '') LIMIT 500",
             &BTreeMap::new(),
         )?;
-        for row in &res.rows {
-            let msg = row_str_or(row, 0, "Msg");
-            let rel = row_str_or(row, 1, "HANDLES");
-            let handler = row_str_or(row, 2, "Handler");
-            let mid = prefixed_id("msg_", msg);
-            let hid = prefixed_id("fn_", handler);
-            let _ = writeln!(sb, "  {mid}{{\"{msg}\"}} -->|{rel}| {hid}[\"{handler}\"]");
+        for row in &pub_res.rows {
+            let pid = sanitize_id(row_str(row, 0));
+            let pname = row_str(row, 1);
+            let tid = sanitize_id(row_str(row, 2));
+            let tname = row_str(row, 3);
+            let broker = row_str(row, 4);
+            if pname.is_empty() || tname.is_empty() {
+                continue;
+            }
+            g.producers.entry(pid.clone()).or_insert_with(|| pname.to_owned());
+            g.messages.entry(tid.clone()).or_insert_with(|| format_topic_label(tname, broker));
+            g.edges.insert(format!("  {pid} -->|PUBLISHES| {tid}"));
         }
-        Ok(sb)
+
+        let sub_res = self.store.execute_cypher(
+            "MATCH (c)-[r:CONSUMES|SUBSCRIBES]->(t:Topic) \
+             WHERE c:Function OR c:File OR c:Project \
+             RETURN c.id, c.name, type(r), t.id, t.name, coalesce(t.broker, '') LIMIT 500",
+            &BTreeMap::new(),
+        )?;
+        for row in &sub_res.rows {
+            let cid = sanitize_id(row_str(row, 0));
+            let cname = row_str(row, 1);
+            let rtype = row_str(row, 2);
+            let tid = sanitize_id(row_str(row, 3));
+            let tname = row_str(row, 4);
+            let broker = row_str(row, 5);
+            if cname.is_empty() || tname.is_empty() {
+                continue;
+            }
+            g.messages.entry(tid.clone()).or_insert_with(|| format_topic_label(tname, broker));
+            g.consumers.entry(cid.clone()).or_insert_with(|| cname.to_owned());
+            g.edges.insert(format!("  {tid} -->|{rtype}| {cid}"));
+        }
+        Ok(())
+    }
+
+    fn collect_cqrs_message_flows(&self, g: &mut CqrsMermaidGraph) -> Result<()> {
+        let send_res = self.store.execute_cypher(
+            "MATCH (fn:Function)-[r:SENDS_COMMAND|PUBLISHES_EVENT]->(m:Message) \
+             RETURN fn.id, fn.name, type(r), m.id, m.name LIMIT 300",
+            &BTreeMap::new(),
+        )?;
+        for row in &send_res.rows {
+            let fid = sanitize_id(row_str(row, 0));
+            let fname = row_str(row, 1);
+            let rtype = row_str(row, 2);
+            let mid = sanitize_id(row_str(row, 3));
+            let mname = row_str(row, 4);
+            if fname.is_empty() || mname.is_empty() {
+                continue;
+            }
+            g.producers.entry(fid.clone()).or_insert_with(|| fname.to_owned());
+            g.messages.entry(mid.clone()).or_insert_with(|| mname.to_owned());
+            g.edges.insert(format!("  {fid} -->|{rtype}| {mid}"));
+        }
+
+        let handle_res = self.store.execute_cypher(
+            "MATCH (fn:Function)-[r:HANDLES_COMMAND|HANDLES_QUERY|HANDLES_EVENT]->(m:Message) \
+             RETURN m.id, m.name, type(r), fn.id, fn.name LIMIT 300",
+            &BTreeMap::new(),
+        )?;
+        for row in &handle_res.rows {
+            let mid = sanitize_id(row_str(row, 0));
+            let mname = row_str(row, 1);
+            let rtype = row_str(row, 2);
+            let fid = sanitize_id(row_str(row, 3));
+            let fname = row_str(row, 4);
+            if fname.is_empty() || mname.is_empty() {
+                continue;
+            }
+            g.messages.entry(mid.clone()).or_insert_with(|| mname.to_owned());
+            g.consumers.entry(fid.clone()).or_insert_with(|| fname.to_owned());
+            g.edges.insert(format!("  {mid} -->|{rtype}| {fid}"));
+        }
+        Ok(())
     }
 
     fn export_clusters_mermaid(&self, include_libraries: bool) -> Result<String> {
@@ -742,11 +888,13 @@ impl<'a> AnalysisService<'a> {
                 report.platform_hubs.len()
             );
         }
-        if known.is_empty() {
-            for unit in report.standalone_units.iter().take(40) {
+        if !report.standalone_units.is_empty() {
+            sb.push_str("  subgraph cl_standalone [Standalone Services]\n");
+            for unit in report.standalone_units.iter().take(60) {
                 let uid = prefixed_id("unit_", unit);
-                let _ = writeln!(sb, "  {uid}[\"{unit}\"]");
+                let _ = writeln!(sb, "    {uid}[\"{}\"]", escape_mermaid(unit));
             }
+            sb.push_str("  end\n");
         }
         append_cluster_mermaid_edges(&mut sb, &report.boundary_edges, &known);
         Ok(sb)
@@ -1068,6 +1216,58 @@ fn append_cluster_mermaid_edges(
         let to = prefixed_id("cl_", &edge.to_cluster);
         let _ = writeln!(sb, "  {from} -->|{} edges| {to}", edge.edge_count);
     }
+}
+
+#[derive(Default)]
+struct CqrsMermaidGraph {
+    producers: BTreeMap<String, String>,
+    messages: BTreeMap<String, String>,
+    consumers: BTreeMap<String, String>,
+    edges: BTreeSet<String>,
+}
+
+impl CqrsMermaidGraph {
+    fn render(&self) -> String {
+        let mut sb = String::from("flowchart LR\n");
+        if !self.producers.is_empty() {
+            sb.push_str("  subgraph Producers [Command / Event Emitters]\n");
+            for (id, label) in &self.producers {
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(label));
+            }
+            sb.push_str("  end\n");
+        }
+        if !self.messages.is_empty() {
+            sb.push_str("  subgraph Messages [Commands & Events]\n");
+            for (id, label) in &self.messages {
+                let _ = writeln!(sb, "    {id}{{\"{}\"}}", escape_mermaid(label));
+            }
+            sb.push_str("  end\n");
+        }
+        if !self.consumers.is_empty() {
+            sb.push_str("  subgraph Consumers [Handlers & Consumers]\n");
+            for (id, label) in &self.consumers {
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(label));
+            }
+            sb.push_str("  end\n");
+        }
+        for edge in &self.edges {
+            sb.push_str(edge);
+            sb.push('\n');
+        }
+        sb
+    }
+}
+
+fn format_topic_label(name: &str, broker: &str) -> String {
+    if broker.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}\\n[{broker}]")
+    }
+}
+
+fn escape_mermaid(s: &str) -> String {
+    s.replace('"', "'")
 }
 
 #[inline]

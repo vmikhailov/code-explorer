@@ -17,7 +17,6 @@ use ce_intent::{TaskContextRequest, get_task_context};
 use ce_parser_sdk::ParserRegistry;
 use ce_server::{CodeExplorerDispatcher, McpServer, resolve_workspace};
 use ce_storage::GraphStore;
-use clap::Parser;
 use cli::{
     Cli, Command, GateCommand, GateOutputFormat, MapOutputFormat, OutputFormat, QueryOutputFormat,
     ScanOutputFormat,
@@ -33,7 +32,7 @@ use workspace_init::{
 };
 
 fn main() -> ExitCode {
-    let args = Cli::parse();
+    let args = Cli::parse_args();
     if let Some(ref dd) = args.data_dir {
         // SAFETY: invoked once on the main thread before any worker threads are spawned.
         unsafe {
@@ -49,8 +48,24 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_subcommand_help(name: Option<&str>) -> Result<ExitCode, String> {
+    let mut cmd = Cli::build_command();
+    if let Some(sub_name) = name
+        && let Some(sub) = cmd.find_subcommand_mut(sub_name)
+    {
+        sub.print_help().map_err(|e| e.to_string())?;
+    } else {
+        cmd.print_help().map_err(|e| e.to_string())?;
+    }
+    println!();
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(args: Cli) -> Result<ExitCode, String> {
-    match args.command {
+    let Some(command) = args.command else {
+        return print_subcommand_help(None);
+    };
+    match command {
         Command::Init { name, dir, force } => cmd_init(name.as_deref(), dir.as_deref(), force),
         Command::Query(q_args) => {
             let cli::QueryArgs {
@@ -356,8 +371,9 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         ),
         Command::Status { dir, db } => commands_extended::cmd_status(dir.as_deref(), db.as_deref()),
         Command::Clear { dir, db } => commands_extended::cmd_clear(dir.as_deref(), db.as_deref()),
-        Command::Gate { action } => match *action {
-            GateCommand::Check(g_args) => {
+        Command::Gate { action } => match action.map(|a| *a) {
+            None => print_subcommand_help(Some("gate")),
+            Some(GateCommand::Check(g_args)) => {
                 let cli::GateCheckArgs {
                     workspace,
                     db,
@@ -401,38 +417,38 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                     format,
                 )
             }
-            GateCommand::Init {
+            Some(GateCommand::Init {
                 workspace,
                 platform,
                 force,
-            } => dx_commands::cmd_gate_init(workspace.as_deref(), platform.as_deref(), force),
-            GateCommand::Ratchet {
+            }) => dx_commands::cmd_gate_init(workspace.as_deref(), platform.as_deref(), force),
+            Some(GateCommand::Ratchet {
                 update,
                 gate,
                 workspace,
                 db,
-            } => commands_extended::cmd_gate_ratchet(
+            }) => commands_extended::cmd_gate_ratchet(
                 update,
                 gate.as_deref(),
                 workspace.as_deref(),
                 db.as_deref(),
             ),
-            GateCommand::List {
+            Some(GateCommand::List {
                 workspace,
                 category,
                 platform,
-            } => commands_extended::cmd_gate_list(
+            }) => commands_extended::cmd_gate_list(
                 workspace.as_deref(),
                 category.as_deref(),
                 platform.as_deref(),
             ),
-            GateCommand::Anomalies {
+            Some(GateCommand::Anomalies {
                 mode,
                 project,
                 limit,
                 workspace,
                 db,
-            } => commands_extended::cmd_gate_anomalies(
+            }) => commands_extended::cmd_gate_anomalies(
                 &mode,
                 &project,
                 limit,
@@ -466,7 +482,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             dir,
             db,
         } => dx_commands::cmd_doctor(issues, gaps, dir.as_deref(), db.as_deref()),
-        Command::Detector { action, dir } => dx_commands::cmd_detector(action, dir.as_deref()),
+        Command::Detector { action, dir } => match action {
+            None => print_subcommand_help(Some("detector")),
+            Some(act) => dx_commands::cmd_detector(act, dir.as_deref()),
+        },
         Command::Configure {
             target,
             scope,
@@ -520,7 +539,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             dir.as_deref(),
             db.as_deref(),
         ),
-        Command::Model { action } => dx_commands::cmd_model(action),
+        Command::Model { action } => match action {
+            None => print_subcommand_help(Some("model")),
+            Some(act) => dx_commands::cmd_model(act),
+        },
         Command::Serve {
             root,
             port,
@@ -552,7 +574,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             manifest,
             out,
         } => dx_commands::cmd_dump_uast(&root, &manifest, &out),
-        Command::Blueprint { action } => blueprint_cmd::cmd_blueprint(*action),
+        Command::Blueprint { action } => match action {
+            None => print_subcommand_help(Some("blueprint")),
+            Some(act) => blueprint_cmd::cmd_blueprint(*act),
+        },
     }
 }
 
@@ -1125,18 +1150,18 @@ fn cmd_scan(
     log_line(&format!("Scanning:  {}...", target_dir.display()));
 
     let v2_profile = match profile {
-        cli::ScanProfileArg::Full => ce_indexer_v2::ScanProfile::Full,
-        cli::ScanProfileArg::Compact => ce_indexer_v2::ScanProfile::Compact,
-        cli::ScanProfileArg::Arch => ce_indexer_v2::ScanProfile::Arch,
+        cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
+        cli::ScanProfileArg::Compact => ce_indexing::ScanProfile::Compact,
+        cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
     };
-    let v2_opts = ce_indexer_v2::IndexOptions::new(&target_dir, &db_path)
+    let v2_opts = ce_indexing::IndexOptions::new(&target_dir, &db_path)
         .with_clear(clear)
         .with_profile(v2_profile)
         .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
         .with_progress(std::sync::Arc::new(log_line));
     let sdk_registry = platform_wiring::build_sdk_registry();
-    let v2_semantics = ce_indexer_v2::SemanticsRegistry::with_all_platforms();
-    let indexer = ce_indexer_v2::IndexerV2::new(&sdk_registry, &v2_semantics);
+    let v2_semantics = ce_indexing::SemanticsRegistry::with_all_platforms();
+    let indexer = ce_indexing::IndexerV2::new(&sdk_registry, &v2_semantics);
     let stats = indexer
         .scan(&v2_opts)
         .map_err(|e| format!("Scan (v2) failed: {e}"))?;
@@ -1154,7 +1179,7 @@ fn cmd_scan(
                     stats.nodes_written,
                     stats.edges_written,
                     secs,
-                    ce_indexer_v2::format_thousands(stats.elapsed_ms as u128),
+                    ce_indexing::format_thousands(stats.elapsed_ms as u128),
                 );
                 if !stats.nodes_by_kind.is_empty() {
                     println!("Nodes breakdown:");

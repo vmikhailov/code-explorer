@@ -6,7 +6,7 @@ scope: Module
 severity: error
 description: >
   Enforces CQRS and clean transport boundaries across workspace crates:
-  (1) Query/governance crates (`ce-analysis`, `ce-gates`) must never depend on `ce-indexer-v2`,
+  (1) Query/governance crates (`ce-analysis`, `ce-gates`) must never depend on `ce-indexing`,
   `ce-semantics`, or `ce-parser-*`;
   (2) Transport crate `ce-server` must never depend directly on concrete parser crates
   (`ce-parser-*` except `ce-parser-sdk`) — parsers are injected via `Arc<ParserRegistry>`.
@@ -16,7 +16,7 @@ remediation: >
 query: |
   MATCH (p:Project)-[:DEPENDS_ON]->(d:Project)
   WHERE (p.name IN ['ce-analysis', 'ce-gates']
-         AND (d.name IN ['ce-indexer-v2', 'ce-semantics']
+         AND (d.name IN ['ce-indexing', 'ce-semantics']
               OR d.name STARTS WITH 'ce-parser-'))
      OR (p.name = 'ce-server'
          AND d.name STARTS WITH 'ce-parser-'

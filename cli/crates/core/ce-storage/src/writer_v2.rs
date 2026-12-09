@@ -1,5 +1,5 @@
 //! Direct integer-indexed (`nid`) atomic SQLite `graph.db` writer and `FileSnapshot` cache loader
-//! for `ce-indexer-v2`.
+//! for `ce-indexing`.
 //!
 //! Keeps all `rusqlite` access inside `ce-storage` (`SIG-P-B-002` / `SIG-S-B-001`), preserves
 //! `intents` rows for unchanged `(file_path, content_hash)` entries across rebuilds, and reuses

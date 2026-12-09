@@ -6,7 +6,7 @@ scope: Method
 severity: error
 description: >
   Language-agnostic core crates (`ce-uast`, `ce-parser-sdk`, `ce-analysis`, `ce-gates`) and
-  `ce-indexer-v2/src/` must not hardcode language-specific file extensions (`.cs`, `.go`, `.ts`,
+  `ce-indexing/src/` must not hardcode language-specific file extensions (`.cs`, `.go`, `.ts`,
   `.tsx`, `.spec.ts`, `_test.go`, `.d.ts`, `.pb.go`) or framework identifiers (`nestjs`, `vitest`,
   `jest`, `cargo-test`, `BackgroundJob.*`).
   Per-language conventions belong inside `FileParser` / `ProjectParser` / `ce-semantics` implementations.
@@ -20,7 +20,7 @@ query: |
       OR fn.file_path STARTS WITH 'cli/crates/core/ce-parser-sdk/src/'
       OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
       OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexer-v2/src/')
+      OR fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/')
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(fn.is_test, false)
     AND lit.value IN [

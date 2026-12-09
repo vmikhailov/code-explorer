@@ -1,4 +1,4 @@
-//! Strongly-typed, uniform canonical graph node payloads (`NodeData`) for `ce-indexer-v2`.
+//! Strongly-typed, uniform canonical graph node payloads (`NodeData`) for `ce-indexing`.
 //!
 //! Replaces stringly-typed `Vec<(String, serde_json::Value)>` bags and eliminates post-hoc
 //! schema scrubbing (`finalize_persisted_node_schema`). Every property name is canonical
@@ -749,12 +749,62 @@ pub struct EntryPointProps {
     pub line: u32,
 }
 
+/// Resolution state of a semantic target reference (`ExternalService.target`, `Topic.channel`).
+///
+/// Replaces stringly-typed sentinel prefixes (`http-route:`, `http-symbol:`, `topic-symbol:`)
+/// with an explicit typed enum so Layer 5 passes (`ConstantsPass`, `LateBindingPass`) dispatch
+/// strictly by variant rather than string-prefix heuristics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetRefKind {
+    /// Already concrete host/URI/channel literal (never constant-folded as a symbol).
+    #[default]
+    Concrete,
+    /// Relative internal route path (e.g. `/api/v1/users`) awaiting Stage 5.5 endpoint late-binding.
+    RelativeRoute,
+    /// Unresolved symbolic identifier or member expression (e.g. `hubUrl`, `EVENT_KV_V2_TOPIC`)
+    /// awaiting Stage 5.2 constant/config folding.
+    SymbolExpr,
+    /// Template/concatenation expression (e.g. `${BILLING_HOST}/invoices`, `BASE + "/v1"`)
+    /// awaiting Stage 5.2 folding.
+    TemplateExpr,
+}
+
+impl TargetRefKind {
+    #[inline]
+    pub const fn is_concrete(&self) -> bool {
+        matches!(self, Self::Concrete)
+    }
+
+    #[inline]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Concrete => "concrete",
+            Self::RelativeRoute => "relative_route",
+            Self::SymbolExpr => "symbol_expr",
+            Self::TemplateExpr => "template_expr",
+        }
+    }
+
+    pub fn from_label(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "concrete" => Some(Self::Concrete),
+            "relative_route" => Some(Self::RelativeRoute),
+            "symbol_expr" => Some(Self::SymbolExpr),
+            "template_expr" => Some(Self::TemplateExpr),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExternalServiceProps {
     pub protocol: EndpointProtocol,
     #[serde(default, with = "opt_verb_serde", skip_serializing_if = "Option::is_none")]
     pub http_method: Option<EndpointVerb>,
     pub target: String,
+    #[serde(default, skip_serializing_if = "TargetRefKind::is_concrete")]
+    pub target_kind: TargetRefKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -814,6 +864,8 @@ pub struct TopicProps {
     pub broker: Option<BrokerKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "TargetRefKind::is_concrete")]
+    pub target_kind: TargetRefKind,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

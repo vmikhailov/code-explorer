@@ -35,8 +35,8 @@ pub use node_data::{
     FolderProps, FunctionKind, FunctionProps, GitSettingsProps, GraphNode, IssueSeverity, JobProps,
     LiteralKind, MemberKind, MemberProps, MessageProps, NodeData, PackageProps, ParameterProps,
     PipelineProps, PolicyProps, ProjectProps, ProjectSyntaxProps, QueryProps, ScanIssueProps,
-    ScopeKind, ScopeProps, TableProps, TopicProps, TransactionProps, TypeKind, TypeProps,
-    Visibility, WorkspaceProps,
+    ScopeKind, ScopeProps, TableProps, TargetRefKind, TopicProps, TransactionProps, TypeKind,
+    TypeProps, Visibility, WorkspaceProps,
 };
 pub use parameter_nature::ParameterNature;
 pub use project_taxonomy::{

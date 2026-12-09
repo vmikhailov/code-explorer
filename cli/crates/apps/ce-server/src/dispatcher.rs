@@ -14,7 +14,7 @@ use ce_gates::{
     FileGateRepository, GateCategory, GateCheckReport, GateCheckResult, GateExecutionEngine,
     GateFilter, InvariantDimension, InvariantScope,
 };
-use ce_indexer_v2::{IndexOptions, IndexerV2, SemanticsRegistry};
+use ce_indexing::{IndexOptions, IndexerV2, SemanticsRegistry};
 use ce_intent::{TaskContextRequest, get_task_context};
 use ce_ontology::{ArchitectureViewKind, DiagramFormat, DiagramType, NodeKind};
 use ce_parser_sdk::ParserRegistry;

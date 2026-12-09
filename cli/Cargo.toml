@@ -34,7 +34,7 @@ members = [
     "crates/parsers/coldfusion",
     # Indexing & semantics
     "crates/indexing/ce-semantics",
-    "crates/indexing/ce-indexer-v2",
+    "crates/indexing/ce-indexing",
     # Analysis & governance
     "crates/analysis/ce-analysis",
     "crates/analysis/ce-blueprint",

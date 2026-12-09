@@ -68,7 +68,13 @@ impl ProjectParser for WranglerParser {
             return Ok((arena, doc));
         };
 
-        let worker_name = str_field(root, "name").unwrap_or("worker");
+        let norm_fp = ctx.file_path.replace('\\', "/");
+        let fallback_name = norm_fp
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("worker");
+        let worker_name = str_field(root, "name").unwrap_or(fallback_name);
         let is_pages = root.contains_key("pages_build_output_dir");
         let has_assets = root.contains_key("assets");
         let mut has_routes = root.contains_key("routes") || root.contains_key("route");
@@ -93,6 +99,46 @@ impl ProjectParser for WranglerParser {
         }
         if let Some(compat) = str_field(root, "compatibility_date") {
             push_prop(&mut arena, doc_span, &mut props, "compatibility_date", compat);
+        }
+        // Emit static output/asset directories declared by Wrangler (`site.bucket`, `assets.directory`,
+        // `pages_build_output_dir`) as `FileEntryKind::Excluded` so Layer 2/3 skips built bundles.
+        if let Some(bucket) = root
+            .get("site")
+            .and_then(Value::as_object)
+            .and_then(|s| str_field(s, "bucket"))
+        {
+            let p = arena.intern_str(bucket);
+            entries.push(arena.alloc(
+                doc_span,
+                NodePayload::FileEntry {
+                    path: p,
+                    kind: FileEntryKind::Excluded,
+                },
+            ));
+        }
+        if let Some(assets_dir) = root
+            .get("assets")
+            .and_then(Value::as_object)
+            .and_then(|a| str_field(a, "directory"))
+        {
+            let p = arena.intern_str(assets_dir);
+            entries.push(arena.alloc(
+                doc_span,
+                NodePayload::FileEntry {
+                    path: p,
+                    kind: FileEntryKind::Excluded,
+                },
+            ));
+        }
+        if let Some(pages_dir) = str_field(root, "pages_build_output_dir") {
+            let p = arena.intern_str(pages_dir);
+            entries.push(arena.alloc(
+                doc_span,
+                NodePayload::FileEntry {
+                    path: p,
+                    kind: FileEntryKind::Excluded,
+                },
+            ));
         }
 
         collect_wrangler_scope(root, &mut arena, doc_span, &mut props, &mut proj_refs);

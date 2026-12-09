@@ -163,6 +163,31 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
         return Ok((arena, doc));
     };
 
+    // Skip secondary-entrypoint / marker-only `package.json` files (e.g. Angular `ng-packagr`
+    // `{ "ngPackage": { "lib": { "entryFile": "public-api.ts" } } }`, `{ "type": "module" }`,
+    // `{ "sideEffects": false }`) that carry neither package identity nor dependencies/scripts.
+    let has_identity = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_pkg_surface = obj.contains_key("dependencies")
+        || obj.contains_key("devDependencies")
+        || obj.contains_key("peerDependencies")
+        || obj.contains_key("scripts")
+        || obj.contains_key("workspaces")
+        || obj.contains_key("bin")
+        || obj.contains_key("main");
+    if (!has_identity && !has_pkg_surface) || (obj.contains_key("ngPackage") && !has_identity) {
+        let doc = arena.alloc(
+            doc_span,
+            NodePayload::Document {
+                children: NodeRange::EMPTY,
+            },
+        );
+        arena.root = Some(doc);
+        return Ok((arena, doc));
+    }
+
     let raw_name = obj
         .get("name")
         .and_then(|v| v.as_str())

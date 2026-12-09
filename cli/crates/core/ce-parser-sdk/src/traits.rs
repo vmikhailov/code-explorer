@@ -133,9 +133,11 @@ pub trait FileParser: Send + Sync {
         is_test_file_path(rel_path)
     }
 
-    /// Returns `true` when `rel_path` is a generated/minified artifact that should be skipped.
-    fn should_skip_file(&self, _rel_path: &str) -> bool {
-        false
+    /// Returns `true` when `rel_path` is a generated/minified/stub artifact that should be skipped.
+    ///
+    /// Defaults to [`is_default_skipped_file`] (universal stub/mock/scratch patterns).
+    fn should_skip_file(&self, rel_path: &str) -> bool {
+        is_default_skipped_file(rel_path)
     }
 
     /// Runtime language family identifier (`0` = unknown/infra; `1` = JS/TS, `2` = Python,
@@ -192,6 +194,27 @@ pub trait ProjectParser: Send + Sync {
 pub trait PlatformPlugin {
     fn name(&self) -> &'static str;
     fn register(&self, registry: &mut ParserRegistry);
+}
+
+/// Universal rule for skipping synthetic stubs, mocks, and scratch/debug files
+/// (mirrors `ce1` `IFileParser.DefaultShouldSkipFileName`).
+pub fn is_default_skipped_file(rel_path: &str) -> bool {
+    let fname = rel_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(rel_path)
+        .to_ascii_lowercase();
+    if fname.contains("mock") {
+        return true;
+    }
+    fname.starts_with("scratch")
+        || fname.contains(".scratch.")
+        || fname.contains("_scratch.")
+        || fname.starts_with("temp_")
+        || fname.starts_with("tmp_")
+        || fname.starts_with("debug_")
+        || fname.contains("playground")
+        || fname.contains("scratchpad")
 }
 
 /// Generic test-directory check shared across language parsers.

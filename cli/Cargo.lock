@@ -338,7 +338,7 @@ dependencies = [
  "ce-blueprint",
  "ce-gates",
  "ce-http-server",
- "ce-indexer-v2",
+ "ce-indexing",
  "ce-intent",
  "ce-ontology",
  "ce-parser-abap",
@@ -396,7 +396,7 @@ version = "2.0.0"
 dependencies = [
  "ce-analysis",
  "ce-gates",
- "ce-indexer-v2",
+ "ce-indexing",
  "ce-intent",
  "ce-ontology",
  "ce-parser-common",
@@ -410,7 +410,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ce-indexer-v2"
+name = "ce-indexing"
 version = "2.0.0"
 dependencies = [
  "ce-ontology",
@@ -749,7 +749,7 @@ dependencies = [
  "ce-analysis",
  "ce-blueprint",
  "ce-gates",
- "ce-indexer-v2",
+ "ce-indexing",
  "ce-intent",
  "ce-ontology",
  "ce-parser-sdk",

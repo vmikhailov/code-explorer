@@ -7,7 +7,7 @@ use ce_gates::{
     GateRatchetSettings, GateSeverity, GateThresholdSettings, InvariantDimension, InvariantScope,
     SemanticGate,
 };
-use ce_indexer_v2::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
+use ce_indexing::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -431,7 +431,7 @@ pub fn mutate_domains_config(
     }))
 }
 
-/// Runs a workspace scan via `ce-indexer-v2` while capturing phase progress messages in order.
+/// Runs a workspace scan via `ce-indexing` while capturing phase progress messages in order.
 pub fn run_workspace_scan_with_logs(
     ctx: &ServerContext,
     clear: bool,

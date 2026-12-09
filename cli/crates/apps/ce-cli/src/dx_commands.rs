@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use ce_indexer_v2::{IndexOptions, IndexerV2, is_default_ignored_dir};
+use ce_indexing::{IndexOptions, IndexerV2, is_default_ignored_dir};
 use ce_parser_sdk::{ParseContext as SdkParseContext, ParserRegistry};
 use ce_server::resolve_workspace;
 use ce_storage::GraphStore;

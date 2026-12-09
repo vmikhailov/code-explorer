@@ -8,7 +8,7 @@ description: >
   `tree-sitter` and language grammar crates (`tree-sitter-*`, `arborium-*`) are confined strictly
   to the pure-UAST parser crates (`ce-parser-*`; `ce-parser-sdk` may only depend on `tree-sitter`
   for generic CST helpers). Higher-level crates (`ce-uast`, `ce-ontology`, `ce-storage`,
-  `ce-semantics`, `ce-indexer-v2`, `ce-analysis`, `ce-gates`, `ce-intent`, `ce-server`,
+  `ce-semantics`, `ce-indexing`, `ce-analysis`, `ce-gates`, `ce-intent`, `ce-server`,
   `ce-http-server`, `ce-cli`) must never depend on `tree-sitter` or grammars.
 remediation: >
   Keep Tree-sitter CST lowering inside `cli/crates/parsers/<platform>` (`ce-parser-*`) and expose

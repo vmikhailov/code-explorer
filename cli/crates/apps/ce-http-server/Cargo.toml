@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 ce-analysis = { path = "../../analysis/ce-analysis" }
 ce-gates = { path = "../../analysis/ce-gates" }
-ce-indexer-v2 = { path = "../../indexing/ce-indexer-v2" }
+ce-indexing = { path = "../../indexing/ce-indexing" }
 ce-intent = { path = "../../analysis/ce-intent" }
 ce-ontology = { path = "../../core/ce-ontology" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk" }

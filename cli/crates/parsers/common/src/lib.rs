@@ -5,6 +5,7 @@
 //! `thrift::ID`, `prisma::ID`, `shell::ID`, `make::ID`) reused across all platform crates
 //! without duplication. Zero dependency on `ce-ontology` or `ce-semantics`.
 
+pub mod dotenv;
 pub mod graphql;
 pub mod json;
 pub mod make;
@@ -22,6 +23,7 @@ use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
 
 /// Canonical list of all shared file parser IDs owned by `ce-parser-common`.
 pub const FILE_PARSER_IDS: &[ParserId] = &[
+    dotenv::ID,
     json::ID,
     xml::ID,
     yaml::ID,
@@ -46,6 +48,7 @@ impl PlatformPlugin for CommonPlatform {
     }
 
     fn register(&self, registry: &mut ParserRegistry) {
+        registry.register_shared_file_parser(dotenv::DotEnvParser);
         registry.register_shared_file_parser(json::JsonParser);
         registry.register_shared_file_parser(xml::XmlParser);
         registry.register_shared_file_parser(yaml::YamlParser);

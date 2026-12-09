@@ -112,6 +112,20 @@ impl ParserRegistry {
             .collect()
     }
 
+    /// Returns `true` when any registered [`ProjectParser`] recognizes `file_name` as a platform
+    /// configuration file (`ProjectParser::is_config_file`).
+    pub fn is_known_config_file(&self, file_name: &str) -> bool {
+        self.project_parsers
+            .iter()
+            .any(|p| p.is_config_file(file_name))
+    }
+
+    /// Returns `true` when `rel_path` should be skipped either by the universal stub/mock/scratch
+    /// rule ([`crate::is_default_skipped_file`]) or by the matched [`FileParser::should_skip_file`].
+    pub fn should_skip_file(&self, rel_path: &str, parser: &dyn FileParser) -> bool {
+        crate::is_default_skipped_file(rel_path) || parser.should_skip_file(rel_path)
+    }
+
     /// Matches a manifest file path against registered [`ProjectParser::manifest_patterns`].
     pub fn match_manifest_parser(&self, rel_path: &str) -> Option<&Arc<dyn ProjectParser>> {
         let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);

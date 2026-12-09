@@ -145,7 +145,7 @@ pub fn initialize_workspace(target_dir: &Path, name: &str) -> Result<Initialized
         .map_err(|e| format!("Failed to write '{}': {e}", gitignore_path.display()))?;
     }
 
-    ce_indexer_v2::init_empty_workspace_db(&db_path, target_dir, name)
+    ce_indexing::init_empty_workspace_db(&db_path, target_dir, name)
         .map_err(|e| format!("Failed to initialize database '{}': {e}", db_path.display()))?;
 
     Ok(InitializedWorkspace {

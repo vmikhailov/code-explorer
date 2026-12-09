@@ -1,9 +1,9 @@
 //! Typed bridge from `ce-semantics` Layer 4 hooks, config extractors, and declarative
 //! `ExtensionRegistry` rules into strongly-typed [`ce_ontology::GraphNode`] / [`ce_ontology::NodeData`]
-//! records consumed by `ce-indexer-v2`.
+//! records consumed by `ce-indexing`.
 //!
 //! Keeps all legacy `ExtractedNode` property-bag decoding and language/framework heuristics
-//! inside `ce-semantics` so `ce-indexer-v2` remains 100% strongly typed and language-agnostic.
+//! inside `ce-semantics` so `ce-indexing` remains 100% strongly typed and language-agnostic.
 
 use ce_ontology::{
     ArtifactRole, BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CloudProps, ContainerProps,
@@ -11,8 +11,8 @@ use ce_ontology::{
     DatabaseProps, DbSchemaProps, DocumentProps, DomainProps, EdgeData, EndpointProps,
     EndpointProtocol, EndpointVerb, EntryPointProps, ExternalServiceProps, FunctionKind,
     FunctionProps, GraphNode, JobProps, MessageProps, NodeData, NodeKind, ParameterNature,
-    PipelineProps, PolicyProps, ProjectProps, QueryProps, RelationshipKind, TableProps, TopicProps,
-    TransactionProps,
+    PipelineProps, PolicyProps, ProjectProps, QueryProps, RelationshipKind, TableProps,
+    TargetRefKind, TopicProps, TransactionProps,
 };
 use ce_parser_sdk::ParserId;
 use ce_uast::{NodeId, UastArena};
@@ -57,8 +57,7 @@ impl TypedLayer4Delta {
     }
 }
 
-/// Returns `true` for parser IDs whose UAST hooks directly inspect [`UastArena`]
-/// (infra/IaC, markup/UI templates, schema/IDL, config files, and specialized Tier-2 hooks).
+/// Returns `true` for parser IDs whose UAST hooks inspect [`UastArena`] or [`FileSemantics`].
 pub fn is_live_uast_hook_parser(id: ParserId) -> bool {
     matches!(
         id.as_str(),
@@ -89,6 +88,9 @@ pub fn is_live_uast_hook_parser(id: ParserId) -> bool {
             | "sfc"
             | "jsp"
             | "android_xml"
+            | "android"
+            | "jvm_views"
+            | "java"
             | "groovy"
             | "scala"
             | "clojure"
@@ -98,6 +100,25 @@ pub fn is_live_uast_hook_parser(id: ParserId) -> bool {
             | "javascript"
             | "python"
             | "csharp"
+            | "go"
+            | "rust"
+            | "ruby"
+            | "c"
+            | "cpp"
+            | "cmake"
+            | "swift"
+            | "objc"
+            | "dart"
+            | "elixir"
+            | "erlang"
+            | "haskell"
+            | "lua"
+            | "ocaml"
+            | "perl"
+            | "zig"
+            | "abap"
+            | "cobol"
+            | "coldfusion"
             | "json"
             | "xml"
             | "yaml"
@@ -120,12 +141,15 @@ pub fn apply_extension_registry_typed(
 }
 
 /// Runs a language's bounded UAST-only hook (`LanguageSemantics::apply_uast_semantics`)
-/// directly over a live [`UastArena`] and returns only the newly added Layer 4+ semantic delta.
+/// directly over a live [`UastArena`] with pre-extracted [`FileSemantics`] and `imports`,
+/// returning only the newly added Layer 4+ semantic delta.
 pub fn apply_uast_hook_typed<'a>(
     sem: &dyn LanguageSemantics,
     arena: &UastArena,
     root: NodeId,
     ctx: &SemanticFileContext<'a>,
+    file_sem: FileSemantics<'a>,
+    imports: Vec<String>,
 ) -> TypedLayer4Delta {
     let lang = sem.parser_id().as_str();
     let is_test = ctx.is_test_project || ctx.is_test_file;
@@ -133,8 +157,8 @@ pub fn apply_uast_hook_typed<'a>(
     pf.add_node(crate::extract_file_node_from_ctx(ctx, lang));
     let mut out = UastExtractOutput {
         parsed: pf,
-        imports: Vec::new(),
-        semantics: FileSemantics::default(),
+        imports,
+        semantics: file_sem,
         is_test,
         file_namespace: None,
         first_top_level_stmt_line: None,
@@ -254,6 +278,9 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
                 .or_else(|| prop_str(node, "queue"))
                 .map(str::to_owned)
                 .or_else(|| Some(node.name.clone())),
+            target_kind: prop_str(node, "target_kind")
+                .and_then(TargetRefKind::from_label)
+                .unwrap_or(TargetRefKind::Concrete),
         }),
         NodeKind::Message => NodeData::Message(MessageProps {
             role: prop_str(node, "role")
@@ -463,10 +490,14 @@ fn build_external_service_props(node: &ExtractedNode) -> ExternalServiceProps {
         .or_else(|| prop_str(node, "uri"))
         .unwrap_or(&node.name)
         .to_owned();
+    let target_kind = prop_str(node, "target_kind")
+        .and_then(TargetRefKind::from_label)
+        .unwrap_or(TargetRefKind::Concrete);
     ExternalServiceProps {
         protocol,
         http_method,
         target,
+        target_kind,
         service_name: prop_str(node, "service_name")
             .or_else(|| prop_str(node, "host"))
             .map(str::to_owned),
@@ -693,6 +724,7 @@ pub fn classify_config_kv_entry(
                     protocol: EndpointProtocol::Message,
                     http_method: None,
                     target: value.to_owned(),
+                    target_kind: TargetRefKind::Concrete,
                     service_name: Some("kafka".to_owned()),
                     project_name: Some(project_key.to_owned()),
                     line,
@@ -798,11 +830,21 @@ pub fn classify_artifact_role(
                 | "jpg"
                 | "jpeg"
                 | "gif"
+                | "webp"
                 | "svg"
                 | "ico"
+                | "bmp"
+                | "avif"
+                | "mp4"
+                | "webm"
+                | "m3u8"
+                | "mp3"
+                | "wav"
                 | "woff"
                 | "woff2"
                 | "ttf"
+                | "eot"
+                | "otf"
                 | "pdf"
                 | "zip"
                 | "lock"
@@ -811,6 +853,233 @@ pub fn classify_artifact_role(
         return ArtifactRole::Asset;
     }
     ArtifactRole::Source
+}
+
+/// Returns `true` when a discovered workspace file should be materialized into Layer 1 (`NodeKind::File`).
+///
+/// Mirrors `ce1` (`WorkspaceFileFilter.IsSupportedSourceOrConfigFile`): keeps manifests, platform
+/// configs recognized by `ProjectParser::is_config_file`, supported code/schema/infra/CI files
+/// matched by `ParserRegistry`, and standalone `.env` files, while excluding binary/media/font/image
+/// assets, lockfiles, and unrecognized data `.json` blobs (skins, i18n, fixtures).
+pub fn should_index_discovered_file(
+    rel_path: &str,
+    file_name: &str,
+    ext: Option<&str>,
+    matched_parser_id: Option<&str>,
+    is_manifest: bool,
+    is_project_config: bool,
+) -> bool {
+    if is_manifest {
+        return true;
+    }
+    let low_name = file_name.to_ascii_lowercase();
+
+    // Always skip known package lockfiles.
+    if matches!(
+        low_name.as_str(),
+        "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "bun.lockb"
+            | "bun.lock"
+            | "composer.lock"
+            | "cargo.lock"
+            | "poetry.lock"
+            | "pipfile.lock"
+            | "gemfile.lock"
+            | "mix.lock"
+            | "flake.lock"
+            | "pubspec.lock"
+    ) {
+        return false;
+    }
+
+    // Standalone environment / dotenv files (`.env`, `.env.local`, `.env.example`, `.dev.env`).
+    if low_name == ".env"
+        || low_name.starts_with(".env.")
+        || low_name.ends_with(".env")
+        || low_name.ends_with(".env.example")
+        || low_name.ends_with(".env.sample")
+    {
+        return true;
+    }
+
+    if is_project_config {
+        return true;
+    }
+
+    let Some(pid) = matched_parser_id else {
+        return false;
+    };
+
+    // Generic JSON files are only kept when a `ProjectParser::is_config_file` claimed them above
+    // or when they are standalone schema/API/gateway contracts (avoiding skin/i18n/fixture blobs).
+    if pid == "json" {
+        let low_path = rel_path.to_ascii_lowercase();
+        return low_name.starts_with("openapi")
+            || low_name.starts_with("swagger")
+            || low_name.starts_with("ocelot.")
+            || low_name == "ocelot.json"
+            || low_name.starts_with("yarp.")
+            || low_name == "yarp.json"
+            || low_name.ends_with(".schema.json")
+            || low_path.contains("/.devcontainer/")
+            || low_path.starts_with(".devcontainer/");
+    }
+
+    // Reject binary/media/font/archive extensions defensively even if a fallback matched.
+    if matches!(
+        ext,
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "svg"
+                | "ico"
+                | "bmp"
+                | "tiff"
+                | "avif"
+                | "mp4"
+                | "webm"
+                | "mov"
+                | "avi"
+                | "mkv"
+                | "m3u8"
+                | "mp3"
+                | "wav"
+                | "ogg"
+                | "flac"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "eot"
+                | "otf"
+                | "pdf"
+                | "zip"
+                | "tar"
+                | "gz"
+                | "tgz"
+                | "7z"
+                | "rar"
+                | "jar"
+                | "war"
+                | "dll"
+                | "exe"
+                | "so"
+                | "dylib"
+                | "pdb"
+                | "wasm"
+                | "map"
+                | "lock"
+        )
+    ) {
+        return false;
+    }
+
+    true
+}
+
+/// Returns `true` when `name` is a generic ORM/library placeholder rather than a concrete database.
+pub fn is_generic_orm_database_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "typeorm"
+            | "sequelize"
+            | "prisma"
+            | "drizzle"
+            | "knex"
+            | "kysely"
+            | "mikro-orm"
+            | "objection"
+            | "entityframework"
+            | "efcore"
+            | "dapper"
+            | "hibernate"
+            | "nhibernate"
+            | "jpa"
+            | "jooq"
+            | "sqlalchemy"
+            | "django-orm"
+            | "gorm"
+            | "sqlx"
+            | "diesel"
+            | "sea-orm"
+            | "activerecord"
+            | "eloquent"
+            | "doctrine"
+    )
+}
+
+/// Infers a concrete [`DatabaseEngineKind`] from a dependency package name (e.g. `pg`, `mysql2`,
+/// `@google-cloud/bigquery`, `@clickhouse/client`, `mongoose`, `ioredis`).
+pub fn infer_db_engine_from_package(pkg: &str) -> Option<DatabaseEngineKind> {
+    let low = pkg.trim().to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "pg" | "postgres" | "postgresql" | "npgsql" | "psycopg2" | "psycopg" | "asyncpg" | "lib/pq"
+    ) || low.contains("postgres")
+        || low.contains("npgsql")
+        || low.contains("pgx")
+    {
+        return Some(DatabaseEngineKind::PostgreSql);
+    }
+    if matches!(low.as_str(), "mysql" | "mysql2" | "pymysql" | "aiomysql")
+        || low.contains("mysql")
+        || low.contains("mariadb")
+    {
+        return Some(DatabaseEngineKind::MySql);
+    }
+    if low.contains("bigquery") {
+        return Some(DatabaseEngineKind::BigQuery);
+    }
+    if low.contains("clickhouse") {
+        return Some(DatabaseEngineKind::ClickHouse);
+    }
+    if matches!(low.as_str(), "mssql" | "tedious")
+        || low.contains("sqlserver")
+        || low.contains("sqlclient")
+    {
+        return Some(DatabaseEngineKind::SqlServer);
+    }
+    if matches!(low.as_str(), "mongodb" | "mongoose" | "pymongo" | "motor")
+        || low.contains("mongodb")
+    {
+        return Some(DatabaseEngineKind::MongoDb);
+    }
+    if matches!(low.as_str(), "sqlite" | "sqlite3" | "better-sqlite3" | "rusqlite")
+        || low.contains("sqlite")
+    {
+        return Some(DatabaseEngineKind::Sqlite);
+    }
+    None
+}
+
+/// Returns `true` when a package name indicates a frontend SPA/UI application framework.
+pub fn is_frontend_app_package(pkg: &str) -> bool {
+    let low = pkg.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "@angular/core"
+            | "@angular/platform-browser"
+            | "react-dom"
+            | "vue"
+            | "svelte"
+            | "next"
+            | "nuxt"
+            | "astro"
+            | "solid-js"
+            | "@ionic/angular"
+            | "@ionic/react"
+            | "electron"
+    )
+}
+
+/// Returns `true` when a project manifest `project_type` represents a serverless/background worker.
+pub fn is_worker_project_type(project_type: &str) -> bool {
+    let low = project_type.trim().to_ascii_lowercase();
+    low.contains("worker") || low.contains("function") || low.contains("lambda")
 }
 
 /// Default fallback semantic vocabulary shared across languages without bespoke profile entries.
@@ -861,8 +1130,7 @@ pub mod default_vocab {
         "EventHandler",
     ];
     pub const DB_CONTEXT_BASES: &[&str] = &["DbContext", "IdentityDbContext"];
-    pub const ENTITY_SET_WRAPPERS: &[&str] =
-        &["DbSet", "Repository", "JpaRepository", "CrudRepository"];
+    pub const ENTITY_SET_WRAPPERS: &[&str] = &["DbSet"];
     pub const SQL_SINK_METHODS: &[&str] = &[
         "Query",
         "QueryAsync",
@@ -901,6 +1169,10 @@ pub mod default_vocab {
         ".codex",
         ".worktrees",
         "worktrees",
+        "scratch",
+        "third_party",
+        "thirdparty",
+        "3rdparty",
         "node_modules",
         "target",
         "obj",

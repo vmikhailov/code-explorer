@@ -9,7 +9,7 @@ description: >
   rather than calling low-level `emit_scope_node` directly in per-language AST walkers (except
   narrow language-unique constructs like Go `select`).
 remediation: >
-  Lower control-flow statements into `UastArena` in `<lang>/uast.rs` and let `ce-indexer-v2`
+  Lower control-flow statements into `UastArena` in `<lang>/uast.rs` and let `ce-indexing`
   materialize `Scope` nodes via `ce_uast::enricher::analyze_function_body_scopes`.
 query: |
   MATCH (fn:Function)-[:CALLS]->(target)

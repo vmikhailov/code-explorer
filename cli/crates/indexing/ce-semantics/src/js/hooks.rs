@@ -138,18 +138,44 @@ fn apply_ts_decorator_semantics<'a>(
         .any(|i| i.to_ascii_lowercase().contains("routing-controllers"));
 
     let mut class_prefixes: FxHashMap<&str, String> = FxHashMap::default();
+    let mut class_versions: FxHashMap<&str, String> = FxHashMap::default();
+    let mut method_versions: FxHashMap<&str, String> = FxHashMap::default();
     let mut fallback_prefix: Option<String> = None;
+    let mut fallback_version: Option<String> = None;
 
     for dec in decorators {
         let short = short_name(dec.name);
-        if matches!(short, "Controller" | "JsonController")
-            && let Some(p) = first_string_arg(&dec.args)
-        {
-            if !dec.target_id.is_empty() {
-                class_prefixes.insert(dec.target_id.as_str(), p.clone());
+        if matches!(short, "Controller" | "JsonController") {
+            let ctrl_path = first_string_arg(&dec.args)
+                .or_else(|| extract_obj_prop_string(&dec.args, "path"));
+            if let Some(p) = ctrl_path {
+                if !dec.target_id.is_empty() {
+                    class_prefixes.insert(dec.target_id.as_str(), p.clone());
+                }
+                if fallback_prefix.is_none() {
+                    fallback_prefix = Some(p);
+                }
             }
-            if fallback_prefix.is_none() {
-                fallback_prefix = Some(p);
+            if let Some(v) = extract_obj_prop_string(&dec.args, "version") {
+                if !dec.target_id.is_empty() {
+                    class_versions.insert(dec.target_id.as_str(), v.clone());
+                }
+                if fallback_version.is_none() {
+                    fallback_version = Some(v);
+                }
+            }
+        } else if short == "Version"
+            && let Some(v) = first_string_arg(&dec.args)
+        {
+            if dec.is_type_level {
+                if !dec.target_id.is_empty() {
+                    class_versions.insert(dec.target_id.as_str(), v.clone());
+                }
+                if fallback_version.is_none() {
+                    fallback_version = Some(v);
+                }
+            } else if !dec.target_id.is_empty() {
+                method_versions.insert(dec.target_id.as_str(), v);
             }
         }
     }
@@ -166,7 +192,7 @@ fn apply_ts_decorator_semantics<'a>(
             "Get" | "Post" | "Put" | "Delete" | "Patch" | "All" | "Head" | "Options" => {
                 let http_method = short.to_ascii_uppercase();
                 let method_route = first_string_arg(&dec.args).unwrap_or_default();
-                let prefix = if !dec.class_route_prefix.is_empty() {
+                let base_prefix = if !dec.class_route_prefix.is_empty() {
                     dec.class_route_prefix.as_str()
                 } else {
                     class_prefixes
@@ -175,7 +201,29 @@ fn apply_ts_decorator_semantics<'a>(
                         .or(fallback_prefix.as_deref())
                         .unwrap_or("")
                 };
-                let route = normalize_http_route(prefix, &method_route);
+                let version = method_versions
+                    .get(dec.target_id.as_str())
+                    .or_else(|| class_versions.get(dec.owner_id.as_str()))
+                    .map(String::as_str)
+                    .or(fallback_version.as_deref())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty());
+                let combined_prefix = match version {
+                    Some(v) => {
+                        let v_seg = if v.starts_with('v') || v.starts_with('V') {
+                            v.to_owned()
+                        } else {
+                            format!("v{v}")
+                        };
+                        if base_prefix.trim_matches('/').is_empty() {
+                            v_seg
+                        } else {
+                            format!("{v_seg}/{}", base_prefix.trim_matches('/'))
+                        }
+                    }
+                    None => base_prefix.to_owned(),
+                };
+                let route = normalize_http_route(&combined_prefix, &method_route);
                 let ep_id = ids::endpoint_id(project_name, &http_method, &route);
                 if seen_nodes.insert(ep_id.clone()) {
                     out.parsed.add_node(
@@ -270,6 +318,8 @@ fn apply_ts_decorator_semantics<'a>(
             }
             "Entity" | "ViewEntity" | "Table" if dec.is_type_level => {
                 let table = first_string_arg(&dec.args)
+                    .or_else(|| extract_obj_prop_string(&dec.args, "name"))
+                    .or_else(|| extract_obj_prop_string(&dec.args, "tableName"))
                     .unwrap_or_else(|| to_snake_case(&dec.target_name));
                 if !table.is_empty() {
                     let tid = ids::table_id(&table);
@@ -490,7 +540,7 @@ fn apply_nextjs_route_handlers<'a>(
     let src = ctx.source;
 
     // Collect HTTP verb handlers directly from UAST so this works both via `parse_file_via_uast`
-    // AND via `ce-indexer-v2`'s `apply_uast_hook_typed` (where `out.parsed.nodes` only has `File`).
+    // AND via `ce-indexing`'s `apply_uast_hook_typed` (where `out.parsed.nodes` only has `File`).
     let mut handlers: Vec<(Option<String>, String, u32)> = Vec::new();
     let mut seen_methods: FxHashSet<String> = FxHashSet::default();
 
@@ -785,6 +835,40 @@ fn first_string_arg(args: &[crate::CallArg<'_>]) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn extract_obj_prop_string(args: &[crate::CallArg<'_>], prop: &str) -> Option<String> {
+    let raw = args.first()?.raw.trim();
+    if !raw.starts_with('{') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i + prop.len() < bytes.len() {
+        if raw[i..].starts_with(prop) {
+            let before_ok = i == 0
+                || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+            let after_idx = i + prop.len();
+            if before_ok {
+                let rest = raw[after_idx..].trim_start();
+                if let Some(after_colon) = rest.strip_prefix(':') {
+                    let val = after_colon.trim_start();
+                    let quote = val.as_bytes().first().copied();
+                    if matches!(quote, Some(b'\'' | b'"' | b'`')) {
+                        let q = quote.unwrap() as char;
+                        if let Some(end) = val[1..].find(q) {
+                            let s = val[1..1 + end].trim();
+                            if !s.is_empty() {
+                                return Some(s.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn sfc_framework_from_path(path: &str) -> &'static str {
     let low = path.to_ascii_lowercase();
     if low.ends_with(".svelte") {
@@ -815,11 +899,16 @@ fn component_name_from_path(file_path: &str) -> String {
 }
 
 fn to_snake_case(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len() + 4);
-    for (idx, ch) in s.chars().enumerate() {
+    for (idx, &ch) in chars.iter().enumerate() {
         if ch.is_ascii_uppercase() {
             if idx > 0 {
-                out.push('_');
+                let prev_lower = chars[idx - 1].is_ascii_lowercase() || chars[idx - 1].is_ascii_digit();
+                let next_lower = chars.get(idx + 1).is_some_and(|c| c.is_ascii_lowercase());
+                if prev_lower || (chars[idx - 1].is_ascii_uppercase() && next_lower) {
+                    out.push('_');
+                }
             }
             out.push(ch.to_ascii_lowercase());
         } else {

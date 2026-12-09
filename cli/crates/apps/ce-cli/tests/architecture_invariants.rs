@@ -5,14 +5,14 @@
 //!    `ce-storage`/legacy `ce-parsers-*` or sibling `parsers/<platform>` deps; `ce-semantics` has
 //!    ZERO `tree-sitter`/`arborium-*`/`ts-parser-*`/`parsers/*` deps; `ce-parser-sdk` has ZERO
 //!    ontology/semantics/indexing/storage deps).
-//! 2. Retired legacy crates (`ce-parsers-{shared,oop,procedural,functional,infra}` and `ce-indexing`)
+//! 2. Retired legacy parser crates (`ce-parsers-{shared,oop,procedural,functional,infra}`)
 //!    must not exist.
 //! 3. Zero `std::fs` inside `parsers/*/src/`.
 //! 4. `tree_sitter` usage is ZERO in `ce-semantics/src/` and confined strictly to frontend parser
 //!    files inside `parsers/*` (`src/<lang>.rs` or `src/<lang>/{uast,kinds}.rs` in shared crates
 //!    `common`/`infra`; `src/files/<lang>/{uast,kinds}.rs` or `src/files/<lang>.rs` in platform crates).
 //! 5. Rust 2024 module layout: ZERO `mod.rs` and ZERO `body.rs` inside `ce-parser-sdk`, EVERY
-//!    pure-UAST crate under `parsers/*`, `ce-semantics`, and `ce-indexer-v2`.
+//!    pure-UAST crate under `parsers/*`, `ce-semantics`, and `ce-indexing`.
 //! 6. Every `ParserId` returned by `ProjectParser::preferred_parsers()` resolves in
 //!    `ce_parser_sdk::ParserRegistry` after registering ALL 22 `PlatformPlugin`s.
 
@@ -110,11 +110,11 @@ fn retired_legacy_crates_and_uast_bridge_are_deleted() {
             path.display()
         );
     }
-    let legacy_indexer = root.join("indexing").join("ce-indexing");
+    let old_v2_dir = root.join("indexing").join("ce-indexer-v2");
     assert!(
-        !legacy_indexer.exists(),
-        "retired legacy v1 indexer crate {} must be deleted",
-        legacy_indexer.display()
+        !old_v2_dir.exists(),
+        "renamed indexer crate directory {} must not remain",
+        old_v2_dir.display()
     );
 }
 
@@ -285,7 +285,7 @@ fn rust_2024_module_layout_forbids_mod_rs_and_body_rs() {
     let mut src_dirs = vec![
         root.join("core").join("ce-parser-sdk").join("src"),
         root.join("indexing").join("ce-semantics").join("src"),
-        root.join("indexing").join("ce-indexer-v2").join("src"),
+        root.join("indexing").join("ce-indexing").join("src"),
     ];
     for (_, crate_dir) in discover_uast_parser_crates(&root) {
         src_dirs.push(crate_dir.join("src"));

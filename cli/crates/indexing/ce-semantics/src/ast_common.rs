@@ -939,6 +939,41 @@ pub fn emit_external_service_call(
     Some(eid)
 }
 
+/// Emits a typed unresolved `ExternalService` reference (`RelativeRoute`, `SymbolExpr`, or
+/// `TemplateExpr`) awaiting Layer 5 constant folding / endpoint late-binding — zero sentinel
+/// string prefixes.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_unresolved_external_service_call(
+    pf: &mut ParsedFile,
+    rel_path: &str,
+    enclosing_fn_id: &str,
+    target: &str,
+    target_kind: ce_ontology::TargetRefKind,
+    method: &str,
+    line: u32,
+) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let eid = crate::ids::external_service_id(target_kind.as_str(), trimmed);
+    let node = ExtractedNode::new(&eid, NodeKind::ExternalService, trimmed)
+        .with_path(rel_path)
+        .with_file_path(rel_path)
+        .with_prop("target", json!(trimmed))
+        .with_prop("target_kind", json!(target_kind.as_str()))
+        .with_prop("http_method", json!(method.to_ascii_uppercase()))
+        .with_prop("line", json!(line));
+    pf.add_node(node);
+    pf.add_edge(
+        ExtractedEdge::new(enclosing_fn_id, &eid, RelationshipKind::ServiceCall)
+            .with_prop("http_method", json!(method.to_ascii_uppercase()))
+            .with_prop("url", json!(trimmed))
+            .with_prop("line", json!(line)),
+    );
+    Some(eid)
+}
+
 /// Promotes top-level `File`-scoped call/query/literal edges and unresolved references
 /// to the file's `<module_init>` `Function` node (creating it if needed), matching C#
 /// `Layer3SyntacticParser.PopulateModuleInitReferences`.

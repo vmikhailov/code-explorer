@@ -9,7 +9,7 @@ use ce_blueprint::{
     load_blueprint_file, next_work_unit, rearchitect_blueprint, save_blueprint_file,
     verify_blueprint,
 };
-use ce_indexer_v2::{IndexOptions, IndexerV2, ScanProfile, SemanticsRegistry};
+use ce_indexing::{IndexOptions, IndexerV2, ScanProfile, SemanticsRegistry};
 use ce_server::resolve_workspace;
 use ce_storage::GraphStore;
 use serde_json::json;

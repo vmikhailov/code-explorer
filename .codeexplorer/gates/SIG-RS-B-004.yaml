@@ -9,7 +9,7 @@ description: >
   must operate purely on in-memory source slices (`ParseContext.source`) and never perform direct
   filesystem reads (`read_to_string`, `read`, `read_dir`, `File::open`).
 remediation: >
-  Read files once in `ce-indexer-v2` Layer 1/2 and pass `&str` source text into parsers via
+  Read files once in `ce-indexing` Layer 1/2 and pass `&str` source text into parsers via
   `ParseContext`.
 query: |
   MATCH (fn:Function)-[:CALLS]->(target)

@@ -10,7 +10,9 @@ use ce_ontology::{NodeKind, RelationshipKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::json;
 
-use crate::ast_common::{emit_external_service_call, normalize_http_route};
+use crate::ast_common::{
+    emit_external_service_call, emit_unresolved_external_service_call, normalize_http_route,
+};
 use crate::sql::{extract_sql_called_procedures, looks_like_sql};
 use crate::ids;
 use crate::ir::{ExtractedEdge, ExtractedNode, ParsedFile};
@@ -641,7 +643,13 @@ fn maybe_emit_dataset_node(
         .args
         .first()
         .and_then(|a| a.string_value.as_deref())
-        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 80
+                && !looks_like_sql(s)
+                && !s.contains([' ', '\t', '\n', '\r', '(', ')', ';', ',', '\'', '"'])
+        })
     else {
         return;
     };
@@ -1061,30 +1069,75 @@ fn apply_messaging_rules(
         {
             continue;
         }
-        let topic_opt = call
+        let topic_entry: Option<(String, ce_ontology::TargetRefKind)> = call
             .args
             .get(rule.topic_arg_index)
             .and_then(|a| a.string_value.as_deref())
             .filter(|s| !s.is_empty())
-            .or(rule.static_topic)
+            .map(|s| {
+                let kind = if s.contains('{') {
+                    ce_ontology::TargetRefKind::TemplateExpr
+                } else {
+                    ce_ontology::TargetRefKind::Concrete
+                };
+                (s.to_owned(), kind)
+            })
+            .or_else(|| {
+                // Object-literal config argument: `{ topicName: '...' }` / `{ topic: '...' }`
+                call.args
+                    .get(rule.topic_arg_index)
+                    .map(|a| a.raw.trim())
+                    .filter(|r| r.starts_with('{'))
+                    .and_then(|r| {
+                        extract_named_prop_from_object_literal(r, "topicName")
+                            .or_else(|| extract_named_prop_from_object_literal(r, "topic"))
+                            .or_else(|| extract_named_prop_from_object_literal(r, "queue"))
+                            .or_else(|| extract_named_prop_from_object_literal(r, "channel"))
+                    })
+                    .map(|s| {
+                        let kind = if s.contains('{') {
+                            ce_ontology::TargetRefKind::TemplateExpr
+                        } else {
+                            ce_ontology::TargetRefKind::Concrete
+                        };
+                        (s, kind)
+                    })
+            })
+            .or_else(|| {
+                // Symbolic constant / config expression (e.g. `EVENT_KV_V2_TOPIC`, `this.config.topicName`, `process.env.PUBSUB_TOPIC`)
+                // resolved later in Stage 5.2 `ConstantsPass` (and pruned if unresolved).
+                let raw = call.args.get(rule.topic_arg_index)?.raw.trim();
+                if is_symbolic_topic_expr(raw) {
+                    Some((raw.to_owned(), ce_ontology::TargetRefKind::SymbolExpr))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                rule.static_topic
+                    .map(|s| (s.to_owned(), ce_ontology::TargetRefKind::Concrete))
+            })
             .or_else(|| {
                 if is_pub && matches!(rule.broker, "bullmq" | "bull") {
                     let leaf = call.receiver.rsplit('.').next().unwrap_or(call.receiver);
                     if leaf.eq_ignore_ascii_case("queue")
                         || (leaf.ends_with("Queue") && !leaf.ends_with("Service"))
                     {
-                        return Some(leaf);
+                        return Some((leaf.to_owned(), ce_ontology::TargetRefKind::Concrete));
                     }
                 }
                 None
             });
-        let Some(topic) = topic_opt else {
+        let Some((topic, target_kind)) = topic_entry else {
             continue;
         };
-        let tid = ids::topic_id(rule.broker, topic);
-        pf.add_node(
-            ExtractedNode::new(&tid, NodeKind::Topic, topic).with_prop("broker", json!(rule.broker)),
-        );
+        let tid = ids::topic_id(rule.broker, &topic);
+        let mut tnode =
+            ExtractedNode::new(&tid, NodeKind::Topic, &topic).with_prop("broker", json!(rule.broker));
+        if !target_kind.is_concrete() {
+            tnode = tnode.with_prop("target_kind", json!(target_kind.as_str()));
+        }
+        pf.add_node(tnode);
         let rel = if is_pub {
             RelationshipKind::Publishes
         } else {
@@ -1092,6 +1145,28 @@ fn apply_messaging_rules(
         };
         pf.add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
     }
+}
+
+fn is_symbolic_topic_expr(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty()
+        || t.len() > 96
+        || t.starts_with('{')
+        || t.starts_with('[')
+        || t.starts_with('(')
+        || t.contains([' ', '\t', '\n', '\r', '(', ')', ';', ',', '"', '\'', '`'])
+    {
+        return false;
+    }
+    let low = t.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "null" | "undefined" | "true" | "false" | "this" | "self" | "msg" | "message" | "data" | "payload" | "event" | "body" | "ctx" | "context"
+    ) {
+        return false;
+    }
+    t.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-' | b'$'))
 }
 
 fn is_ignored_http_receiver(recv_lower: &str) -> bool {
@@ -1188,17 +1263,29 @@ fn apply_outbound_http_rules(
         } else {
             rule.service_label
         };
-        let svc_name = extract_service_name_from_url(&normalized_url, effective_label);
-        if emit_external_service_call(
-            pf,
-            ctx.file_path,
-            &call.enclosing_id,
-            &svc_name,
-            http_method,
-            &normalized_url,
-            call.line,
-        )
-        .is_some()
+        let emitted = match classify_outbound_target(&normalized_url, effective_label) {
+            OutboundTarget::Concrete { service_name } => emit_external_service_call(
+                pf,
+                ctx.file_path,
+                &call.enclosing_id,
+                &service_name,
+                http_method,
+                &normalized_url,
+                call.line,
+            )
+            .is_some(),
+            OutboundTarget::Unresolved { target, kind } => emit_unresolved_external_service_call(
+                pf,
+                ctx.file_path,
+                &call.enclosing_id,
+                &target,
+                kind,
+                http_method,
+                call.line,
+            )
+            .is_some(),
+        };
+        if emitted
             && force_http
             && let Some(edge) = pf.edges.last_mut()
         {
@@ -1410,33 +1497,60 @@ fn infer_http_method(method: &str) -> &'static str {
     }
 }
 
-fn extract_service_name_from_url(url: &str, fallback: &str) -> String {
+enum OutboundTarget {
+    Concrete {
+        service_name: String,
+    },
+    Unresolved {
+        target: String,
+        kind: ce_ontology::TargetRefKind,
+    },
+}
+
+fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
     let trimmed = url.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
-    if let Some(parsed) = crate::uri::parse_uri(trimmed) {
-        return match parsed.port {
+    if let Some(parsed) = crate::uri::parse_uri(trimmed)
+        && !trimmed.contains('{')
+        && !trimmed.contains('+')
+    {
+        let host = match parsed.port {
             Some(port) => format!("{}:{port}", parsed.host),
             None => parsed.host.to_owned(),
         };
+        return OutboundTarget::Concrete { service_name: host };
     }
     let path_part = strip_leading_template_var(trimmed);
     if path_part.starts_with('/') {
         let sanitized = sanitize_template_route_path(path_part);
         if sanitized.len() <= 120 {
-            let candidate = format!("{fallback}:{sanitized}");
-            if crate::uri::parse_service_target(&candidate, "").is_some() {
-                return candidate;
-            }
-            return format!("http-route:{sanitized}");
+            return OutboundTarget::Unresolved {
+                target: sanitized,
+                kind: ce_ontology::TargetRefKind::RelativeRoute,
+            };
         }
     } else if trimmed.starts_with("${") && path_part.starts_with("${") {
-        return "http-route:/*".to_owned();
+        return OutboundTarget::Unresolved {
+            target: "/*".to_owned(),
+            kind: ce_ontology::TargetRefKind::RelativeRoute,
+        };
     }
     if let Some(concat_path) = extract_concat_route_suffix(trimmed) {
-        return format!("http-route:{concat_path}");
+        return OutboundTarget::Unresolved {
+            target: concat_path.to_owned(),
+            kind: ce_ontology::TargetRefKind::RelativeRoute,
+        };
     }
     if is_symbolic_url_expr(trimmed) {
         let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-        return format!("http-symbol:{compact}");
+        let kind = if compact.contains('+') {
+            ce_ontology::TargetRefKind::TemplateExpr
+        } else {
+            ce_ontology::TargetRefKind::SymbolExpr
+        };
+        return OutboundTarget::Unresolved {
+            target: compact,
+            kind,
+        };
     }
     if let Some(inner) = trimmed
         .strip_prefix("${")
@@ -1445,9 +1559,20 @@ fn extract_service_name_from_url(url: &str, fallback: &str) -> String {
         && is_symbolic_url_expr(inner)
     {
         let compact: String = inner.chars().filter(|c| !c.is_whitespace()).collect();
-        return format!("http-symbol:{compact}");
+        return OutboundTarget::Unresolved {
+            target: compact,
+            kind: ce_ontology::TargetRefKind::SymbolExpr,
+        };
     }
-    fallback.to_owned()
+    if trimmed.contains('{') || trimmed.contains('+') {
+        return OutboundTarget::Unresolved {
+            target: trimmed.to_owned(),
+            kind: ce_ontology::TargetRefKind::TemplateExpr,
+        };
+    }
+    OutboundTarget::Concrete {
+        service_name: fallback.to_owned(),
+    }
 }
 
 fn extract_concat_route_suffix(s: &str) -> Option<&str> {

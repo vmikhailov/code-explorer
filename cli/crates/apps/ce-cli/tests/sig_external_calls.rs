@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ce_indexer_v2::{IndexOptions, IndexerV2, SemanticsRegistry};
+use ce_indexing::{IndexOptions, IndexerV2, SemanticsRegistry};
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 
