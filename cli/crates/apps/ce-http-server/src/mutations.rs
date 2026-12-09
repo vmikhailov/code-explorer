@@ -6,11 +6,8 @@ use ce_gates::{
     FileGateRepository, GateCategory, GateExecutionEngine, GateFilter, GateRatchetSettings,
     GateSeverity, InvariantDimension, InvariantScope, SemanticGate,
 };
-use ce_indexing::{ScanOptions, WorkspaceScanner};
-use ce_parsers_functional::register_functional_parsers;
-use ce_parsers_oop::register_oop_parsers;
-use ce_parsers_procedural::register_procedural_parsers;
-use ce_parsers_shared::ParserRegistry;
+use ce_indexer_v2::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
+use ce_parser_sdk::ParserRegistry;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -383,30 +380,46 @@ pub fn mutate_domains_config(
     }))
 }
 
-/// Runs a workspace scan while capturing phase progress messages in order.
+/// Runs a workspace scan via `ce-indexer-v2` while capturing phase progress messages in order.
 pub fn run_workspace_scan_with_logs(
     ctx: &ServerContext,
     clear: bool,
-) -> Result<(ce_indexing::ScanStats, Vec<String>), String> {
-    let mut registry = ParserRegistry::new();
-    {
-        let mut sdk = ce_parser_sdk::ParserRegistry::new();
-        sdk.register_platform(&ce_parser_common::CommonPlatform);
-        sdk.register_platform(&ce_parser_dotnet::DotnetPlatform);
-        let sdk = std::sync::Arc::new(sdk);
-        let mut semantics = ce_semantics::SemanticsRegistry::new();
-        semantics.register_platform(&ce_semantics::dotnet::DotnetSemantics);
-        registry.register_uast_parsers(&sdk, &semantics, ce_parser_dotnet::FILE_PARSER_IDS);
-    }
-    register_oop_parsers(&mut registry);
-    register_procedural_parsers(&mut registry);
-    register_functional_parsers(&mut registry);
-    ce_parsers_infra::register_workspace_infra_parsers(&mut registry);
+) -> Result<(IndexStats, Vec<String>), String> {
+    let mut sdk = ParserRegistry::new();
+    sdk.register_platform(&ce_parser_common::CommonPlatform);
+    sdk.register_platform(&ce_parser_infra::InfraPlatform);
+    sdk.register_platform(&ce_parser_dotnet::DotnetPlatform);
+    sdk.register_platform(&ce_parser_jvm::JvmPlatform);
+    sdk.register_platform(&ce_parser_js::JsPlatform);
+    sdk.register_platform(&ce_parser_python::PythonPlatform);
+    sdk.register_platform(&ce_parser_go::GoPlatform);
+    sdk.register_platform(&ce_parser_rust::RustPlatform);
+    sdk.register_platform(&ce_parser_zig::ZigPlatform);
+    sdk.register_platform(&ce_parser_cpp::CppPlatform);
+    sdk.register_platform(&ce_parser_apple::ApplePlatform);
+    sdk.register_platform(&ce_parser_beam::BeamPlatform);
+    sdk.register_platform(&ce_parser_php::PhpPlatform);
+    sdk.register_platform(&ce_parser_ruby::RubyPlatform);
+    sdk.register_platform(&ce_parser_dart::DartPlatform);
+    sdk.register_platform(&ce_parser_lua::LuaPlatform);
+    sdk.register_platform(&ce_parser_perl::PerlPlatform);
+    sdk.register_platform(&ce_parser_haskell::HaskellPlatform);
+    sdk.register_platform(&ce_parser_ocaml::OcamlPlatform);
+    sdk.register_platform(&ce_parser_abap::AbapPlatform);
+    sdk.register_platform(&ce_parser_cobol::CobolPlatform);
+    sdk.register_platform(&ce_parser_coldfusion::ColdfusionPlatform);
 
     let db_path = ctx.db_path.clone().unwrap_or_else(|| {
-        let custom = ce_indexing::resolve_ce_data_dir(&ctx.workspace_root).join("graph.db");
-        let legacy = ctx.workspace_root.join(".ce").join("graph.db");
-        if ce_indexing::custom_ce_data_dir_override().is_some() || custom.exists() || !legacy.exists() {
+        let custom = ce_storage::resolve_ce_data_dir(&ctx.workspace_root)
+            .join(ce_storage::GRAPH_DB_FILE);
+        let legacy = ctx
+            .workspace_root
+            .join(ce_storage::CE_DIR)
+            .join(ce_storage::GRAPH_DB_FILE);
+        if ce_storage::custom_ce_data_dir_override().is_some()
+            || custom.exists()
+            || !legacy.exists()
+        {
             custom
         } else {
             legacy
@@ -418,16 +431,17 @@ pub fn run_workspace_scan_with_logs(
 
     let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let logs_cb = std::sync::Arc::clone(&logs);
-    let mut opts = ScanOptions::new(&ctx.workspace_root).with_output_db(db_path);
-    opts.clear = clear;
-    opts.progress = Some(std::sync::Arc::new(move |msg: &str| {
-        if let Ok(mut guard) = logs_cb.lock() {
-            guard.push(msg.to_owned());
-        }
-    }));
+    let opts = IndexOptions::new(&ctx.workspace_root, db_path)
+        .with_clear(clear)
+        .with_progress(std::sync::Arc::new(move |msg: &str| {
+            if let Ok(mut guard) = logs_cb.lock() {
+                guard.push(msg.to_owned());
+            }
+        }));
 
-    let scanner = WorkspaceScanner::new(&registry);
-    let stats = scanner
+    let semantics = SemanticsRegistry::new();
+    let indexer = IndexerV2::new(&sdk, &semantics);
+    let stats = indexer
         .scan(&opts)
         .map_err(|e| format!("Scan failed: {e}"))?;
 
@@ -436,5 +450,5 @@ pub fn run_workspace_scan_with_logs(
 }
 
 fn domains_config_path(workspace_root: &Path) -> PathBuf {
-    ce_indexing::resolve_ce_data_dir(workspace_root).join("domains.json")
+    ce_storage::resolve_ce_data_dir(workspace_root).join("domains.json")
 }

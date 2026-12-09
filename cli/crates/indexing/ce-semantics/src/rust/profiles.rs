@@ -1,0 +1,133 @@
+//! Declarative Rust semantic profile (`ce-semantics/src/rust/profiles.rs`).
+
+use ce_ontology::CacheEngineKind;
+
+use crate::{LanguageSemanticProfile, ParameterNature};
+
+const COMMON_OBJECT_PROP_ROLES: &[(&str, ParameterNature)] = &[
+    ("sql", ParameterNature::SqlQuery),
+    ("commandText", ParameterNature::SqlQuery),
+    ("rawSql", ParameterNature::SqlQuery),
+    ("url", ParameterNature::UrlOrRoute),
+    ("uri", ParameterNature::UrlOrRoute),
+    ("requestUri", ParameterNature::UrlOrRoute),
+    ("baseAddress", ParameterNature::UrlOrRoute),
+    ("href", ParameterNature::UrlOrRoute),
+    ("endpoint", ParameterNature::UrlOrRoute),
+    ("baseURL", ParameterNature::UrlOrRoute),
+    ("baseUrl", ParameterNature::UrlOrRoute),
+    ("connectionString", ParameterNature::ConnectionString),
+    ("dsn", ParameterNature::ConnectionString),
+    ("topic", ParameterNature::TopicOrQueue),
+    ("queue", ParameterNature::TopicOrQueue),
+    ("routingKey", ParameterNature::TopicOrQueue),
+    ("QueueUrl", ParameterNature::TopicOrQueue),
+    ("TopicArn", ParameterNature::TopicOrQueue),
+    ("headers", ParameterNature::SecretOrHeader),
+    ("authorization", ParameterNature::SecretOrHeader),
+    ("apiKey", ParameterNature::SecretOrHeader),
+    ("filename", ParameterNature::FilePath),
+    ("filePath", ParameterNature::FilePath),
+];
+
+const REDIS_CACHE_READ: &[&str] = &[
+    "get",
+    "getasync",
+    "trygetvalue",
+    "getstring",
+    "getstringasync",
+    "getbyte",
+    "stringget",
+    "stringgetasync",
+    "hashget",
+    "hashgetasync",
+    "hashgetall",
+    "hashgetallasync",
+    "hget",
+    "hgetall",
+    "mget",
+    "getbuffer",
+];
+
+const REDIS_CACHE_WRITE: &[&str] = &[
+    "set",
+    "setasync",
+    "setstring",
+    "setstringasync",
+    "stringset",
+    "stringsetasync",
+    "hashset",
+    "hashsetasync",
+    "put",
+    "putasync",
+    "setex",
+    "psetex",
+    "hset",
+    "mset",
+];
+
+const REDIS_CACHE_INVALIDATE: &[&str] = &[
+    "remove",
+    "removeasync",
+    "keydelete",
+    "keydeleteasync",
+    "hashdelete",
+    "hashdeleteasync",
+    "delete",
+    "deleteasync",
+    "evict",
+    "evictasync",
+    "invalidate",
+    "invalidateasync",
+    "forget",
+    "unlink",
+    "del",
+    "clearcache",
+];
+
+pub static RUST_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfile {
+    is_code_language: true,
+    sink_methods: &[
+        ("query", 0, ParameterNature::SqlQuery),
+        ("query_as", 0, ParameterNature::SqlQuery),
+        ("execute", 0, ParameterNature::SqlQuery),
+        ("prepare", 0, ParameterNature::SqlQuery),
+        ("prepare_cached", 0, ParameterNature::SqlQuery),
+        ("read_to_string", 0, ParameterNature::FilePath),
+    ],
+    object_prop_roles: COMMON_OBJECT_PROP_ROLES,
+    sql_option_callees: &["query", "execute", "prepare"],
+    http_option_callees: &["request"],
+    test_annotations: &["test"],
+    type_wrappers: &[
+        "Arc", "Box", "Rc", "RefCell", "Mutex", "RwLock", "Option", "Result",
+    ],
+    cache_read_methods: REDIS_CACHE_READ,
+    cache_write_methods: REDIS_CACHE_WRITE,
+    cache_invalidate_methods: REDIS_CACHE_INVALIDATE,
+    cache_attr_rules: &[],
+    explicit_tx_methods: &["transaction", "begin"],
+    contextual_tx_receivers: &["db", "pool", "conn", "connection"],
+    auth_annotations: &[],
+    anonymous_annotations: &[],
+    job_attr_rules: &[],
+    recurring_job_calls: &[],
+    fire_forget_job_calls: &[],
+    cache_type_engines: &[
+        ("redis", CacheEngineKind::Redis),
+        ("memcached", CacheEngineKind::Memcached),
+        ("memorycache", CacheEngineKind::Memory),
+        ("cachemanager", CacheEngineKind::Memory),
+    ],
+    cache_receiver_engines: &[
+        ("cache", CacheEngineKind::Memory),
+        ("redis", CacheEngineKind::Redis),
+        ("redisclient", CacheEngineKind::Redis),
+    ],
+    cqrs_handler_methods: &["handle", "execute"],
+    cqrs_ignored_param_types: &["context", "metadata", "string", "uuid"],
+    orm_collection_markers: &["Vec<"],
+    orm_pk_annotations: &["primary", "id"],
+    relative_import_suffixes: &[".rs", "/mod.rs"],
+    ..LanguageSemanticProfile::EMPTY
+};

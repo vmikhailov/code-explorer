@@ -1,0 +1,18 @@
+[package]
+name = "ce-blueprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-ontology = { path = "../../core/ce-ontology" }
+ce-storage = { path = "../../core/ce-storage" }
+ce-gates = { path = "../ce-gates" }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

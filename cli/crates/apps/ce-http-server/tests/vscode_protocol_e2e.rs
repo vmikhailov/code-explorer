@@ -474,8 +474,19 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     );
     let orders_node = view_after_ov["payload"]["graph"]["nodes"]
         .as_array()
-        .and_then(|arr| arr.iter().find(|n| n["name"] == "orders.api"))
-        .expect("orders.api node in domain view");
+        .and_then(|arr| {
+            arr.iter().find(|n| {
+                n["name"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("orders.api"))
+            })
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "Orders.Api node not found in domain view: {}",
+                view_after_ov["payload"]["graph"]["nodes"]
+            )
+        });
     assert_eq!(orders_node["properties"]["domain"], "domain:commerce");
 
     let dom_del = client.request(

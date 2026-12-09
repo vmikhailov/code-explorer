@@ -5,7 +5,8 @@ use ce_parser_sdk::define_node_kinds;
 define_node_kinds! {
     /// Pre-resolved `u16` Tree-sitter `kind_id` table for the C# grammar.
     pub(crate) struct CSharpKinds {
-        accessor_declaration => "accessor_declaration",
+        named {
+            accessor_declaration => "accessor_declaration",
         accessor_list => "accessor_list",
         alias_qualified_name => "alias_qualified_name",
         argument => "argument",
@@ -99,6 +100,10 @@ define_node_kinds! {
         verbatim_string_literal => "verbatim_string_literal",
         while_statement => "while_statement",
         yield_statement => "yield_statement",
+        }
+        anon {
+            await_kw => "await",
+        }
     }
 }
 

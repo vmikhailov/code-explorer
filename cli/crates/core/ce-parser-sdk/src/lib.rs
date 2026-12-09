@@ -16,7 +16,7 @@ pub use error::{ParseError, ParseResult};
 pub use registry::ParserRegistry;
 pub use traits::{
     FileParser, MAX_EMBED_DEPTH, ParseContext, ParserId, PlatformPlugin, ProjectParser,
-    is_generic_test_dir, is_test_file_path, line_span, subslice_offset,
+    is_generic_test_dir, is_test_file_path, line_span, strip_utf8_bom, subslice_offset,
 };
 #[cfg(feature = "tree-sitter")]
 pub use ts_helpers::{

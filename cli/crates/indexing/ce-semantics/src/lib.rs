@@ -8,18 +8,38 @@
 //!   `UniversalUastExtractor`, `project_resolver`, `ExtensionRegistry`, `ParsedFile`, `ids`, `sql`,
 //!   and per-platform semantic bundles (`dotnet`, ...).
 
+pub mod abap;
+pub mod apple;
 pub mod ast_common;
+pub mod beam;
+pub mod cobol;
+pub mod coldfusion;
+pub mod cpp;
+pub mod dart;
 pub mod dotnet;
+pub mod go;
+pub mod haskell;
 pub mod ids;
+pub mod infra;
 pub mod ir;
+pub mod js;
+pub mod jvm;
+pub mod lua;
+pub mod ocaml;
 pub mod param_catalog;
+pub mod perl;
+pub mod php;
 pub mod project_resolver;
+pub mod python;
+pub mod ruby;
+pub mod rust;
 pub mod semantics;
 pub(crate) mod semantics_decorators;
 pub mod semantics_structural;
 pub mod sql;
 pub mod uast_extractor;
 pub mod uri;
+pub mod zig;
 
 use std::sync::Arc;
 
@@ -232,3 +252,6 @@ pub fn parse_file_via_uast(
 
     Ok(out.parsed)
 }
+
+#[cfg(test)]
+mod uri_tests;

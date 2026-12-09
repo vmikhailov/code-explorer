@@ -1,8 +1,8 @@
 //! Stage 5.3: Global symbol resolution (`SymbolTable`) with runtime-family isolation and
 //! `var_bindings` receiver disambiguation.
 
-use ce_ontology::{CallEdgeProps, EdgeData, NodeKind, RelationshipKind};
-use rustc_hash::FxHashMap;
+use ce_ontology::{CallEdgeProps, EdgeData, NodeData, NodeKind, RelationshipKind};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::passes::{GraphPass, PassContext, PassStats};
@@ -69,6 +69,10 @@ struct SymbolIndex {
     var_types: FxHashMap<(NodeIdx, String), String>,
     /// `fn_idx -> owner_type_idx`.
     fn_owner_type: FxHashMap<NodeIdx, NodeIdx>,
+    /// Transitive closure of declared Layer 2 `Project -[:DEPENDS_ON]-> Project` edges.
+    reachable_projects: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
+    /// Ecosystems that declare explicit local `Project -[:DEPENDS_ON]-> Project` edges in this workspace.
+    strict_ecosystems: FxHashSet<String>,
 }
 
 impl SymbolIndex {
@@ -112,6 +116,38 @@ impl SymbolIndex {
             var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
         }
 
+        let mut direct_proj_deps: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
+        for pidx in graph.nodes_of_kind(NodeKind::Project) {
+            let src_eco = project_ecosystem(graph, pidx);
+            for e in graph.out_edges(pidx) {
+                if e.kind == RelationshipKind::DependsOn
+                    && graph.node(e.to).kind() == NodeKind::Project
+                    && e.to != pidx
+                {
+                    direct_proj_deps.entry(pidx).or_default().push(e.to);
+                    if let Some(eco) = src_eco {
+                        strict_ecosystems.insert(eco.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let mut reachable_projects: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
+        for &root in direct_proj_deps.keys() {
+            let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+            let mut stack = vec![root];
+            while let Some(cur) = stack.pop() {
+                if let Some(neighbors) = direct_proj_deps.get(&cur) {
+                    for &next in neighbors {
+                        if next != root && visited.insert(next) {
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+            reachable_projects.insert(root, visited);
+        }
+
         Self {
             types_by_name,
             fns_by_name,
@@ -119,7 +155,32 @@ impl SymbolIndex {
             files_by_stem,
             var_types,
             fn_owner_type,
+            reachable_projects,
+            strict_ecosystems,
         }
+    }
+
+    fn allows_cross_project(
+        &self,
+        graph: &WorkGraph,
+        src_proj: Option<NodeIdx>,
+        dst_proj: Option<NodeIdx>,
+    ) -> bool {
+        let (Some(sp), Some(dp)) = (src_proj, dst_proj) else {
+            return true;
+        };
+        if sp == dp {
+            return true;
+        }
+        let Some(eco) = project_ecosystem(graph, sp) else {
+            return true;
+        };
+        if !self.strict_ecosystems.contains(&eco.to_ascii_lowercase()) {
+            return true;
+        }
+        self.reachable_projects
+            .get(&sp)
+            .is_some_and(|set| set.contains(&dp))
     }
 
     fn resolve(
@@ -141,19 +202,19 @@ impl SymbolIndex {
             | RelationshipKind::Instantiates
             | RelationshipKind::Renders => {
                 let cands = self.types_by_name.get(target_name)?;
-                pick_best(graph, cands, src_file, src_proj, src_family)
+                self.pick_best(graph, cands, src_file, src_proj, src_family)
             }
             RelationshipKind::DependsOn => {
                 let norm = target_name.trim_start_matches("./").trim_start_matches("../");
                 let tail = norm.rsplit(['.', '/', ':']).next().unwrap_or(norm);
                 if let Some(cands) = self.files_by_stem.get(norm)
-                    && let Some(hit) = pick_best(graph, cands, src_file, src_proj, src_family)
+                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
                 {
                     return Some(hit);
                 }
                 self.files_by_stem
                     .get(tail)
-                    .and_then(|c| pick_best(graph, c, src_file, src_proj, src_family))
+                    .and_then(|c| self.pick_best(graph, c, src_file, src_proj, src_family))
             }
             RelationshipKind::Calls => {
                 if let Some(recv) = receiver {
@@ -170,7 +231,7 @@ impl SymbolIndex {
                         let tname = &graph.node(owner_ty).name;
                         if let Some(cands) =
                             self.methods_by_type.get(&(tname.clone(), target_name.to_owned()))
-                            && let Some(hit) = pick_best(graph, cands, src_file, src_proj, src_family)
+                            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
                         {
                             return Some(hit);
                         }
@@ -194,7 +255,7 @@ impl SymbolIndex {
                     let short_ty = bound_type.rsplit(['.', ':']).next().unwrap_or(bound_type);
                     if let Some(cands) =
                         self.methods_by_type.get(&(short_ty.to_owned(), target_name.to_owned()))
-                        && let Some(hit) = pick_best(graph, cands, src_file, src_proj, src_family)
+                        && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
                     {
                         return Some(hit);
                     }
@@ -203,7 +264,7 @@ impl SymbolIndex {
                     let tname = &graph.node(owner_ty).name;
                     if let Some(cands) =
                         self.methods_by_type.get(&(tname.clone(), target_name.to_owned()))
-                        && let Some(hit) = pick_best(graph, cands, src_file, src_proj, src_family)
+                        && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
                     {
                         return Some(hit);
                     }
@@ -211,52 +272,67 @@ impl SymbolIndex {
 
                 // Fallback to unambiguous or local function name match.
                 let cands = self.fns_by_name.get(target_name)?;
-                pick_best(graph, cands, src_file, src_proj, src_family)
+                self.pick_best(graph, cands, src_file, src_proj, src_family)
             }
+            _ => None,
+        }
+    }
+
+    /// Ranks candidates deterministically while strictly enforcing `runtime_family` isolation
+    /// and declared Layer 2 project dependency reachability.
+    fn pick_best(
+        &self,
+        graph: &WorkGraph,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let mut best: Option<(u8, NodeIdx)> = None;
+        let mut compatible_count = 0usize;
+        let mut unique_global: Option<NodeIdx> = None;
+
+        for &cand in candidates {
+            if !graph.is_alive(cand) {
+                continue;
+            }
+            let cfam = graph.runtime_family(cand);
+            if src_family != 0 && cfam != 0 && src_family != cfam {
+                continue;
+            }
+            let cand_proj = graph.owner_project(cand);
+            if !self.allows_cross_project(graph, src_proj, cand_proj) {
+                continue;
+            }
+            compatible_count += 1;
+            unique_global = Some(cand);
+
+            let score = if src_file.is_some() && graph.owner_file(cand) == src_file {
+                3
+            } else if src_proj.is_some() && cand_proj == src_proj {
+                2
+            } else {
+                1
+            };
+            if best.is_none_or(|(bs, _)| score > bs) {
+                best = Some((score, cand));
+            }
+        }
+
+        match best {
+            Some((score, idx)) if score >= 2 => Some(idx),
+            Some((1, _)) if compatible_count == 1 => unique_global,
             _ => None,
         }
     }
 }
 
-/// Ranks candidates deterministically while strictly enforcing `runtime_family` isolation
-/// (cross-language calls between distinct non-zero runtime families are rejected).
-fn pick_best(
-    graph: &WorkGraph,
-    candidates: &[NodeIdx],
-    src_file: Option<NodeIdx>,
-    src_proj: Option<NodeIdx>,
-    src_family: u8,
-) -> Option<NodeIdx> {
-    let mut best: Option<(u8, NodeIdx)> = None;
-    let mut compatible_count = 0usize;
-    let mut unique_global: Option<NodeIdx> = None;
-
-    for &cand in candidates {
-        if !graph.is_alive(cand) {
-            continue;
+#[inline]
+fn project_ecosystem(graph: &WorkGraph, pidx: NodeIdx) -> Option<&str> {
+    match graph.data(pidx) {
+        NodeData::Project(p) if !p.ecosystem.is_empty() && !p.is_aggregator => {
+            Some(p.ecosystem.as_str())
         }
-        let cfam = graph.runtime_family(cand);
-        if src_family != 0 && cfam != 0 && src_family != cfam {
-            continue;
-        }
-        compatible_count += 1;
-        unique_global = Some(cand);
-
-        let score = if src_file.is_some() && graph.owner_file(cand) == src_file {
-            3
-        } else if src_proj.is_some() && graph.owner_project(cand) == src_proj {
-            2
-        } else {
-            1
-        };
-        if best.is_none_or(|(bs, _)| score > bs) {
-            best = Some((score, cand));
-        }
-    }
-
-    match best {
-        Some((score, idx)) if score >= 2 => Some(idx),
-        Some((1, _)) if compatible_count == 1 => unique_global,
         _ => None,
     }
 }

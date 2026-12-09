@@ -5,6 +5,7 @@ use ce_parser_sdk::define_node_kinds;
 define_node_kinds! {
     pub(crate) struct VbKinds {
         attribute => "attribute",
+        attribute_block => "attribute_block",
         class_block => "class_block",
         constructor_declaration => "constructor_declaration",
         enum_block => "enum_block",
@@ -29,4 +30,18 @@ static VB_KINDS: LazyLock<VbKinds> =
 #[inline]
 pub(crate) fn kinds() -> &'static VbKinds {
     &VB_KINDS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_vb_node_kinds_resolve() {
+        let missing = kinds().unresolved_fields();
+        assert!(
+            missing.is_empty(),
+            "unresolved VB.NET tree-sitter node kinds: {missing:?}"
+        );
+    }
 }

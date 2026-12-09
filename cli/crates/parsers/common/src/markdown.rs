@@ -22,7 +22,8 @@ impl FileParser for MarkdownParser {
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let mut arena = UastArena::with_capacity((ctx.source.len() / 64).max(16));
         let mut kids = Vec::new();
-        for (line_idx, raw_line) in ctx.source.split_inclusive('\n').enumerate() {
+        let (body, _) = ce_parser_sdk::strip_utf8_bom(ctx.source);
+        for (line_idx, raw_line) in body.split_inclusive('\n').enumerate() {
             let trimmed = raw_line.trim();
             if let Some(rest) = trimmed.strip_prefix('#') {
                 let heading = rest.trim_start_matches('#').trim();

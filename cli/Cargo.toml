@@ -9,20 +9,35 @@ members = [
     "crates/core/ce-uast",
     "crates/core/ce-parser-sdk",
     "crates/core/ce-storage",
-    # Parsers (pure UAST + legacy being retired)
+    # Parsers (22 pure UAST crates)
     "crates/parsers/common",
+    "crates/parsers/infra",
     "crates/parsers/dotnet",
-    "crates/parsers/ce-parsers-shared",
-    "crates/parsers/ce-parsers-oop",
-    "crates/parsers/ce-parsers-procedural",
-    "crates/parsers/ce-parsers-functional",
-    "crates/parsers/ce-parsers-infra",
+    "crates/parsers/jvm",
+    "crates/parsers/js",
+    "crates/parsers/python",
+    "crates/parsers/go",
+    "crates/parsers/rust",
+    "crates/parsers/zig",
+    "crates/parsers/cpp",
+    "crates/parsers/apple",
+    "crates/parsers/beam",
+    "crates/parsers/php",
+    "crates/parsers/ruby",
+    "crates/parsers/dart",
+    "crates/parsers/lua",
+    "crates/parsers/perl",
+    "crates/parsers/haskell",
+    "crates/parsers/ocaml",
+    "crates/parsers/abap",
+    "crates/parsers/cobol",
+    "crates/parsers/coldfusion",
     # Indexing & semantics
     "crates/indexing/ce-semantics",
-    "crates/indexing/ce-indexing",
     "crates/indexing/ce-indexer-v2",
     # Analysis & governance
     "crates/analysis/ce-analysis",
+    "crates/analysis/ce-blueprint",
     "crates/analysis/ce-gates",
     "crates/analysis/ce-intent",
     # Applications & servers
@@ -94,6 +109,18 @@ ts-parser-perl = "2.1"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
+
+[profile.dev]
+# Skip debuginfo/.pdb emission for fastest compile & link cycles and minimal target/debug size
+# (Rust panic/assert macros still report exact file:line:col via Location::caller).
+debug = 0
+
+[profile.dev.build-override]
+debug = 0
+
+[profile.dev.package."*"]
+# Skip debuginfo for external crates and bundled C grammars (tree-sitter-*, arborium-*, rusqlite).
+debug = 0
 
 [profile.release]
 lto = "thin"

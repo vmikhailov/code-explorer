@@ -6,17 +6,19 @@ scope: Module
 severity: error
 description: >
   Enforces CQRS and clean transport boundaries across workspace crates:
-  (1) Query/governance crates (`ce-analysis`, `ce-gates`) must never depend on `ce-indexing` or
-  `ce-parsers-*`;
+  (1) Query/governance crates (`ce-analysis`, `ce-gates`) must never depend on `ce-indexer-v2`,
+  `ce-semantics`, or `ce-parser-*`;
   (2) Transport crate `ce-server` must never depend directly on concrete parser crates
-  (`ce-parsers-tier1`, `ce-parsers-tier2`) — parsers are injected via `Arc<ParserRegistry>`.
+  (`ce-parser-*` except `ce-parser-sdk`) — parsers are injected via `Arc<ParserRegistry>`.
 remediation: >
   Keep `ce-analysis` and `ce-gates` read-only over `ce-storage`, and inject concrete parser
   registries from `ce-cli` into `ce-server`.
 query: |
   MATCH (p:Project)-[:DEPENDS_ON]->(d:Project)
   WHERE (p.name IN ['ce-analysis', 'ce-gates']
-         AND d.name IN ['ce-indexing', 'ce-parsers-shared', 'ce-parsers-oop', 'ce-parsers-procedural', 'ce-parsers-functional', 'ce-parsers-infra'])
+         AND (d.name IN ['ce-indexer-v2', 'ce-semantics']
+              OR d.name STARTS WITH 'ce-parser-'))
      OR (p.name = 'ce-server'
-         AND d.name IN ['ce-parsers-oop', 'ce-parsers-procedural', 'ce-parsers-functional', 'ce-parsers-infra'])
+         AND d.name STARTS WITH 'ce-parser-'
+         AND d.name <> 'ce-parser-sdk')
   RETURN p.path AS file, p.name AS symbol, d.name AS target

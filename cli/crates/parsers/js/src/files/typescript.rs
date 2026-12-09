@@ -1,0 +1,80 @@
+//! Pure UAST TypeScript / TSX / JavaScript / JSX file parser
+//! (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+//!
+//! Tree-sitter lives privately inside `typescript/kinds.rs` and `typescript/uast.rs`.
+
+pub(crate) mod kinds;
+pub(crate) mod uast;
+
+use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, is_generic_test_dir};
+use ce_uast::{NodeId, UastArena};
+
+/// Strongly-typed parser ID for TypeScript / JavaScript.
+pub const ID: ParserId = ParserId("typescript");
+
+/// Pure, stateless TypeScript/JavaScript `FileParser`: `source (&str) -> ParseResult<(UastArena, NodeId)>`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TypeScriptParser;
+
+impl FileParser for TypeScriptParser {
+    #[inline]
+    fn id(&self) -> ParserId {
+        ID
+    }
+
+    #[inline]
+    fn extensions(&self) -> &'static [&'static str] {
+        &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+    }
+
+    fn is_test_file(&self, rel_path: &str) -> bool {
+        if is_generic_test_dir(rel_path) {
+            return true;
+        }
+        let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+        if lower.split('/').any(|seg| {
+            matches!(
+                seg,
+                "__tests__" | "__mocks__" | "__fixtures__" | "spec" | "specs"
+            )
+        }) {
+            return true;
+        }
+        let fname = lower.rsplit('/').next().unwrap_or(&lower);
+        fname.ends_with(".spec.ts")
+            || fname.ends_with(".spec.tsx")
+            || fname.ends_with(".spec.js")
+            || fname.ends_with(".spec.jsx")
+            || fname.ends_with(".test.ts")
+            || fname.ends_with(".test.tsx")
+            || fname.ends_with(".test.js")
+            || fname.ends_with(".test.jsx")
+            || fname.contains(".stories.")
+            || fname.contains(".story.")
+            || lower.contains("/cypress/")
+            || lower.contains("/playwright/")
+    }
+
+    fn should_skip_file(&self, rel_path: &str) -> bool {
+        let lower = rel_path.to_ascii_lowercase();
+        lower.ends_with(".d.ts")
+            || lower.ends_with(".d.mts")
+            || lower.ends_with(".d.cts")
+            || lower.ends_with(".min.js")
+            || lower.ends_with(".min.mjs")
+            || lower.ends_with(".min.cjs")
+            || lower.ends_with(".bundle.js")
+            || lower.ends_with(".bundle.min.js")
+            || lower.ends_with("_debug.ts")
+            || lower.ends_with("_debug.js")
+    }
+
+    #[inline]
+    fn runtime_family(&self) -> u8 {
+        1
+    }
+
+    fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+        uast::parse_ts_to_uast(ctx.file_path, ctx.source)
+    }
+}

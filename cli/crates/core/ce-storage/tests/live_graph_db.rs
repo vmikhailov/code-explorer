@@ -167,10 +167,10 @@ fn read_write_open_wal_and_reopen_read_only() {
 }
 
 #[test]
-fn compact_fts_write_search_and_incremental_patch() {
+fn compact_fts_write_search_and_atomic_swap() {
     use ce_ontology::{NodeKind, RelationshipKind};
     use ce_storage::{
-        FileRegistryEntry, GraphEdgeRecord, GraphNodeRecord, SqliteGraphWriter,
+        IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord, SnapshotRegistryEntry,
     };
 
     let temp_dir = std::env::temp_dir().join("ce-storage-fts-test");
@@ -178,7 +178,8 @@ fn compact_fts_write_search_and_incremental_patch() {
     let _ = std::fs::remove_file(&db_path);
 
     let nodes = vec![
-        GraphNodeRecord {
+        IndexedNodeRecord {
+            nid: 1,
             id: "ws:f:src/orders.rs",
             kind: NodeKind::File,
             name: "orders.rs",
@@ -186,7 +187,8 @@ fn compact_fts_write_search_and_incremental_patch() {
             file_path: Some("src/orders.rs"),
             properties_json: "{}".to_owned(),
         },
-        GraphNodeRecord {
+        IndexedNodeRecord {
+            nid: 2,
             id: "ws:sym:src/orders.rs:Type:OrderService",
             kind: NodeKind::Type,
             name: "OrderService",
@@ -194,7 +196,8 @@ fn compact_fts_write_search_and_incremental_patch() {
             file_path: Some("src/orders.rs"),
             properties_json: r#"{"start_line":5}"#.to_owned(),
         },
-        GraphNodeRecord {
+        IndexedNodeRecord {
+            nid: 3,
             id: "ws:sym:src/orders.rs:Function:CreateOrder",
             kind: NodeKind::Function,
             name: "CreateOrder",
@@ -203,21 +206,22 @@ fn compact_fts_write_search_and_incremental_patch() {
             properties_json: r#"{"start_line":12}"#.to_owned(),
         },
     ];
-    let edges = vec![GraphEdgeRecord {
-        from_id: "ws:sym:src/orders.rs:Type:OrderService",
-        to_id: "ws:sym:src/orders.rs:Function:CreateOrder",
+    let edges = vec![IndexedEdgeRecord {
+        from_nid: 2,
+        to_nid: 3,
         kind: RelationshipKind::HasMethod,
-        properties_json: "{}".to_owned(),
+        properties_json: None,
     }];
-    let registry = vec![FileRegistryEntry {
+    let registry = vec![SnapshotRegistryEntry {
         relative_path: "src/orders.rs".to_owned(),
         content_hash: "abc".to_owned(),
         last_modified_utc: "100".to_owned(),
         size_bytes: 200,
         project_path: ".".to_owned(),
+        snapshot_json: Some(r#"{"v":1}"#.to_owned()),
     }];
 
-    SqliteGraphWriter::write_atomic(&db_path, &temp_dir, &nodes, &edges, &registry)
+    IndexedGraphWriter::write_atomic(&db_path, &temp_dir, &nodes, &edges, &registry, &[], false)
         .expect("write_atomic");
 
     {
@@ -227,7 +231,6 @@ fn compact_fts_write_search_and_incremental_patch() {
             Some("contentless_nid")
         );
 
-        // Verify trigram substring match via compact FTS5
         let hits = ro
             .find_symbols("CreateOrd", None, None, 10)
             .expect("find_symbols");
@@ -236,21 +239,19 @@ fn compact_fts_write_search_and_incremental_patch() {
             "expected OrderService.CreateOrder in FTS hits, got: {hits:?}"
         );
 
-        // Verify File keeps `path`, while non-container Function deduplicated `path == file_path`
-        let path_check = ro
-            .execute_sql(
-                "SELECT id, path, file_path FROM nodes ORDER BY nid",
-                &BTreeMap::new(),
-            )
-            .expect("path_check");
-        assert_eq!(path_check.rows[0][1], serde_json::json!("src/orders.rs"));
-        assert!(path_check.rows[2][1].is_null());
-        assert_eq!(path_check.rows[2][2], serde_json::json!("src/orders.rs"));
+        let cache = IndexedGraphWriter::load_snapshot_cache(&db_path)
+            .expect("load_snapshot_cache")
+            .expect("cache present");
+        assert_eq!(
+            cache.files["src/orders.rs"].snapshot_json.as_deref(),
+            Some(r#"{"v":1}"#)
+        );
     }
 
-    // Incremental patch: replace src/orders.rs with PaymentProcessor.ProcessRefund
+    // Atomic rebuild replacing src/orders.rs symbols with ProcessRefund
     let patched_nodes = vec![
-        GraphNodeRecord {
+        IndexedNodeRecord {
+            nid: 1,
             id: "ws:f:src/orders.rs",
             kind: NodeKind::File,
             name: "orders.rs",
@@ -258,7 +259,8 @@ fn compact_fts_write_search_and_incremental_patch() {
             file_path: Some("src/orders.rs"),
             properties_json: "{}".to_owned(),
         },
-        GraphNodeRecord {
+        IndexedNodeRecord {
+            nid: 2,
             id: "ws:sym:src/orders.rs:Function:ProcessRefund",
             kind: NodeKind::Function,
             name: "ProcessRefund",
@@ -267,30 +269,24 @@ fn compact_fts_write_search_and_incremental_patch() {
             properties_json: r#"{"start_line":20}"#.to_owned(),
         },
     ];
-    SqliteGraphWriter::apply_incremental_patch(
-        &db_path,
-        &["src/orders.rs".to_owned()],
-        &patched_nodes,
-        &[],
-        &registry,
-    )
-    .expect("apply_incremental_patch");
+    IndexedGraphWriter::write_atomic(&db_path, &temp_dir, &patched_nodes, &[], &registry, &[], true)
+        .expect("write_atomic rebuild");
 
     {
-        let ro = GraphStore::open_read_only(&db_path).expect("reopen after patch");
+        let ro = GraphStore::open_read_only(&db_path).expect("reopen after rebuild");
         let old_hits = ro
             .find_symbols("CreateOrd", None, None, 10)
             .expect("old query");
         assert!(
             old_hits.is_empty(),
-            "stale FTS entry should be removed after incremental patch, got: {old_hits:?}"
+            "stale FTS entry should be removed after rebuild, got: {old_hits:?}"
         );
         let new_hits = ro
             .find_symbols("ProcessRef", None, None, 10)
             .expect("new query");
         assert!(
             new_hits.iter().any(|h| h.name == "ProcessRefund"),
-            "new FTS entry should be searchable after incremental patch, got: {new_hits:?}"
+            "new FTS entry should be searchable after rebuild, got: {new_hits:?}"
         );
     }
 

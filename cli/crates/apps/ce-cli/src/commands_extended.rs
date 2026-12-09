@@ -22,7 +22,7 @@ fn invoke_mcp_tool(
     let dispatcher = CodeExplorerDispatcher::new(
         dir.map(Path::to_path_buf),
         db.map(Path::to_path_buf),
-        std::sync::Arc::new(ce_parsers_shared::ParserRegistry::new()),
+        std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     );
     let result = dispatcher.call_tool(tool_name, &Value::Object(args));
     for block in &result.content {

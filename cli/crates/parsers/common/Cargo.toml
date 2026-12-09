@@ -6,10 +6,18 @@ license.workspace = true
 
 [dependencies]
 ce-uast = { path = "../../core/ce-uast" }
-ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+rustc-hash.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-proto.workspace = true
+tree-sitter-graphql.workspace = true
+arborium-thrift.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-powershell.workspace = true
+tree-sitter-make.workspace = true
 
 [lints]
 workspace = true

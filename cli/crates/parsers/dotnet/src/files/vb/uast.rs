@@ -156,7 +156,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
                 if c.is_named() {
                     if c.kind_id() == k.attribute {
                         anns.push(convert_node(arena, c, source));
-                    } else if c.kind().contains("attribute") {
+                    } else if c.kind_id() == k.attribute_block {
                         collect_vb_attributes(arena, c, source, &mut anns);
                     } else {
                         kids.push(convert_node(arena, c, source));
@@ -270,11 +270,8 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
 
 fn is_vb_base_node(node: Node<'_>) -> bool {
     let k = kinds();
-    let kind = node.kind();
-    node.kind_id() == k.inherits_clause
-        || node.kind_id() == k.implements_clause
-        || kind.contains("inherit")
-        || kind.contains("implement")
+    let cid = node.kind_id();
+    cid == k.inherits_clause || cid == k.implements_clause
 }
 
 fn collect_vb_bases(
@@ -305,8 +302,7 @@ fn collect_vb_bases(
                             ts_node_span(c),
                             NodePayload::BaseTypeClause {
                                 type_ref: tr,
-                                is_interface: cid == k.implements_clause
-                                    || c.kind().contains("implement"),
+                                is_interface: cid == k.implements_clause,
                             },
                         ));
                     }

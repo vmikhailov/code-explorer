@@ -3,7 +3,10 @@
 //!
 //! Zero `rusqlite` imports — all SQLite calls remain encapsulated inside `ce-storage`.
 
-use ce_storage::{IndexedGraphWriter, SnapshotRegistryEntry};
+use std::path::Path;
+
+use ce_ontology::{GraphNode, NodeData, WorkspaceProps};
+use ce_storage::{IndexedGraphWriter, IndexedNodeRecord, SnapshotRegistryEntry};
 
 use crate::error::IndexResult;
 use crate::graph::compact::compact_for_persistence;
@@ -68,5 +71,40 @@ pub fn persist_graph(
     stats.write_nodes_ms = write_stats.nodes_ms;
     stats.write_edges_ms = write_stats.edges_ms;
     stats.write_indices_ms = write_stats.indices_ms;
+    Ok(())
+}
+
+/// Initializes a minimal v2-compatible `graph.db` containing only the root `Workspace` node.
+pub fn init_empty_workspace_db(
+    db_path: &Path,
+    workspace_root: &Path,
+    name: &str,
+) -> IndexResult<()> {
+    let root_str = workspace_root.to_string_lossy().into_owned();
+    let ws = GraphNode {
+        id: crate::ids::WORKSPACE_ID.to_owned(),
+        name: name.to_owned(),
+        path: Some(root_str.clone()),
+        file_path: None,
+        data: NodeData::Workspace(WorkspaceProps {
+            root_path: root_str,
+            repository_url: None,
+        }),
+    };
+    let props_json = serde_json::to_string(&ws.data)?;
+    let rec = IndexedNodeRecord {
+        nid: 1,
+        id: &ws.id,
+        kind: ws.kind(),
+        name: &ws.name,
+        path: ws.path.as_deref(),
+        file_path: None,
+        properties_json: props_json,
+    };
+    let extra_meta = [
+        (META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE),
+        (META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE),
+    ];
+    IndexedGraphWriter::write_atomic(db_path, workspace_root, &[rec], &[], &[], &extra_meta, false)?;
     Ok(())
 }

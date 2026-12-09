@@ -72,6 +72,27 @@ pub const DEFAULT_IGNORE_DIRS: &[&str] = &[
     "vendor",
 ];
 
+/// Returns `true` if `dir_name` matches a default ignored directory (case-insensitive).
+#[inline]
+pub fn is_default_ignored_dir(dir_name: &str) -> bool {
+    DEFAULT_IGNORE_DIRS
+        .iter()
+        .any(|&d| d.eq_ignore_ascii_case(dir_name))
+}
+
+/// Formats an unsigned integer with comma thousands separators (`1234567` -> `"1,234,567"`).
+pub fn format_thousands(n: u128) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (digits.len() - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Configuration passed to [`crate::IndexerV2::scan`].
 #[derive(Clone)]
 pub struct IndexOptions {

@@ -3,8 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ce_indexing::SqliteGraphWriter;
-use ce_parsers_shared::{ExtractedNode, NodeKind, ids};
 use serde_json::json;
 
 pub struct InitializedWorkspace {
@@ -73,7 +71,7 @@ pub fn find_nearest_workspace(start: &Path) -> Option<PathBuf> {
     } else {
         start
     });
-    if let Some(ov) = ce_indexing::custom_ce_data_dir_override() {
+    if let Some(ov) = ce_storage::custom_ce_data_dir_override() {
         if ov.is_absolute() {
             return ov.is_dir().then(|| start_clean.clone());
         }
@@ -89,7 +87,7 @@ pub fn find_nearest_workspace(start: &Path) -> Option<PathBuf> {
 
     let mut current: Option<&Path> = Some(start_clean.as_path());
     while let Some(dir) = current {
-        let ce_dir = dir.join(ce_indexing::CE_DIR);
+        let ce_dir = dir.join(ce_storage::CE_DIR);
         if ce_dir.is_dir() {
             let same_as_start = {
                 #[cfg(windows)]
@@ -120,7 +118,7 @@ pub fn find_nearest_workspace(start: &Path) -> Option<PathBuf> {
 }
 
 pub fn initialize_workspace(target_dir: &Path, name: &str) -> Result<InitializedWorkspace, String> {
-    let ce_dir = ce_indexing::resolve_ce_data_dir(target_dir);
+    let ce_dir = ce_storage::resolve_ce_data_dir(target_dir);
     let queries_dir = ce_dir.join("queries");
     let settings_path = ce_dir.join("settings.json");
     let gitignore_path = ce_dir.join(".gitignore");
@@ -147,9 +145,7 @@ pub fn initialize_workspace(target_dir: &Path, name: &str) -> Result<Initialized
         .map_err(|e| format!("Failed to write '{}': {e}", gitignore_path.display()))?;
     }
 
-    let ws_node = ExtractedNode::new(ids::workspace_id(), NodeKind::Workspace, name)
-        .with_path(target_dir.to_string_lossy().as_ref());
-    SqliteGraphWriter::write_atomic(&db_path, target_dir, &[ws_node], &[], &[])
+    ce_indexer_v2::init_empty_workspace_db(&db_path, target_dir, name)
         .map_err(|e| format!("Failed to initialize database '{}': {e}", db_path.display()))?;
 
     Ok(InitializedWorkspace {

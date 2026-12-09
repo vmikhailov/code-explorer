@@ -1,0 +1,16 @@
+[package]
+name = "ce-parser-apple"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-uast = { path = "../../core/ce-uast" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+ce-parser-common = { path = "../common" }
+tree-sitter.workspace = true
+tree-sitter-swift.workspace = true
+arborium-objc.workspace = true
+
+[lints]
+workspace = true

@@ -212,7 +212,8 @@ pub fn is_generic_test_dir(rel_path: &str) -> bool {
     false
 }
 
-/// Generic test-file path check (directory segments + common filename suffixes).
+/// Generic language-agnostic test-file path check (directory segments + common stem conventions).
+/// Language-specific suffixes (e.g. `tests.cs`, `.t`, `testdata`) belong in each [`FileParser::is_test_file`].
 pub fn is_test_file_path(rel_path: &str) -> bool {
     if is_generic_test_dir(rel_path) {
         return true;
@@ -222,14 +223,26 @@ pub fn is_test_file_path(rel_path: &str) -> bool {
         .next()
         .unwrap_or(rel_path)
         .to_ascii_lowercase();
+    let stem = fname.rsplit_once('.').map_or(fname.as_str(), |(s, _)| s);
     fname.contains(".test.")
         || fname.contains(".spec.")
         || fname.starts_with("test_")
-        || fname.ends_with("_test.go")
-        || fname.ends_with("_test.rs")
-        || fname.ends_with("_test.py")
-        || fname.ends_with("tests.cs")
-        || fname.ends_with("test.cs")
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
+}
+
+/// Strips an optional leading UTF-8 BOM (`\u{feff}`, 3 bytes) from `source`, returning
+/// `(stripped, byte_offset)` where `byte_offset` is `3` when a BOM was present and `0` otherwise.
+///
+/// Initialize line-scanning byte cursors with `byte_offset` (or call [`subslice_offset`] against
+/// the original `source`) so emitted [`ce_uast::SourceSlice`] and [`TextSpan`] byte ranges remain
+/// exact indices into the unmodified input buffer.
+#[inline]
+pub fn strip_utf8_bom(source: &str) -> (&str, usize) {
+    match source.strip_prefix('\u{feff}') {
+        Some(rest) => (rest, '\u{feff}'.len_utf8()),
+        None => (source, 0),
+    }
 }
 
 /// Computes the UTF-8 byte offset of `child` inside `parent` (`child` must be a subslice of `parent`).
@@ -248,5 +261,23 @@ pub fn line_span(start_byte: usize, end_byte: usize, line_0based: u32) -> TextSp
         start_col: 0,
         end_line: line_0based,
         end_col: end_byte.saturating_sub(start_byte) as u32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_utf8_bom_preserves_subslice_offsets() {
+        let with_bom = "\u{feff}hello\nworld";
+        let (stripped, off) = strip_utf8_bom(with_bom);
+        assert_eq!(stripped, "hello\nworld");
+        assert_eq!(off, 3);
+        assert_eq!(subslice_offset(with_bom, stripped), 3);
+
+        let plain = "hello";
+        assert_eq!(strip_utf8_bom(plain), ("hello", 0));
+        assert_eq!(strip_utf8_bom(""), ("", 0));
     }
 }

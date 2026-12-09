@@ -1,6 +1,6 @@
 //! Stage 5.9: Materializes canonical inverse & cross-project derived edges.
 
-use ce_ontology::{EdgeData, NodeKind, RelationshipKind};
+use ce_ontology::{EdgeData, RelationshipKind};
 
 use crate::graph::NodeIdx;
 use crate::passes::{GraphPass, PassContext, PassStats};
@@ -31,18 +31,8 @@ impl GraphPass for DerivedEdgesPass {
                     RelationshipKind::SubscribesTo => {
                         to_add.push((e.to, e.from, RelationshipKind::SubscribedBy));
                     }
-                    RelationshipKind::Calls | RelationshipKind::CallsEndpoint => {
-                        if e.kind == RelationshipKind::Calls {
-                            to_add.push((e.to, e.from, RelationshipKind::CalledBy));
-                        }
-                        if let (Some(src_p), Some(dst_p)) =
-                            (ctx.graph.owner_project(e.from), ctx.graph.owner_project(e.to))
-                            && src_p != dst_p
-                            && ctx.graph.node(src_p).kind() == NodeKind::Project
-                            && ctx.graph.node(dst_p).kind() == NodeKind::Project
-                        {
-                            to_add.push((src_p, dst_p, RelationshipKind::DependsOn));
-                        }
+                    RelationshipKind::Calls => {
+                        to_add.push((e.to, e.from, RelationshipKind::CalledBy));
                     }
                     _ => {}
                 }

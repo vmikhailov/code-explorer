@@ -232,11 +232,13 @@ fn parse_msbuild_line<'a>(
     is_test_prop: &mut bool,
     has_test_pkg: &mut bool,
 ) {
-    let trimmed = raw_line.trim();
+    let raw_no_bom = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
+    let trimmed = raw_no_bom.trim();
     if trimmed.is_empty() || trimmed.starts_with("<!--") {
         return;
     }
-    let abs_start = line_start + (raw_line.len() - raw_line.trim_start().len());
+    let bom_len = raw_line.len() - raw_no_bom.len();
+    let abs_start = line_start + bom_len + (raw_no_bom.len() - raw_no_bom.trim_start().len());
     let sp = line_span(abs_start, abs_start + trimmed.len(), line_0based);
 
     // `<Project Sdk="Microsoft.NET.Sdk.Web">`

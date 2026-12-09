@@ -5,14 +5,19 @@ use crate::protocol::CallToolResult;
 use crate::server::ToolDispatcher;
 use crate::workspace::{WorkspacePaths, resolve_workspace};
 use ce_analysis::{AnalysisService, DependencyScope, OutputFormat, format_report};
+use ce_blueprint::{
+    ExtractOptions, RearchitectSpec, blueprint_status, dump_blueprint_structure, extract_blueprint,
+    load_blueprint_file, next_work_unit, rearchitect_blueprint, save_blueprint_file,
+    verify_blueprint,
+};
 use ce_gates::{
     FileGateRepository, GateCategory, GateCheckReport, GateCheckResult, GateExecutionEngine,
     GateFilter, InvariantDimension, InvariantScope,
 };
-use ce_indexing::{ScanOptions, WorkspaceScanner};
+use ce_indexer_v2::{IndexOptions, IndexerV2, SemanticsRegistry};
 use ce_intent::{TaskContextRequest, get_task_context};
 use ce_ontology::{ArchitectureViewKind, DiagramFormat, DiagramType, NodeKind};
-use ce_parsers_shared::ParserRegistry;
+use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -560,13 +565,15 @@ impl CodeExplorerDispatcher {
             };
         }
 
-        let mut opts = ScanOptions::new(&root);
-        if let Some(out_db) = str_arg(args, "outputDb") {
-            opts = opts.with_output_db(PathBuf::from(out_db));
-        }
-
-        let scanner = WorkspaceScanner::new(self.registry.as_ref());
-        match scanner.scan(&opts) {
+        let out_db = str_arg(args, "outputDb")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                ce_storage::resolve_ce_data_dir(&root).join(ce_storage::GRAPH_DB_FILE)
+            });
+        let opts = IndexOptions::new(&root, out_db);
+        let semantics = SemanticsRegistry::new();
+        let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
+        match indexer.scan(&opts) {
             Ok(stats) => format_yaml(&stats),
             Err(e) => CallToolResult::error(format!("Scan failed: {e}")),
         }
@@ -669,6 +676,219 @@ impl CodeExplorerDispatcher {
             max_units,
         )
     }
+
+    fn resolve_blueprint_file(&self, args: &Value) -> Result<PathBuf, String> {
+        if let Some(bp_arg) = str_arg(args, "blueprintPath") {
+            let p = PathBuf::from(bp_arg);
+            if p.is_file() {
+                return Ok(p);
+            }
+            let cand = p.join(".codeexplorer").join("blueprint.yaml");
+            if cand.is_file() {
+                return Ok(cand);
+            }
+            return Err(format!("Blueprint file not found at '{}'", p.display()));
+        }
+        if let Some(tgt) = str_arg(args, "targetWorkspacePath") {
+            let cand = PathBuf::from(tgt).join(".codeexplorer").join("blueprint.yaml");
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+        let paths = self.resolve(args)?;
+        let cand = paths.root.join(".codeexplorer").join("blueprint.yaml");
+        if cand.is_file() {
+            Ok(cand)
+        } else {
+            Err(format!(
+                "No blueprint.yaml found at '{}'. Run action='extract' first.",
+                cand.display()
+            ))
+        }
+    }
+
+    fn handle_manage_service_blueprint(&self, args: &Value) -> CallToolResult {
+        let Some(action) = str_arg(args, "action") else {
+            return CallToolResult::error("Missing required 'action' argument.");
+        };
+
+        match action {
+            "extract" => {
+                let (paths, store) = match self.open_store(args) {
+                    Ok(v) => v,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                let opts = ExtractOptions {
+                    target_language: str_arg(args, "targetLanguage").map(str::to_owned),
+                    ..ExtractOptions::default()
+                };
+                let bp = match extract_blueprint(&store, &opts) {
+                    Ok(b) => b,
+                    Err(e) => return CallToolResult::error(e.to_string()),
+                };
+                let out_path = str_arg(args, "blueprintPath").map_or_else(
+                    || paths.root.join(".codeexplorer").join("blueprint.yaml"),
+                    PathBuf::from,
+                );
+                if let Err(e) = save_blueprint_file(&bp, &out_path) {
+                    return CallToolResult::error(e.to_string());
+                }
+                format_yaml(&json!({
+                    "blueprint_path": out_path.display().to_string(),
+                    "source_workspace": bp.source.workspace_name,
+                    "target_language": bp.target.language,
+                    "modules": bp.modules.len(),
+                    "spine_concepts": bp.spine.len(),
+                    "endpoints": bp.contracts.endpoints.len(),
+                    "public_symbols": bp.contracts.public_symbols.len(),
+                    "work_units": bp.units.len(),
+                    "next_unit": bp.units.first().map(|u| &u.id),
+                }))
+            }
+            "rearchitect" => {
+                let bp_path = match self.resolve_blueprint_file(args) {
+                    Ok(p) => p,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                let mut bp = match load_blueprint_file(&bp_path) {
+                    Ok(b) => b,
+                    Err(e) => return CallToolResult::error(e.to_string()),
+                };
+                let raw_spec = if let Some(inline) = str_arg(args, "specYaml") {
+                    inline.to_owned()
+                } else if let Some(sp) = str_arg(args, "specPath") {
+                    match std::fs::read_to_string(sp) {
+                        Ok(s) => s,
+                        Err(e) => return CallToolResult::error(format!("Failed to read specPath: {e}")),
+                    }
+                } else {
+                    return CallToolResult::error(
+                        "action='rearchitect' requires either 'specYaml' or 'specPath'.",
+                    );
+                };
+                let mut spec: RearchitectSpec = match serde_yaml::from_str(&raw_spec) {
+                    Ok(s) => s,
+                    Err(e) => return CallToolResult::error(format!("Invalid rearchitect YAML: {e}")),
+                };
+                if let Some(tl) = str_arg(args, "targetLanguage") {
+                    spec.target_language = Some(tl.to_owned());
+                }
+                if let Err(e) = rearchitect_blueprint(&mut bp, &spec) {
+                    return CallToolResult::error(e.to_string());
+                }
+                if let Err(e) = save_blueprint_file(&bp, &bp_path) {
+                    return CallToolResult::error(e.to_string());
+                }
+                format_yaml(&blueprint_status(&bp))
+            }
+            "dump" => {
+                let Some(tgt_raw) = str_arg(args, "targetWorkspacePath") else {
+                    return CallToolResult::error(
+                        "action='dump' requires 'targetWorkspacePath'.",
+                    );
+                };
+                let bp_path = match self.resolve_blueprint_file(args) {
+                    Ok(p) => p,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                let mut bp = match load_blueprint_file(&bp_path) {
+                    Ok(b) => b,
+                    Err(e) => return CallToolResult::error(e.to_string()),
+                };
+                let overwrite = bool_arg(args, "overwrite", false);
+                match dump_blueprint_structure(&mut bp, &PathBuf::from(tgt_raw), overwrite) {
+                    Ok(summary) => format_yaml(&summary),
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
+            "status" => {
+                let bp_path = match self.resolve_blueprint_file(args) {
+                    Ok(p) => p,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                match load_blueprint_file(&bp_path) {
+                    Ok(bp) => format_yaml(&blueprint_status(&bp)),
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
+            "next" => {
+                let bp_path = match self.resolve_blueprint_file(args) {
+                    Ok(p) => p,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                match load_blueprint_file(&bp_path) {
+                    Ok(bp) => {
+                        if let Some(brief) = next_work_unit(&bp) {
+                            format_yaml(&brief)
+                        } else {
+                            format_yaml(&json!({
+                                "status": "complete",
+                                "message": "All active WorkUnits in blueprint are verified."
+                            }))
+                        }
+                    }
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
+            "verify" => {
+                let bp_path = match self.resolve_blueprint_file(args) {
+                    Ok(p) => p,
+                    Err(e) => return CallToolResult::error(e),
+                };
+                let mut bp = match load_blueprint_file(&bp_path) {
+                    Ok(b) => b,
+                    Err(e) => return CallToolResult::error(e.to_string()),
+                };
+                let tgt_dir = str_arg(args, "targetWorkspacePath")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        bp_path.parent().and_then(|p| {
+                            if p.file_name().is_some_and(|n| n == ".codeexplorer") {
+                                p.parent().map(std::path::Path::to_path_buf)
+                            } else {
+                                Some(p.to_path_buf())
+                            }
+                        })
+                    });
+
+                let Some(target_root) = tgt_dir else {
+                    return CallToolResult::error("Could not determine target workspace directory.");
+                };
+                let target_db = target_root.join(".codeexplorer").join("graph.db");
+
+                if bool_arg(args, "scan", false) {
+                    let opts = IndexOptions::new(&target_root, &target_db).with_clear(true);
+                    let semantics = SemanticsRegistry::new();
+                    let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
+                    if let Err(e) = indexer.scan(&opts) {
+                        return CallToolResult::error(format!("Target scan failed: {e}"));
+                    }
+                }
+
+                let store = match GraphStore::open_read_only(&target_db) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return CallToolResult::error(format!(
+                            "Failed to open target graph '{}' (pass scan=true to index first): {e}",
+                            target_db.display()
+                        ));
+                    }
+                };
+
+                let unit_id = str_arg(args, "unitId");
+                match verify_blueprint(&mut bp, &store, Some(&target_root), unit_id) {
+                    Ok(report) => {
+                        let _ = save_blueprint_file(&bp, &bp_path);
+                        format_yaml(&report)
+                    }
+                    Err(e) => CallToolResult::error(e.to_string()),
+                }
+            }
+            other => CallToolResult::error(format!(
+                "Unsupported blueprint action '{other}'. Expected extract | rearchitect | dump | status | next | verify."
+            )),
+        }
+    }
 }
 
 impl ToolDispatcher for CodeExplorerDispatcher {
@@ -691,6 +911,7 @@ impl ToolDispatcher for CodeExplorerDispatcher {
             "check_semantic_gates" => self.handle_check_semantic_gates(args),
             "get_task_context" => self.handle_get_task_context(args),
             "get_workspace_clusters" => self.handle_get_workspace_clusters(args),
+            "manage_service_blueprint" => self.handle_manage_service_blueprint(args),
             _ => CallToolResult::error(format!("Unknown tool: {name}")),
         }
     }

@@ -1,0 +1,473 @@
+//! Pure UAST `package.json` & `pnpm-workspace.yaml` manifest parser (zero `std::fs`).
+
+use ce_parser_sdk::{ParseContext, ParseResult, ParserId, ProjectParser, line_span};
+use ce_uast::{
+    DependencyScope, FileEntryKind, NodeId, NodePayload, NodeRange, ProjectRefKind,
+    ProjectRoleHint, SourceSlice, TextSpan, UastArena,
+};
+use serde_json::Value;
+
+use crate::files;
+
+pub const ID: ParserId = ParserId("js.package_json");
+
+pub const JS_PREFERRED_PARSERS: &[ParserId] = &[
+    files::typescript::ID,
+    files::sfc::ID,
+    ce_parser_common::json::ID,
+    ce_parser_common::yaml::ID,
+    ce_parser_common::toml::ID,
+    ce_parser_common::sql::ID,
+    ce_parser_common::markdown::ID,
+];
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PackageJsonParser;
+
+impl ProjectParser for PackageJsonParser {
+    #[inline]
+    fn id(&self) -> ParserId {
+        ID
+    }
+
+    #[inline]
+    fn ecosystem(&self) -> &'static str {
+        "js"
+    }
+
+    fn manifest_patterns(&self) -> &'static [&'static str] {
+        &["package.json", "pnpm-workspace.yaml"]
+    }
+
+    fn is_aggregator_manifest(&self, file_name: &str) -> bool {
+        file_name.eq_ignore_ascii_case("pnpm-workspace.yaml")
+    }
+
+    fn is_config_file(&self, file_name: &str) -> bool {
+        let low = file_name.to_ascii_lowercase();
+        low == "package.json"
+            || low == "pnpm-workspace.yaml"
+            || low == "nx.json"
+            || low == "turbo.json"
+            || low == "lerna.json"
+            || low == "angular.json"
+            || low.starts_with("vite.config.")
+            || low.starts_with("next.config.")
+            || low.starts_with("nuxt.config.")
+            || low.starts_with("svelte.config.")
+            || low.starts_with("astro.config.")
+    }
+
+    fn ignore_dirs(&self) -> &'static [&'static str] {
+        &[
+            "node_modules",
+            "dist",
+            "build",
+            ".next",
+            ".nuxt",
+            ".svelte-kit",
+            ".astro",
+            ".turbo",
+            "coverage",
+        ]
+    }
+
+    fn preferred_parsers(&self) -> &'static [ParserId] {
+        JS_PREFERRED_PARSERS
+    }
+
+    fn parse_manifest_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+        if ctx.file_name().eq_ignore_ascii_case("pnpm-workspace.yaml") {
+            return parse_pnpm_workspace(ctx);
+        }
+        parse_package_json_manifest(ctx)
+    }
+}
+
+fn parse_pnpm_workspace(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+    let source = ctx.source;
+    let mut arena = UastArena::with_capacity(32);
+    let mut member_ids = Vec::new();
+    let mut in_packages = false;
+
+    let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
+    for (line_idx, raw_line) in body.split_inclusive('\n').enumerate() {
+        let trimmed = raw_line.trim();
+        let abs_start = line_start + (raw_line.len() - raw_line.trim_start().len());
+        let sp = line_span(abs_start, abs_start + trimmed.len(), line_idx as u32);
+
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            let indent = raw_line.len() - raw_line.trim_start().len();
+            if indent == 0 {
+                in_packages = trimmed.starts_with("packages:");
+            } else if in_packages
+                && let Some(item) = trimmed.strip_prefix('-')
+            {
+                let glob = item
+                    .split('#')
+                    .next()
+                    .unwrap_or(item)
+                    .trim()
+                    .trim_matches(['"', '\'']);
+                if !glob.is_empty() && !glob.starts_with('!') {
+                    let target_path = arena.intern_str(glob);
+                    member_ids.push(arena.alloc(
+                        sp,
+                        NodePayload::ProjectReference {
+                            target_path,
+                            alias: SourceSlice::EMPTY,
+                            kind: ProjectRefKind::WorkspaceGlob,
+                        },
+                    ));
+                }
+            }
+        }
+        line_start += raw_line.len();
+    }
+
+    let doc_span = doc_span_for(source);
+    let name = arena.intern_str(dir_name_or_default(ctx.file_path, "pnpm-workspace"));
+    let eco = arena.intern_str("js");
+    let members = arena.push_children(&member_ids);
+    let ws = arena.alloc(
+        doc_span,
+        NodePayload::WorkspaceDeclaration {
+            name,
+            ecosystem: eco,
+            members,
+            dependencies: NodeRange::EMPTY,
+            properties: NodeRange::EMPTY,
+        },
+    );
+    let children = arena.push_children(&[ws]);
+    let doc = arena.alloc(doc_span, NodePayload::Document { children });
+    arena.set_parents(children, doc);
+    arena.root = Some(doc);
+    Ok((arena, doc))
+}
+
+fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+    let source = ctx.source;
+    let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
+    let doc_span = doc_span_for(source);
+
+    let val: Value = serde_json::from_str(source).unwrap_or(Value::Null);
+    let Some(obj) = val.as_object() else {
+        let doc = arena.alloc(
+            doc_span,
+            NodePayload::Document {
+                children: NodeRange::EMPTY,
+            },
+        );
+        arena.root = Some(doc);
+        return Ok((arena, doc));
+    };
+
+    let raw_name = obj
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let proj_name = raw_name.unwrap_or_else(|| dir_name_or_default(ctx.file_path, "js-project"));
+
+    let mut deps = Vec::new();
+    let mut proj_refs = Vec::new();
+    let mut props = Vec::new();
+    let mut entries = Vec::new();
+
+    for (section, scope) in [
+        ("dependencies", DependencyScope::Runtime),
+        ("devDependencies", DependencyScope::Dev),
+        ("peerDependencies", DependencyScope::Peer),
+        ("optionalDependencies", DependencyScope::Optional),
+    ] {
+        if let Some(map) = obj.get(section).and_then(|v| v.as_object()) {
+            for (dep_name, dep_ver) in map {
+                let ver_str = dep_ver.as_str().map(str::trim).unwrap_or("");
+                let is_ws = ver_str.starts_with("workspace:");
+                if let Some(rel_target) = ver_str
+                    .strip_prefix("file:")
+                    .or_else(|| ver_str.strip_prefix("link:"))
+                {
+                    let tp = arena.intern_str(rel_target.trim());
+                    let al = arena.intern_str(dep_name);
+                    proj_refs.push(arena.alloc(
+                        doc_span,
+                        NodePayload::ProjectReference {
+                            target_path: tp,
+                            alias: al,
+                            kind: ProjectRefKind::ProjectRef,
+                        },
+                    ));
+                }
+                let n = arena.intern_str(dep_name);
+                let v = if ver_str.is_empty() {
+                    SourceSlice::EMPTY
+                } else {
+                    arena.intern_str(ver_str)
+                };
+                deps.push(arena.alloc(
+                    doc_span,
+                    NodePayload::PackageDependency {
+                        name: n,
+                        version: v,
+                        scope,
+                        is_workspace_inherited: is_ws,
+                    },
+                ));
+            }
+        }
+    }
+
+    for key in ["version", "type", "main", "module", "types", "typings"] {
+        if let Some(v) = obj
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let k = arena.intern_str(key);
+            let val_s = arena.intern_str(v);
+            props.push(arena.alloc(
+                doc_span,
+                NodePayload::BuildProperty {
+                    key: k,
+                    value: val_s,
+                },
+            ));
+            if matches!(key, "main" | "module") {
+                entries.push(arena.alloc(
+                    doc_span,
+                    NodePayload::FileEntry {
+                        path: val_s,
+                        kind: FileEntryKind::Source,
+                    },
+                ));
+            }
+        }
+    }
+
+    if let Some(scripts) = obj.get("scripts").and_then(|v| v.as_object()) {
+        for (sname, cmd) in scripts {
+            if let Some(cmd_str) = cmd.as_str() {
+                let k = arena.intern_str(&format!("script:{sname}"));
+                let v = arena.intern_str(cmd_str.trim());
+                props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
+            }
+        }
+    }
+
+    let (role_hint, is_test) = classify_package_json_role(proj_name, ctx.file_path, &val);
+    let has_ts = has_dep(&val, "typescript")
+        || obj.contains_key("types")
+        || obj.contains_key("typings");
+    let ptype = if has_ts { "typescript" } else { "javascript" };
+
+    let eco = arena.intern_str("js");
+    let name_slice = arena.intern_str(proj_name);
+    let pkg_slice = arena.intern_str(raw_name.unwrap_or(proj_name));
+    let ptype_slice = arena.intern_str(ptype);
+
+    let dep_range = arena.push_children(&deps);
+    let ref_range = arena.push_children(&proj_refs);
+    let prop_range = arena.push_children(&props);
+    let entry_range = arena.push_children(&entries);
+
+    let mut top_nodes = Vec::with_capacity(2);
+    top_nodes.push(arena.alloc(
+        doc_span,
+        NodePayload::ProjectDeclaration {
+            name: name_slice,
+            package_name: pkg_slice,
+            ecosystem: eco,
+            project_type: ptype_slice,
+            role_hint,
+            is_test,
+            dependencies: dep_range,
+            project_refs: ref_range,
+            properties: prop_range,
+            entries: entry_range,
+        },
+    ));
+
+    // If `workspaces` is declared, also emit a WorkspaceDeclaration with WorkspaceGlob members.
+    let ws_globs = extract_workspace_globs(&val);
+    if !ws_globs.is_empty() {
+        let mut ws_members = Vec::with_capacity(ws_globs.len());
+        for g in ws_globs {
+            let tp = arena.intern_str(g);
+            ws_members.push(arena.alloc(
+                doc_span,
+                NodePayload::ProjectReference {
+                    target_path: tp,
+                    alias: SourceSlice::EMPTY,
+                    kind: ProjectRefKind::WorkspaceGlob,
+                },
+            ));
+        }
+        let members = arena.push_children(&ws_members);
+        top_nodes.push(arena.alloc(
+            doc_span,
+            NodePayload::WorkspaceDeclaration {
+                name: name_slice,
+                ecosystem: eco,
+                members,
+                dependencies: NodeRange::EMPTY,
+                properties: NodeRange::EMPTY,
+            },
+        ));
+    }
+
+    let children = arena.push_children(&top_nodes);
+    let doc = arena.alloc(doc_span, NodePayload::Document { children });
+    arena.set_parents(children, doc);
+    arena.root = Some(doc);
+    Ok((arena, doc))
+}
+
+fn extract_workspace_globs(val: &Value) -> Vec<&str> {
+    let arr = val
+        .get("workspaces")
+        .and_then(|w| w.as_array().or_else(|| w.get("packages").and_then(|p| p.as_array())));
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|v| v.as_str().map(str::trim))
+        .filter(|s| !s.is_empty() && !s.starts_with('!'))
+        .collect()
+}
+
+fn has_dep(val: &Value, name: &str) -> bool {
+    ["dependencies", "devDependencies", "peerDependencies"]
+        .iter()
+        .any(|sec| {
+            val.get(*sec)
+                .and_then(|d| d.as_object())
+                .is_some_and(|m| m.contains_key(name))
+        })
+}
+
+fn has_any_dep(val: &Value, sections: &[&str], deps: &[&str]) -> bool {
+    sections.iter().any(|sec| {
+        val.get(*sec)
+            .and_then(|d| d.as_object())
+            .is_some_and(|m| deps.iter().any(|d| m.contains_key(*d)))
+    })
+}
+
+fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (ProjectRoleHint, bool) {
+    const FRONTEND_DEPS: &[&str] = &[
+        "react",
+        "react-dom",
+        "vue",
+        "@angular/core",
+        "svelte",
+        "solid-js",
+        "next",
+        "nuxt",
+        "vite",
+        "astro",
+        "electron",
+        "react-native",
+        "expo",
+    ];
+    const WEB_DEPS: &[&str] = &[
+        "@nestjs/core",
+        "@nestjs/common",
+        "express",
+        "fastify",
+        "koa",
+        "hono",
+        "@hapi/hapi",
+        "@grpc/grpc-js",
+        "@apollo/server",
+        "graphql-yoga",
+    ];
+    const E2E_DEPS: &[&str] = &[
+        "@playwright/test",
+        "playwright",
+        "cypress",
+        "testcafe",
+        "webdriverio",
+    ];
+
+    let short = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    let norm = format!("/{}/", file_path.replace('\\', "/").to_ascii_lowercase());
+
+    let is_test_path = norm.contains("/test/")
+        || norm.contains("/tests/")
+        || norm.contains("/spec/")
+        || norm.contains("/__tests__/")
+        || norm.contains("/e2e/");
+    let is_test_name = short.ends_with("-e2e")
+        || short.ends_with("-tests")
+        || short.ends_with("-test")
+        || short.ends_with(".tests")
+        || short.ends_with(".test");
+
+    let has_frontend = has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_DEPS);
+    let has_web = has_any_dep(val, &["dependencies"], WEB_DEPS);
+    let has_e2e = has_any_dep(val, &["dependencies", "devDependencies"], E2E_DEPS);
+
+    if is_test_path || is_test_name || (has_e2e && !has_web && !has_frontend) {
+        return (ProjectRoleHint::TestSuite, true);
+    }
+
+    let has_bin = match val.get("bin") {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Object(m)) => !m.is_empty(),
+        _ => false,
+    };
+    if has_bin {
+        return (ProjectRoleHint::Cli, false);
+    }
+
+    let has_lib_contract = val.get("peerDependencies").is_some()
+        || val.get("publishConfig").is_some()
+        || ((val.get("exports").is_some() || val.get("types").is_some())
+            && !val
+                .get("scripts")
+                .and_then(|s| s.as_object())
+                .is_some_and(|m| m.contains_key("start") || m.contains_key("serve")));
+
+    if has_lib_contract && !has_frontend {
+        return (ProjectRoleHint::Library, false);
+    }
+    if has_web && !has_frontend {
+        return (ProjectRoleHint::Service, false);
+    }
+    if has_frontend {
+        return (ProjectRoleHint::Frontend, false);
+    }
+    if val.get("main").is_some() {
+        return (ProjectRoleHint::Library, false);
+    }
+    (ProjectRoleHint::Service, false)
+}
+
+fn dir_name_or_default<'a>(file_path: &'a str, fallback: &'a str) -> &'a str {
+    if let Some((parent, _)) = file_path.rsplit_once(['/', '\\'])
+        && let Some(base) = parent.rsplit(['/', '\\']).next()
+        && !base.is_empty()
+    {
+        return base;
+    }
+    fallback
+}
+
+fn doc_span_for(source: &str) -> TextSpan {
+    TextSpan {
+        start_byte: 0,
+        end_byte: source.len() as u32,
+        start_line: 0,
+        start_col: 0,
+        end_line: source.lines().count().saturating_sub(1) as u32,
+        end_col: 0,
+    }
+}

@@ -51,14 +51,6 @@ pub enum ScanProfileArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ScanEngineArg {
-    /// Legacy v1 indexer (`ce-indexing`)
-    V1,
-    /// Clean UAST-only typed-ontology v2 indexer (`ce-indexer-v2`)
-    V2,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GateOutputFormat {
     Table,
     Yaml,
@@ -461,9 +453,6 @@ pub enum Command {
         /// Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity)
         #[arg(long, default_value_t = 5)]
         max_layer: u8,
-        /// Indexing engine backend (`v1` legacy `ce-indexing`, `v2` clean UAST `ce-indexer-v2`)
-        #[arg(long, value_enum, default_value_t = ScanEngineArg::V1)]
-        engine: ScanEngineArg,
         /// Continuously watch workspace files and incrementally re-index on changes
         #[arg(long, short = 'w', default_value_t = false)]
         watch: bool,
@@ -616,6 +605,12 @@ pub enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+
+    /// Service Blueprint & Cross-Graph Parity workflow (Extract -> Rearchitect -> Dump -> Follow)
+    Blueprint {
+        #[command(subcommand)]
+        action: BlueprintCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -745,6 +740,109 @@ pub enum ModelAction {
     },
     /// Show model status
     Status,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BlueprintCommand {
+    /// Stage 1: Extract service blueprint (modules, conceptual spine, contracts, topological units) from graph.db
+    Extract {
+        /// Source workspace directory (auto-discovered if omitted)
+        #[arg(short = 'd', long)]
+        dir: Option<PathBuf>,
+        /// Explicit path to source .codeexplorer/graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+        /// Target implementation language (e.g. rust, csharp, go, typescript)
+        #[arg(long = "target-lang")]
+        target_lang: Option<String>,
+        /// Maximum public symbols per topological WorkUnit
+        #[arg(long = "max-symbols", default_value_t = 12)]
+        max_symbols: usize,
+        /// Minimum cross-reference fan-in for Conceptual Spine type detection
+        #[arg(long = "spine-fan-in", default_value_t = 3)]
+        spine_fan_in: usize,
+        /// Output blueprint YAML path (defaults to <workspace>/.codeexplorer/blueprint.yaml)
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+        /// Output summary format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
+
+    /// Stage 2: Apply declarative rearchitecture (splits, merges, renames, spine additions, layer rules, drops)
+    Rearchitect {
+        /// Path to input blueprint.yaml (or directory containing .codeexplorer/blueprint.yaml)
+        blueprint: Option<PathBuf>,
+        /// Path to declarative rearchitect YAML/JSON specification
+        #[arg(short = 's', long)]
+        spec: PathBuf,
+        /// Optional target language override
+        #[arg(long = "target-lang")]
+        target_lang: Option<String>,
+        /// Output blueprint YAML path (overwrites input blueprint in-place if omitted)
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+        /// Output summary format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
+
+    /// Stage 3: Materialize target workspace manifests, SIG boundary gates, BLUEPRINT_MAP.md, and .codeexplorer/blueprint.yaml
+    Dump {
+        /// Path to blueprint.yaml (or directory containing .codeexplorer/blueprint.yaml)
+        blueprint: Option<PathBuf>,
+        /// Target workspace root directory to scaffold
+        #[arg(short = 't', long)]
+        target: PathBuf,
+        /// Overwrite existing scaffolded manifest/stub files
+        #[arg(short = 'f', long, default_value_t = false)]
+        overwrite: bool,
+        /// Output summary format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
+
+    /// Stage 4: Show blueprint implementation progress, contract parity counts, and next unblocked WorkUnit
+    Status {
+        /// Path to blueprint.yaml or target workspace directory
+        blueprint: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
+
+    /// Stage 4: Print detailed contract & boundary brief for the next unblocked bottom-up WorkUnit
+    Next {
+        /// Path to blueprint.yaml or target workspace directory
+        blueprint: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
+
+    /// Stage 4: Verify target workspace graph & SIG gates against the blueprint (exits non-zero on drift)
+    Verify {
+        /// Path to blueprint.yaml or target workspace directory
+        blueprint: Option<PathBuf>,
+        /// Target workspace root directory (defaults to blueprint's workspace directory)
+        #[arg(short = 't', long)]
+        target: Option<PathBuf>,
+        /// Explicit path to target .codeexplorer/graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+        /// Verify only a single WorkUnit ID (verifies full service blueprint when omitted)
+        #[arg(short = 'u', long)]
+        unit: Option<String>,
+        /// Re-index target workspace before running parity verification
+        #[arg(long, default_value_t = false)]
+        scan: bool,
+        /// Do not persist updated Verified/Drifted statuses back to blueprint.yaml
+        #[arg(long = "no-save", default_value_t = false)]
+        no_save: bool,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+    },
 }
 
 #[cfg(test)]

@@ -1,21 +1,18 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod blueprint_cmd;
 mod cli;
 mod commands_extended;
+mod detectors;
 mod dx_commands;
 mod platform_wiring;
 mod workspace_init;
 
 use ce_analysis::{AnalysisService, DependencyScope, OutputFormat as AnalysisFormat, format_report};
 use ce_gates::{GateCategory, GateExecutionEngine, GateFilter};
-use ce_indexing::{ScanOptions, WorkspaceScanner};
 use ce_intent::{TaskContextRequest, get_task_context};
-use ce_parsers_shared::ParserRegistry;
-use ce_parsers_functional::register_functional_parsers;
-use ce_parsers_infra::register_workspace_infra_parsers;
-use ce_parsers_oop::register_oop_parsers;
-use ce_parsers_procedural::register_procedural_parsers;
+use ce_parser_sdk::ParserRegistry;
 use ce_server::{CodeExplorerDispatcher, McpServer, resolve_workspace};
 use ce_storage::GraphStore;
 use clap::Parser;
@@ -37,7 +34,7 @@ fn main() -> ExitCode {
     if let Some(ref dd) = args.data_dir {
         // SAFETY: invoked once on the main thread before any worker threads are spawned.
         unsafe {
-            std::env::set_var(ce_indexing::CE_DATA_DIR_ENV, dd);
+            std::env::set_var(ce_storage::CE_DATA_DIR_ENV, dd);
         }
     }
     match run(args) {
@@ -349,7 +346,6 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             clear,
             profile,
             max_layer,
-            engine,
             watch,
             format,
         } => cmd_scan(
@@ -359,7 +355,6 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             clear,
             profile,
             max_layer,
-            engine,
             watch,
             format,
         ),
@@ -453,6 +448,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             manifest,
             out,
         } => dx_commands::cmd_dump_uast(&root, &manifest, &out),
+        Command::Blueprint { action } => blueprint_cmd::cmd_blueprint(action),
     }
 }
 
@@ -683,8 +679,8 @@ fn cmd_gate_check(
         if parent
             .file_name()
             .is_some_and(|n| {
-                n.eq_ignore_ascii_case(ce_indexing::CE_DIR)
-                    || n.eq_ignore_ascii_case(ce_indexing::LEGACY_CE_DIR)
+                n.eq_ignore_ascii_case(ce_storage::CE_DIR)
+                    || n.eq_ignore_ascii_case(ce_storage::LEGACY_CE_DIR)
             })
         {
             parent.parent()
@@ -844,7 +840,6 @@ fn cmd_scan(
     clear: bool,
     profile: cli::ScanProfileArg,
     max_layer: u8,
-    engine: cli::ScanEngineArg,
     watch: bool,
     format: ScanOutputFormat,
 ) -> Result<ExitCode, String> {
@@ -875,13 +870,13 @@ fn cmd_scan(
 
     let (workspace_root, db_path) = if let Some(explicit_out) = output {
         (target_dir.clone(), explicit_out.to_path_buf())
-    } else if ce_indexing::custom_ce_data_dir_override().is_some() {
-        let ce_dir = ce_indexing::resolve_ce_data_dir(&target_dir);
+    } else if ce_storage::custom_ce_data_dir_override().is_some() {
+        let ce_dir = ce_storage::resolve_ce_data_dir(&target_dir);
         std::fs::create_dir_all(&ce_dir)
             .map_err(|e| format!("Failed to create custom data directory '{}': {e}", ce_dir.display()))?;
-        (target_dir.clone(), ce_dir.join(ce_indexing::GRAPH_DB_FILE))
+        (target_dir.clone(), ce_dir.join(ce_storage::GRAPH_DB_FILE))
     } else if let Some(ws_root) = find_nearest_workspace(&target_dir) {
-        let db = ce_indexing::resolve_ce_data_dir(&ws_root).join(ce_indexing::GRAPH_DB_FILE);
+        let db = ce_storage::resolve_ce_data_dir(&ws_root).join(ce_storage::GRAPH_DB_FILE);
         (ws_root, db)
     } else if auto_init {
         let ws_name = target_dir
@@ -915,96 +910,48 @@ fn cmd_scan(
     ));
     log_line(&format!("Scanning:  {}...", target_dir.display()));
 
-    if engine == cli::ScanEngineArg::V2 {
-        if watch {
-            return Err("`--watch` is not yet supported with `--engine v2`".to_owned());
-        }
-        let v2_profile = match profile {
-            cli::ScanProfileArg::Full => ce_indexer_v2::ScanProfile::Full,
-            cli::ScanProfileArg::Compact => ce_indexer_v2::ScanProfile::Compact,
-            cli::ScanProfileArg::Arch => ce_indexer_v2::ScanProfile::Arch,
-        };
-        let v2_opts = ce_indexer_v2::IndexOptions::new(&target_dir, &db_path)
-            .with_clear(clear)
-            .with_profile(v2_profile)
-            .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
-            .with_progress(std::sync::Arc::new(log_line));
-        let (sdk_registry, _legacy_sem) = platform_wiring::build_uast_registries();
-        let v2_semantics = ce_indexer_v2::SemanticsRegistry::new();
-        let indexer = ce_indexer_v2::IndexerV2::new(&sdk_registry, &v2_semantics);
-        let stats = indexer
-            .scan(&v2_opts)
-            .map_err(|e| format!("Scan (v2) failed: {e}"))?;
-        match format {
-            ScanOutputFormat::Text => {
-                if stats.was_noop_fast_path {
-                    println!("\n✓ Workspace unchanged (v2 cache hit in {}ms).", stats.elapsed_ms);
-                } else {
-                    let secs = stats.elapsed_ms as f64 / 1000.0;
-                    println!(
-                        "\n✓ [v2] Indexed {} nodes and {} relationships in {:.2}s ({}ms) [parsed={}, cached_l3={}, re_enriched_l4={}]!",
-                        stats.nodes_written,
-                        stats.edges_written,
-                        secs,
-                        ce_indexing::options::format_thousands(stats.elapsed_ms as u128),
-                        stats.files_parsed,
-                        stats.files_cached_l3,
-                        stats.files_re_enriched_l4,
-                    );
-                    if !stats.nodes_by_kind.is_empty() {
-                        println!("Nodes breakdown:");
-                        let mut rows: Vec<(&String, &usize)> = stats.nodes_by_kind.iter().collect();
-                        rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                        for (kind, count) in rows {
-                            println!("  - {:<20}: {:>6}", kind, count);
-                        }
-                    }
-                }
-            }
-            ScanOutputFormat::Yaml => print_formatted(&stats, OutputFormat::Yaml)?,
-            ScanOutputFormat::Json => print_formatted(&stats, OutputFormat::Json)?,
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let scan_profile = match profile {
-        cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
-        cli::ScanProfileArg::Compact => ce_indexing::ScanProfile::Compact,
-        cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
+    let v2_profile = match profile {
+        cli::ScanProfileArg::Full => ce_indexer_v2::ScanProfile::Full,
+        cli::ScanProfileArg::Compact => ce_indexer_v2::ScanProfile::Compact,
+        cli::ScanProfileArg::Arch => ce_indexer_v2::ScanProfile::Arch,
     };
-    let opts = ScanOptions::new(&target_dir)
-        .with_output_db(&db_path)
+    let v2_opts = ce_indexer_v2::IndexOptions::new(&target_dir, &db_path)
         .with_clear(clear)
-        .with_profile(scan_profile)
-        .with_max_layer(max_layer)
-        .with_progress(log_line);
-
-    let mut registry = ParserRegistry::new();
-    platform_wiring::register_migrated_platforms(&mut registry);
-    register_oop_parsers(&mut registry);
-    register_procedural_parsers(&mut registry);
-    register_functional_parsers(&mut registry);
-    register_workspace_infra_parsers(&mut registry);
-
-    let scanner = WorkspaceScanner::new(&registry);
-    let stats = scanner.scan(&opts).map_err(|e| format!("Scan failed: {e}"))?;
-
+        .with_profile(v2_profile)
+        .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
+        .with_progress(std::sync::Arc::new(log_line));
+    let sdk_registry = platform_wiring::build_sdk_registry();
+    let v2_semantics = ce_indexer_v2::SemanticsRegistry::new();
+    let indexer = ce_indexer_v2::IndexerV2::new(&sdk_registry, &v2_semantics);
+    let stats = indexer
+        .scan(&v2_opts)
+        .map_err(|e| format!("Scan (v2) failed: {e}"))?;
     match format {
         ScanOutputFormat::Text => {
-            let secs = stats.elapsed_ms as f64 / 1000.0;
-            println!(
-                "\n✓ Successfully indexed {} nodes and {} relationships in {:.2}s ({}ms)!",
-                stats.nodes_written,
-                stats.edges_written,
-                secs,
-                ce_indexing::options::format_thousands(stats.elapsed_ms as u128)
-            );
-            if !stats.nodes_by_kind.is_empty() {
-                println!("Nodes breakdown:");
-                let mut rows: Vec<(&String, &usize)> = stats.nodes_by_kind.iter().collect();
-                rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-                for (kind, count) in rows {
-                    println!("  - {:<20}: {:>6}", kind, count);
+            if stats.was_noop_fast_path {
+                println!(
+                    "\n✓ Workspace unchanged (v2 cache hit in {}ms).",
+                    stats.elapsed_ms
+                );
+            } else {
+                let secs = stats.elapsed_ms as f64 / 1000.0;
+                println!(
+                    "\n✓ [v2] Indexed {} nodes and {} relationships in {:.2}s ({}ms) [parsed={}, cached_l3={}, re_enriched_l4={}]!",
+                    stats.nodes_written,
+                    stats.edges_written,
+                    secs,
+                    ce_indexer_v2::format_thousands(stats.elapsed_ms as u128),
+                    stats.files_parsed,
+                    stats.files_cached_l3,
+                    stats.files_re_enriched_l4,
+                );
+                if !stats.nodes_by_kind.is_empty() {
+                    println!("Nodes breakdown:");
+                    let mut rows: Vec<(&String, &usize)> = stats.nodes_by_kind.iter().collect();
+                    rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                    for (kind, count) in rows {
+                        println!("  - {:<20}: {:>6}", kind, count);
+                    }
                 }
             }
         }
@@ -1012,7 +959,7 @@ fn cmd_scan(
         ScanOutputFormat::Json => print_formatted(&stats, OutputFormat::Json)?,
     }
     if watch {
-        return dx_commands::watch_workspace_loop(&scanner, &opts);
+        return dx_commands::watch_workspace_loop(&indexer, &v2_opts);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1038,13 +985,8 @@ fn cmd_serve(
     workspace: Option<std::path::PathBuf>,
     db: Option<std::path::PathBuf>,
 ) -> Result<ExitCode, String> {
-    let mut registry = ParserRegistry::new();
-    platform_wiring::register_migrated_platforms(&mut registry);
-    register_oop_parsers(&mut registry);
-    register_procedural_parsers(&mut registry);
-    register_functional_parsers(&mut registry);
-    register_workspace_infra_parsers(&mut registry);
-    let dispatcher = CodeExplorerDispatcher::new(workspace, db, std::sync::Arc::new(registry));
+    let registry = platform_wiring::build_sdk_registry();
+    let dispatcher = CodeExplorerDispatcher::new(workspace, db, registry);
     let server = McpServer::new(dispatcher);
     let stdin = io::stdin();
     let stdout = io::stdout();

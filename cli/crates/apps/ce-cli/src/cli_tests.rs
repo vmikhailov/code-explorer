@@ -82,4 +82,65 @@ fn parses_all_required_cli_subcommands() {
 
     let ctx = Cli::try_parse_from(["ce", "context", "SqliteGraphClient"]).unwrap();
     assert!(matches!(ctx.command, Command::Context { .. }));
+
+    let bp_ext = Cli::try_parse_from([
+        "ce",
+        "blueprint",
+        "extract",
+        "--target-lang",
+        "rust",
+        "-o",
+        "bp.yaml",
+    ])
+    .unwrap();
+    assert!(matches!(
+        bp_ext.command,
+        Command::Blueprint {
+            action: BlueprintCommand::Extract { .. }
+        }
+    ));
+
+    let bp_re =
+        Cli::try_parse_from(["ce", "blueprint", "rearchitect", "bp.yaml", "--spec", "re.yaml"])
+            .unwrap();
+    assert!(matches!(
+        bp_re.command,
+        Command::Blueprint {
+            action: BlueprintCommand::Rearchitect { .. }
+        }
+    ));
+
+    let bp_dump = Cli::try_parse_from([
+        "ce",
+        "blueprint",
+        "dump",
+        "bp.yaml",
+        "--target",
+        "./out",
+        "--overwrite",
+    ])
+    .unwrap();
+    assert!(matches!(
+        bp_dump.command,
+        Command::Blueprint {
+            action: BlueprintCommand::Dump { overwrite: true, .. }
+        }
+    ));
+
+    let bp_ver = Cli::try_parse_from([
+        "ce",
+        "blueprint",
+        "verify",
+        "./out",
+        "--scan",
+        "--unit",
+        "unit-001",
+    ])
+    .unwrap();
+    assert!(matches!(
+        bp_ver.command,
+        Command::Blueprint {
+            action: BlueprintCommand::Verify { scan: true, .. }
+        }
+    ));
 }

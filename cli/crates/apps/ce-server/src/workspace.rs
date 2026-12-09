@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub use ce_indexing::{CE_DIR, GRAPH_DB_FILE, LEGACY_CE_DIR};
+pub use ce_storage::{CE_DIR, GRAPH_DB_FILE, LEGACY_CE_DIR};
 
 #[derive(Debug, Clone)]
 pub struct WorkspacePaths {
@@ -37,7 +37,7 @@ pub fn resolve_workspace(
         None => std::env::current_dir().map_err(|e| format!("Failed to read cwd: {e}"))?,
     };
 
-    if let Some(ov) = ce_indexing::custom_ce_data_dir_override() {
+    if let Some(ov) = ce_storage::custom_ce_data_dir_override() {
         if ov.is_absolute() {
             let db_path = ov.join(GRAPH_DB_FILE);
             if db_path.is_file() {

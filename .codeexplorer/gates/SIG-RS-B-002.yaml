@@ -5,15 +5,18 @@ platform: rust
 scope: Module
 severity: error
 description: >
-  `tree-sitter` and language grammar crates (`tree-sitter-*`) are confined strictly to the parser
-  crates (`ce-parsers-shared`, `ce-parsers-tier1`, `ce-parsers-tier2`). Higher-level crates
-  (`ce-uast`, `ce-ontology`, `ce-storage`, `ce-indexing`, `ce-analysis`, `ce-gates`, `ce-intent`,
-  `ce-server`, `ce-cli`) must never depend on `tree-sitter`.
+  `tree-sitter` and language grammar crates (`tree-sitter-*`, `arborium-*`) are confined strictly
+  to the pure-UAST parser crates (`ce-parser-*`; `ce-parser-sdk` may only depend on `tree-sitter`
+  for generic CST helpers). Higher-level crates (`ce-uast`, `ce-ontology`, `ce-storage`,
+  `ce-semantics`, `ce-indexer-v2`, `ce-analysis`, `ce-gates`, `ce-intent`, `ce-server`,
+  `ce-http-server`, `ce-cli`) must never depend on `tree-sitter` or grammars.
 remediation: >
-  Keep Tree-sitter CST lowering inside `ce-parsers-*` and expose language-agnostic UAST (`ce-uast`)
-  or `ParsedFile` (`ce-parsers-shared`) types across crate boundaries.
+  Keep Tree-sitter CST lowering inside `cli/crates/parsers/<platform>` (`ce-parser-*`) and expose
+  language-agnostic UAST (`ce-uast`) across crate boundaries.
 query: |
   MATCH (p:Project)-[:DEPENDS_ON]->(pkg:Package)
-  WHERE (pkg.name = 'tree-sitter' OR pkg.name STARTS WITH 'tree-sitter-')
-    AND NOT p.name IN ['ce-parsers-shared', 'ce-parsers-oop', 'ce-parsers-procedural', 'ce-parsers-functional', 'ce-parsers-infra']
+  WHERE ((pkg.name = 'tree-sitter' AND p.name <> 'ce-parser-sdk')
+         OR pkg.name STARTS WITH 'tree-sitter-'
+         OR pkg.name STARTS WITH 'arborium-')
+    AND NOT (p.name STARTS WITH 'ce-parser-' AND p.name <> 'ce-parser-sdk')
   RETURN p.path AS file, p.name AS symbol, pkg.name AS target

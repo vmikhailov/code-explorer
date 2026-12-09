@@ -1,0 +1,58 @@
+//! Pure UAST infrastructure, DevOps, policy, and contract parsers
+//! (`docs/architecture/parser-architecture.md`).
+//!
+//! Enforces the **Single-Output Law** at compile time:
+//! - Depends ONLY on `ce-uast`, `ce-parser-sdk`, `ce-parser-common`, and private syntax frontends.
+//! - Zero dependency on `ce-ontology`, `ce-semantics`, `ce-indexing`, or any platform crate.
+//! - Zero disk I/O (`std::fs`) anywhere inside `src/`.
+
+pub mod ansible;
+pub mod ci_pipeline;
+pub mod cloudformation;
+pub mod docker;
+pub mod kubernetes;
+pub mod nix;
+pub mod openapi;
+pub mod rego;
+pub mod starlark;
+pub mod terraform;
+pub(crate) mod uast_util;
+
+use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
+
+/// Canonical list of all shared infrastructure/contract parser IDs owned by `ce-parser-infra`.
+pub const FILE_PARSER_IDS: &[ParserId] = &[
+    docker::ID,
+    kubernetes::ID,
+    terraform::ID,
+    cloudformation::ID,
+    ansible::ID,
+    ci_pipeline::ID,
+    openapi::ID,
+    nix::ID,
+    rego::ID,
+    starlark::ID,
+];
+
+/// Infrastructure & contract plugin registering Tier-2 shared parsers.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct InfraPlatform;
+
+impl PlatformPlugin for InfraPlatform {
+    fn name(&self) -> &'static str {
+        "infra"
+    }
+
+    fn register(&self, registry: &mut ParserRegistry) {
+        registry.register_shared_file_parser(docker::DockerParser);
+        registry.register_shared_file_parser(kubernetes::KubernetesParser);
+        registry.register_shared_file_parser(terraform::TerraformParser);
+        registry.register_shared_file_parser(cloudformation::CloudFormationParser);
+        registry.register_shared_file_parser(ansible::AnsibleParser);
+        registry.register_shared_file_parser(ci_pipeline::CiPipelineParser);
+        registry.register_shared_file_parser(openapi::OpenApiParser);
+        registry.register_shared_file_parser(nix::NixParser);
+        registry.register_shared_file_parser(rego::RegoParser);
+        registry.register_shared_file_parser(starlark::StarlarkParser);
+    }
+}

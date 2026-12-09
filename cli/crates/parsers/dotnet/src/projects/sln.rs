@@ -46,8 +46,11 @@ impl ProjectParser for SlnParser {
 
         let mut line_start = 0usize;
         for (line_idx, raw_line) in source.split_inclusive('\n').enumerate() {
-            let trimmed = raw_line.trim();
-            let abs_start = line_start + (raw_line.len() - raw_line.trim_start().len());
+            let raw_no_bom = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
+            let trimmed = raw_no_bom.trim();
+            let bom_len = raw_line.len() - raw_no_bom.len();
+            let abs_start =
+                line_start + bom_len + (raw_no_bom.len() - raw_no_bom.trim_start().len());
             let sp = line_span(abs_start, abs_start + trimmed.len(), line_idx as u32);
 
             if is_slnx {

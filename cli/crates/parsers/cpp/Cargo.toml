@@ -1,0 +1,17 @@
+[package]
+name = "ce-parser-cpp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-uast = { path = "../../core/ce-uast" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+ce-parser-common = { path = "../common" }
+tree-sitter.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-cpp.workspace = true
+tree-sitter-cmake.workspace = true
+
+[lints]
+workspace = true

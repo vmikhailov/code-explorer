@@ -5,23 +5,22 @@ platform: rust
 scope: Method
 severity: error
 description: >
-  Language-agnostic core crates (`ce-uast`, `ce-parsers-shared`, `ce-analysis`, `ce-gates`) and
-  `ce-indexing/src/` (excluding `projects/` manifest detectors) must not hardcode
-  language-specific file extensions (`.cs`, `.go`, `.ts`, `.tsx`, `.spec.ts`, `_test.go`, `.d.ts`,
-  `.pb.go`) or framework identifiers (`nestjs`, `vitest`, `jest`, `cargo-test`, `BackgroundJob.*`).
-  Per-language conventions belong inside `LanguageParser` / `ProjectDetector` implementations.
+  Language-agnostic core crates (`ce-uast`, `ce-parser-sdk`, `ce-analysis`, `ce-gates`) and
+  `ce-indexer-v2/src/` must not hardcode language-specific file extensions (`.cs`, `.go`, `.ts`,
+  `.tsx`, `.spec.ts`, `_test.go`, `.d.ts`, `.pb.go`) or framework identifiers (`nestjs`, `vitest`,
+  `jest`, `cargo-test`, `BackgroundJob.*`).
+  Per-language conventions belong inside `FileParser` / `ProjectParser` / `ce-semantics` implementations.
 remediation: >
   Move language-specific suffix, test-file, and framework rules to the corresponding
-  `LanguageParser` or `ProjectDetector` implementation in `ce-parsers-*`,
+  `FileParser` / `ProjectParser` in `cli/crates/parsers/*` or `ce-semantics`,
   and read persisted graph properties (e.g. `is_test`, `language`, `framework`) in core crates.
 query: |
   MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
   WHERE (fn.file_path STARTS WITH 'cli/crates/core/ce-uast/src/'
-      OR fn.file_path STARTS WITH 'cli/crates/parsers/ce-parsers-shared/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/core/ce-parser-sdk/src/'
       OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
       OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
-      OR (fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
-          AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/projects/'))
+      OR fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexer-v2/src/')
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(fn.is_test, false)
     AND lit.value IN [

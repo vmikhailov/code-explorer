@@ -1112,8 +1112,13 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         );
     }
 
-    if nid == k.invocation_expression || nid == k.object_creation_expression {
-        let call_kind = if nid == k.object_creation_expression {
+    if nid == k.invocation_expression
+        || nid == k.object_creation_expression
+        || nid == k.implicit_object_creation_expression
+    {
+        let call_kind = if nid == k.object_creation_expression
+            || nid == k.implicit_object_creation_expression
+        {
             CallSyntaxKind::Constructor
         } else {
             CallSyntaxKind::Method
@@ -1183,7 +1188,15 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                             .unwrap_or_else(|| ts_node_slice(t));
                         (recv, meth)
                     } else {
-                        (SourceSlice::EMPTY, ts_node_slice(t))
+                        let raw = node_text(t, source);
+                        let meth = if let Some(lt) = raw.find('<')
+                            && lt > 0
+                        {
+                            SourceSlice::new(t.start_byte(), t.start_byte() + lt)
+                        } else {
+                            ts_node_slice(t)
+                        };
+                        (SourceSlice::EMPTY, meth)
                     }
                 })
                 .unwrap_or((SourceSlice::EMPTY, SourceSlice::EMPTY));
@@ -1294,7 +1307,7 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                 let c = cursor.node();
                 if c.is_named() && c.kind_id() != k.comment && operand.is_none() {
                     operand = Some(convert_file_node(arena, c, source));
-                } else if !c.is_named() && c.kind() == "await" {
+                } else if !c.is_named() && c.kind_id() == k.await_kw {
                     op_slice = ts_node_slice(c);
                 }
                 if !cursor.goto_next_sibling() {
@@ -1378,38 +1391,11 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         } else {
             LiteralSyntaxKind::String
         };
-        let mut kids = Vec::new();
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let c = cursor.node();
-                if c.is_named() && c.kind_id() != k.comment {
-                    kids.push(convert_file_node(arena, c, source));
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-        let lit_id = arena.alloc(
+        return arena.alloc(
             span,
             NodePayload::LiteralExpression {
                 kind: lit_kind,
                 value: ts_node_slice(node),
-            },
-        );
-        if kids.is_empty() {
-            return lit_id;
-        }
-        let mut all = Vec::with_capacity(1 + kids.len());
-        all.push(lit_id);
-        all.extend(kids);
-        let items = arena.push_children(&all);
-        return arena.alloc(
-            span,
-            NodePayload::SyntaxList {
-                kind: SyntaxListKind::General,
-                items,
             },
         );
     }

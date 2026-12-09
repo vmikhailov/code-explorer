@@ -366,38 +366,42 @@ pub fn resolve_projects_into_graph(
             }
 
             // Emit external `Package` dependencies with inherited Central Package Management / workspace versions.
+            // Aggregator `Workspace` declarations (e.g. Cargo `[workspace.dependencies]`) act strictly as
+            // version-inheritance catalogs (indexed in step 1) and do not directly depend on catalog packages.
             let mut pkg_names = Vec::with_capacity(decl.dependencies.len());
-            for dep in &decl.dependencies {
-                let dep_low = dep.name.to_ascii_lowercase();
-                pkg_names.push(dep_low.clone());
-                let resolved_ver = dep
-                    .version
-                    .clone()
-                    .or_else(|| ancestor_vers.get(&dep_low).cloned());
-                let inherited = dep.is_workspace_inherited
-                    || (dep.version.is_none() && resolved_ver.is_some());
+            if decl.kind != ManifestKind::Workspace {
+                for dep in &decl.dependencies {
+                    let dep_low = dep.name.to_ascii_lowercase();
+                    pkg_names.push(dep_low.clone());
+                    let resolved_ver = dep
+                        .version
+                        .clone()
+                        .or_else(|| ancestor_vers.get(&dep_low).cloned());
+                    let inherited = dep.is_workspace_inherited
+                        || (dep.version.is_none() && resolved_ver.is_some());
 
-                let pkg_id = ids::package_id(&decl.ecosystem, &dep.name);
-                let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
-                    pkg_id,
-                    dep.name.clone(),
-                    NodeData::Package(PackageProps {
-                        ecosystem: decl.ecosystem.clone(),
-                        version: resolved_ver.clone(),
-                        scope: dep.scope.clone(),
-                        is_workspace_inherited: inherited,
-                    }),
-                ));
-                graph.add_edge(
-                    proj_node_idx,
-                    pkg_idx,
-                    RelationshipKind::DependsOn,
-                    EdgeData::Dependency(DependencyEdgeProps {
-                        version: resolved_ver,
-                        scope: dep.scope.clone(),
-                        is_workspace_inherited: inherited,
-                    }),
-                );
+                    let pkg_id = ids::package_id(&decl.ecosystem, &dep.name);
+                    let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
+                        pkg_id,
+                        dep.name.clone(),
+                        NodeData::Package(PackageProps {
+                            ecosystem: decl.ecosystem.clone(),
+                            version: resolved_ver.clone(),
+                            scope: dep.scope.clone(),
+                            is_workspace_inherited: inherited,
+                        }),
+                    ));
+                    graph.add_edge(
+                        proj_node_idx,
+                        pkg_idx,
+                        RelationshipKind::DependsOn,
+                        EdgeData::Dependency(DependencyEdgeProps {
+                            version: resolved_ver,
+                            scope: dep.scope.clone(),
+                            is_workspace_inherited: inherited,
+                        }),
+                    );
+                }
             }
 
             if !decl.project_refs.is_empty() {

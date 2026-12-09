@@ -2,6 +2,33 @@
 
 use std::path::{Path, PathBuf};
 
+/// Primary CodeExplorer data directory name inside a workspace.
+pub const CE_DIR: &str = ".ce";
+/// Legacy CodeExplorer data directory name (read fallback).
+pub const LEGACY_CE_DIR: &str = ".codeexplorer";
+/// Default graph SQLite filename inside [`CE_DIR`].
+pub const GRAPH_DB_FILE: &str = "graph.db";
+/// Environment variable overriding the workspace data directory (relative or absolute).
+pub const CE_DATA_DIR_ENV: &str = "CE_DATA_DIR";
+
+/// Returns the trimmed `CE_DATA_DIR` override path when set and non-empty.
+pub fn custom_ce_data_dir_override() -> Option<PathBuf> {
+    let raw = std::env::var(CE_DATA_DIR_ENV).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+/// Resolves the CodeExplorer data directory for `workspace_root`, honoring `CE_DATA_DIR`.
+pub fn resolve_ce_data_dir(workspace_root: &Path) -> PathBuf {
+    if let Some(ov) = custom_ce_data_dir_override() {
+        if ov.is_absolute() {
+            return ov;
+        }
+        return workspace_root.join(ov);
+    }
+    workspace_root.join(CE_DIR)
+}
+
 /// Resolves CodeExplorer workspace artifacts (`graph.db`, `gates/`, `queries/`, `settings.json`)
 /// consistently across `ce-cli`, `ce-server`, and `ce-gates`.
 #[derive(Debug, Clone)]

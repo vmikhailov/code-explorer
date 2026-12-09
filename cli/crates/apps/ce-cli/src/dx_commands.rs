@@ -10,13 +10,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use ce_indexing::{
-    ScanOptions, WorkspaceScanner, detector_json_schema, is_default_ignored_dir,
-    load_workspace_detectors,
-};
-use ce_parsers_shared::ParserRegistry;
+use ce_indexer_v2::{IndexOptions, IndexerV2, is_default_ignored_dir};
+use ce_parser_sdk::{ParseContext as SdkParseContext, ParserRegistry};
 use ce_server::resolve_workspace;
 use ce_storage::GraphStore;
+
+use crate::detectors::{detector_json_schema, load_workspace_detectors};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{DetectorAction, ModelAction};
@@ -57,12 +56,7 @@ pub fn cmd_doctor(
         })
         .collect();
 
-    let mut reg = ParserRegistry::new();
-    crate::platform_wiring::register_migrated_platforms(&mut reg);
-    ce_parsers_oop::register_oop_parsers(&mut reg);
-    ce_parsers_procedural::register_procedural_parsers(&mut reg);
-    ce_parsers_functional::register_functional_parsers(&mut reg);
-    ce_parsers_infra::register_workspace_infra_parsers(&mut reg);
+    let reg = crate::platform_wiring::build_sdk_registry();
     let unindexed_exts = scan_unindexed_extensions(&paths.root, &reg);
 
     let mut report = Map::new();
@@ -305,8 +299,8 @@ fn resolve_mcp_target_path(
 
 /// Runs an incremental file-watcher loop for `ce scan --watch`.
 pub fn watch_workspace_loop(
-    scanner: &WorkspaceScanner<'_>,
-    opts: &ScanOptions,
+    indexer: &IndexerV2<'_>,
+    opts: &IndexOptions,
 ) -> Result<ExitCode, String> {
     println!(
         "\nWatching '{}' for file changes (Ctrl+C to stop)...",
@@ -321,7 +315,7 @@ pub fn watch_workspace_loop(
         let cur_stamp = latest_workspace_mtime(&opts.workspace_root);
         if cur_stamp > prev_stamp {
             prev_stamp = cur_stamp;
-            match scanner.scan(&inc_opts) {
+            match indexer.scan(&inc_opts) {
                 Ok(stats) if stats.files_parsed > 0 => {
                     println!(
                         "[watch] Re-indexed {} changed file(s) in {}ms ({} nodes, {} edges).",
@@ -381,12 +375,7 @@ pub fn cmd_dump_uast(root: &Path, manifest: &Path, out: &Path) -> Result<ExitCod
         .map(|l| l.replace('\\', "/"))
         .collect();
 
-    let mut reg = ParserRegistry::new();
-    crate::platform_wiring::register_migrated_platforms(&mut reg);
-    ce_parsers_oop::register_oop_parsers(&mut reg);
-    ce_parsers_procedural::register_procedural_parsers(&mut reg);
-    ce_parsers_functional::register_functional_parsers(&mut reg);
-    ce_parsers_infra::register_infra_parsers(&mut reg);
+    let reg = crate::platform_wiring::build_sdk_registry();
 
     let lines: Vec<Option<String>> = rel_paths
         .par_iter()
@@ -395,13 +384,13 @@ pub fn cmd_dump_uast(root: &Path, manifest: &Path, out: &Path) -> Result<ExitCod
             let full = root.join(rel);
             let raw = std::fs::read_to_string(&full).ok()?;
             let source = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-            let ctx = ce_parsers_shared::ParseContext::new(rel, source);
-            let (arena, root_id) = parser.parse_to_uast(&ctx)?;
+            let ctx = SdkParseContext::new(rel, source).with_registry(&reg);
+            let (arena, root_id) = parser.parse_to_uast(&ctx).ok()?;
             Some(ce_uast::dump::serialize_document_line(
                 &arena,
                 root_id,
                 rel,
-                parser.name(),
+                parser.id().as_str(),
                 source,
             ))
         })
@@ -468,7 +457,7 @@ pub fn cmd_intent(
         .partition_workspace_clusters(None, 1.0, 0.15, None)
         .map_err(|e| e.to_string())?;
 
-    let domains_path = paths.root.join(ce_indexing::CE_DIR).join("domains.json");
+    let domains_path = paths.root.join(ce_storage::CE_DIR).join("domains.json");
     let mut cfg = std::fs::read_to_string(&domains_path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())

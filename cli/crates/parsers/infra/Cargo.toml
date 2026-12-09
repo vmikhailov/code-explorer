@@ -1,0 +1,19 @@
+[package]
+name = "ce-parser-infra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-uast = { path = "../../core/ce-uast" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-nix.workspace = true
+arborium-rego.workspace = true
+tree-sitter-starlark.workspace = true
+
+[lints]
+workspace = true

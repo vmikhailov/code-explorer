@@ -1,57 +1,57 @@
 //! End-to-end integration tests for the `.NET` UAST-only pipeline:
 //! `ce-parser-dotnet` / `ce-parser-common` -> `(UastArena, NodeId)` -> `ce-semantics`.
 
-use std::sync::Arc;
-
 use ce_ontology::{NodeKind, RelationshipKind};
 use ce_parser_common::CommonPlatform;
 use ce_parser_dotnet::DotnetPlatform;
 use ce_parser_sdk::{ParseContext as SdkParseContext, ParserRegistry as SdkParserRegistry};
-use ce_parsers_shared::{ParseContext, ParserRegistry};
-use ce_semantics::dotnet::{DotnetSemantics, configs::apply_dotnet_config_uast, csharp_extension_registry};
+use ce_semantics::dotnet::{
+    DotnetSemantics, configs::apply_dotnet_config_uast, csharp_extension_registry,
+};
 use ce_semantics::{
-    ManifestInput, ParsedFile, SemanticsRegistry, find_deepest_owner, resolve_projects_from_uast,
+    ManifestInput, ParsedFile, SemanticFileContext, SemanticsRegistry, find_deepest_owner,
+    parse_file_via_uast, resolve_projects_from_uast,
 };
 use serde_json::Value;
 
-fn build_dotnet_registry() -> ParserRegistry {
+fn build_dotnet_registries() -> (SdkParserRegistry, SemanticsRegistry) {
     let mut sdk = SdkParserRegistry::new();
     sdk.register_platform(&CommonPlatform);
     sdk.register_platform(&DotnetPlatform);
-    let sdk = Arc::new(sdk);
 
     let mut semantics = SemanticsRegistry::new();
     semantics.register_platform(&DotnetSemantics);
 
-    let mut reg = ParserRegistry::new();
-    reg.register_uast_parsers(&sdk, &semantics, ce_parser_dotnet::FILE_PARSER_IDS);
-    reg
+    (sdk, semantics)
 }
 
 fn parse_dotnet(path: &str, source: &str) -> ParsedFile {
-    let reg = build_dotnet_registry();
-    let parser = reg
+    let (sdk, semantics) = build_dotnet_registries();
+    let parser = sdk
         .get_for_path(path)
         .unwrap_or_else(|| panic!("no .NET parser registered for {path}"));
-    assert!(
-        parser.is_uast_native(),
-        "parser '{}' must be UAST-native",
-        parser.name()
-    );
-    let ctx = ParseContext::new(path, source);
-    parser
-        .parse(&ctx)
+    let sem = semantics.get_or_default(parser.id());
+    let ctx = SdkParseContext::new(path, source).with_registry(&sdk);
+    let mut sem_ctx = SemanticFileContext::new(path, source);
+    sem_ctx.is_test_file = parser.is_test_file(path);
+    parse_file_via_uast(parser.as_ref(), sem.as_ref(), &ctx, &sem_ctx)
         .unwrap_or_else(|e| panic!("failed to parse {path}: {e}"))
 }
 
 fn parse_dotnet_with_project(path: &str, source: &str, proj_id: &str, proj_name: &str) -> ParsedFile {
-    let reg = build_dotnet_registry();
-    let parser = reg
+    let (sdk, semantics) = build_dotnet_registries();
+    let parser = sdk
         .get_for_path(path)
         .unwrap_or_else(|| panic!("no .NET parser registered for {path}"));
-    let ctx = ParseContext::new(path, source).with_project(proj_id, proj_name);
-    parser
-        .parse(&ctx)
+    let sem = semantics.get_or_default(parser.id());
+    let ctx = SdkParseContext::new(path, source)
+        .with_project_name(proj_name)
+        .with_registry(&sdk);
+    let mut sem_ctx = SemanticFileContext::new(path, source);
+    sem_ctx.project_id = Some(proj_id);
+    sem_ctx.project_name = Some(proj_name);
+    sem_ctx.is_test_file = parser.is_test_file(path);
+    parse_file_via_uast(parser.as_ref(), sem.as_ref(), &ctx, &sem_ctx)
         .unwrap_or_else(|e| panic!("failed to parse {path}: {e}"))
 }
 

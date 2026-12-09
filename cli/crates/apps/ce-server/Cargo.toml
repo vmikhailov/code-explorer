@@ -6,11 +6,12 @@ license.workspace = true
 
 [dependencies]
 ce-analysis = { path = "../../analysis/ce-analysis" }
+ce-blueprint = { path = "../../analysis/ce-blueprint" }
 ce-gates = { path = "../../analysis/ce-gates" }
-ce-indexing = { path = "../../indexing/ce-indexing" }
+ce-indexer-v2 = { path = "../../indexing/ce-indexer-v2" }
 ce-intent = { path = "../../analysis/ce-intent" }
 ce-ontology = { path = "../../core/ce-ontology" }
-ce-parsers-shared = { path = "../../parsers/ce-parsers-shared" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
 ce-storage = { path = "../../core/ce-storage" }
 serde.workspace = true
 serde_json.workspace = true

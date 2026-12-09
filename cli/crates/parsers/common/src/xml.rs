@@ -28,10 +28,10 @@ impl FileParser for XmlParser {
 pub fn parse_xml_to_uast(source: &str) -> (UastArena, NodeId) {
     let mut arena = UastArena::with_capacity((source.len() / 32).max(16));
     let mut top_kids = Vec::new();
-    let mut line_start = 0usize;
+    let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
     let mut line_idx = 0u32;
 
-    for raw_line in source.split_inclusive('\n') {
+    for raw_line in body.split_inclusive('\n') {
         lower_xml_line(source, raw_line, line_start, line_idx, &mut arena, &mut top_kids);
         line_start += raw_line.len();
         line_idx += 1;

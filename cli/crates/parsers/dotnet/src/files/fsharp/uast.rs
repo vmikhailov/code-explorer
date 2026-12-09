@@ -186,7 +186,12 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
             loop {
                 let c = cursor.node();
                 if c.is_named() {
-                    if c.kind().contains("attribute") {
+                    let cid = c.kind_id();
+                    if cid == k.attribute
+                        || cid == k.attributes
+                        || cid == k.type_attribute
+                        || cid == k.type_attributes
+                    {
                         collect_fsharp_attributes(arena, c, &mut anns);
                     } else {
                         body_kids.push(convert_node(arena, c, source));
@@ -261,7 +266,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
         );
     }
 
-    if node.kind() == "attribute" {
+    if nid == k.attribute {
         let name = first_child_of_kind_id(node, k.long_identifier)
             .or_else(|| first_child_of_kind_id(node, k.identifier))
             .map(ts_node_slice)
@@ -310,7 +315,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
 
 fn collect_fsharp_attributes(arena: &mut UastArena, node: Node<'_>, out: &mut Vec<NodeId>) {
     let k = kinds();
-    if node.kind() == "attribute" {
+    if node.kind_id() == k.attribute {
         let name = first_child_of_kind_id(node, k.long_identifier)
             .or_else(|| first_child_of_kind_id(node, k.identifier))
             .map(ts_node_slice)

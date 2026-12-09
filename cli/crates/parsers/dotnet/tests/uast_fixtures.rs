@@ -243,3 +243,68 @@ fn preferred_parsers_all_resolve_in_registry() {
         }
     }
 }
+
+#[test]
+fn csharp_string_literal_is_direct_literal_expression_not_syntax_list() {
+    let src = r#"
+public class LobbyController {
+    [HttpGet("tournament-groups")]
+    public void Get() { Log("hello"); }
+}
+"#;
+    let (arena, root) = csharp::CSharpParser
+        .parse_to_uast(&ParseContext::new("LobbyController.cs", src))
+        .expect("parse C#");
+
+    let mut found_route_lit = false;
+    arena.walk_preorder_pruning(root, |id| {
+        if let Some(n) = arena.get(id)
+            && let NodePayload::Annotation { name, arguments } = &n.payload
+            && arena.slice_trimmed(*name, src) == "HttpGet"
+        {
+            let args = arena.children_of(*arguments);
+            assert_eq!(args.len(), 1);
+            let expr_id = match arena.get(args[0]).map(|a| &a.payload) {
+                Some(NodePayload::Argument {
+                    expression: Some(e),
+                    ..
+                }) => *e,
+                other => panic!("expected Argument with expression, got {other:?}"),
+            };
+            match arena.get(expr_id).map(|e| &e.payload) {
+                Some(NodePayload::LiteralExpression { value, .. }) => {
+                    assert_eq!(arena.slice_trimmed(*value, src), "\"tournament-groups\"");
+                    found_route_lit = true;
+                }
+                other => panic!("expected direct LiteralExpression, got {other:?}"),
+            }
+        }
+        true
+    });
+    assert!(found_route_lit, "expected HttpGet route literal");
+}
+
+#[test]
+fn csproj_handles_leading_utf8_bom_for_sdk_detection() {
+    let src = "\u{feff}<Project Sdk=\"Microsoft.NET.Sdk.Web\">\r\n  <PropertyGroup>\r\n    <TargetFramework>net8.0</TargetFramework>\r\n  </PropertyGroup>\r\n</Project>\r\n";
+    let (arena, root) = csproj::CsprojParser
+        .parse_manifest_to_uast(&ParseContext::new("Api/Api.csproj", src))
+        .expect("parse BOM csproj");
+
+    let mut found_web = false;
+    arena.walk_preorder_pruning(root, |id| {
+        if let Some(n) = arena.get(id)
+            && let NodePayload::ProjectDeclaration {
+                project_type,
+                role_hint,
+                ..
+            } = &n.payload
+        {
+            assert_eq!(arena.slice_trimmed(*project_type, src), "aspnet");
+            assert_eq!(*role_hint, ProjectRoleHint::Service);
+            found_web = true;
+        }
+        true
+    });
+    assert!(found_web, "expected ProjectDeclaration with aspnet/Service");
+}

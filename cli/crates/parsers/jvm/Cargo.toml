@@ -1,0 +1,19 @@
+[package]
+name = "ce-parser-jvm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ce-uast = { path = "../../core/ce-uast" }
+ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+ce-parser-common = { path = "../common" }
+tree-sitter.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+arborium-groovy.workspace = true
+tree-sitter-scala.workspace = true
+arborium-clojure.workspace = true
+
+[lints]
+workspace = true

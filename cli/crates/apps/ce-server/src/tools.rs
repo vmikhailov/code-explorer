@@ -638,5 +638,72 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
             }),
             annotations: ToolAnnotations::READ_ONLY,
         },
+        ToolDefinition {
+            name: "manage_service_blueprint",
+            title: "Extract, Rearchitect, Dump, and Verify Service Blueprint",
+            description: "Drive 100%-fidelity service rewrites and migrations across 4 stages ('extract', 'rearchitect', 'dump', 'status', 'next', 'verify') enforcing conceptual spine liveness, external/public contracts, parameter parity, anti-stub complexity, and SIG layer boundaries.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["extract", "rearchitect", "dump", "status", "next", "verify"],
+                        "description": "Blueprint lifecycle stage to execute."
+                    },
+                    "blueprintPath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional path to blueprint.yaml (defaults to <workspacePath>/.codeexplorer/blueprint.yaml)."
+                    },
+                    "targetLanguage": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional target language (e.g. 'rust', 'csharp', 'go', 'typescript') for 'extract' or 'rearchitect'."
+                    },
+                    "specPath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Path to declarative rearchitect YAML file when action='rearchitect'."
+                    },
+                    "specYaml": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Inline YAML specification for action='rearchitect' (alternative to specPath)."
+                    },
+                    "targetWorkspacePath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Target workspace directory for action='dump' or action='verify'."
+                    },
+                    "unitId": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional single WorkUnit ID to verify when action='verify'."
+                    },
+                    "scan": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true on action='verify', re-indexes targetWorkspacePath before checking parity."
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true on action='dump', overwrites existing scaffolded manifests and stub files."
+                    },
+                    "workspacePath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional absolute path to the workspace root directory."
+                    }
+                }
+            }),
+            annotations: ToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        },
     ]
 }

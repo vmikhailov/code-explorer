@@ -17,7 +17,16 @@ use crate::schema::{
     create_compact_fts, create_v7_indices, create_v7_tables, CURRENT_SCHEMA_VERSION,
     META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
 };
-use crate::writer::WriteStats;
+
+/// Counts and sub-phase timings returned after writing `graph.db`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WriteStats {
+    pub nodes_written: usize,
+    pub edges_written: usize,
+    pub nodes_ms: u64,
+    pub edges_ms: u64,
+    pub indices_ms: u64,
+}
 
 /// Pre-compacted node record whose `nid` (`1..=N`) maps directly to `nodes.nid`.
 #[derive(Debug, Clone)]

@@ -26,7 +26,13 @@ pub fn serialize_document_line(
 
     let mut first = true;
     let mut top_kids = Vec::new();
-    arena.visit_direct_children(root, |c| top_kids.push(c));
+    collect_semantic_children(arena, root, &mut top_kids);
+    top_kids.sort_by_key(|c| {
+        arena
+            .get(*c)
+            .map(|n| (n.span.start_byte, n.span.end_byte))
+            .unwrap_or((u32::MAX, u32::MAX))
+    });
     for c in top_kids {
         write_semantic_node(&mut out, arena, c, source, &mut first);
     }
@@ -53,6 +59,48 @@ const UAST_KIND_TYPEDECL: &str = "TypeDecl";
 const UAST_KIND_VARIABLEDECL: &str = "VariableDecl";
 const UAST_KIND_EFFECTBLOCK: &str = "EffectBlock";
 
+fn is_semantic_payload(payload: &NodePayload) -> bool {
+    matches!(
+        payload,
+        NodePayload::NamespaceDeclaration { .. }
+            | NodePayload::ImportDeclaration { .. }
+            | NodePayload::TypeDeclaration { .. }
+            | NodePayload::FunctionDeclaration { .. }
+            | NodePayload::MemberDeclaration { .. }
+            | NodePayload::VariableDeclaration { .. }
+            | NodePayload::ParameterDeclaration { .. }
+            | NodePayload::Annotation { .. }
+            | NodePayload::ControlFlowStatement { .. }
+            | NodePayload::CatchClause { .. }
+            | NodePayload::CallExpression { .. }
+            | NodePayload::LiteralExpression { .. }
+            | NodePayload::LambdaExpression { .. }
+            | NodePayload::ReturnStatement { .. }
+            | NodePayload::EffectBlock { .. }
+            | NodePayload::WorkspaceDeclaration { .. }
+            | NodePayload::ProjectDeclaration { .. }
+            | NodePayload::PropertySheetDeclaration { .. }
+            | NodePayload::PackageDependency { .. }
+            | NodePayload::ProjectReference { .. }
+            | NodePayload::BuildProperty { .. }
+            | NodePayload::FileEntry { .. }
+    )
+}
+
+fn collect_semantic_children(arena: &UastArena, parent: NodeId, out: &mut Vec<NodeId>) {
+    let mut direct = Vec::new();
+    arena.visit_direct_children(parent, |c| direct.push(c));
+    for c in direct {
+        if let Some(node) = arena.get(c) {
+            if is_semantic_payload(&node.payload) {
+                out.push(c);
+            } else {
+                collect_semantic_children(arena, c, out);
+            }
+        }
+    }
+}
+
 fn write_semantic_node(
     out: &mut String,
     arena: &UastArena,
@@ -65,7 +113,13 @@ fn write_semantic_node(
     };
 
     let mut direct_kids = Vec::new();
-    arena.visit_direct_children(id, |c| direct_kids.push(c));
+    collect_semantic_children(arena, id, &mut direct_kids);
+    direct_kids.sort_by_key(|c| {
+        arena
+            .get(*c)
+            .map(|n| (n.span.start_byte, n.span.end_byte))
+            .unwrap_or((u32::MAX, u32::MAX))
+    });
 
     match &node.payload {
         NodePayload::NamespaceDeclaration {
@@ -205,7 +259,8 @@ fn write_semantic_node(
         } => {
             let trimmed_name = name.as_trimmed(source);
             let param_val = match passing_mode {
-                ParameterPassingMode::Receiver | ParameterPassingMode::MutBorrow => {
+                ParameterPassingMode::Receiver => "self_parameter",
+                ParameterPassingMode::MutBorrow if matches!(trimmed_name, "self" | "this") => {
                     "self_parameter"
                 }
                 ParameterPassingMode::VariadicArgs => "rest_pattern",

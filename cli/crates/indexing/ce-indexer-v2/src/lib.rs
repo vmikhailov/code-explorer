@@ -31,9 +31,13 @@ use ce_parser_sdk::ParserRegistry;
 
 pub use error::{IndexError, IndexResult};
 pub use graph::{EdgeIdx, GraphEdge, NodeIdx, WorkGraph};
-pub use options::{IndexOptions, IndexStats, PassTelemetry, ProgressSink, ScanProfile};
+pub use options::{
+    IndexOptions, IndexStats, PassTelemetry, ProgressSink, ScanProfile, format_thousands,
+    is_default_ignored_dir,
+};
 pub use ownership::{OwnershipIndex, ResolvedProject};
 pub use passes::{GraphPass, PassContext, PassStats};
+pub use persist::init_empty_workspace_db;
 pub use semantics::{
     CallSemanticAction, CallSemanticRule, DecoratorEndpointRule, DefaultLanguageSemantics,
     ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,

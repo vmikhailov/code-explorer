@@ -145,12 +145,13 @@ fn lower_razor_line(
     arena: &mut UastArena,
     out: &mut Vec<NodeId>,
 ) {
-    let trimmed_start_rel = raw_line.len() - raw_line.trim_start().len();
-    let trimmed = raw_line.trim();
+    let raw_no_bom = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
+    let trimmed = raw_no_bom.trim();
     if trimmed.is_empty() {
         return;
     }
-    let abs_trim = line_start + trimmed_start_rel;
+    let bom_len = raw_line.len() - raw_no_bom.len();
+    let abs_trim = line_start + bom_len + (raw_no_bom.len() - raw_no_bom.trim_start().len());
     let abs_end = abs_trim + trimmed.len();
     let sp = line_span(abs_trim, abs_end, line_0based);
 
