@@ -73,6 +73,9 @@ impl FileParser for TypeScriptParser {
             || lower.ends_with(".min.cjs")
             || lower.ends_with(".bundle.js")
             || lower.ends_with(".bundle.min.js")
+            || lower.ends_with(".chunk.js")
+            || lower.ends_with(".chunk.mjs")
+            || lower.ends_with(".chunk.cjs")
             || lower.ends_with("_debug.ts")
             || lower.ends_with("_debug.js")
     }

@@ -35,13 +35,24 @@ impl<'a> AnalysisService<'a> {
         // File count
         let total_files = self.store.query_node_count_by_kind(NodeKind::File)?;
 
-        // Query concrete workload/module kinds first (C# & Rust materialized workload nodes);
-        // fall back to `NodeKind::Project` if a graph only contains raw `Project` nodes.
+        // Query concrete workload/module kinds first (C# materialized workload nodes);
+        // fall back to `NodeKind::Project` when workload nodes are absent OR when
+        // project-to-project dependencies are attached to `Project` nodes (e.g. ce2 scans).
         let mut active_proj_kinds: &[NodeKind] = PROJECT_ROLE_KINDS;
         let mut proj_res = self.store.query_projects_by_kinds(active_proj_kinds)?;
-        if proj_res.is_empty() {
-            active_proj_kinds = &[NodeKind::Project];
-            proj_res = self.store.query_projects_by_kinds(active_proj_kinds)?;
+        let mut dep_res = self
+            .store
+            .query_edges_between_kinds(RelationshipKind::DependsOn, active_proj_kinds)?;
+        if proj_res.is_empty() || dep_res.is_empty() {
+            let raw_proj_res = self.store.query_projects_by_kinds(&[NodeKind::Project])?;
+            let raw_dep_res = self
+                .store
+                .query_edges_between_kinds(RelationshipKind::DependsOn, &[NodeKind::Project])?;
+            if proj_res.is_empty() || !raw_dep_res.is_empty() {
+                active_proj_kinds = &[NodeKind::Project];
+                proj_res = raw_proj_res;
+                dep_res = raw_dep_res;
+            }
         }
 
         let filter_trimmed = project_filter.map(str::trim).filter(|s| !s.is_empty());
@@ -83,10 +94,7 @@ impl<'a> AnalysisService<'a> {
             );
         }
 
-        // Project-to-project DEPENDS_ON edges
-        let dep_res = self
-            .store
-            .query_edges_between_kinds(RelationshipKind::DependsOn, active_proj_kinds)?;
+        // Project-to-project DEPENDS_ON edges (already queried during kind selection)
         let total_project_dependencies = dep_res.len() as u64;
 
         let mut deps_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();

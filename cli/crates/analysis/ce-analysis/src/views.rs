@@ -742,6 +742,12 @@ impl<'a> AnalysisService<'a> {
                 report.platform_hubs.len()
             );
         }
+        if known.is_empty() {
+            for unit in report.standalone_units.iter().take(40) {
+                let uid = prefixed_id("unit_", unit);
+                let _ = writeln!(sb, "  {uid}[\"{unit}\"]");
+            }
+        }
         append_cluster_mermaid_edges(&mut sb, &report.boundary_edges, &known);
         Ok(sb)
     }

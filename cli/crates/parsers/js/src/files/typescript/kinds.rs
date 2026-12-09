@@ -78,6 +78,7 @@ define_node_kinds! {
             jsx_self_closing_element => "jsx_self_closing_element",
             jsx_text => "jsx_text",
             lexical_declaration => "lexical_declaration",
+            literal_type => "literal_type",
             member_expression => "member_expression",
             meta_property => "meta_property",
             method_definition => "method_definition",

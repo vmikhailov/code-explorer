@@ -1114,6 +1114,9 @@ fn apply_outbound_http_rules(
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
 ) {
+    if ctx.is_test {
+        return;
+    }
     for rule in ext.outbound_http_rules {
         if !rule.methods.iter().any(|m| m.eq_ignore_ascii_case(call.method)) {
             continue;
@@ -1170,7 +1173,7 @@ fn apply_outbound_http_rules(
             (infer_http_method(call.method), arg0_str)
         };
 
-        if url.is_empty() || url.contains('\n') || url.len() > 500 {
+        if url.is_empty() || url == "/" || url.contains('\n') || url.len() > 500 {
             continue;
         }
         let force_http = rule.service_label == "axios-http";
@@ -1261,24 +1264,118 @@ fn apply_http_route_rules(
         else {
             continue;
         };
-        let http_method = infer_http_method(call.method);
+        let inferred = infer_http_method(call.method);
         let route = normalize_http_route("", route_raw);
-        let ep_id = ids::endpoint_id(ctx.project_name, http_method, &route);
-        pf.add_node(
-            ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method}:{route}"))
-                .with_path(ctx.file_path)
-                .with_file_path(ctx.file_path)
-                .with_prop("http_method", json!(http_method))
-                .with_prop("route", json!(route))
-                .with_prop("framework", json!(ext.id))
-                .with_prop("line", json!(call.line)),
-        );
-        pf.add_edge(ExtractedEdge::new(
-            &call.enclosing_id,
-            &ep_id,
-            RelationshipKind::Exposes,
-        ));
+        let chained_verbs = if inferred == "REQUEST" {
+            call.args
+                .get(rule.route_arg_index + 1)
+                .map(|a| extract_chained_route_verbs(a.raw))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let methods: &[&str] = if chained_verbs.is_empty() {
+            std::slice::from_ref(&inferred)
+        } else {
+            &chained_verbs
+        };
+        for &http_method in methods {
+            let ep_id = ids::endpoint_id(ctx.project_name, http_method, &route);
+            pf.add_node(
+                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method}:{route}"))
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_prop("http_method", json!(http_method))
+                    .with_prop("route", json!(route))
+                    .with_prop("framework", json!(ext.id))
+                    .with_prop("line", json!(call.line)),
+            );
+            pf.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &ep_id,
+                RelationshipKind::Exposes,
+            ));
+        }
     }
+}
+
+/// Extracts depth-0 chained HTTP method-router verbs from a route handler expression
+/// (e.g. Axum `get(h1).put(h2).delete(h3)`, `axum::routing::post(h)`, Actix `web::post().to(h)`).
+fn extract_chained_route_verbs(raw: &str) -> Vec<&'static str> {
+    let mut verbs: Vec<&'static str> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut in_str: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => {
+                in_str = Some(b);
+                i += 1;
+            }
+            b'(' => {
+                if depth == 0 {
+                    let mut end = i;
+                    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                        end -= 1;
+                    }
+                    let mut start = end;
+                    while start > 0
+                        && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_')
+                    {
+                        start -= 1;
+                    }
+                    if start < end {
+                        let ident = &raw[start..end];
+                        if let Some(v) = ce_ontology::EndpointVerb::from_token_ci(ident)
+                            && matches!(
+                                v,
+                                ce_ontology::EndpointVerb::Get
+                                    | ce_ontology::EndpointVerb::Post
+                                    | ce_ontology::EndpointVerb::Put
+                                    | ce_ontology::EndpointVerb::Delete
+                                    | ce_ontology::EndpointVerb::Patch
+                                    | ce_ontology::EndpointVerb::Head
+                                    | ce_ontology::EndpointVerb::Options
+                            )
+                        {
+                            let s = v.as_str();
+                            if !verbs.contains(&s) {
+                                verbs.push(s);
+                            }
+                        }
+                    }
+                }
+                depth += 1;
+                i += 1;
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    verbs
 }
 
 fn receiver_matches(recv_lower: &str, hints: &[&str]) -> bool {
@@ -1433,5 +1530,100 @@ fn strip_leading_template_var(s: &str) -> &str {
         }
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_axum_and_actix_chained_route_verbs() {
+        assert_eq!(
+            extract_chained_route_verbs("get(get_article).put(update_article).delete(delete_article)"),
+            vec!["GET", "PUT", "DELETE"]
+        );
+        assert_eq!(
+            extract_chained_route_verbs("post(create_article).get(listing::list_articles)"),
+            vec!["POST", "GET"]
+        );
+        assert_eq!(
+            extract_chained_route_verbs("axum::routing::delete(delete_comment)"),
+            vec!["DELETE"]
+        );
+        assert_eq!(
+            extract_chained_route_verbs("web::post().to(handler)"),
+            vec!["POST"]
+        );
+        assert!(extract_chained_route_verbs("plain_handler").is_empty());
+    }
+
+    #[test]
+    fn outbound_http_rules_skip_test_files_and_bare_root_slash() {
+        let ext = DeclarativeExtension {
+            id: "axios",
+            name: "Axios",
+            supported_patterns: &["axios"],
+            is_built_in: true,
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["get", "post"],
+                receiver_hints: &["axios", "http", "request"],
+                url_arg_index: 0,
+                service_label: "http",
+            }],
+            ..DeclarativeExtension::EMPTY
+        };
+        let call_root = CallSite {
+            receiver: "request",
+            method: "get",
+            full_callee: "request.get",
+            args: vec![CallArg {
+                raw: "'/'",
+                string_value: Some("/".to_owned()),
+                is_numeric: false,
+            }],
+            line: 10,
+            col: 1,
+            enclosing_id: "fn:1".to_owned(),
+        };
+        let call_api = CallSite {
+            receiver: "axios",
+            method: "get",
+            full_callee: "axios.get",
+            args: vec![CallArg {
+                raw: "'https://api.example.com/v1/orders'",
+                string_value: Some("https://api.example.com/v1/orders".to_owned()),
+                is_numeric: false,
+            }],
+            line: 12,
+            col: 1,
+            enclosing_id: "fn:1".to_owned(),
+        };
+
+        let test_ctx = SemanticContext {
+            file_path: "test/cookies.js",
+            project_name: "proj",
+            imports: &[],
+            project_packages: &[],
+            is_test: true,
+        };
+        let mut pf_test = ParsedFile::new("test/cookies.js", "javascript");
+        apply_outbound_http_rules(&ext, &call_api, "axios", &test_ctx, &mut pf_test);
+        assert!(pf_test.nodes.is_empty(), "test file must not emit ExternalService");
+
+        let prod_ctx = SemanticContext {
+            file_path: "src/client.ts",
+            project_name: "proj",
+            imports: &[],
+            project_packages: &[],
+            is_test: false,
+        };
+        let mut pf_prod = ParsedFile::new("src/client.ts", "typescript");
+        apply_outbound_http_rules(&ext, &call_root, "request", &prod_ctx, &mut pf_prod);
+        assert!(pf_prod.nodes.is_empty(), "bare '/' must not emit ExternalService");
+
+        apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod);
+        assert_eq!(pf_prod.nodes.len(), 1);
+        assert_eq!(pf_prod.nodes[0].kind, NodeKind::ExternalService);
     }
 }

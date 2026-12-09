@@ -4,12 +4,12 @@
 use crate::http::HttpRequest;
 use crate::routes::ServerContext;
 use ce_ontology::{
-    NodeKind, PROJECT_AND_WORKLOAD_KINDS, build_single_label_filter_sql, decode_node_kind,
-    decode_rel_kind, node_kinds_in_sql,
+    NodeKind, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind, build_single_label_filter_sql,
+    decode_node_kind, decode_rel_kind, node_kinds_in_sql,
 };
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const DEFAULT_GRID_KINDS: &[NodeKind] = &[
     NodeKind::Service,
@@ -255,6 +255,25 @@ fn collect_ids(req: &HttpRequest, keys: &[&str]) -> Vec<String> {
     out
 }
 
+struct ResolvedEndpointRef {
+    raw_lower: String,
+    clean_lower: String,
+    prefix: String,
+    prefix_lower: String,
+}
+
+fn resolve_endpoint_ref(store: &GraphStore, raw: &str) -> ResolvedEndpointRef {
+    let clean_lower = strip_ui_prefix(raw).to_ascii_lowercase();
+    let prefix = resolve_unit_path_prefix(store, raw);
+    let prefix_lower = prefix.to_ascii_lowercase();
+    ResolvedEndpointRef {
+        raw_lower: raw.trim().to_ascii_lowercase(),
+        clean_lower,
+        prefix,
+        prefix_lower,
+    }
+}
+
 fn build_edge_evidence(
     ctx: &ServerContext,
     sources: &[String],
@@ -264,14 +283,83 @@ fn build_edge_evidence(
     let store = ctx.open_store()?;
     let primary_src = sources.first().map_or("", String::as_str);
     let primary_tgt = targets.first().map_or("", String::as_str);
-    let src_pref = resolve_unit_path_prefix(&store, primary_src);
-    let tgt_pref = resolve_unit_path_prefix(&store, primary_tgt);
-    let tgt_norm = strip_ui_prefix(primary_tgt).to_ascii_lowercase();
 
+    if sources.is_empty() || targets.is_empty() {
+        return Ok(json!({
+            "sourceId": primary_src,
+            "targetId": primary_tgt,
+            "edgeKind": edge_kind.unwrap_or("UNSPECIFIED"),
+            "totalCount": 0,
+            "items": [],
+            "warnings": []
+        }));
+    }
+
+    let resolved_sources: Vec<ResolvedEndpointRef> = sources
+        .iter()
+        .map(|s| resolve_endpoint_ref(&store, s))
+        .collect();
+    let resolved_targets: Vec<ResolvedEndpointRef> = targets
+        .iter()
+        .map(|t| resolve_endpoint_ref(&store, t))
+        .collect();
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen: HashSet<(String, String, String, String, i64)> = HashSet::new();
+    const MAX_EVIDENCE_ITEMS: usize = 150;
+
+    for src in &resolved_sources {
+        for tgt in &resolved_targets {
+            if items.len() >= MAX_EVIDENCE_ITEMS {
+                break;
+            }
+            let before_pair = items.len();
+            collect_direct_pair_evidence(&store, src, tgt, &mut seen, &mut items, MAX_EVIDENCE_ITEMS);
+            if items.len() < MAX_EVIDENCE_ITEMS {
+                collect_topic_reverse_evidence(
+                    &store,
+                    src,
+                    tgt,
+                    &mut seen,
+                    &mut items,
+                    MAX_EVIDENCE_ITEMS,
+                );
+            }
+            if items.len() == before_pair && items.len() < MAX_EVIDENCE_ITEMS {
+                collect_package_implemented_by_evidence(
+                    &store,
+                    src,
+                    tgt,
+                    &mut seen,
+                    &mut items,
+                    MAX_EVIDENCE_ITEMS,
+                );
+            }
+        }
+    }
+
+    Ok(json!({
+        "sourceId": primary_src,
+        "targetId": primary_tgt,
+        "edgeKind": edge_kind.unwrap_or("UNSPECIFIED"),
+        "totalCount": items.len(),
+        "items": items,
+        "warnings": []
+    }))
+}
+
+fn collect_direct_pair_evidence(
+    store: &GraphStore,
+    src: &ResolvedEndpointRef,
+    tgt: &ResolvedEndpointRef,
+    seen: &mut HashSet<(String, String, String, String, i64)>,
+    items: &mut Vec<Value>,
+    cap: usize,
+) {
     let mut params = BTreeMap::new();
-    params.insert("sp".into(), json!(format!("{}%", src_pref.to_ascii_lowercase())));
-    params.insert("tp".into(), json!(format!("{}%", tgt_pref.to_ascii_lowercase())));
-    params.insert("tn".into(), json!(format!("%{tgt_norm}%")));
+    params.insert("sp".into(), json!(format!("{}%", src.prefix_lower)));
+    params.insert("tp".into(), json!(format!("{}%", tgt.prefix_lower)));
+    params.insert("tn".into(), json!(format!("%{}%", tgt.clean_lower)));
 
     let sql = "SELECT a.id, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
                       e.kind, coalesce(b.name, b.id), b.kind \
@@ -287,49 +375,196 @@ fn build_edge_evidence(
                LIMIT 100;";
     let rows = store.execute_sql(sql, &params).map(|r| r.rows).unwrap_or_default();
 
-    let svc_clean = strip_ui_prefix(primary_src).to_ascii_lowercase();
-    let tgt_clean = strip_ui_prefix(primary_tgt).to_ascii_lowercase();
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|r| {
-            let aid = r.first().and_then(Value::as_str).unwrap_or("");
-            let aname = r.get(1).and_then(Value::as_str).unwrap_or(primary_src);
-            let fp = r.get(2).and_then(Value::as_str).unwrap_or(&src_pref);
-            let aprops = parse_props_obj(r.get(3));
-            let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
-            let rel_str = decode_rel_kind(rel_id).unwrap_or("CALLS");
-            let bname = r.get(5).and_then(Value::as_str).unwrap_or(primary_tgt);
-            let bkind = decode_node_kind(r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32)
-                .unwrap_or("Symbol");
+    for r in rows {
+        if items.len() >= cap {
+            break;
+        }
+        let aid = r.first().and_then(Value::as_str).unwrap_or("");
+        let aname = r.get(1).and_then(Value::as_str).unwrap_or(&src.clean_lower);
+        let fp = r.get(2).and_then(Value::as_str).unwrap_or(&src.prefix);
+        let aprops = parse_props_obj(r.get(3));
+        let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let rel_str = decode_rel_kind(rel_id).unwrap_or("CALLS");
+        let bname = r.get(5).and_then(Value::as_str).unwrap_or(&tgt.clean_lower);
+        let bkind = decode_node_kind(r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32)
+            .unwrap_or("Symbol");
 
-            let ls = extract_i64(&aprops, "start_line").unwrap_or(1).max(1);
-            let le = extract_i64(&aprops, "end_line").unwrap_or(ls).max(ls);
-            let ev_kind = classify_evidence_kind(rel_str, bkind);
-            json!({
-                "id": aid,
-                "kind": ev_kind,
-                "title": format!("{aname} → {bname}"),
-                "operation": rel_str,
-                "filePath": fp,
-                "lineStart": ls,
-                "lineEnd": le,
-                "confidence": "recorded",
-                "callerSymbol": aname,
-                "targetSymbol": bname,
-                "serviceName": svc_clean,
-                "reason": format!("Cross-component {rel_str} from '{svc_clean}' to '{bname}' ({tgt_clean})")
-            })
-        })
-        .collect();
+        let ls = extract_i64(&aprops, "start_line").unwrap_or(1).max(1);
+        let le = extract_i64(&aprops, "end_line").unwrap_or(ls).max(ls);
+        if !seen.insert((
+            aid.to_owned(),
+            rel_str.to_owned(),
+            bname.to_owned(),
+            fp.to_owned(),
+            ls,
+        )) {
+            continue;
+        }
+        let ev_kind = classify_evidence_kind(rel_str, bkind);
+        items.push(json!({
+            "id": aid,
+            "kind": ev_kind,
+            "title": format!("{aname} → {bname}"),
+            "operation": rel_str,
+            "filePath": fp,
+            "lineStart": ls,
+            "lineEnd": le,
+            "confidence": "recorded",
+            "callerSymbol": aname,
+            "targetSymbol": bname,
+            "serviceName": src.clean_lower,
+            "reason": format!("Cross-component {rel_str} from '{}' to '{bname}' ({})", src.clean_lower, tgt.clean_lower)
+        }));
+    }
+}
 
-    Ok(json!({
-        "sourceId": primary_src,
-        "targetId": primary_tgt,
-        "edgeKind": edge_kind.unwrap_or("UNSPECIFIED"),
-        "totalCount": items.len(),
-        "items": items,
-        "warnings": []
-    }))
+fn collect_topic_reverse_evidence(
+    store: &GraphStore,
+    src: &ResolvedEndpointRef,
+    tgt: &ResolvedEndpointRef,
+    seen: &mut HashSet<(String, String, String, String, i64)>,
+    items: &mut Vec<Value>,
+    cap: usize,
+) {
+    let mut params = BTreeMap::new();
+    params.insert("sp".into(), json!(format!("{}%", src.prefix_lower)));
+    params.insert("sn".into(), json!(format!("%{}%", src.clean_lower)));
+    params.insert("tp".into(), json!(format!("{}%", tgt.prefix_lower)));
+    params.insert("tn".into(), json!(format!("%{}%", tgt.clean_lower)));
+
+    let topic_kind = NodeKind::Topic.id();
+    let pub_by = RelationshipKind::PublishedBy.id();
+    let sub_by = RelationshipKind::SubscribedBy.id();
+    let sql = format!(
+        "SELECT sym.id, coalesce(sym.name, sym.id), coalesce(sym.file_path, sym.path, ''), \
+                json(sym.properties), e.kind, coalesce(t.name, t.id) \
+         FROM edges e \
+         JOIN nodes t ON t.nid = e.from_id \
+         JOIN nodes sym ON sym.nid = e.to_id \
+         WHERE t.kind = {topic_kind} AND e.kind IN ({pub_by}, {sub_by}) \
+           AND ( \
+             ((lower(coalesce(sym.file_path, sym.path, sym.name, '')) LIKE @sp OR lower(sym.id) LIKE @sn) \
+               AND (lower(coalesce(t.name, '')) LIKE @tn OR lower(t.id) LIKE @tn)) \
+             OR \
+             ((lower(coalesce(sym.file_path, sym.path, sym.name, '')) LIKE @tp OR lower(sym.id) LIKE @tn) \
+               AND (lower(coalesce(t.name, '')) LIKE @sn OR lower(t.id) LIKE @sn)) \
+           ) \
+           AND sym.nid != t.nid \
+         LIMIT 100;"
+    );
+    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+
+    for r in rows {
+        if items.len() >= cap {
+            break;
+        }
+        let sid = r.first().and_then(Value::as_str).unwrap_or("");
+        let sname = r.get(1).and_then(Value::as_str).unwrap_or("");
+        let fp = r.get(2).and_then(Value::as_str).unwrap_or("");
+        let props = parse_props_obj(r.get(3));
+        let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let tname = r.get(5).and_then(Value::as_str).unwrap_or("");
+        let is_publish = rel_id == pub_by;
+        let op = if is_publish { "PUBLISH" } else { "SUBSCRIBE" };
+        let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
+        let le = extract_i64(&props, "end_line").unwrap_or(ls).max(ls);
+        if !seen.insert((
+            sid.to_owned(),
+            op.to_owned(),
+            tname.to_owned(),
+            fp.to_owned(),
+            ls,
+        )) {
+            continue;
+        }
+        let verb = if is_publish { "Publishes" } else { "Subscribes" };
+        items.push(json!({
+            "id": sid,
+            "kind": "topic",
+            "title": format!("{verb} {tname}"),
+            "operation": op,
+            "filePath": fp,
+            "lineStart": ls,
+            "lineEnd": le,
+            "confidence": "recorded",
+            "callerSymbol": sname,
+            "targetSymbol": tname,
+            "serviceName": src.clean_lower,
+            "reason": format!("'{sname}' {verb} topic '{tname}'")
+        }));
+    }
+}
+
+fn collect_package_implemented_by_evidence(
+    store: &GraphStore,
+    src: &ResolvedEndpointRef,
+    tgt: &ResolvedEndpointRef,
+    seen: &mut HashSet<(String, String, String, String, i64)>,
+    items: &mut Vec<Value>,
+    cap: usize,
+) {
+    let mut params = BTreeMap::new();
+    params.insert("sp".into(), json!(format!("{}%", src.prefix_lower)));
+    params.insert("sn".into(), json!(src.clean_lower));
+    params.insert("sraw".into(), json!(src.raw_lower));
+    params.insert("tp".into(), json!(format!("{}%", tgt.prefix_lower)));
+    params.insert("tn".into(), json!(tgt.clean_lower));
+    params.insert("traw".into(), json!(tgt.raw_lower));
+
+    let depends_on = RelationshipKind::DependsOn.id();
+    let implemented_by = RelationshipKind::ImplementedBy.id();
+    let pkg_kind = NodeKind::Package.id();
+    let sql = format!(
+        "SELECT p1.id, coalesce(p1.name, p1.id), coalesce(p1.file_path, p1.path, ''), \
+                coalesce(pkg.name, pkg.id), coalesce(p2.name, p2.id) \
+         FROM edges e1 \
+         JOIN nodes p1 ON p1.nid = e1.from_id \
+         JOIN nodes pkg ON pkg.nid = e1.to_id \
+         JOIN edges e2 ON e2.from_id = pkg.nid \
+         JOIN nodes p2 ON p2.nid = e2.to_id \
+         WHERE e1.kind = {depends_on} AND pkg.kind = {pkg_kind} AND e2.kind = {implemented_by} \
+           AND (lower(coalesce(p1.file_path, p1.path, p1.name, '')) LIKE @sp \
+                OR lower(coalesce(p1.name, '')) = @sn \
+                OR lower(p1.id) = @sraw) \
+           AND (lower(coalesce(p2.file_path, p2.path, p2.name, '')) LIKE @tp \
+                OR lower(coalesce(p2.name, '')) = @tn \
+                OR lower(p2.id) = @traw) \
+           AND p1.nid != p2.nid \
+         LIMIT 50;"
+    );
+    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+
+    for r in rows {
+        if items.len() >= cap {
+            break;
+        }
+        let p1_id = r.first().and_then(Value::as_str).unwrap_or("");
+        let p1_name = r.get(1).and_then(Value::as_str).unwrap_or(&src.clean_lower);
+        let p1_path = r.get(2).and_then(Value::as_str).unwrap_or(&src.prefix);
+        let pkg_name = r.get(3).and_then(Value::as_str).unwrap_or("");
+        let p2_name = r.get(4).and_then(Value::as_str).unwrap_or(&tgt.clean_lower);
+        if !seen.insert((
+            p1_id.to_owned(),
+            "DEPENDS_ON".to_owned(),
+            pkg_name.to_owned(),
+            p1_path.to_owned(),
+            0,
+        )) {
+            continue;
+        }
+        items.push(json!({
+            "id": p1_id,
+            "kind": "import",
+            "title": format!("Depends on package {pkg_name}"),
+            "operation": "DEPENDS_ON",
+            "filePath": p1_path,
+            "confidence": "inferred",
+            "callerSymbol": p1_name,
+            "targetSymbol": pkg_name,
+            "serviceName": src.clean_lower,
+            "reason": format!("Project '{p1_name}' depends on workspace package '{pkg_name}' implemented by '{p2_name}'")
+        }));
+    }
 }
 
 fn build_node_evidence(ctx: &ServerContext, ids: &[String]) -> Result<Value, String> {
@@ -572,14 +807,71 @@ fn build_database_evidence(
         }
     }
 
+    let (resolved_db_name, resolved_engine, resolved_schema) =
+        resolve_database_metadata(&store, db_id, &clean);
+
     Ok(json!({
         "databaseId": db_id,
-        "databaseName": clean,
-        "engine": "Database",
-        "schema": "",
+        "databaseName": resolved_db_name,
+        "engine": resolved_engine,
+        "schema": resolved_schema,
         "totalCount": items.len(),
         "items": items
     }))
+}
+
+fn resolve_database_metadata(store: &GraphStore, raw_id: &str, clean: &str) -> (String, String, String) {
+    let mut params = BTreeMap::new();
+    params.insert("raw".into(), json!(raw_id.trim().to_ascii_lowercase()));
+    params.insert("exact".into(), json!(clean.to_ascii_lowercase()));
+    params.insert("like".into(), json!(format!("%{}%", clean.to_ascii_lowercase())));
+    let db_kind = NodeKind::Database.id();
+    let sql = format!(
+        "SELECT coalesce(name, id), json(properties) FROM nodes \
+         WHERE kind = {db_kind} \
+           AND (lower(id) = @raw OR lower(id) = @exact OR lower(coalesce(name, '')) = @exact \
+                OR lower(id) LIKE @like OR lower(coalesce(name, '')) LIKE @like) \
+         ORDER BY CASE WHEN lower(id) = @raw OR lower(coalesce(name, '')) = @exact THEN 0 ELSE 1 END \
+         LIMIT 1;"
+    );
+    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+    let Some(row) = rows.first() else {
+        return (clean.to_owned(), "Database".to_owned(), String::new());
+    };
+    let db_name = row
+        .first()
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(clean)
+        .to_owned();
+    let props = parse_props_obj(row.get(1));
+    let mut engine = props
+        .get("engine")
+        .or_else(|| props.get("technology"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default();
+    let mut schema = props
+        .get("schema")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default();
+    if let Some((eng_part, sch_part)) = db_name.split_once('.') {
+        if engine.is_empty() && !eng_part.is_empty() {
+            engine = eng_part.to_owned();
+        }
+        if schema.is_empty() && !sch_part.is_empty() {
+            schema = sch_part.to_owned();
+        }
+    }
+    if engine.is_empty() {
+        engine = "Database".to_owned();
+    }
+    (db_name, engine, schema)
 }
 
 pub(crate) fn strip_ui_prefix(raw: &str) -> String {
@@ -668,5 +960,255 @@ fn classify_evidence_kind(rel: &str, target_kind: &str) -> &'static str {
         | (_, "Topic") => "topic",
         ("DEPENDS_ON" | "LIBRARY", _) => "import",
         _ => "http_call",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn create_test_ctx(
+        tag: &str,
+        nodes: &[IndexedNodeRecord<'_>],
+        edges: &[IndexedEdgeRecord],
+    ) -> (ServerContext, PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("ce_evidence_test_{tag}_{nanos}"));
+        let db_path = dir.join(".codeexplorer").join("graph.db");
+        IndexedGraphWriter::write_atomic(&db_path, &dir, nodes, edges, &[], &[], false)
+            .expect("write test graph");
+        let ctx = ServerContext {
+            workspace_root: dir.clone(),
+            db_path: Some(db_path),
+            version: "2.0.0".to_owned(),
+            parsers: Arc::new(ce_parser_sdk::ParserRegistry::new()),
+        };
+        (ctx, dir)
+    }
+
+    #[test]
+    fn batch_edge_evidence_iterates_all_source_and_target_pairs() {
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "proj:svc-a",
+                kind: NodeKind::Project,
+                name: "svc-a",
+                path: Some("src/svc-a"),
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "proj:svc-b",
+                kind: NodeKind::Project,
+                name: "svc-b",
+                path: Some("src/svc-b"),
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 3,
+                id: "proj:svc-c",
+                kind: NodeKind::Project,
+                name: "svc-c",
+                path: Some("src/svc-c"),
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 4,
+                id: "sym:src/svc-b/Caller.cs:Function:CallC",
+                kind: NodeKind::Function,
+                name: "CallC",
+                path: None,
+                file_path: Some("src/svc-b/Caller.cs"),
+                properties_json: r#"{"start_line":12,"end_line":20}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 5,
+                id: "sym:src/svc-c/Target.cs:Function:Handle",
+                kind: NodeKind::Function,
+                name: "Handle",
+                path: None,
+                file_path: Some("src/svc-c/Target.cs"),
+                properties_json: r#"{"start_line":5,"end_line":10}"#.to_owned(),
+            },
+        ];
+        let edges = vec![IndexedEdgeRecord {
+            from_nid: 4,
+            to_nid: 5,
+            kind: RelationshipKind::Calls,
+            properties_json: None,
+        }];
+        let (ctx, dir) = create_test_ctx("batch_pairs", &nodes, &edges);
+
+        // First source (svc-a) has no edges to svc-c; second source (svc-b) calls second target (svc-c).
+        let res = build_edge_evidence(
+            &ctx,
+            &["svc-a".to_owned(), "svc-b".to_owned()],
+            &["svc-a".to_owned(), "svc-c".to_owned()],
+            Some("CALLS"),
+        )
+        .expect("batch edge evidence");
+        let items = res["items"].as_array().expect("items array");
+        assert!(
+            items.iter().any(|i| i["callerSymbol"] == "CallC" && i["targetSymbol"] == "Handle"),
+            "expected cross-pair CallC -> Handle evidence, got: {res}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edge_evidence_handles_topic_reverse_edges_and_package_implemented_by_fallback() {
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "proj:orders",
+                kind: NodeKind::Project,
+                name: "orders",
+                path: Some("src/orders"),
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "proj:shared-lib",
+                kind: NodeKind::Project,
+                name: "shared-lib",
+                path: Some("src/shared-lib"),
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 3,
+                id: "sym:src/orders/Publisher.cs:Function:EmitOrder",
+                kind: NodeKind::Function,
+                name: "EmitOrder",
+                path: None,
+                file_path: Some("src/orders/Publisher.cs"),
+                properties_json: r#"{"start_line":42}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 4,
+                id: "topic:order-events",
+                kind: NodeKind::Topic,
+                name: "order-events",
+                path: None,
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 5,
+                id: "pkg:acme-shared",
+                kind: NodeKind::Package,
+                name: "@acme/shared",
+                path: None,
+                file_path: None,
+                properties_json: "{}".to_owned(),
+            },
+        ];
+        let edges = vec![
+            IndexedEdgeRecord {
+                from_nid: 4,
+                to_nid: 3,
+                kind: RelationshipKind::PublishedBy,
+                properties_json: None,
+            },
+            IndexedEdgeRecord {
+                from_nid: 1,
+                to_nid: 5,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            },
+            IndexedEdgeRecord {
+                from_nid: 5,
+                to_nid: 2,
+                kind: RelationshipKind::ImplementedBy,
+                properties_json: None,
+            },
+        ];
+        let (ctx, dir) = create_test_ctx("topic_and_pkg", &nodes, &edges);
+
+        // 1. Reverse Topic PUBLISHED_BY edge
+        let topic_res = build_edge_evidence(
+            &ctx,
+            &["orders".to_owned()],
+            &["order-events".to_owned()],
+            Some("PUBLISHES_TO"),
+        )
+        .expect("topic evidence");
+        let topic_items = topic_res["items"].as_array().expect("topic items");
+        assert!(
+            topic_items
+                .iter()
+                .any(|i| i["kind"] == "topic" && i["operation"] == "PUBLISH" && i["callerSymbol"] == "EmitOrder"),
+            "expected reverse Topic PUBLISHED_BY evidence, got: {topic_res}"
+        );
+
+        // 2. Package -> IMPLEMENTED_BY fallback
+        let pkg_res = build_edge_evidence(
+            &ctx,
+            &["orders".to_owned()],
+            &["shared-lib".to_owned()],
+            Some("DEPENDS_ON"),
+        )
+        .expect("package fallback evidence");
+        let pkg_items = pkg_res["items"].as_array().expect("pkg items");
+        assert!(
+            pkg_items
+                .iter()
+                .any(|i| i["kind"] == "import" && i["targetSymbol"] == "@acme/shared"),
+            "expected Package -> IMPLEMENTED_BY fallback evidence, got: {pkg_res}"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn database_evidence_reads_engine_and_schema_from_database_node() {
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "ws:db:relational:postgres:orders_db",
+                kind: NodeKind::Database,
+                name: "PostgreSQL.orders_db",
+                path: None,
+                file_path: None,
+                properties_json: r#"{"engine":"PostgreSQL","schema":"orders_schema"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "sym:src/orders/Repo.cs:Query:SelectOrders",
+                kind: NodeKind::Query,
+                name: "SELECT * FROM orders",
+                path: None,
+                file_path: Some("src/orders/Repo.cs"),
+                properties_json: r#"{"start_line":18}"#.to_owned(),
+            },
+        ];
+        let edges = vec![IndexedEdgeRecord {
+            from_nid: 2,
+            to_nid: 1,
+            kind: RelationshipKind::UsesDb,
+            properties_json: None,
+        }];
+        let (ctx, dir) = create_test_ctx("db_meta", &nodes, &edges);
+
+        let res = build_database_evidence(&ctx, "ws:db:relational:postgres:orders_db", None)
+            .expect("database evidence");
+        assert_eq!(res["databaseName"], "PostgreSQL.orders_db");
+        assert_eq!(res["engine"], "PostgreSQL");
+        assert_eq!(res["schema"], "orders_schema");
+        assert_eq!(res["totalCount"], 1);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

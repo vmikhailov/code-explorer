@@ -460,18 +460,46 @@ impl<'a> AnalysisService<'a> {
     }
 
     fn load_unit_graph(&self) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
-        let mut active_kinds: &[NodeKind] = PROJECT_ROLE_KINDS;
-        let mut proj_res = self.store.query_projects_by_kinds(active_kinds)?;
-        if proj_res.is_empty() {
-            active_kinds = &[NodeKind::Project];
-            proj_res = self.store.query_projects_by_kinds(active_kinds)?;
+        let role_res = self.store.query_projects_by_kinds(PROJECT_ROLE_KINDS)?;
+        let mut library_names: FxHashSet<String> = FxHashSet::default();
+        for row in &role_res.rows {
+            let id = val_str(&row[1]);
+            let name = val_str(&row[2]);
+            if id.contains(":lib:") && !name.is_empty() {
+                library_names.insert(name.to_ascii_lowercase());
+            }
         }
 
+        let (role_raw, role_units, role_edges) =
+            self.build_units_and_edges(PROJECT_ROLE_KINDS, &role_res, &library_names)?;
+        if !role_units.is_empty() && !role_edges.is_empty() {
+            return Ok((role_raw, role_units, role_edges));
+        }
+
+        let proj_res = self.store.query_projects_by_kinds(&[NodeKind::Project])?;
+        let (proj_raw, proj_units, proj_edges) =
+            self.build_units_and_edges(&[NodeKind::Project], &proj_res, &library_names)?;
+        if !proj_edges.is_empty() || role_units.is_empty() {
+            Ok((proj_raw, proj_units, proj_edges))
+        } else {
+            Ok((role_raw, role_units, role_edges))
+        }
+    }
+
+    fn build_units_and_edges(
+        &self,
+        active_kinds: &[NodeKind],
+        proj_res: &ce_storage::QueryResult,
+        library_names: &FxHashSet<String>,
+    ) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
         let raw_project_count = proj_res.len();
         let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(raw_project_count);
         let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
         for row in &proj_res.rows {
-            if let Some((nid, unit)) = parse_cluster_unit_row(row) {
+            if let Some((nid, mut unit)) = parse_cluster_unit_row(row) {
+                if !unit.is_library && library_names.contains(&unit.name.to_ascii_lowercase()) {
+                    unit.is_library = true;
+                }
                 let idx = units.len();
                 nid_to_idx.insert(nid, idx);
                 units.push(unit);

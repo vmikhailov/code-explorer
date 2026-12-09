@@ -81,7 +81,7 @@ impl GraphStore {
             if !fts_terms.is_empty() {
                 let fts_expr = fts_terms.join(" OR ");
                 if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT rowid FROM identifier_fts WHERE identifier_fts MATCH ?1 LIMIT ?2",
+                    "SELECT rowid FROM identifier_fts WHERE identifier_fts MATCH ?1 ORDER BY rank LIMIT ?2",
                 ) && let Ok(mut rows) = stmt.query(rusqlite::params![fts_expr, fetch_limit])
                 {
                     while let Ok(Some(r)) = rows.next() {
@@ -353,4 +353,68 @@ fn join_i64s(ids: &[i64]) -> String {
         let _ = write!(s, "{id}");
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY, create_compact_fts};
+
+    #[test]
+    fn fts5_hybrid_orders_by_rank_above_rowid_noise() {
+        let mut store = GraphStore::open_in_memory().expect("open_in_memory");
+        let type_kind = NodeKind::Type.id();
+        {
+            let conn = store.conn.lock().expect("lock");
+            create_compact_fts(&conn).expect("create fts");
+            conn.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES (?1, ?2)",
+                rusqlite::params![META_FTS_MODE_KEY, META_FTS_MODE_CONTENTLESS_NID],
+            )
+            .expect("meta");
+
+            // Insert 200 noisy rows matching single subtokens (`Create*` / `*Handler`) at low rowids
+            // so an unranked `LIMIT 120` query would truncate before reaching the exact target.
+            for i in 1..=200i64 {
+                let name = if i % 2 == 0 {
+                    format!("CreateNoiseItem{i}")
+                } else {
+                    format!("UnrelatedEventHandler{i}")
+                };
+                conn.execute(
+                    "INSERT INTO nodes (nid, id, kind, name, file_path, properties) VALUES (?1, ?2, ?3, ?4, 'src/noise.cs', '{}')",
+                    rusqlite::params![i, format!("sym:noise:{i}"), type_kind, name],
+                )
+                .expect("insert noise");
+                conn.execute(
+                    "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, ?2)",
+                    rusqlite::params![i, name],
+                )
+                .expect("insert fts noise");
+            }
+
+            let target_nid = 201i64;
+            conn.execute(
+                "INSERT INTO nodes (nid, id, kind, name, file_path, properties) VALUES (?1, 'sym:target', ?2, 'CreateOrderCommandHandler', 'src/Orders.cs', '{}')",
+                rusqlite::params![target_nid, type_kind],
+            )
+            .expect("insert target");
+            conn.execute(
+                "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, 'CreateOrderCommandHandler')",
+                rusqlite::params![target_nid],
+            )
+            .expect("insert fts target");
+        }
+        store.has_nid_fts = true;
+
+        let hits = store
+            .find_symbols_hybrid("CreateOrderCommandHandler", None, None, 5)
+            .expect("hybrid search");
+        assert!(
+            !hits.is_empty(),
+            "expected CreateOrderCommandHandler despite >120 lower-rowid noisy FTS matches"
+        );
+        assert_eq!(hits[0].name, "CreateOrderCommandHandler");
+        assert!((hits[0].score - 1.0).abs() < 1e-4);
+    }
 }

@@ -1191,6 +1191,10 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
         return lower_parameter(arena, node, source, k, Vec::new());
     }
 
+    if is_kind(nid, k.literal_type) {
+        return alloc_type_ref(arena, node, k);
+    }
+
     if is_kind(nid, k.decorator) {
         return lower_decorator(arena, node, source, k);
     }
@@ -2168,5 +2172,39 @@ class Service {
             })
             .collect();
         assert_eq!(params, vec![("args", ParameterPassingMode::VariadicArgs)]);
+    }
+
+    #[test]
+    fn union_string_literal_type_alias_does_not_leak_string_literals() {
+        let src = r#"
+type MaybeArray<T> = T | T[];
+type FieldType = MaybeArray<'string' | 'number' | 'boolean'>;
+type Direct = 'alpha' | 'beta';
+"#;
+        let (arena, _root) = parse_ts_to_uast("useQuery.ts", src).expect("parse ok");
+        let lits: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::LiteralExpression { value, .. } => Some(value.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            lits.is_empty(),
+            "type alias literal types must not leak LiteralExpression, got {lits:?}"
+        );
+    }
+
+    #[test]
+    fn should_skip_webpack_chunk_bundles() {
+        use super::super::TypeScriptParser;
+        use ce_parser_sdk::FileParser;
+
+        let p = TypeScriptParser;
+        assert!(p.should_skip_file("static/js/main.05accb10.chunk.js"));
+        assert!(p.should_skip_file("dist/vendor.chunk.mjs"));
+        assert!(p.should_skip_file("dist/vendor.chunk.cjs"));
+        assert!(!p.should_skip_file("src/chunk.ts"));
     }
 }

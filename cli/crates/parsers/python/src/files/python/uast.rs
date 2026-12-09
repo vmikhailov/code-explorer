@@ -739,14 +739,15 @@ fn lower_call_arguments(
 }
 
 fn convert_python_block(arena: &mut UastArena, block: Node<'_>, source: &str) -> NodeId {
-    convert_python_block_with_comment(arena, block, source, false)
+    convert_python_block_with_options(arena, block, source, false, false)
 }
 
-fn convert_python_block_with_comment(
+fn convert_python_block_with_options(
     arena: &mut UastArena,
     block: Node<'_>,
     source: &str,
     extra_has_comment: bool,
+    skip_ellipsis: bool,
 ) -> NodeId {
     let k = kinds();
     let span = ts_node_span(block);
@@ -762,7 +763,7 @@ fn convert_python_block_with_comment(
             } else if cid == k.pass_statement {
                 // `pass` does not count as an executable statement for empty-except checks.
             } else if cid == k.expression_statement {
-                if node_text_trimmed(c, source) != "..." {
+                if !skip_ellipsis || node_text_trimmed(c, source) != "..." {
                     lower_stmt_into(arena, c, source, false, false, &mut stmts);
                 }
             } else if c.is_named() {
@@ -1035,8 +1036,9 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
     if nid == k.except_clause || nid == k.except_group_clause {
         let (exception_type, binding) = extract_except_type_slice(node);
         let has_leading_comment = first_child_of_kind_id(node, k.comment).is_some();
-        let body = first_child_of_kind_id(node, k.block)
-            .map(|b| convert_python_block_with_comment(arena, b, source, has_leading_comment));
+        let body = first_child_of_kind_id(node, k.block).map(|b| {
+            convert_python_block_with_options(arena, b, source, has_leading_comment, true)
+        });
         return arena.alloc(
             span,
             NodePayload::CatchClause {
@@ -1608,5 +1610,27 @@ _WaitGenerator = Callable[..., Generator[float, None, None]]
         assert!(annotations.is_empty(), "total=False must not emit Annotation, got {annotations:?}");
         assert_eq!(bool_lits, 1, "total=False must preserve False literal");
         assert_eq!(null_lits, 3, "multi-arg subscripts must preserve all None literals");
+    }
+
+    #[test]
+    fn inline_ellipsis_stub_emits_expression_control_flow() {
+        let src = "def log(self, msg: str) -> None: ...\n";
+        let (arena, root) = parse_python_to_uast(src).expect("parse Python");
+        let mut expr_cf = 0usize;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && matches!(
+                    n.payload,
+                    NodePayload::ControlFlowStatement {
+                        kind: ControlFlowKind::Expression,
+                        ..
+                    }
+                )
+            {
+                expr_cf += 1;
+            }
+            true
+        });
+        assert_eq!(expr_cf, 1, "inline `...` stub body must emit ControlFlow[Expression]");
     }
 }

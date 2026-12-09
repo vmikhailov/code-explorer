@@ -546,7 +546,7 @@ fn apply_sql_sites(
         });
         db_hints.has_sql_literal = true;
 
-        for op in ce_semantics::extract_sql_table_ops_nested(&normalized) {
+        for op in ce_semantics::extract_sql_table_ops_nested(&sql.raw_sql) {
             if let Some(ref sc) = op.schema
                 && !db_hints.sql_schemas.contains(sc)
             {
@@ -565,20 +565,15 @@ fn apply_sql_sites(
                 )
                 .with_file_path(ctx.rel_path),
             );
-            let rel = if op.is_write {
-                RelationshipKind::WritesTo
-            } else {
-                RelationshipKind::ReadsFrom
-            };
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::Layer3(sql.enclosing),
                 to: SnapshotNodeRef::Layer4(t_idx),
-                kind: rel,
+                kind: op.rel_kind,
                 data: EdgeData::None,
             });
         }
         if sql.operation != "CREATE" {
-            for proc_name in ce_semantics::extract_sql_called_procedures(&normalized) {
+            for proc_name in ce_semantics::extract_sql_called_procedures(&sql.raw_sql) {
                 let pid = ids::procedure_id(&proc_name);
                 let p_idx = push_l4_node(
                     l4,
@@ -646,14 +641,13 @@ fn apply_call_semantics(
         {
             l4.global_route_prefix = Some(prefix.to_owned());
         }
-        if profile
-            .http_client_methods
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(&call.method))
+        if !ctx.is_test
+            && profile
+                .http_client_methods
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&call.method))
             && let Some(target) = call.args.first().and_then(|a| a.string_value.as_deref())
-            && (target.starts_with("http://")
-                || target.starts_with("https://")
-                || target.starts_with('/'))
+            && (target.starts_with("http://") || target.starts_with("https://"))
         {
             let verb = infer_http_verb_from_method(&call.method);
             let ext_id = ids::external_service_id(ctx.project_key, target, call.line);
@@ -1050,6 +1044,39 @@ mod tests {
             NodeData::Procedure(p) if n.id == "ws:proc:sp_refreshcache" && p.symbol == "sp_RefreshCache"
         )));
         assert!(!l4.nodes.iter().any(|n| n.id == "ws:proc:sp_install"));
+    }
+
+    #[test]
+    fn sql_sites_preserve_newlines_for_line_comments_and_create_table_defines() {
+        let ctx = SemanticFileContext {
+            rel_path: "migrations/2_user.sql",
+            file_name: "2_user.sql",
+            source: None,
+            project_key: "app",
+            project_packages: &[],
+            is_test: false,
+        };
+        let mut sem = CachedFileSemantics::default();
+        sem.sql_sites.push(CachedSqlSite {
+            enclosing: LocalNodeIdx(0),
+            operation: "CREATE".to_owned(),
+            raw_sql: "-- Leading comment\ncreate table \"user\" (\n  user_id uuid primary key\n);".to_owned(),
+            line: 1,
+        });
+        sem.sql_sites.push(CachedSqlSite {
+            enclosing: LocalNodeIdx(0),
+            operation: "SELECT".to_owned(),
+            raw_sql: "select username -- inline hint\nfrom \"user\" join article on article.user_id = \"user\".user_id".to_owned(),
+            line: 10,
+        });
+        let mut l4 = Layer4FilePayload::default();
+        let mut hints = FileDbHints::default();
+        apply_sql_sites(&ctx, &sem, &mut l4, &mut hints);
+
+        assert!(l4.nodes.iter().any(|n| n.id == "tbl:user" && n.name == "user"));
+        assert!(l4.nodes.iter().any(|n| n.id == "tbl:article" && n.name == "article"));
+        assert!(l4.edges.iter().any(|e| e.kind == RelationshipKind::Defines));
+        assert!(l4.edges.iter().any(|e| e.kind == RelationshipKind::ReadsFrom));
     }
 
     #[test]

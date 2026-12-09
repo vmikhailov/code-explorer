@@ -325,13 +325,13 @@ pub fn looks_like_sql(raw: &str) -> bool {
     if tokens.len() < min_toks {
         return false;
     }
-    let first_stmt_tok = tokens
+    let Some(first_stmt_tok) = tokens
         .iter()
-        .find(|t| !matches!(t.kind, SqlTokenKind::With | SqlTokenKind::Recursive | SqlTokenKind::Explain));
-    if first_stmt_tok.is_none() {
+        .find(|t| !matches!(t.kind, SqlTokenKind::Explain))
+    else {
         return false;
-    }
-    match tokens[0].kind {
+    };
+    match first_stmt_tok.kind {
         SqlTokenKind::With => {
             tokens.iter().any(|t| t.kind == SqlTokenKind::As)
                 && tokens.iter().any(|t| {
@@ -748,7 +748,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     database: db.map(str::to_owned),
                     schema: schema.map(str::to_owned),
                     table_name: name.to_owned(),
-                    is_write: rel_kind == RelationshipKind::WritesTo,
+                    is_write: matches!(
+                        rel_kind,
+                        RelationshipKind::WritesTo | RelationshipKind::Defines
+                    ),
                     rel_kind,
                 });
             }
@@ -901,6 +904,11 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
             }
             SqlTokenKind::Create | SqlTokenKind::Alter | SqlTokenKind::Drop => {
                 in_delete_stmt = false;
+                let ddl_rel = if kind == SqlTokenKind::Create {
+                    RelationshipKind::Defines
+                } else {
+                    RelationshipKind::WritesTo
+                };
                 i += 1;
                 let mut is_temp_ddl = false;
                 while i < len
@@ -923,9 +931,32 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     i += 1;
                     if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
                         if !is_temp_ddl {
-                            push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                            push_op(db, sch, tbl, ddl_rel);
                         }
                         i = next;
+                    }
+                } else if kind == SqlTokenKind::Create
+                    && i < len
+                    && (tokens[i].kind == SqlTokenKind::Index
+                        || (tokens[i].text.eq_ignore_ascii_case("UNIQUE")
+                            && i + 1 < len
+                            && tokens[i + 1].kind == SqlTokenKind::Index))
+                {
+                    // `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] [idx] ON <table> (...)`
+                    while i < len
+                        && !matches!(
+                            tokens[i].kind,
+                            SqlTokenKind::On | SqlTokenKind::Semicolon | SqlTokenKind::LParen
+                        )
+                    {
+                        i += 1;
+                    }
+                    if i < len && tokens[i].kind == SqlTokenKind::On {
+                        i += 1;
+                        if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
+                            push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                            i = next;
+                        }
                     }
                 }
             }
@@ -1075,4 +1106,59 @@ pub fn infer_sql_dialect(sql: &str) -> Option<&'static str> {
         return Some("ClickHouse");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_create_table_alter_table_and_multiline_comments() {
+        let migration = r#"
+-- Leading comment explaining why user is quoted
+create table if not exists "user"
+(
+    user_id uuid primary key,
+    username text not null
+);
+
+-- Cousin table
+create table article_favorite
+(
+    article_id uuid not null,
+    user_id uuid not null
+);
+
+alter table article_favorite add column created_at timestamptz;
+"#;
+        let ops = extract_sql_table_ops(migration);
+        assert!(ops
+            .iter()
+            .any(|op| op.table_name == "user" && op.rel_kind == RelationshipKind::Defines));
+        assert!(ops.iter().any(|op| {
+            op.table_name == "article_favorite" && op.rel_kind == RelationshipKind::Defines
+        }));
+        assert!(ops.iter().any(|op| {
+            op.table_name == "article_favorite" && op.rel_kind == RelationshipKind::WritesTo
+        }));
+    }
+
+    #[test]
+    fn extracts_from_join_with_inline_comments_and_escaped_quotes() {
+        let query = "select username, exists(select 1 from follow) -- SQLx non-null hint\nfrom \"user\" inner join article on article.user_id = \"user\".user_id";
+        let ops = extract_sql_table_ops(query);
+        for tbl in ["follow", "user", "article"] {
+            assert!(
+                ops.iter()
+                    .any(|op| op.table_name == tbl && op.rel_kind == RelationshipKind::ReadsFrom),
+                "missing ReadsFrom table `{tbl}` in {ops:?}"
+            );
+        }
+
+        let escaped = r#"insert into \"user\" (username) values ($1)"#;
+        let escaped_ops = extract_sql_table_ops(escaped);
+        assert!(escaped_ops
+            .iter()
+            .any(|op| op.table_name == "user" && op.rel_kind == RelationshipKind::WritesTo));
+    }
 }

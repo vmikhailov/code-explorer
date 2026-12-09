@@ -133,10 +133,11 @@ fn walk_scope_node(
 
     // Prune nested named declarations (they get their own Function/Type scope pass).
     if !is_root
-        && matches!(
-            node.payload,
-            NodePayload::FunctionDeclaration { .. } | NodePayload::TypeDeclaration { .. }
-        )
+        && match &node.payload {
+            NodePayload::FunctionDeclaration { .. } | NodePayload::TypeDeclaration { .. } => true,
+            NodePayload::LambdaExpression { name, .. } => !name.as_trimmed(source).is_empty(),
+            _ => false,
+        }
     {
         return;
     }
@@ -588,11 +589,24 @@ fn walk_scope_node(
                     }
                 }
             }
-            let next_loop_depth = if profile.functional_loop_methods.contains(&m) {
+            let is_functional_loop = profile.functional_loop_methods.contains(&m);
+            let next_loop_depth = if is_functional_loop {
                 loop_depth.saturating_add(1)
             } else {
                 loop_depth
             };
+            let next_effective_loop_depth = if is_functional_loop {
+                effective_loop_depth.saturating_add(1)
+            } else {
+                effective_loop_depth
+            };
+            if is_functional_loop {
+                out.metrics.max_loop_depth = out.metrics.max_loop_depth.max(next_loop_depth);
+                out.metrics.effective_loop_depth = out
+                    .metrics
+                    .effective_loop_depth
+                    .max(next_effective_loop_depth);
+            }
             let mut kids = Vec::new();
             arena.visit_direct_children(node_id, |c| kids.push(c));
             for c in kids {
@@ -603,7 +617,7 @@ fn walk_scope_node(
                     profile,
                     depth,
                     next_loop_depth,
-                    effective_loop_depth,
+                    next_effective_loop_depth,
                     current_scope,
                     in_const_decl,
                     false,
@@ -814,4 +828,121 @@ fn extract_iterated_expr(header: &str) -> &str {
         return rhs.trim().trim_end_matches(')').trim();
     }
     ""
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kinds::{CallSyntaxKind, CallValueSemantics};
+    use crate::span::{NodeRange, SourceSlice, TextSpan};
+
+    fn slice_of(src: &str, needle: &str) -> SourceSlice {
+        let start = src.find(needle).expect("needle present");
+        SourceSlice::new(start, start + needle.len())
+    }
+
+    #[test]
+    fn prunes_nested_named_lambda_and_tracks_functional_loop_linear_scan() {
+        let src = "helper if items ForEach other FirstOrDefault pred";
+        let span = TextSpan::EMPTY;
+        let mut arena = UastArena::with_capacity(16);
+
+        // Nested named lambda containing an `if` branch — must NOT inflate outer function metrics.
+        let inner_if = arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::If,
+                is_async: false,
+                condition: None,
+                body: None,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children: NodeRange::EMPTY,
+            },
+        );
+        let named_stmts = arena.push_children(&[inner_if]);
+        let named_lambda_body = arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements: named_stmts,
+                has_comment: false,
+            },
+        );
+        let named_lambda = arena.alloc(
+            span,
+            NodePayload::LambdaExpression {
+                name: slice_of(src, "helper"),
+                is_async: false,
+                parameters: NodeRange::EMPTY,
+                body: Some(named_lambda_body),
+            },
+        );
+
+        // Anonymous lambda inside `items.ForEach(x => other.FirstOrDefault(pred))` — MUST count
+        // functional loop depth + disguised linear scan inside loop.
+        let pred_arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: None,
+            },
+        );
+        let scan_args = arena.push_children(&[pred_arg]);
+        let scan_call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Method,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "other"),
+                method: slice_of(src, "FirstOrDefault"),
+                arguments: scan_args,
+            },
+        );
+        let anon_lambda = arena.alloc(
+            span,
+            NodePayload::LambdaExpression {
+                name: SourceSlice::EMPTY,
+                is_async: false,
+                parameters: NodeRange::EMPTY,
+                body: Some(scan_call),
+            },
+        );
+        let foreach_args = arena.push_children(&[anon_lambda]);
+        let foreach_call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Method,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "items"),
+                method: slice_of(src, "ForEach"),
+                arguments: foreach_args,
+            },
+        );
+        let root_stmts = arena.push_children(&[named_lambda, foreach_call]);
+        let root_block = arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements: root_stmts,
+                has_comment: false,
+            },
+        );
+
+        let profile = ScopeAnalysisProfile {
+            functional_loop_methods: &["ForEach"],
+            predicate_linear_scan_methods: &["FirstOrDefault"],
+            ..ScopeAnalysisProfile::EMPTY
+        };
+        let res = analyze_function_body_scopes_with_profile(&arena, root_block, src, profile);
+
+        // Nested named lambda's `if` was pruned -> cyclomatic stays 1 and scopes stay empty.
+        assert_eq!(res.metrics.cyclomatic_complexity, 1);
+        assert!(res.scopes.is_empty());
+        // Functional loop + inner linear scan tracked accurately.
+        assert_eq!(res.metrics.max_loop_depth, 1);
+        assert_eq!(res.metrics.loop_linear_scan_count, 1);
+        assert_eq!(res.metrics.effective_loop_depth, 2);
+    }
 }

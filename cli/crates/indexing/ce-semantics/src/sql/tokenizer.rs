@@ -390,6 +390,44 @@ pub fn tokenize_sql(sql: &str) -> Vec<SqlToken<'_>> {
             continue;
         }
 
+        // Escaped double-quoted identifier `\"ident\"` inside host-language string literals
+        if b == b'\\' && i + 1 < len && bytes[i + 1] == b'"' {
+            let start = i + 2;
+            i += 2;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len && bytes[i + 1] == b'"' {
+                    break;
+                }
+                if bytes[i] == b'"' {
+                    break;
+                }
+                i += 1;
+            }
+            let end = i;
+            if i + 1 < len && bytes[i] == b'\\' && bytes[i + 1] == b'"' {
+                i += 2;
+            } else if i < len && bytes[i] == b'"' {
+                i += 1;
+            }
+            let inner = &sql[start..end];
+            if !inner.is_empty()
+                && !inner.contains('\n')
+                && !inner.contains(';')
+                && inner.split_ascii_whitespace().count() < 3
+            {
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::QuotedIdentifier,
+                    text: inner,
+                });
+            } else {
+                tokens.push(SqlToken {
+                    kind: SqlTokenKind::StringLiteral,
+                    text: inner,
+                });
+            }
+            continue;
+        }
+
         // JS template-literal escaped backtick `` \`ident\` `` -> unescape and read QuotedIdentifier
         if b == b'\\' && i + 1 < len && bytes[i + 1] == b'`' {
             let start = i + 2;

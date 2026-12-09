@@ -6,7 +6,7 @@
 //! inside `ce-semantics` so `ce-indexer-v2` remains 100% strongly typed and language-agnostic.
 
 use ce_ontology::{
-    BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CloudProps, ContainerProps,
+    ArtifactRole, BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CloudProps, ContainerProps,
     CounterProps, CqrsMessageRole, DataSensitivity, DatabaseCategoryKind, DatabaseEngineKind,
     DatabaseProps, DbSchemaProps, DocumentProps, DomainProps, EdgeData, EndpointProps,
     EndpointProtocol, EndpointVerb, EntryPointProps, ExternalServiceProps, FunctionKind,
@@ -696,6 +696,115 @@ pub fn classify_config_kv_entry(
         );
     }
     None
+}
+
+/// Returns `true` when `name` is a domain/user type rather than a built-in language primitive.
+pub fn is_non_primitive_type(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "void"
+            | "bool"
+            | "boolean"
+            | "byte"
+            | "sbyte"
+            | "char"
+            | "short"
+            | "ushort"
+            | "int"
+            | "uint"
+            | "long"
+            | "ulong"
+            | "float"
+            | "double"
+            | "decimal"
+            | "string"
+            | "str"
+            | "object"
+            | "any"
+            | "unknown"
+            | "never"
+            | "null"
+            | "none"
+            | "var"
+            | "dynamic"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+            | "number"
+            | "undefined"
+            | "self"
+    )
+}
+
+/// Classifies a discovered file into its canonical [`ArtifactRole`].
+pub fn classify_artifact_role(
+    rel_path: &str,
+    file_name: &str,
+    ext: Option<&str>,
+    is_manifest: bool,
+) -> ArtifactRole {
+    if is_manifest {
+        return ArtifactRole::Manifest;
+    }
+    if ce_parser_sdk::is_test_file_path(rel_path) {
+        return ArtifactRole::Test;
+    }
+    let low_name = file_name.to_ascii_lowercase();
+    if low_name == "dockerfile"
+        || low_name.starts_with("dockerfile.")
+        || low_name.starts_with("docker-compose")
+        || matches!(ext, Some("tf" | "tfvars" | "hcl" | "bicep" | "nix"))
+    {
+        return ArtifactRole::Infra;
+    }
+    if matches!(ext, Some("proto" | "graphql" | "gql" | "thrift" | "prisma")) {
+        return ArtifactRole::Contract;
+    }
+    if matches!(ext, Some("md" | "mdx" | "rst" | "txt" | "adoc")) {
+        return ArtifactRole::Documentation;
+    }
+    if low_name.starts_with(".env")
+        || matches!(
+            ext,
+            Some("json" | "jsonc" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "xml" | "config")
+        )
+    {
+        return ArtifactRole::Config;
+    }
+    if matches!(
+        ext,
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "svg"
+                | "ico"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "pdf"
+                | "zip"
+                | "lock"
+        )
+    ) {
+        return ArtifactRole::Asset;
+    }
+    ArtifactRole::Source
 }
 
 /// Default fallback semantic vocabulary shared across languages without bespoke profile entries.

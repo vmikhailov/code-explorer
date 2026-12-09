@@ -298,6 +298,8 @@ fn insert_ancestor_folders(set: &mut BTreeSet<String>, rel_dir: &str) {
     }
 }
 
+use ce_semantics::typed_bridge::classify_artifact_role;
+
 fn format_mtime_secs(meta: &std::fs::Metadata) -> String {
     match meta.modified().and_then(|t| {
         t.duration_since(UNIX_EPOCH)
@@ -306,46 +308,6 @@ fn format_mtime_secs(meta: &std::fs::Metadata) -> String {
         Ok(d) => format!("{}.{:09}", d.as_secs(), d.subsec_nanos()),
         Err(_) => "0.000000000".to_owned(),
     }
-}
-
-fn classify_artifact_role(
-    rel_path: &str,
-    file_name: &str,
-    ext: Option<&str>,
-    is_manifest: bool,
-) -> ArtifactRole {
-    if is_manifest {
-        return ArtifactRole::Manifest;
-    }
-    if ce_parser_sdk::is_test_file_path(rel_path) {
-        return ArtifactRole::Test;
-    }
-    let low_name = file_name.to_ascii_lowercase();
-    if low_name == "dockerfile"
-        || low_name.starts_with("dockerfile.")
-        || low_name.starts_with("docker-compose")
-        || matches!(ext, Some("tf" | "tfvars" | "hcl" | "bicep" | "nix"))
-    {
-        return ArtifactRole::Infra;
-    }
-    if matches!(ext, Some("proto" | "graphql" | "gql" | "thrift" | "prisma")) {
-        return ArtifactRole::Contract;
-    }
-    if matches!(ext, Some("md" | "mdx" | "rst" | "txt" | "adoc")) {
-        return ArtifactRole::Documentation;
-    }
-    if low_name.starts_with(".env")
-        || matches!(ext, Some("json" | "jsonc" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "xml" | "config"))
-    {
-        return ArtifactRole::Config;
-    }
-    if matches!(
-        ext,
-        Some("png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "woff" | "woff2" | "ttf" | "pdf" | "zip" | "lock")
-    ) {
-        return ArtifactRole::Asset;
-    }
-    ArtifactRole::Source
 }
 
 fn dir_contains_any_manifest(

@@ -12,7 +12,7 @@ use ce_parser_sdk::{
 use ce_uast::{
     CallSyntaxKind, CallValueSemantics, CollectionSyntaxKind, ControlFlowKind, FunctionSyntaxKind,
     IdentifierRole, LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
-    ParameterPassingMode, SourceSlice, SyntaxListKind, SyntaxModifiers, TypeRefKind,
+    ParameterPassingMode, SourceSlice, SyntaxListKind, SyntaxModifiers, TextSpan, TypeRefKind,
     TypeSyntaxKind, UastArena,
 };
 use tree_sitter::{Language, Node};
@@ -20,6 +20,16 @@ use tree_sitter::{Language, Node};
 use super::kinds::{RustKinds, kinds};
 
 static RUST_LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_rust::LANGUAGE.into());
+
+ce_parser_sdk::define_node_kinds! {
+    struct ExtraRustKinds {
+        match_pattern => "match_pattern",
+        ordered_field_declaration_list => "ordered_field_declaration_list",
+    }
+}
+
+static EXTRA_RUST_KINDS: LazyLock<ExtraRustKinds> =
+    LazyLock::new(|| ExtraRustKinds::from_language(&RUST_LANGUAGE));
 
 /// Parses a Rust source file into a canonical [`UastArena`].
 pub(crate) fn parse_rust_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
@@ -52,6 +62,65 @@ fn slice_sub(source: &str, sub: &str) -> SourceSlice {
     }
     let off = subslice_offset(source, sub);
     SourceSlice::new(off, off + sub.len())
+}
+
+fn subslice_span(source: &str, container: Node<'_>, sub: &str) -> TextSpan {
+    let base = ts_node_span(container);
+    if sub.is_empty() {
+        return base;
+    }
+    let sub_start = subslice_offset(source, sub);
+    let sub_end = sub_start + sub.len();
+    let base_start = container.start_byte();
+    if sub_start < base_start || sub_end > container.end_byte() {
+        return base;
+    }
+    let mut line = base.start_line;
+    let mut col = base.start_col;
+    for b in source[base_start..sub_start].bytes() {
+        if b == b'\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    let start_line = line;
+    let start_col = col;
+    for b in source[sub_start..sub_end].bytes() {
+        if b == b'\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    TextSpan {
+        start_byte: sub_start as u32,
+        end_byte: sub_end as u32,
+        start_line,
+        start_col,
+        end_line: line,
+        end_col: col,
+    }
+}
+
+fn is_rust_cfg_attr(attr: Node<'_>, source: &str) -> bool {
+    let raw = node_text_trimmed(attr, source);
+    let inner = raw
+        .trim_start_matches("#!")
+        .trim_start_matches('#')
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    let head = inner
+        .split(['(', '{'])
+        .next()
+        .unwrap_or(inner)
+        .trim();
+    let short = head.rsplit("::").next().unwrap_or(head).trim();
+    short == "cfg" || short == "cfg_attr"
 }
 
 fn strip_rust_generics(raw: &str) -> &str {
@@ -245,9 +314,10 @@ fn lower_attribute_node(
             if let Some((lhs, rhs)) = p.split_once('=') {
                 let key = lhs.trim();
                 let val = rhs.trim();
+                let val_span = subslice_span(source, attr, val);
                 let val_node = if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
                     arena.alloc(
-                        span,
+                        val_span,
                         NodePayload::LiteralExpression {
                             kind: LiteralSyntaxKind::String,
                             value: slice_sub(source, val),
@@ -255,7 +325,7 @@ fn lower_attribute_node(
                     )
                 } else {
                     arena.alloc(
-                        span,
+                        val_span,
                         NodePayload::IdentifierExpression {
                             name: slice_sub(source, val),
                             role: IdentifierRole::Symbol,
@@ -263,37 +333,39 @@ fn lower_attribute_node(
                     )
                 };
                 arg_ids.push(arena.alloc(
-                    span,
+                    subslice_span(source, attr, p),
                     NodePayload::Argument {
                         name: slice_sub(source, key),
                         expression: Some(val_node),
                     },
                 ));
             } else if p.starts_with('"') && p.ends_with('"') && p.len() >= 2 {
+                let lit_span = subslice_span(source, attr, p);
                 let lit = arena.alloc(
-                    span,
+                    lit_span,
                     NodePayload::LiteralExpression {
                         kind: LiteralSyntaxKind::String,
                         value: slice_sub(source, p),
                     },
                 );
                 arg_ids.push(arena.alloc(
-                    span,
+                    lit_span,
                     NodePayload::Argument {
                         name: SourceSlice::EMPTY,
                         expression: Some(lit),
                     },
                 ));
             } else {
+                let id_span = subslice_span(source, attr, p);
                 let id_node = arena.alloc(
-                    span,
+                    id_span,
                     NodePayload::IdentifierExpression {
                         name: slice_sub(source, p),
                         role: IdentifierRole::Symbol,
                     },
                 );
                 arg_ids.push(arena.alloc(
-                    span,
+                    id_span,
                     NodePayload::Argument {
                         name: SourceSlice::EMPTY,
                         expression: Some(id_node),
@@ -630,13 +702,48 @@ fn lower_annotated_item(
         if nid == k.static_item {
             modifiers.insert(SyntaxModifiers::STATIC);
         }
-        let annotations = lower_attribute_nodes(arena, attrs, source);
+        let mut ann_vec = Vec::new();
+        for &attr in attrs {
+            lower_attribute_node(arena, attr, source, &mut ann_vec);
+        }
+        let mut variant_members = Vec::new();
+        if nid == k.enum_variant
+            && let Some(body) = node.child_by_field_name("body")
+        {
+            if body.kind_id() == EXTRA_RUST_KINDS.ordered_field_declaration_list {
+                let mut bc = body.walk();
+                if bc.goto_first_child() {
+                    loop {
+                        let c = bc.node();
+                        if c.kind_id() == k.attribute_item && !is_rust_cfg_attr(c, source) {
+                            lower_attribute_node(arena, c, source, &mut ann_vec);
+                        }
+                        if !bc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            } else if body.kind_id() == k.field_declaration_list {
+                lower_item_sequence(arena, body, source, false, &mut variant_members);
+            }
+        }
+        let annotations = arena.push_children(&ann_vec);
         let type_ref = node
             .child_by_field_name("type")
             .map(|t| alloc_type_ref(arena, t, k));
-        let initializer = node
-            .child_by_field_name("value")
-            .map(|v| convert_node(arena, v, source));
+        let initializer = if !variant_members.is_empty() {
+            let items = arena.push_children(&variant_members);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::Declarations,
+                    items,
+                },
+            ))
+        } else {
+            node.child_by_field_name("value")
+                .map(|v| convert_node(arena, v, source))
+        };
         out.push(arena.alloc(
             span,
             NodePayload::MemberDeclaration {
@@ -651,6 +758,11 @@ fn lower_annotated_item(
         return;
     }
 
+    for &attr in attrs {
+        if !is_rust_cfg_attr(attr, source) {
+            lower_attribute_node(arena, attr, source, out);
+        }
+    }
     out.push(convert_node(arena, node, source));
 }
 
@@ -932,6 +1044,9 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
 
     if nid == k.match_arm {
         let mut kids = Vec::new();
+        if let Some(pat) = node.child_by_field_name("pattern") {
+            kids.push(convert_node(arena, pat, source));
+        }
         if let Some(val) = node.child_by_field_name("value") {
             kids.push(convert_node(arena, val, source));
         }
@@ -941,6 +1056,37 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
             NodePayload::BlockStatement {
                 statements,
                 has_comment: false,
+            },
+        );
+    }
+
+    if nid == EXTRA_RUST_KINDS.match_pattern {
+        let mut kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                let is_guard = cursor.field_name() == Some("condition");
+                let is_direct_lit = cid == k.string_literal
+                    || cid == k.raw_string_literal
+                    || cid == k.char_literal
+                    || cid == k.integer_literal
+                    || cid == k.boolean_literal;
+                if c.is_named() && !is_rust_comment(cid, k) && (is_guard || !is_direct_lit) {
+                    kids.push(convert_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let items = arena.push_children(&kids);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
             },
         );
     }
@@ -1459,37 +1605,12 @@ fn lower_rust_macro_invocation(
         (None, SourceSlice::EMPTY, SourceSlice::EMPTY)
     };
 
-    // Extract string literals & leading identifiers inside the macro's `token_tree` as arguments
-    // so `sqlx::query!("SELECT ...")` and `diesel::table! { users ... }` are preserved in UAST.
+    // Extract string/char literals (including nested token trees) & top-level identifiers inside
+    // the macro's `token_tree` so `sqlx::query!("SELECT ...")`, `diesel::table! { users ... }`,
+    // and nested macros like `futures::ready!(trace!("..."))` are preserved in UAST.
     let mut arg_ids = Vec::new();
     if let Some(tt) = first_child_of_kind_id(node, k.token_tree) {
-        let mut cursor = tt.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let c = cursor.node();
-                let cid = c.kind_id();
-                if cid == k.string_literal
-                    || cid == k.raw_string_literal
-                    || cid == k.identifier
-                    || cid == k.scoped_identifier
-                {
-                    let expr_id = convert_node(arena, c, source);
-                    arg_ids.push(arena.alloc(
-                        ts_node_span(c),
-                        NodePayload::Argument {
-                            name: SourceSlice::EMPTY,
-                            expression: Some(expr_id),
-                        },
-                    ));
-                    if arg_ids.len() >= 6 {
-                        break;
-                    }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
+        collect_macro_token_tree_args(arena, tt, source, k, true, &mut arg_ids);
     }
     let arguments = arena.push_children(&arg_ids);
     arena.alloc(
@@ -1503,6 +1624,43 @@ fn lower_rust_macro_invocation(
             arguments,
         },
     )
+}
+
+fn collect_macro_token_tree_args(
+    arena: &mut UastArena,
+    tt: Node<'_>,
+    source: &str,
+    k: &RustKinds,
+    top_level: bool,
+    arg_ids: &mut Vec<NodeId>,
+) {
+    let mut cursor = tt.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        let cid = c.kind_id();
+        if cid == k.token_tree {
+            collect_macro_token_tree_args(arena, c, source, k, false, arg_ids);
+        } else if cid == k.string_literal
+            || cid == k.raw_string_literal
+            || cid == k.char_literal
+            || (top_level && (cid == k.identifier || cid == k.scoped_identifier))
+        {
+            let expr_id = convert_node(arena, c, source);
+            arg_ids.push(arena.alloc(
+                ts_node_span(c),
+                NodePayload::Argument {
+                    name: SourceSlice::EMPTY,
+                    expression: Some(expr_id),
+                },
+            ));
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
 }
 
 fn first_rust_ident_child<'a>(node: Node<'a>, k: &RustKinds) -> Option<Node<'a>> {
@@ -1563,5 +1721,83 @@ fn build(x: Result<(), ()>) {
             closure_params[0]
         );
         assert_eq!(closure_params[1], vec!["a", "b"]);
+    }
+
+    #[test]
+    fn extra_rust_node_kinds_resolve() {
+        let missing = EXTRA_RUST_KINDS.unresolved_fields();
+        assert!(
+            missing.is_empty(),
+            "unresolved extra Rust node kinds: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn match_arm_guards_pattern_literals_attr_spans_and_nested_macros() {
+        let src = r#"
+#[serde(rename_all = "camelCase")]
+pub enum Stream<S, T> {
+    Plain(#[pin] S),
+    Tls(#[pin] T),
+}
+
+fn check(r: Result<usize, std::io::Error>) {
+    #[project]
+    match r {
+        Ok(0) => {}
+        Err(ref e) if e.is_ready() => {
+            outer!(a, b, c, d, e, f, inner!("nested_msg"));
+        }
+        _ => {}
+    }
+}
+"#;
+        let (arena, root) = parse_rust_to_uast(src).expect("parse Rust");
+        let mut anns = Vec::new();
+        let mut has_guard_call = false;
+        let mut has_ok_zero = false;
+        let mut has_nested_macro_str = false;
+        let mut camel_span = None;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::Annotation { name, .. } => {
+                        anns.push(arena.slice_trimmed(*name, src).to_owned());
+                    }
+                    NodePayload::CallExpression { method, .. }
+                        if arena.slice_trimmed(*method, src) == "is_ready" =>
+                    {
+                        has_guard_call = true;
+                    }
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::Integer,
+                        value,
+                    } if arena.slice_trimmed(*value, src) == "0" => {
+                        has_ok_zero = true;
+                    }
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::String,
+                        value,
+                    } => {
+                        let v = arena.slice_trimmed(*value, src);
+                        if v == "\"nested_msg\"" {
+                            has_nested_macro_str = true;
+                        } else if v == "\"camelCase\"" {
+                            camel_span = Some(n.span);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert!(anns.iter().filter(|a| a.as_str() == "pin").count() == 2, "anns={anns:?}");
+        assert!(anns.contains(&"project".to_owned()), "anns={anns:?}");
+        assert!(has_guard_call, "match arm guard `e.is_ready()` must be lowered");
+        assert!(has_ok_zero, "pattern literal `Ok(0)` must be lowered");
+        assert!(has_nested_macro_str, "nested macro string literal must be extracted past 6 args");
+        let cs = camel_span.expect("camelCase literal span");
+        assert_eq!(cs.start_col, 21, "literal span must start at `\"camelCase\"`, not attr start");
+        assert_eq!(cs.end_col, 32);
     }
 }

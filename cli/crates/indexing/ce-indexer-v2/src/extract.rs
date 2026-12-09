@@ -17,7 +17,7 @@ use ce_uast::{
 };
 use rustc_hash::FxHashMap;
 
-use ce_semantics::{classify_sql_query_name, looks_like_sql};
+use ce_semantics::{classify_sql_query_name, looks_like_sql, typed_bridge::is_non_primitive_type};
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
 use crate::ids;
 use crate::semantics::LanguageSemantics;
@@ -1738,57 +1738,6 @@ fn strip_generics(raw: &str) -> &str {
     let before = raw.split('<').next().unwrap_or(raw).trim();
     let trimmed = before.trim_end_matches(['?', '[', ']', '&', '*']).trim();
     trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim()
-}
-
-fn is_non_primitive_type(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    !matches!(
-        name.to_ascii_lowercase().as_str(),
-        "void"
-            | "bool"
-            | "boolean"
-            | "byte"
-            | "sbyte"
-            | "char"
-            | "short"
-            | "ushort"
-            | "int"
-            | "uint"
-            | "long"
-            | "ulong"
-            | "float"
-            | "double"
-            | "decimal"
-            | "string"
-            | "str"
-            | "object"
-            | "any"
-            | "unknown"
-            | "never"
-            | "null"
-            | "none"
-            | "var"
-            | "dynamic"
-            | "i8"
-            | "i16"
-            | "i32"
-            | "i64"
-            | "i128"
-            | "isize"
-            | "u8"
-            | "u16"
-            | "u32"
-            | "u64"
-            | "u128"
-            | "usize"
-            | "f32"
-            | "f64"
-            | "number"
-            | "undefined"
-            | "self"
-    )
 }
 
 fn truncate(s: &str, max_bytes: usize) -> String {

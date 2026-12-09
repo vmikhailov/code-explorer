@@ -60,3 +60,33 @@ fn report_serializes_to_yaml_and_json() {
     let json = to_json(&report).expect("json");
     assert!(json.contains("\"GraphStore\""));
 }
+
+#[test]
+fn identifier_vector_encoder_ranks_exact_subtokens_and_acronyms() {
+    use super::service::{
+        encode_identifier_vector, tokenize_identifier, vector_cosine_similarity,
+    };
+
+    assert_eq!(
+        tokenize_identifier("CreateOrderCommandHandler"),
+        vec!["create", "order", "command", "handler"]
+    );
+    assert_eq!(
+        tokenize_identifier("HTTPServer_v2"),
+        vec!["http", "server", "v2"]
+    );
+
+    let target = encode_identifier_vector("CreateOrderCommandHandler");
+    let exact = encode_identifier_vector("CreateOrderCommandHandler");
+    let subtokens = encode_identifier_vector("create_order_handler");
+    let acronym = encode_identifier_vector("coch");
+    let unrelated = encode_identifier_vector("DatabaseMigrationRunner");
+
+    assert!(vector_cosine_similarity(&exact, &target) > 0.99);
+    assert!(vector_cosine_similarity(&subtokens, &target) > 0.45);
+    assert!(vector_cosine_similarity(&acronym, &target) > 0.25);
+    assert!(
+        vector_cosine_similarity(&subtokens, &target)
+            > vector_cosine_similarity(&unrelated, &target)
+    );
+}

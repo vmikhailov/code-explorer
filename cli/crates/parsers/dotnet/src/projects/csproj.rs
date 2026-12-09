@@ -95,6 +95,7 @@ impl ProjectParser for CsprojParser {
         let mut is_test_prop = false;
         let mut has_test_pkg = false;
         let mut pending_pkg: Option<(SourceSlice, TextSpan)> = None;
+        let mut pending_ivt_attr = false;
 
         let mut line_start = 0usize;
         let mut line_idx = 0u32;
@@ -115,6 +116,7 @@ impl ProjectParser for CsprojParser {
                 &mut is_test_prop,
                 &mut has_test_pkg,
                 &mut pending_pkg,
+                &mut pending_ivt_attr,
             );
             line_start += raw_line.len();
             line_idx += 1;
@@ -136,6 +138,7 @@ impl ProjectParser for CsprojParser {
                 &mut is_test_prop,
                 &mut has_test_pkg,
                 &mut pending_pkg,
+                &mut pending_ivt_attr,
             );
         }
         if let Some((p_slice, p_sp)) = pending_pkg.take() {
@@ -249,6 +252,7 @@ fn parse_msbuild_line<'a>(
     is_test_prop: &mut bool,
     has_test_pkg: &mut bool,
     pending_pkg: &mut Option<(SourceSlice, TextSpan)>,
+    pending_ivt_attr: &mut bool,
 ) {
     let raw_no_bom = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
     let trimmed = raw_no_bom.trim();
@@ -287,6 +291,28 @@ fn parse_msbuild_line<'a>(
                     version: v_slice,
                     scope: DependencyScope::Runtime,
                     is_workspace_inherited: false,
+                },
+            ));
+            return;
+        }
+    }
+
+    if *pending_ivt_attr {
+        if trimmed.starts_with("</AssemblyAttribute") {
+            *pending_ivt_attr = false;
+            return;
+        }
+        if let Some((tag, val)) = extract_simple_xml_property(trimmed)
+            && tag == "_Parameter1"
+            && !val.is_empty()
+        {
+            let k = arena.intern_str("InternalsVisibleTo");
+            let off = subslice_offset(source, val);
+            props.push(arena.alloc(
+                sp,
+                NodePayload::BuildProperty {
+                    key: k,
+                    value: SourceSlice::new(off, off + val.len()),
                 },
             ));
             return;
@@ -429,6 +455,55 @@ fn parse_msbuild_line<'a>(
                     is_workspace_inherited: false,
                 },
             ));
+        }
+    }
+
+    // `<InternalsVisibleTo Include="MyApp.Tests" />` (SDK-style friend assembly item)
+    if trimmed.contains("<InternalsVisibleTo")
+        && let Some(inc) = extract_xml_attr(trimmed, "Include")
+            .or_else(|| extract_xml_attr(trimmed, "Update"))
+    {
+        for raw_friend in inc.split(';') {
+            let friend = raw_friend.trim();
+            if friend.is_empty() {
+                continue;
+            }
+            let k = arena.intern_str("InternalsVisibleTo");
+            let off = subslice_offset(source, friend);
+            props.push(arena.alloc(
+                sp,
+                NodePayload::BuildProperty {
+                    key: k,
+                    value: SourceSlice::new(off, off + friend.len()),
+                },
+            ));
+        }
+    }
+
+    // `<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">`
+    if trimmed.contains("<AssemblyAttribute")
+        && let Some(inc) = extract_xml_attr(trimmed, "Include")
+        && inc
+            .rsplit('.')
+            .next()
+            .is_some_and(|t| t.eq_ignore_ascii_case("InternalsVisibleTo") || t.eq_ignore_ascii_case("InternalsVisibleToAttribute"))
+    {
+        if let Some(gt) = trimmed.find('>')
+            && let Some((tag, val)) = extract_simple_xml_property(trimmed[gt + 1..].trim_start())
+            && tag == "_Parameter1"
+            && !val.is_empty()
+        {
+            let k = arena.intern_str("InternalsVisibleTo");
+            let off = subslice_offset(source, val);
+            props.push(arena.alloc(
+                sp,
+                NodePayload::BuildProperty {
+                    key: k,
+                    value: SourceSlice::new(off, off + val.len()),
+                },
+            ));
+        } else if !trimmed.ends_with("/>") && !trimmed.contains("</AssemblyAttribute>") {
+            *pending_ivt_attr = true;
         }
     }
 
@@ -642,5 +717,48 @@ mod tests {
             })
             .collect();
         assert_eq!(deps, vec![("Newtonsoft.Json", "13.0.3"), ("Dapper", "2.1.35")]);
+    }
+
+    #[test]
+    fn csproj_parses_internals_visible_to_items_and_assembly_attributes() {
+        let xml = concat!(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+            "  <ItemGroup>\n",
+            "    <InternalsVisibleTo Include=\"Core.Tests;Core.Benchmarks\" />\n",
+            "    <AssemblyAttribute Include=\"System.Runtime.CompilerServices.InternalsVisibleTo\">\n",
+            "      <_Parameter1>Core.IntegrationTests</_Parameter1>\n",
+            "    </AssemblyAttribute>\n",
+            "  </ItemGroup>\n",
+            "</Project>\n",
+        );
+        let ctx = ParseContext::new("Core/Core.csproj", xml);
+        let (arena, doc) = CsprojParser
+            .parse_manifest_to_uast(&ctx)
+            .expect("csproj parses");
+        let NodePayload::Document { children } = arena.get(doc).expect("doc").payload else {
+            panic!("expected Document");
+        };
+        let proj_id = arena.children_of(children)[0];
+        let NodePayload::ProjectDeclaration { properties, .. } =
+            arena.get(proj_id).expect("project").payload
+        else {
+            panic!("expected ProjectDeclaration");
+        };
+        let friends: Vec<&str> = arena
+            .children_of(properties)
+            .iter()
+            .filter_map(|&id| match arena.get(id)?.payload {
+                NodePayload::BuildProperty { key, value }
+                    if arena.slice_trimmed(key, xml) == "InternalsVisibleTo" =>
+                {
+                    Some(arena.slice_trimmed(value, xml))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            friends,
+            vec!["Core.Tests", "Core.Benchmarks", "Core.IntegrationTests"]
+        );
     }
 }

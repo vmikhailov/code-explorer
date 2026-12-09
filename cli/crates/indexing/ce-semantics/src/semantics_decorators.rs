@@ -346,6 +346,38 @@ fn apply_method_level_decorators(
     seen_endpoints: &mut FxHashSet<String>,
     query_seq: &mut usize,
 ) {
+    let mut method_route_overrides: FxHashMap<&str, &str> = FxHashMap::default();
+    let mut methods_with_explicit_verb: FxHashSet<&str> = FxHashSet::default();
+    for dec in decorators {
+        if dec.is_type_level || consumed_sites.contains(&(dec.target_id.clone(), dec.line)) {
+            continue;
+        }
+        let simple = normalize_decorator_name(dec.name);
+        for (ext_idx, ext) in extensions.iter().enumerate() {
+            for rule in ext.decorator_rules {
+                if (rule.require_import && !active[ext_idx])
+                    || rule.is_type_level
+                    || !decorator_name_matches(rule.names, dec.name, simple)
+                {
+                    continue;
+                }
+                if let DecoratorAction::ServerEndpoint { http_method, .. } = rule.action {
+                    if http_method == "ANY" {
+                        if let Some(route_str) = first_decorator_string(dec)
+                            && !route_str.is_empty()
+                        {
+                            method_route_overrides
+                                .entry(dec.target_id.as_str())
+                                .or_insert(route_str);
+                        }
+                    } else {
+                        methods_with_explicit_verb.insert(dec.target_id.as_str());
+                    }
+                }
+            }
+        }
+    }
+
     for dec in decorators {
         if dec.is_type_level || consumed_sites.contains(&(dec.target_id.clone(), dec.line)) {
             continue;
@@ -363,6 +395,8 @@ fn apply_method_level_decorators(
                     rule.action,
                     dec,
                     class_prefixes,
+                    &method_route_overrides,
+                    &methods_with_explicit_verb,
                     ctx,
                     pf,
                     seen_tables,
@@ -379,6 +413,8 @@ fn dispatch_single_method_decorator(
     action: DecoratorAction,
     dec: &DecoratorSite<'_>,
     class_prefixes: &FxHashMap<String, String>,
+    method_route_overrides: &FxHashMap<&str, &str>,
+    methods_with_explicit_verb: &FxHashSet<&str>,
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
     seen_tables: &mut FxHashSet<String>,
@@ -393,13 +429,19 @@ fn dispatch_single_method_decorator(
             route_prefix_literal,
             default_arg_fallback,
         } => {
+            if http_method == "ANY" && methods_with_explicit_verb.contains(dec.target_id.as_str()) {
+                return;
+            }
             let full_route = if !route_prefix_literal.is_empty() {
                 let arg = first_decorator_string(dec)
                     .or(default_arg_fallback)
                     .unwrap_or(&dec.target_name);
                 format!("{route_prefix_literal}{arg}")
             } else {
-                let sub_route = first_decorator_string(dec).unwrap_or("");
+                let sub_route = first_decorator_string(dec)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| method_route_overrides.get(dec.target_id.as_str()).copied())
+                    .unwrap_or("");
                 let prefix = effective_route_prefix(dec, class_prefixes);
                 combine_routes(prefix, sub_route, &dec.target_name, action_token)
             };
@@ -596,5 +638,115 @@ fn emit_method_messaging_decorator(
             &dec.target_id,
             dec.line,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::semantics::CallArg;
+    use ce_ontology::NodeKind;
+
+    #[test]
+    fn aspnet_method_route_composes_with_http_verb_without_spurious_any() {
+        let reg = crate::dotnet::csharp_extension_registry();
+        let imports = vec!["Microsoft.AspNetCore.Mvc".to_owned()];
+        let ctx = SemanticContext {
+            file_path: "Controllers/DbTimeController.cs",
+            project_name: "sample",
+            imports: &imports,
+            project_packages: &[],
+            is_test: false,
+        };
+        let active: Vec<bool> = reg
+            .extensions()
+            .iter()
+            .map(|e| e.is_built_in || ctx.matches_any_pattern(e.supported_patterns))
+            .collect();
+        let decorators = vec![
+            DecoratorSite {
+                name: "HttpGet",
+                args: vec![],
+                line: 20,
+                owner_id: "type:DbTimeController".to_owned(),
+                target_id: "fn:Get".to_owned(),
+                target_name: "Get".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            DecoratorSite {
+                name: "Route",
+                args: vec![CallArg {
+                    raw: "\"api/dbtime\"",
+                    string_value: Some("api/dbtime".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 21,
+                owner_id: "type:DbTimeController".to_owned(),
+                target_id: "fn:Get".to_owned(),
+                target_name: "Get".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            DecoratorSite {
+                name: "HttpDelete",
+                args: vec![],
+                line: 31,
+                owner_id: "type:DbTimeController".to_owned(),
+                target_id: "fn:DeleteFromCache".to_owned(),
+                target_name: "DeleteFromCache".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            DecoratorSite {
+                name: "Route",
+                args: vec![CallArg {
+                    raw: "\"api/dbtime\"",
+                    string_value: Some("api/dbtime".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 32,
+                owner_id: "type:DbTimeController".to_owned(),
+                target_id: "fn:DeleteFromCache".to_owned(),
+                target_name: "DeleteFromCache".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            // Standalone [Route] with no [Http*] should still emit ANY
+            DecoratorSite {
+                name: "Route",
+                args: vec![CallArg {
+                    raw: "\"api/health\"",
+                    string_value: Some("api/health".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 40,
+                owner_id: "type:DbTimeController".to_owned(),
+                target_id: "fn:Health".to_owned(),
+                target_name: "Health".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+        ];
+        let mut pf = ParsedFile::new("Controllers/DbTimeController.cs", "csharp");
+        let mut seen_tables = FxHashSet::default();
+        let mut seen_endpoints = FxHashSet::default();
+        apply_decorator_rules(
+            reg.extensions(),
+            &active,
+            &decorators,
+            &ctx,
+            &mut pf,
+            &mut seen_tables,
+            &mut seen_endpoints,
+        );
+        let mut eps: Vec<String> = pf
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Endpoint)
+            .map(|n| n.name.clone())
+            .collect();
+        eps.sort();
+        assert_eq!(eps, vec!["ANY:/api/health", "DELETE:/api/dbtime", "GET:/api/dbtime"]);
     }
 }
