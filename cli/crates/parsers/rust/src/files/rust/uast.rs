@@ -654,6 +654,56 @@ fn lower_annotated_item(
     out.push(convert_node(arena, node, source));
 }
 
+fn lower_single_rust_parameter(
+    arena: &mut UastArena,
+    c: Node<'_>,
+    source: &str,
+    k: &RustKinds,
+) -> NodeId {
+    let cid = c.kind_id();
+    let pspan = ts_node_span(c);
+    let ptext = node_text_trimmed(c, source);
+    let passing_mode = if cid == k.self_parameter {
+        ParameterPassingMode::Receiver
+    } else if cid == k.variadic_parameter {
+        ParameterPassingMode::VariadicArgs
+    } else if ptext.contains("&mut ") {
+        ParameterPassingMode::MutBorrow
+    } else if ptext.contains('&') {
+        ParameterPassingMode::RefBorrow
+    } else {
+        ParameterPassingMode::Value
+    };
+    let name = if cid == k.self_parameter {
+        first_child_of_kind_id(c, k.self_kw)
+            .map(ts_node_slice)
+            .unwrap_or_else(|| ts_node_slice(c))
+    } else if let Some(pat) = c.child_by_field_name("pattern") {
+        let raw = node_text_trimmed(pat, source);
+        let clean = raw.trim_start_matches("mut ").trim();
+        slice_sub(source, clean)
+    } else {
+        first_rust_ident_child(c, k)
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY)
+    };
+    let type_ref = c
+        .child_by_field_name("type")
+        .map(|t| alloc_type_ref(arena, t, k));
+    arena.alloc(
+        pspan,
+        NodePayload::ParameterDeclaration {
+            name,
+            modifiers: extract_rust_modifiers(c, source, k),
+            passing_mode,
+            type_ref,
+            default_value: None,
+            pattern: None,
+            annotations: NodeRange::EMPTY,
+        },
+    )
+}
+
 fn lower_rust_parameters(
     arena: &mut UastArena,
     params: Node<'_>,
@@ -669,47 +719,7 @@ fn lower_rust_parameters(
         let c = cursor.node();
         let cid = c.kind_id();
         if cid == k.parameter || cid == k.self_parameter || cid == k.variadic_parameter {
-            let pspan = ts_node_span(c);
-            let ptext = node_text_trimmed(c, source);
-            let passing_mode = if cid == k.self_parameter {
-                ParameterPassingMode::Receiver
-            } else if cid == k.variadic_parameter {
-                ParameterPassingMode::VariadicArgs
-            } else if ptext.contains("&mut ") {
-                ParameterPassingMode::MutBorrow
-            } else if ptext.contains('&') {
-                ParameterPassingMode::RefBorrow
-            } else {
-                ParameterPassingMode::Value
-            };
-            let name = if cid == k.self_parameter {
-                first_child_of_kind_id(c, k.self_kw)
-                    .map(ts_node_slice)
-                    .unwrap_or_else(|| ts_node_slice(c))
-            } else if let Some(pat) = c.child_by_field_name("pattern") {
-                let raw = node_text_trimmed(pat, source);
-                let clean = raw.trim_start_matches("mut ").trim();
-                slice_sub(source, clean)
-            } else {
-                first_rust_ident_child(c, k)
-                    .map(ts_node_slice)
-                    .unwrap_or(SourceSlice::EMPTY)
-            };
-            let type_ref = c
-                .child_by_field_name("type")
-                .map(|t| alloc_type_ref(arena, t, k));
-            out.push(arena.alloc(
-                pspan,
-                NodePayload::ParameterDeclaration {
-                    name,
-                    modifiers: extract_rust_modifiers(c, source, k),
-                    passing_mode,
-                    type_ref,
-                    default_value: None,
-                    pattern: None,
-                    annotations: NodeRange::EMPTY,
-                },
-            ));
+            out.push(lower_single_rust_parameter(arena, c, source, k));
         }
         if !cursor.goto_next_sibling() {
             break;
@@ -988,39 +998,40 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
             if cursor.goto_first_child() {
                 loop {
                     let c = cursor.node();
-                    if c.is_named() && !is_rust_comment(c.kind_id(), k) {
-                        if c.kind_id() == k.parameter {
-                            lower_rust_parameters(arena, pl, source, &mut param_ids);
-                            break;
+                    let cid = c.kind_id();
+                    if c.is_named() && !is_rust_comment(cid, k) {
+                        if cid == k.parameter {
+                            param_ids.push(lower_single_rust_parameter(arena, c, source, k));
+                        } else if cid == k.identifier || cid == k.mut_pattern {
+                            let (p_name, p_mods) = if cid == k.mut_pattern {
+                                let inner = first_rust_ident_child(c, k)
+                                    .map(ts_node_slice)
+                                    .unwrap_or_else(|| {
+                                        let raw_p = node_text_trimmed(c, source);
+                                        let rest = raw_p
+                                            .strip_prefix("mut")
+                                            .map(str::trim_start)
+                                            .unwrap_or(raw_p);
+                                        let off = ce_parser_sdk::subslice_offset(source, rest);
+                                        SourceSlice::new(off, off + rest.len())
+                                    });
+                                (inner, SyntaxModifiers::MUTABLE)
+                            } else {
+                                (ts_node_slice(c), SyntaxModifiers::NONE)
+                            };
+                            param_ids.push(arena.alloc(
+                                ts_node_span(c),
+                                NodePayload::ParameterDeclaration {
+                                    name: p_name,
+                                    modifiers: p_mods,
+                                    passing_mode: ParameterPassingMode::Value,
+                                    type_ref: None,
+                                    default_value: None,
+                                    pattern: None,
+                                    annotations: NodeRange::EMPTY,
+                                },
+                            ));
                         }
-                        let (p_name, p_mods) = if c.kind_id() == k.mut_pattern {
-                            let inner = first_rust_ident_child(c, k)
-                                .map(ts_node_slice)
-                                .unwrap_or_else(|| {
-                                    let raw_p = node_text_trimmed(c, source);
-                                    let rest = raw_p
-                                        .strip_prefix("mut")
-                                        .map(str::trim_start)
-                                        .unwrap_or(raw_p);
-                                    let off = ce_parser_sdk::subslice_offset(source, rest);
-                                    SourceSlice::new(off, off + rest.len())
-                                });
-                            (inner, SyntaxModifiers::MUTABLE)
-                        } else {
-                            (ts_node_slice(c), SyntaxModifiers::NONE)
-                        };
-                        param_ids.push(arena.alloc(
-                            ts_node_span(c),
-                            NodePayload::ParameterDeclaration {
-                                name: p_name,
-                                modifiers: p_mods,
-                                passing_mode: ParameterPassingMode::Value,
-                                type_ref: None,
-                                default_value: None,
-                                pattern: None,
-                                annotations: NodeRange::EMPTY,
-                            },
-                        ));
                     }
                     if !cursor.goto_next_sibling() {
                         break;
@@ -1513,4 +1524,44 @@ fn first_rust_ident_child<'a>(node: Node<'a>, k: &RustKinds) -> Option<Node<'a>>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closure_unit_tuple_pattern_does_not_emit_parameter() {
+        let src = r#"
+fn build(x: Result<(), ()>) {
+    let _ = x.map(|()| 1);
+    let _ = x.map(|a: (), mut b| b);
+}
+"#;
+        let (arena, root) = parse_rust_to_uast(src).expect("parse Rust");
+        let mut closure_params = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::LambdaExpression { parameters, .. } = &n.payload
+            {
+                let mut names = Vec::new();
+                for &pid in arena.children_of(*parameters) {
+                    if let Some(pn) = arena.get(pid)
+                        && let NodePayload::ParameterDeclaration { name, .. } = &pn.payload
+                    {
+                        names.push(arena.slice_trimmed(*name, src).to_owned());
+                    }
+                }
+                closure_params.push(names);
+            }
+            true
+        });
+        assert_eq!(closure_params.len(), 2);
+        assert!(
+            closure_params[0].is_empty(),
+            "unit tuple_pattern `|()|` must not emit ParameterDeclaration, got {:?}",
+            closure_params[0]
+        );
+        assert_eq!(closure_params[1], vec!["a", "b"]);
+    }
 }

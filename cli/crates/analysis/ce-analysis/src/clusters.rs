@@ -108,11 +108,11 @@ impl<'a> AnalysisService<'a> {
         manual_overrides: Option<&Value>,
     ) -> Result<WorkspaceClustersReport> {
         let started = Instant::now();
-        let (units, edges) = self.load_unit_graph()?;
+        let (raw_project_count, units, edges) = self.load_unit_graph()?;
         let n = units.len();
         if n == 0 {
             return Ok(WorkspaceClustersReport {
-                raw_project_count: 0,
+                raw_project_count,
                 coarsened_unit_count: 0,
                 resolution,
                 hub_threshold,
@@ -217,9 +217,14 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
-        // Separate pure shared libraries among standalones/hubs that are depended on by >=2 clusters.
+        // Separate pure shared libraries among standalones and library platform hubs.
         let mut shared_lib_indices: Vec<usize> = Vec::new();
         let mut kept_standalones: Vec<usize> = Vec::new();
+        for &h in &hub_indices {
+            if units[h].is_library {
+                shared_lib_indices.push(h);
+            }
+        }
         for idx in standalone_indices {
             if units[idx].is_library && !inbound_by_unit[idx].is_empty() {
                 shared_lib_indices.push(idx);
@@ -281,7 +286,9 @@ impl<'a> AnalysisService<'a> {
         };
 
         for &h in &hub_indices {
-            unit_to_cluster.insert(h, "platform-hubs".to_owned());
+            if !units[h].is_library {
+                unit_to_cluster.insert(h, "platform-hubs".to_owned());
+            }
         }
 
         // 4. Aggregate cross-cluster boundary edges.
@@ -325,7 +332,7 @@ impl<'a> AnalysisService<'a> {
         standalone_units.sort();
 
         Ok(WorkspaceClustersReport {
-            raw_project_count: n,
+            raw_project_count,
             coarsened_unit_count: n,
             resolution,
             hub_threshold,
@@ -346,7 +353,7 @@ impl<'a> AnalysisService<'a> {
         alpha: f64,
     ) -> Result<WorkspaceSliceReport> {
         let started = Instant::now();
-        let (units, edges) = self.load_unit_graph()?;
+        let (_, units, edges) = self.load_unit_graph()?;
         let n = units.len();
         let clamped_max = max_units.max(1);
         let clamped_alpha = alpha.clamp(0.1, 0.99);
@@ -452,7 +459,7 @@ impl<'a> AnalysisService<'a> {
         })
     }
 
-    fn load_unit_graph(&self) -> Result<(Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
+    fn load_unit_graph(&self) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
         let mut active_kinds: &[NodeKind] = PROJECT_ROLE_KINDS;
         let mut proj_res = self.store.query_projects_by_kinds(active_kinds)?;
         if proj_res.is_empty() {
@@ -460,7 +467,8 @@ impl<'a> AnalysisService<'a> {
             proj_res = self.store.query_projects_by_kinds(active_kinds)?;
         }
 
-        let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(proj_res.len());
+        let raw_project_count = proj_res.len();
+        let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(raw_project_count);
         let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
         for row in &proj_res.rows {
             if let Some((nid, unit)) = parse_cluster_unit_row(row) {
@@ -471,7 +479,7 @@ impl<'a> AnalysisService<'a> {
         }
 
         let edges = self.load_weighted_unit_edges(active_kinds, &units, &nid_to_idx)?;
-        Ok((units, edges))
+        Ok((raw_project_count, units, edges))
     }
 
     fn load_weighted_unit_edges(
@@ -707,10 +715,12 @@ fn resolve_seed_indices(units: &[ClusterUnitDto], seeds: &[String]) -> Vec<usize
 
 #[inline]
 fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
 }
 
 #[inline]
 fn round3(v: f64) -> f64 {
-    (v * 1000.0).round() / 1000.0
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
 }

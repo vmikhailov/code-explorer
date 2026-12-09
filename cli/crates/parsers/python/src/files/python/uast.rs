@@ -92,10 +92,11 @@ fn lower_stmt_into(
         && let Some(assign) = first_child_of_kind_id(node, k.assignment)
     {
         if in_class {
-            out.push(lower_class_field(arena, assign, source));
-            return;
-        }
-        if is_top_level
+            if assign.child_by_field_name("right").is_some() {
+                out.push(lower_class_field(arena, assign, source));
+                return;
+            }
+        } else if is_top_level
             && let Some(left) = assign.child_by_field_name("left")
             && left.kind_id() == k.identifier
         {
@@ -315,6 +316,7 @@ fn lower_class_definition(
 
     let mut mods = python_visibility_modifier(name_str);
     let mut base_ids = Vec::new();
+    let mut kwarg_ids = Vec::new();
 
     if let Some(supers) = node.child_by_field_name("superclasses") {
         let mut cursor = supers.walk();
@@ -365,7 +367,6 @@ fn lower_class_definition(
                         arg.child_by_field_name("value"),
                     )
                 {
-                    // Preserve `class Hero(SQLModel, table=True)` as a class annotation.
                     let val_id = convert_node(arena, val, source, false);
                     let arg_id = arena.alloc(
                         ts_node_span(arg),
@@ -374,14 +375,19 @@ fn lower_class_definition(
                             expression: Some(val_id),
                         },
                     );
-                    let args = arena.push_children(&[arg_id]);
-                    dec_ids.push(arena.alloc(
-                        ts_node_span(arg),
-                        NodePayload::Annotation {
-                            name: ts_node_slice(kn),
-                            arguments: args,
-                        },
-                    ));
+                    if node_text_trimmed(kn, source) == "table" {
+                        // Preserve `class Hero(SQLModel, table=True)` as a class annotation.
+                        let args = arena.push_children(&[arg_id]);
+                        dec_ids.push(arena.alloc(
+                            ts_node_span(arg),
+                            NodePayload::Annotation {
+                                name: ts_node_slice(kn),
+                                arguments: args,
+                            },
+                        ));
+                    } else {
+                        kwarg_ids.push(arg_id);
+                    }
                 }
                 if !cursor.goto_next_sibling() {
                     break;
@@ -405,7 +411,7 @@ fn lower_class_definition(
         }
     }
 
-    let mut member_ids = Vec::new();
+    let mut member_ids = kwarg_ids;
     if let Some(body) = node.child_by_field_name("body") {
         let mut cursor = body.walk();
         if cursor.goto_first_child() {
@@ -1308,12 +1314,36 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
     }
 
     if nid == k.subscript {
-        let object = node
-            .child_by_field_name("value")
-            .map(|o| convert_node(arena, o, source, false));
-        let index = node
-            .child_by_field_name("subscript")
-            .map(|i| convert_node(arena, i, source, false));
+        let val_node = node.child_by_field_name("value");
+        let val_id = val_node.map(|v| v.id());
+        let object = val_node.map(|o| convert_node(arena, o, source, false));
+        let mut idx_kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment && Some(c.id()) != val_id {
+                    idx_kids.push(convert_node(arena, c, source, false));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let index = if idx_kids.len() == 1 {
+            Some(idx_kids[0])
+        } else if !idx_kids.is_empty() {
+            let items = arena.push_children(&idx_kids);
+            Some(arena.alloc(
+                span,
+                NodePayload::SyntaxList {
+                    kind: SyntaxListKind::General,
+                    items,
+                },
+            ))
+        } else {
+            None
+        };
         return arena.alloc(span, NodePayload::IndexExpression { object, index });
     }
 
@@ -1530,5 +1560,53 @@ fn python_visibility_modifier(name: &str) -> SyntaxModifiers {
         SyntaxModifiers::PROTECTED
     } else {
         SyntaxModifiers::PUBLIC
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_dict_bare_annotations_class_kwargs_and_multi_subscripts() {
+        let src = r#"
+class Details(TypedDict, total=False):
+    wait: float
+    __tablename__ = "details"
+
+_MaybeLogger = Union[str, logging.Logger, None]
+_WaitGenerator = Callable[..., Generator[float, None, None]]
+"#;
+        let (arena, root) = parse_python_to_uast(src).expect("parse Python");
+        let mut members = Vec::new();
+        let mut annotations = Vec::new();
+        let mut null_lits = 0usize;
+        let mut bool_lits = 0usize;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::MemberDeclaration { name, .. } => {
+                        members.push(arena.slice_trimmed(*name, src).to_owned());
+                    }
+                    NodePayload::Annotation { name, .. } => {
+                        annotations.push(arena.slice_trimmed(*name, src).to_owned());
+                    }
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::Null,
+                        ..
+                    } => null_lits += 1,
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::Boolean,
+                        ..
+                    } => bool_lits += 1,
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert_eq!(members, vec!["__tablename__"]);
+        assert!(annotations.is_empty(), "total=False must not emit Annotation, got {annotations:?}");
+        assert_eq!(bool_lits, 1, "total=False must preserve False literal");
+        assert_eq!(null_lits, 3, "multi-arg subscripts must preserve all None literals");
     }
 }

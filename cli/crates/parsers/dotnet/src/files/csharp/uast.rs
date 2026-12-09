@@ -20,6 +20,15 @@ use super::kinds::kinds;
 
 static CSHARP_LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_c_sharp::LANGUAGE.into());
 
+ce_parser_sdk::define_node_kinds! {
+    struct ExtraCSharpKinds {
+        array_type => "array_type",
+    }
+}
+
+static EXTRA_CSHARP_KINDS: LazyLock<ExtraCSharpKinds> =
+    LazyLock::new(|| ExtraCSharpKinds::from_language(&CSHARP_LANGUAGE));
+
 /// Parses a C# source file into a canonical [`UastArena`].
 pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
     let tree = parse_tree(&CSHARP_LANGUAGE, source, "csharp")?;
@@ -1400,6 +1409,17 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         );
     }
 
+    if nid == EXTRA_CSHARP_KINDS.array_type {
+        return arena.alloc(
+            span,
+            NodePayload::TypeReference {
+                kind: TypeRefKind::Array,
+                name: ts_node_slice(node),
+                type_args: NodeRange::EMPTY,
+            },
+        );
+    }
+
     if nid == k.variable_declarator {
         let name_node = node
             .child_by_field_name("name")
@@ -1429,6 +1449,61 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                     }
                 }
             }
+        }
+
+        // Promote `Func<T> f = (...) => ...;` to FunctionDeclaration matching ce1.
+        let name_str = name.as_trimmed(source);
+        if !name_str.is_empty()
+            && !name_str.starts_with('{')
+            && !name_str.starts_with('[')
+            && let Some(lam) = node
+                .child_by_field_name("value")
+                .filter(|n| n.kind_id() == k.lambda_expression)
+                .or_else(|| first_child_of_kind_id(node, k.lambda_expression))
+        {
+            let mut is_async = false;
+            let mut param_ids = Vec::new();
+            let mut body = None;
+            let body_id = lam.child_by_field_name("body").map(|b| b.id());
+            let mut cursor = lam.walk();
+            if cursor.goto_first_child() {
+                loop {
+                    let c = cursor.node();
+                    if Some(c.id()) == body_id {
+                        body = Some(convert_file_node(arena, c, source));
+                    } else if c.kind_id() == k.modifier || !c.is_named() {
+                        if node_text_trimmed(c, source) == "async" {
+                            is_async = true;
+                        }
+                    } else if c.is_named() && c.kind_id() != k.comment {
+                        if c.kind_id() == k.parameter_list {
+                            lower_parameter_list(arena, c, source, &mut param_ids);
+                        } else {
+                            param_ids.push(convert_file_node(arena, c, source));
+                        }
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            if is_async {
+                var_mods.insert(SyntaxModifiers::ASYNC);
+            }
+            let parameters = arena.push_children(&param_ids);
+            return arena.alloc(
+                span,
+                NodePayload::FunctionDeclaration {
+                    kind: FunctionSyntaxKind::Function,
+                    name,
+                    receiver_type: SourceSlice::EMPTY,
+                    modifiers: var_mods,
+                    annotations: NodeRange::EMPTY,
+                    parameters,
+                    return_type: type_ref,
+                    body,
+                },
+            );
         }
 
         let mut kids = Vec::new();
@@ -1491,4 +1566,56 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
             items,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_csharp_node_kinds_resolve() {
+        let missing = EXTRA_CSHARP_KINDS.unresolved_fields();
+        assert!(
+            missing.is_empty(),
+            "unresolved extra C# node kinds: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn lambda_variable_promotes_to_function_and_array_type_hides_size_literals() {
+        let src = r#"
+class C {
+    void M() {
+        Func<int> cached = () => GetVal();
+        var buf = new byte[1024 * 1024];
+    }
+}
+"#;
+        let (arena, root) = parse_csharp_to_uast(src).expect("parse C#");
+        let mut has_promoted_fn = false;
+        let mut has_lambda = false;
+        let mut int_literals = 0usize;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::FunctionDeclaration { kind, name, .. }
+                        if *kind == FunctionSyntaxKind::Function
+                            && arena.slice_trimmed(*name, src) == "cached" =>
+                    {
+                        has_promoted_fn = true;
+                    }
+                    NodePayload::LambdaExpression { .. } => has_lambda = true,
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::Integer,
+                        ..
+                    } => int_literals += 1,
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert!(has_promoted_fn, "expected `cached` lambda var to promote to FunctionDeclaration");
+        assert!(!has_lambda, "promoted lambda var must not also emit a LambdaExpression");
+        assert_eq!(int_literals, 0, "array_type rank literals must not leak into UAST");
+    }
 }

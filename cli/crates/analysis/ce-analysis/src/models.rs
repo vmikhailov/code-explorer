@@ -301,6 +301,10 @@ pub struct TableLineageEntry {
     pub references_tables: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub referenced_by_tables: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub sub_kind: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub columns: String,
 }
 
 /// Output of `inspect_data_lineage`.

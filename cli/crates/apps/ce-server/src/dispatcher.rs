@@ -77,7 +77,13 @@ impl CodeExplorerDispatcher {
     fn handle_get_architecture_map(&self, args: &Value) -> CallToolResult {
         let project_filter = str_arg(args, "projectName");
         let raw_format = str_arg(args, "format");
-        let view_kind = ArchitectureViewKind::from_opt(str_arg(args, "view"));
+        let raw_view = str_arg(args, "view");
+        let norm_view = raw_view.map(|s| s.trim().to_ascii_lowercase());
+        let is_class_map = matches!(
+            norm_view.as_deref(),
+            Some("class-map" | "class_map" | "classes")
+        );
+        let view_kind = resolve_architecture_view_kind(norm_view.as_deref());
         let include_libraries = bool_arg(args, "includeLibraries", false);
 
         let (_, store) = match self.open_store(args) {
@@ -87,14 +93,55 @@ impl CodeExplorerDispatcher {
 
         let svc = AnalysisService::new(&store);
         if let Some(diag_fmt) = DiagramFormat::from_opt(raw_format) {
-            let diag_type = DiagramType::from_opt(str_arg(args, "view"));
-            return match svc.export_diagram(diag_fmt, diag_type, project_filter, include_libraries) {
+            if is_class_map {
+                return match svc.export_class_map_mermaid(project_filter) {
+                    Ok(dsl) => CallToolResult::text(dsl),
+                    Err(e) => CallToolResult::error(e.to_string()),
+                };
+            }
+            if diag_fmt == DiagramFormat::Mermaid {
+                match view_kind {
+                    ArchitectureViewKind::DatabaseMap => {
+                        return match svc.export_database_map_mermaid() {
+                            Ok(dsl) => CallToolResult::text(dsl),
+                            Err(e) => CallToolResult::error(e.to_string()),
+                        };
+                    }
+                    ArchitectureViewKind::Tiers => {
+                        return match svc.export_layers_mermaid(project_filter, include_libraries) {
+                            Ok(dsl) => CallToolResult::text(dsl),
+                            Err(e) => CallToolResult::error(e.to_string()),
+                        };
+                    }
+                    ArchitectureViewKind::ProjectMap => {
+                        return match svc.export_project_map_mermaid(project_filter) {
+                            Ok(dsl) => CallToolResult::text(dsl),
+                            Err(e) => CallToolResult::error(e.to_string()),
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            let diag_type = if view_kind == ArchitectureViewKind::Clusters {
+                DiagramType::BoundedContexts
+            } else {
+                DiagramType::from_opt(raw_view)
+            };
+            return match svc.export_diagram(diag_fmt, diag_type, project_filter, include_libraries)
+            {
                 Ok(dsl) => CallToolResult::text(dsl),
                 Err(e) => CallToolResult::error(e.to_string()),
             };
         }
 
         let fmt = parse_format(raw_format);
+        if is_class_map {
+            return match svc.build_class_map_view(project_filter) {
+                Ok(val) => format_analysis(&val, fmt),
+                Err(e) => CallToolResult::error(e.to_string()),
+            };
+        }
+
         if view_kind == ArchitectureViewKind::Overview && !include_libraries {
             return match svc.architecture_map(project_filter) {
                 Ok(report) => format_analysis(&report, fmt),
@@ -131,7 +178,7 @@ impl CodeExplorerDispatcher {
         };
         let kind_filter = str_arg(args, "symbolType");
         let project_filter = str_arg(args, "projectFilter");
-        let mode = str_arg(args, "mode");
+        let mode = str_arg(args, "matchMode").or_else(|| str_arg(args, "mode"));
         let limit = usize_arg(args, "limit", 50, 1, 500);
 
         let (_, store) = match self.open_store(args) {
@@ -171,6 +218,10 @@ impl CodeExplorerDispatcher {
         let Some(target) = str_arg(args, "target") else {
             return CallToolResult::error("Missing 'target' argument.");
         };
+        let effective_target = match str_arg(args, "methodName") {
+            Some(method) if !target.contains('.') => format!("{target}.{method}"),
+            _ => target.to_owned(),
+        };
         let include_tests = bool_arg(args, "includeTests", false);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
@@ -180,7 +231,7 @@ impl CodeExplorerDispatcher {
         };
 
         let svc = AnalysisService::new(&store);
-        match svc.callers(target, include_tests, limit) {
+        match svc.callers(&effective_target, include_tests, limit) {
             Ok(report) => format_analysis(&report, OutputFormat::Yaml),
             Err(e) => CallToolResult::error(e.to_string()),
         }
@@ -657,6 +708,11 @@ impl CodeExplorerDispatcher {
                     .collect()
             })
             .unwrap_or_default();
+        let resolution = args
+            .get("resolution")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.1, 5.0);
         let hub_threshold = args
             .get("hubThreshold")
             .and_then(Value::as_f64)
@@ -672,6 +728,7 @@ impl CodeExplorerDispatcher {
             Some(&paths.root),
             cluster_name,
             &seeds,
+            resolution,
             hub_threshold,
             max_units,
         )
@@ -1077,4 +1134,15 @@ fn collect_task_guardrails(
         });
     }
     out
+}
+
+fn resolve_architecture_view_kind(norm_view: Option<&str>) -> ArchitectureViewKind {
+    match norm_view {
+        Some("bounded-context" | "bounded_context" | "contexts") => {
+            ArchitectureViewKind::BoundedContexts
+        }
+        Some("services" | "service") => ArchitectureViewKind::ServiceFlow,
+        Some("database" | "db") => ArchitectureViewKind::DatabaseMap,
+        other => ArchitectureViewKind::from_opt(other),
+    }
 }

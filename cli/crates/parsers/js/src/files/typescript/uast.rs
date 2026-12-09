@@ -623,9 +623,13 @@ fn lower_member_decl(
         .child_by_field_name("type")
         .or_else(|| first_child_of_kind_id(node, k.type_annotation))
         .map(|t| alloc_type_ref(arena, t, k));
-    let initializer = node
-        .child_by_field_name("value")
-        .map(|v| convert_node(arena, v, source, k));
+    let initializer = node.child_by_field_name("value").map(|v| {
+        if k.is_function_expr(v.kind_id()) {
+            lower_function_expr(arena, v, source, k, name)
+        } else {
+            convert_node(arena, v, source, k)
+        }
+    });
     let annotations = arena.push_children(&annotations_vec);
     arena.alloc(
         span,
@@ -727,7 +731,28 @@ fn lower_variable_declarator(
         .child_by_field_name("type")
         .or_else(|| first_child_of_kind_id(node, k.type_annotation))
         .map(|t| alloc_type_ref(arena, t, k));
-    let initializer = value_node.map(|v| convert_node(arena, v, source, k));
+    let mut pattern_defaults = Vec::new();
+    if let Some(nn) = name_node
+        && (is_kind(nn.kind_id(), k.object_pattern) || is_kind(nn.kind_id(), k.array_pattern))
+    {
+        collect_pattern_default_exprs(arena, nn, source, k, &mut pattern_defaults);
+    }
+    let raw_init = value_node.map(|v| convert_node(arena, v, source, k));
+    let initializer = if pattern_defaults.is_empty() {
+        raw_init
+    } else {
+        if let Some(init_id) = raw_init {
+            pattern_defaults.push(init_id);
+        }
+        let items = arena.push_children(&pattern_defaults);
+        Some(arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
+            },
+        ))
+    };
     arena.alloc(
         span,
         NodePayload::VariableDeclaration {
@@ -738,6 +763,45 @@ fn lower_variable_declarator(
             initializer,
         },
     )
+}
+
+fn collect_pattern_default_exprs(
+    arena: &mut UastArena,
+    node: Node<'_>,
+    source: &str,
+    k: &TsKinds,
+    out: &mut Vec<NodeId>,
+) {
+    let nid = node.kind_id();
+    if is_kind(nid, k.assignment_pattern) || is_kind(nid, k.object_assignment_pattern) {
+        if let Some(left) = node.child_by_field_name("left") {
+            collect_pattern_default_exprs(arena, left, source, k, out);
+        }
+        if let Some(right) = node.child_by_field_name("right") {
+            out.push(convert_node(arena, right, source, k));
+        }
+        return;
+    }
+    if is_kind(nid, k.pair_pattern) {
+        if let Some(val) = node.child_by_field_name("value") {
+            collect_pattern_default_exprs(arena, val, source, k, out);
+        }
+        return;
+    }
+    if is_kind(nid, k.object_pattern) || is_kind(nid, k.array_pattern) {
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && !is_kind(c.kind_id(), k.comment) {
+                    collect_pattern_default_exprs(arena, c, source, k, out);
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn lower_parameter_list(
@@ -1107,6 +1171,26 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
         return lower_variable_declarator(arena, node, source, k, false, SyntaxModifiers::NONE);
     }
 
+    if is_kind(nid, k.formal_parameters) {
+        let mut param_ids = Vec::new();
+        lower_parameter_list(arena, node, source, k, &mut param_ids);
+        let items = arena.push_children(&param_ids);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::Parameters,
+                items,
+            },
+        );
+    }
+
+    if is_kind(nid, k.required_parameter)
+        || is_kind(nid, k.optional_parameter)
+        || is_kind(nid, k.rest_parameter)
+    {
+        return lower_parameter(arena, node, source, k, Vec::new());
+    }
+
     if is_kind(nid, k.decorator) {
         return lower_decorator(arena, node, source, k);
     }
@@ -1401,30 +1485,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
     }
 
     if k.is_function_expr(nid) {
-        let is_async = has_async_keyword(node, source);
-        let name = node
-            .child_by_field_name("name")
-            .map(ts_node_slice)
-            .unwrap_or(SourceSlice::EMPTY);
-        let mut param_ids = Vec::new();
-        if let Some(params_node) = node.child_by_field_name("parameters") {
-            lower_parameter_list(arena, params_node, source, k, &mut param_ids);
-        } else if let Some(single_param) = node.child_by_field_name("parameter") {
-            param_ids.push(lower_parameter(arena, single_param, source, k, Vec::new()));
-        }
-        let body = node
-            .child_by_field_name("body")
-            .map(|b| convert_node(arena, b, source, k));
-        let parameters = arena.push_children(&param_ids);
-        return arena.alloc(
-            span,
-            NodePayload::LambdaExpression {
-                name,
-                is_async,
-                parameters,
-                body,
-            },
-        );
+        return lower_function_expr(arena, node, source, k, SourceSlice::EMPTY);
     }
 
     if is_kind(nid, k.assignment_expression) || is_kind(nid, k.augmented_assignment_expression) {
@@ -1432,12 +1493,19 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
             .child_by_field_name("operator")
             .map(ts_node_slice)
             .unwrap_or(SourceSlice::EMPTY);
-        let left = node
-            .child_by_field_name("left")
-            .map(|c| convert_node(arena, c, source, k));
-        let right = node
-            .child_by_field_name("right")
-            .map(|c| convert_node(arena, c, source, k));
+        let left_node = node.child_by_field_name("left");
+        let fallback_name = left_node
+            .filter(|l| l.end_byte().saturating_sub(l.start_byte()) <= 128)
+            .map(ts_node_slice)
+            .unwrap_or(SourceSlice::EMPTY);
+        let left = left_node.map(|c| convert_node(arena, c, source, k));
+        let right = node.child_by_field_name("right").map(|c| {
+            if k.is_function_expr(c.kind_id()) {
+                lower_function_expr(arena, c, source, k, fallback_name)
+            } else {
+                convert_node(arena, c, source, k)
+            }
+        });
         return arena.alloc(
             span,
             NodePayload::AssignmentExpression {
@@ -1608,13 +1676,18 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
     }
 
     if is_kind(nid, k.pair) {
-        let key = node
-            .child_by_field_name("key")
-            .map(ts_node_slice)
+        let key_node = node.child_by_field_name("key");
+        let key = key_node.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
+        let fn_key_name = key_node
+            .map(|kn| unquoted_slice(kn, source, k))
             .unwrap_or(SourceSlice::EMPTY);
-        let value = node
-            .child_by_field_name("value")
-            .map(|v| convert_node(arena, v, source, k));
+        let value = node.child_by_field_name("value").map(|v| {
+            if k.is_function_expr(v.kind_id()) {
+                lower_function_expr(arena, v, source, k, fn_key_name)
+            } else {
+                convert_node(arena, v, source, k)
+            }
+        });
         return arena.alloc(span, NodePayload::KeyValueExpression { key, value });
     }
 
@@ -1879,6 +1952,55 @@ fn lower_jsx_element(
     )
 }
 
+fn lower_function_expr(
+    arena: &mut UastArena,
+    node: Node<'_>,
+    source: &str,
+    k: &TsKinds,
+    fallback_name: SourceSlice,
+) -> NodeId {
+    let span = ts_node_span(node);
+    let is_async = has_async_keyword(node, source);
+    let name = node
+        .child_by_field_name("name")
+        .map(ts_node_slice)
+        .unwrap_or(fallback_name);
+    let mut param_ids = Vec::new();
+    if let Some(params_node) = node.child_by_field_name("parameters") {
+        lower_parameter_list(arena, params_node, source, k, &mut param_ids);
+    } else if let Some(single_param) = node.child_by_field_name("parameter") {
+        param_ids.push(lower_parameter(arena, single_param, source, k, Vec::new()));
+    }
+    let body = node
+        .child_by_field_name("body")
+        .map(|b| convert_node(arena, b, source, k));
+    let parameters = arena.push_children(&param_ids);
+    arena.alloc(
+        span,
+        NodePayload::LambdaExpression {
+            name,
+            is_async,
+            parameters,
+            body,
+        },
+    )
+}
+
+fn unquoted_slice(node: Node<'_>, source: &str, k: &TsKinds) -> SourceSlice {
+    let raw = ts_node_slice(node);
+    if is_kind(node.kind_id(), k.string) {
+        let s = raw.as_str(source);
+        if s.len() >= 2
+            && ((s.starts_with('\'') && s.ends_with('\''))
+                || (s.starts_with('"') && s.ends_with('"'))
+                || (s.starts_with('`') && s.ends_with('`')))
+        {
+            return SourceSlice::new(node.start_byte() + 1, node.end_byte() - 1);
+        }
+    }
+    raw
+}
+
 fn first_ident_child<'a>(node: Node<'a>, k: &TsKinds) -> Option<Node<'a>> {
     let mut cursor = node.walk();
     if cursor.goto_first_child() {
@@ -1902,4 +2024,149 @@ fn first_ident_child<'a>(node: Node<'a>, k: &TsKinds) -> Option<Node<'a>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_initialized_from_identifier_emits_single_variable_decl() {
+        let src = "const f = config => {\n  let result = config;\n  return result;\n};\n";
+        let (arena, _root) = parse_ts_to_uast("eslint.config.mjs", src).expect("parse ok");
+        let var_names: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::VariableDeclaration { name, .. } => Some(name.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(var_names, vec!["result"]);
+    }
+
+    #[test]
+    fn function_signature_overload_lowers_params_without_leaking_object_type_members() {
+        let src = r#"
+export function expectsql(
+  query: string,
+  assertions: {
+    query: Record<string, string>;
+    bind: Record<string, unknown>;
+  },
+): void;
+export function expectsql(query: string, assertions: unknown): void {}
+"#;
+        let (arena, _root) = parse_ts_to_uast("support.ts", src).expect("parse ok");
+        let members: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::MemberDeclaration { name, .. } => Some(name.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            members.is_empty(),
+            "overload parameter object_type must not leak top-level MemberDeclaration, got {members:?}"
+        );
+        let params: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::ParameterDeclaration { name, .. } => Some(name.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(params, vec!["query", "assertions", "query", "assertions"]);
+    }
+
+    #[test]
+    fn destructuring_default_values_preserve_calls_lambdas_and_literals_without_pair_key_leak() {
+        let src = r#"
+const {
+  exit = code => process.exit(code),
+  hours = '00',
+  '@babel/eslint-parser': babelExtensions = [],
+} = options;
+"#;
+        let (arena, _root) = parse_ts_to_uast("grace.ts", src).expect("parse ok");
+        let calls: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::CallExpression { method, .. } => Some(method.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, vec!["exit"]);
+
+        let string_lits: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::LiteralExpression {
+                    kind: LiteralSyntaxKind::String,
+                    value,
+                } => Some(value.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(string_lits, vec!["'00'"]);
+    }
+
+    #[test]
+    fn named_lambdas_propagate_for_pairs_assignments_prototypes_and_class_fields() {
+        let src = r#"
+exports.default = function (a) { return a; };
+module.exports = (b) => b;
+Comment.prototype.getItem = function () { return 1; };
+MapView.prototype[sym] = function inspect(d) { return d; };
+const mig = {
+  up: async params => params,
+  'on-down': () => {},
+};
+class Service {
+  load = (id) => id;
+}
+"#;
+        let (arena, _root) = parse_ts_to_uast("handlers.js", src).expect("parse ok");
+        let lambda_names: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::LambdaExpression { name, .. } => Some(name.as_trimmed(src)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lambda_names,
+            vec![
+                "exports.default",
+                "module.exports",
+                "Comment.prototype.getItem",
+                "inspect",
+                "up",
+                "on-down",
+                "load",
+            ]
+        );
+    }
+
+    #[test]
+    fn construct_type_lowers_rest_parameter() {
+        let src = "export type DialectClass = new (...args: any[]) => AbstractDialect;\n";
+        let (arena, _root) = parse_ts_to_uast("config.ts", src).expect("parse ok");
+        let params: Vec<(&str, ParameterPassingMode)> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::ParameterDeclaration {
+                    name, passing_mode, ..
+                } => Some((name.as_trimmed(src), *passing_mode)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(params, vec![("args", ParameterPassingMode::VariadicArgs)]);
+    }
 }

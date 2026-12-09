@@ -291,6 +291,7 @@ impl<'a> Extractor<'a> {
                     parent,
                     enclosing_type,
                     enclosing_is_test,
+                    depth,
                 );
             }
             NodePayload::VariableDeclaration {
@@ -443,7 +444,7 @@ impl<'a> Extractor<'a> {
             RelationshipKind::Contains
         };
         self.push_edge(parent, type_local, rel, EdgeData::None);
-        self.record_decorators(annotations, type_local, parent, name, true);
+        self.record_decorators(annotations, type_local, parent, name, true, is_test, depth);
 
         let profile = self.semantics.semantic_profile();
         let mut base_names = Vec::new();
@@ -604,7 +605,7 @@ impl<'a> Extractor<'a> {
             RelationshipKind::HasMethod
         };
         self.push_edge(parent, fn_local, rel, EdgeData::None);
-        self.record_decorators(annotations, fn_local, parent, name, false);
+        self.record_decorators(annotations, fn_local, parent, name, false, is_test, depth);
 
         if let Some(rt) = ret_str {
             let short = strip_generics(&rt);
@@ -743,6 +744,7 @@ impl<'a> Extractor<'a> {
         parent: LocalNodeIdx,
         enclosing_type: Option<&str>,
         enclosing_is_test: bool,
+        depth: usize,
     ) {
         let name = self.arena.slice_trimmed(name_slice, self.source);
         if name.is_empty() {
@@ -787,6 +789,7 @@ impl<'a> Extractor<'a> {
                             parent,
                             enclosing_type,
                             enclosing_is_test,
+                            depth + 1,
                         );
                     }
                 }
@@ -845,7 +848,15 @@ impl<'a> Extractor<'a> {
             .with_file_path(self.rel_path),
         );
         self.push_edge(parent, m_local, RelationshipKind::HasMember, EdgeData::None);
-        self.record_decorators(annotations, m_local, parent, name, false);
+        self.record_decorators(
+            annotations,
+            m_local,
+            parent,
+            name,
+            false,
+            enclosing_is_test,
+            depth,
+        );
 
         if let Some(raw_dt) = dt {
             self.out.semantics.member_types.push(CachedMemberTypeSite {
@@ -871,6 +882,10 @@ impl<'a> Extractor<'a> {
                     col: None,
                 });
             }
+        }
+
+        if let Some(init_id) = initializer {
+            self.visit_expr(init_id, parent, enclosing_is_test, depth + 1);
         }
     }
 
@@ -1029,6 +1044,41 @@ impl<'a> Extractor<'a> {
                     enclosing_is_test,
                     depth + 1,
                 );
+            }
+            NodePayload::LambdaExpression {
+                name,
+                is_async,
+                parameters,
+                body,
+            } => {
+                if !self.arena.slice_trimmed(*name, self.source).is_empty() {
+                    let mods = if *is_async {
+                        SyntaxModifiers::ASYNC
+                    } else {
+                        SyntaxModifiers::NONE
+                    };
+                    self.extract_function(
+                        span,
+                        FunctionSyntaxKind::Function,
+                        *name,
+                        ce_uast::SourceSlice::EMPTY,
+                        mods,
+                        NodeRange::EMPTY,
+                        *parameters,
+                        None,
+                        *body,
+                        enclosing,
+                        None,
+                        enclosing_is_test,
+                        depth + 1,
+                    );
+                } else {
+                    let mut kids = Vec::new();
+                    self.arena.visit_direct_children(nid, |c| kids.push(c));
+                    for c in kids {
+                        self.visit_expr(c, enclosing, enclosing_is_test, depth + 1);
+                    }
+                }
             }
             NodePayload::VariableDeclaration {
                 name,
@@ -1361,6 +1411,7 @@ impl<'a> Extractor<'a> {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_decorators(
         &mut self,
         range: NodeRange,
@@ -1368,7 +1419,10 @@ impl<'a> Extractor<'a> {
         owner: LocalNodeIdx,
         target_name: &str,
         is_type_level: bool,
+        enclosing_is_test: bool,
+        depth: usize,
     ) {
+        let arg_enclosing = if is_type_level { target } else { owner };
         for &aid in self.arena.children_of(range) {
             let Some(an) = self.arena.get(aid) else {
                 continue;
@@ -1379,16 +1433,20 @@ impl<'a> Extractor<'a> {
                     continue;
                 }
                 let mut args = Vec::new();
-                for &arg_id in self.arena.children_of(*arguments).iter().take(MAX_CALL_ARGS) {
+                let arg_ids: Vec<NodeId> = self.arena.children_of(*arguments).to_vec();
+                for (idx, arg_id) in arg_ids.into_iter().enumerate() {
                     let expr_id = match self.arena.get(arg_id).map(|n| &n.payload) {
                         Some(NodePayload::Argument { expression: Some(e), .. }) => *e,
                         _ => arg_id,
                     };
-                    args.push(CachedArg {
-                        raw: self.node_preview(expr_id),
-                        string_value: self.eval_string_literal(expr_id),
-                        is_numeric: self.is_numeric_literal(expr_id),
-                    });
+                    if idx < MAX_CALL_ARGS {
+                        args.push(CachedArg {
+                            raw: self.node_preview(expr_id),
+                            string_value: self.eval_string_literal(expr_id),
+                            is_numeric: self.is_numeric_literal(expr_id),
+                        });
+                    }
+                    self.visit_expr(expr_id, arg_enclosing, enclosing_is_test, depth + 1);
                 }
                 self.out.semantics.decorators.push(CachedDecoratorSite {
                     target,
@@ -1738,5 +1796,175 @@ fn truncate(s: &str, max_bytes: usize) -> String {
         s.to_owned()
     } else {
         s[..s.floor_char_boundary(max_bytes)].to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_ontology::NodeData;
+    use ce_parser_sdk::ParserId;
+    use ce_uast::{SourceSlice, TextSpan};
+
+    struct TestSemantics;
+    impl LanguageSemantics for TestSemantics {
+        fn parser_id(&self) -> ParserId {
+            ParserId("test")
+        }
+    }
+
+    fn slice_of(src: &str, needle: &str) -> SourceSlice {
+        let start = src.find(needle).expect("needle present");
+        SourceSlice::new(start, start + needle.len())
+    }
+
+    #[test]
+    fn extracts_named_lambdas_field_initializers_and_decorator_methods() {
+        let src = "class S { load = () => run(); @Attr({ validator() {} }) f = 1; } exports.default = () => {};";
+        let mut arena = UastArena::with_capacity(32);
+        let span = TextSpan::default();
+
+        // 1. Named lambda inside class field initializer: `load = () => run()`
+        let call_run = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Function,
+                semantics: ce_uast::CallValueSemantics::None,
+                callee: None,
+                receiver: SourceSlice::EMPTY,
+                method: slice_of(src, "run"),
+                arguments: NodeRange::EMPTY,
+            },
+        );
+        let load_lambda = arena.alloc(
+            span,
+            NodePayload::LambdaExpression {
+                name: slice_of(src, "load"),
+                is_async: false,
+                parameters: NodeRange::EMPTY,
+                body: Some(call_run),
+            },
+        );
+        let field_load = arena.alloc(
+            span,
+            NodePayload::MemberDeclaration {
+                kind: MemberSyntaxKind::Field,
+                name: slice_of(src, "load"),
+                modifiers: SyntaxModifiers::NONE,
+                type_ref: None,
+                initializer: Some(load_lambda),
+                annotations: NodeRange::EMPTY,
+            },
+        );
+
+        // 2. Method inside decorator argument on a field: `@Attr({ validator() {} }) f = 1;`
+        let validator_fn = arena.alloc(
+            span,
+            NodePayload::FunctionDeclaration {
+                kind: FunctionSyntaxKind::Method,
+                name: slice_of(src, "validator"),
+                receiver_type: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::NONE,
+                annotations: NodeRange::EMPTY,
+                parameters: NodeRange::EMPTY,
+                return_type: None,
+                body: None,
+            },
+        );
+        let dec_obj_elems = arena.push_children(&[validator_fn]);
+        let dec_obj = arena.alloc(
+            span,
+            NodePayload::CollectionExpression {
+                kind: ce_uast::CollectionSyntaxKind::Object,
+                elements: dec_obj_elems,
+            },
+        );
+        let dec_arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(dec_obj),
+            },
+        );
+        let dec_args = arena.push_children(&[dec_arg]);
+        let dec = arena.alloc(
+            span,
+            NodePayload::Annotation {
+                name: slice_of(src, "Attr"),
+                arguments: dec_args,
+            },
+        );
+        let field_anns = arena.push_children(&[dec]);
+        let field_f = arena.alloc(
+            span,
+            NodePayload::MemberDeclaration {
+                kind: MemberSyntaxKind::Field,
+                name: slice_of(src, "f"),
+                modifiers: SyntaxModifiers::NONE,
+                type_ref: None,
+                initializer: None,
+                annotations: field_anns,
+            },
+        );
+        let members = arena.push_children(&[field_load, field_f]);
+        let cls = arena.alloc(
+            span,
+            NodePayload::TypeDeclaration {
+                kind: TypeSyntaxKind::Class,
+                name: slice_of(src, "S"),
+                modifiers: SyntaxModifiers::NONE,
+                annotations: NodeRange::EMPTY,
+                base_types: NodeRange::EMPTY,
+                members,
+            },
+        );
+
+        // 3. Top-level named lambda: `exports.default = () => {}`
+        let export_lambda = arena.alloc(
+            span,
+            NodePayload::LambdaExpression {
+                name: slice_of(src, "exports.default"),
+                is_async: true,
+                parameters: NodeRange::EMPTY,
+                body: None,
+            },
+        );
+        let doc_kids = arena.push_children(&[cls, export_lambda]);
+        let root = arena.alloc(span, NodePayload::Document { children: doc_kids });
+        arena.root = Some(root);
+
+        let sem = TestSemantics;
+        let payload = extract_layer3_from_uast(
+            &arena,
+            root,
+            &Layer3ExtractInput {
+                rel_path: "sample.src",
+                source: src,
+                language: "generic",
+                project_name: None,
+                is_test: false,
+                runtime_family: 1,
+            },
+            &sem,
+        );
+
+        let fn_names: Vec<&str> = payload
+            .nodes
+            .iter()
+            .filter_map(|n| matches!(n.data, NodeData::Function(_)).then_some(n.name.as_str()))
+            .collect();
+        assert!(fn_names.contains(&"load"), "missing field lambda: {fn_names:?}");
+        assert!(fn_names.contains(&"validator"), "missing decorator method: {fn_names:?}");
+        assert!(
+            fn_names.contains(&"exports.default"),
+            "missing assignment lambda: {fn_names:?}"
+        );
+        assert!(
+            payload
+                .unresolved_refs
+                .iter()
+                .any(|r| r.target_name == "run" && r.kind == RelationshipKind::Calls),
+            "missing call inside field initializer lambda"
+        );
     }
 }

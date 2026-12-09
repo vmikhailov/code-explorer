@@ -1,12 +1,15 @@
 //! Database table data lineage analysis (`inspect_data_lineage`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ce_ontology::RelationshipKind;
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde_json::Value;
 
 use crate::error::Result;
-use crate::helpers::{format_location, is_test_location, normalize_slashes};
+use crate::helpers::{
+    build_cypher_in_list, format_location, is_test_location, normalize_slashes,
+};
 use crate::models::{DataLineageReport, LineageQueryEntry, TableLineageEntry};
 use crate::service::{val_i64, val_str, AnalysisService};
 
@@ -177,6 +180,8 @@ impl<'a> AnalysisService<'a> {
             .collect();
         table_names.sort();
 
+        let table_meta = self.load_table_schema_meta(&table_names);
+
         let mut tables = Vec::with_capacity(table_names.len());
         for tbl in table_names {
             let (writers_count, writers) =
@@ -199,6 +204,11 @@ impl<'a> AnalysisService<'a> {
                 }
             }
 
+            let (sub_kind, columns) = table_meta
+                .get(&tbl)
+                .cloned()
+                .unwrap_or_default();
+
             tables.push(TableLineageEntry {
                 table_name: tbl.clone(),
                 entities: entities_by_tbl
@@ -220,6 +230,8 @@ impl<'a> AnalysisService<'a> {
                     .remove(&tbl)
                     .map(|s| s.into_iter().collect())
                     .unwrap_or_default(),
+                sub_kind,
+                columns,
             });
         }
 
@@ -317,6 +329,42 @@ impl<'a> AnalysisService<'a> {
             }
         }
         Ok(())
+    }
+
+    fn load_table_schema_meta(
+        &self,
+        table_names: &[String],
+    ) -> FxHashMap<String, (String, String)> {
+        let mut out = FxHashMap::default();
+        if table_names.is_empty() {
+            return out;
+        }
+        let in_list = build_cypher_in_list(table_names.iter().map(String::as_str));
+        let q = format!(
+            "MATCH (t:Table) WHERE t.name IN [{in_list}] \
+             RETURN t.name, coalesce(t.sub_kind, ''), t.columns"
+        );
+        let Ok(res) = self.store.execute_cypher(&q, &BTreeMap::new()) else {
+            return out;
+        };
+        for row in &res.rows {
+            let name = val_str(&row[0]);
+            if name.is_empty() {
+                continue;
+            }
+            let sub_kind = val_str(&row[1]).to_owned();
+            let columns = match row.get(2) {
+                Some(Value::String(s)) => s.clone(),
+                Some(v @ (Value::Array(_) | Value::Object(_))) => {
+                    serde_json::to_string(v).unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            if !sub_kind.is_empty() || !columns.is_empty() {
+                out.entry(name.to_owned()).or_insert((sub_kind, columns));
+            }
+        }
+        out
     }
 }
 

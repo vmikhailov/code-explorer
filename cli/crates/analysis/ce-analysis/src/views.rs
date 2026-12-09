@@ -9,8 +9,9 @@ use ce_ontology::{ArchitectureViewKind, DiagramFormat, DiagramType};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::clusters::{ClusterBoundaryEdgeDto, WorkspaceClusterDto};
+use crate::clusters::{ClusterBoundaryEdgeDto, PlatformHubDto, WorkspaceClusterDto};
 use crate::error::Result;
+use crate::helpers::normalize_slashes;
 use crate::models::{ArchitectureMapReport, ProjectArchitectureEntry, TableLineageEntry};
 use crate::service::AnalysisService;
 
@@ -85,14 +86,76 @@ struct DomainMapViewDto {
     view: &'static str,
     bounded_contexts: Vec<WorkspaceClusterDto>,
     shared_libraries: Option<WorkspaceClusterDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    platform_hubs: Vec<PlatformHubDto>,
     context_links: Vec<ClusterBoundaryEdgeDto>,
     cqrs_messages: Vec<CqrsMessageItemDto>,
+}
+
+#[derive(Serialize)]
+struct ProjectMapModuleDto {
+    module: String,
+    file_count: usize,
+    types: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ProjectMapEdgeDto {
+    from: String,
+    to: String,
+    relationship: String,
+}
+
+#[derive(Serialize)]
+struct ProjectMapViewDto<'a> {
+    view: &'static str,
+    scope: &'a str,
+    module_count: usize,
+    modules: Vec<ProjectMapModuleDto>,
+    entry_points: Vec<String>,
+    edges: Vec<ProjectMapEdgeDto>,
+    component_count: usize,
+    components: Vec<ComponentItemDto>,
+}
+
+#[derive(Serialize)]
+struct ClassMapItemDto {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sub_kind: String,
+    project: String,
+    file_path: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    implements: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inherits_from: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ClassMapViewDto<'a> {
+    view: &'static str,
+    scope: &'a str,
+    class_count: usize,
+    classes: Vec<ClassMapItemDto>,
+    edges: Vec<ProjectMapEdgeDto>,
+}
+
+#[derive(Serialize)]
+struct DatabaseNodeDto {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    engine: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    db_type: String,
 }
 
 #[derive(Serialize)]
 struct DbMappingDto {
     workload: String,
     target: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    target_kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     sensitivity: String,
 }
 
@@ -105,6 +168,7 @@ struct SharedDbTargetDto {
 #[derive(Serialize)]
 struct DatabaseMapViewDto {
     view: &'static str,
+    databases: Vec<DatabaseNodeDto>,
     mappings: Vec<DbMappingDto>,
     shared_databases_and_tables: Vec<SharedDbTargetDto>,
 }
@@ -132,9 +196,10 @@ impl<'a> AnalysisService<'a> {
                 let base = self.architecture_map(project_filter)?;
                 project_base_view(view, &base, include_libraries)
             }
-            ArchitectureViewKind::Component | ArchitectureViewKind::ProjectMap => {
+            ArchitectureViewKind::Component => {
                 self.build_component_or_project_map_view(view, project_filter)
             }
+            ArchitectureViewKind::ProjectMap => self.build_project_map_view(project_filter),
             ArchitectureViewKind::Clusters => {
                 let report = self.partition_workspace_clusters(project_filter, 1.0, 0.15, None)?;
                 Ok(serde_json::to_value(report)?)
@@ -226,27 +291,302 @@ impl<'a> AnalysisService<'a> {
             view: view.as_str(),
             bounded_contexts: clusters.clusters,
             shared_libraries: clusters.shared_libraries,
+            platform_hubs: clusters.platform_hubs,
             context_links: clusters.boundary_edges,
             cqrs_messages,
         };
         Ok(serde_json::to_value(dto)?)
     }
 
-    fn build_database_map_view(&self) -> Result<Value> {
-        let q = "MATCH (w)-[:USES_DB|OWNS]->(d) WHERE (d:Database OR d:Table) \
-                 RETURN w.name, labels(w), d.name, labels(d), d.sensitivity LIMIT 500";
+    fn build_project_map_view(&self, scope: Option<&str>) -> Result<Value> {
+        let components = self.load_scoped_components(scope)?;
+        let (modules, type_names) = group_components_into_modules(&components);
+        let entry_points = self.load_scoped_entry_points(scope);
+        let edges = self.load_type_edges(&type_names);
+        let dto = ProjectMapViewDto {
+            view: ArchitectureViewKind::ProjectMap.as_str(),
+            scope: scope.unwrap_or("all"),
+            module_count: modules.len(),
+            modules,
+            entry_points,
+            edges,
+            component_count: components.len(),
+            components,
+        };
+        Ok(serde_json::to_value(dto)?)
+    }
+
+    /// Projects non-test classes/types and their inheritance, implementation, and call edges.
+    pub fn build_class_map_view(&self, scope: Option<&str>) -> Result<Value> {
+        let (classes, edges) = self.collect_class_map_data(scope)?;
+        let dto = ClassMapViewDto {
+            view: "class-map",
+            scope: scope.unwrap_or("all"),
+            class_count: classes.len(),
+            classes,
+            edges,
+        };
+        Ok(serde_json::to_value(dto)?)
+    }
+
+    /// Exports a Mermaid `classDiagram` for the class-map viewpoint.
+    pub fn export_class_map_mermaid(&self, scope: Option<&str>) -> Result<String> {
+        let (classes, edges) = self.collect_class_map_data(scope)?;
+        let mut sb = String::from("classDiagram\n");
+        let mut known = BTreeSet::new();
+        for cls in classes.iter().take(120) {
+            let id = sanitize_id(&cls.name);
+            if known.insert(id.clone()) {
+                let _ = writeln!(sb, "  class {id}");
+            }
+        }
+        for edge in edges.iter().take(200) {
+            let from = sanitize_id(&edge.from);
+            let to = sanitize_id(&edge.to);
+            if known.contains(&from) && known.contains(&to) && from != to {
+                let arrow = class_diagram_arrow(&edge.relationship);
+                let _ = writeln!(sb, "  {from} {arrow} {to} : {}", edge.relationship);
+            }
+        }
+        Ok(sb)
+    }
+
+    /// Exports a Mermaid flowchart for the project-map viewpoint (modules, entry points, edges).
+    pub fn export_project_map_mermaid(&self, scope: Option<&str>) -> Result<String> {
+        let components = self.load_scoped_components(scope)?;
+        let (modules, type_names) = group_components_into_modules(&components);
+        let edges = self.load_type_edges(&type_names);
+        let mut sb = String::from("flowchart TD\n");
+        let mut known = BTreeSet::new();
+        for m in modules.iter().take(30) {
+            let mid = prefixed_id("mod_", &m.module);
+            let _ = writeln!(sb, "  subgraph {mid} [\"{}\"]", m.module);
+            for ty in m.types.iter().take(20) {
+                let tid = prefixed_id("ty_", ty);
+                if known.insert(tid.clone()) {
+                    let _ = writeln!(sb, "    {tid}[\"{ty}\"]");
+                }
+            }
+            sb.push_str("  end\n");
+        }
+        for edge in edges.iter().take(150) {
+            let from = prefixed_id("ty_", &edge.from);
+            let to = prefixed_id("ty_", &edge.to);
+            if known.contains(&from) && known.contains(&to) && from != to {
+                let _ = writeln!(sb, "  {from} -->|{}| {to}", edge.relationship);
+            }
+        }
+        Ok(sb)
+    }
+
+    /// Exports a Mermaid flowchart grouped by architectural layer (`layers` / `tiers`).
+    pub fn export_layers_mermaid(
+        &self,
+        project_filter: Option<&str>,
+        include_libraries: bool,
+    ) -> Result<String> {
+        let base = self.architecture_map(project_filter)?;
+        let projs: Vec<&ProjectArchitectureEntry> = base
+            .projects
+            .iter()
+            .filter(|p| include_libraries || !is_library_layer_or_path(p))
+            .collect();
+        let mut by_layer: BTreeMap<&str, Vec<&ProjectArchitectureEntry>> = BTreeMap::new();
+        for p in &projs {
+            by_layer.entry(p.layer.as_str()).or_default().push(p);
+        }
+        let mut sb = String::from("flowchart TD\n");
+        let mut known = BTreeSet::new();
+        for (layer, items) in by_layer {
+            let lid = prefixed_id("layer_", layer);
+            let _ = writeln!(sb, "  subgraph {lid} [\"{layer}\"]");
+            for p in items {
+                let pid = prefixed_id("proj_", &p.name);
+                known.insert(pid.clone());
+                let _ = writeln!(sb, "    {pid}[\"{} ({})\"]", p.name, p.language);
+            }
+            sb.push_str("  end\n");
+        }
+        append_mermaid_edges(&mut sb, &known, &projs);
+        Ok(sb)
+    }
+
+    /// Exports a Mermaid flowchart of workloads mapped to databases and owned tables.
+    pub fn export_database_map_mermaid(&self) -> Result<String> {
+        let (dbs, mappings, _) = self.collect_database_map_data();
+        let mut sb = String::from("flowchart LR\n");
+        let mut emitted = BTreeSet::new();
+        for db in &dbs {
+            let did = prefixed_id("db_", &db.name);
+            if emitted.insert(did.clone()) {
+                let _ = writeln!(sb, "  {did}[(\"{}\")]", db.name);
+            }
+        }
+        for m in &mappings {
+            let wid = prefixed_id("wk_", &m.workload);
+            let tid = prefixed_id("db_", &m.target);
+            if emitted.insert(wid.clone()) {
+                let _ = writeln!(sb, "  {wid}[\"{}\"]", m.workload);
+            }
+            if emitted.insert(tid.clone()) {
+                let _ = writeln!(sb, "  {tid}[(\"{}\")]", m.target);
+            }
+            let _ = writeln!(sb, "  {wid} --> {tid}");
+        }
+        Ok(sb)
+    }
+
+    fn load_scoped_components(&self, scope: Option<&str>) -> Result<Vec<ComponentItemDto>> {
+        let cypher = build_component_cypher(scope);
+        let res = self.store.execute_cypher(&cypher, &BTreeMap::new())?;
+        Ok(res
+            .rows
+            .iter()
+            .map(|r| ComponentItemDto {
+                name: row_str(r, 0).to_owned(),
+                project: row_str(r, 1).to_owned(),
+                file_path: normalize_slashes(row_str(r, 2)).into_owned(),
+            })
+            .collect())
+    }
+
+    fn load_scoped_entry_points(&self, scope: Option<&str>) -> Vec<String> {
+        let q = "MATCH (e) WHERE (e:Endpoint OR e:EntryPoint) \
+                 RETURN e.name, coalesce(e.file_path, e.path, '') LIMIT 200";
+        let needle = scope.map(|s| s.trim().to_ascii_lowercase());
+        let Ok(res) = self.store.execute_cypher(q, &BTreeMap::new()) else {
+            return Vec::new();
+        };
+        let mut out = BTreeSet::new();
+        for row in &res.rows {
+            let name = row_str(row, 0);
+            let path = row_str(row, 1);
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(ref f) = needle
+                && !f.is_empty()
+                && !path.to_ascii_lowercase().contains(f)
+                && !name.to_ascii_lowercase().contains(f)
+            {
+                continue;
+            }
+            out.insert(name.to_owned());
+        }
+        out.into_iter().collect()
+    }
+
+    fn load_type_edges(&self, allowed_types: &BTreeSet<String>) -> Vec<ProjectMapEdgeDto> {
+        let mut seen = BTreeSet::new();
+        let mut edges = Vec::new();
+        let q_rel = "MATCH (a:Type)-[r:IMPLEMENTS|INHERITS_FROM|USES_TYPE]->(b:Type) \
+                     RETURN a.name, b.name, type(r) LIMIT 400";
+        if let Ok(res) = self.store.execute_cypher(q_rel, &BTreeMap::new()) {
+            append_filtered_type_edges(&res.rows, None, allowed_types, &mut seen, &mut edges);
+        }
+        let q_calls = "MATCH (a:Type)-[:HAS_METHOD]->(:Function)-[:CALLS]->(:Function)<-[:HAS_METHOD]-(b:Type) \
+                       WHERE a.id <> b.id RETURN DISTINCT a.name, b.name LIMIT 400";
+        if let Ok(res) = self.store.execute_cypher(q_calls, &BTreeMap::new()) {
+            append_filtered_type_edges(&res.rows, Some("CALLS"), allowed_types, &mut seen, &mut edges);
+        }
+        edges
+    }
+
+    fn collect_class_map_data(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<(Vec<ClassMapItemDto>, Vec<ProjectMapEdgeDto>)> {
+        let cypher = build_class_cypher(scope);
+        let res = self.store.execute_cypher(&cypher, &BTreeMap::new())?;
+        let mut type_names = BTreeSet::new();
+        let mut raw_classes = Vec::with_capacity(res.rows.len());
+        for row in &res.rows {
+            let name = row_str(row, 0);
+            if name.is_empty() {
+                continue;
+            }
+            type_names.insert(name.to_owned());
+            raw_classes.push((
+                name.to_owned(),
+                row_str(row, 1).to_owned(),
+                row_str(row, 2).to_owned(),
+                normalize_slashes(row_str(row, 3)).into_owned(),
+            ));
+        }
+        let edges = self.load_type_edges(&type_names);
+        let mut impls_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut inherits_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for e in &edges {
+            if e.relationship == "IMPLEMENTS" {
+                impls_by.entry(e.from.clone()).or_default().insert(e.to.clone());
+            } else if e.relationship == "INHERITS_FROM" {
+                inherits_by.entry(e.from.clone()).or_default().insert(e.to.clone());
+            }
+        }
+        let classes = raw_classes
+            .into_iter()
+            .map(|(name, sub_kind, project, file_path)| ClassMapItemDto {
+                implements: impls_by
+                    .remove(&name)
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default(),
+                inherits_from: inherits_by
+                    .remove(&name)
+                    .map(|s| s.into_iter().collect())
+                    .unwrap_or_default(),
+                name,
+                sub_kind,
+                project,
+                file_path,
+            })
+            .collect();
+        Ok((classes, edges))
+    }
+
+    fn collect_database_map_data(
+        &self,
+    ) -> (Vec<DatabaseNodeDto>, Vec<DbMappingDto>, Vec<SharedDbTargetDto>) {
+        let db_q = "MATCH (d:Database) RETURN d.name, coalesce(d.engine, ''), coalesce(d.db_type, '') LIMIT 200";
+        let databases: Vec<DatabaseNodeDto> = self
+            .store
+            .execute_cypher(db_q, &BTreeMap::new())
+            .map(|r| {
+                r.rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let name = row_str(&row, 0);
+                        if name.is_empty() {
+                            return None;
+                        }
+                        Some(DatabaseNodeDto {
+                            name: name.to_owned(),
+                            engine: row_str(&row, 1).to_owned(),
+                            db_type: row_str(&row, 2).to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let q = "MATCH (w)-[:USES_DB|OWNS|QUERIES_DB|READS_FROM|WRITES_TO]->(d) WHERE (d:Database OR d:Table) \
+                 RETURN w.name, labels(w), d.name, labels(d), coalesce(d.sensitivity, '') LIMIT 500";
         let rows = self
             .store
             .execute_cypher(q, &BTreeMap::new())
             .map(|r| r.rows)
             .unwrap_or_default();
         let mut by_target: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
         let mut mappings = Vec::new();
         for row in rows {
             let workload = row_str(&row, 0);
             let target = row_str(&row, 2);
+            let target_kind = first_label_str(row.get(3));
             let sens = row_str(&row, 4);
-            if !workload.is_empty() && !target.is_empty() {
+            if !workload.is_empty()
+                && !target.is_empty()
+                && seen.insert((workload.to_owned(), target.to_owned()))
+            {
                 by_target
                     .entry(target.to_owned())
                     .or_default()
@@ -254,6 +594,7 @@ impl<'a> AnalysisService<'a> {
                 mappings.push(DbMappingDto {
                     workload: workload.to_owned(),
                     target: target.to_owned(),
+                    target_kind: target_kind.to_owned(),
                     sensitivity: sens.to_owned(),
                 });
             }
@@ -263,8 +604,14 @@ impl<'a> AnalysisService<'a> {
             .filter(|(_, owners)| owners.len() > 1)
             .map(|(target, shared_by)| SharedDbTargetDto { target, shared_by })
             .collect();
+        (databases, mappings, shared_databases_and_tables)
+    }
+
+    fn build_database_map_view(&self) -> Result<Value> {
+        let (databases, mappings, shared_databases_and_tables) = self.collect_database_map_data();
         let dto = DatabaseMapViewDto {
             view: ArchitectureViewKind::DatabaseMap.as_str(),
+            databases,
             mappings,
             shared_databases_and_tables,
         };
@@ -372,15 +719,30 @@ impl<'a> AnalysisService<'a> {
     fn export_clusters_mermaid(&self, include_libraries: bool) -> Result<String> {
         let report = self.partition_workspace_clusters(None, 1.0, 0.15, None)?;
         let mut sb = String::from("flowchart TD\n");
+        let mut known = BTreeSet::new();
         for c in &report.clusters {
+            known.insert(c.id.clone());
             append_cluster_mermaid_node(&mut sb, c);
         }
         if include_libraries
             && let Some(ref sl) = report.shared_libraries
         {
+            known.insert(sl.id.clone());
             append_cluster_mermaid_node(&mut sb, sl);
         }
-        append_cluster_mermaid_edges(&mut sb, &report.boundary_edges, include_libraries);
+        let has_hub_edge = report
+            .boundary_edges
+            .iter()
+            .any(|e| e.from_cluster == "platform-hubs" || e.to_cluster == "platform-hubs");
+        if include_libraries && has_hub_edge {
+            known.insert("platform-hubs".to_owned());
+            let _ = writeln!(
+                sb,
+                "  cl_platform_hubs[\"Platform Hubs ({} units)\"]",
+                report.platform_hubs.len()
+            );
+        }
+        append_cluster_mermaid_edges(&mut sb, &report.boundary_edges, &known);
         Ok(sb)
     }
 }
@@ -452,6 +814,24 @@ fn project_base_view(
 
 fn build_component_cypher(scope: Option<&str>) -> String {
     let mut cypher = String::from("MATCH (t:Type) WHERE NOT coalesce(t.is_test, false) ");
+    append_scope_filter(&mut cypher, scope);
+    cypher.push_str(
+        "RETURN t.name AS name, coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file LIMIT 300",
+    );
+    cypher
+}
+
+fn build_class_cypher(scope: Option<&str>) -> String {
+    let mut cypher = String::from("MATCH (t:Type) WHERE NOT coalesce(t.is_test, false) ");
+    append_scope_filter(&mut cypher, scope);
+    cypher.push_str(
+        "RETURN t.name AS name, coalesce(t.sub_kind, t.kind, '') AS sub_kind, \
+         coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file LIMIT 300",
+    );
+    cypher
+}
+
+fn append_scope_filter(cypher: &mut String, scope: Option<&str>) {
     if let Some(sc) = scope.map(str::trim).filter(|s| !s.is_empty()) {
         let esc = sc.replace('\'', "''").to_ascii_lowercase();
         let _ = write!(
@@ -459,10 +839,87 @@ fn build_component_cypher(scope: Option<&str>) -> String {
             "AND (toLower(coalesce(t.project_name, '')) CONTAINS '{esc}' OR toLower(coalesce(t.file_path, '')) CONTAINS '{esc}') "
         );
     }
-    cypher.push_str(
-        "RETURN t.name AS name, coalesce(t.project_name, '') AS project, coalesce(t.file_path, '') AS file LIMIT 300",
-    );
-    cypher
+}
+
+fn group_components_into_modules(
+    components: &[ComponentItemDto],
+) -> (Vec<ProjectMapModuleDto>, BTreeSet<String>) {
+    let mut files_by_mod: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut types_by_mod: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut all_types = BTreeSet::new();
+    for comp in components {
+        all_types.insert(comp.name.clone());
+        let folder = comp
+            .file_path
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .filter(|d| !d.is_empty())
+            .unwrap_or(".");
+        files_by_mod
+            .entry(folder.to_owned())
+            .or_default()
+            .insert(comp.file_path.clone());
+        types_by_mod
+            .entry(folder.to_owned())
+            .or_default()
+            .insert(comp.name.clone());
+    }
+    let modules = types_by_mod
+        .into_iter()
+        .map(|(module, types)| ProjectMapModuleDto {
+            file_count: files_by_mod.get(&module).map_or(0, BTreeSet::len),
+            module,
+            types: types.into_iter().collect(),
+        })
+        .collect();
+    (modules, all_types)
+}
+
+fn append_filtered_type_edges(
+    rows: &[Vec<Value>],
+    fixed_rel: Option<&str>,
+    allowed_types: &BTreeSet<String>,
+    seen: &mut BTreeSet<(String, String, String)>,
+    out: &mut Vec<ProjectMapEdgeDto>,
+) {
+    for row in rows {
+        let from = row_str(row, 0);
+        let to = row_str(row, 1);
+        let rel = fixed_rel.unwrap_or_else(|| row_str(row, 2));
+        if from.is_empty()
+            || to.is_empty()
+            || from == to
+            || !allowed_types.contains(from)
+            || !allowed_types.contains(to)
+        {
+            continue;
+        }
+        if seen.insert((from.to_owned(), to.to_owned(), rel.to_owned())) {
+            out.push(ProjectMapEdgeDto {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                relationship: rel.to_owned(),
+            });
+        }
+    }
+}
+
+fn class_diagram_arrow(rel: &str) -> &'static str {
+    if rel == "IMPLEMENTS" {
+        "..|>"
+    } else if rel == "INHERITS_FROM" {
+        "--|>"
+    } else {
+        "-->"
+    }
+}
+
+fn first_label_str(val: Option<&Value>) -> &str {
+    match val {
+        Some(Value::Array(arr)) => arr.first().and_then(Value::as_str).unwrap_or(""),
+        Some(Value::String(s)) => s.as_str(),
+        _ => "",
+    }
 }
 
 fn append_mermaid_nodes(
@@ -594,11 +1051,11 @@ fn append_cluster_mermaid_node(sb: &mut String, cluster: &WorkspaceClusterDto) {
 fn append_cluster_mermaid_edges(
     sb: &mut String,
     edges: &[ClusterBoundaryEdgeDto],
-    include_libraries: bool,
+    known_clusters: &BTreeSet<String>,
 ) {
-    const SHARED_ID: &str = "shared-libraries";
     for edge in edges {
-        if !include_libraries && (edge.from_cluster == SHARED_ID || edge.to_cluster == SHARED_ID) {
+        if !known_clusters.contains(&edge.from_cluster) || !known_clusters.contains(&edge.to_cluster)
+        {
             continue;
         }
         let from = prefixed_id("cl_", &edge.from_cluster);

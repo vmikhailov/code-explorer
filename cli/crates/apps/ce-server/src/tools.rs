@@ -37,7 +37,23 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["overview", "clusters", "c1", "c2", "c3", "project-map", "tiers", "lineage", "cqrs"],
+                        "enum": [
+                            "overview",
+                            "c1",
+                            "c2",
+                            "c3",
+                            "layers",
+                            "tiers",
+                            "domain",
+                            "bounded-context",
+                            "services",
+                            "database",
+                            "project-map",
+                            "class-map",
+                            "clusters",
+                            "lineage",
+                            "cqrs"
+                        ],
                         "default": "overview",
                         "description": "Architecture viewpoint to project (default: 'overview')."
                     },

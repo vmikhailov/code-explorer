@@ -118,7 +118,7 @@ pub fn get_file_outline(
          AND n.file_path IS NOT NULL \
          RETURN n.name AS name, labels(n) AS type, \
                 coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
-                n.id AS symbol \
+                n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
          ORDER BY n.file_path, startLine LIMIT 500"
             .to_owned()
     } else {
@@ -128,7 +128,7 @@ pub fn get_file_outline(
              AND (n.file_path = '{escaped}' OR n.file_path STARTS WITH '{escaped}/') \
              RETURN n.name AS name, labels(n) AS type, \
                     coalesce(n.start_line, 0) AS startLine, coalesce(n.end_line, 0) AS endLine, \
-                    n.id AS symbol \
+                    n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
              ORDER BY n.file_path, startLine LIMIT 500"
         )
     };
@@ -143,11 +143,13 @@ pub fn get_file_outline(
         .into_iter()
         .map(|row| {
             let name = row.first().cloned().unwrap_or(Value::Null);
-            let kind = match row.get(1) {
-                Some(Value::Array(arr)) => arr.first().cloned().unwrap_or(Value::Null),
-                Some(v) => v.clone(),
-                None => Value::Null,
+            let raw_kind = match row.get(1) {
+                Some(Value::Array(arr)) => arr.first().and_then(Value::as_str).unwrap_or(""),
+                Some(Value::String(s)) => s.as_str(),
+                _ => "",
             };
+            let sub_kind = row.get(5).and_then(Value::as_str).unwrap_or("");
+            let kind = Value::String(format_outline_kind(raw_kind, sub_kind));
             let start_line = row.get(2).cloned().unwrap_or(json!(0));
             let end_line = row.get(3).cloned().unwrap_or(json!(0));
             let symbol = row.get(4).cloned().unwrap_or(Value::Null);
@@ -171,8 +173,10 @@ pub fn get_service_contracts(
 ) -> CallToolResult {
     let escaped = service_name.replace('\'', "''").to_ascii_lowercase();
     let proj_q = format!(
-        "MATCH (p:Project) WHERE toLower(p.name) CONTAINS '{escaped}' \
-         RETURN p.id AS id, p.name AS name, p.language AS language, p.path AS path LIMIT 10"
+        "MATCH (p) WHERE (p:Project OR p:Service OR p:App OR p:Worker OR p:CliTool) \
+         AND toLower(p.name) CONTAINS '{escaped}' \
+         RETURN p.id AS id, p.name AS name, coalesce(p.language, p.project_type, '') AS language, \
+                coalesce(p.path, '') AS path LIMIT 20"
     );
     let empty_params = BTreeMap::new();
     let proj_res = match store.execute_cypher(&proj_q, &empty_params) {
@@ -187,21 +191,29 @@ pub fn get_service_contracts(
             "matched_projects": [],
             "ingress": [],
             "egress": [],
+            "databases": [],
+            "subscribed_topics": [],
+            "published_topics": [],
             "entry_points": [],
             "flows": []
         }));
     }
 
+    let mut seen_proj_ids = BTreeSet::new();
     let matched_projects: Vec<Value> = proj_res
         .rows
         .iter()
-        .map(|r| {
-            json!({
-                "id": r.first().and_then(Value::as_str).unwrap_or(""),
+        .filter_map(|r| {
+            let id = r.first().and_then(Value::as_str).unwrap_or("");
+            if !seen_proj_ids.insert(id.to_owned()) {
+                return None;
+            }
+            Some(json!({
+                "id": id,
                 "name": r.get(1).and_then(Value::as_str).unwrap_or(""),
                 "language": r.get(2).and_then(Value::as_str).unwrap_or(""),
                 "path": r.get(3).and_then(Value::as_str).unwrap_or(""),
-            })
+            }))
         })
         .collect();
 
@@ -210,17 +222,23 @@ pub fn get_service_contracts(
         .iter()
         .filter_map(|r| r.get(3).and_then(Value::as_str))
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_owned())
+        .map(|s| s.replace('\\', "/").trim_end_matches('/').to_owned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
 
     let mut ingress = Vec::new();
     let mut egress = Vec::new();
     let mut entry_points = Vec::new();
     let mut flows = Vec::new();
+    let mut databases = BTreeSet::new();
+    let mut subscribed_topics = BTreeSet::new();
+    let mut published_topics = BTreeSet::new();
 
     if matches!(direction, "all" | "ingress" | "entry_points" | "flow") {
         let ep_q = "MATCH (e:Endpoint) RETURN e.name AS name, e.http_method AS method, \
-                    e.route AS route, e.file_path AS file, e.start_line AS line LIMIT 500";
+                    coalesce(e.route_template, e.route, '') AS route, \
+                    coalesce(e.file_path, e.path, '') AS file, e.start_line AS line LIMIT 500";
         if let Ok(r) = store.execute_cypher(ep_q, &empty_params) {
             for row in r.rows {
                 let file = row.get(3).and_then(Value::as_str).unwrap_or("");
@@ -252,6 +270,48 @@ pub fn get_service_contracts(
                 }
             }
         }
+
+        let entry_q = "MATCH (ep:EntryPoint) RETURN ep.name AS name, \
+                       coalesce(ep.entry_type, '') AS entry_type, \
+                       coalesce(ep.file_path, ep.path, '') AS file, ep.start_line AS line LIMIT 200";
+        if let Ok(r) = store.execute_cypher(entry_q, &empty_params) {
+            for row in r.rows {
+                let file = row.get(2).and_then(Value::as_str).unwrap_or("");
+                if !path_matches_any(file, &project_paths) {
+                    continue;
+                }
+                entry_points.push(json!({
+                    "kind": "EntryPoint",
+                    "name": row.first().and_then(Value::as_str).unwrap_or(""),
+                    "entry_type": row.get(1).and_then(Value::as_str).unwrap_or(""),
+                    "file": file,
+                    "line": row.get(3).cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+
+        let sub_q = format!(
+            "MATCH (s)-[:SUBSCRIBES_TO]->(t:Topic) WHERE toLower(s.name) CONTAINS '{escaped}' \
+             RETURN t.name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&sub_q, &empty_params) {
+            for row in r.rows {
+                if let Some(name) = row.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    subscribed_topics.insert(name.to_owned());
+                }
+            }
+        }
+        let sub_rev_q = format!(
+            "MATCH (t:Topic)-[:SUBSCRIBED_BY]->(s) WHERE toLower(s.name) CONTAINS '{escaped}' \
+             RETURN t.name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&sub_rev_q, &empty_params) {
+            for row in r.rows {
+                if let Some(name) = row.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    subscribed_topics.insert(name.to_owned());
+                }
+            }
+        }
     }
 
     if matches!(direction, "all" | "egress" | "flow") {
@@ -272,6 +332,41 @@ pub fn get_service_contracts(
                     "scheme": row.get(3).cloned().unwrap_or(Value::Null),
                     "host": row.get(4).cloned().unwrap_or(Value::Null),
                 }));
+            }
+        }
+
+        let db_q = format!(
+            "MATCH (s)-[:USES_DB|QUERIES_DB]->(d:Database) \
+             WHERE toLower(s.name) CONTAINS '{escaped}' RETURN d.name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&db_q, &empty_params) {
+            for row in r.rows {
+                if let Some(name) = row.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    databases.insert(name.to_owned());
+                }
+            }
+        }
+
+        let pub_q = format!(
+            "MATCH (s)-[:PUBLISHES_TO]->(t:Topic) WHERE toLower(s.name) CONTAINS '{escaped}' \
+             RETURN t.name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&pub_q, &empty_params) {
+            for row in r.rows {
+                if let Some(name) = row.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    published_topics.insert(name.to_owned());
+                }
+            }
+        }
+        let pub_rev_q = format!(
+            "MATCH (t:Topic)-[:PUBLISHED_BY]->(s) WHERE toLower(s.name) CONTAINS '{escaped}' \
+             RETURN t.name LIMIT 200"
+        );
+        if let Ok(r) = store.execute_cypher(&pub_rev_q, &empty_params) {
+            for row in r.rows {
+                if let Some(name) = row.first().and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    published_topics.insert(name.to_owned());
+                }
             }
         }
     }
@@ -321,6 +416,9 @@ pub fn get_service_contracts(
         "matched_projects": matched_projects,
         "ingress": ingress,
         "egress": egress,
+        "databases": databases.into_iter().collect::<Vec<_>>(),
+        "subscribed_topics": subscribed_topics.into_iter().collect::<Vec<_>>(),
+        "published_topics": published_topics.into_iter().collect::<Vec<_>>(),
         "entry_points": entry_points,
         "flows": flows
     }))
@@ -333,6 +431,7 @@ pub fn get_workspace_clusters(
     workspace_root: Option<&Path>,
     cluster_name: Option<&str>,
     seeds: &[String],
+    resolution: f64,
     hub_threshold: f64,
     max_units: usize,
 ) -> CallToolResult {
@@ -358,7 +457,12 @@ pub fn get_workspace_clusters(
         None
     });
 
-    match svc.partition_workspace_clusters(cluster_name, 1.0, hub_threshold, manual_cfg.as_ref()) {
+    match svc.partition_workspace_clusters(
+        cluster_name,
+        resolution,
+        hub_threshold,
+        manual_cfg.as_ref(),
+    ) {
         Ok(report) => match serde_yaml::to_string(&report) {
             Ok(s) => CallToolResult::text(s),
             Err(e) => CallToolResult::error(e.to_string()),
@@ -553,6 +657,23 @@ fn path_matches_any(file: &str, prefixes: &[String]) -> bool {
     prefixes
         .iter()
         .any(|p| p == "." || norm == *p || norm.starts_with(&format!("{p}/")))
+}
+
+fn format_outline_kind(raw_kind: &str, sub_kind: &str) -> String {
+    if raw_kind == "Type" && !sub_kind.is_empty() {
+        let lower = sub_kind.to_ascii_lowercase();
+        match lower.as_str() {
+            "class" => "Class".to_owned(),
+            "interface" => "Interface".to_owned(),
+            "struct" => "Struct".to_owned(),
+            "enum" => "Enum".to_owned(),
+            "record" => "Record".to_owned(),
+            "trait" => "Trait".to_owned(),
+            _ => sub_kind.to_owned(),
+        }
+    } else {
+        raw_kind.to_owned()
+    }
 }
 
 fn format_yaml_val(v: &Value) -> CallToolResult {

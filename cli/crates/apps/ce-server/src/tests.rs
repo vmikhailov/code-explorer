@@ -200,4 +200,61 @@ fn live_mcp_dispatcher_smoke_against_code_explorer_repo() {
     assert!(!ctx_resp["result"]["isError"].as_bool().unwrap_or(false));
     let ctx_text = ctx_resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(ctx_text.contains("GraphStore"));
+
+    // All 11 architecture views in YAML and Mermaid must succeed and return non-empty, view-appropriate output
+    for (view, expected_yaml_key) in [
+        ("overview", "projects:"),
+        ("c1", "systems:"),
+        ("c2", "containers:"),
+        ("c3", "components:"),
+        ("layers", "tiers:"),
+        ("domain", "bounded_contexts:"),
+        ("bounded-context", "bounded_contexts:"),
+        ("services", "containers:"),
+        ("database", "databases:"),
+        ("project-map", "modules:"),
+        ("class-map", "classes:"),
+    ] {
+        let req_yaml = json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "tools/call",
+            "params": {
+                "name": "get_architecture_map",
+                "arguments": { "view": view, "format": "yaml" }
+            }
+        });
+        let resp: Value =
+            serde_json::from_str(&server.handle_line(&req_yaml.to_string()).unwrap()).unwrap();
+        assert!(
+            !resp["result"]["isError"].as_bool().unwrap_or(false),
+            "view {view} (yaml) returned error: {resp}"
+        );
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains(expected_yaml_key),
+            "view {view} (yaml) missing expected key '{expected_yaml_key}': {text}"
+        );
+
+        let req_mmd = json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {
+                "name": "get_architecture_map",
+                "arguments": { "view": view, "format": "mermaid" }
+            }
+        });
+        let mmd_resp: Value =
+            serde_json::from_str(&server.handle_line(&req_mmd.to_string()).unwrap()).unwrap();
+        assert!(
+            !mmd_resp["result"]["isError"].as_bool().unwrap_or(false),
+            "view {view} (mermaid) returned error: {mmd_resp}"
+        );
+        let mmd_text = mmd_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            mmd_text.starts_with("flowchart ") || mmd_text.starts_with("classDiagram"),
+            "view {view} (mermaid) invalid header: {mmd_text}"
+        );
+    }
 }

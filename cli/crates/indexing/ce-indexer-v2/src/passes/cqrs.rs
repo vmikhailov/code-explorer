@@ -1,7 +1,12 @@
-//! Stage 5.6a: CQRS `Message` materialization and handler/publisher edge wiring.
+//! Stage 5.6a: CQRS `Message` materialization, handler/publisher wiring, and canonical `Topic` edge bridging.
 
-use ce_ontology::{CqrsMessageRole, EdgeData, GraphNode, MessageProps, NodeData, NodeKind, RelationshipKind};
+use ce_ontology::{
+    CqrsMessageRole, EdgeData, FunctionKind, GraphNode, MessageProps, NodeData, NodeKind,
+    RelationshipKind, TypeKind,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
 
@@ -15,100 +20,685 @@ impl GraphPass for CqrsPass {
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
 
-        // 1. Handlers declared via generic base types (`IRequestHandler<CreateOrderCommand, ...>`).
-        let hints: Vec<(crate::graph::NodeIdx, Vec<String>)> = ctx
+        // Pre-index declared non-test types, their methods, function params, and variable bindings.
+        let mut declared_types: FxHashMap<String, NodeIdx> = FxHashMap::default();
+        let mut type_methods: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+            if let NodeData::Type(tp) = ctx.graph.data(tidx)
+                && !tp.is_test
+            {
+                declared_types
+                    .entry(ctx.graph.node(tidx).name.clone())
+                    .or_insert(tidx);
+                let mut methods = Vec::new();
+                for e in ctx.graph.out_edges(tidx) {
+                    if e.kind == RelationshipKind::HasMethod
+                        && matches!(ctx.graph.data(e.to), NodeData::Function(fp) if !fp.is_test)
+                    {
+                        methods.push(e.to);
+                        fn_owner_type.insert(e.to, tidx);
+                    }
+                }
+                if !methods.is_empty() {
+                    type_methods.insert(tidx, methods);
+                }
+            }
+        }
+
+        let mut fn_params_by_fn: FxHashMap<NodeIdx, Vec<(u16, String, Option<String>)>> =
+            FxHashMap::default();
+        for fp in &ctx.scratch.fn_params {
+            fn_params_by_fn.entry(fp.function).or_default().push((
+                fp.position,
+                fp.name.clone(),
+                fp.data_type.clone(),
+            ));
+        }
+        for list in fn_params_by_fn.values_mut() {
+            list.sort_by_key(|(pos, _, _)| *pos);
+        }
+
+        let mut var_bindings: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        for vb in &ctx.scratch.var_bindings {
+            var_bindings
+                .entry((vb.scope, vb.var_name.clone()))
+                .or_insert_with(|| vb.type_name.clone());
+        }
+
+        // 1. Class-level handlers declared via generic base types (`IRequestHandler<Cmd, Res>`,
+        //    `ICommandHandler<Cmd, Res>`, `IIntegrationEventHandler<Evt>`, `IConsumer<Msg>`).
+        let hints: Vec<(NodeIdx, Vec<String>)> = ctx
             .scratch
             .type_hints
             .iter()
             .map(|(&idx, h)| (idx, h.base_types.clone()))
             .collect();
+        let mut handled_types: FxHashSet<NodeIdx> = FxHashSet::default();
 
-        for (type_idx, bases) in hints {
+        for (type_idx, bases) in &hints {
+            let type_idx = *type_idx;
             if !ctx.graph.is_alive(type_idx) {
                 continue;
             }
-            let lang = match ctx.graph.data(type_idx) {
-                NodeData::Type(tp) => tp.language.as_deref().unwrap_or(""),
-                _ => "",
+            let (lang, skip) = match ctx.graph.data(type_idx) {
+                NodeData::Type(tp) => (
+                    tp.language.as_deref().unwrap_or(""),
+                    tp.is_test || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation),
+                ),
+                _ => ("", true),
             };
+            if skip {
+                continue;
+            }
             let profile = ctx.semantics.profile_for_language(lang);
             for base_raw in bases {
-                let Some((head, rest)) = base_raw.split_once('<') else {
+                let Some((head, generic_args)) = extract_generic_args(base_raw) else {
                     continue;
                 };
-                let short_head = head.rsplit(['.', ':']).next().unwrap_or(head).trim();
+                let short_head = clean_type_name(head);
+                if !matches_handler_base(short_head, profile.cqrs_handler_bases) {
+                    continue;
+                }
+                let Some(first_arg) = generic_args.first() else {
+                    continue;
+                };
+                let short_msg = clean_type_name(first_arg);
+                if short_msg.is_empty() || is_likely_type_param(short_msg, &declared_types) {
+                    continue;
+                }
+
+                let (role, rel) = resolve_message_role(
+                    short_head,
+                    short_msg,
+                    &declared_types,
+                    &ctx.scratch.type_hints,
+                );
+                let handler_target =
+                    find_primary_handler_method(ctx.graph, type_idx, &type_methods)
+                        .unwrap_or(type_idx);
+                emit_message_and_handler(
+                    ctx.graph,
+                    handler_target,
+                    short_msg,
+                    role,
+                    rel,
+                    declared_types.get(short_msg).copied(),
+                    &mut stats,
+                );
+                handled_types.insert(type_idx);
+            }
+        }
+
+        // 2. Class-level CQRS handler annotations (e.g. `@CommandHandler`, `@QueryHandler`, `@EventsHandler`).
+        let all_types = ctx.graph.collect_kind(NodeKind::Type);
+        for type_idx in all_types {
+            if handled_types.contains(&type_idx) {
+                continue;
+            }
+            let (lang, attrs, type_name) = match ctx.graph.data(type_idx) {
+                NodeData::Type(tp)
+                    if !tp.is_test
+                        && !tp.attributes.is_empty()
+                        && !matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation) =>
+                {
+                    (
+                        tp.language.as_deref().unwrap_or("").to_owned(),
+                        tp.attributes.clone(),
+                        ctx.graph.node(type_idx).name.clone(),
+                    )
+                }
+                _ => continue,
+            };
+            let profile = ctx.semantics.profile_for_language(&lang);
+            let matched_attr = attrs.iter().find_map(|a| {
+                let short = clean_type_name(a);
+                matches_handler_base(short, profile.cqrs_handler_bases).then_some(short)
+            });
+            let Some(attr_short) = matched_attr else {
+                continue;
+            };
+            let primary_fn = find_primary_handler_method(ctx.graph, type_idx, &type_methods);
+            let msg_from_param = primary_fn
+                .and_then(|f| fn_params_by_fn.get(&f))
+                .and_then(|ps| extract_param_message_type(ps, &declared_types));
+            let msg_name = msg_from_param.or_else(|| {
+                let stripped = strip_handler_suffix(&type_name)?;
+                declared_types
+                    .contains_key(stripped)
+                    .then(|| stripped.to_owned())
+            });
+            if let Some(short_msg) = msg_name
+                && !is_likely_type_param(&short_msg, &declared_types)
+            {
+                let (role, rel) = resolve_message_role(
+                    attr_short,
+                    &short_msg,
+                    &declared_types,
+                    &ctx.scratch.type_hints,
+                );
+                let target = primary_fn.unwrap_or(type_idx);
+                emit_message_and_handler(
+                    ctx.graph,
+                    target,
+                    &short_msg,
+                    role,
+                    rel,
+                    declared_types.get(&short_msg).copied(),
+                    &mut stats,
+                );
+            }
+        }
+
+        // 3. Method-level CQRS handler annotations (e.g. `@CommandHandler`, `@QueryHandler`, `@EventHandler`).
+        let all_fns = ctx.graph.collect_kind(NodeKind::Function);
+        for fn_idx in all_fns {
+            let (lang, attrs) = match ctx.graph.data(fn_idx) {
+                NodeData::Function(fp) if !fp.is_test && !fp.attributes.is_empty() => (
+                    fp.language.as_deref().unwrap_or("").to_owned(),
+                    fp.attributes.clone(),
+                ),
+                _ => continue,
+            };
+            let profile = ctx.semantics.profile_for_language(&lang);
+            let matched_attr = attrs.iter().find_map(|a| {
+                let short = clean_type_name(a);
+                matches_handler_base(short, profile.cqrs_handler_bases).then_some(short)
+            });
+            let Some(attr_short) = matched_attr else {
+                continue;
+            };
+            let Some(params) = fn_params_by_fn.get(&fn_idx) else {
+                continue;
+            };
+            let Some(short_msg) = extract_param_message_type(params, &declared_types) else {
+                continue;
+            };
+            if is_likely_type_param(&short_msg, &declared_types) {
+                continue;
+            }
+            let (role, rel) = resolve_message_role(
+                attr_short,
+                &short_msg,
+                &declared_types,
+                &ctx.scratch.type_hints,
+            );
+            emit_message_and_handler(
+                ctx.graph,
+                fn_idx,
+                &short_msg,
+                role,
+                rel,
+                declared_types.get(&short_msg).copied(),
+                &mut stats,
+            );
+        }
+
+        // 4. Publishers dispatching known `Message` types via `cqrs_publish_methods`
+        //    (supporting generic calls `Publish<T>`, direct instantiations, and typed vars/params).
+        let mut known_msgs: Vec<(String, NodeIdx)> = ctx
+            .graph
+            .nodes_of_kind(NodeKind::Message)
+            .map(|i| (ctx.graph.node(i).name.clone(), i))
+            .collect();
+        known_msgs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+        if !known_msgs.is_empty() {
+            let msg_by_name: FxHashMap<&str, NodeIdx> = known_msgs
+                .iter()
+                .map(|(n, idx)| (n.as_str(), *idx))
+                .collect();
+
+            let mut pub_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+            for cs in &ctx.scratch.call_slices {
+                if cs.arg_index > 1 || !ctx.graph.is_alive(cs.caller) {
+                    continue;
+                }
+                let (lang, is_test) = match ctx.graph.data(cs.caller) {
+                    NodeData::Function(fp) => (fp.language.as_deref().unwrap_or(""), fp.is_test),
+                    _ => ("", false),
+                };
+                if is_test {
+                    continue;
+                }
+                let profile = ctx.semantics.profile_for_language(lang);
+                let (callee_base, callee_generics) = match extract_generic_args(&cs.callee_name) {
+                    Some((h, g)) => (h.trim(), Some(g)),
+                    None => (cs.callee_name.trim(), None),
+                };
                 if !profile
-                    .cqrs_handler_bases
+                    .cqrs_publish_methods
                     .iter()
-                    .any(|b| b.eq_ignore_ascii_case(short_head))
+                    .any(|m| m.eq_ignore_ascii_case(callee_base))
                 {
                     continue;
                 }
-                let Some(inner) = rest.strip_suffix('>') else {
-                    continue;
-                };
-                let msg_type = inner.split(',').next().unwrap_or("").trim();
-                let short_msg = msg_type.rsplit(['.', ':']).next().unwrap_or(msg_type).trim();
-                if short_msg.is_empty() {
-                    continue;
+
+                let mut matched_any = false;
+                if let Some(ref gargs) = callee_generics {
+                    for g in gargs {
+                        let clean_g = clean_type_name(g);
+                        if let Some(&msg_idx) = msg_by_name.get(clean_g) {
+                            pub_edges.push((cs.caller, msg_idx));
+                            matched_any = true;
+                        }
+                    }
                 }
-                let (role, rel) = classify_message_role(short_msg);
-                let (msg_idx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
-                    ids::message_id(short_msg),
-                    short_msg,
-                    NodeData::Message(MessageProps {
-                        role: Some(role),
-                        type_name: Some(short_msg.to_owned()),
-                    }),
-                ));
-                if inserted {
-                    stats.nodes_added += 1;
+
+                if !matched_any
+                    && let Some((_, msg_idx)) = known_msgs
+                        .iter()
+                        .find(|(mname, _)| contains_word(&cs.raw_expr, mname))
+                {
+                    pub_edges.push((cs.caller, *msg_idx));
+                    matched_any = true;
                 }
-                if ctx.graph.add_edge(type_idx, msg_idx, rel, EdgeData::None).is_some() {
+
+                if !matched_any && cs.arg_index == 0 {
+                    let arg_ident = cs.raw_expr.trim().trim_start_matches('&').trim();
+                    let arg_tail = arg_ident.rsplit(['.', ':']).next().unwrap_or(arg_ident);
+                    let resolved_ty = resolve_arg_type(
+                        ctx.graph,
+                        cs.caller,
+                        arg_ident,
+                        arg_tail,
+                        &fn_params_by_fn,
+                        &var_bindings,
+                        &fn_owner_type,
+                    );
+                    if let Some(raw_ty) = resolved_ty {
+                        for cand in collect_type_candidates(raw_ty) {
+                            if let Some(&msg_idx) = msg_by_name.get(cand) {
+                                pub_edges.push((cs.caller, msg_idx));
+                                matched_any = true;
+                            }
+                        }
+                    }
+                    // Fallback: match message types instantiated directly within the publishing function
+                    // (e.g. `var req = new IdentifiedCommand<CancelOrderCommand, bool>(...); mediator.Send(req);`).
+                    if !matched_any {
+                        for e in ctx.graph.out_edges(cs.caller) {
+                            if e.kind == RelationshipKind::Instantiates {
+                                let tname = ctx.graph.node(e.to).name.as_str();
+                                if let Some(&msg_idx) = msg_by_name.get(tname) {
+                                    pub_edges.push((cs.caller, msg_idx));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (caller, msg_idx) in pub_edges {
+                if ctx
+                    .graph
+                    .add_edge(caller, msg_idx, RelationshipKind::PublishesTo, EdgeData::None)
+                    .is_some()
+                {
                     stats.edges_added += 1;
                 }
             }
         }
 
-        // 2. Publishers dispatching known `Message` types via `cqrs_publish_methods`.
-        let known_msgs: Vec<(String, crate::graph::NodeIdx)> = ctx
-            .graph
-            .nodes_of_kind(NodeKind::Message)
-            .map(|i| (ctx.graph.node(i).name.clone(), i))
-            .collect();
-        if known_msgs.is_empty() {
-            return stats;
-        }
-
-        for cs in &ctx.scratch.call_slices {
-            if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
-                continue;
-            }
-            let lang = match ctx.graph.data(cs.caller) {
-                NodeData::Function(fp) => fp.language.as_deref().unwrap_or(""),
-                _ => "",
-            };
-            let profile = ctx.semantics.profile_for_language(lang);
-            if !profile
-                .cqrs_publish_methods
-                .iter()
-                .any(|m| m.eq_ignore_ascii_case(&cs.callee_name))
-            {
-                continue;
-            }
-            if let Some((_, msg_idx)) = known_msgs
-                .iter()
-                .find(|(mname, _)| cs.raw_expr.contains(mname.as_str()))
-                && ctx
-                    .graph
-                    .add_edge(cs.caller, *msg_idx, RelationshipKind::PublishesTo, EdgeData::None)
-                    .is_some()
-            {
-                stats.edges_added += 1;
-            }
-        }
+        // 5. Normalize `Topic` broker edges (`Publishes`/`Produces` -> `PublishesTo`,
+        //    `Consumes`/`Subscribes` -> `SubscribesTo`) so downstream `Triggers` and
+        //    `PublishedBy`/`SubscribedBy` derived passes light up uniformly.
+        bridge_topic_edges(ctx.graph, &mut stats);
 
         stats
+    }
+}
+
+fn emit_message_and_handler(
+    graph: &mut WorkGraph,
+    handler_target: NodeIdx,
+    short_msg: &str,
+    role: CqrsMessageRole,
+    rel: RelationshipKind,
+    msg_type_idx: Option<NodeIdx>,
+    stats: &mut PassStats,
+) {
+    let (msg_idx, inserted) = graph.add_node_or_get(GraphNode::new(
+        ids::message_id(short_msg),
+        short_msg,
+        NodeData::Message(MessageProps {
+            role: Some(role),
+            type_name: Some(short_msg.to_owned()),
+        }),
+    ));
+    if inserted {
+        stats.nodes_added += 1;
+    }
+    if graph.add_edge(handler_target, msg_idx, rel, EdgeData::None).is_some() {
+        stats.edges_added += 1;
+    }
+    if graph
+        .add_edge(msg_idx, handler_target, RelationshipKind::Triggers, EdgeData::None)
+        .is_some()
+    {
+        stats.edges_added += 1;
+    }
+    if let Some(mtype) = msg_type_idx
+        && graph
+            .add_edge(msg_idx, mtype, RelationshipKind::ImplementedBy, EdgeData::None)
+            .is_some()
+    {
+        stats.edges_added += 1;
+    }
+}
+
+fn bridge_topic_edges(graph: &mut WorkGraph, stats: &mut PassStats) {
+    let topics = graph.collect_kind(NodeKind::Topic);
+    let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+    for tidx in topics {
+        for e in graph.in_edges(tidx) {
+            if is_test_node(graph, e.from) {
+                continue;
+            }
+            match e.kind {
+                RelationshipKind::Publishes | RelationshipKind::Produces => {
+                    to_add.push((e.from, tidx, RelationshipKind::PublishesTo));
+                }
+                RelationshipKind::Consumes | RelationshipKind::Subscribes => {
+                    to_add.push((e.from, tidx, RelationshipKind::SubscribesTo));
+                }
+                _ => {}
+            }
+        }
+    }
+    for (from, to, kind) in to_add {
+        if graph.add_edge(from, to, kind, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    match graph.data(idx) {
+        NodeData::Function(fp) | NodeData::Test(fp) => fp.is_test,
+        NodeData::Type(tp) => tp.is_test,
+        NodeData::File(f) => f.is_test,
+        NodeData::Project(p) => p.is_test,
+        _ => false,
+    }
+}
+
+fn matches_handler_base(short_head: &str, handler_bases: &[&str]) -> bool {
+    if short_head.is_empty() {
+        return false;
+    }
+    let head_len = short_head.len();
+    for &base in handler_bases {
+        if short_head.eq_ignore_ascii_case(base) {
+            return true;
+        }
+        // Only strip leading `I` for `*Handler` interfaces (keeps `IConsumer` distinct from
+        // generic callback interfaces like `java.util.function.Consumer<T>`).
+        let stem = base
+            .strip_prefix('I')
+            .filter(|s| {
+                s.starts_with(|c: char| c.is_ascii_uppercase())
+                    && s.ends_with("Handler")
+            })
+            .unwrap_or(base);
+        if head_len >= stem.len()
+            && short_head.is_char_boundary(head_len - stem.len())
+            && short_head[head_len - stem.len()..].eq_ignore_ascii_case(stem)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_generic_args(raw: &str) -> Option<(&str, Vec<&str>)> {
+    let lt = raw.find('<')?;
+    let head = raw[..lt].trim();
+    let bytes = raw.as_bytes();
+    let mut depth: u32 = 0;
+    let mut close_idx = None;
+    let mut arg_start = lt + 1;
+    let mut args = Vec::new();
+
+    for (i, &b) in bytes.iter().enumerate().skip(lt) {
+        match b {
+            b'<' => depth += 1,
+            b'>' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let seg = raw[arg_start..i].trim();
+                    if !seg.is_empty() {
+                        args.push(seg);
+                    }
+                    close_idx = Some(i);
+                    break;
+                }
+            }
+            b',' if depth == 1 => {
+                let seg = raw[arg_start..i].trim();
+                if !seg.is_empty() {
+                    args.push(seg);
+                }
+                arg_start = i + 1;
+            }
+            _ => {}
+        }
+    }
+
+    close_idx?;
+    (!args.is_empty()).then_some((head, args))
+}
+
+fn clean_type_name(raw: &str) -> &str {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['*', '&'])
+        .trim_end_matches('?')
+        .trim();
+    let without_gen = match trimmed.find('<') {
+        Some(lt) => trimmed[..lt].trim(),
+        None => trimmed,
+    };
+    without_gen
+        .rsplit(['.', ':', '\\'])
+        .next()
+        .unwrap_or(without_gen)
+        .trim()
+}
+
+fn is_likely_type_param(name: &str, declared_types: &FxHashMap<String, NodeIdx>) -> bool {
+    if declared_types.contains_key(name) {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("object")
+        || name.eq_ignore_ascii_case("any")
+        || name.eq_ignore_ascii_case("string")
+    {
+        return true;
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c0), None) => c0.is_ascii_uppercase(),
+        (Some('T'), Some(c1)) => c1.is_ascii_uppercase(),
+        _ => false,
+    }
+}
+
+fn strip_handler_suffix(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix("Handler")?;
+    (!stem.is_empty()).then_some(stem)
+}
+
+fn find_primary_handler_method(
+    graph: &WorkGraph,
+    type_idx: NodeIdx,
+    type_methods: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
+) -> Option<NodeIdx> {
+    let methods = type_methods.get(&type_idx)?;
+    for &m in methods {
+        let name = graph.node(m).name.as_str();
+        let short = name.rsplit('.').next().unwrap_or(name);
+        let low = short.to_ascii_lowercase();
+        let stem = low.strip_suffix("async").unwrap_or(&low);
+        if matches!(stem, "handle" | "execute" | "consume" | "__invoke") {
+            return Some(m);
+        }
+    }
+    let non_ctors: Vec<NodeIdx> = methods
+        .iter()
+        .copied()
+        .filter(|&m| matches!(graph.data(m), NodeData::Function(fp) if fp.kind != FunctionKind::Constructor))
+        .collect();
+    (non_ctors.len() == 1).then(|| non_ctors[0])
+}
+
+fn extract_param_message_type(
+    params: &[(u16, String, Option<String>)],
+    declared_types: &FxHashMap<String, NodeIdx>,
+) -> Option<String> {
+    for (_, _, dt_opt) in params {
+        let Some(raw_dt) = dt_opt.as_deref() else {
+            continue;
+        };
+        let outer = clean_type_name(raw_dt);
+        if outer.is_empty() {
+            continue;
+        }
+        let low = outer.to_ascii_lowercase();
+        if low.ends_with("context")
+            && let Some((_, inner_args)) = extract_generic_args(raw_dt)
+            && let Some(first_inner) = inner_args.first()
+        {
+            let inner = clean_type_name(first_inner);
+            if !inner.is_empty() && !is_likely_type_param(inner, declared_types) {
+                return Some(inner.to_owned());
+            }
+        }
+        if low.ends_with("token") || low.ends_with("context") {
+            continue;
+        }
+        if declared_types.contains_key(outer)
+            || outer.starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            return Some(outer.to_owned());
+        }
+    }
+    None
+}
+
+fn resolve_arg_type<'a>(
+    graph: &WorkGraph,
+    caller: NodeIdx,
+    ident: &str,
+    tail: &str,
+    fn_params: &'a FxHashMap<NodeIdx, Vec<(u16, String, Option<String>)>>,
+    var_bindings: &'a FxHashMap<(NodeIdx, String), String>,
+    fn_owner_type: &FxHashMap<NodeIdx, NodeIdx>,
+) -> Option<&'a str> {
+    if let Some(params) = fn_params.get(&caller) {
+        for (_, pname, dt) in params {
+            if (pname == ident || pname == tail)
+                && let Some(ty) = dt.as_deref()
+            {
+                return Some(ty);
+            }
+        }
+    }
+    if let Some(ty) = var_bindings
+        .get(&(caller, ident.to_owned()))
+        .or_else(|| var_bindings.get(&(caller, tail.to_owned())))
+    {
+        return Some(ty.as_str());
+    }
+    if let Some(&owner_type) = fn_owner_type.get(&caller)
+        && let Some(ty) = var_bindings
+            .get(&(owner_type, ident.to_owned()))
+            .or_else(|| var_bindings.get(&(owner_type, tail.to_owned())))
+    {
+        return Some(ty.as_str());
+    }
+    if let Some(owner_file) = graph.owner_file(caller)
+        && let Some(ty) = var_bindings
+            .get(&(owner_file, ident.to_owned()))
+            .or_else(|| var_bindings.get(&(owner_file, tail.to_owned())))
+    {
+        return Some(ty.as_str());
+    }
+    None
+}
+
+fn collect_type_candidates(raw_ty: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let outer = clean_type_name(raw_ty);
+    if !outer.is_empty() {
+        out.push(outer);
+    }
+    if let Some((_, gargs)) = extract_generic_args(raw_ty) {
+        for g in gargs {
+            let clean = clean_type_name(g);
+            if !clean.is_empty() && !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+    }
+    out
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let left_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+#[inline]
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn resolve_message_role(
+    handler_head: &str,
+    msg_name: &str,
+    declared_types: &FxHashMap<String, NodeIdx>,
+    type_hints: &FxHashMap<NodeIdx, crate::graph::scratch::TypeScratchHints>,
+) -> (CqrsMessageRole, RelationshipKind) {
+    if let Some(role_pair) = classify_role_from_tokens(handler_head) {
+        return role_pair;
+    }
+    if let Some(&msg_tidx) = declared_types.get(msg_name)
+        && let Some(hint) = type_hints.get(&msg_tidx)
+    {
+        for bt in &hint.base_types {
+            if let Some(role_pair) = classify_role_from_tokens(bt) {
+                return role_pair;
+            }
+        }
+    }
+    classify_message_role(msg_name)
+}
+
+fn classify_role_from_tokens(token: &str) -> Option<(CqrsMessageRole, RelationshipKind)> {
+    let low = token.to_ascii_lowercase();
+    if low.contains("query") {
+        Some((CqrsMessageRole::Query, RelationshipKind::HandlesQuery))
+    } else if low.contains("command") {
+        Some((CqrsMessageRole::Command, RelationshipKind::HandlesCommand))
+    } else if low.contains("event") || low.contains("notification") {
+        Some((CqrsMessageRole::Event, RelationshipKind::HandlesEvent))
+    } else {
+        None
     }
 }
 
@@ -122,5 +712,206 @@ fn classify_message_role(name: &str) -> (CqrsMessageRole, RelationshipKind) {
         (CqrsMessageRole::Event, RelationshipKind::HandlesEvent)
     } else {
         (CqrsMessageRole::Command, RelationshipKind::Handles)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ce_ontology::{
+        CallLiteralRole, EdgeData, FunctionKind, FunctionProps, GraphNode, NodeData, NodeKind,
+        RelationshipKind, TopicProps, TypeKind, TypeProps,
+    };
+    use ce_parser_sdk::ParserRegistry;
+
+    use super::*;
+    use crate::graph::scratch::{
+        AnalysisScratch, CallSliceSignal, FnParamSignal, TypeScratchHints, VarBinding,
+    };
+    use crate::graph::WorkGraph;
+    use crate::options::IndexOptions;
+    use crate::semantics::SemanticsRegistry;
+
+    fn run_pass(graph: &mut WorkGraph, scratch: &mut AnalysisScratch) -> PassStats {
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", "test.db");
+        let mut ctx = PassContext {
+            graph,
+            scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        CqrsPass.run(&mut ctx)
+    }
+
+    #[test]
+    fn handles_nested_generics_multi_interfaces_and_filters_type_params() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (cmd_ty, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Orders.cs:Type:IdentifiedCommand",
+            "IdentifiedCommand",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        let (h_ty, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Orders.cs:Type:IdentifiedCommandHandler",
+            "IdentifiedCommandHandler",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        let (h_fn, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Orders.cs:Function:Handle",
+            "Handle",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(h_ty, h_fn, RelationshipKind::HasMethod, EdgeData::None);
+        scratch.type_hints.insert(
+            h_ty,
+            TypeScratchHints {
+                base_types: vec![
+                    "IRequestHandler<IdentifiedCommand<T, R>, R>".into(),
+                    "IIntegrationEventHandler<OrderShippedIntegrationEvent>".into(),
+                ],
+                ..Default::default()
+            },
+        );
+
+        // Library generic consumer `Consumer<TKey, TValue> : IConsumer<TKey, TValue>` must NOT emit `TKey`.
+        let (lib_ty, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Consumer.cs:Type:Consumer",
+            "Consumer",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Class,
+                ..Default::default()
+            }),
+        ));
+        scratch.type_hints.insert(
+            lib_ty,
+            TypeScratchHints {
+                base_types: vec!["IConsumer<TKey, TValue>".into()],
+                ..Default::default()
+            },
+        );
+
+        run_pass(&mut g, &mut scratch);
+
+        let cmd_msg = g.get_by_id("msg:IdentifiedCommand").expect("IdentifiedCommand");
+        let evt_msg = g
+            .get_by_id("msg:OrderShippedIntegrationEvent")
+            .expect("OrderShippedIntegrationEvent");
+        assert_eq!(g.get_by_id("msg:TKey"), None);
+
+        assert!(g.out_edges(h_fn).any(|e| e.to == cmd_msg && e.kind == RelationshipKind::HandlesCommand));
+        assert!(g.out_edges(h_fn).any(|e| e.to == evt_msg && e.kind == RelationshipKind::HandlesEvent));
+        assert!(g.out_edges(cmd_msg).any(|e| e.to == h_fn && e.kind == RelationshipKind::Triggers));
+        assert!(g.out_edges(cmd_msg).any(|e| e.to == cmd_ty && e.kind == RelationshipKind::ImplementedBy));
+    }
+
+    #[test]
+    fn handles_method_annotations_and_typed_publishers() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (handler_fn, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Handler.java:Function:onCreate",
+            "onCreate",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                attributes: vec!["CommandHandler".into()],
+                ..Default::default()
+            }),
+        ));
+        scratch.fn_params.push(FnParamSignal {
+            function: handler_fn,
+            position: 0,
+            name: "cmd".into(),
+            data_type: Some("CreateOrderCommand".into()),
+            nature: None,
+        });
+
+        let (pub_fn, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Api.cs:Function:CreateOrder",
+            "CreateOrder",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                ..Default::default()
+            }),
+        ));
+        scratch.var_bindings.push(VarBinding {
+            scope: pub_fn,
+            var_name: "req".into(),
+            type_name: "CreateOrderCommand".into(),
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: pub_fn,
+            callee_name: "Send".into(),
+            receiver: Some("mediator".into()),
+            arg_index: 0,
+            raw_expr: "req".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 20,
+        });
+
+        let (gen_pub_fn, _) = g.add_node_or_get(GraphNode::new(
+            "sym:Bus.cs:Function:Notify",
+            "Notify",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                ..Default::default()
+            }),
+        ));
+        scratch.call_slices.push(CallSliceSignal {
+            caller: gen_pub_fn,
+            callee_name: "Publish<CreateOrderCommand>".into(),
+            receiver: Some("bus".into()),
+            arg_index: 0,
+            raw_expr: "new { Id = 1 }".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 30,
+        });
+
+        // Bridge `Topic` `Publishes` / `Consumes` edges to canonical `PublishesTo` / `SubscribesTo`.
+        let (topic_idx, _) = g.add_node_or_get(GraphNode::new(
+            "topic:orders",
+            "orders",
+            NodeData::Topic(TopicProps {
+                channel: Some("orders".into()),
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(pub_fn, topic_idx, RelationshipKind::Publishes, EdgeData::None);
+        g.add_edge(handler_fn, topic_idx, RelationshipKind::Consumes, EdgeData::None);
+
+        run_pass(&mut g, &mut scratch);
+
+        let msg_idx = g.get_by_id("msg:CreateOrderCommand").expect("CreateOrderCommand");
+        assert!(g
+            .out_edges(handler_fn)
+            .any(|e| e.to == msg_idx && e.kind == RelationshipKind::HandlesCommand));
+        assert!(g
+            .out_edges(pub_fn)
+            .any(|e| e.to == msg_idx && e.kind == RelationshipKind::PublishesTo));
+        assert!(g
+            .out_edges(gen_pub_fn)
+            .any(|e| e.to == msg_idx && e.kind == RelationshipKind::PublishesTo));
+        assert!(g
+            .out_edges(pub_fn)
+            .any(|e| e.to == topic_idx && e.kind == RelationshipKind::PublishesTo));
+        assert!(g
+            .out_edges(handler_fn)
+            .any(|e| e.to == topic_idx && e.kind == RelationshipKind::SubscribesTo));
+        assert_eq!(g.nodes_of_kind(NodeKind::Message).count(), 1);
     }
 }

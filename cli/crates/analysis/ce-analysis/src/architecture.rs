@@ -164,11 +164,31 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
+        let db_edge_res = self.store.query_project_edge_targets(
+            &[
+                RelationshipKind::UsesDb,
+                RelationshipKind::QueriesDb,
+                RelationshipKind::Contains,
+            ],
+            active_proj_kinds,
+            &[NodeKind::Database],
+        )?;
+        let mut dbs_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();
+        for row in &db_edge_res.rows {
+            let from_nid = val_i64(&row[0]);
+            if selected_nids.contains(&from_nid) {
+                dbs_by_nid
+                    .entry(from_nid)
+                    .or_default()
+                    .insert(val_str(&row[1]).to_string());
+            }
+        }
+
         // Assemble sorted project entries
         let mut projects: Vec<ProjectArchitectureEntry> = Vec::with_capacity(selected_nids.len());
         for &nid in &selected_nids {
             if let Some(meta) = all_projects_by_nid.get(&nid) {
-                let mut proj_dbs = BTreeSet::new();
+                let mut proj_dbs = dbs_by_nid.remove(&nid).unwrap_or_default();
                 for (db_id, db_name) in &db_nodes {
                     if db_id.starts_with(&meta.id) {
                         proj_dbs.insert(db_name.clone());
