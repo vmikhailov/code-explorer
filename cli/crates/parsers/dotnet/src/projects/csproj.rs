@@ -49,12 +49,14 @@ impl ProjectParser for CsprojParser {
             "*.vbproj",
             "Directory.Build.props",
             "Directory.Packages.props",
+            "packages.config",
         ]
     }
 
     fn is_aggregator_manifest(&self, file_name: &str) -> bool {
         file_name.eq_ignore_ascii_case("Directory.Build.props")
             || file_name.eq_ignore_ascii_case("Directory.Packages.props")
+            || file_name.eq_ignore_ascii_case("packages.config")
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
@@ -78,7 +80,8 @@ impl ProjectParser for CsprojParser {
         let source = ctx.source;
         let fname = ctx.file_name();
         let is_build_props = fname.eq_ignore_ascii_case("Directory.Build.props");
-        let is_pkg_props = fname.eq_ignore_ascii_case("Directory.Packages.props");
+        let is_pkg_props = fname.eq_ignore_ascii_case("Directory.Packages.props")
+            || fname.eq_ignore_ascii_case("packages.config");
 
         let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
         let mut deps = Vec::new();
@@ -91,6 +94,7 @@ impl ProjectParser for CsprojParser {
         let mut assembly_name: Option<&str> = None;
         let mut is_test_prop = false;
         let mut has_test_pkg = false;
+        let mut pending_pkg: Option<(SourceSlice, TextSpan)> = None;
 
         let mut line_start = 0usize;
         let mut line_idx = 0u32;
@@ -110,6 +114,7 @@ impl ProjectParser for CsprojParser {
                 &mut assembly_name,
                 &mut is_test_prop,
                 &mut has_test_pkg,
+                &mut pending_pkg,
             );
             line_start += raw_line.len();
             line_idx += 1;
@@ -130,7 +135,19 @@ impl ProjectParser for CsprojParser {
                 &mut assembly_name,
                 &mut is_test_prop,
                 &mut has_test_pkg,
+                &mut pending_pkg,
             );
+        }
+        if let Some((p_slice, p_sp)) = pending_pkg.take() {
+            deps.push(arena.alloc(
+                p_sp,
+                NodePayload::PackageDependency {
+                    name: p_slice,
+                    version: SourceSlice::EMPTY,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: true,
+                },
+            ));
         }
 
         let eco = arena.intern_str("dotnet");
@@ -231,6 +248,7 @@ fn parse_msbuild_line<'a>(
     assembly_name: &mut Option<&'a str>,
     is_test_prop: &mut bool,
     has_test_pkg: &mut bool,
+    pending_pkg: &mut Option<(SourceSlice, TextSpan)>,
 ) {
     let raw_no_bom = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line);
     let trimmed = raw_no_bom.trim();
@@ -240,6 +258,40 @@ fn parse_msbuild_line<'a>(
     let bom_len = raw_line.len() - raw_no_bom.len();
     let abs_start = line_start + bom_len + (raw_no_bom.len() - raw_no_bom.trim_start().len());
     let sp = line_span(abs_start, abs_start + trimmed.len(), line_0based);
+
+    if let Some((p_slice, p_sp)) = *pending_pkg {
+        if trimmed.starts_with("</PackageReference") || trimmed.starts_with("</PackageVersion") {
+            *pending_pkg = None;
+            deps.push(arena.alloc(
+                p_sp,
+                NodePayload::PackageDependency {
+                    name: p_slice,
+                    version: SourceSlice::EMPTY,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: true,
+                },
+            ));
+            return;
+        }
+        if let Some((tag, val)) = extract_simple_xml_property(trimmed)
+            && (tag == "Version" || tag == "VersionOverride")
+            && !val.is_empty()
+        {
+            let v_off = subslice_offset(source, val);
+            let v_slice = SourceSlice::new(v_off, v_off + val.len());
+            *pending_pkg = None;
+            deps.push(arena.alloc(
+                p_sp,
+                NodePayload::PackageDependency {
+                    name: p_slice,
+                    version: v_slice,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: false,
+                },
+            ));
+            return;
+        }
+    }
 
     // `<Project Sdk="Microsoft.NET.Sdk.Web">`
     if trimmed.starts_with("<Project")
@@ -263,7 +315,64 @@ fn parse_msbuild_line<'a>(
             .or_else(|| extract_xml_attr(trimmed, "Update"))
     {
         let ver = extract_xml_attr(trimmed, "Version")
-            .or_else(|| extract_xml_attr(trimmed, "VersionOverride"));
+            .or_else(|| extract_xml_attr(trimmed, "VersionOverride"))
+            .or_else(|| {
+                let gt = trimmed.find('>')?;
+                let inner = trimmed[gt + 1..].trim_start();
+                let (tag, val) = extract_simple_xml_property(inner)?;
+                (tag == "Version" || tag == "VersionOverride").then_some(val)
+            });
+        let low = pkg.to_ascii_lowercase();
+        if low.contains("xunit")
+            || low.contains("nunit")
+            || low.contains("mstest")
+            || low == "microsoft.net.test.sdk"
+        {
+            *has_test_pkg = true;
+        }
+        let p_off = subslice_offset(source, pkg);
+        let v_slice = match ver {
+            Some(v) => {
+                let v_off = subslice_offset(source, v);
+                SourceSlice::new(v_off, v_off + v.len())
+            }
+            None => SourceSlice::EMPTY,
+        };
+        let name_slice = SourceSlice::new(p_off, p_off + pkg.len());
+        if ver.is_none()
+            && !trimmed.ends_with("/>")
+            && !trimmed.contains("</PackageReference>")
+            && !trimmed.contains("</PackageVersion>")
+        {
+            if let Some((prev_slice, prev_sp)) = pending_pkg.replace((name_slice, sp)) {
+                deps.push(arena.alloc(
+                    prev_sp,
+                    NodePayload::PackageDependency {
+                        name: prev_slice,
+                        version: SourceSlice::EMPTY,
+                        scope: DependencyScope::Runtime,
+                        is_workspace_inherited: true,
+                    },
+                ));
+            }
+        } else {
+            deps.push(arena.alloc(
+                sp,
+                NodePayload::PackageDependency {
+                    name: name_slice,
+                    version: v_slice,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: ver.is_none(),
+                },
+            ));
+        }
+    }
+
+    // `<package id="Newtonsoft.Json" version="13.0.3" targetFramework="net48" />` (`packages.config`)
+    if trimmed.starts_with("<package ")
+        && let Some(pkg) = extract_xml_attr(trimmed, "id")
+    {
+        let ver = extract_xml_attr(trimmed, "version");
         let low = pkg.to_ascii_lowercase();
         if low.contains("xunit")
             || low.contains("nunit")
@@ -286,7 +395,7 @@ fn parse_msbuild_line<'a>(
                 name: SourceSlice::new(p_off, p_off + pkg.len()),
                 version: v_slice,
                 scope: DependencyScope::Runtime,
-                is_workspace_inherited: ver.is_none(),
+                is_workspace_inherited: false,
             },
         ));
     }
@@ -441,4 +550,97 @@ fn extract_simple_xml_property(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((tag, val))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_parser_sdk::ProjectParser;
+    use ce_uast::NodePayload;
+
+    #[test]
+    fn csproj_parses_single_line_and_multiline_nested_package_version() {
+        let xml = concat!(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n",
+            "  <ItemGroup>\n",
+            "    <PackageReference Include=\"Serilog\"><Version>3.1.1</Version></PackageReference>\n",
+            "    <PackageReference Include=\"Dapper\">\n",
+            "      <Version>2.1.35</Version>\n",
+            "    </PackageReference>\n",
+            "    <PackageReference Include=\"CentralPkg\">\n",
+            "      <PrivateAssets>all</PrivateAssets>\n",
+            "    </PackageReference>\n",
+            "  </ItemGroup>\n",
+            "</Project>\n",
+        );
+        let ctx = ParseContext::new("App/App.csproj", xml);
+        let (arena, doc) = CsprojParser
+            .parse_manifest_to_uast(&ctx)
+            .expect("csproj parses");
+        let NodePayload::Document { children } = arena.get(doc).expect("doc node").payload else {
+            panic!("expected Document");
+        };
+        let proj_id = arena.children_of(children)[0];
+        let NodePayload::ProjectDeclaration { dependencies, .. } =
+            arena.get(proj_id).expect("project node").payload
+        else {
+            panic!("expected ProjectDeclaration");
+        };
+        let deps: Vec<(&str, &str, bool)> = arena
+            .children_of(dependencies)
+            .iter()
+            .filter_map(|&id| match arena.get(id)?.payload {
+                NodePayload::PackageDependency {
+                    name,
+                    version,
+                    is_workspace_inherited,
+                    ..
+                } => Some((name.as_str(xml), version.as_str(xml), is_workspace_inherited)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deps,
+            vec![
+                ("Serilog", "3.1.1", false),
+                ("Dapper", "2.1.35", false),
+                ("CentralPkg", "", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn packages_config_parses_legacy_nuget_dependencies() {
+        let xml = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<packages>\n",
+            "  <package id=\"Newtonsoft.Json\" version=\"13.0.3\" targetFramework=\"net48\" />\n",
+            "  <package id=\"Dapper\" version=\"2.1.35\" targetFramework=\"net48\" />\n",
+            "</packages>\n",
+        );
+        let ctx = ParseContext::new("LegacyApp/packages.config", xml);
+        let (arena, doc) = CsprojParser
+            .parse_manifest_to_uast(&ctx)
+            .expect("packages.config parses");
+        let NodePayload::Document { children } = arena.get(doc).expect("doc").payload else {
+            panic!("expected Document");
+        };
+        let sheet_id = arena.children_of(children)[0];
+        let NodePayload::PropertySheetDeclaration { dependencies, .. } =
+            arena.get(sheet_id).expect("sheet").payload
+        else {
+            panic!("expected PropertySheetDeclaration");
+        };
+        let deps: Vec<(&str, &str)> = arena
+            .children_of(dependencies)
+            .iter()
+            .filter_map(|&id| match arena.get(id)?.payload {
+                NodePayload::PackageDependency { name, version, .. } => {
+                    Some((name.as_str(xml), version.as_str(xml)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deps, vec![("Newtonsoft.Json", "13.0.3"), ("Dapper", "2.1.35")]);
+    }
 }

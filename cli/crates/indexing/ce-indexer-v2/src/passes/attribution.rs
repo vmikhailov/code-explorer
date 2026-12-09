@@ -133,9 +133,27 @@ impl GraphPass for AttributionPass {
                 p.layer = Some(layer);
             }
 
+            // Sourceless meta-manifests (0 owned source files and 0 endpoints/entrypoints/types)
+            // act as structural/packaging aggregators and do not emit synthetic `Library` roles.
+            let has_owned_code = ctx.graph.nodes_of_kind(NodeKind::File).any(|fidx| {
+                ctx.graph.owner_project(fidx) == Some(pidx)
+                    && matches!(
+                        ctx.graph.data(fidx),
+                        NodeData::File(fp) if fp.language.is_some()
+                    )
+            });
+            let is_sourceless_meta = !has_owned_code && !exposes_endpoints && !uses_db;
+            if is_sourceless_meta
+                && let NodeData::Project(p) = ctx.graph.data_mut(pidx)
+                && out_proj_deps > 0
+            {
+                p.is_aggregator = true;
+            }
+
             if let Some(ss) = sem_struct
                 && let NodeData::Project(props) = ctx.graph.data(pidx).clone()
                 && !props.is_aggregator
+                && !is_sourceless_meta
             {
                 let lower = ctx.graph.node(pidx).name.to_ascii_lowercase();
                 let (role_kind, prefix) = match layer {

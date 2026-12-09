@@ -37,40 +37,8 @@ impl ScanProfile {
     }
 }
 
-/// Default directory names excluded during workspace discovery.
-pub const DEFAULT_IGNORE_DIRS: &[&str] = &[
-    ".git",
-    ".vscode",
-    ".hg",
-    ".svn",
-    ".ce",
-    ".codeexplorer",
-    ".packages",
-    ".agents",
-    ".gemini",
-    ".claude",
-    ".cursor",
-    ".codex",
-    ".worktrees",
-    "worktrees",
-    "node_modules",
-    "target",
-    "obj",
-    "bin",
-    ".venv",
-    "venv",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".next",
-    ".nuxt",
-    "dist",
-    "build",
-    "out",
-    ".gradle",
-    ".idea",
-    "vendor",
-];
+/// Default directory names excluded during workspace discovery (owned by `ce-semantics`).
+pub use ce_semantics::typed_bridge::default_vocab::DEFAULT_IGNORE_DIRS;
 
 /// Returns `true` if `dir_name` matches a default ignored directory (case-insensitive).
 #[inline]

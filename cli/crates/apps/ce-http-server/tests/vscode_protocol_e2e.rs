@@ -309,6 +309,10 @@ fn http_json(port: u16, method: &str, path: &str, body: Option<&Value>) -> (u16,
 fn vscode_extension_full_websocket_and_rest_simulation() {
     let ws = TempWorkspace::create_sample_solution();
     let mut cfg = HttpServerConfig::new(ws.path().to_path_buf());
+    let mut reg = ce_parser_sdk::ParserRegistry::new();
+    reg.register_platform(&ce_parser_common::CommonPlatform);
+    reg.register_platform(&ce_parser_dotnet::DotnetPlatform);
+    cfg.parsers = std::sync::Arc::new(reg);
     cfg.quiet = true;
 
     let mut server = spawn_http_server(cfg).expect("spawn in-process HTTP + WS server");

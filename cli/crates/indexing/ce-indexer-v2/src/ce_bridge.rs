@@ -3,10 +3,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use ce_ontology::{
-    BrokerKind, CacheEngineKind, CallLiteralRole, DatabaseEngineKind, EndpointProtocol,
-    EndpointVerb,
-};
+use ce_ontology::{CallLiteralRole, GraphNode, NodeData};
 use ce_parser_sdk::ParserId;
 use ce_semantics::{
     abap::AbapSemantics, apple::AppleSemantics, beam::BeamSemantics, cobol::CobolSemantics,
@@ -14,14 +11,23 @@ use ce_semantics::{
     dotnet::DotnetSemantics, go::GoSemantics, haskell::HaskellSemantics, infra::InfraSemantics,
     js::JsSemantics, jvm::JvmSemantics, lua::LuaSemantics, ocaml::OcamlSemantics,
     perl::PerlSemantics, php::PhpSemantics, python::PythonSemantics, ruby::RubySemantics,
-    rust::RustSemantics, zig::ZigSemantics, DecoratorAction,
-    LanguageSemantics as CeLanguageSemantics, SemanticsRegistry as CeSemanticsRegistry,
+    rust::RustSemantics, typed_bridge, zig::ZigSemantics, BaseTypeSite, CallArg, CallSite,
+    DecoratorSite, FileSemantics, LanguageSemantics as CeLanguageSemantics, MemberTypeSite,
+    MethodSite, SemanticContext as CeSemanticContext,
+    SemanticFileContext as CeSemanticFileContext, SemanticsRegistry as CeSemanticsRegistry,
 };
 use ce_uast::enricher::ScopeAnalysisProfile;
+use ce_uast::{NodeId, UastArena};
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::ids;
 use crate::semantics::{
-    CallSemanticAction, CallSemanticRule, DecoratorEndpointRule, ExtensionRuleSet,
-    LanguageSemanticProfile, LanguageSemantics, SemanticsRegistry,
+    ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,
+    SemanticsRegistry,
+};
+use crate::snapshot::{
+    Layer3FilePayload, Layer4Edge, Layer4FilePayload, Layer4UnresolvedRef, LocalNodeIdx,
+    SnapshotNodeRef,
 };
 
 /// Compiled once per process so repeated scans in long-running `ce mcp` / `ce serve`
@@ -51,10 +57,19 @@ static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLo
         .register_platform(&RustSemantics)
         .register_platform(&ZigSemantics);
 
-    ce_reg
+    let mut adapters: Vec<Arc<dyn LanguageSemantics>> = ce_reg
         .entries()
         .map(|(_id, sem)| Arc::new(CeSemanticsAdapter::new(Arc::clone(sem))) as Arc<dyn LanguageSemantics>)
-        .collect()
+        .collect();
+    for cfg_id in [
+        ParserId("json"),
+        ParserId("xml"),
+        ParserId("yaml"),
+        ParserId("toml"),
+    ] {
+        adapters.push(Arc::new(ConfigFileSemantics(cfg_id)));
+    }
+    adapters
 });
 
 /// Registers all 21 `ce-semantics` platform bundles into a v2 [`SemanticsRegistry`].
@@ -67,7 +82,6 @@ pub fn register_all_platforms(target: &mut SemanticsRegistry) {
 struct CeSemanticsAdapter {
     inner: Arc<dyn CeLanguageSemantics>,
     profile: &'static LanguageSemanticProfile,
-    rules: Option<ExtensionRuleSet>,
 }
 
 impl CeSemanticsAdapter {
@@ -161,11 +175,9 @@ impl CeSemanticsAdapter {
                 global_prefix_methods: LanguageSemanticProfile::EMPTY.global_prefix_methods,
             }));
 
-        let rules = ext_reg.map(compile_extension_rules);
         Self {
             inner,
             profile: leaked_profile,
-            rules,
         }
     }
 }
@@ -176,7 +188,7 @@ impl LanguageSemantics for CeSemanticsAdapter {
     }
 
     fn scope_profile(&self) -> ScopeAnalysisProfile<'static> {
-        self.inner.scope_profile()
+        typed_bridge::enrich_scope_profile(self.inner.scope_profile())
     }
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
@@ -184,7 +196,11 @@ impl LanguageSemantics for CeSemanticsAdapter {
     }
 
     fn extension_rules(&self) -> Option<&ExtensionRuleSet> {
-        self.rules.as_ref()
+        None
+    }
+
+    fn requires_live_uast_for_l4(&self) -> bool {
+        typed_bridge::is_live_uast_hook_parser(self.inner.parser_id())
     }
 
     fn classify_call_literal_role(
@@ -196,197 +212,329 @@ impl LanguageSemantics for CeSemanticsAdapter {
         self.inner
             .classify_call_literal_role(callee, value, is_numeric)
     }
+
+    fn apply_uast_hook(
+        &self,
+        arena: Option<&UastArena>,
+        root: Option<NodeId>,
+        ctx: &SemanticFileContext<'_>,
+        l3: &Layer3FilePayload,
+        l4: &mut Layer4FilePayload,
+    ) {
+        let mut delta = typed_bridge::TypedLayer4Delta::default();
+        if let Some(reg) = self.inner.extension_registry() {
+            let file_sem = build_ce_file_semantics(ctx.rel_path, l3);
+            let sem_ctx = CeSemanticContext {
+                file_path: ctx.rel_path,
+                project_name: ctx.project_key,
+                imports: &l3.semantics.imports,
+                project_packages: ctx.project_packages,
+                is_test: ctx.is_test,
+            };
+            delta.extend(typed_bridge::apply_extension_registry_typed(
+                reg,
+                &file_sem,
+                &sem_ctx,
+                self.inner.parser_id().as_str(),
+            ));
+        }
+
+        if let (Some(arena), Some(root), Some(source)) = (arena, root, ctx.source)
+            && typed_bridge::is_live_uast_hook_parser(self.inner.parser_id())
+        {
+            let ce_ctx = CeSemanticFileContext {
+                file_path: ctx.rel_path,
+                source,
+                project_id: None,
+                project_name: Some(ctx.project_key),
+                is_test_project: ctx.is_test,
+                project_packages: ctx.project_packages,
+                is_test_file: ctx.is_test,
+            };
+            delta.extend(typed_bridge::apply_uast_hook_typed(
+                self.inner.as_ref(),
+                arena,
+                root,
+                &ce_ctx,
+            ));
+        }
+
+        merge_typed_delta(ctx, l3, delta, l4);
+    }
 }
 
-fn compile_extension_rules(reg: &ce_semantics::ExtensionRegistry) -> ExtensionRuleSet {
-    let mut out = ExtensionRuleSet::default();
+/// Pure-UAST configuration file semantics adapter (`appsettings*.json`, `web.config`,
+/// `wrangler.toml`/`.jsonc`/`.json`, `application*.yml`, `bootstrap*.yml`, `persistence.xml`, `web.xml`).
+struct ConfigFileSemantics(ParserId);
 
-    for ext in reg.extensions() {
-        let req_pkgs: &'static [&'static str] = if ext.is_built_in {
-            &[]
-        } else {
-            ext.supported_patterns
-        };
+impl LanguageSemantics for ConfigFileSemantics {
+    fn parser_id(&self) -> ParserId {
+        self.0
+    }
 
-        for r in ext.data_store_rules {
-            if let Some(cache_eng) = CacheEngineKind::from_label(r.db_engine) {
-                for &m in r.methods {
-                    out.call_rules.push(CallSemanticRule {
-                        required_packages: req_pkgs,
-                        receiver_hints: r.receiver_hints,
-                        method: m,
-                        action: CallSemanticAction::CacheEngine { engine: cache_eng },
-                    });
-                }
-            } else if let Some(db_eng) = DatabaseEngineKind::from_label(r.db_engine) {
-                for &m in r.methods {
-                    out.call_rules.push(CallSemanticRule {
-                        required_packages: req_pkgs,
-                        receiver_hints: r.receiver_hints,
-                        method: m,
-                        action: CallSemanticAction::DatabaseEngine { engine: db_eng },
-                    });
-                }
-            }
+    fn requires_live_uast_for_l4(&self) -> bool {
+        true
+    }
+
+    fn apply_uast_hook(
+        &self,
+        arena: Option<&UastArena>,
+        root: Option<NodeId>,
+        ctx: &SemanticFileContext<'_>,
+        l3: &Layer3FilePayload,
+        l4: &mut Layer4FilePayload,
+    ) {
+        if let (Some(arena), Some(root), Some(source)) = (arena, root, ctx.source) {
+            let delta = typed_bridge::apply_config_uast_typed(
+                arena,
+                root,
+                source,
+                ctx.rel_path,
+                self.0.as_str(),
+            );
+            merge_typed_delta(ctx, l3, delta, l4);
         }
+    }
+}
 
-        for r in ext.messaging_rules {
-            let broker = if r.broker.trim().is_empty() {
-                None
+fn l3_node_id<'a>(l3: &'a Layer3FilePayload, local: LocalNodeIdx, file_id: &'a str) -> String {
+    if local.0 == 0 {
+        return file_id.to_owned();
+    }
+    l3.nodes
+        .get(local.index().saturating_sub(1))
+        .map(|n| n.id.clone())
+        .unwrap_or_else(|| file_id.to_owned())
+}
+
+fn build_ce_file_semantics<'a>(
+    rel_path: &str,
+    l3: &'a Layer3FilePayload,
+) -> FileSemantics<'a> {
+    let file_id = ids::file_id(rel_path);
+    let sem = &l3.semantics;
+
+    let calls = sem
+        .calls
+        .iter()
+        .map(|c| CallSite {
+            receiver: c.receiver.as_str(),
+            method: c.method.as_str(),
+            full_callee: c.method.as_str(),
+            args: c
+                .args
+                .iter()
+                .map(|a| CallArg {
+                    raw: a.raw.as_str(),
+                    string_value: a.string_value.clone(),
+                    is_numeric: a.is_numeric,
+                })
+                .collect(),
+            line: c.line,
+            col: c.col,
+            enclosing_id: l3_node_id(l3, c.enclosing, &file_id),
+        })
+        .collect();
+
+    let decorators = sem
+        .decorators
+        .iter()
+        .map(|d| DecoratorSite {
+            name: d.name.as_str(),
+            args: d
+                .args
+                .iter()
+                .map(|a| CallArg {
+                    raw: a.raw.as_str(),
+                    string_value: a.string_value.clone(),
+                    is_numeric: a.is_numeric,
+                })
+                .collect(),
+            line: d.line,
+            owner_id: l3_node_id(l3, d.owner, &file_id),
+            target_id: l3_node_id(l3, d.target, &file_id),
+            target_name: d.target_name.clone(),
+            class_route_prefix: String::new(),
+            is_type_level: d.is_type_level,
+        })
+        .collect();
+
+    let member_types = sem
+        .member_types
+        .iter()
+        .map(|m| MemberTypeSite {
+            parent_id: l3_node_id(l3, m.owner, &file_id),
+            member_id: l3_node_id(l3, m.member, &file_id),
+            member_name: m.member_name.as_str(),
+            type_raw: m.type_raw.as_str(),
+            line: m.line,
+        })
+        .collect();
+
+    let base_types = sem
+        .base_types
+        .iter()
+        .map(|b| {
+            let simple = b
+                .base_raw
+                .split('<')
+                .next()
+                .unwrap_or(b.base_raw.as_str())
+                .rsplit(['.', ':'])
+                .next()
+                .unwrap_or(b.base_raw.as_str())
+                .trim();
+            BaseTypeSite {
+                type_id: l3_node_id(l3, b.owner, &file_id),
+                type_name: b.owner_name.as_str(),
+                base_raw: b.base_raw.as_str(),
+                base_simple: simple,
+                line: b.line,
+                is_test: l3.is_test,
+            }
+        })
+        .collect();
+
+    // Map methods to their owning type via `HasMethod` edges inside `l3.edges`.
+    let mut fn_owner: FxHashMap<LocalNodeIdx, LocalNodeIdx> = FxHashMap::default();
+    for e in &l3.edges {
+        if e.kind == ce_ontology::RelationshipKind::HasMethod {
+            fn_owner.insert(e.to, e.from);
+        }
+    }
+    let mut methods = Vec::new();
+    for (idx, node) in l3.nodes.iter().enumerate() {
+        if let NodeData::Function(fp) = &node.data {
+            let local = LocalNodeIdx((idx + 1) as u32);
+            let owner_local = fn_owner.get(&local).copied().unwrap_or(LocalNodeIdx(0));
+            let owner_type_name = if owner_local.0 > 0 {
+                l3.nodes
+                    .get(owner_local.index().saturating_sub(1))
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default()
             } else {
-                Some(BrokerKind::from_label(r.broker).unwrap_or(BrokerKind::Generic))
+                String::new()
             };
-            for &m in r.publish_methods {
-                out.call_rules.push(CallSemanticRule {
-                    required_packages: req_pkgs,
-                    receiver_hints: r.receiver_hints,
-                    method: m,
-                    action: CallSemanticAction::PublishTopic {
-                        broker,
-                        channel_arg: r.topic_arg_index,
-                    },
-                });
-            }
-            for &m in r.subscribe_methods {
-                out.call_rules.push(CallSemanticRule {
-                    required_packages: req_pkgs,
-                    receiver_hints: r.receiver_hints,
-                    method: m,
-                    action: CallSemanticAction::SubscribeTopic {
-                        broker,
-                        channel_arg: r.topic_arg_index,
-                    },
-                });
-            }
-        }
-
-        for r in ext.outbound_http_rules {
-            for &m in r.methods {
-                out.call_rules.push(CallSemanticRule {
-                    required_packages: req_pkgs,
-                    receiver_hints: r.receiver_hints,
-                    method: m,
-                    action: CallSemanticAction::ExternalCall {
-                        verb: infer_http_verb(m),
-                        protocol: EndpointProtocol::Rest,
-                        target_arg: r.url_arg_index,
-                    },
-                });
-            }
-        }
-
-        for r in ext.http_route_rules {
-            for &m in r.methods {
-                out.call_rules.push(CallSemanticRule {
-                    required_packages: req_pkgs,
-                    receiver_hints: r.receiver_hints,
-                    method: m,
-                    action: CallSemanticAction::ExposeEndpoint {
-                        verb: infer_http_verb(m).unwrap_or(EndpointVerb::Get),
-                        protocol: EndpointProtocol::Rest,
-                        route_arg: r.route_arg_index,
-                        framework: ext.name,
-                    },
-                });
-            }
-        }
-
-        for r in ext.decorator_rules {
-            match r.action {
-                DecoratorAction::ServerEndpoint {
-                    http_method,
-                    framework,
-                    ..
-                } => {
-                    let verb = EndpointVerb::from_token_ci(http_method).unwrap_or(EndpointVerb::Get);
-                    for &ann in r.names {
-                        out.decorator_endpoints.push(DecoratorEndpointRule {
-                            annotation: ann,
-                            verb,
-                            protocol: EndpointProtocol::Rest,
-                            framework,
-                        });
-                    }
-                }
-                DecoratorAction::TypedEndpoint {
-                    http_method,
-                    protocol,
-                    framework,
-                    ..
-                } => {
-                    let verb = EndpointVerb::from_token_ci(http_method).unwrap_or(EndpointVerb::Get);
-                    let proto = EndpointProtocol::from_label(protocol);
-                    for &ann in r.names {
-                        out.decorator_endpoints.push(DecoratorEndpointRule {
-                            annotation: ann,
-                            verb,
-                            protocol: proto,
-                            framework,
-                        });
-                    }
-                }
-                _ => {}
-            }
+            methods.push(MethodSite {
+                owner_id: l3_node_id(l3, owner_local, &file_id),
+                owner_type_name,
+                method_id: node.id.clone(),
+                method_name: node.name.as_str(),
+                visibility: fp.visibility.as_str(),
+                line: fp.start_line,
+                is_test: fp.is_test,
+            });
         }
     }
 
-    out
+    FileSemantics {
+        calls,
+        decorators,
+        member_types,
+        base_types,
+        methods,
+    }
 }
 
-/// Infers an HTTP verb from identifier word tokens (splitting on `_`/`-`/`.` and camelCase
-/// boundaries) so words like `model`, `target`, `output`, and `header` never false-match.
-fn infer_http_verb(method: &str) -> Option<EndpointVerb> {
-    let bytes = method.as_bytes();
-    let mut start: Option<usize> = None;
-    for i in 0..=bytes.len() {
-        let split = if i == bytes.len() {
-            true
-        } else {
-            let b = bytes[i];
-            if !b.is_ascii_alphanumeric() {
-                true
-            } else if let Some(s) = start
-                && i > s
-            {
-                let prev = bytes[i - 1];
-                let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-                (prev.is_ascii_lowercase() && b.is_ascii_uppercase())
-                    || (prev.is_ascii_uppercase() && b.is_ascii_uppercase() && next_lower)
-            } else {
-                false
-            }
-        };
-        if split {
-            if let Some(s) = start {
-                let tok = &method[s..i];
-                if tok.eq_ignore_ascii_case("del") {
-                    return Some(EndpointVerb::Delete);
-                }
-                if let Some(v) = EndpointVerb::from_token_ci(tok)
-                    && matches!(
-                        v,
-                        EndpointVerb::Get
-                            | EndpointVerb::Post
-                            | EndpointVerb::Put
-                            | EndpointVerb::Delete
-                            | EndpointVerb::Patch
-                            | EndpointVerb::Head
-                            | EndpointVerb::Options
-                    )
-                {
-                    return Some(v);
-                }
-            }
-            start = if i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
-                Some(i)
-            } else {
-                None
-            };
-        } else if start.is_none() {
-            start = Some(i);
+fn canonicalize_l4_node(ctx: &SemanticFileContext<'_>, node: &mut GraphNode) {
+    let new_id = match &node.data {
+        NodeData::Database(_) => Some(ids::database_id(&node.name)),
+        NodeData::DbSchema(p) => Some(ids::db_schema_id(&p.schema_name)),
+        NodeData::Table(p) => Some(ids::table_id(p.schema.as_deref(), &node.name)),
+        NodeData::Topic(p) => Some(ids::topic_id(
+            p.channel.as_deref().unwrap_or(&node.name),
+        )),
+        NodeData::Cache(_) => Some(ids::cache_id(&node.name)),
+        NodeData::Endpoint(p) => {
+            let norm = ids::normalize_route("", &p.route);
+            Some(ids::endpoint_id(ctx.project_key, p.http_method.as_str(), &norm))
         }
+        NodeData::EntryPoint(p) => Some(ids::entrypoint_id(ctx.project_key, &p.kind, &node.name)),
+        NodeData::Procedure(_) => Some(ids::procedure_id(&node.name)),
+        _ => None,
+    };
+    if let Some(cid) = new_id {
+        node.id = cid;
     }
-    None
+    if node.file_path.is_none() {
+        node.file_path = Some(ctx.rel_path.to_owned());
+    }
+}
+
+fn merge_typed_delta(
+    ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
+    delta: typed_bridge::TypedLayer4Delta,
+    l4: &mut Layer4FilePayload,
+) {
+    if delta.nodes.is_empty() && delta.edges.is_empty() && delta.unresolved_refs.is_empty() {
+        return;
+    }
+
+    let mut id_map: FxHashMap<String, SnapshotNodeRef> = FxHashMap::default();
+    id_map.insert(ids::file_id(ctx.rel_path), SnapshotNodeRef::File);
+    id_map.insert(ce_semantics::ids::file_id(ctx.rel_path), SnapshotNodeRef::File);
+
+    for (idx, n) in l3.nodes.iter().enumerate() {
+        id_map.insert(n.id.clone(), SnapshotNodeRef::Layer3(LocalNodeIdx((idx + 1) as u32)));
+    }
+
+    let mut existing_l4: FxHashMap<String, u32> = FxHashMap::default();
+    for (idx, n) in l4.nodes.iter().enumerate() {
+        existing_l4.insert(n.id.clone(), idx as u32);
+        id_map.insert(n.id.clone(), SnapshotNodeRef::Layer4(idx as u32));
+    }
+
+    for mut node in delta.nodes {
+        let orig_id = node.id.clone();
+        canonicalize_l4_node(ctx, &mut node);
+        let l4_idx = if let Some(&existing) = existing_l4.get(&node.id) {
+            existing
+        } else {
+            let idx = l4.nodes.len() as u32;
+            existing_l4.insert(node.id.clone(), idx);
+            l4.nodes.push(node);
+            idx
+        };
+        let target_ref = SnapshotNodeRef::Layer4(l4_idx);
+        id_map.insert(orig_id, target_ref.clone());
+        id_map.insert(l4.nodes[l4_idx as usize].id.clone(), target_ref);
+    }
+
+    let mut seen_edges: FxHashSet<(String, String, u16)> = FxHashSet::default();
+    for edge in delta.edges {
+        if !seen_edges.insert((edge.from_id.clone(), edge.to_id.clone(), edge.kind.id() as u16)) {
+            continue;
+        }
+        let from = id_map
+            .get(&edge.from_id)
+            .cloned()
+            .unwrap_or(SnapshotNodeRef::ById(edge.from_id));
+        let to = id_map
+            .get(&edge.to_id)
+            .cloned()
+            .unwrap_or(SnapshotNodeRef::ById(edge.to_id));
+        l4.edges.push(Layer4Edge {
+            from,
+            to,
+            kind: edge.kind,
+            data: edge.data,
+        });
+    }
+
+    for uref in delta.unresolved_refs {
+        let source = id_map
+            .get(&uref.from_id)
+            .cloned()
+            .unwrap_or(SnapshotNodeRef::File);
+        l4.unresolved_refs.push(Layer4UnresolvedRef {
+            source,
+            target_name: uref.target_name,
+            receiver: uref.receiver,
+            kind: uref.kind,
+            line: uref.line,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -394,16 +542,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn infer_http_verb_respects_identifier_boundaries() {
-        assert_eq!(infer_http_verb("MapGet"), Some(EndpointVerb::Get));
-        assert_eq!(infer_http_verb("get_async"), Some(EndpointVerb::Get));
-        assert_eq!(infer_http_verb("httpDelete"), Some(EndpointVerb::Delete));
-        assert_eq!(infer_http_verb("HTTPPost"), Some(EndpointVerb::Post));
-        assert_eq!(infer_http_verb("del"), Some(EndpointVerb::Delete));
-        assert_eq!(infer_http_verb("sendPatch"), Some(EndpointVerb::Patch));
-        assert_eq!(infer_http_verb("model"), None);
-        assert_eq!(infer_http_verb("target"), None);
-        assert_eq!(infer_http_verb("output"), None);
-        assert_eq!(infer_http_verb("header"), None);
+    fn all_platforms_and_config_adapters_register() {
+        let reg = SemanticsRegistry::with_all_platforms();
+        assert!(reg.get(ParserId("terraform")).requires_live_uast_for_l4());
+        assert!(reg.get(ParserId("razor")).requires_live_uast_for_l4());
+        assert!(reg.get(ParserId("json")).requires_live_uast_for_l4());
+        assert!(reg.get(ParserId("yaml")).requires_live_uast_for_l4());
+        assert!(reg.get(ParserId("toml")).requires_live_uast_for_l4());
+        assert!(reg.get(ParserId("xml")).requires_live_uast_for_l4());
     }
 }

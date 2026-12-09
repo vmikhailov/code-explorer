@@ -23,7 +23,7 @@ use crate::snapshot::{
 };
 
 /// Bump whenever declarative Layer 4 semantics behavior changes to invalidate cached L4 payloads.
-pub const SEMANTICS_VERSION: &str = "v2.0";
+pub const SEMANTICS_VERSION: &str = "v2.1";
 
 /// Declarative per-language semantic vocabulary consumed by `extract.rs` and Layer 5 passes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -48,22 +48,22 @@ pub struct LanguageSemanticProfile {
 
 impl LanguageSemanticProfile {
     pub const EMPTY: Self = Self {
-        test_annotations: &["Test", "Fact", "Theory", "test", "pytest.mark", "TestMethod"],
-        transaction_methods: &["BeginTransaction", "BeginTransactionAsync", "transaction", "begin_tx"],
-        transaction_annotations: &["Transactional"],
-        cache_read_methods: &["GetStringAsync", "TryGetValue", "hget", "mget", "cache_get"],
-        cache_write_methods: &["SetStringAsync", "hset", "setex", "cache_set"],
-        cache_invalidate_methods: &["RemoveAsync", "evict", "del", "invalidate", "CacheEvict"],
-        auth_annotations: &["Authorize", "AllowAnonymous", "PreAuthorize", "Secured", "RolesAllowed", "UseGuards"],
-        job_annotations: &["Scheduled", "Cron", "RecurringJob", "FunctionName", "TimerTrigger"],
-        cqrs_publish_methods: &["Publish", "PublishAsync", "Send", "SendAsync", "dispatch", "emit"],
-        cqrs_handler_bases: &["IRequestHandler", "INotificationHandler", "IConsumer", "CommandHandler", "QueryHandler", "EventHandler"],
-        db_context_bases: &["DbContext", "IdentityDbContext"],
-        entity_set_wrappers: &["DbSet", "Repository", "JpaRepository", "CrudRepository"],
-        sql_sink_methods: &["Query", "QueryAsync", "Execute", "ExecuteAsync", "FromSqlRaw", "ExecuteSqlRaw", "prepare", "rawQuery"],
-        http_client_methods: &["GetAsync", "PostAsync", "PutAsync", "DeleteAsync", "PatchAsync", "fetch", "axios"],
-        route_mount_methods: &["use", "MapGroup", "include_router", "mount", "nest"],
-        global_prefix_methods: &["setGlobalPrefix", "UsePathBase"],
+        test_annotations: ce_semantics::typed_bridge::default_vocab::TEST_ANNOTATIONS,
+        transaction_methods: ce_semantics::typed_bridge::default_vocab::TRANSACTION_METHODS,
+        transaction_annotations: ce_semantics::typed_bridge::default_vocab::TRANSACTION_ANNOTATIONS,
+        cache_read_methods: ce_semantics::typed_bridge::default_vocab::CACHE_READ_METHODS,
+        cache_write_methods: ce_semantics::typed_bridge::default_vocab::CACHE_WRITE_METHODS,
+        cache_invalidate_methods: ce_semantics::typed_bridge::default_vocab::CACHE_INVALIDATE_METHODS,
+        auth_annotations: ce_semantics::typed_bridge::default_vocab::AUTH_ANNOTATIONS,
+        job_annotations: ce_semantics::typed_bridge::default_vocab::JOB_ANNOTATIONS,
+        cqrs_publish_methods: ce_semantics::typed_bridge::default_vocab::CQRS_PUBLISH_METHODS,
+        cqrs_handler_bases: ce_semantics::typed_bridge::default_vocab::CQRS_HANDLER_BASES,
+        db_context_bases: ce_semantics::typed_bridge::default_vocab::DB_CONTEXT_BASES,
+        entity_set_wrappers: ce_semantics::typed_bridge::default_vocab::ENTITY_SET_WRAPPERS,
+        sql_sink_methods: ce_semantics::typed_bridge::default_vocab::SQL_SINK_METHODS,
+        http_client_methods: ce_semantics::typed_bridge::default_vocab::HTTP_CLIENT_METHODS,
+        route_mount_methods: ce_semantics::typed_bridge::default_vocab::ROUTE_MOUNT_METHODS,
+        global_prefix_methods: ce_semantics::typed_bridge::default_vocab::GLOBAL_PREFIX_METHODS,
     };
 }
 
@@ -106,25 +106,6 @@ pub struct DecoratorEndpointRule {
     pub framework: &'static str,
 }
 
-/// Default universal HTTP route decorator rules (zero language hardcoding in pipeline).
-pub const DEFAULT_DECORATOR_ENDPOINT_RULES: &[DecoratorEndpointRule] = &[
-    DecoratorEndpointRule { annotation: "HttpGet", verb: EndpointVerb::Get, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "HttpPost", verb: EndpointVerb::Post, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "HttpPut", verb: EndpointVerb::Put, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "HttpDelete", verb: EndpointVerb::Delete, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "HttpPatch", verb: EndpointVerb::Patch, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "GetMapping", verb: EndpointVerb::Get, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "PostMapping", verb: EndpointVerb::Post, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "PutMapping", verb: EndpointVerb::Put, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "DeleteMapping", verb: EndpointVerb::Delete, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "PatchMapping", verb: EndpointVerb::Patch, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "Get", verb: EndpointVerb::Get, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "Post", verb: EndpointVerb::Post, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "Put", verb: EndpointVerb::Put, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "Delete", verb: EndpointVerb::Delete, protocol: EndpointProtocol::Rest, framework: "http" },
-    DecoratorEndpointRule { annotation: "Patch", verb: EndpointVerb::Patch, protocol: EndpointProtocol::Rest, framework: "http" },
-];
-
 /// Declarative collection of Layer 4 rules for a language/platform.
 #[derive(Debug, Default)]
 pub struct ExtensionRuleSet {
@@ -159,11 +140,11 @@ pub trait LanguageSemantics: Send + Sync {
         value: &str,
         is_numeric: bool,
     ) -> CallLiteralRole {
-        classify_literal_role_generic(callee, value, is_numeric)
+        ce_semantics::classify_call_literal_role_generic(callee, value, is_numeric)
     }
 
     fn classify_parameter_nature(&self, name: &str, data_type: Option<&str>) -> Option<ParameterNature> {
-        classify_param_nature_generic(name, data_type)
+        ce_semantics::typed_bridge::classify_param_nature_generic(name, data_type)
     }
 
     /// Strictly bounded optional UAST-only hook for language-unique constructs
@@ -426,7 +407,6 @@ fn apply_decorator_endpoints(
             }
         } else if custom_rules
             .iter()
-            .chain(DEFAULT_DECORATOR_ENDPOINT_RULES.iter())
             .any(|r| r.annotation.eq_ignore_ascii_case(short))
         {
             method_has_http_verb.insert(dec.target);
@@ -443,7 +423,6 @@ fn apply_decorator_endpoints(
         }
         let matched = custom_rules
             .iter()
-            .chain(DEFAULT_DECORATOR_ENDPOINT_RULES.iter())
             .find(|r| r.annotation.eq_ignore_ascii_case(short));
         let Some(rule) = matched else {
             continue;
@@ -540,11 +519,16 @@ fn apply_sql_sites(
         } else {
             normalized.clone()
         };
+        let query_name = if sql.operation == "UNKNOWN" {
+            "SQL Query".to_owned()
+        } else {
+            format!("{} Query", sql.operation)
+        };
         let q_idx = push_l4_node(
             l4,
             GraphNode::new(
                 qid,
-                format!("{} query", sql.operation),
+                query_name,
                 NodeData::Query(QueryProps {
                     operation: sql.operation.clone(),
                     sql_hash: short_hash.to_owned(),
@@ -562,26 +546,26 @@ fn apply_sql_sites(
         });
         db_hints.has_sql_literal = true;
 
-        for (schema, table, is_write) in extract_basic_sql_tables(&normalized) {
-            if let Some(ref sc) = schema
+        for op in ce_semantics::extract_sql_table_ops_nested(&normalized) {
+            if let Some(ref sc) = op.schema
                 && !db_hints.sql_schemas.contains(sc)
             {
                 db_hints.sql_schemas.push(sc.clone());
             }
-            let tid = ids::table_id(schema.as_deref(), &table);
+            let tid = ids::table_id(op.schema.as_deref(), &op.table_name);
             let t_idx = push_l4_node(
                 l4,
                 GraphNode::new(
                     tid,
-                    table,
+                    op.table_name,
                     NodeData::Table(TableProps {
-                        schema,
+                        schema: op.schema,
                         ..Default::default()
                     }),
                 )
                 .with_file_path(ctx.rel_path),
             );
-            let rel = if is_write {
+            let rel = if op.is_write {
                 RelationshipKind::WritesTo
             } else {
                 RelationshipKind::ReadsFrom
@@ -592,6 +576,34 @@ fn apply_sql_sites(
                 kind: rel,
                 data: EdgeData::None,
             });
+        }
+        if sql.operation != "CREATE" {
+            for proc_name in ce_semantics::extract_sql_called_procedures(&normalized) {
+                let pid = ids::procedure_id(&proc_name);
+                let p_idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        pid,
+                        proc_name.clone(),
+                        NodeData::Procedure(ce_ontology::FunctionProps {
+                            kind: ce_ontology::FunctionKind::Function,
+                            symbol: proc_name,
+                            language: Some("sql".to_owned()),
+                            start_line: sql.line,
+                            end_line: sql.line,
+                            loc: 1,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer3(sql.enclosing),
+                    to: SnapshotNodeRef::Layer4(p_idx),
+                    kind: RelationshipKind::Calls,
+                    data: EdgeData::None,
+                });
+            }
         }
     }
 }
@@ -869,27 +881,14 @@ fn apply_config_kv_semantics(
     l4: &mut Layer4FilePayload,
 ) {
     for entry in &l3.config_kv {
-        let low_key = entry.key.to_ascii_lowercase();
-        let low_val = entry.value.to_ascii_lowercase();
-        if (low_key.contains("connectionstring") || low_key.contains("database_url") || low_key.ends_with(".dsn"))
-            && !low_val.is_empty()
-        {
-            let engine = detect_db_engine_from_conn_str(&low_val);
-            let conn_name = entry.key.rsplit(['.', ':']).next().unwrap_or(&entry.key);
-            let db_id = ids::database_id(conn_name);
-            let idx = push_l4_node(
-                l4,
-                GraphNode::new(
-                    db_id,
-                    conn_name,
-                    NodeData::Database(ce_ontology::DatabaseProps {
-                        engine,
-                        category: None,
-                        connection_name: Some(entry.key.clone()),
-                    }),
-                )
-                .with_file_path(ctx.rel_path),
-            );
+        if let Some(node) = ce_semantics::typed_bridge::classify_config_kv_entry(
+            ctx.project_key,
+            ctx.rel_path,
+            &entry.key,
+            &entry.value,
+            entry.line,
+        ) {
+            let idx = push_l4_node(l4, node);
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::File,
                 to: SnapshotNodeRef::Layer4(idx),
@@ -897,24 +896,6 @@ fn apply_config_kv_semantics(
                 data: EdgeData::None,
             });
         }
-    }
-}
-
-fn detect_db_engine_from_conn_str(low_val: &str) -> Option<DatabaseEngineKind> {
-    if low_val.starts_with("postgres://") || low_val.starts_with("postgresql://") || low_val.contains("npgsql") {
-        Some(DatabaseEngineKind::PostgreSql)
-    } else if low_val.starts_with("mysql://") {
-        Some(DatabaseEngineKind::MySql)
-    } else if low_val.starts_with("mongodb://") || low_val.starts_with("mongodb+srv://") {
-        Some(DatabaseEngineKind::MongoDb)
-    } else if low_val.starts_with("redis://") || low_val.starts_with("rediss://") {
-        Some(DatabaseEngineKind::Redis)
-    } else if low_val.contains("sqlite") || low_val.ends_with(".db") {
-        Some(DatabaseEngineKind::Sqlite)
-    } else if low_val.contains("initial catalog=") || low_val.contains("server=") {
-        Some(DatabaseEngineKind::SqlServer)
-    } else {
-        None
     }
 }
 
@@ -964,130 +945,118 @@ fn extract_host(url: &str) -> Option<String> {
     }
 }
 
-/// Lightweight clause scanner for SQL `FROM` / `JOIN` / `INTO` / `UPDATE` table names.
-fn extract_basic_sql_tables(sql: &str) -> Vec<(Option<String>, String, bool)> {
-    let tokens: Vec<&str> = sql.split_whitespace().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 1 < tokens.len() {
-        let kw = tokens[i].to_ascii_uppercase();
-        let is_write = match kw.as_str() {
-            "FROM" | "JOIN" => Some(false),
-            "INTO" | "UPDATE" => Some(true),
-            _ => None,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::scratch::ConfigEntry;
+    use crate::snapshot::CachedSqlSite;
+
+    #[test]
+    fn detect_db_engine_handles_jdbc_urls() {
+        assert_eq!(
+            ce_semantics::typed_bridge::detect_db_engine_from_conn_str("jdbc:postgresql://db:5432/app"),
+            Some(DatabaseEngineKind::PostgreSql)
+        );
+        assert_eq!(
+            ce_semantics::typed_bridge::detect_db_engine_from_conn_str("jdbc:mysql://db:3306/app"),
+            Some(DatabaseEngineKind::MySql)
+        );
+        assert_eq!(
+            ce_semantics::typed_bridge::detect_db_engine_from_conn_str(
+                "jdbc:sqlserver://db:1433;databaseName=app"
+            ),
+            Some(DatabaseEngineKind::SqlServer)
+        );
+        assert_eq!(
+            ce_semantics::typed_bridge::detect_db_engine_from_conn_str("jdbc:sqlite:data.db"),
+            Some(DatabaseEngineKind::Sqlite)
+        );
+    }
+
+    #[test]
+    fn config_kv_maps_kafka_to_external_service_and_kv_to_distributed_cache() {
+        let ctx = SemanticFileContext {
+            rel_path: "application.yml",
+            file_name: "application.yml",
+            source: None,
+            project_key: "app",
+            project_packages: &[],
+            is_test: false,
         };
-        if let Some(write) = is_write {
-            let raw_tbl = tokens[i + 1]
-                .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '"' | '`' | '[' | ']'));
-            if !raw_tbl.is_empty()
-                && raw_tbl
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && !raw_tbl.eq_ignore_ascii_case("SELECT")
-            {
-                let (schema, name) = match raw_tbl.split_once('.') {
-                    Some((s, t)) => (
-                        Some(s.trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')).to_owned()),
-                        t.trim_matches(|c| matches!(c, '"' | '`' | '[' | ']')).to_owned(),
-                    ),
-                    None => (None, raw_tbl.to_owned()),
-                };
-                if !name.is_empty() {
-                    out.push((schema, name, write));
-                }
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
+        let mut l3 = Layer3FilePayload::default();
+        l3.config_kv.push(ConfigEntry {
+            key: "spring.kafka.bootstrap-servers".to_owned(),
+            value: "localhost:9092".to_owned(),
+            line: 5,
+        });
+        l3.config_kv.push(ConfigEntry {
+            key: "kv_namespaces.0.binding".to_owned(),
+            value: "SESSIONS_KV".to_owned(),
+            line: 12,
+        });
+        let mut l4 = Layer4FilePayload::default();
+        apply_config_kv_semantics(&ctx, &l3, &mut l4);
 
-pub fn classify_literal_role_generic(callee: &str, value: &str, is_numeric: bool) -> CallLiteralRole {
-    if is_numeric {
-        return CallLiteralRole::Numeric;
+        assert!(l4.nodes.iter().any(|n| matches!(
+            &n.data,
+            NodeData::ExternalService(es) if es.protocol == EndpointProtocol::Message && es.target == "localhost:9092"
+        )));
+        assert!(!l4.nodes.iter().any(|n| matches!(n.data, NodeData::Topic(_))));
+        assert!(l4.nodes.iter().any(|n| matches!(
+            &n.data,
+            NodeData::Cache(c) if c.engine == Some(CacheEngineKind::Distributed) && n.name == "SESSIONS_KV"
+        )));
     }
-    let low = callee.to_ascii_lowercase();
-    if low.contains("log") || low.contains("trace") || low.contains("debug") || low.contains("warn") || low.contains("println") {
-        CallLiteralRole::Logging
-    } else if low.contains("assert") || low.contains("expect") || low.contains("should") {
-        CallLiteralRole::Assertion
-    } else if low.contains("throw") || low.contains("error") || low.contains("exception") || low.contains("panic") {
-        CallLiteralRole::Exception
-    } else if low.contains("env") || low.contains("config") || low.contains("setting") {
-        CallLiteralRole::Config
-    } else if low.contains("route") || low.contains("mapget") || low.contains("mappost") || value.starts_with('/') && value.len() > 1 {
-        CallLiteralRole::Routing
-    } else if low.contains("sql") || low.contains("query") || looks_like_sql_statement(value) {
-        CallLiteralRole::QueryBuilder
-    } else if low.contains("format") || low.contains("join") || low.contains("split") {
-        CallLiteralRole::Formatting
-    } else {
-        CallLiteralRole::Business
-    }
-}
 
-pub fn classify_param_nature_generic(name: &str, data_type: Option<&str>) -> Option<ParameterNature> {
-    let low = name.to_ascii_lowercase();
-    if low.contains("sql") || low == "query" {
-        Some(ParameterNature::SqlQuery)
-    } else if low.contains("cypher") || low.contains("graphql") {
-        Some(ParameterNature::GraphQuery)
-    } else if low.contains("url") || low.contains("uri") || low.contains("route") || low.contains("endpoint") {
-        Some(ParameterNature::UrlOrRoute)
-    } else if low.contains("connectionstring") || low.contains("connstr") || low == "dsn" {
-        Some(ParameterNature::ConnectionString)
-    } else if low.contains("filepath") || low.ends_with("path") || data_type.is_some_and(|t| t.ends_with("Path")) {
-        Some(ParameterNature::FilePath)
-    } else if low.contains("topic") || low.contains("queue") || low.contains("channel") {
-        Some(ParameterNature::TopicOrQueue)
-    } else if low.contains("secret") || low.contains("token") || low.contains("apikey") || low.contains("password") {
-        Some(ParameterNature::SecretOrHeader)
-    } else if low.contains("cachekey") {
-        Some(ParameterNature::CacheKey)
-    } else {
-        None
-    }
-}
+    #[test]
+    fn sql_sites_emit_clean_query_name_and_skip_create_proc_calls() {
+        let ctx = SemanticFileContext {
+            rel_path: "repo.cs",
+            file_name: "repo.cs",
+            source: None,
+            project_key: "app",
+            project_packages: &[],
+            is_test: false,
+        };
+        let mut sem = CachedFileSemantics::default();
+        sem.sql_sites.push(CachedSqlSite {
+            enclosing: LocalNodeIdx(0),
+            operation: "SELECT".to_owned(),
+            raw_sql: "SELECT id FROM users".to_owned(),
+            line: 10,
+        });
+        sem.sql_sites.push(CachedSqlSite {
+            enclosing: LocalNodeIdx(0),
+            operation: "EXEC".to_owned(),
+            raw_sql: "EXEC dbo.sp_RefreshCache".to_owned(),
+            line: 20,
+        });
+        sem.sql_sites.push(CachedSqlSite {
+            enclosing: LocalNodeIdx(0),
+            operation: "CREATE".to_owned(),
+            raw_sql: "CREATE PROCEDURE dbo.sp_Install AS BEGIN SELECT 1 END".to_owned(),
+            line: 30,
+        });
+        let mut l4 = Layer4FilePayload::default();
+        let mut hints = FileDbHints::default();
+        apply_sql_sites(&ctx, &sem, &mut l4, &mut hints);
 
-/// Fast conservative SQL literal detector.
-pub fn looks_like_sql_statement(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.len() < 12 {
-        return false;
+        assert!(l4.nodes.iter().any(|n| matches!(
+            &n.data,
+            NodeData::Query(q) if n.name == "SELECT Query" && q.operation == "SELECT"
+        )));
+        assert!(l4.nodes.iter().any(|n| matches!(
+            &n.data,
+            NodeData::Procedure(p) if n.id == "ws:proc:sp_refreshcache" && p.symbol == "sp_RefreshCache"
+        )));
+        assert!(!l4.nodes.iter().any(|n| n.id == "ws:proc:sp_install"));
     }
-    let upper = trimmed.to_ascii_uppercase();
-    (upper.starts_with("SELECT ") && upper.contains(" FROM "))
-        || (upper.starts_with("INSERT ") && upper.contains(" INTO "))
-        || (upper.starts_with("UPDATE ") && upper.contains(" SET "))
-        || (upper.starts_with("DELETE ") && upper.contains(" FROM "))
-        || upper.starts_with("CREATE TABLE ")
-        || upper.starts_with("ALTER TABLE ")
-}
 
-pub fn sql_operation_of(raw: &str) -> &'static str {
-    let upper = raw.trim_start().to_ascii_uppercase();
-    if upper.starts_with("SELECT") {
-        "SELECT"
-    } else if upper.starts_with("INSERT") {
-        "INSERT"
-    } else if upper.starts_with("UPDATE") {
-        "UPDATE"
-    } else if upper.starts_with("DELETE") {
-        "DELETE"
-    } else if upper.starts_with("CREATE") {
-        "CREATE"
-    } else if upper.starts_with("ALTER") {
-        "ALTER"
-    } else if upper.starts_with("DROP") {
-        "DROP"
-    } else if upper.starts_with("MERGE") {
-        "MERGE"
-    } else if upper.starts_with("EXEC") {
-        "EXEC"
-    } else {
-        "UNKNOWN"
+    #[test]
+    fn profile_for_language_normalizes_separators_and_case() {
+        let reg = SemanticsRegistry::with_all_platforms();
+        let p1 = reg.profile_for_language("csharp") as *const LanguageSemanticProfile;
+        let p2 = reg.profile_for_language("C-Sharp") as *const LanguageSemanticProfile;
+        assert_eq!(p1, p2);
     }
 }

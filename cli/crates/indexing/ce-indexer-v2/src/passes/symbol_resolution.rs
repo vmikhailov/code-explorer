@@ -20,10 +20,39 @@ impl GraphPass for SymbolResolutionPass {
             return stats;
         }
 
-        let table = SymbolIndex::build(ctx.graph, &ctx.scratch.var_bindings);
+        let mut table = SymbolIndex::build(ctx.graph, &ctx.scratch.var_bindings, &ctx.scratch.type_hints);
 
         let refs = ctx.scratch.unresolved_refs.clone();
-        for uref in &refs {
+        // Pass 1: resolve file-level `DependsOn` imports first so call/type lookup can prefer imported files.
+        for uref in refs.iter().filter(|r| r.kind == RelationshipKind::DependsOn) {
+            if !ctx.graph.is_alive(uref.source) {
+                continue;
+            }
+            if let Some(target_idx) = table.resolve(
+                ctx.graph,
+                uref.source,
+                &uref.target_name,
+                uref.receiver.as_deref(),
+                uref.kind,
+                uref.runtime_family,
+            ) && target_idx != uref.source
+            {
+                stats.refs_resolved += 1;
+                if ctx
+                    .graph
+                    .add_edge(uref.source, target_idx, uref.kind, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                if let Some(src_file) = ctx.graph.owner_file(uref.source) {
+                    table.record_file_import(src_file, target_idx);
+                }
+            }
+        }
+
+        // Pass 2: resolve type, inheritance, instantiation, render, and call references.
+        for uref in refs.iter().filter(|r| r.kind != RelationshipKind::DependsOn) {
             if !ctx.graph.is_alive(uref.source) {
                 continue;
             }
@@ -64,11 +93,19 @@ struct SymbolIndex {
     types_by_name: FxHashMap<String, Vec<NodeIdx>>,
     fns_by_name: FxHashMap<String, Vec<NodeIdx>>,
     methods_by_type: FxHashMap<(String, String), Vec<NodeIdx>>,
+    /// `type_name -> direct base class / interface simple names`.
+    type_bases: FxHashMap<String, Vec<String>>,
+    /// `interface_or_base_name -> implementing / derived type simple names`.
+    type_impls: FxHashMap<String, Vec<String>>,
     files_by_stem: FxHashMap<String, Vec<NodeIdx>>,
+    /// `src_file -> explicitly imported target files` populated during Pass 1.
+    imported_files: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// `(scope_node_idx, var_name) -> type_name`.
     var_types: FxHashMap<(NodeIdx, String), String>,
     /// `fn_idx -> owner_type_idx`.
     fn_owner_type: FxHashMap<NodeIdx, NodeIdx>,
+    /// Direct Layer 2 `Project -[:DEPENDS_ON]-> Project` edges.
+    direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// Transitive closure of declared Layer 2 `Project -[:DEPENDS_ON]-> Project` edges.
     reachable_projects: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// Ecosystems that declare explicit local `Project -[:DEPENDS_ON]-> Project` edges in this workspace.
@@ -76,16 +113,37 @@ struct SymbolIndex {
 }
 
 impl SymbolIndex {
-    fn build(graph: &WorkGraph, bindings: &[crate::graph::scratch::VarBinding]) -> Self {
+    fn build(
+        graph: &WorkGraph,
+        bindings: &[crate::graph::scratch::VarBinding],
+        type_hints: &FxHashMap<NodeIdx, crate::graph::scratch::TypeScratchHints>,
+    ) -> Self {
         let mut types_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut fns_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut methods_by_type: FxHashMap<(String, String), Vec<NodeIdx>> = FxHashMap::default();
+        let mut type_bases: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut type_impls: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut files_by_stem: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
 
         for tidx in graph.nodes_of_kind(NodeKind::Type) {
             let n = graph.node(tidx);
             types_by_name.entry(n.name.clone()).or_default().push(tidx);
+            if let Some(hints) = type_hints.get(&tidx) {
+                for raw_base in &hints.base_types {
+                    let base = clean_type_name(raw_base);
+                    if !base.is_empty() && base != n.name {
+                        let bases = type_bases.entry(n.name.clone()).or_default();
+                        if !bases.iter().any(|b| b == base) {
+                            bases.push(base.to_owned());
+                        }
+                        let impls = type_impls.entry(base.to_owned()).or_default();
+                        if !impls.iter().any(|t| t == &n.name) {
+                            impls.push(n.name.clone());
+                        }
+                    }
+                }
+            }
             for e in graph.out_edges(tidx) {
                 if e.kind == RelationshipKind::HasMethod && graph.node(e.to).kind() == NodeKind::Function {
                     fn_owner_type.insert(e.to, tidx);
@@ -116,7 +174,7 @@ impl SymbolIndex {
             var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
         }
 
-        let mut direct_proj_deps: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
@@ -125,7 +183,7 @@ impl SymbolIndex {
                     && graph.node(e.to).kind() == NodeKind::Project
                     && e.to != pidx
                 {
-                    direct_proj_deps.entry(pidx).or_default().push(e.to);
+                    direct_proj_deps.entry(pidx).or_default().insert(e.to);
                     if let Some(eco) = src_eco {
                         strict_ecosystems.insert(eco.to_ascii_lowercase());
                     }
@@ -152,12 +210,89 @@ impl SymbolIndex {
             types_by_name,
             fns_by_name,
             methods_by_type,
+            type_bases,
+            type_impls,
             files_by_stem,
+            imported_files: FxHashMap::default(),
             var_types,
             fn_owner_type,
+            direct_proj_deps,
             reachable_projects,
             strict_ecosystems,
         }
+    }
+
+    fn record_file_import(&mut self, src_file: NodeIdx, dst_file: NodeIdx) {
+        self.imported_files.entry(src_file).or_default().insert(dst_file);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_method_with_hierarchy(
+        &self,
+        graph: &WorkGraph,
+        start_type: &str,
+        method_name: &str,
+        skip_self: bool,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        if !skip_self
+            && let Some(cands) =
+                self.methods_by_type.get(&(start_type.to_owned(), method_name.to_owned()))
+            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, true)
+        {
+            return Some(hit);
+        }
+
+        // Walk base classes / inherited interfaces (bounded depth 4).
+        let mut visited: FxHashSet<&str> = FxHashSet::default();
+        visited.insert(start_type);
+        let mut frontier: Vec<&str> = vec![start_type];
+        for _ in 0..4 {
+            let mut next = Vec::new();
+            for ty in frontier {
+                if let Some(bases) = self.type_bases.get(ty) {
+                    for b in bases {
+                        if visited.insert(b.as_str()) {
+                            if let Some(cands) =
+                                self.methods_by_type.get(&(b.clone(), method_name.to_owned()))
+                                && let Some(hit) =
+                                    self.pick_best(graph, cands, src_file, src_proj, src_family, true)
+                            {
+                                return Some(hit);
+                            }
+                            next.push(b.as_str());
+                        }
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+
+        // If receiver is an interface without a matching method body, check concrete implementors.
+        if !skip_self
+            && let Some(impls) = self.type_impls.get(start_type)
+        {
+            let mut impl_cands = Vec::new();
+            for imp in impls {
+                if let Some(cands) =
+                    self.methods_by_type.get(&(imp.clone(), method_name.to_owned()))
+                {
+                    impl_cands.extend_from_slice(cands);
+                }
+            }
+            if !impl_cands.is_empty()
+                && let Some(hit) =
+                    self.pick_best(graph, &impl_cands, src_file, src_proj, src_family, true)
+            {
+                return Some(hit);
+            }
+        }
+        None
     }
 
     fn allows_cross_project(
@@ -201,20 +336,24 @@ impl SymbolIndex {
             | RelationshipKind::Implements
             | RelationshipKind::Instantiates
             | RelationshipKind::Renders => {
-                let cands = self.types_by_name.get(target_name)?;
-                self.pick_best(graph, cands, src_file, src_proj, src_family)
+                let clean = clean_type_name(target_name);
+                let cands = self
+                    .types_by_name
+                    .get(clean)
+                    .or_else(|| self.types_by_name.get(target_name))?;
+                self.pick_best(graph, cands, src_file, src_proj, src_family, true)
             }
             RelationshipKind::DependsOn => {
                 let norm = target_name.trim_start_matches("./").trim_start_matches("../");
                 let tail = norm.rsplit(['.', '/', ':']).next().unwrap_or(norm);
                 if let Some(cands) = self.files_by_stem.get(norm)
-                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
+                    && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family, false)
                 {
                     return Some(hit);
                 }
                 self.files_by_stem
                     .get(tail)
-                    .and_then(|c| self.pick_best(graph, c, src_file, src_proj, src_family))
+                    .and_then(|c| self.pick_best(graph, c, src_file, src_proj, src_family, false))
             }
             RelationshipKind::Calls => {
                 if let Some(recv) = receiver {
@@ -224,15 +363,21 @@ impl SymbolIndex {
                         .unwrap_or(recv)
                         .trim();
 
-                    // Direct `this` / `self` call inside an enclosing type.
+                    // Direct `this` / `self` / `base` / `super` call inside an enclosing type.
                     if matches!(recv, "this" | "self" | "Self" | "base" | "super")
                         && let Some(&owner_ty) = self.fn_owner_type.get(&source)
                     {
                         let tname = &graph.node(owner_ty).name;
-                        if let Some(cands) =
-                            self.methods_by_type.get(&(tname.clone(), target_name.to_owned()))
-                            && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
-                        {
+                        let skip_self = matches!(recv, "base" | "super");
+                        if let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            tname,
+                            target_name,
+                            skip_self,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        ) {
                             return Some(hit);
                         }
                     }
@@ -252,27 +397,39 @@ impl SymbolIndex {
                         .map(String::as_str)
                         .unwrap_or(clean_recv);
 
-                    let short_ty = bound_type.rsplit(['.', ':']).next().unwrap_or(bound_type);
-                    if let Some(cands) =
-                        self.methods_by_type.get(&(short_ty.to_owned(), target_name.to_owned()))
-                        && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
+                    let short_ty = clean_type_name(bound_type);
+                    if !short_ty.is_empty()
+                        && let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            short_ty,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
                     {
                         return Some(hit);
                     }
                 } else if let Some(&owner_ty) = self.fn_owner_type.get(&source) {
-                    // Unqualified call inside a class — check sibling method first.
+                    // Unqualified call inside a class — check sibling or inherited method first.
                     let tname = &graph.node(owner_ty).name;
-                    if let Some(cands) =
-                        self.methods_by_type.get(&(tname.clone(), target_name.to_owned()))
-                        && let Some(hit) = self.pick_best(graph, cands, src_file, src_proj, src_family)
-                    {
+                    if let Some(hit) = self.lookup_method_with_hierarchy(
+                        graph,
+                        tname,
+                        target_name,
+                        false,
+                        src_file,
+                        src_proj,
+                        src_family,
+                    ) {
                         return Some(hit);
                     }
                 }
 
-                // Fallback to unambiguous or local function name match.
+                // Fallback to unambiguous, imported, or single-owner-type function match.
                 let cands = self.fns_by_name.get(target_name)?;
-                self.pick_best(graph, cands, src_file, src_proj, src_family)
+                self.pick_best(graph, cands, src_file, src_proj, src_family, false)
             }
             _ => None,
         }
@@ -280,6 +437,13 @@ impl SymbolIndex {
 
     /// Ranks candidates deterministically while strictly enforcing `runtime_family` isolation
     /// and declared Layer 2 project dependency reachability.
+    ///
+    /// Score tiers:
+    /// - `4`: same source file
+    /// - `3`: explicitly imported file (`DependsOn`)
+    /// - `2`: same project
+    /// - `1`: direct Layer 2 project dependency (`direct_proj_deps`)
+    /// - `0`: transitive dependency or unowned workspace symbol
     fn pick_best(
         &self,
         graph: &WorkGraph,
@@ -287,10 +451,16 @@ impl SymbolIndex {
         src_file: Option<NodeIdx>,
         src_proj: Option<NodeIdx>,
         src_family: u8,
+        allow_overloads: bool,
     ) -> Option<NodeIdx> {
-        let mut best: Option<(u8, NodeIdx)> = None;
-        let mut compatible_count = 0usize;
-        let mut unique_global: Option<NodeIdx> = None;
+        let imported = src_file.and_then(|f| self.imported_files.get(&f));
+        let direct_deps = src_proj.and_then(|p| self.direct_proj_deps.get(&p));
+
+        let mut best_score: Option<u8> = None;
+        let mut best_idx: Option<NodeIdx> = None;
+        let mut top_tier_count = 0usize;
+        let mut top_tier_same_owner = true;
+        let mut top_tier_owner: Option<Option<NodeIdx>> = None;
 
         for &cand in candidates {
             if !graph.is_alive(cand) {
@@ -304,27 +474,81 @@ impl SymbolIndex {
             if !self.allows_cross_project(graph, src_proj, cand_proj) {
                 continue;
             }
-            compatible_count += 1;
-            unique_global = Some(cand);
+            let cand_file = graph.owner_file(cand);
 
-            let score = if src_file.is_some() && graph.owner_file(cand) == src_file {
+            let score = if src_file.is_some() && cand_file == src_file {
+                4
+            } else if let (Some(imp_set), Some(cf)) = (imported, cand_file)
+                && imp_set.contains(&cf)
+            {
                 3
             } else if src_proj.is_some() && cand_proj == src_proj {
                 2
-            } else {
+            } else if let (Some(deps), Some(cp)) = (direct_deps, cand_proj)
+                && deps.contains(&cp)
+            {
                 1
+            } else {
+                0
             };
-            if best.is_none_or(|(bs, _)| score > bs) {
-                best = Some((score, cand));
+
+            let owner_ty = self.fn_owner_type.get(&cand).copied();
+            match best_score {
+                None => {
+                    best_score = Some(score);
+                    best_idx = Some(cand);
+                    top_tier_count = 1;
+                    top_tier_owner = Some(owner_ty);
+                    top_tier_same_owner = true;
+                }
+                Some(bs) if score > bs => {
+                    best_score = Some(score);
+                    best_idx = Some(cand);
+                    top_tier_count = 1;
+                    top_tier_owner = Some(owner_ty);
+                    top_tier_same_owner = true;
+                }
+                Some(bs) if score == bs => {
+                    top_tier_count += 1;
+                    if top_tier_owner != Some(owner_ty) {
+                        top_tier_same_owner = false;
+                    }
+                    if best_idx.is_none_or(|cur| cand.0 < cur.0) {
+                        best_idx = Some(cand);
+                    }
+                }
+                _ => {}
             }
         }
 
-        match best {
-            Some((score, idx)) if score >= 2 => Some(idx),
-            Some((1, _)) if compatible_count == 1 => unique_global,
+        match (best_score, best_idx) {
+            (Some(score), Some(idx)) if score >= 2 => Some(idx),
+            (Some(_), Some(idx)) if top_tier_count == 1 => Some(idx),
+            (Some(_), Some(idx)) if allow_overloads => Some(idx),
+            // Multiple overloads of the same method on the exact same owning type in a direct dependency.
+            (Some(1), Some(idx)) if top_tier_same_owner && top_tier_owner.flatten().is_some() => {
+                Some(idx)
+            }
             _ => None,
         }
     }
+}
+
+/// Strips generic type arguments (`<T>`), nullable/slice/pointer decorators (`?`, `[]`, `&`, `*`),
+/// and leading namespace/module qualifiers to yield the bare type identifier.
+fn clean_type_name(raw: &str) -> &str {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['&', '*'])
+        .trim_start_matches("mut ")
+        .trim();
+    let without_generic = trimmed.split('<').next().unwrap_or(trimmed).trim();
+    let leaf = without_generic
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(without_generic)
+        .trim();
+    leaf.trim_end_matches(['?', '!', '[', ']']).trim()
 }
 
 #[inline]

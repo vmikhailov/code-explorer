@@ -50,6 +50,7 @@ pub static ERLANG_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
 const ELIXIR_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
     linear_scan_methods: &["find", "member?", "any?", "all?", "filter"],
     functional_loop_methods: &["each", "map", "flat_map", "reduce"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 /// Registers all BEAM language semantics (`elixir`, `erlang`) into [`SemanticsRegistry`].

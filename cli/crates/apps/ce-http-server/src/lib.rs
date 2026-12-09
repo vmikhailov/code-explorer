@@ -22,6 +22,7 @@ pub mod websocket;
 use crate::http::{HttpResponse, read_http_request};
 use crate::routes::{ServerContext, dispatch_http};
 use crate::websocket::handle_websocket_connection;
+use ce_parser_sdk::ParserRegistry;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Configuration for `ce serve`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpServerConfig {
     pub host: String,
     pub port: u16,
@@ -39,6 +40,7 @@ pub struct HttpServerConfig {
     pub idle_timeout_secs: u64,
     pub quiet: bool,
     pub version: String,
+    pub parsers: Arc<ParserRegistry>,
 }
 
 impl HttpServerConfig {
@@ -51,6 +53,7 @@ impl HttpServerConfig {
             idle_timeout_secs: 0,
             quiet: false,
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            parsers: Arc::new(ParserRegistry::new()),
         }
     }
 }
@@ -100,6 +103,7 @@ pub fn spawn_http_server(config: HttpServerConfig) -> Result<RunningHttpServer, 
         workspace_root: config.workspace_root.clone(),
         db_path: config.db_path.clone(),
         version: config.version.clone(),
+        parsers: Arc::clone(&config.parsers),
     });
 
     let handshake_json = serde_json::json!({

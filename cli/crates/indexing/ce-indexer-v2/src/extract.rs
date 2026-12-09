@@ -17,9 +17,10 @@ use ce_uast::{
 };
 use rustc_hash::FxHashMap;
 
+use ce_semantics::{classify_sql_query_name, looks_like_sql};
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
 use crate::ids;
-use crate::semantics::{looks_like_sql_statement, sql_operation_of, LanguageSemantics};
+use crate::semantics::LanguageSemantics;
 use crate::snapshot::{
     CachedArg, CachedBaseTypeSite, CachedCallSite, CachedDecoratorSite, CachedMemberTypeSite,
     CachedSqlSite, Layer3FilePayload, LocalCallSlice, LocalEdge, LocalFnParam, LocalNodeIdx,
@@ -906,16 +907,16 @@ impl<'a> Extractor<'a> {
                             || modifiers.contains(SyntaxModifiers::EXPORT),
                     });
                 }
-                if looks_like_sql_statement(&val) {
+                if looks_like_sql(&val) {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing,
-                        operation: sql_operation_of(&val).to_owned(),
+                        operation: sql_op_verb(&val).to_owned(),
                         raw_sql: val,
                         line: span.start_line.saturating_add(1),
                     });
                 }
             }
-            self.visit_expr(init_id, enclosing, self.out.is_test, 1);
+            self.visit_expr(init_id, enclosing, enclosing_is_test, depth + 1);
         }
     }
 
@@ -1174,11 +1175,11 @@ impl<'a> Extractor<'a> {
                     }),
                 );
                 if matches!(lk, LiteralSyntaxKind::String | LiteralSyntaxKind::RawString)
-                    && looks_like_sql_statement(&lit_val)
+                    && looks_like_sql(&lit_val)
                 {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing,
-                        operation: sql_operation_of(&lit_val).to_owned(),
+                        operation: sql_op_verb(&lit_val).to_owned(),
                         raw_sql: lit_val.clone(),
                         line: l_line,
                     });
@@ -1604,8 +1605,15 @@ fn map_sql_op(op: SqlOperationKind, raw: &str) -> &'static str {
         SqlOperationKind::DropTable => "DROP",
         SqlOperationKind::Exec => "EXEC",
         SqlOperationKind::Merge => "MERGE",
-        SqlOperationKind::Unknown => sql_operation_of(raw),
+        SqlOperationKind::Unknown => sql_op_verb(raw),
     }
+}
+
+fn sql_op_verb(raw: &str) -> &'static str {
+    classify_sql_query_name(raw)
+        .strip_suffix(" Query")
+        .filter(|s| *s != "SQL")
+        .unwrap_or("UNKNOWN")
 }
 
 fn unquote_literal(raw: &str) -> String {

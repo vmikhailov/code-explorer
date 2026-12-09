@@ -640,10 +640,25 @@ fn merge_file_snapshot(
                     kind,
                     ce_ontology::NodeKind::Endpoint
                         | ce_ontology::NodeKind::EntryPoint
+                        | ce_ontology::NodeKind::Ingress
                         | ce_ontology::NodeKind::ExternalService
+                        | ce_ontology::NodeKind::ApiInUse
                         | ce_ontology::NodeKind::Database
+                        | ce_ontology::NodeKind::DbSchema
+                        | ce_ontology::NodeKind::Table
+                        | ce_ontology::NodeKind::DataSet
                         | ce_ontology::NodeKind::Topic
+                        | ce_ontology::NodeKind::Message
+                        | ce_ontology::NodeKind::Cache
+                        | ce_ontology::NodeKind::Job
+                        | ce_ontology::NodeKind::Policy
+                        | ce_ontology::NodeKind::Cloud
                         | ce_ontology::NodeKind::CloudService
+                        | ce_ontology::NodeKind::CloudResource
+                        | ce_ontology::NodeKind::Container
+                        | ce_ontology::NodeKind::Pipeline
+                        | ce_ontology::NodeKind::Document
+                        | ce_ontology::NodeKind::Workload
                 )
             {
                 graph.add_edge(sp, nidx, RelationshipKind::Contains, EdgeData::None);
@@ -673,6 +688,19 @@ fn merge_file_snapshot(
         for edge in l4.edges {
             if let (Some(from), Some(to)) = (resolve_ref(&edge.from, graph), resolve_ref(&edge.to, graph)) {
                 graph.add_edge(from, to, edge.kind, edge.data);
+            }
+        }
+        for uref in l4.unresolved_refs {
+            if let Some(source) = resolve_ref(&uref.source, graph) {
+                scratch.unresolved_refs.push(ScratchUnresolvedRef {
+                    source,
+                    target_name: uref.target_name,
+                    receiver: uref.receiver,
+                    kind: uref.kind,
+                    line: uref.line,
+                    col: None,
+                    runtime_family: family,
+                });
             }
         }
         for rm in l4.route_mounts {

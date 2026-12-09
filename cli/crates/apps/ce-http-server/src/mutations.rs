@@ -133,6 +133,7 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
         workspace_root: workspace_root.to_path_buf(),
         db_path: None,
         version: String::new(),
+        parsers: std::sync::Arc::new(ParserRegistry::new()),
     };
     let suite = handle_gates_check_json(&ctx, None, true, 100)
         .unwrap_or_else(|_| list_gates_json(&ctx));
@@ -385,30 +386,6 @@ pub fn run_workspace_scan_with_logs(
     ctx: &ServerContext,
     clear: bool,
 ) -> Result<(IndexStats, Vec<String>), String> {
-    let mut sdk = ParserRegistry::new();
-    sdk.register_platform(&ce_parser_common::CommonPlatform);
-    sdk.register_platform(&ce_parser_infra::InfraPlatform);
-    sdk.register_platform(&ce_parser_dotnet::DotnetPlatform);
-    sdk.register_platform(&ce_parser_jvm::JvmPlatform);
-    sdk.register_platform(&ce_parser_js::JsPlatform);
-    sdk.register_platform(&ce_parser_python::PythonPlatform);
-    sdk.register_platform(&ce_parser_go::GoPlatform);
-    sdk.register_platform(&ce_parser_rust::RustPlatform);
-    sdk.register_platform(&ce_parser_zig::ZigPlatform);
-    sdk.register_platform(&ce_parser_cpp::CppPlatform);
-    sdk.register_platform(&ce_parser_apple::ApplePlatform);
-    sdk.register_platform(&ce_parser_beam::BeamPlatform);
-    sdk.register_platform(&ce_parser_php::PhpPlatform);
-    sdk.register_platform(&ce_parser_ruby::RubyPlatform);
-    sdk.register_platform(&ce_parser_dart::DartPlatform);
-    sdk.register_platform(&ce_parser_lua::LuaPlatform);
-    sdk.register_platform(&ce_parser_perl::PerlPlatform);
-    sdk.register_platform(&ce_parser_haskell::HaskellPlatform);
-    sdk.register_platform(&ce_parser_ocaml::OcamlPlatform);
-    sdk.register_platform(&ce_parser_abap::AbapPlatform);
-    sdk.register_platform(&ce_parser_cobol::CobolPlatform);
-    sdk.register_platform(&ce_parser_coldfusion::ColdfusionPlatform);
-
     let db_path = ctx.db_path.clone().unwrap_or_else(|| {
         let custom = ce_storage::resolve_ce_data_dir(&ctx.workspace_root)
             .join(ce_storage::GRAPH_DB_FILE);
@@ -440,7 +417,7 @@ pub fn run_workspace_scan_with_logs(
         }));
 
     let semantics = SemanticsRegistry::with_all_platforms();
-    let indexer = IndexerV2::new(&sdk, &semantics);
+    let indexer = IndexerV2::new(ctx.parsers.as_ref(), &semantics);
     let stats = indexer
         .scan(&opts)
         .map_err(|e| format!("Scan failed: {e}"))?;

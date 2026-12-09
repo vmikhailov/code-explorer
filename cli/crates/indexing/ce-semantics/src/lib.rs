@@ -37,6 +37,7 @@ pub mod semantics;
 pub(crate) mod semantics_decorators;
 pub mod semantics_structural;
 pub mod sql;
+pub mod typed_bridge;
 pub mod uast_extractor;
 pub mod uri;
 pub mod zig;

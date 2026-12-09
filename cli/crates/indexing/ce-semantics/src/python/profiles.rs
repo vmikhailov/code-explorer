@@ -8,6 +8,7 @@ use crate::{LanguageSemanticProfile, ParameterNature};
 pub const PYTHON_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
     linear_scan_methods: &["index", "count", "remove"],
     functional_loop_methods: &["map", "filter"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 const COMMON_OBJECT_PROP_ROLES: &[(&str, ParameterNature)] = &[

@@ -18,6 +18,7 @@ pub const TS_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile
         "filter",
     ],
     functional_loop_methods: &["forEach", "map", "flatMap", "reduce"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 const COMMON_OBJECT_PROP_ROLES: &[(&str, ParameterNature)] = &[

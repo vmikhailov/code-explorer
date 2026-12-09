@@ -285,8 +285,45 @@ pub fn resolve_projects_into_graph(
         refs: Vec<ManifestProjectRef>,
     }
 
+    struct PendingPackages {
+        proj_idx: NodeIdx,
+        eco_low: String,
+        ecosystem: String,
+        deps: Vec<ManifestDependency>,
+        ancestor_vers: FxHashMap<String, String>,
+    }
+
+    // Collect sibling `packages.config` direct dependencies keyed by `(ecosystem_low, rel_dir)`
+    // and `.sln` / aggregator workspace root directories for `$(SolutionDir)` macro expansion.
+    let mut sibling_pkg_configs: FxHashMap<(String, String), Vec<ManifestDependency>> =
+        FxHashMap::default();
+    let mut workspace_dirs_by_eco: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    for snap in snapshots {
+        let is_packages_config = snap
+            .rel_path
+            .rsplit('/')
+            .next()
+            .is_some_and(|f| f.eq_ignore_ascii_case("packages.config"));
+        for decl in &snap.declarations {
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            if is_packages_config && !decl.dependencies.is_empty() {
+                sibling_pkg_configs
+                    .entry((eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
+                    .or_default()
+                    .extend(decl.dependencies.iter().cloned());
+            }
+            if decl.kind == ManifestKind::Workspace || decl.is_aggregator {
+                workspace_dirs_by_eco
+                    .entry(eco_low)
+                    .or_default()
+                    .push(snap.rel_dir.clone());
+            }
+        }
+    }
+
     let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
     let mut pending_links: Vec<PendingLinks> = Vec::new();
+    let mut pending_pkgs: Vec<PendingPackages> = Vec::new();
     let mut proj_by_manifest: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
@@ -359,10 +396,14 @@ pub fn resolve_projects_into_graph(
                 proj_by_dir
                     .entry(snap.rel_dir.to_ascii_lowercase())
                     .or_insert(proj_node_idx);
-            }
-            proj_by_name.insert((eco_low.clone(), decl.name.to_ascii_lowercase()), proj_node_idx);
-            if let Some(pkg) = &decl.package_name {
-                proj_by_name.insert((eco_low.clone(), pkg.to_ascii_lowercase()), proj_node_idx);
+                proj_by_name
+                    .entry((eco_low.clone(), decl.name.to_ascii_lowercase()))
+                    .or_insert(proj_node_idx);
+                if let Some(pkg) = &decl.package_name {
+                    proj_by_name
+                        .entry((eco_low.clone(), pkg.to_ascii_lowercase()))
+                        .or_insert(proj_node_idx);
+                }
             }
 
             // Emit external `Package` dependencies with inherited Central Package Management / workspace versions.
@@ -370,38 +411,30 @@ pub fn resolve_projects_into_graph(
             // version-inheritance catalogs (indexed in step 1) and do not directly depend on catalog packages.
             let mut pkg_names = Vec::with_capacity(decl.dependencies.len());
             if decl.kind != ManifestKind::Workspace {
-                for dep in &decl.dependencies {
-                    let dep_low = dep.name.to_ascii_lowercase();
-                    pkg_names.push(dep_low.clone());
-                    let resolved_ver = dep
-                        .version
-                        .clone()
-                        .or_else(|| ancestor_vers.get(&dep_low).cloned());
-                    let inherited = dep.is_workspace_inherited
-                        || (dep.version.is_none() && resolved_ver.is_some());
-
-                    let pkg_id = ids::package_id(&decl.ecosystem, &dep.name);
-                    let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
-                        pkg_id,
-                        dep.name.clone(),
-                        NodeData::Package(PackageProps {
-                            ecosystem: decl.ecosystem.clone(),
-                            version: resolved_ver.clone(),
-                            scope: dep.scope.clone(),
-                            is_workspace_inherited: inherited,
-                        }),
-                    ));
-                    graph.add_edge(
-                        proj_node_idx,
-                        pkg_idx,
-                        RelationshipKind::DependsOn,
-                        EdgeData::Dependency(DependencyEdgeProps {
-                            version: resolved_ver,
-                            scope: dep.scope.clone(),
-                            is_workspace_inherited: inherited,
-                        }),
-                    );
+                let mut combined_deps = decl.dependencies.clone();
+                let mut seen_dep_low: rustc_hash::FxHashSet<String> = combined_deps
+                    .iter()
+                    .map(|d| d.name.to_ascii_lowercase())
+                    .collect();
+                if let Some(extra) =
+                    sibling_pkg_configs.get(&(eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
+                {
+                    for d in extra {
+                        if seen_dep_low.insert(d.name.to_ascii_lowercase()) {
+                            combined_deps.push(d.clone());
+                        }
+                    }
                 }
+                for dep in &combined_deps {
+                    pkg_names.push(dep.name.to_ascii_lowercase());
+                }
+                pending_pkgs.push(PendingPackages {
+                    proj_idx: proj_node_idx,
+                    eco_low: eco_low.clone(),
+                    ecosystem: decl.ecosystem.clone(),
+                    deps: combined_deps,
+                    ancestor_vers,
+                });
             }
 
             if !decl.project_refs.is_empty() {
@@ -437,11 +470,65 @@ pub fn resolve_projects_into_graph(
         }
     }
 
-    // 3. Link local project-to-project references and workspace members.
     let mut local_dep_edges = 0usize;
+    for item in pending_pkgs {
+        for dep in &item.deps {
+            let dep_low = dep.name.to_ascii_lowercase();
+            if let Some(&target_proj) = proj_by_name.get(&(item.eco_low.clone(), dep_low.clone()))
+                && target_proj != item.proj_idx
+            {
+                if graph
+                    .add_edge(item.proj_idx, target_proj, RelationshipKind::DependsOn, EdgeData::None)
+                    .is_some()
+                {
+                    local_dep_edges += 1;
+                }
+                continue;
+            }
+            let resolved_ver = dep
+                .version
+                .clone()
+                .or_else(|| item.ancestor_vers.get(&dep_low).cloned());
+            let inherited = dep.is_workspace_inherited
+                || (dep.version.is_none() && resolved_ver.is_some());
+
+            let pkg_id = ids::package_id(&item.ecosystem, &dep.name);
+            let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
+                pkg_id,
+                dep.name.clone(),
+                NodeData::Package(PackageProps {
+                    ecosystem: item.ecosystem.clone(),
+                    version: resolved_ver.clone(),
+                    scope: dep.scope.clone(),
+                    is_workspace_inherited: inherited,
+                }),
+            ));
+            graph.add_edge(
+                item.proj_idx,
+                pkg_idx,
+                RelationshipKind::DependsOn,
+                EdgeData::Dependency(DependencyEdgeProps {
+                    version: resolved_ver,
+                    scope: dep.scope.clone(),
+                    is_workspace_inherited: inherited,
+                }),
+            );
+        }
+    }
+
+    // 3. Link local project-to-project references and workspace members.
     for item in pending_links {
+        let sln_dir = nearest_workspace_dir(
+            workspace_dirs_by_eco.get(&item.ecosystem).map(Vec::as_slice),
+            &item.rel_dir,
+        );
         for pref in item.refs {
-            let joined = join_relative_path(&item.rel_dir, &pref.target_path).to_ascii_lowercase();
+            let expanded = expand_msbuild_path_macros(&pref.target_path, sln_dir, &item.rel_dir);
+            let joined = if expanded.starts_with('/') {
+                expanded.trim_start_matches('/').to_ascii_lowercase()
+            } else {
+                join_relative_path(&item.rel_dir, &expanded).to_ascii_lowercase()
+            };
             let target = proj_by_manifest
                 .get(&joined)
                 .or_else(|| proj_by_dir.get(&joined))
@@ -468,6 +555,43 @@ pub fn resolve_projects_into_graph(
         OwnershipIndex::build(resolved_projects, semantics_version),
         local_dep_edges,
     )
+}
+
+fn nearest_workspace_dir<'a>(ws_dirs: Option<&'a [String]>, rel_dir: &str) -> &'a str {
+    let Some(dirs) = ws_dirs else {
+        return "";
+    };
+    let rel_low = rel_dir.to_ascii_lowercase();
+    dirs.iter()
+        .filter(|d| {
+            d.is_empty()
+                || rel_low == d.to_ascii_lowercase()
+                || rel_low.starts_with(&format!("{}/", d.to_ascii_lowercase()))
+        })
+        .max_by_key(|d| d.len())
+        .map(String::as_str)
+        .unwrap_or("")
+}
+
+/// Expands MSBuild `$(SolutionDir)` / `$(MSBuildThisFileDirectory)` / `$(MSBuildProjectDirectory)`
+/// path macros into workspace-relative paths (prefixed with `/` when rooted at workspace root).
+fn expand_msbuild_path_macros(raw_ref: &str, sln_dir: &str, project_dir: &str) -> String {
+    let normalized = raw_ref.replace('\\', "/");
+    for (macro_tok, base) in [
+        ("$(SolutionDir)", sln_dir),
+        ("$(MSBuildThisFileDirectory)", project_dir),
+        ("$(MSBuildProjectDirectory)", project_dir),
+    ] {
+        if let Some(idx) = normalized.to_ascii_lowercase().find(&macro_tok.to_ascii_lowercase()) {
+            let rest = normalized[idx + macro_tok.len()..].trim_start_matches('/');
+            return if base.is_empty() {
+                format!("/{rest}")
+            } else {
+                format!("/{base}/{rest}")
+            };
+        }
+    }
+    normalized
 }
 
 fn collect_ancestor_map(

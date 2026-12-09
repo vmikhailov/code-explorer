@@ -122,7 +122,7 @@ fn uast_scope_enricher_computes_complexity_empty_catch_magic_numbers_and_linear_
 
     let profile = ScopeAnalysisProfile {
         linear_scan_methods: &["find"],
-        functional_loop_methods: &[],
+        ..ScopeAnalysisProfile::EMPTY
     };
     let res = analyze_function_body_scopes_with_profile(&arena, fn_body, source, profile);
     assert_eq!(res.scopes.len(), 3, "expected loop + try + catch scopes");

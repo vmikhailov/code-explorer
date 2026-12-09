@@ -143,4 +143,40 @@ fn parses_all_required_cli_subcommands() {
             action: BlueprintCommand::Verify { scan: true, .. }
         }
     ));
+
+    let cov = Cli::try_parse_from([
+        "ce",
+        "coverage",
+        "--project",
+        "Core",
+        "--uncovered-only",
+        "--threshold",
+        "75.0",
+    ])
+    .unwrap();
+    assert!(matches!(
+        cov.command,
+        Command::Coverage {
+            uncovered_only: true,
+            threshold: Some(t),
+            ..
+        } if (t - 75.0).abs() < 0.001
+    ));
+
+    let dom = Cli::try_parse_from([
+        "ce",
+        "domain",
+        "assign",
+        "BillingService",
+        "--domain",
+        "Finance",
+    ])
+    .unwrap();
+    assert!(matches!(dom.command, Command::Domain { .. }));
+
+    let aliases_domains = Cli::try_parse_from(["ce", "domains"]).unwrap();
+    assert!(matches!(aliases_domains.command, Command::Clusters { .. }));
+
+    let aliases_ingest = Cli::try_parse_from(["ce", "ingest", "."]).unwrap();
+    assert!(matches!(aliases_ingest.command, Command::Scan { .. }));
 }

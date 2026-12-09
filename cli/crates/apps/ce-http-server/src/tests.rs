@@ -28,6 +28,7 @@ fn root_metadata_route_returns_expected_contract() {
         workspace_root: PathBuf::from("/workspace/sample-repo"),
         db_path: None,
         version: "2.0.0".to_owned(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     };
     let req = crate::http::HttpRequest {
         method: "GET".to_owned(),

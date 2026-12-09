@@ -6,18 +6,21 @@ use ce_analysis::AnalysisService;
 use ce_gates::{FileGateRepository, GateExecutionEngine};
 use ce_intent::{TaskContextRequest, get_task_context};
 use ce_ontology::NodeKind;
+use ce_parser_sdk::ParserRegistry;
 use ce_server::resolve_workspace;
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Shared server configuration & workspace context.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerContext {
     pub workspace_root: PathBuf,
     pub db_path: Option<PathBuf>,
     pub version: String,
+    pub parsers: Arc<ParserRegistry>,
 }
 
 impl ServerContext {

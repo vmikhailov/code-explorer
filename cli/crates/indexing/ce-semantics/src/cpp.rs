@@ -49,6 +49,7 @@ pub static CMAKE_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPro
 const CPP_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
     linear_scan_methods: &["find", "find_if", "count", "count_if", "any_of", "all_of"],
     functional_loop_methods: &["for_each", "transform"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 /// Registers all C/C++/CMake language semantics (`c`, `cpp`, `cmake`) into [`SemanticsRegistry`].

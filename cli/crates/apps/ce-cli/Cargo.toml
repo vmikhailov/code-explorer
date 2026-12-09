@@ -49,7 +49,6 @@ ce-storage = { path = "../../core/ce-storage" }
 clap.workspace = true
 mimalloc.workspace = true
 rayon.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

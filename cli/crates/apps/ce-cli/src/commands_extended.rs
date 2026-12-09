@@ -1,11 +1,15 @@
 //! Extended CLI commands delegating directly to `CodeExplorerDispatcher` so CLI and MCP
 //! share a single implementation with 100% behavioral parity.
 
+use ce_analysis::AnalysisService;
 use ce_server::{CodeExplorerDispatcher, ToolDispatcher, resolve_workspace};
+use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
+
+use crate::cli::OutputFormat;
 
 fn invoke_mcp_tool(
     tool_name: &str,
@@ -177,6 +181,197 @@ pub fn cmd_test(
     invoke_mcp_tool("get_affected_tests", args, dir, db)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_coverage(
+    project: Option<&str>,
+    path_prefix: Option<&str>,
+    status: Option<&str>,
+    limit: usize,
+    uncovered_only: bool,
+    covered_only: bool,
+    threshold: Option<f64>,
+    format: OutputFormat,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let effective_status = if uncovered_only {
+        Some("uncovered")
+    } else if covered_only {
+        Some("covered")
+    } else {
+        status
+    };
+    let paths = resolve_workspace(db, dir)?;
+    let store = GraphStore::open_read_only(&paths.db_path)
+        .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
+    let svc = AnalysisService::new(&store);
+    let report = svc
+        .static_test_coverage(project, path_prefix, effective_status, limit)
+        .map_err(|e| e.to_string())?;
+    let rendered = match format {
+        OutputFormat::Json => {
+            serde_json::to_string_pretty(&report).map_err(|e| format!("JSON encode error: {e}"))?
+        }
+        OutputFormat::Yaml => {
+            serde_yaml::to_string(&report).map_err(|e| format!("YAML encode error: {e}"))?
+        }
+    };
+    println!("{rendered}");
+
+    if let Some(min_pct) = threshold
+        && report.method_coverage_percentage < min_pct
+    {
+        eprintln!(
+            "Coverage {:.1}% is below threshold {:.1}%.",
+            report.method_coverage_percentage, min_pct
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_domain(
+    action: &str,
+    target: Option<&str>,
+    domain: Option<&str>,
+    context: Option<&str>,
+    display_name: Option<&str>,
+    description: Option<&str>,
+    icon: Option<&str>,
+    color: Option<&str>,
+    reassign_to: Option<&str>,
+    root: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
+    let ws_root = match root {
+        Some(r) => r.to_path_buf(),
+        None => resolve_workspace(db, None)
+            .map(|p| p.root)
+            .or_else(|_| std::env::current_dir().map_err(|e| e.to_string()))?,
+    };
+    match action.to_ascii_lowercase().as_str() {
+        "list" | "ls" => {
+            let cfg = ce_http_server::mutations::load_domains_config(&ws_root);
+            let yaml =
+                serde_yaml::to_string(&cfg).map_err(|e| format!("YAML encode error: {e}"))?;
+            println!("{yaml}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "add" | "upsert" => {
+            let name = target
+                .or(domain)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Usage: ce domain add <name> [--display ...] [--desc ...]".to_owned())?;
+            let payload = json!({
+                "name": name,
+                "displayName": display_name.unwrap_or(name),
+                "description": description.unwrap_or(""),
+                "icon": icon.unwrap_or(""),
+                "color": color.unwrap_or("#6366f1"),
+            });
+            let res = ce_http_server::mutations::mutate_domains_config(
+                &ws_root,
+                "ADD_DOMAIN",
+                &payload,
+            )?;
+            println!(
+                "✓ {}",
+                res.get("message").and_then(Value::as_str).unwrap_or("Domain saved.")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "remove" | "delete" | "rm" => {
+            let name = target
+                .or(domain)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Usage: ce domain remove <name> [--reassign <target>]".to_owned())?;
+            if let Some(new_dom) = reassign_to.map(str::trim).filter(|s| !s.is_empty()) {
+                let cfg = ce_http_server::mutations::load_domains_config(&ws_root);
+                if let Some(overrides) = cfg.get("overrides").and_then(Value::as_object) {
+                    let matching_svcs: Vec<String> = overrides
+                        .iter()
+                        .filter(|(_, v)| {
+                            v.as_str()
+                                .is_some_and(|d| d.eq_ignore_ascii_case(name))
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for svc in matching_svcs {
+                        let _ = ce_http_server::mutations::mutate_domains_config(
+                            &ws_root,
+                            "SET_DOMAIN_OVERRIDE",
+                            &json!({ "serviceName": svc, "domain": new_dom }),
+                        )?;
+                    }
+                }
+            }
+            let res = ce_http_server::mutations::mutate_domains_config(
+                &ws_root,
+                "DELETE_DOMAIN",
+                &json!({ "name": name }),
+            )?;
+            println!(
+                "✓ {}",
+                res.get("message").and_then(Value::as_str).unwrap_or("Domain removed.")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "assign" => {
+            let svc = target
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Usage: ce domain assign <service> --domain <domain>".to_owned())?;
+            let dom = domain
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Target --domain is required for 'assign'.".to_owned())?;
+            let res = ce_http_server::mutations::mutate_domains_config(
+                &ws_root,
+                "SET_DOMAIN_OVERRIDE",
+                &json!({
+                    "serviceName": svc,
+                    "domain": dom,
+                    "boundedContext": context,
+                }),
+            )?;
+            println!(
+                "✓ {}",
+                res.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Service assigned.")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "unassign" => {
+            let svc = target
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Usage: ce domain unassign <service>".to_owned())?;
+            let res = ce_http_server::mutations::mutate_domains_config(
+                &ws_root,
+                "SET_DOMAIN_OVERRIDE",
+                &json!({
+                    "serviceName": svc,
+                    "removeOverride": true,
+                }),
+            )?;
+            println!(
+                "✓ {}",
+                res.get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Service unassigned.")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "Unknown domain action '{other}'. Expected: list, add, remove, assign, or unassign."
+        )),
+    }
+}
+
 pub fn cmd_status(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("statusOnly".into(), json!(true));
@@ -240,6 +435,7 @@ pub fn cmd_gate_ratchet(
         workspace_root: paths.root,
         db_path: Some(paths.db_path),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     };
     let res = ce_http_server::mutations::ratchet_gates(&ctx, gate)?;
     let count = res.get("updatedCount").and_then(Value::as_u64).unwrap_or(0);

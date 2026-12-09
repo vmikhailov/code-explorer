@@ -10,34 +10,16 @@ ce-gates = { path = "../../analysis/ce-gates" }
 ce-indexer-v2 = { path = "../../indexing/ce-indexer-v2" }
 ce-intent = { path = "../../analysis/ce-intent" }
 ce-ontology = { path = "../../core/ce-ontology" }
-ce-parser-abap = { path = "../../parsers/abap" }
-ce-parser-apple = { path = "../../parsers/apple" }
-ce-parser-beam = { path = "../../parsers/beam" }
-ce-parser-cobol = { path = "../../parsers/cobol" }
-ce-parser-coldfusion = { path = "../../parsers/coldfusion" }
-ce-parser-common = { path = "../../parsers/common" }
-ce-parser-cpp = { path = "../../parsers/cpp" }
-ce-parser-dart = { path = "../../parsers/dart" }
-ce-parser-dotnet = { path = "../../parsers/dotnet" }
-ce-parser-go = { path = "../../parsers/go" }
-ce-parser-haskell = { path = "../../parsers/haskell" }
-ce-parser-infra = { path = "../../parsers/infra" }
-ce-parser-js = { path = "../../parsers/js" }
-ce-parser-jvm = { path = "../../parsers/jvm" }
-ce-parser-lua = { path = "../../parsers/lua" }
-ce-parser-ocaml = { path = "../../parsers/ocaml" }
-ce-parser-perl = { path = "../../parsers/perl" }
-ce-parser-php = { path = "../../parsers/php" }
-ce-parser-python = { path = "../../parsers/python" }
-ce-parser-ruby = { path = "../../parsers/ruby" }
-ce-parser-rust = { path = "../../parsers/rust" }
-ce-parser-zig = { path = "../../parsers/zig" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
 ce-server = { path = "../ce-server" }
 ce-storage = { path = "../../core/ce-storage" }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+
+[dev-dependencies]
+ce-parser-common = { path = "../../parsers/common" }
+ce-parser-dotnet = { path = "../../parsers/dotnet" }
 
 [lints]
 workspace = true

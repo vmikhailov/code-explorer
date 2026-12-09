@@ -14,6 +14,7 @@ use crate::{
 const OCAML_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
     linear_scan_methods: &["find", "find_opt", "exists", "mem", "filter"],
     functional_loop_methods: &["map", "iter", "fold_left", "fold_right"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 static OCAML_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfile {

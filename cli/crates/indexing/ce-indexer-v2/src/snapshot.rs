@@ -213,11 +213,24 @@ pub struct LocalRouteMount {
     pub prefix: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Layer4UnresolvedRef {
+    pub source: SnapshotNodeRef,
+    pub target_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    pub kind: RelationshipKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
 /// Pure Layer 4 semantic extraction output for one file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Layer4FilePayload {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<Layer4Edge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_refs: Vec<Layer4UnresolvedRef>,
     pub route_mounts: Vec<LocalRouteMount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_route_prefix: Option<String>,

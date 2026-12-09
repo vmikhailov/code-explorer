@@ -96,9 +96,8 @@ impl GraphPass for JobsPoliciesPass {
             }
         }
 
-        // 2. Connect projects to owned `CloudService` nodes via `HostedIn`.
-        let cloud_nodes = ctx.graph.collect_kind(NodeKind::CloudService);
-        for cidx in cloud_nodes {
+        // 2. Connect projects to owned `CloudService` / `Container` / `CloudResource` hosting nodes.
+        for cidx in ctx.graph.collect_kind(NodeKind::CloudService) {
             if let Some(pidx) = ctx.graph.owner_project(cidx)
                 && ctx
                     .graph
@@ -106,6 +105,46 @@ impl GraphPass for JobsPoliciesPass {
                     .is_some()
             {
                 stats.edges_added += 1;
+            }
+        }
+        for cidx in ctx.graph.collect_kind(NodeKind::Container) {
+            if let Some(pidx) = ctx.graph.owner_project(cidx)
+                && ctx
+                    .graph
+                    .add_edge(pidx, cidx, RelationshipKind::HostedIn, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        for ridx in ctx.graph.collect_kind(NodeKind::CloudResource) {
+            if let Some(pidx) = ctx.graph.owner_project(ridx)
+                && ctx
+                    .graph
+                    .add_edge(pidx, ridx, RelationshipKind::DependsOn, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+
+        // 3. Synthesize message-driven `Topic -[:TRIGGERS]-> subscriber` edges for `SubscribesTo`.
+        let topics = ctx.graph.collect_kind(NodeKind::Topic);
+        for tidx in topics {
+            let subscribers: Vec<_> = ctx
+                .graph
+                .in_edges(tidx)
+                .filter(|e| e.kind == RelationshipKind::SubscribesTo)
+                .map(|e| e.from)
+                .collect();
+            for sub in subscribers {
+                if ctx
+                    .graph
+                    .add_edge(tidx, sub, RelationshipKind::Triggers, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
             }
         }
 

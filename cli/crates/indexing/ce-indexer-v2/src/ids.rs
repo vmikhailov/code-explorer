@@ -167,6 +167,10 @@ pub fn query_id(sql_hash: &str) -> String {
     format!("qry:{sql_hash}")
 }
 
+pub fn procedure_id(name: &str) -> String {
+    format!("ws:proc:{}", name.to_ascii_lowercase())
+}
+
 pub fn topic_id(channel: &str) -> String {
     format!("topic:{}", channel.to_ascii_lowercase())
 }

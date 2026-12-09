@@ -472,8 +472,20 @@ fn swap_temp_into_target(
     if had_existing {
         let _ = std::fs::remove_file(format!("{}-wal", output_db.display()));
         let _ = std::fs::remove_file(format!("{}-shm", output_db.display()));
-        std::fs::rename(output_db, &bak_path)
-            .map_err(|e| StorageError::InvalidQuery(format!("failed to stage backup DB: {e}")))?;
+        if let Err(rename_err) = std::fs::rename(output_db, &bak_path) {
+            // On Windows, another process (e.g. IDE MCP/HTTP server) may hold `graph.db` open
+            // read-only (`os error 32` sharing violation). Fall back to SQLite's Online Backup
+            // API to atomically overwrite pages in-place without unlinking the file handle.
+            let backup_res = online_backup_replace(tmp_path, output_db);
+            let _ = std::fs::remove_file(tmp_path);
+            let _ = std::fs::remove_file(format!("{}-wal", tmp_path.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", tmp_path.display()));
+            return backup_res.map_err(|bk_err| {
+                StorageError::InvalidQuery(format!(
+                    "failed to stage backup DB ({rename_err}); online backup fallback also failed ({bk_err})"
+                ))
+            });
+        }
     }
     if let Err(e) = std::fs::rename(tmp_path, output_db) {
         if had_existing {
@@ -488,4 +500,85 @@ fn swap_temp_into_target(
         let _ = std::fs::remove_file(&bak_path);
     }
     Ok(())
+}
+
+fn online_backup_replace(src_path: &Path, dst_path: &Path) -> Result<()> {
+    let src = Connection::open_with_flags(
+        src_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut dst = Connection::open(dst_path)?;
+    dst.busy_timeout(std::time::Duration::from_secs(5))?;
+    {
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+        backup.run_to_completion(256, std::time::Duration::from_millis(10), None)?;
+    }
+    let _ = dst.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_falls_back_to_online_backup_when_target_is_open_read_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "ce_writer_v2_win_swap_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("graph.db");
+        let _ = std::fs::remove_file(&db_path);
+
+        // 1. Write initial graph.db.
+        let n1 = vec![IndexedNodeRecord {
+            nid: 1,
+            id: "ws:root",
+            kind: NodeKind::Workspace,
+            name: "v1",
+            path: None,
+            file_path: None,
+            properties_json: "{}".to_owned(),
+        }];
+        IndexedGraphWriter::write_atomic(&db_path, &dir, &n1, &[], &[], &[], false)
+            .expect("initial write");
+
+        // 2. Keep a concurrent read-only handle open (simulating IDE ce.exe on Windows).
+        let reader = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("open read-only");
+        let name_before: String = reader
+            .query_row("SELECT name FROM nodes WHERE id = 'ws:root'", [], |r| r.get(0))
+            .expect("read v1");
+        assert_eq!(name_before, "v1");
+
+        // 3. Rewrite graph.db while reader holds the handle open.
+        let n2 = vec![IndexedNodeRecord {
+            nid: 1,
+            id: "ws:root",
+            kind: NodeKind::Workspace,
+            name: "v2",
+            path: None,
+            file_path: None,
+            properties_json: "{}".to_owned(),
+        }];
+        IndexedGraphWriter::write_atomic(&db_path, &dir, &n2, &[], &[], &[], false)
+            .expect("rewrite while locked read-only must succeed via online backup");
+
+        drop(reader);
+        let verify = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .expect("reopen");
+        let name_after: String = verify
+            .query_row("SELECT name FROM nodes WHERE id = 'ws:root'", [], |r| r.get(0))
+            .expect("read v2");
+        assert_eq!(name_after, "v2");
+        drop(verify);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

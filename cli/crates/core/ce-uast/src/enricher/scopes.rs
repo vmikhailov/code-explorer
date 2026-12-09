@@ -56,11 +56,26 @@ pub struct UastScopeResult {
 }
 
 /// Language-specific method-name sets supplied by callers so `ce-uast` remains 100%
-/// language-agnostic (`SIG-RS-B-007`).
+/// language-agnostic (`SIG-RS-B-007` & `SIG-RS-C-003`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScopeAnalysisProfile<'a> {
     pub linear_scan_methods: &'a [&'a str],
     pub functional_loop_methods: &'a [&'a str],
+    pub predicate_linear_scan_methods: &'a [&'a str],
+    pub bounded_source_suffixes: &'a [&'a str],
+    pub unpartitioned_lookup_suffixes: &'a [&'a str],
+    pub unpartitioned_global_tokens: &'a [&'a str],
+}
+
+impl<'a> ScopeAnalysisProfile<'a> {
+    pub const EMPTY: Self = Self {
+        linear_scan_methods: &[],
+        functional_loop_methods: &[],
+        predicate_linear_scan_methods: &[],
+        bounded_source_suffixes: &[],
+        unpartitioned_lookup_suffixes: &[],
+        unpartitioned_global_tokens: &[],
+    };
 }
 
 /// Analyzes a function/method/lambda body subtree in a single pass with an empty language profile.
@@ -176,7 +191,7 @@ fn walk_scope_node(
                 depth
             };
             let loop_source = if is_loop {
-                classify_loop_source(node.span.slice().as_str(source))
+                classify_loop_source(node.span.slice().as_str(source), profile)
             } else {
                 None
             };
@@ -552,7 +567,7 @@ fn walk_scope_node(
                 && !SMALL_ARITY_RECEIVER_SUFFIXES
                     .iter()
                     .any(|s| recv_trimmed.ends_with(s))
-                && (PREDICATE_LINEAR_SCAN_METHODS.contains(&m)
+                && (profile.predicate_linear_scan_methods.contains(&m)
                     || profile.linear_scan_methods.contains(&m));
             if is_disguised_linear_scan {
                 if let Some(sc_idx) = current_scope {
@@ -701,33 +716,16 @@ fn is_benign_numeric(raw: &str) -> bool {
     BENIGN_NUMERIC_INTS.contains(&trimmed) || BENIGN_NUMERIC_OTHER.contains(&trimmed)
 }
 
-const PREDICATE_LINEAR_SCAN_METHODS: &[&str] = &[
-    "FirstOrDefault", "First", "SingleOrDefault", "Single", "LastOrDefault", "Last",
-    "Find", "FindAll", "FindIndex", "FindLast", "RemoveAll", "Where", "Any", "All", "Count",
-    "find", "findIndex", "filter", "some", "every",
-];
 const SMALL_ARITY_RECEIVER_SUFFIXES: &[&str] = &[
     ".Arguments", ".Parameters", ".Attributes", ".Labels", ".Modifiers", ".TypeArguments",
 ];
 const MAX_SMALL_CONSTANT_LOOP_BOUND: u32 = 64;
-const BOUNDED_SOURCE_SUFFIXES: &[&str] = &[
-    "Suffixes", "Prefixes", "Extensions", "Attributes", "Tokens",
-    "Keywords", "Markers", "Headers", "Chars", "Delimiters", "Patterns",
-];
-const UNPARTITIONED_LOOKUP_SUFFIXES: &[&str] = &[
-    "Lookup", "ById", "ByName", "ByFile", "ByFileName", "ByType", "ByPath",
-    "ByKey", "ByProject", "ByProjectId", "ByCanonical", "BySymbol", "ByShape",
-    "ByScope", "Dictionary", "Registry",
-];
-const UNPARTITIONED_GLOBAL_TOKENS: &[&str] = &[
-    "AllFiles", "AllProjects", "AllTrees", "AllRelationships", "AllResources",
-    "GlobalReferences", "GlobalSymbols", "GlobalBindingsLookup",
-    "GlobalProjectDependencies", "KnownFiles", "FileScopedSymbols",
-    "OverloadedFileScopedSymbols", "ProjectsInDepGraph", "WorkspaceFiles",
-];
 
 /// Ports C# `Layer3LoopComplexityClassifier.ClassifyLoopSource`.
-fn classify_loop_source(raw_loop: &str) -> Option<&'static str> {
+fn classify_loop_source(
+    raw_loop: &str,
+    profile: ScopeAnalysisProfile<'_>,
+) -> Option<&'static str> {
     let trimmed = raw_loop.trim_start();
     let header_slice = match trimmed.find('{') {
         Some(idx) if idx > 0 => &trimmed[..idx],
@@ -748,7 +746,11 @@ fn classify_loop_source(raw_loop: &str) -> Option<&'static str> {
     if source_expr.is_empty() {
         return Some("Collection");
     }
-    if BOUNDED_SOURCE_SUFFIXES.iter().any(|s| source_expr.ends_with(s)) {
+    if profile
+        .bounded_source_suffixes
+        .iter()
+        .any(|s| source_expr.ends_with(s))
+    {
         return Some("Bounded");
     }
     if source_expr.contains('[')
@@ -759,8 +761,14 @@ fn classify_loop_source(raw_loop: &str) -> Option<&'static str> {
     }
     if source_expr.ends_with(".Keys")
         || source_expr.ends_with(".Values")
-        || UNPARTITIONED_LOOKUP_SUFFIXES.iter().any(|s| source_expr.ends_with(s))
-        || UNPARTITIONED_GLOBAL_TOKENS.iter().any(|t| source_expr.contains(t))
+        || profile
+            .unpartitioned_lookup_suffixes
+            .iter()
+            .any(|s| source_expr.ends_with(s))
+        || profile
+            .unpartitioned_global_tokens
+            .iter()
+            .any(|t| source_expr.contains(t))
     {
         return Some("Unpartitioned");
     }

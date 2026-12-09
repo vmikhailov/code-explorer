@@ -122,6 +122,30 @@ impl GraphStore {
         Ok(())
     }
 
+    /// Resets intent distillation error counters on a writable store.
+    pub fn reset_intent_errors(&self) -> Result<()> {
+        if self.read_only {
+            return Err(StorageError::InvalidQuery(
+                "cannot modify a read-only GraphStore".to_owned(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute_batch("UPDATE intents SET error_count = 0, last_error = NULL;")?;
+        Ok(())
+    }
+
+    /// Clears all cached intent records on a writable store.
+    pub fn clear_intents(&self) -> Result<()> {
+        if self.read_only {
+            return Err(StorageError::InvalidQuery(
+                "cannot modify a read-only GraphStore".to_owned(),
+            ));
+        }
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        conn.execute_batch("DELETE FROM intents;")?;
+        Ok(())
+    }
+
     /// Returns the database's SQLite `PRAGMA user_version` (expected `7`).
     #[inline]
     pub fn schema_version(&self) -> i32 {

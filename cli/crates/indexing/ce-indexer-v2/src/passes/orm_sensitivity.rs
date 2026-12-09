@@ -47,7 +47,7 @@ impl GraphPass for OrmSensitivityPass {
             for e in ctx.graph.out_edges(tidx) {
                 if e.kind == RelationshipKind::HasMember {
                     let mname = &ctx.graph.node(e.to).name;
-                    let s = classify_field_sensitivity(mname);
+                    let s = ce_semantics::typed_bridge::classify_field_sensitivity(mname);
                     if s > highest {
                         highest = s;
                     }
@@ -62,40 +62,5 @@ impl GraphPass for OrmSensitivityPass {
         }
 
         stats
-    }
-}
-
-fn classify_field_sensitivity(field_name: &str) -> DataSensitivity {
-    let low = field_name.to_ascii_lowercase();
-    if low.contains("password")
-        || low.contains("secret")
-        || low.contains("apikey")
-        || low.contains("api_key")
-        || low.contains("privatekey")
-        || low.contains("private_key")
-        || low.contains("accesstoken")
-        || low.contains("refreshtoken")
-    {
-        DataSensitivity::Secret
-    } else if low.contains("cardnumber")
-        || low.contains("card_number")
-        || low.contains("creditcard")
-        || low == "cvv"
-        || low == "cvc"
-        || low == "iban"
-        || low.contains("bankaccount")
-    {
-        DataSensitivity::Pci
-    } else if low.contains("email")
-        || low == "ssn"
-        || low.contains("socialsecurity")
-        || low.contains("phonenumber")
-        || low.contains("phone_number")
-        || low.contains("dateofbirth")
-        || low.contains("birthdate")
-    {
-        DataSensitivity::Pii
-    } else {
-        DataSensitivity::Unspecified
     }
 }

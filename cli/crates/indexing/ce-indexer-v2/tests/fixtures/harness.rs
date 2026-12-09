@@ -821,7 +821,12 @@ pub fn build_registries() -> (ParserRegistry, SemanticsRegistry) {
                     framework: "minimal",
                 },
             }],
-            decorator_endpoints: Vec::new(),
+            decorator_endpoints: vec![ce_indexer_v2::DecoratorEndpointRule {
+                annotation: "HttpGet",
+                verb: EndpointVerb::Get,
+                protocol: EndpointProtocol::Rest,
+                framework: "demo-http",
+            }],
         },
     });
     (parsers, semantics)

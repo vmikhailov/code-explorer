@@ -1,7 +1,7 @@
 //! Stage 5.6f: `Query` deduplication, `DbSchema` materialization, and `Project -> Database` links.
 
 use ce_ontology::{DbSchemaProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::NodeIdx;
 use crate::ids;
@@ -63,9 +63,89 @@ impl GraphPass for DatabasesPass {
             }
         }
 
+        // 2b. Materialize `Database` nodes for non-test `DbContext` subclasses when their project
+        // has no config/explicit `Database` linked yet.
+        let mut projects_with_db: FxHashSet<NodeIdx> = FxHashSet::default();
+        for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+            if let Some(p) = ctx.graph.owner_project(db_idx) {
+                projects_with_db.insert(p);
+            }
+            for e in ctx.graph.in_edges(db_idx) {
+                if let Some(p) = ctx.graph.owner_project(e.from) {
+                    projects_with_db.insert(p);
+                }
+            }
+        }
+        let db_ctx_hints: Vec<(NodeIdx, String, Option<String>)> = ctx
+            .scratch
+            .type_hints
+            .iter()
+            .filter_map(|(&tidx, h)| {
+                if !ctx.graph.is_alive(tidx) || h.base_types.is_empty() {
+                    return None;
+                }
+                if let Some(owner) = ctx.graph.owner_project(tidx)
+                    && projects_with_db.contains(&owner)
+                {
+                    return None;
+                }
+                let lang = match ctx.graph.data(tidx) {
+                    NodeData::Type(tp) if !tp.is_test => tp.language.as_deref().unwrap_or(""),
+                    _ => return None,
+                };
+                let prof = ctx.semantics.profile_for_language(lang);
+                let is_db_ctx = h.base_types.iter().any(|b| {
+                    let short = b
+                        .split('<')
+                        .next()
+                        .unwrap_or(b)
+                        .rsplit(['.', ':'])
+                        .next()
+                        .unwrap_or(b)
+                        .trim();
+                    prof.db_context_bases.iter().any(|k| k.eq_ignore_ascii_case(short))
+                });
+                if !is_db_ctx {
+                    return None;
+                }
+                let node = ctx.graph.node(tidx);
+                Some((tidx, node.name.clone(), node.file_path.clone()))
+            })
+            .collect();
+        for (tidx, tname, file_path) in db_ctx_hints {
+            let db_name = tname
+                .strip_suffix("DbContext")
+                .or_else(|| tname.strip_suffix("Context"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&tname)
+                .to_owned();
+            let mut db_node = GraphNode::new(
+                ids::database_id(&db_name),
+                db_name,
+                NodeData::Database(ce_ontology::DatabaseProps::default()),
+            );
+            if let Some(fp) = file_path {
+                db_node = db_node.with_file_path(fp);
+            }
+            let (db_idx, inserted) = ctx.graph.add_node_or_get(db_node);
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(tidx, db_idx, RelationshipKind::UsesDb, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+
         // 3. Link owning projects to any `Database` configured or queried by their files.
         let dbs = ctx.graph.collect_kind(NodeKind::Database);
-        for db_idx in dbs {
+        let mut db_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+        let mut proj_dbs: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        for &db_idx in &dbs {
+            db_by_name.insert(ctx.graph.node(db_idx).name.to_ascii_lowercase(), db_idx);
             let mut projects: Vec<NodeIdx> = Vec::new();
             if let Some(p) = ctx.graph.owner_project(db_idx) {
                 projects.push(p);
@@ -76,6 +156,7 @@ impl GraphPass for DatabasesPass {
                 }
             }
             for p in projects {
+                proj_dbs.entry(p).or_default().push(db_idx);
                 if ctx
                     .graph
                     .add_edge(p, db_idx, RelationshipKind::UsesDb, EdgeData::None)
@@ -83,6 +164,57 @@ impl GraphPass for DatabasesPass {
                 {
                     stats.edges_added += 1;
                 }
+            }
+        }
+
+        // 4. Table ownership (`Project -[:OWNS]-> Table`) & database consolidation (`Database -[:CONTAINS]-> Table`).
+        let tables_for_own = ctx.graph.collect_kind(NodeKind::Table);
+        for tidx in tables_for_own {
+            let db_name_hint = match ctx.graph.data(tidx) {
+                NodeData::Table(tp) => tp.database_name.clone(),
+                _ => None,
+            };
+            let mut owner_projects: FxHashSet<NodeIdx> = FxHashSet::default();
+            if let Some(p) = ctx.graph.owner_project(tidx) {
+                owner_projects.insert(p);
+            }
+            for e in ctx.graph.in_edges(tidx) {
+                if matches!(
+                    e.kind,
+                    RelationshipKind::PersistedIn | RelationshipKind::WritesTo
+                ) && let Some(p) = ctx.graph.owner_project(e.from)
+                {
+                    owner_projects.insert(p);
+                }
+            }
+            for &pidx in &owner_projects {
+                if ctx
+                    .graph
+                    .add_edge(pidx, tidx, RelationshipKind::Owns, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+
+            // Link Table into its matching Database (`Database -[:CONTAINS]-> Table`).
+            let matched_db = db_name_hint
+                .as_deref()
+                .and_then(|n| db_by_name.get(&n.to_ascii_lowercase()).copied())
+                .or_else(|| {
+                    owner_projects.iter().find_map(|p| {
+                        let list = proj_dbs.get(p)?;
+                        (list.len() == 1).then(|| list[0])
+                    })
+                })
+                .or_else(|| (dbs.len() == 1).then(|| dbs[0]));
+            if let Some(db_idx) = matched_db
+                && ctx
+                    .graph
+                    .add_edge(db_idx, tidx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
             }
         }
 

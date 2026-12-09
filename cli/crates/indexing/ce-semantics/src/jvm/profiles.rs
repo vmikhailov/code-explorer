@@ -19,6 +19,7 @@ pub const JAVA_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfi
         "removeIf",
     ],
     functional_loop_methods: &["forEach", "forEachOrdered", "map", "flatMap", "filter"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 pub const KOTLIN_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
@@ -36,6 +37,7 @@ pub const KOTLIN_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisPro
         "contains",
     ],
     functional_loop_methods: &["forEach", "forEachIndexed", "map", "flatMap", "filter"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 const COMMON_OBJECT_PROP_ROLES: &[(&str, ParameterNature)] = &[

@@ -214,6 +214,7 @@ pub enum Command {
     },
 
     /// Partition workspace into architectural clusters & shared libraries
+    #[command(alias = "domains")]
     Clusters {
         /// Optional cluster name to expand
         #[arg(short = 'c', long)]
@@ -403,6 +404,76 @@ pub enum Command {
         db: Option<PathBuf>,
     },
 
+    /// Analyze static test reachability coverage: list covered and uncovered classes & methods
+    Coverage {
+        /// Filter analysis to a specific project name
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Filter analysis to files matching path prefix
+        #[arg(long = "path", alias = "path-prefix")]
+        path_prefix: Option<String>,
+        /// Coverage status filter: all, covered, or uncovered
+        #[arg(long)]
+        status: Option<String>,
+        /// Maximum number of symbol coverage entries to return (1 to 500)
+        #[arg(short = 'l', long, default_value_t = 100)]
+        limit: usize,
+        /// Display only uncovered classes and methods
+        #[arg(long = "uncovered-only", default_value_t = false)]
+        uncovered_only: bool,
+        /// Display only covered classes and methods
+        #[arg(long = "covered-only", default_value_t = false)]
+        covered_only: bool,
+        /// Minimum acceptable method coverage percentage for CI gating
+        #[arg(long)]
+        threshold: Option<f64>,
+        /// Output format: yaml or json
+        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml)]
+        format: OutputFormat,
+        /// Path to workspace directory
+        #[arg(long, short = 'd')]
+        dir: Option<PathBuf>,
+        /// Path to graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+    },
+
+    /// Manage architectural domains, metadata, and service-to-domain overrides
+    Domain {
+        /// Action: list (default), add, remove, assign, unassign
+        #[arg(default_value = "list")]
+        action: String,
+        /// Domain name (for add/remove) or service name (for assign/unassign)
+        target: Option<String>,
+        /// Target domain name when assigning a service
+        #[arg(short = 'd', long)]
+        domain: Option<String>,
+        /// Bounded context name when assigning a service
+        #[arg(short = 'c', long)]
+        context: Option<String>,
+        /// Human-readable display name for the domain
+        #[arg(long = "display")]
+        display_name: Option<String>,
+        /// Description of the domain's business capabilities
+        #[arg(long = "desc")]
+        description: Option<String>,
+        /// Emoji or icon identifier
+        #[arg(long)]
+        icon: Option<String>,
+        /// Hex color code for visualization
+        #[arg(long)]
+        color: Option<String>,
+        /// Target domain to reassign services to when removing a domain
+        #[arg(long = "reassign")]
+        reassign_to: Option<String>,
+        /// Workspace root directory
+        #[arg(short = 'r', long, alias = "dir")]
+        root: Option<PathBuf>,
+        /// Path to graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+    },
+
     /// Show workspace summary and index health
     #[command(visible_alias = "info")]
     Status {
@@ -431,7 +502,7 @@ pub enum Command {
     },
 
     /// Scan and index a workspace into a local graph.db v7 SQLite cache
-    #[command(visible_alias = "index")]
+    #[command(visible_alias = "index", alias = "ingest")]
     Scan {
         /// Path to scan and index (defaults to current working directory)
         path: Option<PathBuf>,

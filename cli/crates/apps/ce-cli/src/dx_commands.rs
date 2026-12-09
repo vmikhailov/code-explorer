@@ -438,14 +438,16 @@ pub fn cmd_intent(
     if reset_errors {
         let rw = GraphStore::open(&paths.db_path)
             .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
-        let _ = rw.seed_test_sql("UPDATE intents SET error_count = 0, last_error = NULL;");
+        rw.reset_intent_errors()
+            .map_err(|e| format!("Failed to reset intent errors: {e}"))?;
         println!("✓ Reset intent distillation error counters.");
         return Ok(ExitCode::SUCCESS);
     }
     if clear {
         let rw = GraphStore::open(&paths.db_path)
             .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
-        let _ = rw.seed_test_sql("DELETE FROM intents;");
+        rw.clear_intents()
+            .map_err(|e| format!("Failed to clear cached intents: {e}"))?;
         println!("✓ Cleared cached intent records.");
         return Ok(ExitCode::SUCCESS);
     }

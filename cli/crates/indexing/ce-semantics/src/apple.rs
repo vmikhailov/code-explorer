@@ -57,6 +57,7 @@ pub static OBJC_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
 const SWIFT_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisProfile {
     linear_scan_methods: &["first", "firstIndex", "contains", "filter", "allSatisfy"],
     functional_loop_methods: &["forEach", "map", "compactMap", "flatMap"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 /// Registers all Apple language semantics (`swift`, `objc`) into [`SemanticsRegistry`].

@@ -20,6 +20,7 @@ pub const CSHARP_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisPro
         "LastIndexOf",
     ],
     functional_loop_methods: &["ForEach", "ForEachAsync", "Select", "Where"],
+    ..ScopeAnalysisProfile::EMPTY
 };
 
 const COMMON_OBJECT_PROP_ROLES: &[(&str, ParameterNature)] = &[
