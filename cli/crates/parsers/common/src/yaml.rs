@@ -26,6 +26,15 @@ impl FileParser for YamlParser {
         let mut kids = Vec::new();
         if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(ctx.source) {
             kids.push(lower_yaml_value(&mut arena, &val));
+        } else {
+            // Fallback for multi-document YAML streams (`---` separated documents).
+            for doc in split_yaml_docs(ctx.source) {
+                if let Ok(val) = serde_yaml::from_str::<serde_yaml::Value>(doc)
+                    && !matches!(val, serde_yaml::Value::Null)
+                {
+                    kids.push(lower_yaml_value(&mut arena, &val));
+                }
+            }
         }
         let children = arena.push_children(&kids);
         let doc_span = TextSpan {
@@ -41,6 +50,28 @@ impl FileParser for YamlParser {
         arena.root = Some(root);
         Ok((arena, root))
     }
+}
+
+fn split_yaml_docs(source: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            let seg = source[start..offset].trim();
+            if !seg.is_empty() {
+                out.push(seg);
+            }
+            start = offset + line.len();
+        }
+        offset += line.len();
+    }
+    let tail = source[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
 }
 
 fn lower_yaml_value(arena: &mut UastArena, val: &serde_yaml::Value) -> NodeId {

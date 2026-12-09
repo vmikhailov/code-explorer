@@ -1473,3 +1473,76 @@ fn first_go_ident_child<'a>(node: Node<'a>, k: &GoKinds) -> Option<Node<'a>> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_level_grouped_and_single_vars_are_static_and_interface_methods_preserved() {
+        let src = r#"package cron
+
+var singleVar = 1
+
+var (
+	seconds = 59
+	Minutes = 60
+)
+
+type Schedule interface {
+	Next(t int) int
+}
+
+func run() {
+	var localSingle = 1
+	var (
+		localGrouped = 2
+	)
+	_ = localSingle + localGrouped
+}
+"#;
+        let (arena, root) = parse_go_to_uast(src).expect("parse Go");
+        let mut vars = Vec::new();
+        let mut iface_methods = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::VariableDeclaration {
+                        name,
+                        modifiers,
+                        is_global,
+                        ..
+                    } => {
+                        vars.push((
+                            arena.slice_trimmed(*name, src).to_owned(),
+                            *is_global,
+                            modifiers.contains(SyntaxModifiers::STATIC),
+                            modifiers.contains(SyntaxModifiers::PUBLIC),
+                        ));
+                    }
+                    NodePayload::FunctionDeclaration {
+                        kind: FunctionSyntaxKind::Method,
+                        name,
+                        ..
+                    } => {
+                        iface_methods.push(arena.slice_trimmed(*name, src).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+
+        assert_eq!(
+            vars,
+            vec![
+                ("singleVar".to_owned(), true, true, false),
+                ("seconds".to_owned(), true, true, false),
+                ("Minutes".to_owned(), true, true, true),
+                ("localSingle".to_owned(), false, false, false),
+                ("localGrouped".to_owned(), false, false, false),
+            ]
+        );
+        assert_eq!(iface_methods, vec!["Next"]);
+    }
+}

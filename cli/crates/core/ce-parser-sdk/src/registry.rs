@@ -148,9 +148,13 @@ impl ParserRegistry {
     }
 
     /// 3-tier [`FileParser`] dispatch (§3.5 of `docs/architecture/parser-architecture.md`):
-    /// 1. `owner_project.preferred_parsers()`,
-    /// 2. Shared `common` + `infra` parsers,
+    /// 1. Specific filename / path-pattern matchers (`owner_project.preferred_parsers()`, then shared),
+    /// 2. Extension matchers (`owner_project.preferred_parsers()`, then shared),
     /// 3. Global registry fallback.
+    ///
+    /// Evaluating specific matchers before extension matchers ensures specialized formats
+    /// (e.g. CI workflows, OpenAPI specs, Docker Compose, Kubernetes, Ansible, CloudFormation)
+    /// take precedence over generic extension-only parsers such as YAML or JSON.
     pub fn resolve_file_parser(
         &self,
         rel_path: &str,
@@ -159,7 +163,7 @@ impl ParserRegistry {
         if let Some(proj) = owner_project {
             for &pid in proj.preferred_parsers() {
                 if let Some(p) = self.get_file_parser(pid)
-                    && parser_matches_path(p.as_ref(), rel_path)
+                    && parser_matches_specific(p.as_ref(), rel_path)
                 {
                     return Some(p);
                 }
@@ -167,7 +171,23 @@ impl ParserRegistry {
         }
         for &pid in &self.shared_ids {
             if let Some(p) = self.get_file_parser(pid)
-                && parser_matches_path(p.as_ref(), rel_path)
+                && parser_matches_specific(p.as_ref(), rel_path)
+            {
+                return Some(p);
+            }
+        }
+        if let Some(proj) = owner_project {
+            for &pid in proj.preferred_parsers() {
+                if let Some(p) = self.get_file_parser(pid)
+                    && parser_matches_extension(p.as_ref(), rel_path)
+                {
+                    return Some(p);
+                }
+            }
+        }
+        for &pid in &self.shared_ids {
+            if let Some(p) = self.get_file_parser(pid)
+                && parser_matches_extension(p.as_ref(), rel_path)
             {
                 return Some(p);
             }
@@ -176,7 +196,7 @@ impl ParserRegistry {
     }
 }
 
-fn parser_matches_path(parser: &dyn FileParser, rel_path: &str) -> bool {
+fn parser_matches_specific(parser: &dyn FileParser, rel_path: &str) -> bool {
     let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
     if parser
         .filenames()
@@ -185,9 +205,11 @@ fn parser_matches_path(parser: &dyn FileParser, rel_path: &str) -> bool {
     {
         return true;
     }
-    if parser.matches_path(rel_path) {
-        return true;
-    }
+    parser.matches_path(rel_path)
+}
+
+fn parser_matches_extension(parser: &dyn FileParser, rel_path: &str) -> bool {
+    let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
     if let Some((_, ext)) = fname.rsplit_once('.') {
         return parser
             .extensions()
@@ -199,15 +221,95 @@ fn parser_matches_path(parser: &dyn FileParser, rel_path: &str) -> bool {
 
 /// Case-insensitive filename pattern matcher supporting exact names, `*.ext`, and `prefix*.ext`.
 pub fn match_manifest_pattern(file_name: &str, pattern: &str) -> bool {
+    let fname = file_name.as_bytes();
     if let Some(suffix) = pattern.strip_prefix('*') {
-        let f_len = file_name.len();
-        let s_len = suffix.len();
-        f_len >= s_len && file_name[f_len - s_len..].eq_ignore_ascii_case(suffix)
+        let s = suffix.as_bytes();
+        fname.len() >= s.len() && fname[fname.len() - s.len()..].eq_ignore_ascii_case(s)
     } else if let Some((prefix, suffix)) = pattern.split_once('*') {
-        file_name.len() >= prefix.len() + suffix.len()
-            && file_name[..prefix.len()].eq_ignore_ascii_case(prefix)
-            && file_name[file_name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        let p = prefix.as_bytes();
+        let s = suffix.as_bytes();
+        fname.len() >= p.len() + s.len()
+            && fname[..p.len()].eq_ignore_ascii_case(p)
+            && fname[fname.len() - s.len()..].eq_ignore_ascii_case(s)
     } else {
         file_name.eq_ignore_ascii_case(pattern)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ParseResult;
+    use crate::traits::ParseContext;
+    use ce_uast::{NodeId, NodePayload, NodeRange, TextSpan, UastArena};
+
+    struct StubExtParser;
+    impl FileParser for StubExtParser {
+        fn id(&self) -> ParserId {
+            ParserId("generic_ext")
+        }
+        fn extensions(&self) -> &'static [&'static str] {
+            &["yml", "yaml"]
+        }
+        fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+            let mut a = UastArena::with_capacity(4);
+            let r = a.alloc(
+                TextSpan::EMPTY,
+                NodePayload::Document {
+                    children: NodeRange::EMPTY,
+                },
+            );
+            Ok((a, r))
+        }
+    }
+
+    struct StubPathParser;
+    impl FileParser for StubPathParser {
+        fn id(&self) -> ParserId {
+            ParserId("specialized_path")
+        }
+        fn extensions(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn matches_path(&self, rel_path: &str) -> bool {
+            rel_path.contains(".github/workflows/") && rel_path.ends_with(".yml")
+        }
+        fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+            let mut a = UastArena::with_capacity(4);
+            let r = a.alloc(
+                TextSpan::EMPTY,
+                NodePayload::Document {
+                    children: NodeRange::EMPTY,
+                },
+            );
+            Ok((a, r))
+        }
+    }
+
+    #[test]
+    fn match_manifest_pattern_handles_non_ascii_utf8_without_panic() {
+        assert!(!match_manifest_pattern("中文.erl", "*.csproj"));
+        assert!(!match_manifest_pattern("中文.erl", "rebar*.config"));
+        assert!(match_manifest_pattern("中文.csproj", "*.csproj"));
+        assert!(match_manifest_pattern("app中文.fsproj", "app*.fsproj"));
+        assert!(!match_manifest_pattern("é.rs", "*.vcxproj"));
+        assert!(match_manifest_pattern("Package.json", "package.json"));
+    }
+
+    #[test]
+    fn resolve_file_parser_prefers_specific_path_matcher_over_generic_extension() {
+        let mut reg = ParserRegistry::new();
+        reg.register_shared_file_parser(StubExtParser);
+        reg.register_shared_file_parser(StubPathParser);
+
+        let picked = reg
+            .resolve_file_parser(".github/workflows/ci.yml", None)
+            .expect("should match");
+        assert_eq!(picked.id(), ParserId("specialized_path"));
+
+        let generic = reg
+            .resolve_file_parser("config/settings.yml", None)
+            .expect("should match generic");
+        assert_eq!(generic.id(), ParserId("generic_ext"));
     }
 }

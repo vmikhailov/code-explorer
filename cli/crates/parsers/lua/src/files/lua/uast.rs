@@ -520,6 +520,16 @@ fn convert_assignment(
         );
     }
 
+    // `foo = function(...)`, `M.bar = function(...)`, `local f = function(...)`
+    // -> canonical `FunctionDeclaration` so L3 extracts functions, params, scopes, and calls.
+    if let (Some(var_node), Some(expr_node)) = (first_var, first_expr)
+        && expr_node.kind_id() == k.function_definition
+        && let Some(fn_id) =
+            try_convert_assigned_function(arena, span, var_node, expr_node, source, k, is_local)
+    {
+        return fn_id;
+    }
+
     if is_local {
         let name = first_var.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY);
         let init = first_expr.map(|e| convert_node(arena, e, source));
@@ -756,4 +766,170 @@ fn convert_block_with_comment_hint(
             has_comment,
         },
     )
+}
+
+fn try_convert_assigned_function(
+    arena: &mut UastArena,
+    span: ce_uast::TextSpan,
+    var_node: Node<'_>,
+    fn_node: Node<'_>,
+    source: &str,
+    k: &LuaKinds,
+    is_local: bool,
+) -> Option<NodeId> {
+    let vid = var_node.kind_id();
+    let (receiver_type, name, kind) = if vid == k.identifier {
+        (
+            SourceSlice::EMPTY,
+            ts_node_slice(var_node),
+            FunctionSyntaxKind::Function,
+        )
+    } else if vid == k.dot_index_expression || vid == k.method_index_expression {
+        let tbl = var_node.child_by_field_name("table");
+        let fld = var_node
+            .child_by_field_name("field")
+            .or_else(|| var_node.child_by_field_name("method"))?;
+        (
+            tbl.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY),
+            ts_node_slice(fld),
+            FunctionSyntaxKind::Method,
+        )
+    } else if vid == k.bracket_index_expression {
+        let tbl = var_node.child_by_field_name("table");
+        let fld = var_node.child_by_field_name("field")?;
+        if fld.kind_id() != k.string {
+            return None;
+        }
+        let name_slice = if let Some(sc) = first_child_of_kind_id(fld, k.string_content) {
+            if node_text_trimmed(sc, source).is_empty() {
+                return None;
+            }
+            ts_node_slice(sc)
+        } else {
+            let raw = node_text_trimmed(fld, source).trim_matches(['"', '\'']);
+            if raw.is_empty() {
+                return None;
+            }
+            let off = subslice_offset(source, raw);
+            SourceSlice::new(off, off + raw.len())
+        };
+        (
+            tbl.map(ts_node_slice).unwrap_or(SourceSlice::EMPTY),
+            name_slice,
+            FunctionSyntaxKind::Method,
+        )
+    } else {
+        return None;
+    };
+
+    let mods = if is_local {
+        SyntaxModifiers::PRIVATE
+    } else {
+        SyntaxModifiers::PUBLIC
+    };
+    let parameters = convert_parameters(arena, fn_node, k);
+    let fn_has_comment = first_child_of_kind_id(fn_node, k.comment).is_some();
+    let body = fn_node
+        .child_by_field_name("body")
+        .or_else(|| first_child_of_kind_id(fn_node, k.block))
+        .map(|b| convert_block_with_comment_hint(arena, b, source, k, fn_has_comment));
+
+    Some(arena.alloc(
+        span,
+        NodePayload::FunctionDeclaration {
+            kind,
+            name,
+            receiver_type,
+            modifiers: mods,
+            annotations: NodeRange::EMPTY,
+            parameters,
+            return_type: None,
+            body,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowers_assignment_style_lua_functions_to_function_declarations() {
+        let src = r#"
+local run_filter
+run_filter = function(filter, req)
+  return filter(req)
+end
+
+local helper = function(x)
+  return x + 1
+end
+
+M.handle = function(self, req)
+  return run_filter(helper, req)
+end
+
+M["dispatch"] = function(req)
+  return req
+end
+"#;
+        let (arena, root) = parse_lua_to_uast(src).expect("lua parse should succeed");
+        let mut found: Vec<(String, String, FunctionSyntaxKind, SyntaxModifiers, usize)> =
+            Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(node) = arena.get(id)
+                && let NodePayload::FunctionDeclaration {
+                    kind,
+                    name,
+                    receiver_type,
+                    modifiers,
+                    parameters,
+                    ..
+                } = &node.payload
+            {
+                found.push((
+                    arena.slice_trimmed(*receiver_type, src).to_owned(),
+                    arena.slice_trimmed(*name, src).to_owned(),
+                    *kind,
+                    *modifiers,
+                    arena.children_of(*parameters).len(),
+                ));
+            }
+            true
+        });
+
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "".to_owned(),
+                    "run_filter".to_owned(),
+                    FunctionSyntaxKind::Function,
+                    SyntaxModifiers::PUBLIC,
+                    2,
+                ),
+                (
+                    "".to_owned(),
+                    "helper".to_owned(),
+                    FunctionSyntaxKind::Function,
+                    SyntaxModifiers::PRIVATE,
+                    1,
+                ),
+                (
+                    "M".to_owned(),
+                    "handle".to_owned(),
+                    FunctionSyntaxKind::Method,
+                    SyntaxModifiers::PUBLIC,
+                    2,
+                ),
+                (
+                    "M".to_owned(),
+                    "dispatch".to_owned(),
+                    FunctionSyntaxKind::Method,
+                    SyntaxModifiers::PUBLIC,
+                    1,
+                ),
+            ]
+        );
+    }
 }

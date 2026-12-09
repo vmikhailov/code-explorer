@@ -1,10 +1,15 @@
 //! Phase 2 (Layer 2): Parallel manifest UAST parsing, `ManifestSnapshot` cache reuse,
 //! and cross-manifest inheritance resolution into `WorkGraph`.
 
-use ce_ontology::{EdgeData, GraphNode, IssueSeverity, NodeData, RelationshipKind, ScanIssueProps};
+use ce_ontology::{
+    EdgeData, GraphNode, IssueSeverity, NodeData, NodeKind, OntologyLayer, RelationshipKind,
+    ScanIssueProps,
+};
 use ce_parser_sdk::{ParseContext, ParserRegistry};
 use ce_storage::{SnapshotRegistryEntry, StoredSnapshotCache};
+use ce_uast::{NodePayload, NodeRange, ProjectRoleHint, TextSpan, UastArena};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use crate::discovery::{read_file_and_hash, DiscoveredFile, DiscoveryResult};
 use crate::graph::{NodeIdx, WorkGraph};
@@ -124,10 +129,132 @@ pub fn run_layer2_projects(
     );
     stats.projects_discovered = ownership.projects().len();
 
+    if options.max_layer >= OntologyLayer::L4 {
+        apply_manifest_config_semantics(&snapshots, &ownership, graph);
+    }
+
     Layer2Output {
         ownership,
         manifest_registry_entries: entries,
         local_dep_edges,
+    }
+}
+
+/// Evaluates pure-UAST platform configuration extractors (`ce_semantics::typed_bridge::apply_config_uast_typed`)
+/// over every resolved [`ManifestSnapshot`] so both cold and cached incremental scans emit identical
+/// manifest-derived L4 nodes (e.g. `EntryPoint`, `Database`, `Topic`, `Job`, `CloudResource`)
+/// without touching `SnapshotRegistry` keys or hardcoding manifest filenames in `ce-indexer-v2`.
+fn apply_manifest_config_semantics(
+    snapshots: &[ManifestSnapshot],
+    ownership: &OwnershipIndex,
+    graph: &mut WorkGraph,
+) {
+    let mut proj_by_manifest: FxHashMap<&str, NodeIdx> = FxHashMap::default();
+    for proj in ownership.projects() {
+        if let Some(pidx) = proj.graph_node {
+            proj_by_manifest.insert(proj.manifest_path.as_str(), pidx);
+        }
+    }
+
+    for snap in snapshots {
+        if snap.declarations.is_empty() {
+            continue;
+        }
+        let mut arena = UastArena::with_capacity(16);
+        let mut decl_ids = Vec::with_capacity(snap.declarations.len());
+        let mut primary_eco = "default";
+
+        for decl in &snap.declarations {
+            if primary_eco == "default" && !decl.ecosystem.is_empty() {
+                primary_eco = decl.ecosystem.as_str();
+            }
+            let mut prop_ids = Vec::with_capacity(decl.properties.len());
+            for (k, v) in &decl.properties {
+                let ks = arena.intern_str(k);
+                let vs = arena.intern_str(v);
+                prop_ids.push(arena.alloc(
+                    TextSpan::EMPTY,
+                    NodePayload::BuildProperty { key: ks, value: vs },
+                ));
+            }
+            let props_range = arena.push_children(&prop_ids);
+            let name_s = arena.intern_str(&decl.name);
+            let pkg_s = arena.intern_str(decl.package_name.as_deref().unwrap_or(&decl.name));
+            let eco_s = arena.intern_str(&decl.ecosystem);
+            let ptype_s = arena.intern_str(&decl.project_type);
+            decl_ids.push(arena.alloc(
+                TextSpan::EMPTY,
+                NodePayload::ProjectDeclaration {
+                    name: name_s,
+                    package_name: pkg_s,
+                    ecosystem: eco_s,
+                    project_type: ptype_s,
+                    role_hint: ProjectRoleHint::Unknown,
+                    is_test: decl.is_test,
+                    dependencies: NodeRange::EMPTY,
+                    project_refs: NodeRange::EMPTY,
+                    properties: props_range,
+                    entries: NodeRange::EMPTY,
+                },
+            ));
+        }
+
+        let children = arena.push_children(&decl_ids);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children });
+        arena.set_parents(children, root);
+        arena.root = Some(root);
+
+        let delta = ce_semantics::typed_bridge::apply_config_uast_typed(
+            &arena,
+            root,
+            "",
+            &snap.rel_path,
+            primary_eco,
+        );
+        if delta.nodes.is_empty() && delta.edges.is_empty() {
+            continue;
+        }
+
+        let file_idx = graph.get_file(&snap.rel_path);
+        let owner_proj_idx = proj_by_manifest.get(snap.rel_path.as_str()).copied();
+
+        let mut id_map: FxHashMap<String, NodeIdx> = FxHashMap::default();
+        if let Some(fidx) = file_idx {
+            id_map.insert(ids::file_id(&snap.rel_path), fidx);
+            id_map.insert(ce_semantics::ids::file_id(&snap.rel_path), fidx);
+        }
+
+        for node in delta.nodes {
+            let orig_id = node.id.clone();
+            let kind = node.kind();
+            let (nidx, inserted) = graph.add_node_or_get(node);
+            if inserted {
+                graph.set_owner(nidx, file_idx, owner_proj_idx, 0);
+            }
+            if let Some(pidx) = owner_proj_idx
+                && matches!(
+                    kind,
+                    NodeKind::Endpoint | NodeKind::EntryPoint | NodeKind::ExternalService
+                )
+            {
+                graph.add_edge(pidx, nidx, RelationshipKind::Contains, EdgeData::None);
+            }
+            id_map.insert(orig_id, nidx);
+        }
+
+        for edge in delta.edges {
+            let from = id_map
+                .get(&edge.from_id)
+                .copied()
+                .or_else(|| graph.get_by_id(&edge.from_id));
+            let to = id_map
+                .get(&edge.to_id)
+                .copied()
+                .or_else(|| graph.get_by_id(&edge.to_id));
+            if let (Some(f), Some(t)) = (from, to) {
+                graph.add_edge(f, t, edge.kind, edge.data);
+            }
+        }
     }
 }
 

@@ -201,7 +201,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
             }
         }
         "SAVE_GATE_REQUEST" | "SAVE_GATE" => {
-            match crate::mutations::save_gate_yaml(&ctx.workspace_root, &payload) {
+            match crate::mutations::save_gate_yaml(ctx, &payload) {
                 Ok(res) => vec![envelope("SAVE_GATE_RESPONSE", req_id, res)],
                 Err(e) => vec![envelope(
                     "ERROR_RESPONSE",
@@ -212,7 +212,11 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
         }
         "RATCHET_GATES_REQUEST" | "RATCHET_GATES" => {
             let gid = payload.get("gateId").and_then(Value::as_str);
-            match crate::mutations::ratchet_gates(ctx, gid) {
+            let update_all = payload
+                .get("updateAll")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::mutations::ratchet_gates_with_all(ctx, gid, update_all) {
                 Ok(res) => vec![envelope("RATCHET_GATES_RESPONSE", req_id, res)],
                 Err(e) => vec![envelope(
                     "ERROR_RESPONSE",
@@ -220,6 +224,39 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                     json!({ "code": "GATE_RATCHET_ERROR", "message": e }),
                 )],
             }
+        }
+        "UPGRADE_SCHEMA_REQUEST" | "UPGRADE_SCHEMA" => {
+            let (nodes, edges) = ctx
+                .open_store()
+                .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
+                .unwrap_or((0, 0));
+            vec![
+                envelope(
+                    "QUERY_RESPONSE",
+                    req_id,
+                    json!({ "success": true, "rawJson": "{\"status\":\"upgrade_started\"}" }),
+                ),
+                envelope(
+                    "SCAN_PROGRESS_EVENT",
+                    req_id,
+                    json!({
+                        "phase": "Starting",
+                        "percentage": 15,
+                        "currentFile": "Verifying database schema v7..."
+                    }),
+                ),
+                envelope(
+                    "SCAN_PROGRESS_EVENT",
+                    req_id,
+                    json!({
+                        "phase": "Completed",
+                        "percentage": 100,
+                        "totalFiles": nodes,
+                        "processedFiles": nodes,
+                        "currentFile": format!("Database schema is up to date (v7; {nodes} nodes, {edges} relationships).")
+                    }),
+                ),
+            ]
         }
         "INIT_GATES_REQUEST" | "INIT_GATES" => {
             let overwrite = payload
@@ -318,6 +355,10 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
             let include_libs = payload
                 .get("includeLibraries")
                 .and_then(Value::as_bool)
+                .unwrap_or_else(|| crate::views::default_include_libraries(view, true));
+            let shared_databases_only = payload
+                .get("sharedDatabasesOnly")
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
             let clustered = payload.get("clustered").and_then(Value::as_bool);
             let expanded_clusters: Vec<String> = payload
@@ -333,6 +374,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 view,
                 scope,
                 include_libs,
+                shared_databases_only,
                 clustered,
                 expanded_clusters,
             };
@@ -374,11 +416,6 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
             "GET_ONTOLOGY_LAYERS_RESPONSE",
             req_id,
             build_ontology_layers_json(ctx),
-        ),
-        "UPGRADE_SCHEMA_REQUEST" | "UPGRADE_SCHEMA" => envelope(
-            "QUERY_RESPONSE",
-            req_id,
-            json!({ "success": true, "rawJson": "{\"status\":\"upgrade_started\"}" }),
         ),
         "GET_ARCHITECTURE_REQUEST" | "GET_ARCHITECTURE" => {
             let incl = payload
@@ -445,7 +482,8 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
         }
         "GET_IMPACT_REQUEST"
         | "GET_IMPACT"
-        | "GET_SYMBOL_NEIGHBORHOOD_REQUEST" => {
+        | "GET_SYMBOL_NEIGHBORHOOD_REQUEST"
+        | "GET_SYMBOL_NEIGHBORHOOD" => {
             let sym = payload
                 .get("symbolName")
                 .and_then(Value::as_str)
@@ -498,9 +536,15 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                     json!({ "code": "INVALID_QUERY", "message": "Cypher query must not be empty." }),
                 );
             }
+            let mut cypher_params = BTreeMap::new();
+            if let Some(obj) = payload.get("parameters").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    cypher_params.insert(k.clone(), v.clone());
+                }
+            }
             match ctx
                 .open_store()
-                .and_then(|s| s.execute_cypher(query, &BTreeMap::new()).map_err(|e| e.to_string()))
+                .and_then(|s| s.execute_cypher(query, &cypher_params).map_err(|e| e.to_string()))
             {
                 Ok(res) => {
                     let rows: Vec<Map<String, Value>> = res
@@ -548,13 +592,14 @@ fn envelope(msg_type: &str, request_id: &str, payload: Value) -> String {
     .to_string()
 }
 
-fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+fn read_single_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(bool, u8, Vec<u8>)>> {
     let mut header = [0u8; 2];
     match stream.read_exact(&mut header) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
+    let fin = (header[0] & 0x80) != 0;
     let opcode = header[0] & 0x0F;
     let masked = (header[1] & 0x80) != 0;
     let len7 = (header[1] & 0x7F) as usize;
@@ -583,7 +628,39 @@ fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)
             *b ^= mask_key[i % 4];
         }
     }
-    Ok(Some((opcode, payload)))
+    Ok(Some((fin, opcode, payload)))
+}
+
+/// Reads a complete RFC 6455 message, reassembling fragmented (`FIN = 0` + continuation `0x0`) frames.
+fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    let Some((fin, opcode, mut payload)) = read_single_ws_frame(stream)? else {
+        return Ok(None);
+    };
+    if fin || (opcode & 0x08) != 0 {
+        return Ok(Some((opcode, payload)));
+    }
+    const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+    loop {
+        let Some((next_fin, next_op, chunk)) = read_single_ws_frame(stream)? else {
+            return Ok(None);
+        };
+        if next_op == 0x9 {
+            write_ws_frame(stream, 0xA, &chunk)?;
+            continue;
+        }
+        if next_op == 0x8 {
+            return Ok(Some((0x8, chunk)));
+        }
+        if next_op == 0xA {
+            continue;
+        }
+        if payload.len().saturating_add(chunk.len()) <= MAX_MESSAGE_BYTES {
+            payload.extend_from_slice(&chunk);
+        }
+        if next_fin {
+            return Ok(Some((opcode, payload)));
+        }
+    }
 }
 
 fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {

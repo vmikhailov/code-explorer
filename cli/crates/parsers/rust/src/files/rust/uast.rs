@@ -268,7 +268,10 @@ fn lower_attribute_node(
     if inner.is_empty() {
         return;
     }
-    let (attr_name, rest_opt) = match inner.find(['(', '{']) {
+    let (attr_name, rest_opt) = match inner.find(['(', '{', '=']) {
+        Some(idx) if inner.as_bytes()[idx] == b'=' => {
+            (inner[..idx].trim(), Some(inner[idx + 1..].trim()))
+        }
         Some(idx) => {
             let close = inner.rfind([')', '}']).unwrap_or(inner.len());
             let body = if close > idx {
@@ -289,18 +292,56 @@ fn lower_attribute_node(
         if let Some(body) = rest_opt {
             for part in body.split(',') {
                 let trait_raw = part.trim();
-                let trait_short = trait_raw.rsplit("::").next().unwrap_or(trait_raw).trim();
-                if !trait_short.is_empty() {
+                if !trait_raw.is_empty() {
                     out.push(arena.alloc(
                         span,
                         NodePayload::Annotation {
-                            name: slice_sub(source, trait_short),
+                            name: slice_sub(source, trait_raw),
                             arguments: NodeRange::EMPTY,
                         },
                     ));
                 }
             }
         }
+        return;
+    }
+
+    if matches!(
+        short,
+        "cfg"
+            | "cfg_attr"
+            | "allow"
+            | "deny"
+            | "warn"
+            | "forbid"
+            | "non_exhaustive"
+            | "default"
+            | "inline"
+            | "must_use"
+    ) {
+        let mut arg_ids = Vec::new();
+        if matches!(short, "cfg" | "cfg_attr")
+            && let Some(body) = rest_opt
+            && !body.is_empty()
+        {
+            // Keep non-literal Argument wrapper so `hooks.rs` still detects `#[cfg(test)]`
+            // without emitting stray string literals (e.g. `#[cfg(feature = "tls")]`).
+            arg_ids.push(arena.alloc(
+                subslice_span(source, attr, body),
+                NodePayload::Argument {
+                    name: SourceSlice::EMPTY,
+                    expression: None,
+                },
+            ));
+        }
+        let arguments = arena.push_children(&arg_ids);
+        out.push(arena.alloc(
+            span,
+            NodePayload::Annotation {
+                name: slice_sub(source, short),
+                arguments,
+            },
+        ));
         return;
     }
 
@@ -786,18 +827,31 @@ fn lower_single_rust_parameter(
     } else {
         ParameterPassingMode::Value
     };
-    let name = if cid == k.self_parameter {
-        first_child_of_kind_id(c, k.self_kw)
-            .map(ts_node_slice)
-            .unwrap_or_else(|| ts_node_slice(c))
+    let (name, pattern) = if cid == k.self_parameter {
+        (
+            first_child_of_kind_id(c, k.self_kw)
+                .map(ts_node_slice)
+                .unwrap_or_else(|| ts_node_slice(c)),
+            None,
+        )
     } else if let Some(pat) = c.child_by_field_name("pattern") {
+        let pid = pat.kind_id();
         let raw = node_text_trimmed(pat, source);
-        let clean = raw.trim_start_matches("mut ").trim();
-        slice_sub(source, clean)
+        if pid == k.identifier || pid == k.self_kw || raw == "_" {
+            (ts_node_slice(pat), None)
+        } else if pid == k.mut_pattern {
+            let clean = raw.trim_start_matches("mut ").trim();
+            (slice_sub(source, clean), None)
+        } else {
+            (SourceSlice::EMPTY, Some(convert_node(arena, pat, source)))
+        }
     } else {
-        first_rust_ident_child(c, k)
-            .map(ts_node_slice)
-            .unwrap_or(SourceSlice::EMPTY)
+        (
+            first_rust_ident_child(c, k)
+                .map(ts_node_slice)
+                .unwrap_or(SourceSlice::EMPTY),
+            None,
+        )
     };
     let type_ref = c
         .child_by_field_name("type")
@@ -810,7 +864,7 @@ fn lower_single_rust_parameter(
             passing_mode,
             type_ref,
             default_value: None,
-            pattern: None,
+            pattern,
             annotations: NodeRange::EMPTY,
         },
     )
@@ -1799,5 +1853,81 @@ fn check(r: Result<usize, std::io::Error>) {
         let cs = camel_span.expect("camelCase literal span");
         assert_eq!(cs.start_col, 21, "literal span must start at `\"camelCase\"`, not attr start");
         assert_eq!(cs.end_col, 32);
+    }
+
+    #[test]
+    fn cfg_builtin_attrs_derive_paths_destructured_params_and_matches_macro() {
+        let src = r#"
+#[cfg(feature = "tls")]
+mod encryption {}
+
+#[cfg(test)]
+mod unit_checks {}
+
+#[derive(serde::Deserialize, clap::Parser, Debug)]
+#[must_use = "use this config"]
+pub struct Config {
+    pub host: String,
+}
+
+async fn handler(self: Pin<&mut Self>, ctx: Ctx, Path(slug): Path<String>, mut req: Req) -> bool {
+    matches!(slug.as_str(), "alpha" | "beta")
+}
+"#;
+        let (arena, root) = parse_rust_to_uast(src).expect("parse Rust");
+        let mut anns = Vec::new();
+        let mut cfg_arg_spans = Vec::new();
+        let mut string_lits = Vec::new();
+        let mut param_names = Vec::new();
+        let mut has_param_pattern = false;
+
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::Annotation { name, arguments } => {
+                        let an = arena.slice_trimmed(*name, src).to_owned();
+                        if an == "cfg" {
+                            for &aid in arena.children_of(*arguments) {
+                                if let Some(an_node) = arena.get(aid) {
+                                    cfg_arg_spans
+                                        .push(an_node.span.slice().as_trimmed(src).to_owned());
+                                }
+                            }
+                        }
+                        anns.push(an);
+                    }
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::String,
+                        value,
+                    } => {
+                        string_lits.push(arena.slice_trimmed(*value, src).to_owned());
+                    }
+                    NodePayload::ParameterDeclaration { name, pattern, .. } => {
+                        param_names.push(arena.slice_trimmed(*name, src).to_owned());
+                        if pattern.is_some() {
+                            has_param_pattern = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+
+        assert!(anns.contains(&"serde::Deserialize".to_owned()), "anns={anns:?}");
+        assert!(anns.contains(&"clap::Parser".to_owned()), "anns={anns:?}");
+        assert!(anns.contains(&"Debug".to_owned()), "anns={anns:?}");
+        assert!(anns.contains(&"must_use".to_owned()), "anns={anns:?}");
+        assert!(
+            cfg_arg_spans.iter().any(|s| s.contains("test")),
+            "#[cfg(test)] arg span must remain inspectable by hooks.rs, got {cfg_arg_spans:?}"
+        );
+        assert_eq!(
+            string_lits,
+            vec!["\"alpha\"", "\"beta\""],
+            "cfg/must_use must not emit string literals, while matches!(...) literals must stay intact"
+        );
+        assert_eq!(param_names, vec!["self", "ctx", "", "req"]);
+        assert!(has_param_pattern, "destructured parameter must populate pattern");
     }
 }

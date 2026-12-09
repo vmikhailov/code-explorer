@@ -99,7 +99,8 @@ pub fn dispatch_http(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         | ("GET", "/api/database/evidence") => {
             match crate::evidence::dispatch_evidence_route(req, ctx) {
                 Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
+                Err((400, e)) => HttpResponse::bad_request(e),
+                Err((_, e)) => HttpResponse::server_error(e),
             }
         }
         ("GET", "/api/dependencies") => {
@@ -165,7 +166,8 @@ pub fn dispatch_http(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         | ("POST", "/api/gates/test") => handle_gate_mutation(req, ctx),
         ("GET", p) if p.starts_with("/api/contracts/") => {
             let service = &p["/api/contracts/".len()..];
-            match crate::ontology_api::build_service_capabilities_dto(ctx, service) {
+            let direction = req.query_param("direction").unwrap_or("all");
+            match crate::ontology_api::build_service_contracts_dto(ctx, service, direction) {
                 Ok(v) => HttpResponse::ok_json(&v),
                 Err(e) => HttpResponse::server_error(e),
             }
@@ -276,7 +278,10 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         .or_else(|| req.query_param("project"))
         .or_else(|| req.query_param("service"))
         .or_else(|| req.query_param("target"));
-    let include_libs = req.query_bool("includeLibraries").unwrap_or(false);
+    let include_libs = req
+        .query_bool("includeLibraries")
+        .unwrap_or_else(|| crate::views::default_include_libraries(view, false));
+    let shared_databases_only = req.query_bool("sharedDatabasesOnly").unwrap_or(false);
     let clustered = req.query_bool("clustered");
     let expanded_clusters: Vec<String> = req
         .query_param("expanded")
@@ -293,6 +298,7 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         view,
         scope,
         include_libs,
+        shared_databases_only,
         clustered,
         expanded_clusters,
     };
@@ -436,7 +442,7 @@ pub fn list_gates_json(ctx: &ServerContext) -> Value {
     let items: Vec<Value> = gates
         .into_iter()
         .map(|g| {
-            json!({
+            let mut obj = json!({
                 "id": g.id,
                 "name": g.name,
                 "category": g.category.as_str(),
@@ -460,7 +466,20 @@ pub fn list_gates_json(ctx: &ServerContext) -> Value {
                 "canRatchetDown": false,
                 "durationMs": 0,
                 "violations": []
-            })
+            });
+            if let Some(ref th) = g.thresholds
+                && (th.warning.is_some() || th.error.is_some())
+            {
+                let mut th_obj = Map::new();
+                if let Some(w) = th.warning {
+                    th_obj.insert("warning".into(), json!(w));
+                }
+                if let Some(e) = th.error {
+                    th_obj.insert("error".into(), json!(e));
+                }
+                obj["thresholds"] = Value::Object(th_obj);
+            }
+            obj
         })
         .collect();
     json!({
@@ -588,6 +607,18 @@ pub fn handle_gates_check_json(
             if let Some(ref tgt) = r.gate.target {
                 gobj["target"] = json!(tgt);
             }
+            if let Some(ref th) = r.gate.thresholds
+                && (th.warning.is_some() || th.error.is_some())
+            {
+                let mut th_obj = Map::new();
+                if let Some(w) = th.warning {
+                    th_obj.insert("warning".into(), json!(w));
+                }
+                if let Some(e) = th.error {
+                    th_obj.insert("error".into(), json!(e));
+                }
+                gobj["thresholds"] = Value::Object(th_obj);
+            }
             if let Some(ref bp) = r.gate.ratchet.baseline {
                 gobj["baselinePath"] = json!(bp);
             }
@@ -625,9 +656,16 @@ pub fn handle_test_gate_json(ctx: &ServerContext, body: &Value) -> Result<Value,
     let msg_tmpl = body.get("message").and_then(Value::as_str);
     let tgt_tmpl = body.get("target").and_then(Value::as_str);
 
+    let mut cypher_params = BTreeMap::new();
+    if let Some(obj) = body.get("parameters").and_then(Value::as_object) {
+        for (k, v) in obj {
+            cypher_params.insert(k.clone(), v.clone());
+        }
+    }
+
     let start = std::time::Instant::now();
     let store = ctx.open_store()?;
-    let res = match store.execute_cypher(query, &BTreeMap::new()) {
+    let res = match store.execute_cypher(query, &cypher_params) {
         Ok(r) => r,
         Err(e) => {
             return Ok(json!({
@@ -649,13 +687,39 @@ pub fn handle_test_gate_json(ctx: &ServerContext, body: &Value) -> Result<Value,
         .map(|v| format_violation_dto(v, false))
         .collect();
 
+    let has_graph_node = res.rows.first().is_some_and(|row| {
+        row.iter().any(|val| {
+            val.as_object()
+                .is_some_and(|obj| obj.contains_key("id") && obj.contains_key("properties"))
+        })
+    });
+    let mut missing_columns: Vec<&'static str> = Vec::new();
+    if !res.rows.is_empty() && !res.columns.is_empty() && !has_graph_node {
+        let mut required = vec!["file", "line", "symbol"];
+        if tgt_tmpl.is_none_or(|s| s.trim().is_empty()) {
+            required.push("target");
+        }
+        if msg_tmpl.is_none_or(|s| s.trim().is_empty()) {
+            required.push("message");
+        }
+        for req_col in required {
+            if !res
+                .columns
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(req_col))
+            {
+                missing_columns.push(req_col);
+            }
+        }
+    }
+
     Ok(json!({
         "success": true,
         "durationMs": duration_ms,
         "violationsCount": parsed.len(),
         "violations": v_dtos,
         "projectedColumns": res.columns,
-        "missingColumns": []
+        "missingColumns": missing_columns
     }))
 }
 
@@ -691,14 +755,18 @@ fn handle_gate_mutation(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse 
         };
     }
     if req.path.ends_with("/save") {
-        return match crate::mutations::save_gate_yaml(&ctx.workspace_root, &body) {
+        return match crate::mutations::save_gate_yaml(ctx, &body) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::bad_request(e),
         };
     }
     if req.path.ends_with("/ratchet") {
         let gate_id = body.get("gateId").and_then(Value::as_str);
-        return match crate::mutations::ratchet_gates(ctx, gate_id) {
+        let update_all = body
+            .get("updateAll")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return match crate::mutations::ratchet_gates_with_all(ctx, gate_id, update_all) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::server_error(e),
         };

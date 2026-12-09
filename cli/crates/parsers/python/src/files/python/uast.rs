@@ -1406,7 +1406,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
         if cursor.goto_first_child() {
             loop {
                 let c = cursor.node();
-                if c.kind_id() == k.string && first_child_of_kind_id(c, k.interpolation).is_some() {
+                if c.kind_id() == k.string && is_python_fstring(c, source) {
                     has_interp = true;
                     break;
                 }
@@ -1442,20 +1442,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
     }
 
     if nid == k.string {
-        let mut has_interp = false;
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                if cursor.node().kind_id() == k.interpolation {
-                    has_interp = true;
-                    break;
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-        if has_interp {
+        if is_python_fstring(node, source) {
             let mut parts = Vec::new();
             let mut part_cursor = node.walk();
             if part_cursor.goto_first_child() {
@@ -1464,11 +1451,13 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
                     if c.kind_id() == k.interpolation {
                         parts.push(convert_node(arena, c, source, false));
                     } else if c.kind_id() == k.string_content {
+                        // Preserve raw `string_content` span for interpolated value resolution
+                        // without emitting standalone `LiteralExpression` nodes (matching `ce1`).
                         parts.push(arena.alloc(
                             ts_node_span(c),
-                            NodePayload::LiteralExpression {
-                                kind: LiteralSyntaxKind::String,
-                                value: ts_node_slice(c),
+                            NodePayload::SyntaxList {
+                                kind: SyntaxListKind::General,
+                                items: NodeRange::EMPTY,
                             },
                         ));
                     }
@@ -1553,6 +1542,30 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_class: b
 }
 
 #[inline]
+fn is_python_fstring(node: Node<'_>, source: &str) -> bool {
+    let k = kinds();
+    if first_child_of_kind_id(node, k.interpolation).is_some() {
+        return true;
+    }
+    let bytes = source.as_bytes();
+    let start = node.start_byte();
+    let end = node.end_byte();
+    if start + 2 <= end {
+        let b0 = bytes[start];
+        if matches!(b0, b'f' | b'F') {
+            return true;
+        }
+        if start + 3 <= end
+            && matches!(b0, b'r' | b'R')
+            && matches!(bytes[start + 1], b'f' | b'F')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
 fn python_visibility_modifier(name: &str) -> SyntaxModifiers {
     if name.starts_with("__") && name.ends_with("__") {
         SyntaxModifiers::PUBLIC
@@ -1632,5 +1645,49 @@ _WaitGenerator = Callable[..., Generator[float, None, None]]
             true
         });
         assert_eq!(expr_cf, 1, "inline `...` stub body must emit ControlFlow[Expression]");
+    }
+
+    #[test]
+    fn fstring_string_content_does_not_emit_standalone_literals() {
+        let src = r#"
+def fmt(name, n):
+    plain = "kept"
+    a = f"Hello '{name}', count={str(n)}!"
+    b = f"static_fstring"
+    c = (
+        "prefix "
+        f"mid {n} tail"
+    )
+    return a, b, c
+"#;
+        let (arena, root) = parse_python_to_uast(src).expect("parse Python");
+        let mut string_lits = Vec::new();
+        let mut interp_count = 0usize;
+        let mut calls = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::String,
+                        value,
+                    } => {
+                        string_lits.push(arena.slice_trimmed(*value, src).to_owned());
+                    }
+                    NodePayload::InterpolatedStringExpression { .. } => interp_count += 1,
+                    NodePayload::CallExpression { method, .. } => {
+                        calls.push(arena.slice_trimmed(*method, src).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert_eq!(
+            string_lits,
+            vec!["\"kept\"", "\"prefix \""],
+            "f-string string_content must not emit LiteralExpression, got {string_lits:?}"
+        );
+        assert!(interp_count >= 3, "expected InterpolatedStringExpression nodes, got {interp_count}");
+        assert_eq!(calls, vec!["str"], "interpolated call expression must be preserved");
     }
 }

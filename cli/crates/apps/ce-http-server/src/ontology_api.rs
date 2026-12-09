@@ -1064,35 +1064,46 @@ pub fn build_service_capabilities_dto(
         .map_err(|e| e.to_string())?
         .rows;
 
-    let (nid, sid, kind_str, clean_name, svc_path, language) = if let Some(r) = rows.first() {
-        let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
-        let sid = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
-        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
-        let kstr = decode_node_kind(kid).unwrap_or("Service").to_owned();
-        let nm = r.get(3).and_then(Value::as_str).unwrap_or(service_name).to_ascii_lowercase();
-        let sp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
-        let props: Value = r
-            .get(5)
-            .and_then(Value::as_str)
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_else(|| json!({}));
-        let lang = props
-            .get("language")
-            .or_else(|| props.get("project_type"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        (nid, sid, kstr, nm, sp, lang)
-    } else {
-        (
-            0,
-            format!("workspace:s:{}", service_name.to_ascii_lowercase()),
-            "Service".to_owned(),
-            service_name.to_ascii_lowercase(),
-            service_name.to_owned(),
-            String::new(),
-        )
-    };
+    let (nid, sid, kind_str, clean_name, svc_path, language, framework) =
+        if let Some(r) = rows.first() {
+            let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+            let sid = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+            let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+            let kstr = decode_node_kind(kid).unwrap_or("Service").to_owned();
+            let nm = r
+                .get(3)
+                .and_then(Value::as_str)
+                .unwrap_or(service_name)
+                .to_ascii_lowercase();
+            let sp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+            let props: Value = r
+                .get(5)
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| json!({}));
+            let lang = props
+                .get("language")
+                .or_else(|| props.get("project_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let fw = props
+                .get("framework")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            (nid, sid, kstr, nm, sp, lang, fw)
+        } else {
+            (
+                0,
+                format!("workspace:s:{}", service_name.to_ascii_lowercase()),
+                "Service".to_owned(),
+                service_name.to_ascii_lowercase(),
+                service_name.to_owned(),
+                String::new(),
+                String::new(),
+            )
+        };
 
     let eps = query_service_group_items(&store, nid, &svc_path, &[NodeKind::Endpoint]);
     let svcs = query_service_peer_workloads(&store, nid);
@@ -1109,6 +1120,7 @@ pub fn build_service_capabilities_dto(
         "serviceName": clean_name,
         "serviceId": sid,
         "kind": kind_str,
+        "framework": framework,
         "language": language,
         "groups": [
             { "categoryKey": "endpoints", "label": "API Endpoints", "icon": "radio-tower", "count": eps.len(), "items": eps },
@@ -1118,6 +1130,90 @@ pub fn build_service_capabilities_dto(
             { "categoryKey": "external", "label": "External & Cloud APIs", "icon": "cloud", "count": exts.len(), "items": exts }
         ]
     }))
+}
+
+/// `GET /api/contracts/{service}?direction=all|inbound|outbound`: returns C# `ServiceContractDto`.
+pub fn build_service_contracts_dto(
+    ctx: &ServerContext,
+    service_name: &str,
+    direction: &str,
+) -> Result<Value, String> {
+    let caps = build_service_capabilities_dto(ctx, service_name)?;
+    let dir = direction.trim().to_ascii_lowercase();
+    let include_in = dir.is_empty() || dir == "all" || dir == "inbound" || dir == "incoming";
+    let include_out = dir.is_empty() || dir == "all" || dir == "outbound" || dir == "outgoing";
+
+    let extract_names = |key: &str| -> Vec<String> {
+        caps.get("groups")
+            .and_then(Value::as_array)
+            .and_then(|groups| {
+                groups
+                    .iter()
+                    .find(|g| g.get("categoryKey").and_then(Value::as_str) == Some(key))
+            })
+            .and_then(|g| g.get("items").and_then(Value::as_array))
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|it| it.get("name").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let ingress_endpoints = if include_in {
+        extract_names("endpoints")
+    } else {
+        Vec::new()
+    };
+    let outbound_service_calls = if include_out {
+        extract_names("services")
+    } else {
+        Vec::new()
+    };
+    let databases = if include_out {
+        extract_names("databases")
+    } else {
+        Vec::new()
+    };
+    let topics = extract_names("topics");
+    let published_topics = if include_out {
+        topics.clone()
+    } else {
+        Vec::new()
+    };
+    let subscribed_topics = if include_in { topics } else { Vec::new() };
+    let external_services = if include_out {
+        extract_names("external")
+    } else {
+        Vec::new()
+    };
+
+    let mut out = json!({
+        "serviceName": caps.get("serviceName").and_then(Value::as_str).unwrap_or(service_name),
+        "kind": caps.get("kind").and_then(Value::as_str).unwrap_or("Service"),
+        "ingressEndpoints": ingress_endpoints,
+        "subscribedTopics": subscribed_topics,
+        "outboundServiceCalls": outbound_service_calls,
+        "publishedTopics": published_topics,
+        "databases": databases,
+        "externalServices": external_services
+    });
+    if let Some(fw) = caps
+        .get("framework")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out["framework"] = json!(fw);
+    }
+    if let Some(lang) = caps
+        .get("language")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        out["language"] = json!(lang);
+    }
+    Ok(out)
 }
 
 /// `GET /api/catalog/entrypoints` and `GET /api/catalog/databases`: `{ items, count }`.
@@ -1244,18 +1340,65 @@ fn query_service_group_items(
                         .and_then(Value::as_str)
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or_else(|| json!({}));
-                    let details = props
-                        .get("engine")
+                    let protocol = props
+                        .get("protocol")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    let method = props
+                        .get("http_method")
+                        .or_else(|| props.get("method"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty());
+                    let route = props
+                        .get("route_template")
                         .or_else(|| props.get("route"))
                         .and_then(Value::as_str)
-                        .unwrap_or(kstr);
-                    json!({
+                        .filter(|s| !s.is_empty());
+                    let line = props
+                        .get("start_line")
+                        .or_else(|| props.get("line"))
+                        .and_then(|v| {
+                            v.as_i64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                        })
+                        .filter(|&n| n > 0);
+                    let details = if kstr == "Endpoint" {
+                        let proto = protocol.unwrap_or("REST");
+                        match (method, route) {
+                            (Some(m), Some(r)) => format!("[{proto}] {m} {r}"),
+                            (Some(m), None) => format!("[{proto}] {m}"),
+                            (None, Some(r)) => format!("[{proto}] {r}"),
+                            (None, None) => format!("[{proto}]"),
+                        }
+                    } else {
+                        props
+                            .get("engine")
+                            .or_else(|| props.get("db_type"))
+                            .or_else(|| props.get("route"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(kstr)
+                            .to_owned()
+                    };
+                    let mut item = json!({
                         "id": id,
                         "name": name,
                         "kind": kstr,
                         "filePath": fp,
                         "details": details
-                    })
+                    });
+                    if let Some(p) = protocol {
+                        item["protocol"] = json!(p);
+                    }
+                    if let Some(m) = method {
+                        item["method"] = json!(m);
+                    }
+                    if let Some(r) = route {
+                        item["route"] = json!(r);
+                    }
+                    if let Some(l) = line {
+                        item["line"] = json!(l);
+                    }
+                    item
                 })
                 .collect()
         })

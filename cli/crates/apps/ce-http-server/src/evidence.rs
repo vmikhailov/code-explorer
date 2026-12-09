@@ -24,6 +24,167 @@ const DEFAULT_GRID_KINDS: &[NodeKind] = &[
     NodeKind::ExternalService,
 ];
 
+const LAYER1_KINDS: &[NodeKind] = &[
+    NodeKind::File,
+    NodeKind::Folder,
+    NodeKind::GitSettings,
+    NodeKind::ScanIssue,
+];
+const LAYER2_KINDS: &[NodeKind] = &[NodeKind::Project, NodeKind::Package, NodeKind::EntryPoint];
+const LAYER3_KINDS: &[NodeKind] = &[
+    NodeKind::Type,
+    NodeKind::Function,
+    NodeKind::Member,
+    NodeKind::Parameter,
+    NodeKind::CallArgument,
+    NodeKind::CallLiteral,
+    NodeKind::Scope,
+];
+const LAYER4_KINDS: &[NodeKind] = &[
+    NodeKind::Service,
+    NodeKind::App,
+    NodeKind::Worker,
+    NodeKind::Library,
+    NodeKind::SharedLibrary,
+    NodeKind::CliTool,
+    NodeKind::TestSuite,
+    NodeKind::Test,
+    NodeKind::Endpoint,
+    NodeKind::Procedure,
+    NodeKind::Database,
+    NodeKind::Table,
+    NodeKind::DataSet,
+    NodeKind::Topic,
+    NodeKind::ExternalService,
+    NodeKind::CloudService,
+    NodeKind::ApiInUse,
+    NodeKind::Query,
+    NodeKind::Job,
+    NodeKind::Policy,
+    NodeKind::Cloud,
+    NodeKind::CloudResource,
+    NodeKind::DbSchema,
+    NodeKind::Cache,
+    NodeKind::Transaction,
+    NodeKind::Message,
+];
+const LAYER5_KINDS: &[NodeKind] = &[NodeKind::Domain, NodeKind::BoundedContext];
+
+const NON_INTERNAL_TOPIC_PRED: &str = "(n.kind <> 18 OR (coalesce(json_extract(n.properties, '$.is_internal'), 'false') <> 'true' AND coalesce(json_extract(n.properties, '$.broker_type'), '') NOT IN ('mediatr', 'in-memory')))";
+
+fn is_rel_kind_query(raw: &str) -> bool {
+    raw.len() > 1
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+}
+
+fn build_relationship_nodes_response(
+    store: &GraphStore,
+    rel_kind_str: &str,
+    offset: usize,
+    limit: usize,
+    search: &str,
+    service: &str,
+) -> Result<Value, String> {
+    let mut params = BTreeMap::new();
+    let mut where_clauses = Vec::new();
+    if let Some(rk) = RelationshipKind::from_label(rel_kind_str) {
+        where_clauses.push(format!("e.kind = {}", rk.id()));
+    } else {
+        return Ok(json!({
+            "kind": rel_kind_str,
+            "nodes": [],
+            "total": 0,
+            "offset": offset,
+            "limit": limit
+        }));
+    }
+
+    if !service.is_empty() {
+        let clean = strip_ui_prefix(service).to_ascii_lowercase();
+        params.insert("svc".into(), json!(clean));
+        where_clauses.push(
+            "(lower(coalesce(src.name, '')) = @svc OR lower(src.id) = @svc OR lower(coalesce(tgt.name, '')) = @svc OR lower(tgt.id) = @svc)"
+                .to_owned(),
+        );
+    }
+    if !search.is_empty() {
+        params.insert("q".into(), json!(format!("%{}%", search.to_ascii_lowercase())));
+        where_clauses.push(
+            "(lower(coalesce(src.name, src.id)) LIKE @q OR lower(coalesce(tgt.name, tgt.id)) LIKE @q)"
+                .to_owned(),
+        );
+    }
+
+    let where_sql = where_clauses.join(" AND ");
+    let total_sql = format!(
+        "SELECT count(*) FROM edges e \
+         JOIN nodes src ON src.nid = e.from_id \
+         JOIN nodes tgt ON tgt.nid = e.to_id \
+         WHERE {where_sql};"
+    );
+    let total = store
+        .execute_sql(&total_sql, &params)
+        .ok()
+        .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_i64))
+        .unwrap_or(0)
+        .max(0) as usize;
+
+    let page_sql = format!(
+        "SELECT coalesce(src.name, src.id), coalesce(tgt.name, tgt.id), e.kind, \
+                coalesce(src.file_path, src.path, ''), json(src.properties) \
+         FROM edges e \
+         JOIN nodes src ON src.nid = e.from_id \
+         JOIN nodes tgt ON tgt.nid = e.to_id \
+         WHERE {where_sql} \
+         ORDER BY lower(coalesce(src.name, src.id)) ASC, lower(coalesce(tgt.name, tgt.id)) ASC \
+         LIMIT {limit} OFFSET {offset};"
+    );
+    let rows = store
+        .execute_sql(&page_sql, &params)
+        .map_err(|e| e.to_string())?
+        .rows;
+
+    let nodes: Vec<Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, r)| {
+            let src_name = r.first().and_then(Value::as_str).unwrap_or("");
+            let tgt_name = r.get(1).and_then(Value::as_str).unwrap_or("");
+            let rkind = decode_rel_kind(r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32)
+                .unwrap_or(rel_kind_str);
+            let fp = r.get(3).and_then(Value::as_str).unwrap_or("");
+            let props = parse_props_obj(r.get(4));
+            let label = format!("{src_name} ➔ {tgt_name}");
+            let mut item = json!({
+                "id": format!("rel:{rkind}:{src_name}->{tgt_name}:{}", offset + idx),
+                "kind": rkind,
+                "name": label,
+                "displayName": label,
+                "filePath": fp,
+                "properties": {
+                    "source": src_name,
+                    "target": tgt_name,
+                    "type": rkind
+                }
+            });
+            if let Some(ls) = extract_i64(&props, "start_line").filter(|&n| n > 0) {
+                item["lineStart"] = json!(ls);
+            }
+            item
+        })
+        .collect();
+
+    Ok(json!({
+        "kind": rel_kind_str,
+        "nodes": nodes,
+        "total": total,
+        "offset": offset,
+        "limit": limit
+    }))
+}
+
 /// `GET /api/nodes`: returns `{ kind, nodes, total, offset, limit }`.
 pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Value, String> {
     let store = ctx.open_store()?;
@@ -33,10 +194,72 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
     let search = req.query_param("search").map(str::trim).unwrap_or("");
     let service = req.query_param("service").map(str::trim).unwrap_or("");
 
+    if is_rel_kind_query(raw_kind) {
+        return build_relationship_nodes_response(&store, raw_kind, offset, limit, search, service);
+    }
+
+    let topic_non_internal = NON_INTERNAL_TOPIC_PRED.replace("18", &NodeKind::Topic.id().to_string());
     let (kind_label, kind_pred) = if raw_kind.is_empty() || raw_kind.eq_ignore_ascii_case("all") {
         (
             "Unspecified".to_owned(),
-            format!("n.kind IN ({})", node_kinds_in_sql(DEFAULT_GRID_KINDS)),
+            format!(
+                "(n.kind IN ({}) AND {topic_non_internal})",
+                node_kinds_in_sql(DEFAULT_GRID_KINDS)
+            ),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Layer1") {
+        (
+            "Layer1".to_owned(),
+            format!("n.kind IN ({})", node_kinds_in_sql(LAYER1_KINDS)),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Layer2") {
+        (
+            "Layer2".to_owned(),
+            format!("n.kind IN ({})", node_kinds_in_sql(LAYER2_KINDS)),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Layer3") {
+        (
+            "Layer3".to_owned(),
+            format!("n.kind IN ({})", node_kinds_in_sql(LAYER3_KINDS)),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Layer4") {
+        (
+            "Layer4".to_owned(),
+            format!(
+                "(n.kind IN ({}) AND {topic_non_internal})",
+                node_kinds_in_sql(LAYER4_KINDS)
+            ),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Layer5") {
+        (
+            "Layer5".to_owned(),
+            format!("n.kind IN ({})", node_kinds_in_sql(LAYER5_KINDS)),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("App") || raw_kind.eq_ignore_ascii_case("FrontendApp") {
+        (
+            "App".to_owned(),
+            format!("n.kind = {}", NodeKind::App.id()),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Library") {
+        (
+            "Library".to_owned(),
+            format!(
+                "n.kind IN ({})",
+                node_kinds_in_sql(&[NodeKind::Library, NodeKind::SharedLibrary])
+            ),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("TestSuite") || raw_kind.eq_ignore_ascii_case("Test") {
+        (
+            raw_kind.to_owned(),
+            format!(
+                "n.kind IN ({})",
+                node_kinds_in_sql(&[NodeKind::TestSuite, NodeKind::Test])
+            ),
+        )
+    } else if raw_kind.eq_ignore_ascii_case("Topic") {
+        (
+            "Topic".to_owned(),
+            format!("(n.kind = {} AND {topic_non_internal})", NodeKind::Topic.id()),
         )
     } else {
         match build_single_label_filter_sql("n.kind", raw_kind) {
@@ -57,11 +280,23 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
     }
     if !service.is_empty() {
         let svc_prefix = resolve_unit_path_prefix(&store, service);
+        let clean_svc = strip_ui_prefix(service).to_ascii_lowercase();
         params.insert(
             "sp".into(),
             json!(format!("{}%", svc_prefix.to_ascii_lowercase())),
         );
-        where_clauses.push("lower(coalesce(n.file_path, n.path, '')) LIKE @sp".to_owned());
+        params.insert("svc_name".into(), json!(clean_svc));
+        where_clauses.push(
+            "(lower(coalesce(n.file_path, n.path, '')) LIKE @sp \
+              OR n.nid IN ( \
+                SELECT e.to_id FROM edges e JOIN nodes s ON s.nid = e.from_id \
+                WHERE lower(coalesce(s.name, '')) = @svc_name OR lower(s.id) = @svc_name \
+                UNION \
+                SELECT e.from_id FROM edges e JOIN nodes s ON s.nid = e.to_id \
+                WHERE lower(coalesce(s.name, '')) = @svc_name OR lower(s.id) = @svc_name \
+              ))"
+                .to_owned(),
+        );
     }
 
     let where_sql = where_clauses.join(" AND ");
@@ -94,6 +329,7 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
             let fp = r.get(3).and_then(Value::as_str).unwrap_or("");
             let mut props = parse_props_obj(r.get(4));
             let line_start = extract_i64(&props, "start_line");
+            let line_end = extract_i64(&props, "end_line");
             props.remove("start_line");
             props.remove("end_line");
 
@@ -106,6 +342,9 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
             });
             if let Some(ls) = line_start.filter(|&n| n > 0) {
                 item["lineStart"] = json!(ls);
+            }
+            if let Some(le) = line_end.filter(|&n| n > 0) {
+                item["lineEnd"] = json!(le);
             }
             item
         })
@@ -221,25 +460,43 @@ pub fn build_node_usages_response(req: &HttpRequest, ctx: &ServerContext) -> Res
 }
 
 /// Dispatches `/api/architecture/edge-evidence`, `/api/architecture/node-evidence`, `/api/database/evidence`.
-pub fn dispatch_evidence_route(req: &HttpRequest, ctx: &ServerContext) -> Result<Value, String> {
+/// Returns `Err((status_code, message))` so missing required parameters yield HTTP 400 matching C#.
+pub fn dispatch_evidence_route(
+    req: &HttpRequest,
+    ctx: &ServerContext,
+) -> Result<Value, (u16, String)> {
     if req.path.ends_with("/edge-evidence") {
         let sources = collect_ids(req, &["sourceIds", "sourceId", "source"]);
         let targets = collect_ids(req, &["targetIds", "targetId", "target"]);
+        if sources.is_empty() || targets.is_empty() {
+            return Err((
+                400,
+                "'sourceId'/'sourceIds' and 'targetId'/'targetIds' are required.".to_owned(),
+            ));
+        }
         let edge_kind = req.query_param("kind");
-        return build_edge_evidence(ctx, &sources, &targets, edge_kind);
+        return build_edge_evidence(ctx, &sources, &targets, edge_kind).map_err(|e| (500, e));
     }
     if req.path.ends_with("/node-evidence") {
         let ids = collect_ids(req, &["ids", "id", "nodeId"]);
-        return build_node_evidence(ctx, &ids);
+        if ids.is_empty() {
+            return Err((400, "'id' or 'ids' is required.".to_owned()));
+        }
+        let kind = req.query_param("kind");
+        return build_node_evidence(ctx, &ids, kind).map_err(|e| (500, e));
     }
     let db_id = req
         .query_param("id")
         .or_else(|| req.query_param("table"))
         .or_else(|| req.query_param("target"))
         .or_else(|| req.query_param("nodeId"))
+        .map(str::trim)
         .unwrap_or("");
+    if db_id.is_empty() {
+        return Err((400, "Query parameter 'id' is required.".to_owned()));
+    }
     let service = req.query_param("service");
-    build_database_evidence(ctx, db_id, service)
+    build_database_evidence(ctx, db_id, service).map_err(|e| (500, e))
 }
 
 fn collect_ids(req: &HttpRequest, keys: &[&str]) -> Vec<String> {
@@ -567,75 +824,108 @@ fn collect_package_implemented_by_evidence(
     }
 }
 
-fn build_node_evidence(ctx: &ServerContext, ids: &[String]) -> Result<Value, String> {
+fn build_node_evidence(
+    ctx: &ServerContext,
+    ids: &[String],
+    requested_kind: Option<&str>,
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
     let primary = ids.first().map_or("", String::as_str);
-    let clean = strip_ui_prefix(primary);
-    let pref = resolve_unit_path_prefix(&store, primary);
-
-    let mut params = BTreeMap::new();
-    params.insert("q".into(), json!(clean.to_ascii_lowercase()));
-    params.insert("pref".into(), json!(format!("{}/%", pref.to_ascii_lowercase())));
-    params.insert("exact_pref".into(), json!(pref.to_ascii_lowercase()));
-
     let wk_sql = node_kinds_in_sql(PROJECT_AND_WORKLOAD_KINDS);
-    let meta_rows = store
-        .execute_sql(
-            &format!(
-                "SELECT id, kind, coalesce(name, id), coalesce(path, file_path, '') \
-                 FROM nodes WHERE (lower(id) = @q OR lower(name) = @q) \
-                 ORDER BY CASE WHEN kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
-            ),
-            &params,
-        )
-        .map(|r| r.rows)
-        .unwrap_or_default();
-
-    let (resolved_id, node_kind, node_name, manifest_path) = if let Some(m) = meta_rows.first() {
-        (
-            m.first().and_then(Value::as_str).unwrap_or(primary).to_owned(),
-            decode_node_kind(m.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
-                .unwrap_or("Service")
-                .to_owned(),
-            m.get(2)
-                .and_then(Value::as_str)
-                .unwrap_or(&clean)
-                .to_ascii_lowercase(),
-            m.get(3).and_then(Value::as_str).unwrap_or(&pref).to_owned(),
-        )
-    } else {
-        (
-            primary.to_owned(),
-            "Service".to_owned(),
-            clean.to_ascii_lowercase(),
-            pref.clone(),
-        )
-    };
-
     let ep_kinds = node_kinds_in_sql(&[
         NodeKind::Endpoint,
         NodeKind::EntryPoint,
         NodeKind::Job,
         NodeKind::Topic,
     ]);
-    let child_rows = store
-        .execute_sql(
-            &format!(
-                "SELECT id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                 FROM nodes \
-                 WHERE kind IN ({ep_kinds}) \
-                   AND (lower(coalesce(file_path, path, '')) LIKE @pref \
-                        OR lower(coalesce(file_path, path, '')) = @exact_pref) \
-                 LIMIT 100;"
-            ),
-            &params,
-        )
-        .map(|r| r.rows)
-        .unwrap_or_default();
 
-    let mut items: Vec<Value> = child_rows
-        .into_iter()
-        .map(|r| {
+    let mut primary_node_kind = requested_kind
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut primary_node_name: Option<String> = None;
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen: HashSet<(String, String, String, i64)> = HashSet::new();
+    const MAX_NODE_EVIDENCE: usize = 150;
+
+    for raw_id in ids {
+        if items.len() >= MAX_NODE_EVIDENCE {
+            break;
+        }
+        let clean = strip_ui_prefix(raw_id);
+        if clean.is_empty() {
+            continue;
+        }
+        let pref = resolve_unit_path_prefix(&store, raw_id);
+
+        let mut params = BTreeMap::new();
+        params.insert("raw".into(), json!(raw_id.trim().to_ascii_lowercase()));
+        params.insert("q".into(), json!(clean.to_ascii_lowercase()));
+        params.insert("pref".into(), json!(format!("{}/%", pref.to_ascii_lowercase())));
+        params.insert("exact_pref".into(), json!(pref.to_ascii_lowercase()));
+
+        let meta_rows = store
+            .execute_sql(
+                &format!(
+                    "SELECT id, kind, coalesce(name, id), coalesce(path, file_path, '') \
+                     FROM nodes WHERE (lower(id) = @raw OR lower(id) = @q OR lower(name) = @q) \
+                     ORDER BY CASE WHEN kind IN ({wk_sql}) THEN 0 ELSE 1 END LIMIT 1;"
+                ),
+                &params,
+            )
+            .map(|r| r.rows)
+            .unwrap_or_default();
+
+        let (resolved_id, node_kind, node_name, manifest_path) = if let Some(m) = meta_rows.first()
+        {
+            (
+                m.first().and_then(Value::as_str).unwrap_or(raw_id).to_owned(),
+                decode_node_kind(m.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
+                    .unwrap_or("Service")
+                    .to_owned(),
+                m.get(2)
+                    .and_then(Value::as_str)
+                    .unwrap_or(&clean)
+                    .to_ascii_lowercase(),
+                m.get(3).and_then(Value::as_str).unwrap_or(&pref).to_owned(),
+            )
+        } else {
+            (
+                raw_id.clone(),
+                primary_node_kind
+                    .clone()
+                    .unwrap_or_else(|| "Service".to_owned()),
+                clean.to_ascii_lowercase(),
+                pref.clone(),
+            )
+        };
+
+        if primary_node_name.is_none() {
+            primary_node_name = Some(node_name.clone());
+        }
+        if primary_node_kind.is_none() {
+            primary_node_kind = Some(node_kind.clone());
+        }
+
+        let child_rows = store
+            .execute_sql(
+                &format!(
+                    "SELECT id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes \
+                     WHERE kind IN ({ep_kinds}) \
+                       AND (lower(coalesce(file_path, path, '')) LIKE @pref \
+                            OR lower(coalesce(file_path, path, '')) = @exact_pref) \
+                     LIMIT 100;"
+                ),
+                &params,
+            )
+            .map(|r| r.rows)
+            .unwrap_or_default();
+
+        for r in child_rows {
+            if items.len() >= MAX_NODE_EVIDENCE {
+                break;
+            }
             let cid = r.first().and_then(Value::as_str).unwrap_or("");
             let ckind = decode_node_kind(r.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
                 .unwrap_or("Endpoint");
@@ -644,10 +934,14 @@ fn build_node_evidence(ctx: &ServerContext, ids: &[String]) -> Result<Value, Str
             let props = parse_props_obj(r.get(4));
             let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
             let method = props
-                .get("method")
+                .get("http_method")
+                .or_else(|| props.get("method"))
                 .and_then(Value::as_str)
                 .unwrap_or("ENDPOINT");
-            json!({
+            if !seen.insert((cid.to_owned(), method.to_owned(), fp.to_owned(), ls)) {
+                continue;
+            }
+            items.push(json!({
                 "id": cid,
                 "kind": ckind.to_ascii_lowercase(),
                 "title": cname.replace(':', " "),
@@ -659,27 +953,37 @@ fn build_node_evidence(ctx: &ServerContext, ids: &[String]) -> Result<Value, Str
                 "targetSymbol": cname,
                 "serviceName": node_name,
                 "reason": format!("HTTP/RPC {ckind} exposed by '{node_name}'")
-            })
-        })
-        .collect();
+            }));
+        }
 
-    items.push(json!({
-        "id": resolved_id,
-        "kind": "config",
-        "title": format!("{node_name} ({node_kind})"),
-        "operation": "MANIFEST",
-        "filePath": manifest_path,
-        "confidence": "recorded",
-        "serviceName": node_name,
-        "reason": format!("Project / service manifest for '{node_name}'")
-    }));
+        if items.len() < MAX_NODE_EVIDENCE
+            && seen.insert((
+                resolved_id.clone(),
+                "MANIFEST".to_owned(),
+                manifest_path.clone(),
+                0,
+            ))
+        {
+            items.push(json!({
+                "id": resolved_id,
+                "kind": "config",
+                "title": format!("{node_name} ({node_kind})"),
+                "operation": "MANIFEST",
+                "filePath": manifest_path,
+                "confidence": "recorded",
+                "serviceName": node_name,
+                "reason": format!("Project / service manifest for '{node_name}'")
+            }));
+        }
+    }
 
     Ok(json!({
         "nodeId": primary,
-        "nodeName": node_name,
-        "nodeKind": node_kind,
+        "nodeName": primary_node_name.unwrap_or_else(|| strip_ui_prefix(primary).to_ascii_lowercase()),
+        "nodeKind": primary_node_kind.unwrap_or_else(|| "Service".to_owned()),
         "totalCount": items.len(),
-        "items": items
+        "items": items,
+        "warnings": []
     }))
 }
 
@@ -810,14 +1114,19 @@ fn build_database_evidence(
     let (resolved_db_name, resolved_engine, resolved_schema) =
         resolve_database_metadata(&store, db_id, &clean);
 
-    Ok(json!({
+    let mut res = json!({
         "databaseId": db_id,
         "databaseName": resolved_db_name,
         "engine": resolved_engine,
         "schema": resolved_schema,
         "totalCount": items.len(),
-        "items": items
-    }))
+        "items": items,
+        "warnings": []
+    });
+    if let Some(svc) = service.map(str::trim).filter(|s| !s.is_empty()) {
+        res["serviceId"] = json!(svc);
+    }
+    Ok(res)
 }
 
 fn resolve_database_metadata(store: &GraphStore, raw_id: &str, clean: &str) -> (String, String, String) {

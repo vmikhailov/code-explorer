@@ -10,8 +10,19 @@ pub struct ViewQueryOptions<'a> {
     pub view: &'a str,
     pub scope: Option<&'a str>,
     pub include_libs: bool,
+    pub shared_databases_only: bool,
     pub clustered: Option<bool>,
     pub expanded_clusters: Vec<String>,
+}
+
+/// Default `includeLibraries` behavior matching C# `ServerRouteBuilderExtensions` / `WebSocketServerHandler`.
+pub fn default_include_libraries(view: &str, is_websocket: bool) -> bool {
+    match view.trim().to_ascii_lowercase().as_str() {
+        "tiers" | "tiered" | "layers" | "layered" | "layer-dependencies" | "layerdependencies"
+        | "clusters" | "cluster" | "clustered" => true,
+        "domain" | "domainmap" | "domain-map" | "semantic" => is_websocket,
+        _ => false,
+    }
 }
 
 /// Backward-compatible helper for callers passing `(view, scope, include_libs)`.
@@ -27,6 +38,7 @@ pub fn build_view_graph_dto(
             view,
             scope,
             include_libs,
+            shared_databases_only: false,
             clustered: None,
             expanded_clusters: Vec::new(),
         },
@@ -40,7 +52,7 @@ pub fn build_view_graph_with_opts(
 ) -> Result<Value, String> {
     let v = opts.view.trim().to_ascii_lowercase();
     match v.as_str() {
-        "serviceflow" | "service-flow" | "flow" | "c2" => {
+        "serviceflow" | "service-flow" | "flow" | "c2" | "callflow" | "call-flow" => {
             crate::views_project::build_service_flow_dto(ctx, opts.scope)
         }
         "projectmap" | "project-map" | "module-map" | "modulemap" | "project" | "modules"
@@ -52,21 +64,41 @@ pub fn build_view_graph_with_opts(
         }
         "contexts" | "boundedcontexts" | "contextmap" | "context-map" | "boundedcontext"
         | "bounded-context" => build_contexts_view_dto(ctx),
-        "clusters" | "cluster" | "clustered" => {
-            build_domain_map_dto(ctx, opts.include_libs, Some(true), &opts.expanded_clusters)
-        }
-        "domain" | "domainmap" | "domain-map" | "semantic" => build_domain_map_dto(
+        "clusters" | "cluster" | "clustered" => build_domain_map_dto_with_opts(
             ctx,
             opts.include_libs,
+            opts.shared_databases_only,
+            Some(true),
+            &opts.expanded_clusters,
+        ),
+        "domain" | "domainmap" | "domain-map" | "semantic" => build_domain_map_dto_with_opts(
+            ctx,
+            opts.include_libs,
+            opts.shared_databases_only,
             opts.clustered,
             &opts.expanded_clusters,
         ),
         "tiers" | "tiered" | "layers" | "layered" | "layer-dependencies"
-        | "layerdependencies" => build_tiers_or_c1_dto(ctx, opts.include_libs, false),
+        | "layerdependencies" => crate::topology::build_system_context_or_tiers_json_with_opts(
+            ctx,
+            opts.include_libs,
+            opts.shared_databases_only,
+            false,
+        ),
         "databasemap" | "database-map" | "dataflow" | "data-flow" => {
-            build_tiers_or_c1_dto(ctx, true, true)
+            crate::topology::build_system_context_or_tiers_json_with_opts(
+                ctx,
+                true,
+                opts.shared_databases_only,
+                true,
+            )
         }
-        _ => build_tiers_or_c1_dto(ctx, opts.include_libs, true),
+        _ => crate::topology::build_system_context_or_tiers_json_with_opts(
+            ctx,
+            opts.include_libs,
+            opts.shared_databases_only,
+            true,
+        ),
     }
 }
 
@@ -78,12 +110,23 @@ pub fn build_domain_map_dto(
     clustered: Option<bool>,
     expanded_clusters: &[String],
 ) -> Result<Value, String> {
+    build_domain_map_dto_with_opts(ctx, include_libs, false, clustered, expanded_clusters)
+}
+
+/// Builds `DomainMap` with `shared_databases_only`.
+pub fn build_domain_map_dto_with_opts(
+    ctx: &ServerContext,
+    include_libs: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
     crate::cluster_projector::build_domain_or_clustered_json(
         &store,
         &ctx.workspace_root,
         include_libs,
-        false,
+        shared_databases_only,
         clustered,
         expanded_clusters,
     )

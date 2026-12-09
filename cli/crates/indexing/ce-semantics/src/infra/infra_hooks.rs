@@ -658,12 +658,19 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
                 return true;
             }
             let ci_kind = jargs.first().copied().unwrap_or("github_actions_job");
+            let provider = match ci_kind {
+                "gitlab_ci_job" => "gitlab_ci",
+                "azure_pipelines_job" => "azure_pipelines",
+                "circleci_job" => "circleci",
+                _ => "github_actions",
+            };
             let runs_on = jargs.get(1).copied().unwrap_or("");
             let jid = ids::symbol_id(ctx.file_path, NodeKind::Pipeline, job_name);
             if seen_nodes.insert(jid.clone()) {
                 let mut n = ExtractedNode::new(&jid, NodeKind::Pipeline, job_name)
                     .with_file_path(ctx.file_path)
                     .with_language("ci_pipeline")
+                    .with_prop("provider", provider)
                     .with_prop("ci_kind", ci_kind);
                 if !runs_on.is_empty() {
                     n = n.with_prop("runs_on", runs_on);
@@ -750,7 +757,8 @@ pub fn apply_openapi_uast_semantics<'a>(
                             .with_prop("http_method", verb)
                             .with_prop("method", verb)
                             .with_prop("route", norm.as_str())
-                            .with_prop("spec_contract", true);
+                            .with_prop("spec_contract", true)
+                            .with_prop("is_spec_contract", true);
                         if !op_id.is_empty() {
                             n = n.with_prop("operation_id", op_id);
                         }
@@ -1150,4 +1158,628 @@ pub(crate) fn collect_kv_map<'a>(
         }
     }
     map
+}
+
+// ---------------------------------------------------------------------------
+// 10. Content-detected Infra / Contract YAML & JSON (`apply_infra_config_uast`)
+// ---------------------------------------------------------------------------
+
+/// Inspects parsed YAML/JSON `UastArena` trees (from `YamlParser` / `JsonParser`) for
+/// arbitrary-named infrastructure & contract documents whose filenames do not match a
+/// path-specialized parser:
+/// - AWS CloudFormation / SAM templates (`AWSTemplateFormatVersion` or `AWS::Serverless`)
+/// - OpenAPI / Swagger / AsyncAPI specs (`openapi` / `swagger` / `asyncapi`)
+/// - Kubernetes manifests (`apiVersion` + `kind` + `metadata`)
+/// - Ansible playbooks (top-level sequence of plays with `hosts`)
+///
+/// Purely walks `&UastArena` — zero `tree-sitter` and zero disk I/O.
+pub fn apply_infra_config_uast(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    file_path: &str,
+    pf: &mut crate::ParsedFile,
+) {
+    let Some(root_node) = arena.get(root) else {
+        return;
+    };
+    let doc_children = match &root_node.payload {
+        NodePayload::Document { children } => arena.children_of(*children),
+        _ => return,
+    };
+
+    let file_id = ids::file_id(file_path);
+    let mut seen_nodes: FxHashSet<String> = pf.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = pf
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    for &doc_id in doc_children {
+        let Some(doc_node) = arena.get(doc_id) else {
+            continue;
+        };
+        match &doc_node.payload {
+            NodePayload::CollectionExpression {
+                kind: ce_uast::CollectionSyntaxKind::Object,
+                elements,
+            } => {
+                let top = uast_object_entries(arena, *elements, src);
+                let is_cfn = top.contains_key("AWSTemplateFormatVersion")
+                    || top
+                        .get("Transform")
+                        .and_then(|&v| uast_literal_str(arena, v, src))
+                        .is_some_and(|t| t.contains("AWS::Serverless"));
+                if is_cfn
+                    && let Some(&res_node_id) = top.get("Resources")
+                {
+                    extract_cfn_from_uast_object(
+                        arena,
+                        res_node_id,
+                        src,
+                        file_path,
+                        &file_id,
+                        pf,
+                        &mut seen_nodes,
+                        &mut seen_edges,
+                    );
+                    continue;
+                }
+
+                if top.contains_key("openapi")
+                    || top.contains_key("swagger")
+                    || top.contains_key("asyncapi")
+                {
+                    extract_openapi_from_uast_object(
+                        arena,
+                        &top,
+                        src,
+                        file_path,
+                        &file_id,
+                        pf,
+                        &mut seen_nodes,
+                        &mut seen_edges,
+                    );
+                    continue;
+                }
+
+                if top.contains_key("apiVersion")
+                    && let Some(&kind_id) = top.get("kind")
+                    && let Some(k8s_kind) = uast_literal_str(arena, kind_id, src)
+                    && let Some(&meta_id) = top.get("metadata")
+                {
+                    extract_k8s_from_uast_object(
+                        arena,
+                        k8s_kind,
+                        meta_id,
+                        src,
+                        file_path,
+                        &file_id,
+                        pf,
+                        &mut seen_nodes,
+                        &mut seen_edges,
+                    );
+                }
+            }
+            NodePayload::CollectionExpression {
+                kind: ce_uast::CollectionSyntaxKind::Array,
+                elements,
+            } => {
+                extract_ansible_from_uast_array(
+                    arena,
+                    *elements,
+                    src,
+                    file_path,
+                    &file_id,
+                    pf,
+                    &mut seen_nodes,
+                    &mut seen_edges,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn uast_object_entries<'a>(
+    arena: &'a UastArena,
+    elements: NodeRange,
+    src: &'a str,
+) -> FxHashMap<&'a str, NodeId> {
+    let mut out = FxHashMap::default();
+    for &eid in arena.children_of(elements) {
+        if let Some(en) = arena.get(eid)
+            && let NodePayload::KeyValueExpression {
+                key,
+                value: Some(vid),
+            } = &en.payload
+        {
+            let k = arena.slice_trimmed(*key, src);
+            if !k.is_empty() {
+                out.insert(k, *vid);
+            }
+        }
+    }
+    out
+}
+
+fn uast_object_entries_of<'a>(
+    arena: &'a UastArena,
+    node_id: NodeId,
+    src: &'a str,
+) -> Option<FxHashMap<&'a str, NodeId>> {
+    let node = arena.get(node_id)?;
+    if let NodePayload::CollectionExpression {
+        kind: ce_uast::CollectionSyntaxKind::Object,
+        elements,
+    } = &node.payload
+    {
+        Some(uast_object_entries(arena, *elements, src))
+    } else {
+        None
+    }
+}
+
+fn uast_literal_str<'a>(arena: &'a UastArena, node_id: NodeId, src: &'a str) -> Option<&'a str> {
+    let node = arena.get(node_id)?;
+    if let NodePayload::LiteralExpression { value, .. } = &node.payload {
+        let s = arena.slice_trimmed(*value, src);
+        (!s.is_empty()).then_some(s)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_cfn_from_uast_object(
+    arena: &UastArena,
+    resources_id: NodeId,
+    src: &str,
+    file_path: &str,
+    file_id: &str,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let Some(res_map) = uast_object_entries_of(arena, resources_id, src) else {
+        return;
+    };
+    for (logical_id, res_val_id) in res_map {
+        let Some(res_fields) = uast_object_entries_of(arena, res_val_id, src) else {
+            continue;
+        };
+        let Some(res_type) = res_fields
+            .get("Type")
+            .and_then(|&tid| uast_literal_str(arena, tid, src))
+        else {
+            continue;
+        };
+        if !res_type.contains("::") {
+            continue;
+        }
+        let cr_id = ids::symbol_id(file_path, NodeKind::CloudResource, logical_id);
+        if seen_nodes.insert(cr_id.clone()) {
+            pf.add_node(
+                ExtractedNode::new(&cr_id, NodeKind::CloudResource, logical_id)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("cloudformation")
+                    .with_prop("provider", json!("aws"))
+                    .with_prop("resource_type", json!(res_type)),
+            );
+        }
+        add_edge_once(pf, seen_edges, file_id, &cr_id, RelationshipKind::Contains);
+
+        let props_map = res_fields
+            .get("Properties")
+            .and_then(|&pid| uast_object_entries_of(arena, pid, src));
+        let prop = |k: &str| -> Option<&str> {
+            props_map
+                .as_ref()
+                .and_then(|m| m.get(k))
+                .and_then(|&vid| uast_literal_str(arena, vid, src))
+        };
+
+        match res_type {
+            "AWS::DynamoDB::Table"
+            | "AWS::DynamoDB::GlobalTable"
+            | "AWS::Serverless::SimpleTable" => {
+                let tbl_name = prop("TableName").unwrap_or(logical_id);
+                let tbl_id = ids::table_id(tbl_name);
+                if seen_nodes.insert(tbl_id.clone()) {
+                    pf.add_node(
+                        ExtractedNode::new(&tbl_id, NodeKind::Table, tbl_name)
+                            .with_path(file_path)
+                            .with_file_path(file_path)
+                            .with_language("cloudformation")
+                            .with_prop("engine", json!("dynamodb")),
+                    );
+                }
+                add_edge_once(pf, seen_edges, &cr_id, &tbl_id, RelationshipKind::Contains);
+            }
+            "AWS::RDS::DBInstance" | "AWS::RDS::DBCluster" => {
+                let db_name = prop("DBName")
+                    .or_else(|| prop("DBClusterIdentifier"))
+                    .unwrap_or(logical_id);
+                let db_id = ids::database_id("rds", db_name);
+                if seen_nodes.insert(db_id.clone()) {
+                    pf.add_node(
+                        ExtractedNode::new(&db_id, NodeKind::Database, db_name)
+                            .with_path(file_path)
+                            .with_file_path(file_path)
+                            .with_language("cloudformation"),
+                    );
+                }
+                add_edge_once(pf, seen_edges, &cr_id, &db_id, RelationshipKind::Contains);
+            }
+            "AWS::SQS::Queue" | "AWS::SNS::Topic" | "AWS::Events::EventBus" => {
+                let topic_name = prop("QueueName")
+                    .or_else(|| prop("TopicName"))
+                    .or_else(|| prop("Name"))
+                    .unwrap_or(logical_id);
+                let topic_id = ids::topic_id("aws", topic_name);
+                if seen_nodes.insert(topic_id.clone()) {
+                    pf.add_node(
+                        ExtractedNode::new(&topic_id, NodeKind::Topic, topic_name)
+                            .with_path(file_path)
+                            .with_file_path(file_path)
+                            .with_language("cloudformation"),
+                    );
+                }
+                add_edge_once(pf, seen_edges, &cr_id, &topic_id, RelationshipKind::Contains);
+            }
+            "AWS::Serverless::Function" => {
+                if let Some(ev_map) = props_map
+                    .as_ref()
+                    .and_then(|m| m.get("Events"))
+                    .and_then(|&eid| uast_object_entries_of(arena, eid, src))
+                {
+                    for (_, ev_val_id) in ev_map {
+                        let Some(ev_fields) = uast_object_entries_of(arena, ev_val_id, src) else {
+                            continue;
+                        };
+                        let ev_type = ev_fields
+                            .get("Type")
+                            .and_then(|&tid| uast_literal_str(arena, tid, src))
+                            .unwrap_or("");
+                        if !matches!(ev_type, "Api" | "HttpApi") {
+                            continue;
+                        }
+                        let Some(ev_props) = ev_fields
+                            .get("Properties")
+                            .and_then(|&pid| uast_object_entries_of(arena, pid, src))
+                        else {
+                            continue;
+                        };
+                        let Some(path) = ev_props
+                            .get("Path")
+                            .and_then(|&pid| uast_literal_str(arena, pid, src))
+                        else {
+                            continue;
+                        };
+                        let verb = ev_props
+                            .get("Method")
+                            .and_then(|&mid| uast_literal_str(arena, mid, src))
+                            .unwrap_or("ANY")
+                            .to_ascii_uppercase();
+                        let norm = normalize_http_route("", path);
+                        let ep_id = ids::endpoint_id(file_path, &verb, &norm);
+                        if seen_nodes.insert(ep_id.clone()) {
+                            pf.add_node(
+                                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb} {norm}"))
+                                    .with_path(file_path)
+                                    .with_file_path(file_path)
+                                    .with_language("cloudformation")
+                                    .with_prop("http_method", json!(verb))
+                                    .with_prop("route", json!(norm)),
+                            );
+                        }
+                        add_edge_once(pf, seen_edges, &cr_id, &ep_id, RelationshipKind::Exposes);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+const OPENAPI_HTTP_METHODS: &[&str] = &[
+    "get", "post", "put", "patch", "delete", "head", "options", "trace",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn extract_openapi_from_uast_object(
+    arena: &UastArena,
+    top: &FxHashMap<&str, NodeId>,
+    src: &str,
+    file_path: &str,
+    file_id: &str,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    if let Some(&paths_id) = top.get("paths")
+        && let Some(paths_map) = uast_object_entries_of(arena, paths_id, src)
+    {
+        for (raw_path, ops_id) in paths_map {
+            let Some(ops_map) = uast_object_entries_of(arena, ops_id, src) else {
+                continue;
+            };
+            for (method, op_val_id) in ops_map {
+                let lower_m = method.to_ascii_lowercase();
+                if !OPENAPI_HTTP_METHODS.contains(&lower_m.as_str()) {
+                    continue;
+                }
+                let verb = method.to_ascii_uppercase();
+                let norm = normalize_http_route("", raw_path);
+                let ep_name = format!("{verb} {norm}");
+                let ep_id = ids::endpoint_id("", &verb, &norm);
+                let op_id = uast_object_entries_of(arena, op_val_id, src)
+                    .and_then(|m| m.get("operationId").copied())
+                    .and_then(|oid| uast_literal_str(arena, oid, src));
+                if seen_nodes.insert(ep_id.clone()) {
+                    let mut n = ExtractedNode::new(&ep_id, NodeKind::Endpoint, &ep_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("openapi")
+                        .with_prop("http_method", verb.as_str())
+                        .with_prop("method", verb.as_str())
+                        .with_prop("route", norm.as_str())
+                        .with_prop("spec_contract", true)
+                        .with_prop("is_spec_contract", true);
+                    if let Some(oid) = op_id {
+                        n = n.with_prop("operation_id", oid);
+                    }
+                    pf.add_node(n);
+                }
+                add_edge_once(pf, seen_edges, file_id, &ep_id, RelationshipKind::Exposes);
+            }
+        }
+    }
+
+    if let Some(&ch_id) = top.get("channels")
+        && let Some(ch_map) = uast_object_entries_of(arena, ch_id, src)
+    {
+        for ch_name in ch_map.keys() {
+            let tid = ids::topic_id("asyncapi", ch_name);
+            if seen_nodes.insert(tid.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, *ch_name)
+                        .with_file_path(file_path)
+                        .with_language("openapi")
+                        .with_prop("spec_contract", true),
+                );
+            }
+            add_edge_once(pf, seen_edges, file_id, &tid, RelationshipKind::Contains);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_k8s_from_uast_object(
+    arena: &UastArena,
+    k8s_kind: &str,
+    meta_id: NodeId,
+    src: &str,
+    file_path: &str,
+    file_id: &str,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let Some(meta) = uast_object_entries_of(arena, meta_id, src) else {
+        return;
+    };
+    let Some(rname) = meta
+        .get("name")
+        .and_then(|&nid| uast_literal_str(arena, nid, src))
+    else {
+        return;
+    };
+    let ns = meta
+        .get("namespace")
+        .and_then(|&nid| uast_literal_str(arena, nid, src))
+        .unwrap_or("");
+    let node_kind = match k8s_kind {
+        "Ingress" | "HTTPRoute" | "VirtualService" => NodeKind::Ingress,
+        "CronJob" | "Job" => NodeKind::Job,
+        _ => NodeKind::CloudResource,
+    };
+    let res_id = ids::symbol_id(file_path, node_kind, &format!("{k8s_kind}:{rname}"));
+    if seen_nodes.insert(res_id.clone()) {
+        let mut n = ExtractedNode::new(&res_id, node_kind, rname)
+            .with_file_path(file_path)
+            .with_language("kubernetes")
+            .with_prop("k8s_kind", k8s_kind);
+        if !ns.is_empty() {
+            n = n.with_prop("namespace", ns);
+        }
+        pf.add_node(n);
+    }
+    add_edge_once(pf, seen_edges, file_id, &res_id, RelationshipKind::Contains);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_ansible_from_uast_array(
+    arena: &UastArena,
+    elements: NodeRange,
+    src: &str,
+    file_path: &str,
+    file_id: &str,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let mut play_idx = 0usize;
+    for &item_id in arena.children_of(elements) {
+        let Some(play_map) = uast_object_entries_of(arena, item_id, src) else {
+            continue;
+        };
+        let Some(hosts) = play_map
+            .get("hosts")
+            .and_then(|&hid| uast_literal_str(arena, hid, src))
+        else {
+            continue;
+        };
+        let play_name = play_map
+            .get("name")
+            .and_then(|&nid| uast_literal_str(arena, nid, src))
+            .unwrap_or(hosts);
+        let job_id = ids::symbol_id(
+            file_path,
+            NodeKind::Job,
+            &format!("play:{play_idx}:{play_name}"),
+        );
+        play_idx += 1;
+        if seen_nodes.insert(job_id.clone()) {
+            pf.add_node(
+                ExtractedNode::new(&job_id, NodeKind::Job, play_name)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("ansible")
+                    .with_prop("hosts", json!(hosts)),
+            );
+        }
+        add_edge_once(pf, seen_edges, file_id, &job_id, RelationshipKind::Contains);
+
+        if let Some(&roles_id) = play_map.get("roles")
+            && let Some(roles_node) = arena.get(roles_id)
+            && let NodePayload::CollectionExpression {
+                kind: ce_uast::CollectionSyntaxKind::Array,
+                elements: role_elems,
+            } = &roles_node.payload
+        {
+            for &rid in arena.children_of(*role_elems) {
+                let rname = uast_literal_str(arena, rid, src).or_else(|| {
+                    uast_object_entries_of(arena, rid, src).and_then(|m| {
+                        m.get("role")
+                            .or_else(|| m.get("name"))
+                            .and_then(|&v| uast_literal_str(arena, v, src))
+                    })
+                });
+                if let Some(role) = rname {
+                    pf.add_unresolved(UnresolvedRef::new(
+                        &job_id,
+                        role,
+                        RelationshipKind::DependsOn,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_uast::{CollectionSyntaxKind, LiteralSyntaxKind, TextSpan};
+
+    fn lit_str(arena: &mut UastArena, s: &str) -> NodeId {
+        let sl = arena.intern_str(s);
+        arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: sl,
+            },
+        )
+    }
+
+    fn kv(arena: &mut UastArena, k: &str, v: NodeId) -> NodeId {
+        let ks = arena.intern_str(k);
+        arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::KeyValueExpression {
+                key: ks,
+                value: Some(v),
+            },
+        )
+    }
+
+    fn obj(arena: &mut UastArena, entries: &[NodeId]) -> NodeId {
+        let range = arena.push_children(entries);
+        arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Object,
+                elements: range,
+            },
+        )
+    }
+
+    #[test]
+    fn infra_config_uast_extracts_cloudformation_resources_tables_and_topics() {
+        let mut arena = UastArena::with_capacity(32);
+        let t_type = lit_str(&mut arena, "AWS::DynamoDB::Table");
+        let t_name = lit_str(&mut arena, "orders");
+        let kv_tn = kv(&mut arena, "TableName", t_name);
+        let t_props = obj(&mut arena, &[kv_tn]);
+        let kv_tt = kv(&mut arena, "Type", t_type);
+        let kv_tp = kv(&mut arena, "Properties", t_props);
+        let t_res = obj(&mut arena, &[kv_tt, kv_tp]);
+
+        let q_type = lit_str(&mut arena, "AWS::SQS::Queue");
+        let q_name = lit_str(&mut arena, "orders-queue");
+        let kv_qn = kv(&mut arena, "QueueName", q_name);
+        let q_props = obj(&mut arena, &[kv_qn]);
+        let kv_qt = kv(&mut arena, "Type", q_type);
+        let kv_qp = kv(&mut arena, "Properties", q_props);
+        let q_res = obj(&mut arena, &[kv_qt, kv_qp]);
+
+        let kv_ot = kv(&mut arena, "OrdersTable", t_res);
+        let kv_oq = kv(&mut arena, "OrdersQueue", q_res);
+        let resources = obj(&mut arena, &[kv_ot, kv_oq]);
+        let ver = lit_str(&mut arena, "2010-09-09");
+        let kv_ver = kv(&mut arena, "AWSTemplateFormatVersion", ver);
+        let kv_res = kv(&mut arena, "Resources", resources);
+        let top = obj(&mut arena, &[kv_ver, kv_res]);
+        let kids = arena.push_children(&[top]);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let mut pf = crate::ParsedFile::new("ec2/al2-mutable-private.yaml", "yaml");
+        apply_infra_config_uast(&arena, root, "", "ec2/al2-mutable-private.yaml", &mut pf);
+
+        assert_eq!(
+            pf.nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::CloudResource)
+                .count(),
+            2
+        );
+        assert!(pf
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Table && n.name == "orders"));
+        assert!(pf
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Topic && n.name == "orders-queue"));
+    }
+
+    #[test]
+    fn infra_config_uast_extracts_openapi_endpoints() {
+        let mut arena = UastArena::with_capacity(32);
+        let op_id = lit_str(&mut arena, "getItems");
+        let kv_op = kv(&mut arena, "operationId", op_id);
+        let get_obj = obj(&mut arena, &[kv_op]);
+        let kv_get = kv(&mut arena, "get", get_obj);
+        let path_obj = obj(&mut arena, &[kv_get]);
+        let kv_path = kv(&mut arena, "/lists/{listId}/items", path_obj);
+        let paths = obj(&mut arena, &[kv_path]);
+        let ver = lit_str(&mut arena, "3.0.3");
+        let kv_oa = kv(&mut arena, "openapi", ver);
+        let kv_paths = kv(&mut arena, "paths", paths);
+        let top = obj(&mut arena, &[kv_oa, kv_paths]);
+        let kids = arena.push_children(&[top]);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let mut pf = crate::ParsedFile::new("api/spec.yaml", "yaml");
+        apply_infra_config_uast(&arena, root, "", "api/spec.yaml", &mut pf);
+
+        assert!(pf
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Endpoint && n.name == "GET /lists/{listId}/items"));
+    }
 }

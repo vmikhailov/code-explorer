@@ -46,7 +46,7 @@ pub fn apply_ts_uast_semantics<'a>(
     apply_ts_decorator_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_ts_call_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_cloudflare_default_export(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
-    apply_nextjs_route_handlers(ctx, project_name, &file_id, out, &mut seen_nodes);
+    apply_nextjs_route_handlers(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_jsx_ui_renders(arena, root, ctx, &file_id, out, &mut seen_refs);
 }
 
@@ -476,38 +476,66 @@ fn unwrap_to_object_collection(arena: &UastArena, mut id: NodeId) -> Option<Node
 }
 
 fn apply_nextjs_route_handlers<'a>(
+    arena: &UastArena,
+    root: NodeId,
     ctx: &SemanticFileContext<'a>,
     project_name: &str,
     file_id: &str,
     out: &mut UastExtractOutput<'a>,
     seen_nodes: &mut FxHashSet<String>,
 ) {
-    let Some(route) = extract_nextjs_route_from_path(ctx.file_path) else {
+    let Some((route, is_pages_api)) = extract_nextjs_route_from_path(ctx.file_path) else {
         return;
     };
+    let src = ctx.source;
 
-    let handlers: Vec<(String, String, u32)> = out
-        .parsed
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .filter_map(|n| {
-            let method = match n.name.as_str() {
-                "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS" => {
-                    n.name.as_str()
-                }
-                s if s.eq_ignore_ascii_case("handler") => "API",
-                _ => return None,
-            };
+    // Collect HTTP verb handlers directly from UAST so this works both via `parse_file_via_uast`
+    // AND via `ce-indexer-v2`'s `apply_uast_hook_typed` (where `out.parsed.nodes` only has `File`).
+    let mut handlers: Vec<(Option<String>, String, u32)> = Vec::new();
+    let mut seen_methods: FxHashSet<String> = FxHashSet::default();
+
+    let mut fn_ids_by_name: FxHashMap<&str, &str> = FxHashMap::default();
+    for n in &out.parsed.nodes {
+        if n.kind == NodeKind::Function {
+            fn_ids_by_name.insert(n.name.as_str(), n.id.as_str());
+        }
+    }
+
+    if let Some(doc) = arena.get(root)
+        && let NodePayload::Document { children } = &doc.payload
+    {
+        for &cid in arena.children_of(*children) {
+            collect_nextjs_top_level_handlers(
+                arena,
+                cid,
+                src,
+                ctx.file_path,
+                is_pages_api,
+                &fn_ids_by_name,
+                &mut seen_methods,
+                &mut handlers,
+            );
+        }
+    }
+
+    // Fallback to already-extracted Function nodes in `out.parsed.nodes` (e.g. synthetic tests).
+    for n in &out.parsed.nodes {
+        if n.kind != NodeKind::Function {
+            continue;
+        }
+        let Some(method) = match_nextjs_handler_verb(n.name.as_str(), is_pages_api) else {
+            continue;
+        };
+        if seen_methods.insert(method.to_owned()) {
             let sl = n
                 .prop("start_line")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(1) as u32;
-            Some((n.id.clone(), method.to_owned(), sl))
-        })
-        .collect();
+            handlers.push((Some(n.id.clone()), method.to_owned(), sl));
+        }
+    }
 
-    for (fn_id, http_method, sl) in handlers {
+    for (fn_id_opt, http_method, sl) in handlers {
         let ep_id = ids::endpoint_id(project_name, &http_method, &route);
         if seen_nodes.insert(ep_id.clone()) {
             out.parsed.add_node(
@@ -522,11 +550,140 @@ fn apply_nextjs_route_handlers<'a>(
         }
         out.parsed
             .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
-        out.parsed.add_edge(ExtractedEdge::new(
-            &ep_id,
-            &fn_id,
-            RelationshipKind::Triggers,
-        ));
+        if let Some(fn_id) = fn_id_opt {
+            out.parsed.add_edge(ExtractedEdge::new(
+                &ep_id,
+                &fn_id,
+                RelationshipKind::Triggers,
+            ));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_nextjs_top_level_handlers(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    file_path: &str,
+    is_pages_api: bool,
+    fn_ids_by_name: &FxHashMap<&str, &str>,
+    seen_methods: &mut FxHashSet<String>,
+    handlers: &mut Vec<(Option<String>, String, u32)>,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let (sl, _) = node.span.start_pos_1based();
+    match &node.payload {
+        NodePayload::FunctionDeclaration { name, .. } => {
+            let fn_name = arena.slice_trimmed(*name, src);
+            if let Some(method) = match_nextjs_handler_verb(fn_name, is_pages_api)
+                && seen_methods.insert(method.to_owned())
+            {
+                let fn_id = fn_ids_by_name
+                    .get(fn_name)
+                    .map(|s| (*s).to_owned())
+                    .unwrap_or_else(|| ids::function_id(file_path, fn_name));
+                handlers.push((Some(fn_id), method.to_owned(), sl.max(1)));
+            }
+        }
+        NodePayload::VariableDeclaration { name, .. } => {
+            let vname = arena.slice_trimmed(*name, src);
+            if let Some(method) = match_nextjs_handler_verb(vname, is_pages_api)
+                && seen_methods.insert(method.to_owned())
+            {
+                let fn_id = fn_ids_by_name
+                    .get(vname)
+                    .map(|s| (*s).to_owned())
+                    .unwrap_or_else(|| ids::function_id(file_path, vname));
+                handlers.push((Some(fn_id), method.to_owned(), sl.max(1)));
+            }
+        }
+        NodePayload::ImportDeclaration {
+            modifiers,
+            is_reexport: true,
+            specifiers,
+            ..
+        } => {
+            if is_pages_api
+                && modifiers.contains(SyntaxModifiers::DEFAULT)
+                && seen_methods.insert("API".to_owned())
+            {
+                handlers.push((None, "API".to_owned(), sl.max(1)));
+            }
+            for &sid in arena.children_of(*specifiers) {
+                if let Some(sn) = arena.get(sid) {
+                    match &sn.payload {
+                        NodePayload::FunctionDeclaration { .. }
+                        | NodePayload::VariableDeclaration { .. }
+                        | NodePayload::SyntaxList { .. } => {
+                            collect_nextjs_top_level_handlers(
+                                arena,
+                                sid,
+                                src,
+                                file_path,
+                                is_pages_api,
+                                fn_ids_by_name,
+                                seen_methods,
+                                handlers,
+                            );
+                        }
+                        NodePayload::IdentifierExpression { name, .. } => {
+                            let sname = arena.slice_trimmed(*name, src);
+                            if let Some(method) = match_nextjs_handler_verb(sname, is_pages_api)
+                                && seen_methods.insert(method.to_owned())
+                            {
+                                let fn_id = fn_ids_by_name.get(sname).map(|s| (*s).to_owned());
+                                handlers.push((fn_id, method.to_owned(), sl.max(1)));
+                            }
+                        }
+                        _ => {
+                            let raw = sn.span.slice().as_trimmed(src);
+                            let exported = raw
+                                .rsplit_once(" as ")
+                                .map(|(_, alias)| alias.trim())
+                                .unwrap_or(raw);
+                            if let Some(method) = match_nextjs_handler_verb(exported, is_pages_api)
+                                && seen_methods.insert(method.to_owned())
+                            {
+                                let fn_id = fn_ids_by_name.get(exported).map(|s| (*s).to_owned());
+                                handlers.push((fn_id, method.to_owned(), sl.max(1)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        NodePayload::SyntaxList { items, .. } => {
+            for &item_id in arena.children_of(*items) {
+                collect_nextjs_top_level_handlers(
+                    arena,
+                    item_id,
+                    src,
+                    file_path,
+                    is_pages_api,
+                    fn_ids_by_name,
+                    seen_methods,
+                    handlers,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn match_nextjs_handler_verb(name: &str, is_pages_api: bool) -> Option<&'static str> {
+    match name {
+        "GET" => Some("GET"),
+        "POST" => Some("POST"),
+        "PUT" => Some("PUT"),
+        "DELETE" => Some("DELETE"),
+        "PATCH" => Some("PATCH"),
+        "HEAD" => Some("HEAD"),
+        "OPTIONS" => Some("OPTIONS"),
+        s if is_pages_api && s.eq_ignore_ascii_case("handler") => Some("API"),
+        _ => None,
     }
 }
 
@@ -561,28 +718,46 @@ fn apply_jsx_ui_renders<'a>(
     });
 }
 
-fn extract_nextjs_route_from_path(file_path: &str) -> Option<String> {
+fn extract_nextjs_route_from_path(file_path: &str) -> Option<(String, bool)> {
     let norm = file_path.replace('\\', "/");
+    let norm = norm.trim_start_matches("./");
     let lower = norm.to_ascii_lowercase();
-    if let Some(idx) = lower.find("/app/") {
-        let rest = &norm[idx + 5..];
+
+    let app_rest = if lower.starts_with("app/") {
+        Some(&norm[4..])
+    } else {
+        lower.find("/app/").map(|idx| &norm[idx + 5..])
+    };
+    if let Some(rest) = app_rest {
         let fname = rest.rsplit('/').next().unwrap_or(rest).to_ascii_lowercase();
-        if matches!(fname.as_str(), "route.ts" | "route.tsx" | "route.js" | "route.jsx") {
+        if matches!(
+            fname.as_str(),
+            "route.ts" | "route.tsx" | "route.js" | "route.jsx" | "route.mts" | "route.mjs"
+        ) {
             let dir = rest.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             let segs: Vec<&str> = dir
                 .split('/')
-                .filter(|s| !s.is_empty() && !(s.starts_with('(') && s.ends_with(')')))
+                .filter(|s| {
+                    !s.is_empty()
+                        && !(s.starts_with('(') && s.ends_with(')'))
+                        && !s.starts_with('@')
+                })
                 .collect();
-            return Some(format!("/{}", segs.join("/")));
+            return Some((format!("/{}", segs.join("/")), false));
         }
     }
-    if let Some(idx) = lower.find("/pages/api/") {
-        let rest = &norm[idx + 7..];
+
+    let pages_rest = if lower.starts_with("pages/api/") {
+        Some(&norm[6..])
+    } else {
+        lower.find("/pages/api/").map(|idx| &norm[idx + 7..])
+    };
+    if let Some(rest) = pages_rest {
         let without_ext = rest.rsplit_once('.').map(|(p, _)| p).unwrap_or(rest);
         let cleaned = without_ext
             .strip_suffix("/index")
             .unwrap_or(without_ext);
-        return Some(format!("/{cleaned}"));
+        return Some((format!("/{cleaned}"), true));
     }
     None
 }
@@ -652,4 +827,112 @@ fn to_snake_case(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_uast::{FunctionSyntaxKind, NodeRange, SourceSlice, TextSpan};
+
+    fn slice_for(src: &str, needle: &str) -> SourceSlice {
+        let start = src.find(needle).expect("needle in src");
+        SourceSlice::new(start, start + needle.len())
+    }
+
+    #[test]
+    fn extracts_nextjs_app_router_endpoints_with_route_groups_and_no_leading_slash() {
+        let src = "export async function GET(req) {}\nexport const POST = async (req) => {};\n";
+        let mut arena = UastArena::with_capacity(16);
+
+        let get_fn = arena.alloc(
+            TextSpan {
+                start_byte: 0,
+                end_byte: 33,
+                start_line: 0,
+                start_col: 0,
+                end_line: 0,
+                end_col: 33,
+            },
+            NodePayload::FunctionDeclaration {
+                kind: FunctionSyntaxKind::Function,
+                name: slice_for(src, "GET"),
+                receiver_type: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::ASYNC,
+                annotations: NodeRange::EMPTY,
+                parameters: NodeRange::EMPTY,
+                return_type: None,
+                body: None,
+            },
+        );
+        let post_var = arena.alloc(
+            TextSpan {
+                start_byte: 34,
+                end_byte: 72,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 38,
+            },
+            NodePayload::VariableDeclaration {
+                name: slice_for(src, "POST"),
+                modifiers: SyntaxModifiers::PUBLIC,
+                is_global: true,
+                type_ref: None,
+                initializer: None,
+            },
+        );
+        let kids = arena.push_children(&[get_fn, post_var]);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let rel_path = "app/(ee)/api/ai/chat/[chatId]/route.ts";
+        let mut ctx = SemanticFileContext::new(rel_path, src);
+        ctx.project_name = Some("papermark");
+        let mut out = UastExtractOutput {
+            parsed: crate::ParsedFile::new(rel_path, "typescript"),
+            imports: Vec::new(),
+            semantics: crate::FileSemantics::default(),
+            is_test: false,
+            file_namespace: None,
+            first_top_level_stmt_line: None,
+        };
+
+        apply_ts_uast_semantics(&arena, root, &ctx, &mut out);
+
+        let eps: Vec<&str> = out
+            .parsed
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Endpoint)
+            .map(|n| n.name.as_str())
+            .collect();
+        assert!(
+            eps.contains(&"GET:/api/ai/chat/[chatId]"),
+            "expected GET:/api/ai/chat/[chatId], got {eps:?}"
+        );
+        assert!(
+            eps.contains(&"POST:/api/ai/chat/[chatId]"),
+            "expected POST:/api/ai/chat/[chatId], got {eps:?}"
+        );
+    }
+
+    #[test]
+    fn extract_nextjs_route_handles_app_and_pages_api_variants() {
+        assert_eq!(
+            extract_nextjs_route_from_path("app/api/links/route.ts"),
+            Some(("/api/links".to_owned(), false))
+        );
+        assert_eq!(
+            extract_nextjs_route_from_path("src/app/(marketing)/blog/[slug]/route.tsx"),
+            Some(("/blog/[slug]".to_owned(), false))
+        );
+        assert_eq!(
+            extract_nextjs_route_from_path("app/route.ts"),
+            Some(("/".to_owned(), false))
+        );
+        assert_eq!(
+            extract_nextjs_route_from_path("pages/api/auth/[...nextauth].ts"),
+            Some(("/api/auth/[...nextauth]".to_owned(), true))
+        );
+        assert_eq!(extract_nextjs_route_from_path("app/api/links/page.tsx"), None);
+    }
 }

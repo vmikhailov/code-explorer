@@ -72,7 +72,12 @@ impl FileParser for TypeScriptParser {
             || lower.ends_with(".min.mjs")
             || lower.ends_with(".min.cjs")
             || lower.ends_with(".bundle.js")
+            || lower.ends_with(".bundle.mjs")
+            || lower.ends_with(".bundle.cjs")
             || lower.ends_with(".bundle.min.js")
+            || lower.ends_with("-bundle.js")
+            || lower.ends_with("-bundle.mjs")
+            || lower.ends_with("-bundle.cjs")
             || lower.ends_with(".chunk.js")
             || lower.ends_with(".chunk.mjs")
             || lower.ends_with(".chunk.cjs")
@@ -87,5 +92,25 @@ impl FileParser for TypeScriptParser {
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_ts_to_uast(ctx.file_path, ctx.source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_hyphenated_bundle_js_files_and_keeps_regular_sources() {
+        let p = TypeScriptParser;
+        assert!(p.should_skip_file("public/swagger-ui-bundle.js"));
+        assert!(p.should_skip_file("public/Swagger-UI-Bundle.JS"));
+        assert!(p.should_skip_file("dist/app-bundle.mjs"));
+        assert!(p.should_skip_file("dist/vendor-bundle.cjs"));
+        assert!(p.should_skip_file("dist/app.bundle.js"));
+        assert!(p.should_skip_file("dist/app.min.js"));
+        assert!(p.should_skip_file("static/main.chunk.js"));
+        assert!(!p.should_skip_file("src/bundle.js"));
+        assert!(!p.should_skip_file("src/bundler.ts"));
+        assert!(!p.should_skip_file("src/swagger-ui.js"));
     }
 }

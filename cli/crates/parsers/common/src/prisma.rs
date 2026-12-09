@@ -404,11 +404,26 @@ fn strip_line_comment(s: &str) -> &str {
 
 fn brace_delta(s: &str) -> i32 {
     let mut d = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
     for b in s.bytes() {
-        if b == b'{' {
-            d += 1;
-        } else if b == b'}' {
-            d -= 1;
+        if esc {
+            esc = false;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => d += 1,
+            b'}' => d -= 1,
+            _ => {}
         }
     }
     d
@@ -419,4 +434,44 @@ fn extract_quoted(s: &str) -> Option<&str> {
     let end = s[start + 1..].find('"')?;
     let inner = &s[start + 1..start + 1 + end];
     (!inner.is_empty()).then_some(inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_prisma_datasource_models_and_json_default_braces() {
+        let src = r#"
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id       String @id
+  metadata Json   @default("{}")
+  posts    Post[] @relation("UserPosts")
+  @@map("users")
+}
+
+model Post {
+  id     String @id
+  author User   @relation("UserPosts", fields: [authorId], references: [id])
+  authorId String
+}
+"#;
+        let ctx = ParseContext::new("prisma/schema.prisma", src);
+        let (arena, root) = PrismaParser.parse_to_uast(&ctx).expect("parse prisma");
+        let mut type_names = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::TypeDeclaration { name, .. } = &n.payload
+            {
+                type_names.push(arena.slice_trimmed(*name, src).to_owned());
+            }
+            true
+        });
+        assert_eq!(type_names, vec!["db", "User", "Post"]);
+    }
 }

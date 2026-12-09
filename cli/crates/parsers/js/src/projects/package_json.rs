@@ -247,6 +247,43 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
         }
     }
 
+    if let Some(bin_val) = obj.get("bin") {
+        match bin_val {
+            Value::String(s) => {
+                let target = s.trim();
+                if !target.is_empty() {
+                    let k = arena.intern_str("bin");
+                    let v = arena.intern_str(target);
+                    props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
+                    entries.push(arena.alloc(
+                        doc_span,
+                        NodePayload::FileEntry {
+                            path: v,
+                            kind: FileEntryKind::Source,
+                        },
+                    ));
+                }
+            }
+            Value::Object(map) => {
+                for (bin_name, bin_target) in map {
+                    if let Some(target) = bin_target.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let k = arena.intern_str(&format!("bin:{bin_name}"));
+                        let v = arena.intern_str(target);
+                        props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
+                        entries.push(arena.alloc(
+                            doc_span,
+                            NodePayload::FileEntry {
+                                path: v,
+                                kind: FileEntryKind::Source,
+                            },
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     if let Some(scripts) = obj.get("scripts").and_then(|v| v.as_object()) {
         for (sname, cmd) in scripts {
             if let Some(cmd_str) = cmd.as_str() {
@@ -469,5 +506,51 @@ fn doc_span_for(source: &str) -> TextSpan {
         start_col: 0,
         end_line: source.lines().count().saturating_sub(1) as u32,
         end_col: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emits_bin_main_and_scripts_build_properties() {
+        let src = r#"{
+  "name": "@acme/cli-tool",
+  "main": "dist/index.js",
+  "bin": {
+    "acme": "./bin/acme.js",
+    "acme-dev": "./bin/dev.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "postinstall": "node scripts/setup.js",
+    "test": "vitest"
+  }
+}"#;
+        let ctx = ParseContext::new("packages/cli/package.json", src);
+        let (arena, root) = PackageJsonParser
+            .parse_manifest_to_uast(&ctx)
+            .expect("parse package.json");
+        let mut props = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(node) = arena.get(id)
+                && let NodePayload::BuildProperty { key, value } = &node.payload
+            {
+                props.push((
+                    arena.slice_trimmed(*key, src).to_owned(),
+                    arena.slice_trimmed(*value, src).to_owned(),
+                ));
+            }
+            true
+        });
+        assert!(props.contains(&("main".to_owned(), "dist/index.js".to_owned())));
+        assert!(props.contains(&("bin:acme".to_owned(), "./bin/acme.js".to_owned())));
+        assert!(props.contains(&("bin:acme-dev".to_owned(), "./bin/dev.js".to_owned())));
+        assert!(props.contains(&("script:build".to_owned(), "tsc".to_owned())));
+        assert!(props.contains(&(
+            "script:postinstall".to_owned(),
+            "node scripts/setup.js".to_owned()
+        )));
     }
 }

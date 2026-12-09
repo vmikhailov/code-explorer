@@ -3,9 +3,11 @@
 
 use std::sync::LazyLock;
 
+use ce_ontology::RelationshipKind;
+
 use crate::{
-    DataStoreRule, DeclarativeExtension, ExtensionRegistry, HttpRouteRule, MessagingRule,
-    OutboundHttpRule, SqlSinkRule,
+    BaseTypeRule, BaseTypeTarget, DataStoreRule, DeclarativeExtension, DecoratorAction,
+    DecoratorRule, ExtensionRegistry, HttpRouteRule, MessagingRule, OutboundHttpRule, SqlSinkRule,
 };
 
 static PHP_EXTENSIONS: LazyLock<ExtensionRegistry> = LazyLock::new(build_php_extensions);
@@ -176,7 +178,7 @@ fn build_php_extensions() -> ExtensionRegistry {
             }],
             ..DeclarativeExtension::EMPTY
         },
-        // 7. Doctrine ORM & DBAL
+        // 7. Doctrine ORM & DBAL (entities, tables, query builder, DBAL SQL)
         DeclarativeExtension {
             id: "doctrine-orm-dbal",
             name: "Doctrine ORM & DBAL",
@@ -212,13 +214,54 @@ fn build_php_extensions() -> ExtensionRegistry {
                 db_engine: "sql",
                 require_sql_text: true,
             }],
+            base_type_rules: &[BaseTypeRule {
+                base_names: &[
+                    "Model",
+                    "Illuminate\\Database\\Eloquent\\Model",
+                    "Authenticatable",
+                    "Illuminate\\Foundation\\Auth\\User",
+                    "Pivot",
+                    "Zend_Db_Table",
+                ],
+                target: BaseTypeTarget::EntityTable {
+                    use_first_generic_arg: false,
+                    rel_kind: RelationshipKind::PersistedIn,
+                },
+                require_import: false,
+            }],
+            decorator_rules: &[
+                DecoratorRule {
+                    names: &[
+                        "ORM\\Table",
+                        "Doctrine\\ORM\\Mapping\\Table",
+                        "Table",
+                    ],
+                    is_type_level: true,
+                    action: DecoratorAction::EntityTable {
+                        arg_names: &["name", "value"],
+                    },
+                    require_import: false,
+                },
+                DecoratorRule {
+                    names: &[
+                        "ORM\\Entity",
+                        "Doctrine\\ORM\\Mapping\\Entity",
+                        "Entity",
+                    ],
+                    is_type_level: true,
+                    action: DecoratorAction::EntityTable {
+                        arg_names: &["table"],
+                    },
+                    require_import: false,
+                },
+            ],
             ..DeclarativeExtension::EMPTY
         },
-        // 8. Symfony HTTP Client & Messenger
+        // 8. Symfony Routing, HTTP Client & Messenger
         DeclarativeExtension {
             id: "symfony-http-messenger",
-            name: "Symfony HTTP Client & Messenger",
-            supported_patterns: &["symfony/http-client*", "symfony/messenger*", "symfony\\component\\messenger*", "symfony\\contracts\\httpclient*"],
+            name: "Symfony Routing, HTTP Client & Messenger",
+            supported_patterns: &["symfony/http-client*", "symfony/messenger*", "symfony/routing*", "symfony\\component\\messenger*", "symfony\\contracts\\httpclient*"],
             is_built_in: true,
             messaging_rules: &[MessagingRule {
                 broker: "symfony-messenger",
@@ -234,6 +277,39 @@ fn build_php_extensions() -> ExtensionRegistry {
                 url_arg_index: 1,
                 service_label: "symfony-http",
             }],
+            decorator_rules: &[
+                DecoratorRule {
+                    names: &[
+                        "Route",
+                        "Symfony\\Component\\Routing\\Annotation\\Route",
+                        "Symfony\\Component\\Routing\\Attribute\\Route",
+                    ],
+                    is_type_level: true,
+                    action: DecoratorAction::RoutePrefix {
+                        strip_type_suffix: "Controller",
+                        type_token: "",
+                    },
+                    require_import: false,
+                },
+                DecoratorRule {
+                    names: &[
+                        "Route",
+                        "Symfony\\Component\\Routing\\Annotation\\Route",
+                        "Symfony\\Component\\Routing\\Attribute\\Route",
+                    ],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "ANY",
+                        protocol: "REST",
+                        framework: "symfony",
+                        arg_names: &["path", "value"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: false,
+                },
+            ],
             ..DeclarativeExtension::EMPTY
         },
         // 9. PHPUnit & Pest

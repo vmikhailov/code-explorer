@@ -93,6 +93,11 @@ pub fn is_live_uast_hook_parser(id: ParserId) -> bool {
             | "scala"
             | "clojure"
             | "kotlin"
+            | "php"
+            | "typescript"
+            | "javascript"
+            | "python"
+            | "csharp"
             | "json"
             | "xml"
             | "yaml"
@@ -155,6 +160,7 @@ pub fn apply_config_uast_typed(
     crate::dotnet::configs::apply_dotnet_config_uast(arena, root, source, file_path, &mut pf);
     crate::js::configs::apply_js_config_uast(arena, root, source, file_path, &mut pf);
     crate::jvm::configs::apply_jvm_config_uast(arena, root, source, file_path, &mut pf);
+    crate::infra::infra_hooks::apply_infra_config_uast(arena, root, source, file_path, &mut pf);
     convert_parsed_file_delta(pf, 0, 0, 0)
 }
 

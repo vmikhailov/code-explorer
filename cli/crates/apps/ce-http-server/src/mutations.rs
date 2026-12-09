@@ -3,11 +3,11 @@
 use crate::evidence::strip_ui_prefix;
 use crate::routes::{ServerContext, handle_gates_check_json, list_gates_json};
 use ce_gates::{
-    FileGateRepository, GateCategory, GateExecutionEngine, GateFilter, GateRatchetSettings,
-    GateSeverity, InvariantDimension, InvariantScope, SemanticGate,
+    FileGateRepository, GateCategory, GateCheckStatus, GateExecutionEngine, GateFilter,
+    GateRatchetSettings, GateSeverity, GateThresholdSettings, InvariantDimension, InvariantScope,
+    SemanticGate,
 };
 use ce_indexer_v2::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
-use ce_parser_sdk::ParserRegistry;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -31,7 +31,7 @@ ratchet:
 "#;
 
 /// Saves a gate YAML definition via `FileGateRepository`, returning `SaveGateResponseDto`.
-pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, String> {
+pub fn save_gate_yaml(ctx: &ServerContext, body: &Value) -> Result<Value, String> {
     let gate_obj = body.get("gate").unwrap_or(body);
     let gate_id = gate_obj
         .get("id")
@@ -48,6 +48,16 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Missing 'gate.query' field.".to_owned())?;
+
+    let thresholds = gate_obj.get("thresholds").and_then(|t| {
+        let warning = t.get("warning").and_then(Value::as_i64).map(|n| n as i32);
+        let error = t.get("error").and_then(Value::as_i64).map(|n| n as i32);
+        if warning.is_some() || error.is_some() {
+            Some(GateThresholdSettings { warning, error })
+        } else {
+            None
+        }
+    });
 
     let gate = SemanticGate {
         id: gate_id.to_owned(),
@@ -101,7 +111,7 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
             .get("target")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        thresholds: None,
+        thresholds,
         query: query.to_owned(),
         ratchet: GateRatchetSettings {
             enabled: gate_obj
@@ -125,19 +135,13 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
         .get("targetPath")
         .and_then(Value::as_str)
         .map(Path::new);
-    let repo = FileGateRepository::new(workspace_root);
+    let repo = FileGateRepository::new(&ctx.workspace_root);
     let rel_path = repo
         .save_gate(&gate, target_path)
         .map_err(|e| e.to_string())?;
-    let ctx = ServerContext {
-        workspace_root: workspace_root.to_path_buf(),
-        db_path: None,
-        version: String::new(),
-        parsers: std::sync::Arc::new(ParserRegistry::new()),
-    };
-    let suite = handle_gates_check_json(&ctx, None, true, 100)
-        .unwrap_or_else(|_| list_gates_json(&ctx));
-    let saved_gate_item = suite
+    let suite =
+        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+    let mut saved_gate_item = suite
         .get("gates")
         .and_then(Value::as_array)
         .and_then(|arr| {
@@ -150,6 +154,9 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
                 .cloned()
         })
         .unwrap_or_else(|| gate_obj.clone());
+    if let Some(obj) = saved_gate_item.as_object_mut() {
+        obj.insert("source".to_owned(), json!(rel_path));
+    }
 
     Ok(json!({
         "success": true,
@@ -161,7 +168,17 @@ pub fn save_gate_yaml(workspace_root: &Path, body: &Value) -> Result<Value, Stri
 }
 
 /// Evaluates gates and writes updated canonical `GateBaseline` JSON files via `FileGateRepository`.
+/// Backward-compatible 2-arg entrypoint used by `ce-cli` (updates all ratchet-enabled gates when `gate_id` is `None`).
 pub fn ratchet_gates(ctx: &ServerContext, gate_id: Option<&str>) -> Result<Value, String> {
+    ratchet_gates_with_all(ctx, gate_id, true)
+}
+
+/// Evaluates gates and writes updated canonical `GateBaseline` JSON files, honoring `update_all` per C# protocol.
+pub fn ratchet_gates_with_all(
+    ctx: &ServerContext,
+    gate_id: Option<&str>,
+    update_all: bool,
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
     let engine = GateExecutionEngine::new(&store, &ctx.workspace_root);
 
@@ -178,11 +195,19 @@ pub fn ratchet_gates(ctx: &ServerContext, gate_id: Option<&str>) -> Result<Value
             .results
     };
 
+    let explicit_gate = gate_id.is_some_and(|s| !s.trim().is_empty());
     let mut updated_count = 0usize;
     for res in results {
-        if !res.gate.ratchet.enabled {
+        if res.status == GateCheckStatus::Error || !res.gate.ratchet.enabled {
             continue;
         }
+        let can_ratchet_down = res.baseline_count > res.violations.len();
+        let should_update =
+            explicit_gate || update_all || can_ratchet_down || !res.new_violations.is_empty();
+        if !should_update {
+            continue;
+        }
+
         let mut current_violations =
             Vec::with_capacity(res.new_violations.len() + res.tolerated_violations.len());
         current_violations.extend(res.tolerated_violations.iter().cloned());
@@ -313,12 +338,34 @@ pub fn mutate_domains_config(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Domain 'name' is required.".to_owned())?;
+            let reassign_to = payload
+                .get("reassignTo")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             if let Some(arr) = obj.get_mut("domains").and_then(Value::as_array_mut) {
                 arr.retain(|d| {
                     !d.get("name")
                         .and_then(Value::as_str)
                         .is_some_and(|n| n.eq_ignore_ascii_case(name))
                 });
+            }
+            if let Some(ov_map) = obj.get_mut("overrides").and_then(Value::as_object_mut) {
+                if let Some(target_dom) = reassign_to {
+                    for val in ov_map.values_mut() {
+                        if val
+                            .as_str()
+                            .is_some_and(|d| d.eq_ignore_ascii_case(name))
+                        {
+                            *val = Value::String(target_dom.to_owned());
+                        }
+                    }
+                } else {
+                    ov_map.retain(|_, val| {
+                        !val.as_str()
+                            .is_some_and(|d| d.eq_ignore_ascii_case(name))
+                    });
+                }
             }
             format!("Domain '{name}' removed.")
         }
@@ -341,11 +388,14 @@ pub fn mutate_domains_config(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
+            if !remove && domain.is_empty() {
+                return Err("'domain' is required when setting override.".to_owned());
+            }
             let overrides = obj
                 .entry("overrides")
                 .or_insert_with(|| Value::Object(Map::new()));
             if let Some(map) = overrides.as_object_mut() {
-                if remove || domain.is_empty() {
+                if remove {
                     map.remove(raw_svc);
                     map.remove(&clean_svc);
                     map.remove(&clean_svc.to_ascii_lowercase());

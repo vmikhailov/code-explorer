@@ -326,8 +326,24 @@ pub fn build_system_context_or_tiers_json(
     include_libs: bool,
     is_c1: bool,
 ) -> Result<Value, String> {
+    build_system_context_or_tiers_json_with_opts(ctx, include_libs, false, is_c1)
+}
+
+/// Builds `SystemContext` (`is_c1 = true`) or `Tiers` (`is_c1 = false`) `GraphDataDto` JSON with `shared_databases_only`.
+pub fn build_system_context_or_tiers_json_with_opts(
+    ctx: &ServerContext,
+    include_libs: bool,
+    shared_databases_only: bool,
+    is_c1: bool,
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
-    let mut graph = build_base_architecture_topology(&store, &ctx.workspace_root, include_libs, true, false)?;
+    let mut graph = build_base_architecture_topology(
+        &store,
+        &ctx.workspace_root,
+        include_libs,
+        true,
+        shared_databases_only,
+    )?;
     if is_c1 {
         graph.metadata.insert("view".into(), "SystemContext".into());
         graph.metadata.insert("level".into(), "C1".into());

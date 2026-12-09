@@ -434,8 +434,10 @@ pub fn looks_like_sql(raw: &str) -> bool {
 /// Normalizes template interpolation placeholders matching `NestedSqlParser.CleanQueryText`:
 /// - `foo_${suffix}` -> `foo_*`
 /// - `${IDENT}` -> `IDENT`
+/// - dbt `{{ ref('model') }}` -> `model`, `{{ ref('pkg', 'model') }}` -> `pkg.model`
+/// - dbt `{{ source('schema', 'table') }}` -> `schema.table`
 pub fn preprocess_template_sql(sql: &str) -> std::borrow::Cow<'_, str> {
-    if !sql.contains("${") {
+    if !sql.contains("${") && !sql.contains("{{") {
         return std::borrow::Cow::Borrowed(sql);
     }
     let mut out = String::with_capacity(sql.len());
@@ -459,11 +461,51 @@ pub fn preprocess_template_sql(sql: &str) -> std::borrow::Cow<'_, str> {
             i += 2 + rel_close + 1;
             continue;
         }
+        if i + 1 < bytes.len()
+            && bytes[i] == b'{'
+            && bytes[i + 1] == b'{'
+            && let Some(rel_close) = sql[i + 2..].find("}}")
+        {
+            let inner = sql[i + 2..i + 2 + rel_close].trim();
+            if let Some(resolved) = resolve_dbt_template_expr(inner) {
+                out.push_str(&resolved);
+                i += 2 + rel_close + 2;
+                continue;
+            }
+        }
         let ch = sql[i..].chars().next().unwrap_or(' ');
         out.push(ch);
         i += ch.len_utf8();
     }
     std::borrow::Cow::Owned(out)
+}
+
+fn resolve_dbt_template_expr(inner: &str) -> Option<String> {
+    let trimmed = inner.trim_matches('-').trim();
+    let (fn_name, rest) = trimmed.split_once('(')?;
+    let fn_name = fn_name.trim();
+    if !fn_name.eq_ignore_ascii_case("ref") && !fn_name.eq_ignore_ascii_case("source") {
+        return None;
+    }
+    let arg_body = rest.rsplit_once(')')?.0;
+    let mut args = Vec::new();
+    for part in arg_body.split(',') {
+        let p = part.trim();
+        let unquoted = p
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .or_else(|| p.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(u) = unquoted {
+            args.push(u);
+        }
+    }
+    match args.as_slice() {
+        [single] => Some((*single).to_owned()),
+        [first, second, ..] => Some(format!("{first}.{second}")),
+        _ => None,
+    }
 }
 
 /// Classifies a SQL statement into a canonical query display name matching C# (`SELECT Query`, etc.).
@@ -1160,5 +1202,46 @@ alter table article_favorite add column created_at timestamptz;
         assert!(escaped_ops
             .iter()
             .any(|op| op.table_name == "user" && op.rel_kind == RelationshipKind::WritesTo));
+    }
+
+    #[test]
+    fn skips_dbt_jinja_comments_and_extracts_ref_and_source_tables() {
+        let dbt_sql = r#"
+with source as (
+    {#-
+    Normally we would select from the table here, but we are using seeds to load
+    our data in this project
+    #}
+    select * from {{ ref('raw_customers') }}
+    join {{ source('jaffle_shop', 'orders') }} on 1 = 1
+)
+select * from source
+"#;
+        let ops = extract_sql_table_ops(dbt_sql);
+        assert!(
+            !ops.iter().any(|op| op.table_name.eq_ignore_ascii_case("the")),
+            "Jinja comment leaked false table: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| op.table_name == "raw_customers" && op.rel_kind == RelationshipKind::ReadsFrom),
+            "missing dbt ref table `raw_customers`: {ops:?}"
+        );
+        assert!(
+            ops.iter().any(|op| {
+                op.schema.as_deref() == Some("jaffle_shop")
+                    && op.table_name == "orders"
+                    && op.rel_kind == RelationshipKind::ReadsFrom
+            }),
+            "missing dbt source table `jaffle_shop.orders`: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn insert_string_literals_with_from_phrase_never_emit_false_tables() {
+        let sql = r#"INSERT INTO "Track" ("Name", "Composer") VALUES (N'From Here To Eternity', N'Jerry Cantrell; Tony Rombola'), (N'From The Inside', N'Linkin Park')"#;
+        let ops = extract_sql_table_ops(sql);
+        assert_eq!(ops.len(), 1, "expected only Track table, got {ops:?}");
+        assert_eq!(ops[0].table_name, "Track");
+        assert_eq!(ops[0].rel_kind, RelationshipKind::WritesTo);
     }
 }

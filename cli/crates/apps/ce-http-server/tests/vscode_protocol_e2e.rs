@@ -171,11 +171,11 @@ impl WsTestClient {
         Self { stream }
     }
 
-    /// Sends a client-masked RFC 6455 frame (supports 7-bit, 16-bit, and 64-bit extended lengths).
-    fn send_masked_frame(&mut self, opcode: u8, payload: &[u8]) {
+    /// Sends a client-masked RFC 6455 frame with explicit FIN bit.
+    fn send_masked_frame_fin(&mut self, fin: bool, opcode: u8, payload: &[u8]) {
         let mask_key: [u8; 4] = [0x37, 0xFA, 0x21, 0x3D];
         let mut frame = Vec::with_capacity(14 + payload.len());
-        frame.push(0x80 | (opcode & 0x0F));
+        frame.push((if fin { 0x80 } else { 0x00 }) | (opcode & 0x0F));
         let len = payload.len();
         if len <= 125 {
             frame.push(0x80 | (len as u8));
@@ -192,6 +192,11 @@ impl WsTestClient {
         }
         self.stream.write_all(&frame).expect("write masked WS frame");
         self.stream.flush().expect("flush masked WS frame");
+    }
+
+    /// Sends a client-masked RFC 6455 frame (supports 7-bit, 16-bit, and 64-bit extended lengths).
+    fn send_masked_frame(&mut self, opcode: u8, payload: &[u8]) {
+        self.send_masked_frame_fin(true, opcode, payload);
     }
 
     fn read_frame(&mut self) -> (u8, Vec<u8>) {
@@ -496,9 +501,33 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     let dom_del = client.request(
         "DELETE_DOMAIN_REQUEST",
         "req_dom_del",
-        json!({ "name": "Commerce" }),
+        json!({ "name": "Commerce", "reassignTo": "Sales" }),
     );
     assert_eq!(dom_del["type"], "DOMAIN_MUTATION_RESPONSE");
+    let dom_after_reassign = client.request("GET_DOMAINS_REQUEST", "req_dom_after", json!({}));
+    assert_eq!(
+        dom_after_reassign["payload"]["overrides"]["Orders.Api"],
+        "Sales",
+        "DELETE_DOMAIN with reassignTo must remap existing overrides"
+    );
+
+    // SET_DOMAIN_OVERRIDE with removeOverride=false and empty domain must return ERROR_RESPONSE.
+    let dom_bad = client.request(
+        "SET_DOMAIN_OVERRIDE_REQUEST",
+        "req_dom_bad",
+        json!({ "serviceName": "Orders.Api", "domain": "", "removeOverride": false }),
+    );
+    assert_eq!(dom_bad["type"], "ERROR_RESPONSE");
+    assert_eq!(dom_bad["payload"]["code"], "INVALID_REQUEST");
+
+    // Clean up override via removeOverride=true.
+    let dom_rm = client.request(
+        "SET_DOMAIN_OVERRIDE_REQUEST",
+        "req_dom_rm",
+        json!({ "serviceName": "Orders.Api", "removeOverride": true }),
+    );
+    assert_eq!(dom_rm["type"], "DOMAIN_MUTATION_RESPONSE");
+    assert_eq!(dom_rm["payload"]["success"], true);
 
     // 2g. Full SIG Gates lifecycle over WebSocket (`GateStateManager` + `GateEditorView`).
     let gates_pre = client.request("GET_GATES_REQUEST", "req_gates_pre", json!({}));
@@ -513,7 +542,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     assert!(init_res["payload"]["updatedGatesCount"].as_u64().unwrap_or(0) >= 55);
     assert!(ws.path().join(".codeexplorer/gates/example-gate.yaml.example").is_file());
 
-    // Save custom gate (> 126 bytes payload to exercise 16-bit extended masked WS frame).
+    // Save custom gate with thresholds (> 126 bytes payload to exercise 16-bit extended masked WS frame).
     let custom_gate_req = json!({
         "gate": {
             "id": "SIG-CUSTOM-E2E-001",
@@ -525,25 +554,47 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
             "severity": "Error",
             "description": "Flags CreateOrder for ratchet E2E testing.",
             "message": "Found audited method {fn.name}",
+            "thresholds": { "warning": 1, "error": 1 },
             "query": "MATCH (fn:Function) WHERE fn.name CONTAINS 'CreateOrder' RETURN fn"
         }
     });
     let save_res = client.request("SAVE_GATE_REQUEST", "req_gate_save", custom_gate_req);
     assert_eq!(save_res["type"], "SAVE_GATE_RESPONSE");
     assert_eq!(save_res["payload"]["success"], true);
+    assert_eq!(save_res["payload"]["gate"]["thresholds"]["warning"], 1);
+    assert_eq!(save_res["payload"]["gate"]["thresholds"]["error"], 1);
 
     let test_res = client.request(
         "TEST_GATE_REQUEST",
         "req_gate_test",
         json!({
             "gateId": "SIG-CUSTOM-E2E-001",
-            "query": "MATCH (fn:Function) WHERE fn.name CONTAINS 'CreateOrder' RETURN fn",
+            "query": "MATCH (fn:Function) WHERE fn.name CONTAINS $needle RETURN fn",
+            "parameters": { "needle": "CreateOrder" },
             "message": "Matched {fn.name}"
         }),
     );
     assert_eq!(test_res["type"], "TEST_GATE_RESPONSE");
     assert_eq!(test_res["payload"]["success"], true);
     assert!(test_res["payload"]["violationsCount"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(test_res["payload"]["missingColumns"].as_array().map(Vec::len), Some(0));
+
+    // Scalar projection missing required violation columns should populate `missingColumns`.
+    let test_missing_cols = client.request(
+        "TEST_GATE_REQUEST",
+        "req_gate_test_missing",
+        json!({
+            "query": "MATCH (fn:Function) RETURN fn.name AS symbol LIMIT 1"
+        }),
+    );
+    assert_eq!(test_missing_cols["type"], "TEST_GATE_RESPONSE");
+    let missing_arr = test_missing_cols["payload"]["missingColumns"]
+        .as_array()
+        .expect("missingColumns array");
+    assert!(
+        missing_arr.iter().any(|v| v == "file") && missing_arr.iter().any(|v| v == "line"),
+        "Expected missingColumns to flag file/line, got: {test_missing_cols}"
+    );
 
     let eval_before = client.request(
         "EVALUATE_GATES_REQUEST",
@@ -572,6 +623,28 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     assert!(eval_after["payload"]["toleratedViolationsCount"].as_u64().unwrap_or(0) >= 1);
 
     // 2h. Remaining WebSocket query/analysis message types from `proto/types.ts`.
+    // Test parameterized Cypher + RFC 6455 fragmented frame reassembly (FIN=0 + continuation 0x0).
+    let frag_msg = json!({
+        "type": "EXECUTE_CYPHER_REQUEST",
+        "requestId": "req_cypher_frag",
+        "payload": {
+            "query": "MATCH (p:Project) WHERE p.name CONTAINS $prefix RETURN p.name AS name ORDER BY name",
+            "parameters": { "prefix": "Orders" }
+        }
+    })
+    .to_string();
+    let mid = frag_msg.len() / 2;
+    client.send_masked_frame_fin(false, 0x1, &frag_msg.as_bytes()[..mid]);
+    client.send_masked_frame_fin(true, 0x0, &frag_msg.as_bytes()[mid..]);
+    let cypher_frag = client.recv_json();
+    assert_eq!(cypher_frag["requestId"], "req_cypher_frag");
+    assert_eq!(cypher_frag["type"], "QUERY_RESPONSE");
+    let frag_rows: Value = serde_json::from_str(
+        cypher_frag["payload"]["rawJson"].as_str().expect("rawJson"),
+    )
+    .expect("valid rawJson");
+    assert_eq!(frag_rows.as_array().map(Vec::len), Some(1));
+
     let cypher_res = client.request(
         "EXECUTE_CYPHER_REQUEST",
         "req_cypher",
@@ -590,9 +663,20 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     assert_eq!(layers_ws["type"], "GET_ONTOLOGY_LAYERS_RESPONSE");
     assert_eq!(layers_ws["payload"]["layers"].as_array().map(Vec::len), Some(5));
 
-    let upg_ws = client.request("UPGRADE_SCHEMA_REQUEST", "req_upg", json!({}));
-    assert_eq!(upg_ws["type"], "QUERY_RESPONSE");
-    assert!(upg_ws["payload"]["rawJson"].as_str().is_some());
+    // UPGRADE_SCHEMA_REQUEST must emit QUERY_RESPONSE + SCAN_PROGRESS_EVENT (Starting -> Completed)
+    // so App.tsx clears `isScanning` instead of hanging indefinitely.
+    client.send_json("UPGRADE_SCHEMA_REQUEST", "req_upg", json!({}));
+    let upg_ack = client.recv_json();
+    assert_eq!(upg_ack["requestId"], "req_upg");
+    assert_eq!(upg_ack["type"], "QUERY_RESPONSE");
+    assert!(upg_ack["payload"]["rawJson"].as_str().is_some());
+    let upg_start = client.recv_json();
+    assert_eq!(upg_start["type"], "SCAN_PROGRESS_EVENT");
+    assert_eq!(upg_start["payload"]["phase"], "Starting");
+    let upg_done = client.recv_json();
+    assert_eq!(upg_done["type"], "SCAN_PROGRESS_EVENT");
+    assert_eq!(upg_done["payload"]["phase"], "Completed");
+    assert_eq!(upg_done["payload"]["percentage"], 100);
 
     for (msg_type, payload) in [
         ("GET_ARCHITECTURE_REQUEST", json!({ "includeLibraries": true })),
@@ -603,6 +687,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
         ),
         ("GET_IMPACT_REQUEST", json!({ "symbolName": "ValidatePayment" })),
         ("GET_SYMBOL_NEIGHBORHOOD_REQUEST", json!({ "symbolName": "OrdersController" })),
+        ("GET_SYMBOL_NEIGHBORHOOD", json!({ "symbolName": "OrdersController" })),
     ] {
         let r = client.request(msg_type, msg_type, payload);
         assert_eq!(r["type"], "QUERY_RESPONSE", "Failed WS {msg_type}: {r}");
@@ -630,14 +715,23 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
         "/api/projects",
         "/api/nodes?limit=25",
         "/api/nodes?kind=Function&limit=10",
+        "/api/nodes?kind=Layer1&limit=10",
+        "/api/nodes?kind=Layer2&limit=10",
+        "/api/nodes?kind=Layer3&limit=10",
+        "/api/nodes?kind=Layer4&limit=10",
+        "/api/nodes?kind=CALLS&limit=10",
         "/api/nodes/usages?id=ValidatePayment",
         "/api/view?view=c2&includeLibraries=true",
+        "/api/view?view=tiers",
+        "/api/view?view=clusters&sharedDatabasesOnly=false",
+        "/api/view?view=project-map&scope=Orders.Api",
+        "/api/view?view=project-dependencies&scope=Orders.Api&includeLibraries=true",
         "/api/view?view=component&project=Orders",
         "/api/architecture?project=Orders.Api",
         "/api/domain/architecture",
         "/api/architecture/edge-evidence?sourceIds=Orders.Api&targetIds=Billing.Core",
-        "/api/architecture/node-evidence?ids=Orders.Api",
-        "/api/database/evidence?id=orders",
+        "/api/architecture/node-evidence?ids=Orders.Api&ids=Billing.Core&kind=Service",
+        "/api/database/evidence?id=orders&service=Orders.Api",
         "/api/dependencies?project=Orders.Api&type=all",
         "/api/trace/flow?from=CreateOrder&to=ValidatePayment&maxDepth=4",
         "/api/context?query=validate+order+payment",
@@ -646,7 +740,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
         "/api/ontology/layers",
         "/api/ontology/services",
         "/api/ontology/services/Orders.Api",
-        "/api/contracts/Orders.Api",
+        "/api/contracts/Orders.Api?direction=all",
         "/api/clusters",
         "/api/catalog/databases",
         "/api/catalog/entrypoints",
@@ -655,6 +749,66 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     ] {
         let (status, body) = http_json(port, "GET", path, None);
         assert_eq!(status, 200, "GET {path} failed with {status}: {body}");
+    }
+
+    // Verify specific VS Code Extension DTO field contracts on key REST endpoints.
+    let (_, layer3_nodes) = http_json(port, "GET", "/api/nodes?kind=Layer3&limit=25", None);
+    assert_eq!(layer3_nodes["kind"], "Layer3");
+    assert!(
+        layer3_nodes["total"].as_u64().unwrap_or(0) >= 2,
+        "Expected Layer3 nodes (Types/Functions) from scanned workspace: {layer3_nodes}"
+    );
+    let (_, calls_nodes) = http_json(port, "GET", "/api/nodes?kind=CALLS&limit=10", None);
+    assert_eq!(calls_nodes["kind"], "CALLS");
+    assert!(calls_nodes["nodes"].is_array());
+
+    // Multi-ID node-evidence must aggregate evidence from all member IDs (grouped nodes).
+    let (_, multi_node_ev) = http_json(
+        port,
+        "GET",
+        "/api/architecture/node-evidence?ids=Orders.Api&ids=Billing.Core",
+        None,
+    );
+    let multi_items = multi_node_ev["items"].as_array().expect("items array");
+    assert!(
+        multi_items.iter().any(|i| i["serviceName"] == "orders.api")
+            && multi_items.iter().any(|i| i["serviceName"] == "billing.core"),
+        "Expected multi-ID node-evidence to cover both Orders.Api and Billing.Core: {multi_node_ev}"
+    );
+
+    // Database evidence must preserve `serviceId` and `warnings` per proto/types.ts.
+    let (_, db_ev) = http_json(
+        port,
+        "GET",
+        "/api/database/evidence?id=orders&service=Orders.Api",
+        None,
+    );
+    assert_eq!(db_ev["serviceId"], "Orders.Api");
+    assert!(db_ev["warnings"].is_array());
+
+    // Service contracts endpoint must return ServiceContractDto shape.
+    let (_, contract_dto) = http_json(port, "GET", "/api/contracts/Orders.Api?direction=all", None);
+    assert!(contract_dto["ingressEndpoints"].is_array());
+    assert!(contract_dto["outboundServiceCalls"].is_array());
+    assert!(contract_dto["databases"].is_array());
+    assert!(contract_dto["publishedTopics"].is_array());
+    assert!(contract_dto["subscribedTopics"].is_array());
+    assert!(contract_dto["externalServices"].is_array());
+
+    // Service capabilities endpoint must include `framework` and endpoint `line` / `details`.
+    let (_, svc_caps) = http_json(port, "GET", "/api/ontology/services/Orders.Api", None);
+    assert!(svc_caps.get("framework").is_some());
+    assert!(svc_caps["groups"].is_array());
+
+    // Missing required query parameters on evidence endpoints must yield HTTP 400 matching C#.
+    for bad_path in [
+        "/api/nodes/usages",
+        "/api/architecture/edge-evidence?sourceIds=Orders.Api",
+        "/api/architecture/node-evidence",
+        "/api/database/evidence",
+    ] {
+        let (st_bad, _) = http_call(port, "GET", bad_path, None);
+        assert_eq!(st_bad, 400, "Expected 400 Bad Request on {bad_path}, got {st_bad}");
     }
 
     // Plain-text Mermaid diagram export (`/api/diagram?type=...&format=mermaid`).

@@ -243,6 +243,16 @@ pub fn tokenize_sql(sql: &str) -> Vec<SqlToken<'_>> {
             continue;
         }
 
+        // Jinja / dbt block comment `{# ... #}` (including `{#- ... -#}`)
+        if b == b'{' && i + 1 < len && bytes[i + 1] == b'#' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'#' && bytes[i + 1] == b'}') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+
         // BigQuery triple-quoted string literal `"""..."""` or `'''...'''`
         if (b == b'"' || b == b'\'') && i + 2 < len && bytes[i + 1] == b && bytes[i + 2] == b {
             let start = i;
