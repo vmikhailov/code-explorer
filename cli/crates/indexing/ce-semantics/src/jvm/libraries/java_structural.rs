@@ -25,9 +25,9 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     },
                     require_import: false,
                 },
-                // Method-level REST routes (Spring MVC, Micronaut, JAX-RS)
+                // Method-level REST routes (Spring MVC, Micronaut; JAX-RS handled in jvm::hooks)
                 DecoratorRule {
-                    names: &["GetMapping", "Get", "GET"],
+                    names: &["GetMapping", "Get"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "GET",
@@ -41,7 +41,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PostMapping", "Post", "POST"],
+                    names: &["PostMapping", "Post"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "POST",
@@ -55,7 +55,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PutMapping", "Put", "PUT"],
+                    names: &["PutMapping", "Put"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "PUT",
@@ -69,7 +69,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["DeleteMapping", "Delete", "DELETE"],
+                    names: &["DeleteMapping", "Delete"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "DELETE",
@@ -83,7 +83,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PatchMapping", "Patch", "PATCH"],
+                    names: &["PatchMapping", "Patch"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "PATCH",
@@ -97,7 +97,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["HEAD", "Head"],
+                    names: &["Head"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "HEAD",
@@ -111,7 +111,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["OPTIONS", "Options"],
+                    names: &["Options"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "OPTIONS",
@@ -146,8 +146,22 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                         http_method: "WS",
                         protocol: "WS",
                         framework: "java-ws",
-                        arg_names: &["value", "uri"],
+                        arg_names: &["value", "uri", "path"],
                         join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: false,
+                },
+                DecoratorRule {
+                    names: &["ServerEndpoint", "ServerWebSocket", "WebSocket"],
+                    is_type_level: true,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "WS",
+                        protocol: "WS",
+                        framework: "java-ws",
+                        arg_names: &["value", "uri", "path"],
+                        join_with_class_prefix: false,
                         fallback_to_target_name: false,
                         leading_slash_for_fallback: false,
                     },
@@ -427,18 +441,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["EventListener", "TransactionalEventListener"],
-                    is_type_level: false,
-                    action: DecoratorAction::MessagingTopic {
-                        broker: "spring",
-                        arg_names: &["value", "classes"],
-                        default_topic: "spring-event",
-                        is_publish: false,
-                        emit_entrypoint: false,
-                    },
-                    require_import: false,
-                },
-                DecoratorRule {
                     names: &["JobWorker", "ZeebeWorker"],
                     is_type_level: false,
                     action: DecoratorAction::MessagingTopic {
@@ -497,7 +499,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 DecoratorRule {
                     names: &[
                         "GrpcClient",
-                        "DubboReference",
                         "WebServiceRef",
                         "GetExchange",
                         "PostExchange",

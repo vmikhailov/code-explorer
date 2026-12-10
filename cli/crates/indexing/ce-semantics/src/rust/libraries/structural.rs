@@ -10,22 +10,16 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
     vec![
         DeclarativeExtension {
             id: "rust-orm-and-cli-structural",
-            name: "Rust SeaORM / Diesel / Clap Structural Attributes",
+            name: "Rust Diesel / Clap Structural Attributes",
             supported_patterns: &[],
             is_built_in: true,
             decorator_rules: &[
                 DecoratorRule {
-                    names: &["sea_orm", "diesel"],
+                    names: &["diesel"],
                     is_type_level: true,
                     action: DecoratorAction::EntityTable {
                         arg_names: &["table_name"],
                     },
-                    require_import: false,
-                },
-                DecoratorRule {
-                    names: &["DeriveEntityModel"],
-                    is_type_level: true,
-                    action: DecoratorAction::EntityTable { arg_names: &[] },
                     require_import: false,
                 },
                 DecoratorRule {

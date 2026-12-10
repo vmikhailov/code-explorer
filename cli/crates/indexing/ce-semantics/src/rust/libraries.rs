@@ -44,6 +44,7 @@ pub fn apply_rust_special_semantics(
 
     let has_rdkafka = ctx.matches_any_pattern(&["rdkafka*"]);
     let has_lapin = ctx.matches_any_pattern(&["lapin*"]);
+    let has_nats = ctx.matches_any_pattern(&["async-nats*", "async_nats*", "nats*"]);
     let has_tonic = ctx.matches_any_pattern(&["tonic*"]);
     let has_aws =
         ctx.matches_any_pattern(&["aws-sdk-*", "aws_sdk_*", "aws-config*", "aws_config*"]);
@@ -98,6 +99,7 @@ pub fn apply_rust_special_semantics(
                     RelationshipKind::ReadsFrom
                 };
                 pf.add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+                pf.add_edge(ExtractedEdge::new(&q_id, &tid, rel));
             }
         }
 
@@ -194,6 +196,35 @@ pub fn apply_rust_special_semantics(
             emit_topic_edge(pf, &call.enclosing_id, "rabbitmq", queue, false);
         }
 
+        // 3b. async-nats (NATS)
+        if has_nats
+            && (recv_lower.contains("nats")
+                || recv_lower.contains("nc")
+                || recv_lower.contains("client")
+                || recv_lower.contains("jetstream")
+                || recv_lower.contains("js"))
+        {
+            if matches!(
+                method_lower.as_str(),
+                "publish" | "publish_with_headers" | "request"
+            ) && let Some(subject) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .filter(|s| !s.is_empty())
+            {
+                emit_topic_edge(pf, &call.enclosing_id, "nats", subject, true);
+            } else if matches!(method_lower.as_str(), "subscribe" | "queue_subscribe")
+                && let Some(subject) = call
+                    .args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty())
+            {
+                emit_topic_edge(pf, &call.enclosing_id, "nats", subject, false);
+            }
+        }
+
         // 4. Tonic gRPC Client::connect
         if method_lower == "connect"
             && (recv_lower.ends_with("client") || (has_tonic && recv_lower.contains("client")))
@@ -203,7 +234,14 @@ pub fn apply_rust_special_semantics(
                 .first()
                 .and_then(|a| a.string_value.as_deref())
                 .unwrap_or(call.receiver);
-            let svc_name = if url.starts_with("http://") || url.starts_with("https://") {
+            let recv_leaf = call.receiver.rsplit("::").next().unwrap_or(call.receiver).trim();
+            let svc_name = if !recv_leaf.is_empty()
+                && !matches!(
+                    recv_leaf.to_ascii_lowercase().as_str(),
+                    "client" | "endpoint" | "channel" | "tonic"
+                ) {
+                recv_leaf
+            } else if url.starts_with("http://") || url.starts_with("https://") {
                 extract_host_from_url(url).unwrap_or(call.receiver)
             } else {
                 call.receiver
@@ -246,38 +284,14 @@ pub fn apply_rust_special_semantics(
             );
         }
 
-        // 6. AWS SDK fluent setters
+        // 6. AWS SDK S3 & DynamoDB fluent setters (SQS/SNS handled with full UAST resolution in hooks.rs)
         if has_aws
-            || recv_lower.contains("send_message")
-            || recv_lower.contains("receive_message")
-            || recv_lower.contains("publish")
             || recv_lower.contains("put_object")
             || recv_lower.contains("get_object")
             || recv_lower.contains("get_item")
             || recv_lower.contains("put_item")
         {
-            if method_lower == "queue_url" {
-                if let Some(raw_q) = call
-                    .args
-                    .first()
-                    .and_then(|a| a.string_value.as_deref())
-                    .filter(|s| !s.is_empty())
-                {
-                    let queue_name = raw_q.rsplit('/').next().unwrap_or(raw_q);
-                    let is_pub = !recv_lower.contains("receive_message");
-                    emit_topic_edge(pf, &call.enclosing_id, "sqs", queue_name, is_pub);
-                }
-            } else if method_lower == "topic_arn" || method_lower == "target_arn" {
-                if let Some(raw_arn) = call
-                    .args
-                    .first()
-                    .and_then(|a| a.string_value.as_deref())
-                    .filter(|s| !s.is_empty())
-                {
-                    let topic_name = raw_arn.rsplit(':').next().unwrap_or(raw_arn);
-                    emit_topic_edge(pf, &call.enclosing_id, "sns", topic_name, true);
-                }
-            } else if method_lower == "bucket"
+            if method_lower == "bucket"
                 && (recv_lower.contains("object") || recv_lower.contains("s3"))
             {
                 if let Some(bucket) = call
@@ -368,7 +382,7 @@ pub fn apply_rust_special_semantics(
     }
 }
 
-fn emit_topic_edge(
+pub(super) fn emit_topic_edge(
     pf: &mut ParsedFile,
     enclosing_id: &str,
     broker: &str,
@@ -421,4 +435,271 @@ fn extract_host_from_url(url: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Normalizes an AWS SQS queue URL / SNS topic ARN or config expression into a kebab-case
+/// resource name, returning an empty string when the expression carries no specific name
+/// (e.g. `self`, `queue_url`, `&self.publish.topic_arn`).
+pub fn clean_aws_topic_or_queue_name(raw: &str) -> String {
+    let mut clean = raw.trim().trim_start_matches(['&', '*']).trim().to_string();
+    if clean.is_empty() {
+        return String::new();
+    }
+
+    let mut is_literal = false;
+    if clean.starts_with('"') && clean.ends_with('"') && clean.len() >= 2 {
+        clean = clean[1..clean.len() - 1].to_string();
+        is_literal = true;
+    }
+
+    if let Some(last_slash) = clean.rfind('/')
+        && last_slash + 1 < clean.len()
+    {
+        clean = clean[last_slash + 1..].to_string();
+        is_literal = true;
+    }
+
+    if clean.to_ascii_lowercase().starts_with("arn:aws:")
+        && let Some(last_colon) = clean.rfind(':')
+        && last_colon + 1 < clean.len()
+    {
+        clean = clean[last_colon + 1..].to_string();
+        is_literal = true;
+    }
+
+    if !is_literal {
+        clean = normalize_rust_expr_path(&clean);
+        if let Some((_, last_field)) = clean.rsplit_once('.') {
+            clean = last_field.to_string();
+        }
+        for prefix in ["sns_", "sqs_"] {
+            if clean.len() > prefix.len()
+                && clean
+                    .as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|b| b.eq_ignore_ascii_case(prefix.as_bytes()))
+            {
+                clean = clean[prefix.len()..].to_string();
+                break;
+            }
+        }
+    }
+
+    for suffix in ["_url", "_arn", "-url", "-arn"] {
+        if clean.len() >= suffix.len()
+            && clean
+                .as_bytes()
+                .get(clean.len() - suffix.len()..)
+                .is_some_and(|b| b.eq_ignore_ascii_case(suffix.as_bytes()))
+        {
+            clean.truncate(clean.len() - suffix.len());
+            break;
+        }
+    }
+
+    let normalized = clean
+        .replace('_', "-")
+        .to_ascii_lowercase()
+        .trim_matches('-')
+        .to_string();
+
+    if normalized.is_empty()
+        || matches!(
+            normalized.as_str(),
+            "queue"
+                | "topic"
+                | "url"
+                | "arn"
+                | "self"
+                | "q"
+                | "t"
+                | "name"
+                | "target"
+                | "sqs"
+                | "sns"
+        )
+    {
+        return String::new();
+    }
+
+    let mut chars = normalized.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return String::new();
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-') {
+        return String::new();
+    }
+
+    normalized
+}
+
+fn normalize_rust_expr_path(raw: &str) -> String {
+    let mut clean = raw.trim().trim_start_matches(['&', '*']).trim();
+    if let Some(rest) = clean.strip_prefix("mut ") {
+        clean = rest.trim();
+    }
+    let mut s = clean.to_string();
+    for conv in [
+        ".clone()",
+        ".to_string()",
+        ".to_owned()",
+        ".as_str()",
+        ".as_ref()",
+        ".as_deref()",
+        ".into()",
+        ".unwrap()",
+        ".borrow()",
+        ".deref()",
+    ] {
+        s = s.replace(conv, "");
+    }
+    // Strip empty `()` (with optional inner whitespace)
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b')' {
+                i = j + 1;
+                continue;
+            }
+        }
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Expands a Rust `use` tree such as `a::b::{c, d::{e, f}}` into flattened `::` paths,
+/// stripping aliases (`as Alias`), wildcard `*`, and trailing `::self`.
+pub fn expand_use_tree(tree: &str) -> Vec<String> {
+    let without_aliases = strip_use_aliases(tree);
+    let compact: String = without_aliases
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let mut results = Vec::new();
+    expand_use_recursive(&compact, &[], &mut results);
+    results
+}
+
+fn strip_use_aliases(tree: &str) -> String {
+    let mut out = String::with_capacity(tree.len());
+    let bytes = tree.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j + 2 < bytes.len()
+                && &bytes[j..j + 2] == b"as"
+                && bytes[j + 2].is_ascii_whitespace()
+            {
+                let mut k = j + 2;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && (bytes[k].is_ascii_alphabetic() || bytes[k] == b'_') {
+                    while k < bytes.len()
+                        && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_')
+                    {
+                        k += 1;
+                    }
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = tree[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn expand_use_recursive(tree: &str, prefix: &[String], results: &mut Vec<String>) {
+    if tree.is_empty() {
+        return;
+    }
+    let Some(brace_idx) = tree.find('{') else {
+        let mut segments: Vec<String> = prefix.to_vec();
+        for seg in tree.split("::") {
+            if !seg.is_empty() && seg != "*" {
+                segments.push(seg.to_string());
+            }
+        }
+        if segments.last().is_some_and(|s| s == "self") {
+            segments.pop();
+        }
+        if !segments.is_empty() {
+            results.push(segments.join("::"));
+        }
+        return;
+    };
+
+    let head = tree[..brace_idx].trim_end_matches(':');
+    let Some(close_idx) = find_matching_brace(tree, brace_idx) else {
+        return;
+    };
+    let mut next_prefix = prefix.to_vec();
+    for seg in head.split("::") {
+        if !seg.is_empty() {
+            next_prefix.push(seg.to_string());
+        }
+    }
+    for part in split_top_level_commas(&tree[brace_idx + 1..close_idx]) {
+        expand_use_recursive(part, &next_prefix, results);
+    }
+}
+
+fn find_matching_brace(text: &str, open_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in text[open_idx..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(open_idx + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        parts.push(&text[start..]);
+    }
+    parts
 }

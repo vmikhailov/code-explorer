@@ -373,7 +373,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 ],
                 receiver_hints: &[],
                 db_engine: "Bun",
-                static_target: Some("bun-db"),
+                static_target: Some("bun:sql"),
                 is_write_methods: &[
                     "NewInsert",
                     "NewUpdate",
@@ -746,7 +746,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 methods: &["Enforce", "AddPolicy", "RemovePolicy", "LoadPolicy"],
                 receiver_hints: &[],
                 db_engine: "Casbin",
-                static_target: Some("casbin-policy"),
+                static_target: Some("casbin_rule"),
                 is_write_methods: &["AddPolicy", "RemovePolicy"],
                 emit_query: true,
                 emit_dataset: false,

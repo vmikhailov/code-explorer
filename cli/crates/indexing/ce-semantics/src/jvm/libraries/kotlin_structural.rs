@@ -20,7 +20,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     target: BaseTypeTarget::RpcService {
                         suffix_match: true,
                         strip_suffix: "CoroutineImplBase",
-                        verb: "RPC",
+                        verb: "GRPC",
                         framework: "grpc-kotlin",
                         emit_method_endpoints: true,
                     },
@@ -31,7 +31,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     target: BaseTypeTarget::RpcService {
                         suffix_match: true,
                         strip_suffix: "ImplBase",
-                        verb: "RPC",
+                        verb: "GRPC",
                         framework: "grpc-kotlin",
                         emit_method_endpoints: true,
                     },
@@ -312,12 +312,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             base_type_rules: &[
                 BaseTypeRule {
                     base_names: &[
-                        "Table",
-                        "IntIdTable",
-                        "LongIdTable",
-                        "UUIDTable",
-                        "IdTable",
-                        "CompositeIdTable",
                         "RealmObject",
                         "EmbeddedRealmObject",
                     ],

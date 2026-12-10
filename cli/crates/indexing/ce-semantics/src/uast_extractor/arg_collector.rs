@@ -134,10 +134,30 @@ impl UastValueEnv {
             NodePayload::InterpolatedStringExpression { parts } => {
                 let mut out = String::new();
                 for &part_id in arena.children_of(*parts) {
-                    if let Some(s) = self.resolve_rec(arena, part_id, source, depth + 1) {
+                    if let Some(pn) = arena.get(part_id)
+                        && let NodePayload::LiteralExpression {
+                            kind:
+                                LiteralSyntaxKind::String
+                                | LiteralSyntaxKind::RawString
+                                | LiteralSyntaxKind::Char,
+                            value,
+                        } = &pn.payload
+                    {
+                        let raw = value.as_str(source);
+                        let unq = unquote_uast_literal_slice(raw);
+                        if unq == "{{" {
+                            out.push('{');
+                        } else if unq == "}}" {
+                            out.push('}');
+                        } else if unq.contains("{{") || unq.contains("}}") {
+                            out.push_str(&unq.replace("{{", "{").replace("}}", "}"));
+                        } else {
+                            out.push_str(unq);
+                        }
+                    } else if let Some(s) = self.resolve_rec(arena, part_id, source, depth + 1) {
                         out.push_str(&s);
                     } else if let Some(pn) = arena.get(part_id) {
-                        out.push_str(pn.span.slice().as_trimmed(source));
+                        out.push_str(pn.span.slice().as_str(source));
                     }
                 }
                 if out.is_empty() { None } else { Some(out) }
@@ -650,7 +670,10 @@ fn link_referenced_param(
 
 /// Strips surrounding quotes (`"..."`, `'...'`, `` `...` ``) and optional raw/byte prefixes.
 pub fn unquote_uast_literal(raw: &str) -> &str {
-    let s = raw.trim();
+    unquote_uast_literal_slice(raw.trim())
+}
+
+fn unquote_uast_literal_slice(s: &str) -> &str {
     if s.len() >= 6 && ((s.starts_with("\"\"\"") && s.ends_with("\"\"\"")) || (s.starts_with("'''") && s.ends_with("'''"))) {
         return &s[3..s.len() - 3];
     }

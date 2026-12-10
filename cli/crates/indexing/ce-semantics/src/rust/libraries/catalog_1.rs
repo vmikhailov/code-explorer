@@ -14,11 +14,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &["route", "route_service"],
-                receiver_hints: &["router", "app", "api", "routes", "axum"],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {

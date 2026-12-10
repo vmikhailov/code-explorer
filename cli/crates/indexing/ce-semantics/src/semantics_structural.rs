@@ -224,6 +224,27 @@ pub(crate) fn apply_entity_set_members(
                         &tbl_id,
                         RelationshipKind::AccessesTable,
                     ));
+                    if !member.member_name.is_empty()
+                        && !member.member_name.eq_ignore_ascii_case(inner_entity)
+                        && !rule
+                            .wrapper_types
+                            .iter()
+                            .any(|w| w.eq_ignore_ascii_case(member.member_name))
+                        && !is_generic_type_param_name(member.member_name)
+                    {
+                        let set_tbl_id =
+                            ensure_table_node(pf, seen_tables, ctx.file_path, member.member_name);
+                        pf.add_edge(ExtractedEdge::new(
+                            &member.parent_id,
+                            &set_tbl_id,
+                            RelationshipKind::UsesDb,
+                        ));
+                        pf.add_edge(ExtractedEdge::new(
+                            &member.member_id,
+                            &set_tbl_id,
+                            RelationshipKind::AccessesTable,
+                        ));
+                    }
                 }
             }
         }
@@ -702,7 +723,7 @@ pub(crate) fn replace_token_ci(input: &str, token: &str, replacement: &str) -> S
     let mut i = 0;
     while i < bytes.len() {
         if i + tok_bytes.len() <= bytes.len()
-            && input[i..i + tok_bytes.len()].eq_ignore_ascii_case(token)
+            && bytes[i..i + tok_bytes.len()].eq_ignore_ascii_case(tok_bytes)
         {
             out.push_str(replacement);
             i += tok_bytes.len();
@@ -747,11 +768,6 @@ pub(crate) fn emit_space_endpoint(
         );
     }
     pf.add_edge(ExtractedEdge::new(owner_id, &ep_id, RelationshipKind::Exposes));
-    pf.add_edge(ExtractedEdge::new(
-        owner_id,
-        &ep_id,
-        RelationshipKind::ExposesEndpoint,
-    ));
     if let Some(fn_id) = handler_fn_id {
         pf.add_edge(ExtractedEdge::new(&ep_id, fn_id, RelationshipKind::ImplementedBy));
         pf.add_edge(ExtractedEdge::new(fn_id, &ep_id, RelationshipKind::Implements));
@@ -816,6 +832,7 @@ pub(crate) fn emit_decorator_query(
             };
             let tbl_id = ensure_table_node(pf, seen_tables, file_path, &op.table_name);
             pf.add_edge(ExtractedEdge::new(from_id, &tbl_id, rel));
+            pf.add_edge(ExtractedEdge::new(&q_id, &tbl_id, rel));
         }
     }
 }
@@ -923,8 +940,10 @@ fn is_generic_type_param_name(name: &str) -> bool {
     if t.len() == 1 {
         return t.as_bytes()[0].is_ascii_uppercase();
     }
-    matches!(
-        t,
-        "TEntity" | "TModel" | "TRecord" | "TDto" | "TKey" | "TId" | "TItem" | "TData" | "TRow"
-    )
+    let bytes = t.as_bytes();
+    bytes.len() >= 2
+        && bytes[0] == b'T'
+        && bytes[1].is_ascii_uppercase()
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(t, "Task" | "Table" | "Topic" | "Transaction" | "Token" | "Tenant")
 }

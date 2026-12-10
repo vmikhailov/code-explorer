@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use crate::{
     BaseTypeRule, BaseTypeTarget, DataStoreRule, DeclarativeExtension, DecoratorAction,
     DecoratorRule, EntitySetRule, ExtensionRegistry, HttpRouteRule, MessagingRule,
-    MethodConventionRule, OutboundHttpRule, SqlSinkRule,
+    OutboundHttpRule, SqlSinkRule,
 };
 
 static CSHARP_EXTENSION_REGISTRY: LazyLock<ExtensionRegistry> =

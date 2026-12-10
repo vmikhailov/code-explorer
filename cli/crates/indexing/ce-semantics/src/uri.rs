@@ -31,10 +31,15 @@ impl ParsedUri<'_> {
             || self.scheme.eq_ignore_ascii_case("ws")
             || self.scheme.eq_ignore_ascii_case("wss")
             || self.scheme.eq_ignore_ascii_case("grpc");
-        is_rpc
-            && !self.host.eq_ignore_ascii_case("localhost")
-            && !self.host.starts_with("127.")
-            && !self.host.starts_with("0.0.0.0")
+        let low = self.host.to_ascii_lowercase();
+        let is_local_or_queue = low == "localhost"
+            || low.ends_with(".localhost")
+            || low.ends_with(".localhost.localstack.cloud")
+            || low.starts_with("127.")
+            || low.starts_with("0.0.0.0")
+            || low == "[::1]"
+            || low.starts_with("sqs.");
+        is_rpc && !is_local_or_queue
     }
 }
 

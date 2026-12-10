@@ -3,7 +3,7 @@
 //! Operates exclusively on `&UastArena` and `&mut UastExtractOutput` — zero `tree-sitter`.
 
 use ce_ontology::{NodeKind, RelationshipKind};
-use ce_uast::{CallSyntaxKind, NodeId, NodePayload, UastArena};
+use ce_uast::{CallSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, UastArena};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -11,7 +11,9 @@ use crate::{
     UnresolvedRef, ids, normalize_http_route, promote_file_calls_to_module_init,
 };
 
-use super::libraries::apply_rust_special_semantics;
+use super::libraries::{
+    apply_rust_special_semantics, clean_aws_topic_or_queue_name, emit_topic_edge,
+};
 
 /// Rust UAST-only hook:
 /// - Normalizes `use` root crates into `out.imports` (so `axum::Router` also registers `axum`).
@@ -43,6 +45,7 @@ pub fn apply_rust_uast_semantics<'a>(
             extra_imports.push(root_crate.to_owned());
         }
     }
+    collect_rust_uast_crate_imports(arena, root, src, &mut seen_imports, &mut extra_imports);
     out.imports.extend(extra_imports);
 
     for uref in &mut out.parsed.unresolved_refs {
@@ -117,6 +120,26 @@ pub fn apply_rust_uast_semantics<'a>(
             }
         }
     }
+    let fn_id_by_name: FxHashMap<String, String> = out
+        .parsed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Function)
+        .map(|n| (n.name.clone(), n.id.clone()))
+        .collect();
+    let type_id_by_name_line: FxHashMap<(String, u32), String> = out
+        .parsed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Type)
+        .map(|n| {
+            let line = n
+                .prop("start_line")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            ((n.name.clone(), line), n.id.clone())
+        })
+        .collect();
 
     for (fn_id, sl, el) in main_fns {
         let ep_id = ids::entrypoint_id(project_key, "main-method", ctx.file_name());
@@ -158,6 +181,18 @@ pub fn apply_rust_uast_semantics<'a>(
             is_test: out.is_test,
         };
         apply_rust_special_semantics(&out.semantics.calls, &sem_ctx, &mut out.parsed);
+
+        apply_rust_uast_axum_seaorm_aws(
+            arena,
+            root,
+            ctx,
+            project_key,
+            &test_mod_ranges,
+            &fn_id_by_name_line,
+            &fn_id_by_name,
+            &type_id_by_name_line,
+            out,
+        );
     }
 
     promote_file_calls_to_module_init(
@@ -168,6 +203,838 @@ pub fn apply_rust_uast_semantics<'a>(
         out.is_test,
         false,
     );
+}
+
+fn collect_rust_uast_crate_imports(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    seen: &mut FxHashSet<String>,
+    extra: &mut Vec<String>,
+) {
+    let mut push_path = |raw: &str| {
+        let cleaned = raw
+            .trim()
+            .trim_start_matches('&')
+            .trim_start_matches("mut ")
+            .trim();
+        let Some((head, _)) = cleaned.split_once("::") else {
+            return;
+        };
+        let root_crate = head.trim();
+        if !root_crate.is_empty()
+            && !matches!(root_crate, "crate" | "self" | "super" | "std" | "core" | "alloc")
+            && root_crate
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && seen.insert(root_crate.to_owned())
+        {
+            extra.push(root_crate.to_owned());
+        }
+    };
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        match &node.payload {
+            NodePayload::TypeReference { name, .. } => {
+                push_path(name.as_trimmed(src));
+            }
+            NodePayload::IdentifierExpression { name, .. } => {
+                push_path(name.as_trimmed(src));
+            }
+            NodePayload::CallExpression { receiver, method, .. } => {
+                push_path(receiver.as_trimmed(src));
+                push_path(method.as_trimmed(src));
+            }
+            _ => {}
+        }
+        true
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_rust_uast_axum_seaorm_aws<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_key: &str,
+    test_mod_ranges: &[(u32, u32)],
+    fn_id_by_name_line: &FxHashMap<(String, u32), String>,
+    fn_id_by_name: &FxHashMap<String, String>,
+    type_id_by_name_line: &FxHashMap<(String, u32), String>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let has_axum_import = out.imports.iter().any(|i| i.starts_with("axum"));
+
+    // 1. Collect file-wide struct FieldInitializers (`KeyValueExpression { key, value }`)
+    //    so AWS SDK config paths like `&self.publish.topic_arn` resolve through `PublishTargets { topic_arn: ... }`.
+    let mut field_initializers: FxHashMap<String, Vec<NodeId>> = FxHashMap::default();
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::KeyValueExpression {
+            key,
+            value: Some(val_id),
+        } = &node.payload
+        {
+            let k = key.as_trimmed(src);
+            if !k.is_empty() {
+                field_initializers.entry(k.to_owned()).or_default().push(*val_id);
+            }
+        }
+        true
+    });
+
+    // 2. Walk top-level / impl items for SeaORM entities and Function bodies for Axum + AWS SDK chains.
+    let mut seen_endpoints: FxHashSet<String> = FxHashSet::default();
+    let mut seen_tables: FxHashSet<String> = FxHashSet::default();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        let (sl, _) = node.span.line_range_1based();
+        if test_mod_ranges.iter().any(|&(ms, me)| sl >= ms && sl <= me) {
+            return false;
+        }
+        match &node.payload {
+            NodePayload::TypeDeclaration {
+                name,
+                annotations,
+                ..
+            } => {
+                let tname = name.as_trimmed(src);
+                let mut is_sea_orm_entity = false;
+                let mut sea_orm_table: Option<String> = None;
+                let mut sea_orm_schema: Option<String> = None;
+                for &aid in arena.children_of(*annotations) {
+                    if let Some(an) = arena.get(aid)
+                        && let NodePayload::Annotation {
+                            name: aname,
+                            arguments,
+                        } = &an.payload
+                    {
+                        let an_short = aname.as_trimmed(src);
+                        if an_short == "DeriveEntityModel" {
+                            is_sea_orm_entity = true;
+                        } else if an_short == "sea_orm" {
+                            is_sea_orm_entity = true;
+                            for &arg_id in arena.children_of(*arguments) {
+                                if let Some(arg_n) = arena.get(arg_id)
+                                    && let NodePayload::Argument {
+                                        name: k,
+                                        expression: Some(expr),
+                                    } = &arg_n.payload
+                                {
+                                    let kstr = k.as_trimmed(src);
+                                    if let Some(val_str) = extract_rust_uast_string(arena, *expr, src) {
+                                        if kstr == "table_name" && !val_str.is_empty() {
+                                            sea_orm_table = Some(val_str);
+                                        } else if kstr == "schema_name" && !val_str.is_empty() {
+                                            sea_orm_schema = Some(val_str);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if is_sea_orm_entity {
+                    let tbl_name = sea_orm_table
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tname);
+                    if !tbl_name.is_empty() {
+                        let tid = ids::table_id(tbl_name);
+                        if seen_tables.insert(tid.clone()) {
+                            let mut tnode = ExtractedNode::new(&tid, NodeKind::Table, tbl_name)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path);
+                            if let Some(ref sch) = sea_orm_schema {
+                                tnode = tnode.with_prop("schema", sch.as_str());
+                            }
+                            out.parsed.add_node(tnode);
+                        }
+                        let type_id = type_id_by_name_line
+                            .get(&(tname.to_owned(), sl))
+                            .cloned()
+                            .unwrap_or_else(|| ids::symbol_id(ctx.file_path, NodeKind::Type, tname));
+                        out.parsed.add_edge(ExtractedEdge::new(
+                            &type_id,
+                            &tid,
+                            RelationshipKind::PersistedIn,
+                        ));
+                    }
+                }
+                true
+            }
+            NodePayload::FunctionDeclaration {
+                name,
+                body: Some(body_id),
+                ..
+            } => {
+                let fname = name.as_trimmed(src);
+                let enclosing_id = fn_id_by_name_line
+                    .get(&(fname.to_owned(), sl))
+                    .cloned()
+                    .unwrap_or_else(|| file_id.clone());
+                let mut let_env: FxHashMap<String, NodeId> = FxHashMap::default();
+                let mut seen_aws_calls: FxHashSet<NodeId> = FxHashSet::default();
+                walk_rust_fn_body_uast(
+                    arena,
+                    *body_id,
+                    src,
+                    ctx.file_path,
+                    project_key,
+                    &enclosing_id,
+                    has_axum_import,
+                    "",
+                    fn_id_by_name,
+                    &field_initializers,
+                    &mut let_env,
+                    &mut seen_endpoints,
+                    &mut seen_aws_calls,
+                    out,
+                );
+                false
+            }
+            _ => true,
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_rust_fn_body_uast<'a>(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    file_path: &str,
+    project_key: &str,
+    enclosing_id: &str,
+    has_axum_import: bool,
+    route_prefix: &str,
+    fn_id_by_name: &FxHashMap<String, String>,
+    field_initializers: &FxHashMap<String, Vec<NodeId>>,
+    let_env: &mut FxHashMap<String, NodeId>,
+    seen_endpoints: &mut FxHashSet<String>,
+    seen_aws_calls: &mut FxHashSet<NodeId>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let (sl, _) = node.span.line_range_1based();
+    match &node.payload {
+        NodePayload::BlockStatement { statements, .. } => {
+            for &sid in arena.children_of(*statements) {
+                walk_rust_fn_body_uast(
+                    arena,
+                    sid,
+                    src,
+                    file_path,
+                    project_key,
+                    enclosing_id,
+                    has_axum_import,
+                    route_prefix,
+                    fn_id_by_name,
+                    field_initializers,
+                    let_env,
+                    seen_endpoints,
+                    seen_aws_calls,
+                    out,
+                );
+            }
+        }
+        NodePayload::VariableDeclaration {
+            name,
+            initializer: Some(init_id),
+            ..
+        } => {
+            let vname = name.as_trimmed(src);
+            if !vname.is_empty() {
+                let_env.insert(vname.to_owned(), *init_id);
+            }
+            walk_rust_fn_body_uast(
+                arena,
+                *init_id,
+                src,
+                file_path,
+                project_key,
+                enclosing_id,
+                has_axum_import,
+                route_prefix,
+                fn_id_by_name,
+                field_initializers,
+                let_env,
+                seen_endpoints,
+                seen_aws_calls,
+                out,
+            );
+        }
+        NodePayload::CallExpression { .. } => {
+            // A. Axum router route/nest chain
+            walk_axum_call_chain(
+                arena,
+                node_id,
+                src,
+                file_path,
+                project_key,
+                enclosing_id,
+                has_axum_import,
+                route_prefix,
+                fn_id_by_name,
+                seen_endpoints,
+                out,
+            );
+            // B. AWS SDK fluent operation chains (receive_message / send_message / publish)
+            if !seen_aws_calls.contains(&node_id) {
+                inspect_aws_fluent_chain(
+                    arena,
+                    node_id,
+                    src,
+                    enclosing_id,
+                    let_env,
+                    field_initializers,
+                    seen_aws_calls,
+                    out,
+                );
+            }
+            // Also recurse into nested calls/arguments
+            for child in rust_direct_expr_children(arena, node_id) {
+                walk_rust_fn_body_uast(
+                    arena,
+                    child,
+                    src,
+                    file_path,
+                    project_key,
+                    enclosing_id,
+                    has_axum_import,
+                    route_prefix,
+                    fn_id_by_name,
+                    field_initializers,
+                    let_env,
+                    seen_endpoints,
+                    seen_aws_calls,
+                    out,
+                );
+            }
+            let _ = sl;
+        }
+        _ => {
+            for child in rust_direct_expr_children(arena, node_id) {
+                walk_rust_fn_body_uast(
+                    arena,
+                    child,
+                    src,
+                    file_path,
+                    project_key,
+                    enclosing_id,
+                    has_axum_import,
+                    route_prefix,
+                    fn_id_by_name,
+                    field_initializers,
+                    let_env,
+                    seen_endpoints,
+                    seen_aws_calls,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+fn rust_direct_expr_children(arena: &UastArena, node_id: NodeId) -> Vec<NodeId> {
+    let mut kids = Vec::new();
+    let Some(node) = arena.get(node_id) else {
+        return kids;
+    };
+    match &node.payload {
+        NodePayload::ReturnStatement { expression: Some(e) }
+        | NodePayload::ParenthesizedExpression { expression: Some(e) }
+        | NodePayload::UnaryExpression { operand: Some(e), .. }
+        | NodePayload::AssignmentExpression { right: Some(e), .. } => {
+            kids.push(*e);
+        }
+        NodePayload::ConditionalExpression {
+            condition,
+            consequence,
+            alternative,
+        } => {
+            if let Some(c) = condition {
+                kids.push(*c);
+            }
+            if let Some(t) = consequence {
+                kids.push(*t);
+            }
+            if let Some(e) = alternative {
+                kids.push(*e);
+            }
+        }
+        NodePayload::CallExpression {
+            callee, arguments, ..
+        } => {
+            if let Some(c) = callee {
+                kids.push(*c);
+            }
+            for &aid in arena.children_of(*arguments) {
+                if let Some(an) = arena.get(aid)
+                    && let NodePayload::Argument {
+                        expression: Some(e),
+                        ..
+                    } = &an.payload
+                {
+                    kids.push(*e);
+                }
+            }
+        }
+        NodePayload::MemberAccessExpression { object: Some(o), .. } => {
+            kids.push(*o);
+        }
+        NodePayload::CollectionExpression { elements, .. } => {
+            kids.extend(arena.children_of(*elements).iter().copied());
+        }
+        NodePayload::KeyValueExpression { value: Some(v), .. } => {
+            kids.push(*v);
+        }
+        NodePayload::LambdaExpression { body: Some(b), .. } => {
+            kids.push(*b);
+        }
+        NodePayload::ControlFlowStatement {
+            condition,
+            body,
+            ..
+        } => {
+            if let Some(c) = condition {
+                kids.push(*c);
+            }
+            if let Some(b) = body {
+                kids.push(*b);
+            }
+        }
+        NodePayload::SyntaxList { items, .. } => {
+            kids.extend(arena.children_of(*items).iter().copied());
+        }
+        _ => {}
+    }
+    kids
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_axum_call_chain<'a>(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    file_path: &str,
+    project_key: &str,
+    enclosing_id: &str,
+    has_axum_import: bool,
+    prefix: &str,
+    fn_id_by_name: &FxHashMap<String, String>,
+    seen_endpoints: &mut FxHashSet<String>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let NodePayload::CallExpression {
+        callee,
+        receiver,
+        method,
+        arguments,
+        ..
+    } = &node.payload
+    else {
+        return;
+    };
+    let mname = method.as_trimmed(src);
+    if !matches!(mname, "route" | "route_service") {
+        return;
+    }
+    let recv_raw = receiver.as_trimmed(src);
+    let recv_lower = recv_raw.to_ascii_lowercase();
+    let is_router_recv = has_axum_import
+        || recv_lower.contains("router")
+        || recv_lower.contains(".route")
+        || recv_lower == "app"
+        || recv_lower == "api"
+        || recv_lower == "routes";
+    if !is_router_recv {
+        return;
+    }
+    let _ = callee;
+    let args = arena.children_of(*arguments);
+    if args.len() < 2 {
+        return;
+    }
+    let Some(raw_path) = arg_expr(arena, args[0]).and_then(|e| extract_rust_uast_string(arena, e, src)) else {
+        return;
+    };
+    let full_route = normalize_http_route(prefix, &raw_path);
+    let (line, _) = node.span.line_range_1based();
+    if let Some(handler_expr) = arg_expr(arena, args[1]) {
+        let mut method_handlers = Vec::new();
+        collect_axum_method_handlers(arena, handler_expr, src, &mut method_handlers);
+        for (http_method, handler_name) in method_handlers {
+            let ep_id = ids::endpoint_id(project_key, http_method, &full_route);
+            if seen_endpoints.insert(ep_id.clone()) {
+                let ep_name = format!("{http_method}:{full_route}");
+                out.parsed.add_node(
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, ep_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_line_range(line, line)
+                        .with_prop("http_method", http_method)
+                        .with_prop("route", full_route.as_str())
+                        .with_prop("framework", "axum")
+                        .with_prop("protocol", "REST"),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                enclosing_id,
+                &ep_id,
+                RelationshipKind::Exposes,
+            ));
+            if let Some(hname) = handler_name {
+                let short_h = hname.rsplit("::").next().unwrap_or(&hname);
+                if let Some(h_fn_id) = fn_id_by_name.get(short_h) {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        h_fn_id,
+                        RelationshipKind::Triggers,
+                    ));
+                } else {
+                    out.parsed.unresolved_refs.push(
+                        UnresolvedRef::new(&ep_id, short_h, RelationshipKind::Calls)
+                            .with_line(line),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn collect_axum_method_handlers(
+    arena: &UastArena,
+    expr_id: NodeId,
+    src: &str,
+    out: &mut Vec<(&'static str, Option<String>)>,
+) {
+    let Some(node) = arena.get(expr_id) else {
+        return;
+    };
+    let NodePayload::CallExpression {
+        callee,
+        method,
+        arguments,
+        ..
+    } = &node.payload
+    else {
+        return;
+    };
+    // Recurse into inner receiver call first (e.g. `get(a)` inside `get(a).post(b)`).
+    if let Some(cid) = callee
+        && let Some(cn) = arena.get(*cid)
+        && let NodePayload::MemberAccessExpression {
+            object: Some(obj_id),
+            ..
+        } = &cn.payload
+    {
+        collect_axum_method_handlers(arena, *obj_id, src, out);
+    }
+    let mraw = method.as_trimmed(src);
+    let mshort = mraw.rsplit("::").next().unwrap_or(mraw).to_ascii_lowercase();
+    let http_method = match mshort.as_str() {
+        "get" => Some("GET"),
+        "post" => Some("POST"),
+        "put" => Some("PUT"),
+        "delete" => Some("DELETE"),
+        "patch" => Some("PATCH"),
+        "head" => Some("HEAD"),
+        "options" => Some("OPTIONS"),
+        "any" => Some("ANY"),
+        "trace" => Some("TRACE"),
+        _ => None,
+    };
+    if let Some(verb) = http_method {
+        let handler_name = arena
+            .children_of(*arguments)
+            .first()
+            .and_then(|&aid| arg_expr(arena, aid))
+            .and_then(|eid| extract_rust_handler_name(arena, eid, src));
+        out.push((verb, handler_name));
+    }
+}
+
+fn extract_rust_handler_name(arena: &UastArena, expr_id: NodeId, src: &str) -> Option<String> {
+    let node = arena.get(expr_id)?;
+    match &node.payload {
+        NodePayload::IdentifierExpression { name, .. } => Some(name.as_trimmed(src).to_owned()),
+        NodePayload::MemberAccessExpression { member, .. } => {
+            Some(member.as_trimmed(src).to_owned())
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_aws_fluent_chain<'a>(
+    arena: &UastArena,
+    outer_id: NodeId,
+    src: &str,
+    enclosing_id: &str,
+    let_env: &FxHashMap<String, NodeId>,
+    field_initializers: &FxHashMap<String, Vec<NodeId>>,
+    seen_aws_calls: &mut FxHashSet<NodeId>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    // Walk outer -> inner call chain (`send().await?.queue_url(x).receive_message()`).
+    let mut has_receive_message = false;
+    let mut has_send_message = false;
+    let mut has_publish = false;
+    let mut queue_or_topic_arg: Option<NodeId> = None;
+    let mut chain_nodes: Vec<NodeId> = Vec::new();
+    let mut cur_opt = Some(outer_id);
+    while let Some(cid) = cur_opt {
+        let Some(unwrapped) = unwrap_rust_try_await(arena, cid) else {
+            break;
+        };
+        let Some(cnode) = arena.get(unwrapped) else {
+            break;
+        };
+        let NodePayload::CallExpression {
+            callee,
+            method,
+            arguments,
+            ..
+        } = &cnode.payload
+        else {
+            break;
+        };
+        chain_nodes.push(unwrapped);
+        let mraw = method.as_trimmed(src);
+        let mshort = mraw.rsplit("::").next().unwrap_or(mraw);
+        let arg_slice = arena.children_of(*arguments);
+        let is_zero_arg_method_on_receiver = arg_slice.is_empty()
+            && callee
+                .and_then(|c| arena.get(c))
+                .is_some_and(|cn| matches!(cn.payload, NodePayload::MemberAccessExpression { .. }));
+        match mshort {
+            "receive_message" if is_zero_arg_method_on_receiver => has_receive_message = true,
+            "send_message" | "send_message_batch" if is_zero_arg_method_on_receiver => {
+                has_send_message = true;
+            }
+            "publish" | "publish_batch" if is_zero_arg_method_on_receiver => {
+                has_publish = true;
+            }
+            "queue_url" | "topic_arn" | "target_arn"
+                if !arg_slice.is_empty() && queue_or_topic_arg.is_none() =>
+            {
+                queue_or_topic_arg = arg_expr(arena, arg_slice[0]);
+            }
+            _ => {}
+        }
+        cur_opt = callee
+            .and_then(|c| arena.get(c))
+            .and_then(|cn| match &cn.payload {
+                NodePayload::MemberAccessExpression { object, .. } => *object,
+                _ => None,
+            });
+    }
+
+    if !has_receive_message && !has_send_message && !has_publish {
+        return;
+    }
+    for n in chain_nodes {
+        seen_aws_calls.insert(n);
+    }
+    let Some(arg_id) = queue_or_topic_arg else {
+        return;
+    };
+    let topic = resolve_aws_queue_or_topic(arena, arg_id, src, let_env, field_initializers, 0);
+    if topic.is_empty() {
+        return;
+    }
+    let broker = if has_publish { "sns" } else { "sqs" };
+    let is_pub = !has_receive_message;
+    emit_topic_edge(&mut out.parsed, enclosing_id, broker, &topic, is_pub);
+}
+
+fn unwrap_rust_try_await(arena: &UastArena, mut id: NodeId) -> Option<NodeId> {
+    for _ in 0..8 {
+        let node = arena.get(id)?;
+        match &node.payload {
+            NodePayload::UnaryExpression {
+                operand: Some(inner),
+                ..
+            }
+            | NodePayload::ParenthesizedExpression {
+                expression: Some(inner),
+            } => id = *inner,
+            NodePayload::SyntaxList { items, .. }
+                if arena.children_of(*items).len() == 1 =>
+            {
+                id = arena.children_of(*items)[0];
+            }
+            _ => return Some(id),
+        }
+    }
+    Some(id)
+}
+
+fn resolve_aws_queue_or_topic(
+    arena: &UastArena,
+    expr_id: NodeId,
+    src: &str,
+    let_env: &FxHashMap<String, NodeId>,
+    field_initializers: &FxHashMap<String, Vec<NodeId>>,
+    depth: u8,
+) -> String {
+    let Some(node) = arena.get(expr_id) else {
+        return String::new();
+    };
+    let raw = node.span.slice().as_trimmed(src);
+    let direct = if let Some(lit) = extract_rust_uast_string(arena, expr_id, src) {
+        clean_aws_topic_or_queue_name(&format!("\"{lit}\""))
+    } else {
+        clean_aws_topic_or_queue_name(raw)
+    };
+    if !direct.is_empty() || depth >= 3 {
+        return direct;
+    }
+
+    // Unwrap `&expr` / `*expr` / `.clone()` before identifier/field-path resolution.
+    let unwrapped = unwrap_rust_ref_and_clone(arena, expr_id, src);
+    if let Some(unode) = arena.get(unwrapped) {
+        match &unode.payload {
+            NodePayload::IdentifierExpression { name, .. } => {
+                let ident = name.as_trimmed(src);
+                if let Some(&bound_id) = let_env.get(ident) {
+                    return resolve_aws_queue_or_topic(
+                        arena,
+                        bound_id,
+                        src,
+                        let_env,
+                        field_initializers,
+                        depth + 1,
+                    );
+                }
+            }
+            NodePayload::MemberAccessExpression { member, .. } => {
+                let field_name = member.as_trimmed(src);
+                if let Some(inits) = field_initializers.get(field_name) {
+                    let mut candidates: FxHashSet<String> = FxHashSet::default();
+                    for &init_id in inits {
+                        let resolved = resolve_aws_queue_or_topic(
+                            arena,
+                            init_id,
+                            src,
+                            let_env,
+                            field_initializers,
+                            depth + 1,
+                        );
+                        if !resolved.is_empty() {
+                            candidates.insert(resolved);
+                        }
+                    }
+                    if candidates.len() == 1
+                        && let Some(only) = candidates.into_iter().next()
+                    {
+                        return only;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+fn unwrap_rust_ref_and_clone(arena: &UastArena, mut id: NodeId, src: &str) -> NodeId {
+    for _ in 0..8 {
+        let Some(node) = arena.get(id) else {
+            return id;
+        };
+        match &node.payload {
+            NodePayload::UnaryExpression {
+                operand: Some(inner),
+                ..
+            }
+            | NodePayload::ParenthesizedExpression {
+                expression: Some(inner),
+            } => id = *inner,
+            NodePayload::SyntaxList { items, .. }
+                if arena.children_of(*items).len() == 1 =>
+            {
+                id = arena.children_of(*items)[0];
+            }
+            NodePayload::CallExpression {
+                callee: Some(cid),
+                method,
+                arguments,
+                ..
+            } if arena.children_of(*arguments).is_empty()
+                && matches!(
+                    method.as_trimmed(src),
+                    "clone"
+                        | "to_string"
+                        | "to_owned"
+                        | "as_str"
+                        | "as_ref"
+                        | "as_deref"
+                        | "into"
+                        | "unwrap"
+                        | "borrow"
+                        | "deref"
+                ) =>
+            {
+                if let Some(cn) = arena.get(*cid)
+                    && let NodePayload::MemberAccessExpression {
+                        object: Some(obj_id),
+                        ..
+                    } = &cn.payload
+                {
+                    id = *obj_id;
+                } else {
+                    return id;
+                }
+            }
+            _ => return id,
+        }
+    }
+    id
+}
+
+fn arg_expr(arena: &UastArena, arg_id: NodeId) -> Option<NodeId> {
+    let node = arena.get(arg_id)?;
+    match &node.payload {
+        NodePayload::Argument {
+            expression: Some(e),
+            ..
+        } => Some(*e),
+        _ => Some(arg_id),
+    }
+}
+
+fn extract_rust_uast_string(arena: &UastArena, expr_id: NodeId, src: &str) -> Option<String> {
+    let node = arena.get(expr_id)?;
+    if let NodePayload::LiteralExpression {
+        kind: LiteralSyntaxKind::String,
+        value,
+    } = &node.payload
+    {
+        let raw = value.as_trimmed(src);
+        let unquoted = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        return Some(unquoted.to_owned());
+    }
+    None
 }
 
 fn extract_rust_uast_special_constructs<'a>(
@@ -241,7 +1108,8 @@ fn extract_rust_uast_special_constructs<'a>(
                                     .with_file_path(ctx.file_path)
                                     .with_language("rust")
                                     .with_line_range(msl, mel)
-                                    .with_prop("protocol", "gRPC")
+                                    .with_prop("protocol", "GRPC")
+                                    .with_prop("http_method", "RPC")
                                     .with_prop("framework", "tonic")
                                     .with_prop("rpc_service", trait_short)
                                     .with_prop("rpc_method", fname)
@@ -250,7 +1118,7 @@ fn extract_rust_uast_special_constructs<'a>(
                                 out.parsed.add_edge(ExtractedEdge::new(
                                     &file_id,
                                     &ep_id,
-                                    RelationshipKind::ExposesEndpoint,
+                                    RelationshipKind::Exposes,
                                 ));
                                 if let Some(fid) = fn_id {
                                     out.parsed.add_edge(ExtractedEdge::new(
@@ -273,14 +1141,15 @@ fn extract_rust_uast_special_constructs<'a>(
                                     .with_file_path(ctx.file_path)
                                     .with_language("rust")
                                     .with_line_range(msl, mel)
-                                    .with_prop("protocol", "GraphQL")
+                                    .with_prop("protocol", "GRAPHQL")
+                                    .with_prop("http_method", op)
                                     .with_prop("framework", "async-graphql")
                                     .with_prop("route", route.as_str()),
                                 );
                                 out.parsed.add_edge(ExtractedEdge::new(
                                     &file_id,
                                     &ep_id,
-                                    RelationshipKind::ExposesEndpoint,
+                                    RelationshipKind::Exposes,
                                 ));
                                 if let Some(fid) = fn_id {
                                     out.parsed.add_edge(ExtractedEdge::new(
@@ -353,7 +1222,7 @@ fn extract_rust_uast_special_constructs<'a>(
                                 out.parsed.add_edge(ExtractedEdge::new(
                                     &file_id,
                                     &ep_id,
-                                    RelationshipKind::ExposesEndpoint,
+                                    RelationshipKind::Exposes,
                                 ));
                                 if let Some(fid) = fn_id {
                                     out.parsed.add_edge(ExtractedEdge::new(
@@ -409,7 +1278,20 @@ fn extract_rust_uast_special_constructs<'a>(
         true
     });
 
-    // Actix-web standalone `web::get().to(handler)`
+    // Actix-web `web::get().to(handler)` paired with enclosing `.route("/path", ...)` or `web::resource("/path")`
+    let mut actix_route_paths: Vec<(u32, String)> = Vec::new();
+    for call in &out.semantics.calls {
+        if matches!(call.method, "route" | "resource")
+            && let Some(path) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .map(str::trim)
+                .filter(|s| s.starts_with('/'))
+        {
+            actix_route_paths.push((call.line, normalize_http_route("", path)));
+        }
+    }
     let mut actix_nodes = Vec::new();
     let mut actix_edges = Vec::new();
     let mut actix_refs = Vec::new();
@@ -424,19 +1306,30 @@ fn extract_rust_uast_special_constructs<'a>(
                 "DELETE"
             } else if rl.contains("patch") {
                 "PATCH"
+            } else if rl.contains("head") {
+                "HEAD"
             } else {
                 "GET"
             };
-            let ep_id = ids::endpoint_id(project_key, http_method, "/");
+            // Resolve the route path from the nearest enclosing `.route("/...", ...)` or `web::resource("/...")`.
+            // Skip standalone `web::get().to(handler)` with no known path instead of collapsing every route to "/".
+            let Some((_, route)) = actix_route_paths
+                .iter()
+                .filter(|(rline, _)| *rline <= call.line && call.line.saturating_sub(*rline) <= 3)
+                .max_by_key(|(rline, _)| *rline)
+            else {
+                continue;
+            };
+            let ep_id = ids::endpoint_id(project_key, http_method, route);
             actix_nodes.push(
-                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method} /"))
+                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method} {route}"))
                     .with_path(ctx.file_path)
                     .with_file_path(ctx.file_path)
                     .with_language("rust")
                     .with_line_range(call.line, call.line)
                     .with_prop("protocol", "REST")
                     .with_prop("http_method", http_method)
-                    .with_prop("route", "/")
+                    .with_prop("route", route.as_str())
                     .with_prop("framework", "actix-web"),
             );
             actix_edges.push(ExtractedEdge::new(

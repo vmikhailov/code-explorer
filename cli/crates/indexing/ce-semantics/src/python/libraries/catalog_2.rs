@@ -261,6 +261,31 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
+            id: "requests-builtin",
+            name: "requests (qualified)",
+            supported_patterns: &["requests", "requests.*"],
+            is_built_in: true,
+            data_store_rules: &[],
+            messaging_rules: &[],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["get", "post", "put", "delete", "patch", "head", "options"],
+                    receiver_hints: &["requests"],
+                    url_arg_index: 0,
+                    service_label: "requests",
+                },
+                OutboundHttpRule {
+                    methods: &["request"],
+                    receiver_hints: &["requests"],
+                    url_arg_index: 1,
+                    service_label: "requests",
+                },
+            ],
+            sql_sink_rules: &[],
+            http_route_rules: &[],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
             id: "httpx",
             name: "httpx",
             supported_patterns: &["httpx", "httpx.*"],
@@ -615,13 +640,49 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
         // 7. AI / LLM / Agentic SDKs
         // =====================================================================
         DeclarativeExtension {
+            id: "openai-python",
+            name: "OpenAI Python SDK",
+            supported_patterns: &["openai", "openai.*"],
+            is_built_in: false,
+            data_store_rules: &[],
+            messaging_rules: &[],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["create", "stream", "parse"],
+                receiver_hints: &[
+                    "completions",
+                    "responses",
+                    "embeddings",
+                    "openai",
+                    "client",
+                ],
+                url_arg_index: 0,
+                service_label: "llm:openai",
+            }],
+            sql_sink_rules: &[],
+            http_route_rules: &[],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
+            id: "anthropic-python",
+            name: "Anthropic Python SDK",
+            supported_patterns: &["anthropic", "anthropic.*"],
+            is_built_in: false,
+            data_store_rules: &[],
+            messaging_rules: &[],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["create", "stream"],
+                receiver_hints: &["messages", "anthropic", "client"],
+                url_arg_index: 0,
+                service_label: "llm:anthropic",
+            }],
+            sql_sink_rules: &[],
+            http_route_rules: &[],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
             id: "ai-sdk-python",
-            name: "AI & LLM SDKs (OpenAI, Anthropic, LangChain, LlamaIndex)",
+            name: "AI & LLM SDKs (LangChain, LlamaIndex, Google GenAI, LiteLLM)",
             supported_patterns: &[
-                "openai",
-                "openai.*",
-                "anthropic",
-                "anthropic.*",
                 "langchain",
                 "langchain.*",
                 "langchain_core",

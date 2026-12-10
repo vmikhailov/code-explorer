@@ -498,8 +498,8 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[
                 MessagingRule {
                     broker: "redis",
-                    publish_methods: &["publish", "xadd"],
-                    subscribe_methods: &["subscribe", "psubscribe", "xread", "xreadgroup"],
+                    publish_methods: &["publish"],
+                    subscribe_methods: &["subscribe", "psubscribe"],
                     receiver_hints: &["redis", "pubsub", "r", "rdb", "client", "cache"],
                     topic_arg_index: 0,
                     static_topic: Some("redis"),

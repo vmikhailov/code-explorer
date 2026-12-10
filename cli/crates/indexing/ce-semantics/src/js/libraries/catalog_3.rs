@@ -33,7 +33,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             sql_sink_rules: &[],
             http_route_rules: &[HttpRouteRule {
                 methods: &["get", "post", "put", "delete", "patch", "options", "head", "all"],
-                receiver_hints: &["fastify"],
+                receiver_hints: &["fastify", "app", "server", "instance"],
                 route_arg_index: 0,
             }],
             ..DeclarativeExtension::EMPTY
@@ -49,7 +49,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             sql_sink_rules: &[],
             http_route_rules: &[HttpRouteRule {
                 methods: &["get", "post", "put", "delete", "patch", "options", "head", "all"],
-                receiver_hints: &["hono"],
+                receiver_hints: &["hono", "app", "router"],
                 route_arg_index: 0,
             }],
             ..DeclarativeExtension::EMPTY
@@ -67,7 +67,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 methods: &[
                     "get", "post", "put", "delete", "del", "patch", "options", "head", "all",
                 ],
-                receiver_hints: &["koarouter"],
+                receiver_hints: &["koarouter", "router", "app"],
                 route_arg_index: 0,
             }],
             ..DeclarativeExtension::EMPTY
@@ -94,7 +94,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             sql_sink_rules: &[],
             http_route_rules: &[HttpRouteRule {
                 methods: &["get", "post", "put", "delete", "patch", "options", "head", "all"],
-                receiver_hints: &["elysia"],
+                receiver_hints: &["elysia", "router", "route"],
                 route_arg_index: 0,
             }],
             ..DeclarativeExtension::EMPTY

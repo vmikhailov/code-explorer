@@ -608,6 +608,13 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             {
                 m_node.set_prop("data_type", ty_name);
                 self.pf.add_var_binding(pname, ty_name);
+                self.semantics.member_types.push(MemberTypeSite {
+                    parent_id: type_id.to_owned(),
+                    member_id: mem_id.clone(),
+                    member_name: pname,
+                    type_raw: ty_name,
+                    line: pline,
+                });
             }
             self.pf.add_node(m_node);
             self.pf
@@ -1211,7 +1218,11 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 },
                 NodePayload::InterpolatedStringExpression { .. } => {
                     string_value = Some(
-                        unquote_uast_literal(expr_node.span.slice().as_trimmed(src)).to_owned(),
+                        env.resolve_string(self.arena, expr_id, src)
+                            .unwrap_or_else(|| {
+                                unquote_uast_literal(expr_node.span.slice().as_trimmed(src))
+                                    .to_owned()
+                            }),
                     );
                 }
                 _ => {

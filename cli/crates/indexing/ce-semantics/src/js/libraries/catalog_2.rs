@@ -92,9 +92,15 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             ],
             messaging_rules: &[
                 MessagingRule {
-                    broker: "gcp-pubsub",
+                    broker: "gcp",
                     publish_methods: &["publish", "publishMessage", "topic"],
-                    subscribe_methods: &["subscription", "createSubscription", "initSubscription"],
+                    subscribe_methods: &[
+                        "subscription",
+                        "createSubscription",
+                        "initSubscription",
+                        "subscribeToMessages",
+                        "listenSubscription",
+                    ],
                     receiver_hints: &["pubsub", "topic", "subscription"],
                     topic_arg_index: 0,
                     static_topic: None,
@@ -304,7 +310,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 broker: "rabbitmq",
                 publish_methods: &["publish", "sendToQueue", "assertQueue", "assertExchange"],
                 subscribe_methods: &["consume"],
-                receiver_hints: &["channel", "amqp", "rabbit"],
+                receiver_hints: &["channel", "ch", "amqp", "rabbit"],
                 topic_arg_index: 0,
                 static_topic: None,
             }],
@@ -498,7 +504,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             id: "axios",
             name: "Axios",
             supported_patterns: &["axios", "@nestjs/axios", "@nestjs/common"],
-            is_built_in: true,
+            is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[],
             outbound_http_rules: &[OutboundHttpRule {
@@ -546,7 +552,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             data_store_rules: &[],
             messaging_rules: &[],
             outbound_http_rules: &[OutboundHttpRule {
-                methods: &["request", "stream", "pipeline", "connect"],
+                methods: &["request", "stream", "pipeline", "connect", "Client", "Pool"],
                 receiver_hints: &[],
                 url_arg_index: 0,
                 service_label: "http",
@@ -579,12 +585,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[],
-            outbound_http_rules: &[OutboundHttpRule {
-                methods: &["get", "post", "put", "delete", "del", "patch", "head", "request"],
-                receiver_hints: &["request", "superagent"],
-                url_arg_index: 0,
-                service_label: "http",
-            }],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["get", "post", "put", "delete", "del", "patch", "head", "request"],
+                    receiver_hints: &["request", "superagent"],
+                    url_arg_index: 0,
+                    service_label: "http",
+                },
+                OutboundHttpRule {
+                    methods: &["request", "superagent"],
+                    receiver_hints: &[],
+                    url_arg_index: 0,
+                    service_label: "http",
+                },
+            ],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
@@ -613,14 +627,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[],
-            outbound_http_rules: &[OutboundHttpRule {
-                methods: &[
-                    "get", "post", "put", "delete", "patch", "head", "options", "request", "jsonp",
-                ],
-                receiver_hints: &["http", "httpclient"],
-                url_arg_index: 0,
-                service_label: "http",
-            }],
+            outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY

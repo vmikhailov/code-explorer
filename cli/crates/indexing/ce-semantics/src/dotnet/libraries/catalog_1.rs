@@ -21,18 +21,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &[
-                    "MapGet",
-                    "MapPost",
-                    "MapPut",
-                    "MapDelete",
-                    "MapPatch",
-                    "MapMethods",
-                ],
-                receiver_hints: &["app", "builder", "route", "group", "endpoints"],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             decorator_rules: &[
                 DecoratorRule {
                     names: &["Route", "RoutePrefix"],
@@ -178,11 +167,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &["MapGet", "MapPost", "MapPut", "MapDelete", "MapPatch"],
-                receiver_hints: &["app", "route", "group", "builder"],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -323,18 +308,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 receiver_hints: &["app", "endpoints", "builder"],
                 route_arg_index: 0,
             }],
-            method_convention_rules: &[MethodConventionRule {
-                type_suffix_verbs: &[
-                    ("Mutations", "MUTATION"),
-                    ("Mutation", "MUTATION"),
-                    ("Queries", "QUERY"),
-                    ("Query", "QUERY"),
-                    ("Subscriptions", "SUBSCRIPTION"),
-                    ("Subscription", "SUBSCRIPTION"),
-                ],
-                required_visibility: "public",
-                framework: "hotchocolate",
-            }],
+            method_convention_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -508,7 +482,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     "GetStreamAsync",
                     "GetXmlAsync",
                     "PostUrlEncodedAsync",
-                    "AppendPathSegment",
                 ],
                 receiver_hints: &["flurl", "url", "http", "endpoint", "api"],
                 url_arg_index: 0,
@@ -643,7 +616,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             http_route_rules: &[],
             entity_set_rules: &[EntitySetRule {
                 wrapper_types: &["DbSet", "IDbSet"],
-                context_receiver_hints: &["db", "dbcontext", "datacontext", "efcontext"],
+                context_receiver_hints: &["db", "context", "dbcontext", "datacontext", "efcontext"],
                 ignored_props: &["Database", "ChangeTracker", "Model"],
                 write_methods: &[
                     "Add",

@@ -12,6 +12,7 @@ pub mod abap;
 pub mod apple;
 pub mod ast_common;
 pub mod beam;
+pub mod canonical;
 pub mod cobol;
 pub mod coldfusion;
 pub mod cpp;
@@ -73,8 +74,9 @@ pub use semantics::{
     MethodConventionRule, MethodSite, OutboundHttpRule, SemanticContext, SqlSinkRule,
 };
 pub use sql::{
-    SqlTableOp, classify_sql_query_name, extract_sql_called_procedures, extract_sql_table_ops,
-    extract_sql_table_ops_nested, format_sql_query_name, infer_sql_dialect, looks_like_sql,
+    SqlDdlRelations, SqlTableOp, classify_sql_query_name, extract_sql_called_procedures,
+    extract_sql_ddl_relations, extract_sql_table_ops, extract_sql_table_ops_nested,
+    format_sql_query_name, infer_sql_dialect, looks_like_sql,
 };
 pub use uast_extractor::{UastExtractOutput, extract_from_uast};
 

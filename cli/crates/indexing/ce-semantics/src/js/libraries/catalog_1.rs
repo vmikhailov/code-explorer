@@ -308,7 +308,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 ],
                 receiver_hints: &[],
                 db_engine: "MikroORM",
-                static_target: None,
+                static_target: Some("mikro-orm"),
                 is_write_methods: &[
                     "persist",
                     "persistAndFlush",

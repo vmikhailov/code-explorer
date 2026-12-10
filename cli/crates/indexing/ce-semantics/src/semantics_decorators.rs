@@ -443,7 +443,7 @@ fn dispatch_single_method_decorator(
                     .or_else(|| method_route_overrides.get(dec.target_id.as_str()).copied())
                     .unwrap_or("");
                 let prefix = effective_route_prefix(dec, class_prefixes);
-                combine_routes(prefix, sub_route, &dec.target_name, action_token)
+                combine_method_routes(prefix, sub_route, &dec.target_name, action_token)
             };
             let owner = if dec.owner_id.is_empty() {
                 &dec.target_id
@@ -571,6 +571,39 @@ fn dispatch_single_method_decorator(
         }
         _ => {}
     }
+}
+
+fn strip_async_action_suffix(name: &str) -> &str {
+    if name.len() > 5 && name.ends_with("Async") {
+        &name[..name.len() - 5]
+    } else {
+        name
+    }
+}
+
+fn combine_method_routes(
+    prefix: Option<&str>,
+    sub_route: &str,
+    target_name: &str,
+    action_token: &str,
+) -> String {
+    let action_stem = strip_async_action_suffix(target_name);
+    let resolved_prefix = prefix.map(|p| {
+        if !action_token.is_empty()
+            && p.to_ascii_lowercase()
+                .contains(&action_token.to_ascii_lowercase())
+        {
+            std::borrow::Cow::Owned(replace_token_ci(p, action_token, action_stem))
+        } else {
+            std::borrow::Cow::Borrowed(p)
+        }
+    });
+    combine_routes(
+        resolved_prefix.as_deref(),
+        sub_route,
+        action_stem,
+        action_token,
+    )
 }
 
 fn resolve_typed_endpoint_route(
@@ -748,5 +781,114 @@ mod tests {
             .collect();
         eps.sort();
         assert_eq!(eps, vec!["ANY:/api/health", "DELETE:/api/dbtime", "GET:/api/dbtime"]);
+    }
+
+    #[test]
+    fn aspnet_bare_http_get_binds_controller_route_and_action_token_strips_async() {
+        let reg = crate::dotnet::csharp_extension_registry();
+        let imports = vec!["Microsoft.AspNetCore.Mvc".to_owned()];
+        let ctx = SemanticContext {
+            file_path: "Controllers/GameController.cs",
+            project_name: "sample",
+            imports: &imports,
+            project_packages: &[],
+            is_test: false,
+        };
+        let active: Vec<bool> = reg
+            .extensions()
+            .iter()
+            .map(|e| e.is_built_in || ctx.matches_any_pattern(e.supported_patterns))
+            .collect();
+        let decorators = vec![
+            DecoratorSite {
+                name: "Route",
+                args: vec![CallArg {
+                    raw: "\"api/[controller]\"",
+                    string_value: Some("api/[controller]".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 10,
+                owner_id: "type:GameController".to_owned(),
+                target_id: "type:GameController".to_owned(),
+                target_name: "GameController".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: true,
+            },
+            DecoratorSite {
+                name: "HttpPost",
+                args: vec![CallArg {
+                    raw: "\"connect\"",
+                    string_value: Some("connect".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 13,
+                owner_id: "type:GameController".to_owned(),
+                target_id: "fn:SessionConnectAsync".to_owned(),
+                target_name: "SessionConnectAsync".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            DecoratorSite {
+                name: "HttpGet",
+                args: vec![],
+                line: 16,
+                owner_id: "type:GameController".to_owned(),
+                target_id: "fn:PlayAsync".to_owned(),
+                target_name: "PlayAsync".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+            DecoratorSite {
+                name: "Route",
+                args: vec![CallArg {
+                    raw: "\"api/[controller]/[action]\"",
+                    string_value: Some("api/[controller]/[action]".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 20,
+                owner_id: "type:OrdersController".to_owned(),
+                target_id: "type:OrdersController".to_owned(),
+                target_name: "OrdersController".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: true,
+            },
+            DecoratorSite {
+                name: "HttpPost",
+                args: vec![],
+                line: 23,
+                owner_id: "type:OrdersController".to_owned(),
+                target_id: "fn:CreateAsync".to_owned(),
+                target_name: "CreateAsync".to_owned(),
+                class_route_prefix: String::new(),
+                is_type_level: false,
+            },
+        ];
+        let mut pf = ParsedFile::new("Controllers/GameController.cs", "csharp");
+        let mut seen_tables = FxHashSet::default();
+        let mut seen_endpoints = FxHashSet::default();
+        apply_decorator_rules(
+            reg.extensions(),
+            &active,
+            &decorators,
+            &ctx,
+            &mut pf,
+            &mut seen_tables,
+            &mut seen_endpoints,
+        );
+        let mut eps: Vec<String> = pf
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Endpoint)
+            .map(|n| n.name.clone())
+            .collect();
+        eps.sort();
+        assert_eq!(
+            eps,
+            vec![
+                "GET:/api/Game",
+                "POST:/api/Game/connect",
+                "POST:/api/Orders/Create",
+            ]
+        );
     }
 }

@@ -34,15 +34,20 @@ pub fn apply_python_uast_semantics<'a>(
     let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
 
     let router_prefixes = collect_router_prefixes(arena, root, ctx.source);
+    let mut handled_decorators = FxHashSet::default();
+    let route_ctx = PyRouteCtx {
+        project_name,
+        file_id: &file_id,
+        router_prefixes: &router_prefixes,
+    };
     apply_python_uast_route_decorators(
         arena,
         root,
         ctx,
-        project_name,
-        &file_id,
-        &router_prefixes,
+        &route_ctx,
         out,
         &mut seen_nodes,
+        &mut handled_decorators,
     );
     apply_python_route_decorators(
         ctx,
@@ -51,9 +56,11 @@ pub fn apply_python_uast_semantics<'a>(
         &router_prefixes,
         out,
         &mut seen_nodes,
+        &handled_decorators,
     );
     apply_django_url_calls(ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_python_orm_models(arena, root, ctx, out, &mut seen_nodes);
+    apply_python_library_extras(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_python_main_guard(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
 }
 
@@ -62,14 +69,17 @@ fn collect_router_prefixes(
     root: NodeId,
     source: &str,
 ) -> FxHashMap<String, String> {
-    let mut prefixes = FxHashMap::default();
+    let mut own_prefixes: FxHashMap<String, String> = FxHashMap::default();
+    let mut mount_prefixes: FxHashMap<String, String> = FxHashMap::default();
     arena.walk_preorder_pruning(root, |id| {
-        if let Some(node) = arena.get(id)
-            && let NodePayload::VariableDeclaration {
-                name,
-                initializer: Some(init_id),
-                ..
-            } = &node.payload
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::VariableDeclaration {
+            name,
+            initializer: Some(init_id),
+            ..
+        } = &node.payload
             && let Some(init) = arena.get(*init_id)
             && let NodePayload::CallExpression {
                 method, arguments, ..
@@ -89,43 +99,116 @@ fn collect_router_prefixes(
                             arena.slice_trimmed(*kname, source),
                             "prefix" | "url_prefix" | "path"
                         )
-                        && let Some(en) = arena.get(*expr_id)
-                        && let NodePayload::LiteralExpression { value, .. } = &en.payload
+                        && let Some(p) = extract_py_string_literal(arena, *expr_id, source)
+                        && !p.is_empty()
+                        && !var_name.is_empty()
                     {
-                        let p = unquote_py(arena.slice_trimmed(*value, source));
-                        if !p.is_empty() && !var_name.is_empty() {
-                            prefixes.insert(var_name.to_owned(), p.to_owned());
-                        }
+                        own_prefixes.insert(var_name.to_owned(), p.to_owned());
                     }
+                }
+            }
+        } else if let NodePayload::CallExpression {
+            method, arguments, ..
+        } = &node.payload
+        {
+            let m = arena.slice_trimmed(*method, source);
+            let leaf = m.rsplit('.').next().unwrap_or(m);
+            if matches!(leaf, "include_router" | "register_blueprint") {
+                let args = arena.children_of(*arguments);
+                let mut target_var: Option<String> = None;
+                let mut mount_prefix: Option<String> = None;
+                for (idx, &aid) in args.iter().enumerate() {
+                    let Some(an) = arena.get(aid) else {
+                        continue;
+                    };
+                    let (kw_name, expr_opt) = match &an.payload {
+                        NodePayload::Argument {
+                            name: kname,
+                            expression,
+                        } => (arena.slice_trimmed(*kname, source), *expression),
+                        _ => ("", Some(aid)),
+                    };
+                    let Some(expr_id) = expr_opt else {
+                        continue;
+                    };
+                    if (kw_name.is_empty() && idx == 0) || matches!(kw_name, "router" | "blueprint")
+                    {
+                        if let Some(en) = arena.get(expr_id) {
+                            let raw = match &en.payload {
+                                NodePayload::IdentifierExpression { name, .. } => {
+                                    arena.slice_trimmed(*name, source)
+                                }
+                                _ => en.span.slice().as_trimmed(source),
+                            };
+                            let clean = raw.trim();
+                            if !clean.is_empty() {
+                                target_var = Some(clean.to_owned());
+                            }
+                        }
+                    } else if matches!(kw_name, "prefix" | "url_prefix" | "path")
+                        && let Some(p) = extract_py_string_literal(arena, expr_id, source)
+                        && !p.is_empty()
+                    {
+                        mount_prefix = Some(p.to_owned());
+                    }
+                }
+                if let (Some(var), Some(mp)) = (target_var, mount_prefix) {
+                    mount_prefixes.insert(var, mp);
                 }
             }
         }
         true
     });
+    let mut prefixes = FxHashMap::default();
+    for (var, own) in &own_prefixes {
+        let combined = match mount_prefixes.get(var) {
+            Some(mp) => normalize_http_route(mp, own),
+            None => own.clone(),
+        };
+        prefixes.insert(var.clone(), combined);
+    }
+    for (var, mp) in mount_prefixes {
+        prefixes.entry(var).or_insert(mp);
+    }
     prefixes
+}
+
+struct PyRouteCtx<'a> {
+    project_name: &'a str,
+    file_id: &'a str,
+    router_prefixes: &'a FxHashMap<String, String>,
 }
 
 fn apply_python_uast_route_decorators<'a>(
     arena: &UastArena,
     root: NodeId,
     ctx: &SemanticFileContext<'a>,
-    project_name: &str,
-    file_id: &str,
-    router_prefixes: &FxHashMap<String, String>,
+    route_ctx: &PyRouteCtx<'_>,
     out: &mut UastExtractOutput<'a>,
     seen_nodes: &mut FxHashSet<String>,
+    handled_decorators: &mut FxHashSet<(String, u32)>,
 ) {
+    let project_name = route_ctx.project_name;
+    let file_id = route_ctx.file_id;
+    let router_prefixes = route_ctx.router_prefixes;
     let src = ctx.source;
 
-    // Map (fn_name, start_line) -> emitted Function node ID (if already extracted in L3).
+    // Map (fn_name, start_line) -> emitted Function node ID (preferring L3 methods/decorators).
     let mut fn_id_by_name_line: FxHashMap<(String, u32), String> = FxHashMap::default();
+    for m in &out.semantics.methods {
+        if !m.method_name.is_empty() && !m.method_id.is_empty() {
+            fn_id_by_name_line.insert((m.method_name.to_owned(), m.line), m.method_id.clone());
+        }
+    }
     for n in &out.parsed.nodes {
         if n.kind == NodeKind::Function {
             let sl = n
                 .prop("start_line")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32;
-            fn_id_by_name_line.insert((n.name.clone(), sl), n.id.clone());
+            fn_id_by_name_line
+                .entry((n.name.clone(), sl))
+                .or_insert_with(|| n.id.clone());
         }
     }
 
@@ -137,6 +220,7 @@ fn apply_python_uast_route_decorators<'a>(
             name,
             annotations,
             parameters,
+            return_type,
             ..
         } = &node.payload
         else {
@@ -159,6 +243,8 @@ fn apply_python_uast_route_decorators<'a>(
 
         let mut param_deps: Option<Vec<(Option<String>, String, u32)>> = None;
         let mut security_scopes: Option<Vec<String>> = None;
+        let (fn_request_type, fn_return_type) =
+            extract_fastapi_payload_types(arena, *parameters, *return_type, src);
 
         for &ann_id in arena.children_of(*annotations) {
             let Some(ann_node) = arena.get(ann_id) else {
@@ -210,10 +296,11 @@ fn apply_python_uast_route_decorators<'a>(
                 let expr_str = extract_py_string_literal(arena, expr_id, src);
 
                 if kw_name.is_empty() {
-                    if arg_idx == 0 && raw_route.is_none() {
-                        if let Some(s) = expr_str {
-                            raw_route = Some(s.to_owned());
-                        }
+                    if arg_idx == 0
+                        && raw_route.is_none()
+                        && let Some(s) = expr_str
+                    {
+                        raw_route = Some(s.to_owned());
                     }
                 } else {
                     match kw_name {
@@ -278,14 +365,17 @@ fn apply_python_uast_route_decorators<'a>(
                 continue;
             }
 
-            let method = api_route_method.as_deref().unwrap_or(base_method);
+            let raw_methods = api_route_method.as_deref().unwrap_or(base_method);
             let prefix = router_prefixes
                 .get(recv)
                 .map(String::as_str)
                 .unwrap_or("");
             let route = normalize_http_route(prefix, raw_route_str);
-            let ep_id = ids::endpoint_id(project_name, method, &route);
             let (dec_line, _) = ann_node.span.start_pos_1based();
+            handled_decorators.insert((fn_name.to_owned(), dec_line));
+            if !fn_id.is_empty() {
+                handled_decorators.insert((fn_id.clone(), dec_line));
+            }
 
             if param_deps.is_none() {
                 let (deps, scopes) = collect_fastapi_param_dependencies(arena, *parameters, src);
@@ -293,63 +383,74 @@ fn apply_python_uast_route_decorators<'a>(
                 security_scopes = Some(scopes);
             }
 
-            if seen_nodes.insert(ep_id.clone()) {
-                let mut ep_node = ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{method}:{route}"))
-                    .with_path(ctx.file_path)
-                    .with_file_path(ctx.file_path)
-                    .with_language("python")
-                    .with_line_range(dec_line, dec_line)
-                    .with_prop("http_method", json!(method))
-                    .with_prop("route", json!(route))
-                    .with_prop("handler", json!(fn_name))
-                    .with_prop("protocol", json!(if method == "WS" { "WS" } else { "REST" }));
-                if let Some(ref rm) = response_model {
-                    ep_node = ep_node
-                        .with_prop("response_model", json!(rm))
-                        .with_prop("response_type", json!(rm));
+            for method in raw_methods.split(',').map(str::trim).filter(|m| !m.is_empty()) {
+                let ep_id = ids::endpoint_id(project_name, method, &route);
+                if seen_nodes.insert(ep_id.clone()) {
+                    let mut ep_node =
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{method}:{route}"))
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("python")
+                            .with_line_range(dec_line, dec_line)
+                            .with_prop("http_method", json!(method))
+                            .with_prop("route", json!(route))
+                            .with_prop("handler", json!(fn_name))
+                            .with_prop("protocol", json!(if method == "WS" { "WS" } else { "REST" }));
+                    let eff_resp = response_model.as_deref().or(fn_return_type.as_deref());
+                    if let Some(ref req_ty) = fn_request_type {
+                        ep_node = ep_node.with_prop("request_type", json!(req_ty));
+                    }
+                    if let Some(rm) = eff_resp {
+                        ep_node = ep_node
+                            .with_prop("response_model", json!(rm))
+                            .with_prop("response_type", json!(rm));
+                    }
+                    if let Some(ref sc) = status_code {
+                        ep_node = ep_node.with_prop("status_code", json!(sc));
+                    }
+                    if let Some(ref sum) = summary {
+                        ep_node = ep_node.with_prop("summary", json!(sum));
+                    }
+                    if let Some(ref desc) = description {
+                        ep_node = ep_node.with_prop("description", json!(desc));
+                    }
+                    if let Some(ref op_id) = operation_id {
+                        ep_node = ep_node.with_prop("operation_id", json!(op_id));
+                    }
+                    if deprecated {
+                        ep_node = ep_node.with_prop("deprecated", json!(true));
+                    }
+                    if let Some(ref scopes) = security_scopes
+                        && !scopes.is_empty()
+                    {
+                        ep_node = ep_node.with_prop("required_roles", json!(scopes.join(",")));
+                    }
+                    out.parsed.add_node(ep_node);
                 }
-                if let Some(ref sc) = status_code {
-                    ep_node = ep_node.with_prop("status_code", json!(sc));
+                out.parsed
+                    .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+                if !fn_id.is_empty() {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        &fn_id,
+                        RelationshipKind::Triggers,
+                    ));
                 }
-                if let Some(ref sum) = summary {
-                    ep_node = ep_node.with_prop("summary", json!(sum));
-                }
-                if let Some(ref desc) = description {
-                    ep_node = ep_node.with_prop("description", json!(desc));
-                }
-                if let Some(ref op_id) = operation_id {
-                    ep_node = ep_node.with_prop("operation_id", json!(op_id));
-                }
-                if deprecated {
-                    ep_node = ep_node.with_prop("deprecated", json!(true));
-                }
-                if let Some(ref scopes) = security_scopes
-                    && !scopes.is_empty()
-                {
-                    ep_node = ep_node.with_prop("required_roles", json!(scopes.join(",")));
-                }
-                out.parsed.add_node(ep_node);
-            }
-            out.parsed
-                .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
-            if !fn_id.is_empty() {
-                out.parsed.add_edge(ExtractedEdge::new(
-                    &ep_id,
-                    &fn_id,
-                    RelationshipKind::Triggers,
-                ));
-            }
-            if let Some(ref deps) = param_deps {
-                let mut seen_deps: FxHashSet<&str> = FxHashSet::default();
-                for (qual, dep_name, line) in deps {
-                    if seen_deps.insert(dep_name.as_str()) {
-                        let mut uref =
-                            UnresolvedRef::new(&ep_id, dep_name.as_str(), RelationshipKind::Calls)
-                                .with_line(*line);
-                        if let Some(q) = qual {
-                            uref = uref.with_qualifier(q.as_str());
+                if let Some(ref deps) = param_deps {
+                    let mut seen_deps: FxHashSet<&str> = FxHashSet::default();
+                    for (qual, dep_name, line) in deps {
+                        if seen_deps.insert(dep_name.as_str()) {
+                            let mut uref = UnresolvedRef::new(
+                                &ep_id,
+                                dep_name.as_str(),
+                                RelationshipKind::Calls,
+                            )
+                            .with_line(*line);
+                            if let Some(q) = qual {
+                                uref = uref.with_qualifier(q.as_str());
+                            }
+                            out.parsed.add_unresolved(uref);
                         }
-                        out.parsed.add_unresolved(uref);
                     }
                 }
             }
@@ -367,7 +468,7 @@ fn map_python_route_verb(verb_raw: &str) -> Option<&'static str> {
         "patch" => Some("PATCH"),
         "head" => Some("HEAD"),
         "options" => Some("OPTIONS"),
-        "route" | "api_route" | "add_route" => Some("ANY"),
+        "route" | "api_route" | "add_route" => Some("GET"),
         "websocket" => Some("WS"),
         _ => None,
     }
@@ -435,15 +536,15 @@ fn clean_python_type_name(raw: &str) -> String {
                     | "Coroutine"
             ) {
                 let inner = t[bracket_idx + 1..t.len() - 1].trim();
-                if outer == "Union" && inner.contains(',') {
-                    if let Some(first_non_none) = inner
+                if outer == "Union"
+                    && inner.contains(',')
+                    && let Some(first_non_none) = inner
                         .split(',')
                         .map(str::trim)
                         .find(|p| !p.is_empty() && *p != "None" && *p != "NoneType")
-                    {
-                        t = first_non_none;
-                        continue;
-                    }
+                {
+                    t = first_non_none;
+                    continue;
                 }
                 t = inner;
                 continue;
@@ -451,14 +552,13 @@ fn clean_python_type_name(raw: &str) -> String {
         }
         break;
     }
-    if t.contains('|') {
-        if let Some(first_non_none) = t
+    if t.contains('|')
+        && let Some(first_non_none) = t
             .split('|')
             .map(str::trim)
             .find(|p| !p.is_empty() && *p != "None" && *p != "NoneType")
-        {
-            t = first_non_none;
-        }
+    {
+        t = first_non_none;
     }
     t.to_owned()
 }
@@ -483,12 +583,14 @@ fn clean_http_status_code(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+type FastApiParamDep = (Option<String>, String, u32);
+
 fn collect_fastapi_param_dependencies(
     arena: &UastArena,
     parameters: ce_uast::NodeRange,
     src: &str,
-) -> (Vec<(Option<String>, String, u32)>, Vec<String>) {
-    let mut deps: Vec<(Option<String>, String, u32)> = Vec::new();
+) -> (Vec<FastApiParamDep>, Vec<String>) {
+    let mut deps: Vec<FastApiParamDep> = Vec::new();
     let mut scopes: Vec<String> = Vec::new();
 
     for &pid in arena.children_of(parameters) {
@@ -584,6 +686,102 @@ fn collect_fastapi_param_dependencies(
     (deps, scopes)
 }
 
+fn extract_fastapi_payload_types(
+    arena: &UastArena,
+    params: ce_uast::NodeRange,
+    return_type: Option<NodeId>,
+    src: &str,
+) -> (Option<String>, Option<String>) {
+    let mut body_explicit: Option<String> = None;
+    let mut model_fallback: Option<String> = None;
+    for &pid in arena.children_of(params) {
+        let Some(pnode) = arena.get(pid) else {
+            continue;
+        };
+        let NodePayload::ParameterDeclaration {
+            type_ref,
+            default_value,
+            ..
+        } = &pnode.payload
+        else {
+            continue;
+        };
+        let def_txt = default_value
+            .and_then(|d| arena.get(d))
+            .map(|dn| dn.span.slice().as_trimmed(src))
+            .unwrap_or("");
+        if def_txt.contains("Depends(")
+            || def_txt.contains("Security(")
+            || def_txt.contains("Query(")
+            || def_txt.contains("Path(")
+            || def_txt.contains("Header(")
+            || def_txt.contains("Cookie(")
+        {
+            continue;
+        }
+        let Some(tr_id) = *type_ref else {
+            continue;
+        };
+        let Some(tn) = arena.get(tr_id) else {
+            continue;
+        };
+        let tr_raw = tn.span.slice().as_trimmed(src);
+        if tr_raw.contains("Depends(") || tr_raw.contains("Security(") {
+            continue;
+        }
+        let clean = clean_python_type_name(tr_raw);
+        if clean.is_empty() || clean == "None" || clean == "Any" {
+            continue;
+        }
+        if def_txt.contains("Body(") || tr_raw.contains("Body(") {
+            if body_explicit.is_none() {
+                body_explicit = Some(clean);
+            }
+            continue;
+        }
+        if model_fallback.is_none()
+            && !matches!(
+                clean.as_str(),
+                "str"
+                    | "int"
+                    | "float"
+                    | "bool"
+                    | "bytes"
+                    | "dict"
+                    | "list"
+                    | "set"
+                    | "tuple"
+                    | "Request"
+                    | "Response"
+                    | "BackgroundTasks"
+                    | "WebSocket"
+                    | "Session"
+                    | "AsyncSession"
+                    | "UploadFile"
+            )
+        {
+            model_fallback = Some(clean);
+        }
+    }
+    let req_type = body_explicit.or(model_fallback);
+    let ret_type = return_type.and_then(|rt| {
+        let tn = arena.get(rt)?;
+        let raw = tn.span.slice().as_trimmed(src);
+        let clean = clean_python_type_name(raw);
+        if clean.is_empty()
+            || matches!(
+                clean.as_str(),
+                "None" | "Any" | "dict" | "str" | "int" | "float" | "bool" | "bytes"
+            )
+        {
+            None
+        } else {
+            Some(clean)
+        }
+    });
+    (req_type, ret_type)
+}
+
 fn extract_callable_ref_from_expr(
     arena: &UastArena,
     expr_id: NodeId,
@@ -626,9 +824,15 @@ fn apply_python_route_decorators<'a>(
     router_prefixes: &FxHashMap<String, String>,
     out: &mut UastExtractOutput<'a>,
     seen_nodes: &mut FxHashSet<String>,
+    handled_decorators: &FxHashSet<(String, u32)>,
 ) {
     for dec in &out.semantics.decorators {
         if dec.is_type_level {
+            continue;
+        }
+        if handled_decorators.contains(&(dec.target_id.clone(), dec.line))
+            || handled_decorators.contains(&(dec.target_name.clone(), dec.line))
+        {
             continue;
         }
         let (recv, verb_raw) = match dec.name.rsplit_once('.') {
@@ -643,7 +847,7 @@ fn apply_python_route_decorators<'a>(
             "patch" => Some("PATCH"),
             "head" => Some("HEAD"),
             "options" => Some("OPTIONS"),
-            "route" | "api_route" | "add_route" => Some("ANY"),
+            "route" | "api_route" | "add_route" => Some("GET"),
             "websocket" => Some("WS"),
             _ => None,
         };
@@ -716,21 +920,56 @@ fn apply_django_url_calls<'a>(
         };
         let cleaned = raw_route.trim_start_matches('^').trim_end_matches('$');
         let route = normalize_http_route("", cleaned);
-        let ep_id = ids::endpoint_id(project_name, "ANY", &route);
+        let ep_id = ids::endpoint_id(project_name, "GET", &route);
         if seen_nodes.insert(ep_id.clone()) {
             out.parsed.add_node(
-                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("ANY:{route}"))
+                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("GET:{route}"))
                     .with_path(ctx.file_path)
                     .with_file_path(ctx.file_path)
                     .with_language("python")
                     .with_line_range(call.line, call.line)
-                    .with_prop("http_method", json!("ANY"))
+                    .with_prop("http_method", json!("GET"))
                     .with_prop("route", json!(route))
                     .with_prop("framework", json!("django")),
             );
         }
         out.parsed
             .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+        if let Some(handler_arg) = call.args.get(1)
+            && let Some((qual, fn_name)) = split_callable_name(handler_arg.raw.trim_end_matches("()"))
+        {
+            let local_match = out
+                .semantics
+                .methods
+                .iter()
+                .find(|m| {
+                    m.method_name == fn_name
+                        && qual
+                            .as_deref()
+                            .is_none_or(|q| m.owner_type_name.is_empty() || m.owner_type_name == q)
+                });
+            if let Some(m) = local_match {
+                out.parsed.add_edge(ExtractedEdge::new(
+                    &ep_id,
+                    &m.method_id,
+                    RelationshipKind::Triggers,
+                ));
+                if qual.is_some() && !m.owner_id.is_empty() {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        &m.owner_id,
+                        RelationshipKind::Triggers,
+                    ));
+                }
+            } else {
+                let mut uref = UnresolvedRef::new(&ep_id, fn_name, RelationshipKind::Triggers)
+                    .with_line(call.line);
+                if let Some(q) = qual {
+                    uref = uref.with_qualifier(q);
+                }
+                out.parsed.add_unresolved(uref);
+            }
+        }
     }
 }
 
@@ -742,15 +981,19 @@ fn apply_python_orm_models<'a>(
     seen_nodes: &mut FxHashSet<String>,
 ) {
     let src = ctx.source;
-    let has_orm_import = out.imports.iter().any(|imp| {
-        let low = imp.to_ascii_lowercase();
-        low.starts_with("django")
-            || low.starts_with("sqlalchemy")
-            || low.starts_with("flask_sqlalchemy")
-            || low.starts_with("sqlmodel")
-            || low.starts_with("tortoise")
-            || low.starts_with("peewee")
-    });
+    let has_tortoise_import = out
+        .imports
+        .iter()
+        .any(|imp| imp.to_ascii_lowercase().starts_with("tortoise"));
+    let has_orm_import = has_tortoise_import
+        || out.imports.iter().any(|imp| {
+            let low = imp.to_ascii_lowercase();
+            low.starts_with("django")
+                || low.starts_with("sqlalchemy")
+                || low.starts_with("flask_sqlalchemy")
+                || low.starts_with("sqlmodel")
+                || low.starts_with("peewee")
+        });
 
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
@@ -803,7 +1046,7 @@ fn apply_python_orm_models<'a>(
                                     initializer: Some(minit),
                                     ..
                                 } = &mmn.payload
-                                && arena.slice_trimmed(*mfname, src) == "db_table"
+                                && matches!(arena.slice_trimmed(*mfname, src), "db_table" | "table")
                                 && let Some(in_node) = arena.get(*minit)
                                 && let NodePayload::LiteralExpression { value, .. } =
                                     &in_node.payload
@@ -839,6 +1082,7 @@ fn apply_python_orm_models<'a>(
             });
 
             let mut is_orm_base = false;
+            let mut is_tortoise_model = false;
             for &bid in arena.children_of(*base_types) {
                 if let Some(bn) = arena.get(bid)
                     && let NodePayload::BaseTypeClause { type_ref, .. } = &bn.payload
@@ -847,12 +1091,16 @@ fn apply_python_orm_models<'a>(
                 {
                     let b = arena.slice_trimmed(*bname, src);
                     let leaf = b.rsplit('.').next().unwrap_or(b);
+                    if b == "tortoise.models.Model" || (leaf == "Model" && has_tortoise_import) {
+                        is_orm_base = true;
+                        is_tortoise_model = true;
+                        break;
+                    }
                     if matches!(
                         b,
                         "models.Model"
                             | "db.Model"
                             | "peewee.Model"
-                            | "tortoise.models.Model"
                             | "Base"
                             | "DeclarativeBase"
                             | "AbstractUser"
@@ -868,9 +1116,15 @@ fn apply_python_orm_models<'a>(
                 }
             }
 
-            let table_name = explicit_table
-                .map(str::to_owned)
-                .or_else(|| is_orm_base.then(|| to_snake_case(class_name)));
+            let table_name = explicit_table.map(str::to_owned).or_else(|| {
+                is_orm_base.then(|| {
+                    let mut tbl = to_snake_case(class_name);
+                    if is_tortoise_model && !tbl.ends_with('s') {
+                        tbl.push('s');
+                    }
+                    tbl
+                })
+            });
 
             if let Some(tbl) = table_name {
                 let tid = ids::table_id(&tbl);
@@ -894,6 +1148,425 @@ fn apply_python_orm_models<'a>(
         }
         true
     });
+}
+
+fn apply_python_library_extras<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_name: &str,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+) {
+    let has_sqlalchemy = out.imports.iter().any(|imp| {
+        let low = imp.to_ascii_lowercase();
+        low.starts_with("sqlalchemy")
+            || low.starts_with("flask_sqlalchemy")
+            || low.starts_with("sqlmodel")
+    });
+    let has_redis = out
+        .imports
+        .iter()
+        .chain(ctx.project_packages.iter())
+        .any(|imp| {
+            let low = imp.to_ascii_lowercase();
+            low.starts_with("redis") || low.starts_with("aioredis") || low.starts_with("coredis")
+        });
+    let has_boto3 = out
+        .imports
+        .iter()
+        .chain(ctx.project_packages.iter())
+        .any(|imp| {
+            let low = imp.to_ascii_lowercase();
+            low.starts_with("boto3")
+                || low.starts_with("aioboto3")
+                || low.starts_with("botocore")
+        });
+    let has_graphql = out
+        .imports
+        .iter()
+        .chain(ctx.project_packages.iter())
+        .any(|imp| {
+            let low = imp.to_ascii_lowercase();
+            low.starts_with("strawberry") || low.starts_with("graphene")
+        });
+
+    let has_openai = out
+        .imports
+        .iter()
+        .chain(ctx.project_packages.iter())
+        .any(|imp| {
+            let low = imp.to_ascii_lowercase();
+            low == "openai" || low.starts_with("openai.")
+        });
+
+    let mut new_nodes = Vec::new();
+    let mut new_edges = Vec::new();
+    let mut ext_calls: Vec<(String, &'static str, u32)> = Vec::new();
+
+    for call in &out.semantics.calls {
+        let leaf_method = call.method.rsplit('.').next().unwrap_or(call.method);
+
+        // SQLAlchemy `Table("audit_events", metadata, ...)` (requires non-string metadata arg)
+        let arg1_is_non_literal = call.args.get(1).is_some_and(|a| {
+            let raw_t = a.raw.trim();
+            let raw_quoted = (raw_t.starts_with('"') && raw_t.ends_with('"'))
+                || (raw_t.starts_with('\'') && raw_t.ends_with('\''));
+            !raw_quoted
+                && a.string_value
+                    .as_deref()
+                    .is_none_or(|s| s.starts_with('{') && s.ends_with('}'))
+        });
+        if has_sqlalchemy
+            && leaf_method == "Table"
+            && call.args.len() >= 2
+            && arg1_is_non_literal
+            && let Some(tbl) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .filter(|s| !s.is_empty() && s.len() <= 80 && !s.starts_with('{'))
+        {
+            let tid = ids::table_id(tbl);
+            if seen_nodes.insert(tid.clone()) {
+                new_nodes.push(
+                    ExtractedNode::new(&tid, NodeKind::Table, tbl)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("python")
+                        .with_line_range(call.line, call.line)
+                        .with_prop("engine", "SQLAlchemy"),
+                );
+            }
+            new_edges.push(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::Defines,
+            ));
+        }
+
+        // Redis Streams (`xadd`, `xread`, `xreadgroup`)
+        if has_redis || call.receiver.to_ascii_lowercase().contains("redis") {
+            if leaf_method == "xadd" {
+                let stream_opt = call
+                    .args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty());
+                if let Some(stream) = stream_opt {
+                    let tid = ids::topic_id("redis-stream", stream);
+                    if seen_nodes.insert(tid.clone()) {
+                        new_nodes.push(
+                            ExtractedNode::new(&tid, NodeKind::Topic, stream)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_prop("broker", "redis-stream"),
+                        );
+                    }
+                    new_edges.push(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::PublishesTo,
+                    ));
+                }
+            } else if matches!(leaf_method, "xread" | "xreadgroup") {
+                for arg in &call.args {
+                    for stream in extract_py_dict_string_keys(arg.raw) {
+                        let tid = ids::topic_id("redis-stream", &stream);
+                        if seen_nodes.insert(tid.clone()) {
+                            new_nodes.push(
+                                ExtractedNode::new(&tid, NodeKind::Topic, stream.as_str())
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_prop("broker", "redis-stream"),
+                            );
+                        }
+                        new_edges.push(ExtractedEdge::new(
+                            &call.enclosing_id,
+                            &tid,
+                            RelationshipKind::SubscribesTo,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // AWS S3 via `boto3.client("s3")` / `boto3.resource("s3")`
+        if has_boto3
+            && matches!(leaf_method, "client" | "resource")
+            && call
+                .args
+                .iter()
+                .any(|a| a.string_value.as_deref() == Some("s3"))
+        {
+            let db_id = ids::database_id("AWS-S3", "aws:s3");
+            if seen_nodes.insert(db_id.clone()) {
+                new_nodes.push(
+                    ExtractedNode::new(&db_id, NodeKind::Database, "aws:s3")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("engine", "AWS-S3"),
+                );
+            }
+            new_edges.push(ExtractedEdge::new(
+                &call.enclosing_id,
+                &db_id,
+                RelationshipKind::UsesDb,
+            ));
+            new_edges.push(ExtractedEdge::new(
+                &call.enclosing_id,
+                &db_id,
+                RelationshipKind::DependsOn,
+            ));
+        }
+
+        // AWS SQS via `boto3` (`sqs_client.send_message(QueueUrl=...)`)
+        if has_boto3
+            && matches!(leaf_method, "send_message" | "send_message_batch")
+            && (call.receiver.to_ascii_lowercase().contains("sqs")
+                || call
+                    .args
+                    .iter()
+                    .any(|a| a.raw.trim_start().starts_with("QueueUrl")))
+        {
+            let queue_name = call
+                .args
+                .iter()
+                .find_map(|a| {
+                    let trimmed = a.raw.trim();
+                    if let Some(rest) = trimmed.strip_prefix("QueueUrl")
+                        && let Some(val) = rest.trim_start().strip_prefix('=')
+                    {
+                        let v = unquote_py(val.trim()).trim();
+                        if !v.is_empty() {
+                            return Some(v.rsplit('/').next().unwrap_or(v).to_owned());
+                        }
+                    }
+                    None
+                })
+                .unwrap_or_else(|| "aws:sqs".to_owned());
+            let tid = ids::topic_id("aws-sqs", &queue_name);
+            if seen_nodes.insert(tid.clone()) {
+                new_nodes.push(
+                    ExtractedNode::new(&tid, NodeKind::Topic, &queue_name)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", "aws-sqs"),
+                );
+            }
+            new_edges.push(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::PublishesTo,
+            ));
+        }
+
+        // OpenAI SDK (`client.chat.completions.create(...)`)
+        if has_openai
+            && matches!(leaf_method, "create" | "stream" | "parse")
+            && matches!(
+                call.receiver.rsplit('.').next().unwrap_or(call.receiver).to_ascii_lowercase().as_str(),
+                "completions" | "responses" | "embeddings" | "openai" | "client"
+            )
+        {
+            ext_calls.push((call.enclosing_id.clone(), "POST", call.line));
+        }
+    }
+
+    for (enc, verb, line) in ext_calls {
+        crate::emit_external_service_call(
+            &mut out.parsed,
+            ctx.file_path,
+            &enc,
+            "llm:openai",
+            verb,
+            "",
+            line,
+        );
+    }
+
+    // Strawberry / Graphene GraphQL `@strawberry.field` / `@strawberry.mutation` / `@strawberry.subscription`
+    if has_graphql {
+        let src = ctx.source;
+        let mut fn_id_by_name_line: FxHashMap<(String, u32), String> = FxHashMap::default();
+        for m in &out.semantics.methods {
+            if !m.method_name.is_empty() && !m.method_id.is_empty() {
+                fn_id_by_name_line.insert((m.method_name.to_owned(), m.line), m.method_id.clone());
+            }
+        }
+        for n in &out.parsed.nodes {
+            if n.kind == NodeKind::Function {
+                let sl = n
+                    .prop("start_line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                fn_id_by_name_line
+                    .entry((n.name.clone(), sl))
+                    .or_insert_with(|| n.id.clone());
+            }
+        }
+        arena.walk_preorder_pruning(root, |id| {
+            let Some(node) = arena.get(id) else {
+                return false;
+            };
+            let (target_name, annotations, sl, el) = match &node.payload {
+                NodePayload::FunctionDeclaration {
+                    name, annotations, ..
+                } => {
+                    let (sl, el) = node.span.line_range_1based();
+                    (arena.slice_trimmed(*name, src), *annotations, sl, el)
+                }
+                NodePayload::MemberDeclaration {
+                    name, annotations, ..
+                } => {
+                    let (sl, el) = node.span.line_range_1based();
+                    (arena.slice_trimmed(*name, src), *annotations, sl, el)
+                }
+                _ => return true,
+            };
+            if target_name.is_empty() {
+                return true;
+            }
+            for &aid in arena.children_of(annotations) {
+                let Some(an) = arena.get(aid) else {
+                    continue;
+                };
+                if let NodePayload::Annotation {
+                    name: aname,
+                    arguments,
+                } = &an.payload
+                {
+                    let dec = arena.slice_trimmed(*aname, src);
+                    let leaf = dec.rsplit('.').next().unwrap_or(dec);
+                    let gql_kind = match leaf {
+                        "field" => "FIELD",
+                        "mutation" => "MUTATION",
+                        "subscription" => "SUBSCRIPTION",
+                        _ => continue,
+                    };
+                    let mut field_name = target_name.to_owned();
+                    for &arg_id in arena.children_of(*arguments) {
+                        if let Some(arg_n) = arena.get(arg_id)
+                            && let NodePayload::Argument {
+                                name: kname,
+                                expression: Some(expr_id),
+                            } = &arg_n.payload
+                        {
+                            let k = arena.slice_trimmed(*kname, src);
+                            if (k.is_empty() || k == "name")
+                                && let Some(lit) = extract_py_string_literal(arena, *expr_id, src)
+                                && !lit.is_empty()
+                            {
+                                field_name = lit.to_owned();
+                                break;
+                            }
+                        }
+                    }
+                    let gql_verb = match gql_kind {
+                        "MUTATION" => "MUTATION",
+                        "SUBSCRIPTION" => "SUBSCRIPTION",
+                        _ => "QUERY",
+                    };
+                    let method_key = format!("GRAPHQL:{gql_kind}");
+                    let ep_id = ids::endpoint_id(project_name, &method_key, &field_name);
+                    let ep_name = format!("GRAPHQL:{gql_kind}:{field_name}");
+                    if seen_nodes.insert(ep_id.clone()) {
+                        new_nodes.push(
+                            ExtractedNode::new(&ep_id, NodeKind::Endpoint, ep_name)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_language("python")
+                                .with_line_range(sl, el)
+                                .with_prop("protocol", "GRAPHQL")
+                                .with_prop("http_method", gql_verb)
+                                .with_prop("route", field_name.as_str())
+                                .with_prop("framework", "python-graphql"),
+                        );
+                    }
+                    let owner = fn_id_by_name_line
+                        .get(&(target_name.to_owned(), sl))
+                        .map(String::as_str)
+                        .unwrap_or(file_id);
+                    new_edges.push(ExtractedEdge::new(
+                        owner,
+                        &ep_id,
+                        RelationshipKind::Exposes,
+                    ));
+                }
+            }
+            true
+        });
+    }
+
+    for n in new_nodes {
+        out.parsed.add_node(n);
+    }
+    for e in new_edges {
+        out.parsed.add_edge(e);
+    }
+}
+
+fn extract_py_dict_string_keys(raw: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let has_outer_brace = raw.trim_start().starts_with('{');
+    let target_depth = usize::from(has_outer_brace);
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' | b'(' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' | b')' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' | b'\'' => {
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() {
+                    if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    if brace_depth == target_depth && bracket_depth == 0 {
+                        let candidate = &raw[start..j];
+                        let after = raw[j + 1..].trim_start();
+                        if after.starts_with(':')
+                            && !candidate.is_empty()
+                            && candidate.len() <= 128
+                        {
+                            keys.push(candidate.to_owned());
+                        }
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    keys
 }
 
 fn apply_python_main_guard<'a>(

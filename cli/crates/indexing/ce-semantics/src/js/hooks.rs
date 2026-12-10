@@ -40,13 +40,24 @@ pub fn apply_ts_uast_semantics<'a>(
         .collect();
 
     apply_js_test_case_semantics(arena, root, ctx, &file_id, out, &mut seen_nodes, &mut seen_refs);
+    apply_e2e_test_http_calls(ctx, out);
 
     if out.is_test {
         return;
     }
 
-    apply_ts_decorator_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
+    apply_ts_decorator_semantics(arena, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_ts_call_semantics(ctx, project_name, &file_id, out, &mut seen_nodes);
+    apply_ts_uast_graph_enhancements(
+        arena,
+        root,
+        ctx,
+        project_name,
+        &file_id,
+        out,
+        &mut seen_nodes,
+        &mut seen_refs,
+    );
     apply_cloudflare_default_export(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_nextjs_route_handlers(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_jsx_ui_renders(arena, root, ctx, &file_id, out, &mut seen_refs);
@@ -141,6 +152,7 @@ fn apply_js_test_case_semantics<'a>(
         "typescript"
     };
 
+    let mut suite_spans: Vec<(u32, u32, String)> = Vec::new();
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
             return true;
@@ -240,12 +252,25 @@ fn apply_js_test_case_semantics<'a>(
                 RelationshipKind::DeclaredIn,
             ));
 
-            // For concrete test cases (`it`/`test`/`specify`), capture direct calls inside
-            // the callback so `get_affected_tests` resolves to individual test cases.
-            if !is_suite
-                && let Some(cb_id) = callback_node
-            {
-                collect_test_callback_calls(arena, cb_id, src, &fn_id, out, seen_refs);
+            if is_suite {
+                suite_spans.push((start_line, end_line, fn_id.clone()));
+            } else {
+                if let Some((_, _, parent_suite_id)) = suite_spans
+                    .iter()
+                    .rev()
+                    .find(|(s, e, _)| start_line >= *s && end_line <= *e)
+                {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        parent_suite_id,
+                        &fn_id,
+                        RelationshipKind::Calls,
+                    ));
+                }
+                // For concrete test cases (`it`/`test`/`specify`), capture direct calls inside
+                // the callback so `get_affected_tests` resolves to individual test cases.
+                if let Some(cb_id) = callback_node {
+                    collect_test_callback_calls(arena, cb_id, src, &fn_id, out, seen_refs);
+                }
             }
         }
 
@@ -581,6 +606,7 @@ fn collect_test_callback_calls(
 }
 
 fn apply_ts_decorator_semantics<'a>(
+    arena: &UastArena,
     ctx: &SemanticFileContext<'a>,
     project_name: &str,
     file_id: &str,
@@ -591,6 +617,8 @@ fn apply_ts_decorator_semantics<'a>(
     if decorators.is_empty() {
         return;
     }
+
+    let fn_signatures = collect_ts_fn_payload_signatures(arena, ctx.source);
 
     let has_graphql = out.imports.iter().any(|i| {
         let low = i.to_ascii_lowercase();
@@ -604,6 +632,10 @@ fn apply_ts_decorator_semantics<'a>(
     let mut class_prefixes: FxHashMap<&str, String> = FxHashMap::default();
     let mut class_versions: FxHashMap<&str, String> = FxHashMap::default();
     let mut method_versions: FxHashMap<&str, String> = FxHashMap::default();
+    let mut class_roles: FxHashMap<&str, Vec<String>> = FxHashMap::default();
+    let mut method_roles: FxHashMap<&str, Vec<String>> = FxHashMap::default();
+    let mut class_public: FxHashSet<&str> = FxHashSet::default();
+    let mut method_public: FxHashSet<&str> = FxHashSet::default();
     let mut fallback_prefix: Option<String> = None;
     let mut fallback_version: Option<String> = None;
 
@@ -611,7 +643,8 @@ fn apply_ts_decorator_semantics<'a>(
         let short = short_name(dec.name);
         if matches!(short, "Controller" | "JsonController") {
             let ctrl_path = first_string_arg(&dec.args)
-                .or_else(|| extract_obj_prop_string(&dec.args, "path"));
+                .or_else(|| extract_obj_prop_string(&dec.args, "path"))
+                .or_else(|| extract_ident_or_template_arg(&dec.args));
             if let Some(p) = ctrl_path {
                 if !dec.target_id.is_empty() {
                     class_prefixes.insert(dec.target_id.as_str(), p.clone());
@@ -628,8 +661,43 @@ fn apply_ts_decorator_semantics<'a>(
                     fallback_version = Some(v);
                 }
             }
+        } else if short == "Roles" {
+            let roles: Vec<String> = dec
+                .args
+                .iter()
+                .filter_map(|a| {
+                    a.string_value
+                        .clone()
+                        .or_else(|| {
+                            let r = a.raw.trim();
+                            is_valid_ts_ident_path(r).then(|| r.to_owned())
+                        })
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !roles.is_empty() && !dec.target_id.is_empty() {
+                let entry = if dec.is_type_level {
+                    class_roles.entry(dec.target_id.as_str()).or_default()
+                } else {
+                    method_roles.entry(dec.target_id.as_str()).or_default()
+                };
+                for r in roles {
+                    if !entry.contains(&r) {
+                        entry.push(r);
+                    }
+                }
+            }
+        } else if matches!(short, "Public" | "AllowAnonymous" | "AllowAny") {
+            if !dec.target_id.is_empty() {
+                if dec.is_type_level {
+                    class_public.insert(dec.target_id.as_str());
+                } else {
+                    method_public.insert(dec.target_id.as_str());
+                }
+            }
         } else if short == "Version"
             && let Some(v) = first_string_arg(&dec.args)
+                .or_else(|| first_array_string_arg(&dec.args))
         {
             if dec.is_type_level {
                 if !dec.target_id.is_empty() {
@@ -641,6 +709,15 @@ fn apply_ts_decorator_semantics<'a>(
             } else if !dec.target_id.is_empty() {
                 method_versions.insert(dec.target_id.as_str(), v);
             }
+        } else if short == "Component"
+            && dec.is_type_level
+            && !dec.target_id.is_empty()
+            && let Some(tpl) = extract_obj_prop_string(&dec.args, "templateUrl")
+        {
+            out.parsed.add_unresolved(
+                UnresolvedRef::new(&dec.target_id, tpl, RelationshipKind::DependsOn)
+                    .with_line(dec.line),
+            );
         }
     }
 
@@ -655,7 +732,9 @@ fn apply_ts_decorator_semantics<'a>(
         match short {
             "Get" | "Post" | "Put" | "Delete" | "Patch" | "All" | "Head" | "Options" => {
                 let http_method = short.to_ascii_uppercase();
-                let method_route = first_string_arg(&dec.args).unwrap_or_default();
+                let method_route = first_string_arg(&dec.args)
+                    .or_else(|| extract_ident_or_template_arg(&dec.args))
+                    .unwrap_or_default();
                 let base_prefix = if !dec.class_route_prefix.is_empty() {
                     dec.class_route_prefix.as_str()
                 } else {
@@ -690,16 +769,40 @@ fn apply_ts_decorator_semantics<'a>(
                 let route = normalize_http_route(&combined_prefix, &method_route);
                 let ep_id = ids::endpoint_id(project_name, &http_method, &route);
                 if seen_nodes.insert(ep_id.clone()) {
-                    out.parsed.add_node(
-                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method}:{route}"))
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_prop("http_method", json!(http_method))
-                            .with_prop("route", json!(route))
-                            .with_prop("framework", json!(route_framework))
-                            .with_prop("handler", json!(dec.target_name))
-                            .with_line_range(dec.line, dec.line),
-                    );
+                    let (req_type, resp_type) =
+                        lookup_ts_fn_payload(&fn_signatures, &dec.target_name, dec.line);
+                    let mut ep_node = ExtractedNode::new(
+                        &ep_id,
+                        NodeKind::Endpoint,
+                        format!("{http_method}:{route}"),
+                    )
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_prop("http_method", json!(http_method))
+                    .with_prop("route", json!(route))
+                    .with_prop("framework", json!(route_framework))
+                    .with_prop("handler", json!(dec.target_name))
+                    .with_line_range(dec.line, dec.line);
+                    if let Some(req) = req_type {
+                        ep_node = ep_node.with_prop("request_type", json!(req));
+                    }
+                    if let Some(resp) = resp_type {
+                        ep_node = ep_node.with_prop("response_type", json!(resp));
+                    }
+
+                    let roles = method_roles
+                        .get(dec.target_id.as_str())
+                        .or_else(|| class_roles.get(dec.owner_id.as_str()));
+                    if let Some(r) = roles
+                        && !r.is_empty()
+                    {
+                        ep_node = ep_node.with_prop("required_roles", json!(r.join(",")));
+                    } else if method_public.contains(dec.target_id.as_str())
+                        || class_public.contains(dec.owner_id.as_str())
+                    {
+                        ep_node = ep_node.with_prop("is_anonymous", json!(true));
+                    }
+                    out.parsed.add_node(ep_node);
                 }
                 out.parsed
                     .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
@@ -741,8 +844,10 @@ fn apply_ts_decorator_semantics<'a>(
                 let field = first_string_arg(&dec.args).unwrap_or_else(|| dec.target_name.clone());
                 let route = format!("/{}", field.trim_start_matches('/'));
                 let ep_id = ids::endpoint_id(project_name, &op, &route);
+                let (req_type, resp_type) =
+                    lookup_ts_fn_payload(&fn_signatures, &dec.target_name, dec.line);
                 if seen_nodes.insert(ep_id.clone()) {
-                    out.parsed.add_node(
+                    let mut ep_node =
                         ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{op} {route}"))
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
@@ -750,8 +855,15 @@ fn apply_ts_decorator_semantics<'a>(
                             .with_prop("protocol", json!("GraphQL"))
                             .with_prop("route", json!(route))
                             .with_prop("framework", json!("nestjs-graphql"))
-                            .with_line_range(dec.line, dec.line),
-                    );
+                            .with_prop("handler", json!(dec.target_name))
+                            .with_line_range(dec.line, dec.line);
+                    if let Some(req) = req_type {
+                        ep_node = ep_node.with_prop("request_type", json!(req));
+                    }
+                    if let Some(resp) = resp_type {
+                        ep_node = ep_node.with_prop("response_type", json!(resp));
+                    }
+                    out.parsed.add_node(ep_node);
                 }
                 out.parsed
                     .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
@@ -765,8 +877,10 @@ fn apply_ts_decorator_semantics<'a>(
                     .unwrap_or_else(|| dec.target_name.clone());
                 let route = format!("/{svc}/{method}");
                 let ep_id = ids::endpoint_id(project_name, "RPC", &route);
+                let (req_type, resp_type) =
+                    lookup_ts_fn_payload(&fn_signatures, &dec.target_name, dec.line);
                 if seen_nodes.insert(ep_id.clone()) {
-                    out.parsed.add_node(
+                    let mut ep_node =
                         ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("RPC {route}"))
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
@@ -774,8 +888,15 @@ fn apply_ts_decorator_semantics<'a>(
                             .with_prop("protocol", json!("gRPC"))
                             .with_prop("route", json!(route))
                             .with_prop("framework", json!("nestjs-grpc"))
-                            .with_line_range(dec.line, dec.line),
-                    );
+                            .with_prop("handler", json!(dec.target_name))
+                            .with_line_range(dec.line, dec.line);
+                    if let Some(req) = req_type {
+                        ep_node = ep_node.with_prop("request_type", json!(req));
+                    }
+                    if let Some(resp) = resp_type {
+                        ep_node = ep_node.with_prop("response_type", json!(resp));
+                    }
+                    out.parsed.add_node(ep_node);
                 }
                 out.parsed
                     .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
@@ -805,7 +926,276 @@ fn apply_ts_decorator_semantics<'a>(
                     }
                 }
             }
+            "Processor" => {
+                let queue_spec = first_string_arg(&dec.args)
+                    .map(|s| (s, false))
+                    .or_else(|| extract_obj_prop_string(&dec.args, "queueName").map(|s| (s, false)))
+                    .or_else(|| extract_obj_prop_raw(&dec.args, "queueName").map(|s| (s, true)))
+                    .or_else(|| {
+                        dec.args.first().and_then(|a| {
+                            let r = a.raw.trim();
+                            is_valid_ts_ident_path(r).then(|| (r.to_owned(), true))
+                        })
+                    });
+                if let Some((queue_target, is_symbolic)) = queue_spec {
+                    let tid = ids::topic_id("bullmq", &queue_target);
+                    if seen_nodes.insert(tid.clone()) {
+                        let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, &queue_target)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!("bullmq"))
+                            .with_prop("channel", json!(queue_target));
+                        if is_symbolic {
+                            tn = tn.with_prop("target_kind", json!("symbol_expr"));
+                        }
+                        out.parsed.add_node(tn);
+                    }
+                    let sub_src = if !dec.target_id.is_empty() {
+                        dec.target_id.as_str()
+                    } else {
+                        file_id
+                    };
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        sub_src,
+                        &tid,
+                        RelationshipKind::SubscribesTo,
+                    ));
+                }
+            }
             _ => {}
+        }
+    }
+}
+
+type TsFnPayloadMap = FxHashMap<String, Vec<(u32, u32, Option<String>, Option<String>)>>;
+
+fn collect_ts_fn_payload_signatures(arena: &UastArena, source: &str) -> TsFnPayloadMap {
+    let mut map: TsFnPayloadMap = FxHashMap::default();
+    for node in &arena.nodes {
+        let NodePayload::FunctionDeclaration {
+            name,
+            parameters,
+            return_type,
+            ..
+        } = &node.payload
+        else {
+            continue;
+        };
+        let fn_name = arena.slice_trimmed(*name, source);
+        if fn_name.is_empty() {
+            continue;
+        }
+        let req_type = extract_ts_request_type(arena, *parameters, source);
+        let resp_type = return_type.and_then(|rt| extract_ts_response_type(arena, rt, source));
+        if req_type.is_none() && resp_type.is_none() {
+            continue;
+        }
+        let (sl, el) = node.span.line_range_1based();
+        map.entry(fn_name.to_owned())
+            .or_default()
+            .push((sl, el, req_type, resp_type));
+    }
+    map
+}
+
+fn lookup_ts_fn_payload(
+    map: &TsFnPayloadMap,
+    fn_name: &str,
+    dec_line: u32,
+) -> (Option<String>, Option<String>) {
+    let Some(cands) = map.get(fn_name) else {
+        return (None, None);
+    };
+    let best = cands
+        .iter()
+        .min_by_key(|(sl, el, _, _)| {
+            if dec_line >= *sl && dec_line <= *el {
+                0
+            } else if *sl >= dec_line {
+                sl.saturating_sub(dec_line) + 1
+            } else {
+                dec_line.saturating_sub(*sl) + 100
+            }
+        });
+    match best {
+        Some((_, _, req, resp)) => (req.clone(), resp.clone()),
+        None => (None, None),
+    }
+}
+
+fn extract_ts_request_type(
+    arena: &UastArena,
+    parameters: ce_uast::NodeRange,
+    source: &str,
+) -> Option<String> {
+    let mut first_dto_cand: Option<String> = None;
+    let mut first_typed_cand: Option<String> = None;
+    for &pid in arena.children_of(parameters) {
+        let Some(pnode) = arena.get(pid) else {
+            continue;
+        };
+        let NodePayload::ParameterDeclaration {
+            type_ref: Some(tr_id),
+            annotations,
+            ..
+        } = &pnode.payload
+        else {
+            continue;
+        };
+        let Some(ty_str) = format_uast_type_ref(arena, *tr_id, source, false) else {
+            continue;
+        };
+        if is_ts_framework_or_ignored_param_type(&ty_str) {
+            continue;
+        }
+        let is_body_or_payload = arena.children_of(*annotations).iter().any(|&aid| {
+            arena.get(aid).is_some_and(|an| {
+                if let NodePayload::Annotation { name, .. } = &an.payload {
+                    let s = short_name(arena.slice_trimmed(*name, source));
+                    matches!(s, "Body" | "Payload" | "Args" | "Input" | "MessageBody")
+                } else {
+                    false
+                }
+            })
+        });
+        if is_body_or_payload {
+            return Some(ty_str);
+        }
+        if first_typed_cand.is_none() {
+            first_typed_cand = Some(ty_str.clone());
+        }
+        if first_dto_cand.is_none() && !is_ts_primitive_type(&ty_str) {
+            first_dto_cand = Some(ty_str);
+        }
+    }
+    first_dto_cand.or(first_typed_cand)
+}
+
+fn extract_ts_response_type(arena: &UastArena, tr_id: NodeId, source: &str) -> Option<String> {
+    let ty = format_uast_type_ref(arena, tr_id, source, true)?;
+    if matches!(
+        ty.as_str(),
+        "void" | "undefined" | "never" | "any" | "unknown" | "Promise" | "Observable"
+    ) {
+        None
+    } else {
+        Some(ty)
+    }
+}
+
+fn format_uast_type_ref(
+    arena: &UastArena,
+    tr_id: NodeId,
+    source: &str,
+    unwrap_async: bool,
+) -> Option<String> {
+    let node = arena.get(tr_id)?;
+    let NodePayload::TypeReference {
+        kind,
+        name,
+        type_args,
+    } = &node.payload
+    else {
+        let raw = arena.slice_trimmed(node.span.slice(), source);
+        return (!raw.is_empty()).then(|| raw.to_owned());
+    };
+    let base = arena.slice_trimmed(*name, source);
+    let args = arena.children_of(*type_args);
+    if unwrap_async
+        && *kind == ce_uast::TypeRefKind::Generic
+        && matches!(
+            short_name(base),
+            "Promise" | "Observable" | "AsyncIterable" | "Task" | "ValueTask"
+        )
+        && let Some(&inner) = args.first()
+    {
+        return format_uast_type_ref(arena, inner, source, true);
+    }
+    if base.is_empty() {
+        return None;
+    }
+    if *kind == ce_uast::TypeRefKind::Generic && !args.is_empty() {
+        let rendered: Vec<String> = args
+            .iter()
+            .filter_map(|&aid| format_uast_type_ref(arena, aid, source, unwrap_async))
+            .collect();
+        if !rendered.is_empty() {
+            return Some(format!("{base}<{}>", rendered.join(", ")));
+        }
+    }
+    Some(base.to_owned())
+}
+
+fn is_ts_framework_or_ignored_param_type(ty: &str) -> bool {
+    matches!(
+        short_name(ty),
+        "ExecutionContext"
+            | "ArgumentsHost"
+            | "Request"
+            | "Response"
+            | "Req"
+            | "Res"
+            | "NextFunction"
+            | "Metadata"
+            | "ServerUnaryCall"
+            | "ServerReadableStream"
+            | "ServerWritableStream"
+            | "ServerDuplexStream"
+            | "Context"
+    )
+}
+
+fn is_ts_primitive_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "string" | "number" | "boolean" | "any" | "unknown" | "void" | "never" | "object" | "null" | "undefined"
+    )
+}
+
+fn apply_e2e_test_http_calls<'a>(
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    for call in &out.semantics.calls {
+        let is_e2e_nav = (call.receiver == "cy" && matches!(call.method, "visit" | "request" | "intercept"))
+            || (call.receiver == "page" && call.method == "goto")
+            || (call.receiver == "request"
+                && matches!(call.method, "get" | "post" | "put" | "delete" | "patch"));
+        if !is_e2e_nav {
+            continue;
+        }
+        let url_opt = call
+            .args
+            .iter()
+            .filter_map(|a| a.string_value.as_deref())
+            .find(|s| s.starts_with("http://") || s.starts_with("https://"));
+        if let Some(url) = url_opt {
+            let verb = if call.method.eq_ignore_ascii_case("request") {
+                call.args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| {
+                        matches!(
+                            s.to_ascii_uppercase().as_str(),
+                            "GET" | "POST" | "PUT" | "DELETE" | "PATCH"
+                        )
+                    })
+                    .unwrap_or("GET")
+            } else if matches!(call.method, "visit" | "goto") {
+                "GET"
+            } else {
+                call.method
+            };
+            emit_external_service_call_with_props(
+                &mut out.parsed,
+                ctx.file_path,
+                &call.enclosing_id,
+                url,
+                &verb.to_ascii_uppercase(),
+                url,
+                call.line,
+                None,
+            );
         }
     }
 }
@@ -848,6 +1238,524 @@ fn apply_ts_call_semantics<'a>(
                     RelationshipKind::ImplementedBy,
                 ));
             }
+        } else if matches!(call.method, "createRoot" | "hydrateRoot")
+            || (call.method == "render" && call.receiver.contains("ReactDOM"))
+        {
+            let eid = ids::entrypoint_id(project_name, "React", "Root");
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Root")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("entrypoint_kind", json!("react_root"))
+                        .with_prop("framework", json!("react"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &eid,
+                RelationshipKind::HasEntrypoint,
+            ));
+        } else if call.method == "createApp" {
+            let eid = ids::entrypoint_id(project_name, "Vue", "Root");
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Root")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("entrypoint_kind", json!("vue_root"))
+                        .with_prop("framework", json!("vue"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &eid,
+                RelationshipKind::HasEntrypoint,
+            ));
+        } else if matches!(call.method, "bootstrapApplication" | "bootstrapModule") {
+            let eid = ids::entrypoint_id(project_name, "Angular", "Bootstrap");
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Bootstrap")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("entrypoint_kind", json!("angular_bootstrap"))
+                        .with_prop("framework", json!("angular"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &eid,
+                RelationshipKind::HasEntrypoint,
+            ));
+        } else if call.method == "mount"
+            && !call.receiver.starts_with("createApp")
+            && out.imports.iter().any(|i| {
+                let l = i.to_ascii_lowercase();
+                l == "svelte"
+                    || l.starts_with("svelte/")
+                    || l == "solid-js/web"
+                    || l == "preact"
+            })
+        {
+            let eid = ids::entrypoint_id(project_name, "Frontend", "Mount");
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Mount")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("entrypoint_kind", json!("frontend_mount"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &eid,
+                RelationshipKind::HasEntrypoint,
+            ));
+        } else if call.method == "defineConfig" {
+            let eid = ids::entrypoint_id(project_name, "Build", "Config");
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::EntryPoint, "Config")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("entrypoint_kind", json!("build_config"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                file_id,
+                &eid,
+                RelationshipKind::HasEntrypoint,
+            ));
+        } else if matches!(call.method, "insert")
+            && (call.receiver.to_ascii_lowercase().contains("clickhouse")
+                || out
+                    .imports
+                    .iter()
+                    .any(|i| i.to_ascii_lowercase().contains("clickhouse")))
+            && let Some(tbl) = extract_obj_prop_string(&call.args, "table")
+        {
+            let tid = ids::table_id(&tbl);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &tbl)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let qname = format!("INSERT Query: INSERT INTO {tbl}");
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("clickhouse_insert_{tbl}_{}", call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("sql")
+                        .with_line_range(call.line, call.line)
+                        .with_prop("operation", "INSERT"),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &qid,
+                &tid,
+                RelationshipKind::WritesTo,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::WritesTo,
+            ));
+        } else if call.method == "table"
+            && (call.receiver.to_ascii_lowercase().contains("dataset")
+                || call.receiver.to_ascii_lowercase().contains("bigquery"))
+            && let Some(tbl) = first_string_arg(&call.args)
+        {
+            let tid = ids::table_id(&tbl);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &tbl)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let is_write = out.semantics.calls.iter().any(|other| {
+                other.enclosing_id == call.enclosing_id
+                    && other.line >= call.line
+                    && other.line <= call.line.saturating_add(2)
+                    && matches!(
+                        other.method,
+                        "insert" | "createWriteStream" | "load" | "delete" | "setMetadata"
+                    )
+            });
+            let (qname, op_label, rel_kind) = if is_write {
+                (
+                    format!("INSERT Query: INSERT INTO {tbl}"),
+                    "INSERT",
+                    RelationshipKind::WritesTo,
+                )
+            } else {
+                (
+                    format!("SELECT Query: SELECT FROM {tbl}"),
+                    "SELECT",
+                    RelationshipKind::ReadsFrom,
+                )
+            };
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("bigquery_table_{tbl}_{}", call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("sql")
+                        .with_line_range(call.line, call.line)
+                        .with_prop("operation", op_label),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel_kind));
+            out.parsed
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel_kind));
+        } else if call.method == "container"
+            && {
+                let rl = call.receiver.to_ascii_lowercase();
+                rl.contains("cosmos")
+                    || rl.contains("database")
+                    || out
+                        .imports
+                        .iter()
+                        .any(|i| i.to_ascii_lowercase().contains("@azure/cosmos"))
+            }
+            && let Some(container_name) = first_string_arg(&call.args)
+        {
+            let tid = ids::table_id(&container_name);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &container_name)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let qname = format!("CosmosDB: {container_name}");
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("cosmos_{container_name}_{}", call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line)
+                        .with_prop("operation", "COSMOSDB"),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &qid,
+                &tid,
+                RelationshipKind::DependsOn,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::DependsOn,
+            ));
+        } else if call.method == "getContainerClient"
+            && let Some(container_name) = first_string_arg(&call.args)
+        {
+            let did = ids::dataset_id("azure_blob", &container_name);
+            if seen_nodes.insert(did.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&did, NodeKind::DataSet, &container_name)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("engine", json!("AzureBlob")),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &did,
+                RelationshipKind::DependsOn,
+            ));
+        } else if matches!(
+            call.method,
+            "PutObjectCommand"
+                | "GetObjectCommand"
+                | "DeleteObjectCommand"
+                | "HeadObjectCommand"
+                | "ListObjectsCommand"
+                | "ListObjectsV2Command"
+                | "CopyObjectCommand"
+        ) && let Some(bucket) = extract_obj_prop_string(&call.args, "Bucket")
+        {
+            let did = ids::dataset_id("aws_s3", &bucket);
+            if seen_nodes.insert(did.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&did, NodeKind::DataSet, &bucket)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("engine", json!("S3")),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &did,
+                RelationshipKind::DependsOn,
+            ));
+        } else if matches!(
+            call.method,
+            "PutItemCommand"
+                | "GetItemCommand"
+                | "UpdateItemCommand"
+                | "DeleteItemCommand"
+                | "QueryCommand"
+                | "ScanCommand"
+                | "BatchGetItemCommand"
+                | "BatchWriteItemCommand"
+        ) && let Some(tbl) = extract_obj_prop_string(&call.args, "TableName")
+        {
+            let tid = ids::table_id(&tbl);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &tbl)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let is_write = matches!(
+                call.method,
+                "PutItemCommand" | "UpdateItemCommand" | "DeleteItemCommand" | "BatchWriteItemCommand"
+            );
+            let qname = format!("DynamoDB: {} ({tbl})", call.method);
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("dynamodb_{tbl}_{}", call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line)
+                        .with_prop("engine", json!("DynamoDB"))
+                        .with_prop("operation", json!(if is_write { "WRITE" } else { "READ" })),
+                );
+            }
+            let rel = if is_write {
+                RelationshipKind::WritesTo
+            } else {
+                RelationshipKind::ReadsFrom
+            };
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+            out.parsed
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+        } else if call.receiver.to_ascii_lowercase().starts_with("stripe.") {
+            let stripe_path = stripe_resource_path(call.receiver);
+            let full_url = format!("https://api.stripe.com{stripe_path}");
+            let verb = match call.method {
+                "retrieve" | "list" => "GET",
+                "del" => "DELETE",
+                _ => "POST",
+            };
+            let eid = ids::external_service_id("https", &format!("api.stripe.com{stripe_path}"));
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::ExternalService, "api.stripe.com")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("scheme", json!("https"))
+                        .with_prop("host", json!("api.stripe.com"))
+                        .with_prop("target", json!(full_url))
+                        .with_prop("http_method", json!(verb)),
+                );
+            }
+            out.parsed.add_edge(
+                ExtractedEdge::new(&call.enclosing_id, &eid, RelationshipKind::ServiceCall)
+                    .with_prop("http_method", json!(verb))
+                    .with_prop("url", json!(full_url))
+                    .with_prop("line", json!(call.line)),
+            );
+        } else if call.method == "withUrl"
+            && out
+                .imports
+                .iter()
+                .any(|i| i.to_ascii_lowercase().contains("signalr"))
+            && let Some(raw_url) = first_string_arg(&call.args)
+            && (raw_url.starts_with("http://")
+                || raw_url.starts_with("https://")
+                || raw_url.starts_with("ws://")
+                || raw_url.starts_with("wss://"))
+        {
+            let ws_url = if let Some(rest) = raw_url.strip_prefix("http://") {
+                format!("ws://{rest}")
+            } else if let Some(rest) = raw_url.strip_prefix("https://") {
+                format!("wss://{rest}")
+            } else {
+                raw_url
+            };
+            emit_external_service_call_with_props(
+                &mut out.parsed,
+                ctx.file_path,
+                &call.enclosing_id,
+                &ws_url,
+                "WS",
+                &ws_url,
+                call.line,
+                Some("WS"),
+            );
+        } else if call.method == "emit"
+            && out
+                .imports
+                .iter()
+                .any(|i| i.to_ascii_lowercase().contains("socket.io"))
+            && let Some(ev) = first_string_arg(&call.args)
+            && !ev.is_empty()
+        {
+            let eid = ids::external_service_id("socketio", &ev);
+            if seen_nodes.insert(eid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&eid, NodeKind::ExternalService, format!("socketio:{ev}"))
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("protocol", json!("WS"))
+                        .with_prop("target", json!(format!("socketio://{ev}")))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed.add_edge(
+                ExtractedEdge::new(&call.enclosing_id, &eid, RelationshipKind::ServiceCall)
+                    .with_prop("line", json!(call.line)),
+            );
+        } else if call.method == "route"
+            && out
+                .imports
+                .iter()
+                .any(|i| i.to_ascii_lowercase().contains("fastify"))
+            && let Some(url) = extract_obj_prop_string(&call.args, "url")
+            && (url.starts_with('/') || url.starts_with('*'))
+        {
+            let verb = extract_obj_prop_string(&call.args, "method")
+                .map(|m| m.to_ascii_uppercase())
+                .unwrap_or_else(|| "GET".to_owned());
+            let route = normalize_http_route("", &url);
+            let ep_id = ids::endpoint_id(project_name, &verb, &route);
+            if seen_nodes.insert(ep_id.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb}:{route}"))
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("http_method", json!(verb))
+                        .with_prop("route", json!(route))
+                        .with_prop("framework", json!("fastify"))
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            out.parsed
+                .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+        } else if call.method == "joinPath" && call.receiver.ends_with("Uri") {
+            let parts: Vec<String> = call
+                .args
+                .iter()
+                .skip(1)
+                .filter_map(|a| a.string_value.clone())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !parts.is_empty() {
+                let joined = parts.join("/");
+                out.parsed.add_unresolved(
+                    UnresolvedRef::new(&call.enclosing_id, joined, RelationshipKind::Instantiates)
+                        .with_line(call.line),
+                );
+            }
+        } else if matches!(call.method, "createSender" | "createReceiver")
+            && let Some(qname) = first_string_arg(&call.args)
+        {
+            let tid = ids::topic_id("azure-service-bus", &qname);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", json!("azure-service-bus")),
+                );
+            }
+            let rel = if call.method == "createSender" {
+                RelationshipKind::PublishesTo
+            } else {
+                RelationshipKind::SubscribesTo
+            };
+            out.parsed
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+        } else if call.method == "SendMessageCommand"
+            && let Some(qurl) = extract_obj_prop_string(&call.args, "QueueUrl")
+            && let Some(qname) = qurl.trim_end_matches('/').rsplit('/').next()
+            && !qname.is_empty()
+        {
+            let tid = ids::topic_id("aws-sqs", qname);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", json!("aws-sqs")),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::PublishesTo,
+            ));
+        } else if call.method == "CosmosClient"
+            && let Some(ep_url) = extract_obj_prop_string(&call.args, "endpoint")
+            && (ep_url.starts_with("http://") || ep_url.starts_with("https://"))
+        {
+            emit_external_service_call_with_props(
+                &mut out.parsed,
+                ctx.file_path,
+                &call.enclosing_id,
+                &ep_url,
+                "HTTPS",
+                &ep_url,
+                call.line,
+                None,
+            );
         } else if call.method == "fetch"
             && let Some(binding) = extract_cf_service_binding(call.receiver)
         {
@@ -865,8 +1773,3076 @@ fn apply_ts_call_semantics<'a>(
                 url,
                 call.line,
             );
+        } else if call.method == "Worker"
+            && out.imports.iter().any(|i| {
+                let l = i.to_ascii_lowercase();
+                l == "bullmq" || l == "bull" || l == "@nestjs/bullmq" || l == "@nestjs/bull"
+            })
+            && let Some(qname) = first_string_arg(&call.args)
+        {
+            let tid = ids::topic_id("bullmq", &qname);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", json!("bullmq")),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &tid,
+                RelationshipKind::SubscribesTo,
+            ));
+        } else if matches!(
+            call.method,
+            "findMany"
+                | "findFirst"
+                | "findUnique"
+                | "findFirstOrThrow"
+                | "findUniqueOrThrow"
+                | "create"
+                | "createMany"
+                | "update"
+                | "updateMany"
+                | "upsert"
+                | "delete"
+                | "deleteMany"
+                | "count"
+                | "aggregate"
+                | "groupBy"
+        ) && call.receiver.contains('.')
+            && out.imports.iter().any(|i| {
+                let l = i.to_ascii_lowercase();
+                l.contains("@prisma/client") || l == "prisma"
+            })
+        {
+            let recv_low = call.receiver.to_ascii_lowercase();
+            if let Some(model) = call.receiver.rsplit('.').next().map(str::trim)
+                && !model.is_empty()
+                && !model.starts_with('$')
+                && !model.eq_ignore_ascii_case("prisma")
+                && recv_low.contains("prisma")
+            {
+                let is_write = matches!(
+                    call.method,
+                    "create" | "createMany" | "update" | "updateMany" | "upsert" | "delete" | "deleteMany"
+                );
+                let tid = ids::table_id(model);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Table, model)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(call.line, call.line),
+                    );
+                }
+                let qname = format!("Prisma: {model}.{}", call.method);
+                let qid = ids::symbol_id(
+                    ctx.file_path,
+                    NodeKind::Query,
+                    &format!("prisma_{model}_{}_{}", call.method, call.line),
+                );
+                if seen_nodes.insert(qid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(call.line, call.line)
+                            .with_prop("engine", json!("Prisma"))
+                            .with_prop("operation", json!(if is_write { "WRITE" } else { "READ" })),
+                    );
+                }
+                let rel = if is_write {
+                    RelationshipKind::WritesTo
+                } else {
+                    RelationshipKind::ReadsFrom
+                };
+                out.parsed.add_edge(ExtractedEdge::new(
+                    &call.enclosing_id,
+                    &qid,
+                    RelationshipKind::QueriesDb,
+                ));
+                out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+                out.parsed
+                    .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+            }
+        } else if matches!(
+            call.method,
+            "find"
+                | "findOne"
+                | "insertOne"
+                | "insertMany"
+                | "updateOne"
+                | "updateMany"
+                | "replaceOne"
+                | "deleteOne"
+                | "deleteMany"
+                | "aggregate"
+                | "countDocuments"
+        ) && call.receiver.contains(".collection(")
+            && out.imports.iter().any(|i| i.eq_ignore_ascii_case("mongodb"))
+            && let Some(coll) = extract_mongo_collection(call.receiver)
+        {
+            let is_write = matches!(
+                call.method,
+                "insertOne"
+                    | "insertMany"
+                    | "updateOne"
+                    | "updateMany"
+                    | "replaceOne"
+                    | "deleteOne"
+                    | "deleteMany"
+            );
+            let tid = ids::table_id(&coll);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &coll)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let qname = format!("MongoDB: {coll}.{}", call.method);
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("mongo_{coll}_{}_{}", call.method, call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line)
+                        .with_prop("engine", json!("MongoDB"))
+                        .with_prop("operation", json!(if is_write { "WRITE" } else { "READ" })),
+                );
+            }
+            let rel = if is_write {
+                RelationshipKind::WritesTo
+            } else {
+                RelationshipKind::ReadsFrom
+            };
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+            out.parsed
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+        } else if matches!(
+            call.method,
+            "search" | "index" | "update" | "delete" | "get" | "count" | "msearch"
+        ) && out.imports.iter().any(|i| {
+            let l = i.to_ascii_lowercase();
+            l.contains("@elastic/elasticsearch") || l == "elasticsearch"
+        }) && let Some(idx_name) = extract_obj_prop_string(&call.args, "index")
+        {
+            let is_write = matches!(call.method, "index" | "update" | "delete");
+            let tid = ids::table_id(&idx_name);
+            if seen_nodes.insert(tid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Table, &idx_name)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line),
+                );
+            }
+            let qname = format!("Elasticsearch: {} ({idx_name})", call.method);
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("es_{idx_name}_{}_{}", call.method, call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line)
+                        .with_prop("engine", json!("Elasticsearch"))
+                        .with_prop("operation", json!(if is_write { "WRITE" } else { "READ" })),
+                );
+            }
+            let rel = if is_write {
+                RelationshipKind::WritesTo
+            } else {
+                RelationshipKind::ReadsFrom
+            };
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+            out.parsed
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+        } else if call.method == "run"
+            && out.imports.iter().any(|i| i.to_ascii_lowercase().contains("neo4j"))
+            && let Some(cypher) = first_string_arg(&call.args)
+        {
+            let qname = format!("Neo4j: {cypher}");
+            let qid = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Query,
+                &format!("neo4j_run_{}", call.line),
+            );
+            if seen_nodes.insert(qid.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_line_range(call.line, call.line)
+                        .with_prop("engine", json!("Neo4j"))
+                        .with_prop("operation", json!("CYPHER")),
+                );
+            }
+            out.parsed.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &qid,
+                RelationshipKind::QueriesDb,
+            ));
         }
     }
+}
+
+fn first_array_string_arg(args: &[crate::CallArg<'_>]) -> Option<String> {
+    let raw = args.first()?.raw.trim();
+    if !raw.starts_with('[') {
+        return None;
+    }
+    let mut i = 1usize;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' || b == b'"' || b == b'`' {
+            if let Some(end) = raw[i + 1..].find(b as char) {
+                let s = raw[i + 1..i + 1 + end].trim();
+                if !s.is_empty() {
+                    return Some(s.to_owned());
+                }
+            }
+            break;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn stripe_resource_path(receiver: &str) -> String {
+    let rest = receiver
+        .split_once('.')
+        .map(|(_, r)| r)
+        .unwrap_or(receiver);
+    let mut segs = Vec::new();
+    for part in rest.split('.') {
+        let p = part.trim();
+        if !p.is_empty() {
+            segs.push(to_snake_case(p));
+        }
+    }
+    if segs.is_empty() {
+        String::new()
+    } else {
+        format!("/v1/{}", segs.join("/"))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_external_service_call_with_props(
+    pf: &mut crate::ParsedFile,
+    rel_path: &str,
+    enclosing_fn_id: &str,
+    service_name: &str,
+    method: &str,
+    url: &str,
+    line: u32,
+    protocol_override: Option<&str>,
+) -> Option<String> {
+    let eid = emit_external_service_call(
+        pf,
+        rel_path,
+        enclosing_fn_id,
+        service_name,
+        method,
+        url,
+        line,
+    )?;
+    if let Some(slot) = pf.nodes.iter_mut().rev().find(|n| n.id == eid) {
+        let mut node =
+            std::mem::replace(slot, ExtractedNode::new("", NodeKind::ExternalService, ""));
+        node = node
+            .with_prop("target", json!(url))
+            .with_prop("http_method", json!(method.to_ascii_uppercase()));
+        if let Some(proto) = protocol_override {
+            node = node.with_prop("protocol", json!(proto));
+        }
+        *slot = node;
+    }
+    Some(eid)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_ts_uast_graph_enhancements<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_name: &str,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+
+    // Collect top-level / exported constant string values, Knex instance names, object vars, and CJS destructured imports.
+    let mut file_consts: FxHashMap<String, String> = FxHashMap::default();
+    let mut knex_vars: FxHashSet<String> = FxHashSet::default();
+    let mut local_obj_vars: FxHashSet<String> = FxHashSet::default();
+    let mut cjs_imported_idents: FxHashSet<String> = FxHashSet::default();
+    let mut is_knex_imported = out
+        .imports
+        .iter()
+        .any(|i| i.eq_ignore_ascii_case("knex"));
+    let has_drizzle = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().starts_with("drizzle-orm"));
+    let has_angular_router = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().contains("@angular/router"));
+    let has_angular_http = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l == "@angular/common/http" || l == "@angular/http"
+    });
+    let has_pothos = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().contains("@pothos/"));
+    let has_apollo = out
+        .imports
+        .iter()
+        .any(|i| {
+            let l = i.to_ascii_lowercase();
+            l.contains("@apollo/client") || l.contains("urql") || l.contains("graphql")
+        });
+    let has_oidc = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().contains("angular-oauth2-oidc"));
+    let has_express_family = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l == "express" || l == "fastify" || l == "@koa/router" || l == "koa-router" || l == "koa"
+    });
+    let has_nest = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().starts_with("@nestjs/"));
+
+    let mut fn_id_by_name: FxHashMap<(String, String), String> = FxHashMap::default();
+    let mut fn_id_fallback: FxHashMap<String, String> = FxHashMap::default();
+    for m in &out.semantics.methods {
+        fn_id_by_name.insert(
+            (m.owner_type_name.clone(), m.method_name.to_owned()),
+            m.method_id.clone(),
+        );
+        fn_id_fallback
+            .entry(m.method_name.to_owned())
+            .or_insert_with(|| m.method_id.clone());
+    }
+    for n in &out.parsed.nodes {
+        if n.kind == NodeKind::Function {
+            fn_id_by_name
+                .entry((String::new(), n.name.clone()))
+                .or_insert_with(|| n.id.clone());
+            fn_id_fallback
+                .entry(n.name.clone())
+                .or_insert_with(|| n.id.clone());
+        }
+    }
+
+    collect_ts_file_bindings(
+        arena,
+        root,
+        src,
+        None,
+        &mut file_consts,
+        &mut knex_vars,
+        &mut local_obj_vars,
+        &mut cjs_imported_idents,
+        &mut is_knex_imported,
+    );
+
+    // 1. OIDC AuthConfig `{ issuer: 'https://...' }` -> discovery ExternalService
+    if has_oidc {
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::KeyValueExpression { key, value } = &n.payload
+            {
+                let k = arena.slice_trimmed(*key, src).trim_matches(['"', '\'']);
+                if k == "issuer"
+                    && let Some(vid) = value
+                    && let Some(issuer_url) = extract_uast_string_arg(arena, *vid, src)
+                    && (issuer_url.starts_with("http://") || issuer_url.starts_with("https://"))
+                {
+                    let disc = format!(
+                        "{}/.well-known/openid-configuration",
+                        issuer_url.trim_end_matches('/')
+                    );
+                    let (line, _) = n.span.start_pos_1based();
+                    emit_external_service_call_with_props(
+                        &mut out.parsed,
+                        ctx.file_path,
+                        file_id,
+                        &disc,
+                        "GET",
+                        &disc,
+                        line,
+                        None,
+                    );
+                }
+            }
+            true
+        });
+    }
+
+    // 1b. Angular Routes `data: { services: [...] }` -> ExternalService
+    if has_angular_router {
+        extract_angular_route_data_services(arena, root, ctx, file_id, out, seen_nodes);
+    }
+
+    // 2. Apollo `TypedDocumentNode` (`const FooDocument = { kind: 'Document', definitions: [...] }`)
+    if has_apollo {
+        extract_apollo_typed_documents(arena, root, ctx, file_id, out, seen_nodes, seen_refs);
+    }
+
+    let fn_param_consts = collect_ts_intra_file_call_args(arena, root, src, &file_consts);
+
+    // 3. Walk all CallExpressions & Expressions for UAST-level patterns
+    walk_ts_calls_uast(
+        arena,
+        root,
+        ctx,
+        project_name,
+        file_id,
+        file_id,
+        None,
+        &file_consts,
+        &fn_param_consts,
+        &knex_vars,
+        &local_obj_vars,
+        &cjs_imported_idents,
+        &fn_id_by_name,
+        &fn_id_fallback,
+        is_knex_imported,
+        has_drizzle,
+        has_pothos,
+        has_apollo,
+        has_express_family && !has_nest,
+        has_angular_http,
+        out,
+        seen_nodes,
+        seen_refs,
+    );
+
+    // 4. Messaging (BullMQ DI, GCP PubSub, RabbitMQ), Axios baseURL, and Library Expansion UAST rules
+    apply_ts_uast_extra_semantics(
+        arena,
+        root,
+        ctx,
+        project_name,
+        file_id,
+        &file_consts,
+        &fn_id_by_name,
+        &fn_id_fallback,
+        out,
+        seen_nodes,
+        seen_refs,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_ts_file_bindings(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    enclosing_type: Option<&str>,
+    file_consts: &mut FxHashMap<String, String>,
+    knex_vars: &mut FxHashSet<String>,
+    local_obj_vars: &mut FxHashSet<String>,
+    cjs_imported_idents: &mut FxHashSet<String>,
+    is_knex_imported: &mut bool,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let mut next_type = enclosing_type;
+    match &node.payload {
+        NodePayload::TypeDeclaration { name, .. } => {
+            let tname = arena.slice_trimmed(*name, src);
+            if !tname.is_empty() {
+                next_type = Some(tname);
+            }
+        }
+        NodePayload::MemberDeclaration {
+            name,
+            initializer: Some(init_id),
+            ..
+        } => {
+            let mname = arena.slice_trimmed(*name, src);
+            if !mname.is_empty()
+                && let Some(val) = resolve_ts_expr_str(arena, *init_id, src, file_consts, 0)
+            {
+                if let Some(ty) = enclosing_type {
+                    file_consts.entry(format!("{ty}.{mname}")).or_insert_with(|| val.clone());
+                }
+                file_consts.entry(format!("this.{mname}")).or_insert_with(|| val.clone());
+                file_consts.entry(mname.to_owned()).or_insert(val);
+            }
+            return;
+        }
+        NodePayload::VariableDeclaration {
+            name, initializer, ..
+        } => {
+            let vname = arena.slice_trimmed(*name, src);
+            if let Some(init_id) = initializer {
+                if !vname.is_empty()
+                    && let Some(val) = resolve_ts_expr_str(arena, *init_id, src, file_consts, 0)
+                {
+                    file_consts.entry(vname.to_owned()).or_insert(val);
+                }
+                if let Some(init_n) = arena.get(*init_id) {
+                    match &init_n.payload {
+                        NodePayload::CollectionExpression {
+                            kind: CollectionSyntaxKind::Object,
+                            ..
+                        } if !vname.is_empty() => {
+                            local_obj_vars.insert(vname.to_owned());
+                        }
+                        NodePayload::CallExpression {
+                            method, arguments, ..
+                        } => {
+                            let m = arena.slice_trimmed(*method, src);
+                            if m == "knex" {
+                                *is_knex_imported = true;
+                                if !vname.is_empty() {
+                                    knex_vars.insert(vname.to_owned());
+                                }
+                            } else if m == "require" {
+                                // Collect destructured identifiers from `const { a: b, c } = require('./...')`
+                                let args = arena.children_of(*arguments);
+                                let is_rel = args
+                                    .first()
+                                    .and_then(|&a| extract_uast_string_arg(arena, a, src))
+                                    .is_some_and(|s| s.starts_with('.'));
+                                if is_rel {
+                                    collect_pattern_ident_names(
+                                        arena,
+                                        node_id,
+                                        src,
+                                        cjs_imported_idents,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        NodePayload::FunctionDeclaration {
+            name,
+            body: Some(body_id),
+            ..
+        } => {
+            let fname = arena.slice_trimmed(*name, src);
+            if !fname.is_empty()
+                && let Some(val) = resolve_simple_return_expr(arena, *body_id, src, file_consts)
+            {
+                if let Some(ty) = enclosing_type {
+                    file_consts
+                        .entry(format!("{ty}.{fname}"))
+                        .or_insert_with(|| val.clone());
+                }
+                file_consts.entry(fname.to_owned()).or_insert(val);
+            }
+            return;
+        }
+        NodePayload::FunctionDeclaration { .. } | NodePayload::LambdaExpression { .. } => {
+            return;
+        }
+        _ => {}
+    }
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        collect_ts_file_bindings(
+            arena,
+            c,
+            src,
+            next_type,
+            file_consts,
+            knex_vars,
+            local_obj_vars,
+            cjs_imported_idents,
+            is_knex_imported,
+        );
+    }
+}
+
+fn resolve_simple_return_expr(
+    arena: &UastArena,
+    body_id: NodeId,
+    src: &str,
+    consts: &FxHashMap<String, String>,
+) -> Option<String> {
+    let body = arena.get(body_id)?;
+    match &body.payload {
+        NodePayload::BlockStatement { statements, .. } => {
+            for &sid in arena.children_of(*statements) {
+                if let Some(sn) = arena.get(sid)
+                    && let NodePayload::ReturnStatement {
+                        expression: Some(val_id),
+                    } = &sn.payload
+                    && let Some(v) = resolve_ts_expr_str(arena, *val_id, src, consts, 0)
+                {
+                    return Some(v);
+                }
+            }
+            None
+        }
+        _ => resolve_ts_expr_str(arena, body_id, src, consts, 0),
+    }
+}
+
+fn collect_pattern_ident_names(
+    arena: &UastArena,
+    var_decl_id: NodeId,
+    src: &str,
+    out: &mut FxHashSet<String>,
+) {
+    let Some(n) = arena.get(var_decl_id) else {
+        return;
+    };
+    if let NodePayload::VariableDeclaration { name, .. } = &n.payload {
+        let raw = arena.slice_trimmed(*name, src);
+        if raw.starts_with('{') && raw.ends_with('}') {
+            for part in raw[1..raw.len() - 1].split(',') {
+                let p = part.trim();
+                if p.is_empty() {
+                    continue;
+                }
+                let local = p
+                    .split_once(':')
+                    .map(|(_, alias)| alias.trim())
+                    .unwrap_or(p);
+                if !local.is_empty()
+                    && local
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                {
+                    out.insert(local.to_owned());
+                }
+            }
+        }
+    }
+}
+
+fn resolve_ts_expr_str(
+    arena: &UastArena,
+    expr_id: NodeId,
+    src: &str,
+    consts: &FxHashMap<String, String>,
+    depth: u8,
+) -> Option<String> {
+    if depth > 6 {
+        return None;
+    }
+    let node = arena.get(expr_id)?;
+    match &node.payload {
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+            value,
+        } => Some(strip_js_quotes(arena.slice_trimmed(*value, src)).to_owned()),
+        NodePayload::IdentifierExpression { name, .. } => {
+            let ident = arena.slice_trimmed(*name, src);
+            consts.get(ident).cloned()
+        }
+        NodePayload::MemberAccessExpression { object, member } => {
+            let m = arena.slice_trimmed(*member, src);
+            if let Some(obj_id) = object
+                && let Some(obj_n) = arena.get(*obj_id)
+                && let NodePayload::IdentifierExpression { name, .. } = &obj_n.payload
+            {
+                let obj = arena.slice_trimmed(*name, src);
+                if let Some(v) = consts.get(&format!("{obj}.{m}")) {
+                    return Some(v.clone());
+                }
+            }
+            consts.get(m).cloned()
+        }
+        NodePayload::ParenthesizedExpression { expression: Some(inner) } => {
+            resolve_ts_expr_str(arena, *inner, src, consts, depth + 1)
+        }
+        NodePayload::BinaryExpression {
+            operator,
+            left: Some(l),
+            right: Some(r),
+        } => {
+            let op = arena.slice_trimmed(*operator, src);
+            if op == "+" {
+                let a = resolve_ts_expr_str(arena, *l, src, consts, depth + 1)?;
+                let b = resolve_ts_expr_str(arena, *r, src, consts, depth + 1)?;
+                Some(format!("{a}{b}"))
+            } else if op == "||" || op == "??" {
+                resolve_ts_expr_str(arena, *l, src, consts, depth + 1)
+                    .or_else(|| resolve_ts_expr_str(arena, *r, src, consts, depth + 1))
+            } else {
+                None
+            }
+        }
+        NodePayload::CallExpression {
+            callee,
+            receiver,
+            method,
+            ..
+        } => {
+            let recv = arena.slice_trimmed(*receiver, src);
+            let meth = arena.slice_trimmed(*method, src);
+            if meth == "replace"
+                && let Some(cid) = callee
+                && let Some(cn) = arena.get(*cid)
+                && let NodePayload::MemberAccessExpression {
+                    object: Some(obj_id), ..
+                } = &cn.payload
+                && let Some(base) = resolve_ts_expr_str(arena, *obj_id, src, consts, depth + 1)
+            {
+                return Some(base.trim_end_matches('/').to_owned());
+            }
+            if !recv.is_empty()
+                && let Some(v) = consts.get(&format!("{recv}.{meth}"))
+            {
+                return Some(v.clone());
+            }
+            consts.get(meth).cloned()
+        }
+        NodePayload::InterpolatedStringExpression { parts } => {
+            let mut out = String::new();
+            for &pid in arena.children_of(*parts) {
+                let Some(pn) = arena.get(pid) else {
+                    continue;
+                };
+                if let NodePayload::LiteralExpression { value, .. } = &pn.payload {
+                    out.push_str(strip_js_quotes(arena.slice_trimmed(*value, src)));
+                } else if let Some(resolved) =
+                    resolve_ts_expr_str(arena, pid, src, consts, depth + 1)
+                {
+                    out.push_str(&resolved);
+                } else {
+                    let raw = pn.span.slice().as_trimmed(src);
+                    let inner = raw
+                        .strip_prefix("${")
+                        .and_then(|s| s.strip_suffix('}'))
+                        .map(str::trim);
+                    if let Some(ident) = inner
+                        && let Some(v) = consts.get(ident)
+                    {
+                        out.push_str(v);
+                    } else if let Some((_, after_scheme)) = out.split_once("://")
+                        && after_scheme.contains('/')
+                        && let Some(expr) = inner
+                    {
+                        out.push('{');
+                        out.push_str(expr);
+                        out.push('}');
+                    } else {
+                        return None;
+                    }
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        NodePayload::SyntaxList { items, .. } => {
+            let kids = arena.children_of(*items);
+            if kids.len() == 1 {
+                resolve_ts_expr_str(arena, kids[0], src, consts, depth + 1)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_apollo_typed_documents<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return true;
+        };
+        if let NodePayload::VariableDeclaration {
+            name,
+            initializer: Some(init_id),
+            ..
+        } = &node.payload
+        {
+            let doc_name = arena.slice_trimmed(*name, src);
+            if doc_name.is_empty() {
+                return true;
+            }
+            let raw_init = arena
+                .get(*init_id)
+                .map(|n| n.span.slice().as_trimmed(src))
+                .unwrap_or("");
+            if raw_init.contains("OperationDefinition") && raw_init.contains("'Document'") {
+                let (sl, el) = node.span.line_range_1based();
+                let fn_id = ids::function_id(ctx.file_path, doc_name);
+                if seen_nodes.insert(fn_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&fn_id, NodeKind::Function, doc_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("typescript")
+                            .with_symbol(doc_name)
+                            .with_line_range(sl, el),
+                    );
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        file_id,
+                        &fn_id,
+                        RelationshipKind::Contains,
+                    ));
+                }
+                // Extract GraphQL selectionSet root field name: `{ kind: 'Field', name: { kind: 'Name', value: 'auditLogs' }`
+                let mut field_names = Vec::new();
+                collect_apollo_doc_field_names(arena, *init_id, src, &mut field_names);
+                if let Some(root_field) = field_names.first() {
+                    let resolver_target = format!("{root_field}.resolve");
+                    if seen_refs.insert((
+                        fn_id.clone(),
+                        resolver_target.clone(),
+                        RelationshipKind::Calls,
+                    )) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(&fn_id, resolver_target, RelationshipKind::Calls)
+                                .with_line(sl),
+                        );
+                    }
+                    if seen_refs.insert((
+                        fn_id.clone(),
+                        root_field.clone(),
+                        RelationshipKind::Calls,
+                    )) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(&fn_id, root_field.clone(), RelationshipKind::Calls)
+                                .with_line(sl),
+                        );
+                    }
+                }
+            }
+        }
+        true
+    });
+}
+
+fn collect_apollo_doc_field_names(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    out: &mut Vec<String>,
+) {
+    let Some(n) = arena.get(node_id) else {
+        return;
+    };
+    if let NodePayload::CollectionExpression {
+        kind: CollectionSyntaxKind::Object,
+        elements,
+    } = &n.payload
+    {
+        let mut is_field = false;
+        let mut name_obj: Option<NodeId> = None;
+        for &eid in arena.children_of(*elements) {
+            if let Some(en) = arena.get(eid)
+                && let NodePayload::KeyValueExpression { key, value } = &en.payload
+            {
+                let k = arena.slice_trimmed(*key, src).trim_matches(['"', '\'']);
+                if k == "kind"
+                    && let Some(vid) = value
+                    && extract_uast_string_arg(arena, *vid, src).as_deref() == Some("Field")
+                {
+                    is_field = true;
+                } else if k == "name" {
+                    name_obj = *value;
+                }
+            }
+        }
+        if is_field
+            && let Some(noid) = name_obj
+            && let Some(no) = arena.get(noid)
+            && let NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Object,
+                elements: nelts,
+            } = &no.payload
+        {
+                    for &eid in arena.children_of(*nelts) {
+                        if let Some(en) = arena.get(eid)
+                            && let NodePayload::KeyValueExpression { key, value } = &en.payload
+                            && arena.slice_trimmed(*key, src).trim_matches(['"', '\'']) == "value"
+                            && let Some(vid) = value
+                            && let Some(fname) = extract_uast_string_arg(arena, *vid, src)
+                        {
+                            out.push(fname);
+                            return;
+                        }
+                    }
+        }
+    }
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        collect_apollo_doc_field_names(arena, c, src, out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_ts_calls_uast<'a>(
+    arena: &UastArena,
+    node_id: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_name: &str,
+    file_id: &str,
+    enclosing_fn_id: &str,
+    enclosing_type: Option<&str>,
+    file_consts: &FxHashMap<String, String>,
+    fn_param_consts: &FxHashMap<String, FxHashMap<String, String>>,
+    knex_vars: &FxHashSet<String>,
+    local_obj_vars: &FxHashSet<String>,
+    cjs_imported_idents: &FxHashSet<String>,
+    fn_id_by_name: &FxHashMap<(String, String), String>,
+    fn_id_fallback: &FxHashMap<String, String>,
+    is_knex_imported: bool,
+    has_drizzle: bool,
+    has_pothos: bool,
+    has_apollo: bool,
+    is_express_family: bool,
+    has_angular_http: bool,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+
+    let mut next_enclosing = enclosing_fn_id.to_owned();
+    let mut next_type = enclosing_type;
+    let mut local_consts: Option<FxHashMap<String, String>> = None;
+
+    match &node.payload {
+        NodePayload::TypeDeclaration { name, .. } => {
+            let tname = arena.slice_trimmed(*name, src);
+            if !tname.is_empty() {
+                next_type = Some(tname);
+            }
+        }
+        NodePayload::FunctionDeclaration { name, .. } => {
+            let fname = arena.slice_trimmed(*name, src);
+            if !fname.is_empty() {
+                let enc_key = enclosing_type.unwrap_or("").to_owned();
+                if let Some(fid) = fn_id_by_name
+                    .get(&(enc_key, fname.to_owned()))
+                    .or_else(|| fn_id_by_name.get(&(String::new(), fname.to_owned())))
+                    .or_else(|| fn_id_fallback.get(fname))
+                {
+                    next_enclosing = fid.clone();
+                } else {
+                    let qualified = match enclosing_type {
+                        Some(ty) => format!("{ty}.{fname}"),
+                        None => fname.to_owned(),
+                    };
+                    next_enclosing = ids::function_id(ctx.file_path, &qualified);
+                }
+            }
+            let mut merged = file_consts.clone();
+            if !fname.is_empty()
+                && let Some(pconsts) = fn_param_consts.get(fname)
+            {
+                for (pk, pv) in pconsts {
+                    merged.insert(pk.clone(), pv.clone());
+                }
+            }
+            collect_local_ts_consts(arena, node_id, src, &mut merged, 0);
+            local_consts = Some(merged);
+        }
+        NodePayload::LambdaExpression { name, .. } => {
+            let fname = arena.slice_trimmed(*name, src);
+            if !fname.is_empty() {
+                let enc_key = enclosing_type.unwrap_or("").to_owned();
+                if let Some(fid) = fn_id_by_name
+                    .get(&(enc_key, fname.to_owned()))
+                    .or_else(|| fn_id_by_name.get(&(String::new(), fname.to_owned())))
+                    .or_else(|| fn_id_fallback.get(fname))
+                {
+                    next_enclosing = fid.clone();
+                } else {
+                    let qualified = match enclosing_type {
+                        Some(ty) => format!("{ty}.{fname}"),
+                        None => fname.to_owned(),
+                    };
+                    next_enclosing = ids::function_id(ctx.file_path, &qualified);
+                }
+            }
+        }
+        NodePayload::CallExpression {
+            kind,
+            receiver,
+            method,
+            arguments,
+            ..
+        } => {
+            let recv_str = arena.slice_trimmed(*receiver, src);
+            let meth_str = arena.slice_trimmed(*method, src);
+            let (line, _) = node.span.start_pos_1based();
+            let args = arena.children_of(*arguments);
+
+            // A. File/local const template resolution for `fetch` / HTTP calls & Angular HttpClient
+            let is_ng_http_call = has_angular_http
+                && recv_str.to_ascii_lowercase().contains("http")
+                && matches!(
+                    meth_str,
+                    "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "request" | "jsonp"
+                );
+            if (matches!(meth_str, "fetch" | "get" | "post" | "put" | "delete" | "patch")
+                || is_ng_http_call)
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                let verb = if matches!(meth_str, "fetch" | "jsonp") {
+                    "GET"
+                } else {
+                    meth_str
+                };
+                if let Some(resolved) =
+                    resolve_ts_expr_str(arena, expr_id, src, local_consts.as_ref().unwrap_or(file_consts), 0)
+                    && (resolved.starts_with("http://") || resolved.starts_with("https://"))
+                {
+                    if let Some(uri) = crate::uri::parse_uri(&resolved) {
+                        let scheme_low = uri.scheme.to_ascii_lowercase();
+                        let eid = format!("ws:es:{scheme_low}:{}:{}", uri.host, uri.path);
+                        if seen_nodes.insert(eid.clone()) {
+                            let mut en = ExtractedNode::new(&eid, NodeKind::ExternalService, uri.host)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_prop("scheme", json!(scheme_low))
+                                .with_prop("host", json!(uri.host))
+                                .with_prop("target", json!(resolved))
+                                .with_prop("http_method", json!(verb.to_ascii_uppercase()));
+                            if let Some(port) = uri.port {
+                                en = en.with_prop("port", json!(port));
+                            }
+                            out.parsed.add_node(en);
+                        }
+                        out.parsed.add_edge(
+                            ExtractedEdge::new(enclosing_fn_id, &eid, RelationshipKind::ServiceCall)
+                                .with_prop("http_method", json!(verb.to_ascii_uppercase()))
+                                .with_prop("url", json!(resolved))
+                                .with_prop("line", json!(line)),
+                        );
+                    }
+                } else if is_ng_http_call {
+                    let raw_target = extract_uast_string_arg(arena, expr_id, src)
+                        .unwrap_or_else(|| {
+                            arena
+                                .get(expr_id)
+                                .map(|n| arena.slice_trimmed(n.span.slice(), src).to_owned())
+                                .unwrap_or_default()
+                        });
+                    let trimmed = raw_target.trim();
+                    if !trimmed.is_empty() && trimmed != "/" && !trimmed.contains('\n') && trimmed.len() <= 500 {
+                        let tkind = if trimmed.starts_with('/') {
+                            ce_ontology::TargetRefKind::RelativeRoute
+                        } else if trimmed.contains("${") || trimmed.contains('{') || trimmed.contains('+') {
+                            ce_ontology::TargetRefKind::TemplateExpr
+                        } else {
+                            ce_ontology::TargetRefKind::SymbolExpr
+                        };
+                        let emit_target = if tkind == ce_ontology::TargetRefKind::SymbolExpr {
+                            trimmed.strip_suffix("()").unwrap_or(trimmed).trim()
+                        } else {
+                            trimmed
+                        };
+                        crate::ast_common::emit_unresolved_external_service_call(
+                            &mut out.parsed,
+                            ctx.file_path,
+                            enclosing_fn_id,
+                            emit_target,
+                            tkind,
+                            &verb.to_ascii_uppercase(),
+                            line,
+                        );
+                    }
+                } else if {
+                    let rl = recv_str.to_ascii_lowercase();
+                    rl.contains("client") || rl.contains("axios") || rl.contains("apiclient") || rl.contains("rest")
+                } && let Some(obj_url) = extract_obj_prop_from_uast(arena, expr_id, src, "url")
+                {
+                    let trimmed = obj_url.trim();
+                    if !trimmed.is_empty() && trimmed != "/" && !trimmed.contains('\n') && trimmed.len() <= 500 {
+                        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                            if let Some(uri) = crate::uri::parse_uri(trimmed) {
+                                let scheme_low = uri.scheme.to_ascii_lowercase();
+                                let eid = format!("ws:es:{scheme_low}:{}:{}", uri.host, uri.path);
+                                if seen_nodes.insert(eid.clone()) {
+                                    let mut en = ExtractedNode::new(&eid, NodeKind::ExternalService, uri.host)
+                                        .with_path(ctx.file_path)
+                                        .with_file_path(ctx.file_path)
+                                        .with_prop("scheme", json!(scheme_low))
+                                        .with_prop("host", json!(uri.host))
+                                        .with_prop("target", json!(trimmed))
+                                        .with_prop("http_method", json!(verb.to_ascii_uppercase()));
+                                    if let Some(port) = uri.port {
+                                        en = en.with_prop("port", json!(port));
+                                    }
+                                    out.parsed.add_node(en);
+                                }
+                                out.parsed.add_edge(
+                                    ExtractedEdge::new(enclosing_fn_id, &eid, RelationshipKind::ServiceCall)
+                                        .with_prop("http_method", json!(verb.to_ascii_uppercase()))
+                                        .with_prop("url", json!(trimmed))
+                                        .with_prop("line", json!(line)),
+                                );
+                            }
+                        } else {
+                            let tkind = if trimmed.starts_with('/') {
+                                ce_ontology::TargetRefKind::RelativeRoute
+                            } else if trimmed.contains("${") || trimmed.contains('{') || trimmed.contains('+') {
+                                ce_ontology::TargetRefKind::TemplateExpr
+                            } else {
+                                ce_ontology::TargetRefKind::SymbolExpr
+                            };
+                            crate::ast_common::emit_unresolved_external_service_call(
+                                &mut out.parsed,
+                                ctx.file_path,
+                                enclosing_fn_id,
+                                trimmed,
+                                tkind,
+                                &verb.to_ascii_uppercase(),
+                                line,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // B. `new ApolloClient({ uri: 'http://...' })`
+            if *kind == ce_uast::CallSyntaxKind::Constructor
+                && meth_str == "ApolloClient"
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                if let Some(uri) = extract_obj_prop_from_uast(arena, expr_id, src, "uri")
+                    && (uri.starts_with("http://") || uri.starts_with("https://"))
+                {
+                    emit_external_service_call_with_props(
+                        &mut out.parsed,
+                        ctx.file_path,
+                        enclosing_fn_id,
+                        &uri,
+                        "POST",
+                        &uri,
+                        line,
+                        Some("GRAPHQL"),
+                    );
+                }
+            }
+
+            // C. CommonJS `require('./...')` & dynamic `import('./...')` -> `File -[:DEPENDS_ON]-> target`
+            if matches!(meth_str, "require" | "import")
+                && recv_str.is_empty()
+                && let Some(&arg0) = args.first()
+                && let Some(req_path) = extract_uast_string_arg(arena, arg0, src)
+                && req_path.starts_with('.')
+                && seen_refs.insert((
+                    file_id.to_owned(),
+                    req_path.clone(),
+                    RelationshipKind::DependsOn,
+                ))
+            {
+                out.parsed.add_unresolved(
+                    UnresolvedRef::new(file_id, req_path, RelationshipKind::DependsOn)
+                        .with_line(line),
+                );
+            }
+
+            // D. Higher-order callback arguments for CJS imported functions (`items.map(callbackWorker)`)
+            if matches!(meth_str, "map" | "forEach" | "filter" | "flatMap" | "reduce")
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                if let Some(ident) = extract_ident_name(arena, expr_id, src)
+                    && cjs_imported_idents.contains(ident)
+                    && seen_refs.insert((
+                        enclosing_fn_id.to_owned(),
+                        ident.to_owned(),
+                        RelationshipKind::Calls,
+                    ))
+                {
+                    out.parsed.add_unresolved(
+                        UnresolvedRef::new(enclosing_fn_id, ident, RelationshipKind::Calls)
+                            .with_line(line),
+                    );
+                }
+            }
+
+            // E. Knex `k('products')` -> Table node `products`
+            if is_knex_imported
+                && recv_str.is_empty()
+                && (knex_vars.contains(meth_str) || meth_str == "knex")
+                && let Some(&arg0) = args.first()
+                && let Some(tbl) = extract_uast_string_arg(arena, arg0, src)
+                && !tbl.is_empty()
+            {
+                let tid = ids::table_id(&tbl);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Table, &tbl)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(line, line),
+                    );
+                }
+                out.parsed.add_edge(ExtractedEdge::new(
+                    enclosing_fn_id,
+                    &tid,
+                    RelationshipKind::UsesDb,
+                ));
+            }
+
+            // F. Express / Fastify / Koa route handler TRIGGERS edges (`router.get('/:network', authMiddleware, getAuthData)`)
+            if is_express_family
+                && matches!(
+                    meth_str,
+                    "get" | "post" | "put" | "delete" | "del" | "patch" | "options" | "head" | "all"
+                )
+                && let Some(&arg0) = args.first()
+                && let Some(route_raw) = extract_uast_string_arg(arena, arg0, src)
+                && (route_raw.starts_with('/') || route_raw.starts_with('*'))
+            {
+                let http_method = if meth_str == "del" {
+                    "DELETE".to_owned()
+                } else {
+                    meth_str.to_ascii_uppercase()
+                };
+                let route = normalize_http_route("", &route_raw);
+                let ep_id = ids::endpoint_id(project_name, &http_method, &route);
+                if seen_nodes.insert(ep_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method}:{route}"))
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("http_method", json!(http_method))
+                            .with_prop("route", json!(route))
+                            .with_prop("framework", json!("express"))
+                            .with_line_range(line, line),
+                    );
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        file_id,
+                        &ep_id,
+                        RelationshipKind::Exposes,
+                    ));
+                }
+                for &handler_arg in args.iter().skip(1) {
+                    let expr_id = unwrap_arg_expr(arena, handler_arg);
+                    if let Some(hname) = extract_ident_name(arena, expr_id, src)
+                        && seen_refs.insert((
+                            ep_id.clone(),
+                            hname.to_owned(),
+                            RelationshipKind::Triggers,
+                        ))
+                    {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(&ep_id, hname, RelationshipKind::Triggers)
+                                .with_line(line),
+                        );
+                    }
+                }
+            }
+
+            // G. Frontend EntryPoint targets (`Calls` for fns, `UsesType` for classes/components, `DependsOn` fallback)
+            if matches!(meth_str, "createApp" | "bootstrapApplication" | "bootstrapModule" | "mount")
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                if let Some(target_ident) = extract_ident_name(arena, expr_id, src) {
+                    let ep_id = match meth_str {
+                        "createApp" => ids::entrypoint_id(project_name, "Vue", "Root"),
+                        "bootstrapApplication" | "bootstrapModule" => {
+                            ids::entrypoint_id(project_name, "Angular", "Bootstrap")
+                        }
+                        _ => ids::entrypoint_id(project_name, "Frontend", "Mount"),
+                    };
+                    if meth_str == "createApp" && local_obj_vars.contains(target_ident) {
+                        let comp_id = ids::type_id(ctx.file_path, target_ident);
+                        if seen_nodes.insert(comp_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&comp_id, NodeKind::Type, target_ident)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("typescript")
+                                    .with_symbol(target_ident)
+                                    .with_prop("type_kind", json!("component"))
+                                    .with_line_range(line, line),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                file_id,
+                                &comp_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                    }
+                    let target_kinds: &[RelationshipKind] = match meth_str {
+                        "bootstrapApplication" | "bootstrapModule" => &[RelationshipKind::UsesType],
+                        "createApp" if local_obj_vars.contains(target_ident) => {
+                            &[RelationshipKind::UsesType]
+                        }
+                        _ => &[RelationshipKind::Calls, RelationshipKind::UsesType],
+                    };
+                    for &rel_kind in target_kinds {
+                        if seen_refs.insert((ep_id.clone(), target_ident.to_owned(), rel_kind)) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(&ep_id, target_ident, rel_kind).with_line(line),
+                            );
+                        }
+                    }
+                }
+            } else if meth_str == "render"
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                if let Some(app_name) = extract_react_render_target(arena, expr_id, src) {
+                    let ep_id = ids::entrypoint_id(project_name, "React", "Root");
+                    for rel_kind in [RelationshipKind::Calls, RelationshipKind::UsesType] {
+                        if seen_refs.insert((ep_id.clone(), app_name.clone(), rel_kind)) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(&ep_id, app_name.clone(), rel_kind)
+                                    .with_line(line),
+                            );
+                        }
+                    }
+                }
+            } else if meth_str == "defineConfig"
+                && let Some(&arg0) = args.first()
+            {
+                let expr_id = unwrap_arg_expr(arena, arg0);
+                let ep_id = ids::entrypoint_id(project_name, "Build", "Config");
+                collect_vite_plugins(arena, expr_id, src, &ep_id, line, out, seen_refs);
+            }
+
+            // H. Pothos GraphQL (`queryField`, `mutationField`, `subscriptionField`, `queryFields`, `mutationFields`)
+            if has_pothos {
+                handle_pothos_call(
+                    arena,
+                    node_id,
+                    meth_str,
+                    args,
+                    ctx,
+                    project_name,
+                    file_id,
+                    line,
+                    out,
+                    seen_nodes,
+                    seen_refs,
+                );
+            }
+
+            // I. Apollo hook `use*Query` / `use*Mutation` bridging to `FooDocument` and `.graphql` field
+            if has_apollo && meth_str.starts_with("use") && (meth_str.ends_with("Query") || meth_str.ends_with("Mutation")) {
+                if let Some(&arg0) = args.first() {
+                    let expr_id = unwrap_arg_expr(arena, arg0);
+                    if let Some(doc_ident) = extract_ident_name(arena, expr_id, src)
+                        && seen_refs.insert((
+                            enclosing_fn_id.to_owned(),
+                            doc_ident.to_owned(),
+                            RelationshipKind::Calls,
+                        ))
+                    {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(enclosing_fn_id, doc_ident, RelationshipKind::Calls)
+                                .with_line(line),
+                        );
+                    }
+                }
+                // Variant B: `usePublishedItemsQuery` from `./generated/graphql` -> synthetic Function + `publishedItems.resolve`
+                let is_generic_apollo_hook = matches!(
+                    meth_str,
+                    "useQuery" | "useMutation" | "useLazyQuery" | "useSubscription"
+                );
+                let stripped_prefix = meth_str.strip_prefix("use").unwrap_or(meth_str);
+                let base_op = stripped_prefix
+                    .strip_suffix("Query")
+                    .or_else(|| stripped_prefix.strip_suffix("Mutation"))
+                    .unwrap_or(stripped_prefix);
+                if !is_generic_apollo_hook && !base_op.is_empty() {
+                    let mut chars = base_op.chars();
+                    if let Some(first) = chars.next() {
+                        let camel = format!("{}{}", first.to_ascii_lowercase(), chars.as_str());
+                        let target_res = format!("{camel}.resolve");
+                        let source_id = enclosing_fn_id.to_owned();
+                        for tgt in [&target_res, &camel] {
+                            if seen_refs.insert((
+                                source_id.clone(),
+                                (*tgt).clone(),
+                                RelationshipKind::Calls,
+                            )) {
+                                out.parsed.add_unresolved(
+                                    UnresolvedRef::new(
+                                        &source_id,
+                                        (*tgt).clone(),
+                                        RelationshipKind::Calls,
+                                    )
+                                    .with_line(line),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // J. Drizzle ORM (`db.select().from(usersTable)`, `db.insert(ordersTable)`, `update`, `delete`)
+            if has_drizzle
+                && let Some(&arg0) = args.first()
+                && let Some(tbl_ident) = extract_ident_name(arena, unwrap_arg_expr(arena, arg0), src)
+                && !tbl_ident.is_empty()
+            {
+                let is_drizzle_read = meth_str == "from" && recv_str.to_ascii_lowercase().contains("select");
+                let is_drizzle_write = matches!(meth_str, "insert" | "update" | "delete");
+                if is_drizzle_read || is_drizzle_write {
+                    let tid = ids::table_id(tbl_ident);
+                    if seen_nodes.insert(tid.clone()) {
+                        out.parsed.add_node(
+                            ExtractedNode::new(&tid, NodeKind::Table, tbl_ident)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_line_range(line, line),
+                        );
+                    }
+                    let op = if is_drizzle_read {
+                        "SELECT"
+                    } else {
+                        match meth_str {
+                            "insert" => "INSERT",
+                            "update" => "UPDATE",
+                            "delete" => "DELETE",
+                            _ => "WRITE",
+                        }
+                    };
+                    let qname = format!("Drizzle: {meth_str}({tbl_ident})");
+                    let qid = ids::symbol_id(
+                        ctx.file_path,
+                        NodeKind::Query,
+                        &format!("drizzle_{meth_str}_{tbl_ident}_{line}"),
+                    );
+                    if seen_nodes.insert(qid.clone()) {
+                        out.parsed.add_node(
+                            ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_line_range(line, line)
+                                .with_prop("engine", json!("Drizzle"))
+                                .with_prop("operation", json!(op)),
+                        );
+                    }
+                    let rel = if is_drizzle_read {
+                        RelationshipKind::ReadsFrom
+                    } else {
+                        RelationshipKind::WritesTo
+                    };
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        enclosing_fn_id,
+                        &qid,
+                        RelationshipKind::QueriesDb,
+                    ));
+                    out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+                    out.parsed
+                        .add_edge(ExtractedEdge::new(enclosing_fn_id, &tid, rel));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let consts_ref = local_consts.as_ref().unwrap_or(file_consts);
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        walk_ts_calls_uast(
+            arena,
+            c,
+            ctx,
+            project_name,
+            file_id,
+            &next_enclosing,
+            next_type,
+            consts_ref,
+            fn_param_consts,
+            knex_vars,
+            local_obj_vars,
+            cjs_imported_idents,
+            fn_id_by_name,
+            fn_id_fallback,
+            is_knex_imported,
+            has_drizzle,
+            has_pothos,
+            has_apollo,
+            is_express_family,
+            has_angular_http,
+            out,
+            seen_nodes,
+            seen_refs,
+        );
+    }
+}
+
+fn collect_ts_intra_file_call_args(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    file_consts: &FxHashMap<String, String>,
+) -> FxHashMap<String, FxHashMap<String, String>> {
+    let mut fn_params: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    arena.walk_preorder_pruning(root, |id| {
+        if let Some(n) = arena.get(id)
+            && let NodePayload::FunctionDeclaration {
+                name, parameters, ..
+            } = &n.payload
+        {
+            let fname = arena.slice_trimmed(*name, src);
+            if !fname.is_empty() {
+                let mut pnames = Vec::new();
+                for &pid in arena.children_of(*parameters) {
+                    if let Some(pn) = arena.get(pid)
+                        && let NodePayload::ParameterDeclaration { name: pns, .. } = &pn.payload
+                    {
+                        let p = arena.slice_trimmed(*pns, src);
+                        if !p.is_empty() {
+                            pnames.push(p.to_owned());
+                        }
+                    }
+                }
+                if !pnames.is_empty() {
+                    fn_params.entry(fname.to_owned()).or_insert(pnames);
+                }
+            }
+        }
+        true
+    });
+
+    let mut out: FxHashMap<String, FxHashMap<String, String>> = FxHashMap::default();
+    if fn_params.is_empty() {
+        return out;
+    }
+    fn walk_calls(
+        arena: &UastArena,
+        nid: NodeId,
+        src: &str,
+        consts: &FxHashMap<String, String>,
+        fn_params: &FxHashMap<String, Vec<String>>,
+        out: &mut FxHashMap<String, FxHashMap<String, String>>,
+    ) {
+        let Some(node) = arena.get(nid) else {
+            return;
+        };
+        let mut local_consts: Option<FxHashMap<String, String>> = None;
+        match &node.payload {
+            NodePayload::FunctionDeclaration { .. } => {
+                let mut merged = consts.clone();
+                collect_local_ts_consts(arena, nid, src, &mut merged, 0);
+                local_consts = Some(merged);
+            }
+            NodePayload::CallExpression {
+                receiver,
+                method,
+                arguments,
+                ..
+            } => {
+                let recv = arena.slice_trimmed(*receiver, src);
+                let meth = arena.slice_trimmed(*method, src);
+                if recv.is_empty()
+                    && let Some(pnames) = fn_params.get(meth)
+                {
+                    let args = arena.children_of(*arguments);
+                    for (idx, &arg_id) in args.iter().enumerate() {
+                        if let Some(pname) = pnames.get(idx) {
+                            let expr_id = unwrap_arg_expr(arena, arg_id);
+                            if let Some(val) = resolve_ts_expr_str(arena, expr_id, src, consts, 0) {
+                                out.entry(meth.to_owned())
+                                    .or_default()
+                                    .insert(pname.clone(), val);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let next_c = local_consts.as_ref().unwrap_or(consts);
+        let mut kids = Vec::new();
+        arena.visit_direct_children(nid, |c| kids.push(c));
+        for c in kids {
+            walk_calls(arena, c, src, next_c, fn_params, out);
+        }
+    }
+    walk_calls(arena, root, src, file_consts, &fn_params, &mut out);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_ts_uast_extra_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_name: &str,
+    file_id: &str,
+    file_consts: &FxHashMap<String, String>,
+    fn_id_by_name: &FxHashMap<(String, String), String>,
+    fn_id_fallback: &FxHashMap<String, String>,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let has_pubsub = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().contains("pubsub"));
+    let has_rabbit = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l.contains("rabbit") || l.contains("amqplib") || l.contains("amqp-connection-manager")
+    });
+    let has_axios = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l == "axios" || l.contains("@nestjs/axios")
+    });
+    let has_inngest = out
+        .imports
+        .iter()
+        .any(|i| i.eq_ignore_ascii_case("inngest") || i.to_ascii_lowercase().starts_with("inngest/"));
+    let has_bull = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l == "bull" || l == "@nestjs/bull"
+    });
+    let has_trpc = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().starts_with("@trpc/"));
+    let has_remix = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().starts_with("@remix-run/"));
+    let has_yoga = out
+        .imports
+        .iter()
+        .any(|i| i.eq_ignore_ascii_case("graphql-yoga"));
+    let has_temporal = out
+        .imports
+        .iter()
+        .any(|i| i.to_ascii_lowercase().starts_with("@temporalio/"));
+    let has_ai = out.imports.iter().any(|i| {
+        let l = i.to_ascii_lowercase();
+        l == "ai" || l.starts_with("@ai-sdk/")
+    });
+
+    // Pass A: collect injected BullMQ queues (`@InjectMessageQueue`), field/var bindings
+    // (`this.x = config.getString('KEY')`, `this.x = 'lit'`, `this.topic = pubsub.topic(...)`,
+    // `q = rabbit.createQueue(...)`, `this.client = axios.create({ baseURL: ... })`).
+    let mut injected_queues: FxHashMap<(String, String), (String, bool)> = FxHashMap::default();
+    let mut field_consts: FxHashMap<String, String> = file_consts.clone();
+    let mut pubsub_topic_vars: FxHashMap<String, (String, bool)> = FxHashMap::default();
+    let mut rabbit_queue_vars: FxHashMap<String, (String, bool)> = FxHashMap::default();
+    let mut axios_base_urls: FxHashMap<String, String> = FxHashMap::default();
+
+    fn eval_config_or_str(
+        arena: &UastArena,
+        id: NodeId,
+        src: &str,
+        consts: &FxHashMap<String, String>,
+    ) -> Option<(String, bool)> {
+        let id = unwrap_arg_expr(arena, id);
+        if let Some(s) = resolve_ts_expr_str(arena, id, src, consts, 0) {
+            return Some((s, false));
+        }
+        let n = arena.get(id)?;
+        match &n.payload {
+            NodePayload::CallExpression {
+                method, arguments, ..
+            } => {
+                let meth = arena.slice_trimmed(*method, src);
+                if matches!(
+                    meth,
+                    "getString" | "get" | "getOrThrow" | "getNumber" | "getBoolean"
+                ) && let Some(&arg0) = arena.children_of(*arguments).first()
+                    && let Some(s) = extract_uast_string_arg(arena, arg0, src)
+                {
+                    return Some((s, false));
+                }
+                None
+            }
+            NodePayload::IdentifierExpression { .. }
+            | NodePayload::MemberAccessExpression { .. } => {
+                let raw = expr_uast_text(arena, id, src);
+                if let Some(v) = consts.get(&raw) {
+                    return Some((v.clone(), false));
+                }
+                is_valid_ts_ident_path(&raw).then_some((raw, true))
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_state(
+        arena: &UastArena,
+        nid: NodeId,
+        src: &str,
+        enc_type: Option<&str>,
+        has_pubsub: bool,
+        has_rabbit: bool,
+        has_axios: bool,
+        injected_queues: &mut FxHashMap<(String, String), (String, bool)>,
+        field_consts: &mut FxHashMap<String, String>,
+        pubsub_topic_vars: &mut FxHashMap<String, (String, bool)>,
+        rabbit_queue_vars: &mut FxHashMap<String, (String, bool)>,
+        axios_base_urls: &mut FxHashMap<String, String>,
+    ) {
+        let Some(node) = arena.get(nid) else {
+            return;
+        };
+        let mut next_type = enc_type;
+        match &node.payload {
+            NodePayload::TypeDeclaration { name, .. } => {
+                let t = arena.slice_trimmed(*name, src);
+                if !t.is_empty() {
+                    next_type = Some(t);
+                }
+            }
+            NodePayload::FunctionDeclaration {
+                name, parameters, ..
+            } => {
+                let fname = arena.slice_trimmed(*name, src);
+                if fname == "constructor"
+                    && let Some(ty) = enc_type
+                {
+                    for &pid in arena.children_of(*parameters) {
+                        if let Some(pn) = arena.get(pid)
+                            && let NodePayload::ParameterDeclaration {
+                                name: pns,
+                                annotations,
+                                ..
+                            } = &pn.payload
+                        {
+                            let pname = arena.slice_trimmed(*pns, src);
+                            if pname.is_empty() {
+                                continue;
+                            }
+                            for &aid in arena.children_of(*annotations) {
+                                if let Some(an) = arena.get(aid)
+                                    && let NodePayload::Annotation {
+                                        name: aname,
+                                        arguments,
+                                    } = &an.payload
+                                {
+                                    let dn = short_name(arena.slice_trimmed(*aname, src));
+                                    if matches!(
+                                        dn,
+                                        "InjectMessageQueue" | "InjectQueue" | "InjectBullQueue"
+                                    ) && let Some(&arg0) = arena.children_of(*arguments).first()
+                                        && let Some(spec) =
+                                            eval_config_or_str(arena, arg0, src, field_consts)
+                                    {
+                                        injected_queues.insert(
+                                            (ty.to_owned(), pname.to_owned()),
+                                            spec.clone(),
+                                        );
+                                        injected_queues.insert(
+                                            (ty.to_owned(), format!("this.{pname}")),
+                                            spec,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            NodePayload::AssignmentExpression {
+                left: Some(lhs),
+                right: Some(rhs),
+                ..
+            } => {
+                let ltxt = expr_uast_text(arena, *lhs, src);
+                if !ltxt.is_empty() {
+                    if let Some(ty) = enc_type
+                        && let Some(rident) = extract_ident_name(arena, *rhs, src)
+                        && let Some(qspec) = injected_queues.get(&(ty.to_owned(), rident.to_owned())).cloned()
+                    {
+                        injected_queues.insert((ty.to_owned(), ltxt.clone()), qspec);
+                    }
+                    if let Some((val, is_sym)) = eval_config_or_str(arena, *rhs, src, field_consts)
+                        && !is_sym
+                    {
+                        field_consts.insert(ltxt.clone(), val);
+                    }
+                    // Unwrap await if present (`await rabbit.createQueue(...)`)
+                    let rhs_call_id = match arena.get(*rhs).map(|n| &n.payload) {
+                        Some(NodePayload::UnaryExpression {
+                            operand: Some(inner), ..
+                        }) => *inner,
+                        _ => *rhs,
+                    };
+                    if let Some(rn) = arena.get(rhs_call_id)
+                        && let NodePayload::CallExpression {
+                            method, arguments, ..
+                        } = &rn.payload
+                    {
+                        let rm = arena.slice_trimmed(*method, src);
+                        let rargs = arena.children_of(*arguments);
+                        if has_pubsub && rm == "topic" && let Some(&a0) = rargs.first()
+                            && let Some(tspec) = eval_config_or_str(arena, a0, src, field_consts)
+                        {
+                            pubsub_topic_vars.insert(ltxt.clone(), tspec);
+                        } else if (has_rabbit || rm == "createQueue")
+                            && rm == "createQueue"
+                            && let Some(&a0) = rargs.first()
+                            && let Some(qspec) = eval_config_or_str(arena, a0, src, field_consts)
+                        {
+                            rabbit_queue_vars.insert(ltxt.clone(), qspec);
+                        } else if has_axios
+                            && rm == "create"
+                            && let Some(&a0) = rargs.first()
+                        {
+                            let a0e = unwrap_arg_expr(arena, a0);
+                            if let Some(base_node) = find_obj_prop_value_node(arena, a0e, src, "baseURL")
+                                && let Some((bval, _)) =
+                                    eval_config_or_str(arena, base_node, src, field_consts)
+                            {
+                                axios_base_urls.insert(ltxt, bval);
+                            }
+                        }
+                    }
+                }
+            }
+            NodePayload::VariableDeclaration {
+                name,
+                initializer: Some(init_id),
+                ..
+            } => {
+                let vname = arena.slice_trimmed(*name, src);
+                if !vname.is_empty() {
+                    let rhs_call_id = match arena.get(*init_id).map(|n| &n.payload) {
+                        Some(NodePayload::UnaryExpression {
+                            operand: Some(inner), ..
+                        }) => *inner,
+                        _ => *init_id,
+                    };
+                    if let Some(rn) = arena.get(rhs_call_id)
+                        && let NodePayload::CallExpression {
+                            method, arguments, ..
+                        } = &rn.payload
+                    {
+                        let rm = arena.slice_trimmed(*method, src);
+                        let rargs = arena.children_of(*arguments);
+                        if has_pubsub && rm == "topic" && let Some(&a0) = rargs.first()
+                            && let Some(tspec) = eval_config_or_str(arena, a0, src, field_consts)
+                        {
+                            pubsub_topic_vars.insert(vname.to_owned(), tspec);
+                        } else if (has_rabbit || rm == "createQueue")
+                            && rm == "createQueue"
+                            && let Some(&a0) = rargs.first()
+                            && let Some(qspec) = eval_config_or_str(arena, a0, src, field_consts)
+                        {
+                            rabbit_queue_vars.insert(vname.to_owned(), qspec);
+                        } else if has_axios
+                            && rm == "create"
+                            && let Some(&a0) = rargs.first()
+                        {
+                            let a0e = unwrap_arg_expr(arena, a0);
+                            if let Some(base_node) = find_obj_prop_value_node(arena, a0e, src, "baseURL")
+                                && let Some((bval, _)) =
+                                    eval_config_or_str(arena, base_node, src, field_consts)
+                            {
+                                axios_base_urls.insert(vname.to_owned(), bval);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut kids = Vec::new();
+        arena.visit_direct_children(nid, |c| kids.push(c));
+        for c in kids {
+            collect_state(
+                arena,
+                c,
+                src,
+                next_type,
+                has_pubsub,
+                has_rabbit,
+                has_axios,
+                injected_queues,
+                field_consts,
+                pubsub_topic_vars,
+                rabbit_queue_vars,
+                axios_base_urls,
+            );
+        }
+    }
+
+    collect_state(
+        arena,
+        root,
+        src,
+        None,
+        has_pubsub,
+        has_rabbit,
+        has_axios,
+        &mut injected_queues,
+        &mut field_consts,
+        &mut pubsub_topic_vars,
+        &mut rabbit_queue_vars,
+        &mut axios_base_urls,
+    );
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_topic_node<'a>(
+        file_path: &str,
+        out: &mut UastExtractOutput<'a>,
+        seen_nodes: &mut FxHashSet<String>,
+        seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+        enclosing: &str,
+        broker: &str,
+        channel: &str,
+        is_symbolic: bool,
+        rel: RelationshipKind,
+        line: u32,
+    ) {
+        if channel.is_empty() {
+            return;
+        }
+        let tid = ids::topic_id(broker, channel);
+        if seen_nodes.insert(tid.clone()) {
+            let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, channel)
+                .with_path(file_path)
+                .with_file_path(file_path)
+                .with_prop("broker", json!(broker))
+                .with_prop("channel", json!(channel));
+            if is_symbolic {
+                tn = tn.with_prop("target_kind", json!("symbol_expr"));
+            }
+            out.parsed.add_node(tn);
+        }
+        out.parsed.add_edge(ExtractedEdge::new(enclosing, &tid, rel));
+        let ref_tgt = format!("{broker}:{channel}");
+        if seen_refs.insert((enclosing.to_owned(), ref_tgt.clone(), rel)) {
+            out.parsed
+                .add_unresolved(UnresolvedRef::new(enclosing, ref_tgt, rel).with_line(line));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_extra<'a>(
+        arena: &UastArena,
+        nid: NodeId,
+        ctx: &SemanticFileContext<'a>,
+        project_name: &str,
+        file_id: &str,
+        enc_fn: &str,
+        enc_type: Option<&str>,
+        fn_params: &FxHashSet<String>,
+        fn_id_by_name: &FxHashMap<(String, String), String>,
+        fn_id_fallback: &FxHashMap<String, String>,
+        injected_queues: &FxHashMap<(String, String), (String, bool)>,
+        field_consts: &FxHashMap<String, String>,
+        pubsub_topic_vars: &FxHashMap<String, (String, bool)>,
+        rabbit_queue_vars: &FxHashMap<String, (String, bool)>,
+        axios_base_urls: &FxHashMap<String, String>,
+        has_pubsub: bool,
+        has_rabbit: bool,
+        has_axios: bool,
+        has_inngest: bool,
+        has_bull: bool,
+        has_trpc: bool,
+        has_remix: bool,
+        has_yoga: bool,
+        has_temporal: bool,
+        has_ai: bool,
+        out: &mut UastExtractOutput<'a>,
+        seen_nodes: &mut FxHashSet<String>,
+        seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+    ) {
+        let src = ctx.source;
+        let Some(node) = arena.get(nid) else {
+            return;
+        };
+        let mut next_fn = enc_fn.to_owned();
+        let mut next_type = enc_type;
+        let mut next_params_owned: Option<FxHashSet<String>> = None;
+
+        match &node.payload {
+            NodePayload::TypeDeclaration { name, .. } => {
+                let t = arena.slice_trimmed(*name, src);
+                if !t.is_empty() {
+                    next_type = Some(t);
+                }
+            }
+            NodePayload::FunctionDeclaration { name, parameters, .. } => {
+                let mut params_set = fn_params.clone();
+                for &pid in arena.children_of(*parameters) {
+                    if let Some(pn) = arena.get(pid)
+                        && let NodePayload::ParameterDeclaration { name: pns, .. } = &pn.payload
+                    {
+                        let pname = arena.slice_trimmed(*pns, src);
+                        if !pname.is_empty() {
+                            params_set.insert(pname.to_owned());
+                        }
+                    }
+                }
+                next_params_owned = Some(params_set);
+                let fname = arena.slice_trimmed(*name, src);
+                if !fname.is_empty() {
+                    let enc_key = enc_type.unwrap_or("").to_owned();
+                    if let Some(fid) = fn_id_by_name
+                        .get(&(enc_key, fname.to_owned()))
+                        .or_else(|| fn_id_by_name.get(&(String::new(), fname.to_owned())))
+                        .or_else(|| fn_id_fallback.get(fname))
+                    {
+                        next_fn = fid.clone();
+                    } else {
+                        let qualified = match enc_type {
+                            Some(ty) => format!("{ty}.{fname}"),
+                            None => fname.to_owned(),
+                        };
+                        next_fn = ids::function_id(ctx.file_path, &qualified);
+                    }
+                    if has_remix && enc_type.is_none() && matches!(fname, "loader" | "action") {
+                        let (line, _) = node.span.start_pos_1based();
+                        let verb = if fname == "loader" { "GET" } else { "POST" };
+                        let route = format!("/{fname}");
+                        let ep_id = ids::endpoint_id(project_name, verb, &route);
+                        if seen_nodes.insert(ep_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb}:{route}"))
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_prop("http_method", json!(verb))
+                                    .with_prop("route", json!(route))
+                                    .with_prop("framework", json!("remix"))
+                                    .with_line_range(line, line),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                file_id,
+                                &ep_id,
+                                RelationshipKind::Exposes,
+                            ));
+                        }
+                        if seen_refs.insert((
+                            file_id.to_owned(),
+                            route.clone(),
+                            RelationshipKind::Exposes,
+                        )) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(file_id, route, RelationshipKind::Exposes)
+                                    .with_line(line),
+                            );
+                        }
+                    }
+                }
+            }
+            NodePayload::LambdaExpression { name, parameters, .. } => {
+                let mut params_set = fn_params.clone();
+                for &pid in arena.children_of(*parameters) {
+                    if let Some(pn) = arena.get(pid)
+                        && let NodePayload::ParameterDeclaration { name: pns, .. } = &pn.payload
+                    {
+                        let pname = arena.slice_trimmed(*pns, src);
+                        if !pname.is_empty() {
+                            params_set.insert(pname.to_owned());
+                        }
+                    }
+                }
+                next_params_owned = Some(params_set);
+                let fname = arena.slice_trimmed(*name, src);
+                if !fname.is_empty() {
+                    let enc_key = enc_type.unwrap_or("").to_owned();
+                    if let Some(fid) = fn_id_by_name
+                        .get(&(enc_key, fname.to_owned()))
+                        .or_else(|| fn_id_by_name.get(&(String::new(), fname.to_owned())))
+                        .or_else(|| fn_id_fallback.get(fname))
+                    {
+                        next_fn = fid.clone();
+                    } else {
+                        let qualified = match enc_type {
+                            Some(ty) => format!("{ty}.{fname}"),
+                            None => fname.to_owned(),
+                        };
+                        next_fn = ids::function_id(ctx.file_path, &qualified);
+                    }
+                }
+            }
+            NodePayload::KeyValueExpression {
+                key,
+                value: Some(vid),
+            } if has_trpc => {
+                let kname = strip_js_quotes(arena.slice_trimmed(*key, src)).trim();
+                if !kname.is_empty()
+                    && let Some(vn) = arena.get(*vid)
+                    && let NodePayload::CallExpression { method, .. } = &vn.payload
+                {
+                    let vm = arena.slice_trimmed(*method, src);
+                    if matches!(vm, "query" | "mutation" | "subscription") {
+                        let (line, _) = node.span.start_pos_1based();
+                        let verb = if vm == "query" { "GET" } else { "POST" };
+                        let route = format!("/trpc/{kname}");
+                        let ep_id = ids::endpoint_id(project_name, verb, &route);
+                        if seen_nodes.insert(ep_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb}:{route}"))
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_prop("http_method", json!(verb))
+                                    .with_prop("route", json!(route))
+                                    .with_prop("framework", json!("trpc"))
+                                    .with_line_range(line, line),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                file_id,
+                                &ep_id,
+                                RelationshipKind::Exposes,
+                            ));
+                        }
+                        if seen_refs.insert((
+                            file_id.to_owned(),
+                            route.clone(),
+                            RelationshipKind::Exposes,
+                        )) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(file_id, route, RelationshipKind::Exposes)
+                                    .with_line(line),
+                            );
+                        }
+                    }
+                }
+            }
+            NodePayload::CallExpression {
+                callee,
+                receiver,
+                method,
+                arguments,
+                ..
+            } => {
+                let recv = arena.slice_trimmed(*receiver, src);
+                let meth = arena.slice_trimmed(*method, src);
+                let args = arena.children_of(*arguments);
+                let (line, _) = node.span.start_pos_1based();
+
+                // 1. BullMQ `@InjectMessageQueue` field `.add` / `.addBulk` / `.addJob`
+                if matches!(meth, "add" | "addBulk" | "addJob")
+                    && let Some(ty) = enc_type
+                    && let Some((qname, is_sym)) =
+                        injected_queues.get(&(ty.to_owned(), recv.to_owned()))
+                {
+                    emit_topic_node(
+                        ctx.file_path,
+                        out,
+                        seen_nodes,
+                        seen_refs,
+                        enc_fn,
+                        "bullmq",
+                        qname,
+                        *is_sym,
+                        RelationshipKind::PublishesTo,
+                        line,
+                    );
+                }
+
+                // 2. GCP PubSub chained `.topic(arg).publish*` and `.subscription(arg).on(...)`
+                if has_pubsub {
+                    if matches!(meth, "publish" | "publishMessage" | "publishJSON") {
+                        if let Some(cid) = callee
+                            && let Some(cn) = arena.get(*cid)
+                            && let NodePayload::MemberAccessExpression {
+                                object: Some(obj_id),
+                                ..
+                            } = &cn.payload
+                            && let Some(inner) = arena.get(*obj_id)
+                            && let NodePayload::CallExpression {
+                                method: im,
+                                arguments: ia,
+                                ..
+                            } = &inner.payload
+                            && arena.slice_trimmed(*im, src) == "topic"
+                            && let Some(&ta0) = arena.children_of(*ia).first()
+                            && let Some((tname, is_sym)) =
+                                eval_config_or_str(arena, ta0, src, field_consts)
+                        {
+                            emit_topic_node(
+                                ctx.file_path,
+                                out,
+                                seen_nodes,
+                                seen_refs,
+                                enc_fn,
+                                "gcp",
+                                &tname,
+                                is_sym,
+                                RelationshipKind::PublishesTo,
+                                line,
+                            );
+                        } else if let Some((tname, is_sym)) = pubsub_topic_vars.get(recv) {
+                            emit_topic_node(
+                                ctx.file_path,
+                                out,
+                                seen_nodes,
+                                seen_refs,
+                                enc_fn,
+                                "gcp",
+                                tname,
+                                *is_sym,
+                                RelationshipKind::PublishesTo,
+                                line,
+                            );
+                        } else if let Some(&a0) = args.first() {
+                            let a0e = unwrap_arg_expr(arena, a0);
+                            if let Some(tval_node) =
+                                find_obj_prop_value_node(arena, a0e, src, "topicName")
+                                    .or_else(|| find_obj_prop_value_node(arena, a0e, src, "topic"))
+                                && let Some((tname, is_sym)) =
+                                    eval_config_or_str(arena, tval_node, src, field_consts)
+                            {
+                                emit_topic_node(
+                                    ctx.file_path,
+                                    out,
+                                    seen_nodes,
+                                    seen_refs,
+                                    enc_fn,
+                                    "gcp",
+                                    &tname,
+                                    is_sym,
+                                    RelationshipKind::PublishesTo,
+                                    line,
+                                );
+                            }
+                        }
+                    } else if meth == "on"
+                        && let Some(cid) = callee
+                        && let Some(cn) = arena.get(*cid)
+                        && let NodePayload::MemberAccessExpression {
+                            object: Some(obj_id),
+                            ..
+                        } = &cn.payload
+                        && let Some(inner) = arena.get(*obj_id)
+                        && let NodePayload::CallExpression {
+                            method: im,
+                            arguments: ia,
+                            ..
+                        } = &inner.payload
+                        && arena.slice_trimmed(*im, src) == "subscription"
+                        && let Some(&sa0) = arena.children_of(*ia).first()
+                        && let Some((sname, is_sym)) =
+                            eval_config_or_str(arena, sa0, src, field_consts)
+                    {
+                        emit_topic_node(
+                            ctx.file_path,
+                            out,
+                            seen_nodes,
+                            seen_refs,
+                            enc_fn,
+                            "gcp",
+                            &sname,
+                            is_sym,
+                            RelationshipKind::SubscribesTo,
+                            line,
+                        );
+                    }
+                }
+
+                // 3. RabbitMQ wrapper (`createQueue` vars + `sendToQueue` with field/const + URL guard)
+                if let Some((qname, is_sym)) = rabbit_queue_vars.get(recv) {
+                    if matches!(meth, "listen" | "consume") {
+                        emit_topic_node(
+                            ctx.file_path,
+                            out,
+                            seen_nodes,
+                            seen_refs,
+                            enc_fn,
+                            "rabbitmq",
+                            qname,
+                            *is_sym,
+                            RelationshipKind::SubscribesTo,
+                            line,
+                        );
+                    } else if matches!(meth, "send" | "sendToQueue" | "publish") {
+                        emit_topic_node(
+                            ctx.file_path,
+                            out,
+                            seen_nodes,
+                            seen_refs,
+                            enc_fn,
+                            "rabbitmq",
+                            qname,
+                            *is_sym,
+                            RelationshipKind::PublishesTo,
+                            line,
+                        );
+                    }
+                } else if has_rabbit
+                    && matches!(meth, "sendToQueue" | "publish" | "consume")
+                    && let Some(&a0) = args.first()
+                    && let Some((qname, is_sym)) =
+                        eval_config_or_str(arena, a0, src, field_consts)
+                    && !(is_sym && fn_params.contains(&qname))
+                    && !qname.contains("://")
+                    && !qname.starts_with("http:")
+                    && !qname.starts_with("https:")
+                {
+                    let rel = if meth == "consume" {
+                        RelationshipKind::SubscribesTo
+                    } else {
+                        RelationshipKind::PublishesTo
+                    };
+                    emit_topic_node(
+                        ctx.file_path,
+                        out,
+                        seen_nodes,
+                        seen_refs,
+                        enc_fn,
+                        "rabbitmq",
+                        &qname,
+                        is_sym,
+                        rel,
+                        line,
+                    );
+                }
+
+                // 4. Axios `this.client = axios.create({ baseURL: ... })` -> `this.client.post('/api/...')`
+                if has_axios
+                    && matches!(meth, "get" | "post" | "put" | "delete" | "patch" | "request")
+                    && let Some(base) = axios_base_urls.get(recv)
+                {
+                    let svc = base.to_ascii_lowercase();
+                    let rel_path_arg = args
+                        .first()
+                        .and_then(|&a| extract_uast_string_arg(arena, a, src))
+                        .unwrap_or_default();
+                    let full_url = if rel_path_arg.starts_with("http://")
+                        || rel_path_arg.starts_with("https://")
+                    {
+                        rel_path_arg
+                    } else {
+                        format!("http://{svc}{}", normalize_http_route("", &rel_path_arg))
+                    };
+                    emit_external_service_call_with_props(
+                        &mut out.parsed,
+                        ctx.file_path,
+                        enc_fn,
+                        &svc,
+                        meth,
+                        &full_url,
+                        line,
+                        None,
+                    );
+                }
+
+                // 5. Inngest & Legacy Bull
+                if has_inngest {
+                    if meth == "createFunction"
+                        && let Some(&a1) = args.get(1)
+                        && let Some(ev_node) =
+                            find_obj_prop_value_node(arena, unwrap_arg_expr(arena, a1), src, "event")
+                        && let Some(ev) = extract_uast_string_arg(arena, ev_node, src)
+                    {
+                        emit_topic_node(
+                            ctx.file_path,
+                            out,
+                            seen_nodes,
+                            seen_refs,
+                            enc_fn,
+                            "inngest",
+                            &ev,
+                            false,
+                            RelationshipKind::SubscribesTo,
+                            line,
+                        );
+                    } else if matches!(meth, "send" | "sendEvent")
+                        && let Some(&a0) = args.first()
+                        && let Some(ev_node) =
+                            find_obj_prop_value_node(arena, unwrap_arg_expr(arena, a0), src, "name")
+                        && let Some(ev) = extract_uast_string_arg(arena, ev_node, src)
+                    {
+                        emit_topic_node(
+                            ctx.file_path,
+                            out,
+                            seen_nodes,
+                            seen_refs,
+                            enc_fn,
+                            "inngest",
+                            &ev,
+                            false,
+                            RelationshipKind::PublishesTo,
+                            line,
+                        );
+                    }
+                }
+                if has_bull
+                    && meth == "process"
+                    && let Some(&a0) = args.first()
+                    && let Some(qname) = extract_uast_string_arg(arena, a0, src)
+                {
+                    emit_topic_node(
+                        ctx.file_path,
+                        out,
+                        seen_nodes,
+                        seen_refs,
+                        enc_fn,
+                        "bull",
+                        &qname,
+                        false,
+                        RelationshipKind::SubscribesTo,
+                        line,
+                    );
+                }
+
+                // 6. tRPC client (`trpc.user.byId.useQuery(...)`)
+                if has_trpc
+                    && matches!(meth, "useQuery" | "useMutation" | "useInfiniteQuery")
+                    && let Some(rest) = recv.strip_prefix("trpc.")
+                    && !rest.is_empty()
+                {
+                    let tgt = format!("trpc:{rest}");
+                    if seen_refs.insert((enc_fn.to_owned(), tgt.clone(), RelationshipKind::Calls)) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(enc_fn, tgt, RelationshipKind::Calls)
+                                .with_line(line),
+                        );
+                    }
+                }
+
+                // 7. GraphQL Yoga (`createYoga(...)`)
+                if has_yoga && meth == "createYoga" {
+                    let route = "GRAPHQL:/graphql";
+                    let ep_id = ids::endpoint_id(project_name, "POST", "/graphql");
+                    if seen_nodes.insert(ep_id.clone()) {
+                        out.parsed.add_node(
+                            ExtractedNode::new(&ep_id, NodeKind::Endpoint, route)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_prop("http_method", json!("POST"))
+                                .with_prop("protocol", json!("GraphQL"))
+                                .with_prop("route", json!("/graphql"))
+                                .with_prop("framework", json!("graphql-yoga"))
+                                .with_line_range(line, line),
+                        );
+                        out.parsed.add_edge(ExtractedEdge::new(
+                            file_id,
+                            &ep_id,
+                            RelationshipKind::Exposes,
+                        ));
+                    }
+                    if seen_refs.insert((
+                        file_id.to_owned(),
+                        route.to_owned(),
+                        RelationshipKind::Exposes,
+                    )) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(file_id, route, RelationshipKind::Exposes)
+                                .with_line(line),
+                        );
+                    }
+                }
+
+                // 8. Temporal & Vercel AI SDK
+                if has_temporal {
+                    if matches!(meth, "proxyActivities" | "proxyLocalActivities") {
+                        let tgt = "temporal:activities";
+                        if seen_refs.insert((
+                            enc_fn.to_owned(),
+                            tgt.to_owned(),
+                            RelationshipKind::PublishesTo,
+                        )) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(enc_fn, tgt, RelationshipKind::PublishesTo)
+                                    .with_line(line),
+                            );
+                        }
+                    } else if matches!(meth, "executeChild" | "startChild" | "start" | "execute")
+                        && let Some(&a0) = args.first()
+                        && let Some(wf) = extract_uast_string_arg(arena, a0, src)
+                    {
+                        let tgt = format!("temporal:{wf}");
+                        if seen_refs.insert((
+                            enc_fn.to_owned(),
+                            tgt.clone(),
+                            RelationshipKind::PublishesTo,
+                        )) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(enc_fn, tgt, RelationshipKind::PublishesTo)
+                                    .with_line(line),
+                            );
+                        }
+                    }
+                }
+                if has_ai
+                    && matches!(
+                        meth,
+                        "generateText" | "streamText" | "generateObject" | "streamObject" | "embed"
+                    )
+                {
+                    let tgt = format!("llm:{meth}");
+                    if seen_refs.insert((enc_fn.to_owned(), tgt.clone(), RelationshipKind::Calls)) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(enc_fn, tgt, RelationshipKind::Calls)
+                                .with_line(line),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let child_params = next_params_owned.as_ref().unwrap_or(fn_params);
+        let mut kids = Vec::new();
+        arena.visit_direct_children(nid, |c| kids.push(c));
+        for c in kids {
+            walk_extra(
+                arena,
+                c,
+                ctx,
+                project_name,
+                file_id,
+                &next_fn,
+                next_type,
+                child_params,
+                fn_id_by_name,
+                fn_id_fallback,
+                injected_queues,
+                field_consts,
+                pubsub_topic_vars,
+                rabbit_queue_vars,
+                axios_base_urls,
+                has_pubsub,
+                has_rabbit,
+                has_axios,
+                has_inngest,
+                has_bull,
+                has_trpc,
+                has_remix,
+                has_yoga,
+                has_temporal,
+                has_ai,
+                out,
+                seen_nodes,
+                seen_refs,
+            );
+        }
+    }
+
+    let empty_params: FxHashSet<String> = FxHashSet::default();
+    walk_extra(
+        arena,
+        root,
+        ctx,
+        project_name,
+        file_id,
+        file_id,
+        None,
+        &empty_params,
+        fn_id_by_name,
+        fn_id_fallback,
+        &injected_queues,
+        &field_consts,
+        &pubsub_topic_vars,
+        &rabbit_queue_vars,
+        &axios_base_urls,
+        has_pubsub,
+        has_rabbit,
+        has_axios,
+        has_inngest,
+        has_bull,
+        has_trpc,
+        has_remix,
+        has_yoga,
+        has_temporal,
+        has_ai,
+        out,
+        seen_nodes,
+        seen_refs,
+    );
+}
+
+fn expr_uast_text(arena: &UastArena, id: NodeId, src: &str) -> String {
+    let Some(n) = arena.get(id) else {
+        return String::new();
+    };
+    match &n.payload {
+        NodePayload::IdentifierExpression { name, .. } => {
+            arena.slice_trimmed(*name, src).to_owned()
+        }
+        NodePayload::MemberAccessExpression { object, member } => {
+            let m = arena.slice_trimmed(*member, src);
+            match object.map(|o| expr_uast_text(arena, o, src)).filter(|s| !s.is_empty()) {
+                Some(o) => format!("{o}.{m}"),
+                None => m.to_owned(),
+            }
+        }
+        _ => n.span.slice().as_trimmed(src).to_owned(),
+    }
+}
+
+fn find_obj_prop_value_node(
+    arena: &UastArena,
+    obj_id: NodeId,
+    src: &str,
+    prop: &str,
+) -> Option<NodeId> {
+    let n = arena.get(obj_id)?;
+    if let NodePayload::CollectionExpression {
+        kind: CollectionSyntaxKind::Object,
+        elements,
+    } = &n.payload
+    {
+        for &eid in arena.children_of(*elements) {
+            if let Some(en) = arena.get(eid)
+                && let NodePayload::KeyValueExpression { key, value: Some(v) } = &en.payload
+            {
+                let k = strip_js_quotes(arena.slice_trimmed(*key, src)).trim();
+                if k == prop {
+                    return Some(*v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_local_ts_consts(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    consts: &mut FxHashMap<String, String>,
+    depth: u8,
+) {
+    if depth > 6 {
+        return;
+    }
+    let Some(n) = arena.get(node_id) else {
+        return;
+    };
+    if let NodePayload::VariableDeclaration {
+        name,
+        initializer: Some(init_id),
+        ..
+    } = &n.payload
+    {
+        let vname = arena.slice_trimmed(*name, src);
+        if !vname.is_empty()
+            && let Some(val) = resolve_ts_expr_str(arena, *init_id, src, consts, 0)
+        {
+            consts.insert(vname.to_owned(), val);
+        }
+    }
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        collect_local_ts_consts(arena, c, src, consts, depth + 1);
+    }
+}
+
+fn unwrap_arg_expr(arena: &UastArena, id: NodeId) -> NodeId {
+    if let Some(n) = arena.get(id)
+        && let NodePayload::Argument {
+            expression: Some(expr),
+            ..
+        } = &n.payload
+    {
+        return *expr;
+    }
+    id
+}
+
+fn extract_ident_name<'a>(arena: &'a UastArena, id: NodeId, src: &'a str) -> Option<&'a str> {
+    let n = arena.get(id)?;
+    match &n.payload {
+        NodePayload::IdentifierExpression { name, .. } => {
+            let s = arena.slice_trimmed(*name, src);
+            (!s.is_empty()).then_some(s)
+        }
+        NodePayload::ParenthesizedExpression {
+            expression: Some(inner),
+        } => extract_ident_name(arena, *inner, src),
+        _ => None,
+    }
+}
+
+fn extract_obj_prop_from_uast(
+    arena: &UastArena,
+    obj_id: NodeId,
+    src: &str,
+    prop_name: &str,
+) -> Option<String> {
+    let n = arena.get(obj_id)?;
+    if let NodePayload::CollectionExpression {
+        kind: CollectionSyntaxKind::Object,
+        elements,
+    } = &n.payload
+    {
+        for &eid in arena.children_of(*elements) {
+            if let Some(en) = arena.get(eid)
+                && let NodePayload::KeyValueExpression {
+                    key,
+                    value: Some(val_id),
+                } = &en.payload
+                && arena.slice_trimmed(*key, src).trim_matches(['"', '\'']) == prop_name
+            {
+                return extract_uast_string_arg(arena, *val_id, src);
+            }
+        }
+    }
+    None
+}
+
+fn extract_react_render_target(arena: &UastArena, id: NodeId, src: &str) -> Option<String> {
+    let n = arena.get(id)?;
+    match &n.payload {
+        NodePayload::CallExpression {
+            method, arguments, ..
+        } if arena.slice_trimmed(*method, src) == "createElement" => {
+            let args = arena.children_of(*arguments);
+            args.first()
+                .and_then(|&a| extract_ident_name(arena, unwrap_arg_expr(arena, a), src))
+                .map(str::to_owned)
+        }
+        NodePayload::UiElement { tag_name, .. } => {
+            let t = arena.slice_trimmed(*tag_name, src);
+            (!t.is_empty()).then(|| t.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn collect_vite_plugins(
+    arena: &UastArena,
+    obj_id: NodeId,
+    src: &str,
+    ep_id: &str,
+    line: u32,
+    out: &mut UastExtractOutput<'_>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let Some(n) = arena.get(obj_id) else {
+        return;
+    };
+    let NodePayload::CollectionExpression {
+        kind: CollectionSyntaxKind::Object,
+        elements,
+    } = &n.payload
+    else {
+        return;
+    };
+    for &eid in arena.children_of(*elements) {
+        if let Some(en) = arena.get(eid)
+            && let NodePayload::KeyValueExpression {
+                key,
+                value: Some(val_id),
+            } = &en.payload
+            && arena.slice_trimmed(*key, src).trim_matches(['"', '\'']) == "plugins"
+            && let Some(arr_n) = arena.get(*val_id)
+            && let NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Array,
+                elements: arr_elts,
+            } = &arr_n.payload
+        {
+            for &item in arena.children_of(*arr_elts) {
+                let target = match arena.get(item).map(|in_| &in_.payload) {
+                    Some(NodePayload::CallExpression { method, .. }) => {
+                        let m = arena.slice_trimmed(*method, src);
+                        (!m.is_empty()).then(|| m.to_owned())
+                    }
+                    Some(NodePayload::IdentifierExpression { name, .. }) => {
+                        let s = arena.slice_trimmed(*name, src);
+                        (!s.is_empty()).then(|| s.to_owned())
+                    }
+                    _ => None,
+                };
+                if let Some(t) = target {
+                    for rel_kind in [
+                        RelationshipKind::Calls,
+                        RelationshipKind::UsesType,
+                        RelationshipKind::DependsOn,
+                    ] {
+                        if seen_refs.insert((ep_id.to_owned(), t.clone(), rel_kind)) {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(ep_id, t.clone(), rel_kind).with_line(line),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_pothos_call(
+    arena: &UastArena,
+    _call_id: NodeId,
+    meth_str: &str,
+    args: &[NodeId],
+    ctx: &SemanticFileContext<'_>,
+    project_name: &str,
+    file_id: &str,
+    line: u32,
+    out: &mut UastExtractOutput<'_>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let op = match meth_str {
+        "queryField" | "queryFields" => "QUERY",
+        "mutationField" | "mutationFields" => "MUTATION",
+        "subscriptionField" | "subscriptionFields" => "SUBSCRIPTION",
+        _ => return,
+    };
+
+    if matches!(meth_str, "queryField" | "mutationField" | "subscriptionField") {
+        let Some(&arg0) = args.first() else {
+            return;
+        };
+        let Some(field_name) = extract_uast_string_arg(arena, arg0, src) else {
+            return;
+        };
+        let Some(&arg1) = args.get(1) else {
+            return;
+        };
+        let cb = unwrap_arg_expr(arena, arg1);
+        emit_pothos_field(
+            arena,
+            cb,
+            &field_name,
+            op,
+            ctx,
+            project_name,
+            file_id,
+            line,
+            out,
+            seen_nodes,
+            seen_refs,
+        );
+    } else if let Some(&arg0) = args.first() {
+        // `queryFields((t) => ({ healthCheck: t.field({ ... }) }))`
+        let cb = unwrap_arg_expr(arena, arg0);
+        let mut pairs = Vec::new();
+        arena.walk_preorder_pruning(cb, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::KeyValueExpression {
+                    key,
+                    value: Some(val_id),
+                } = &n.payload
+            {
+                let k = arena.slice_trimmed(*key, src).trim_matches(['"', '\'']);
+                if let Some(vn) = arena.get(*val_id)
+                    && let NodePayload::CallExpression { method, .. } = &vn.payload
+                    && arena.slice_trimmed(*method, src) == "field"
+                {
+                    pairs.push((k.to_owned(), *val_id));
+                    return false;
+                }
+            }
+            true
+        });
+        for (fname, field_call_id) in pairs {
+            emit_pothos_field(
+                arena,
+                field_call_id,
+                &fname,
+                op,
+                ctx,
+                project_name,
+                file_id,
+                line,
+                out,
+                seen_nodes,
+                seen_refs,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_pothos_field(
+    arena: &UastArena,
+    scope_id: NodeId,
+    field_name: &str,
+    op: &str,
+    ctx: &SemanticFileContext<'_>,
+    project_name: &str,
+    file_id: &str,
+    line: u32,
+    out: &mut UastExtractOutput<'_>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let route = format!("/{field_name}");
+    let ep_id = ids::endpoint_id(project_name, op, &route);
+    let resolver_name = format!("{field_name}.resolve");
+    let resolver_id = ids::function_id(ctx.file_path, &resolver_name);
+
+    if seen_nodes.insert(ep_id.clone()) {
+        out.parsed.add_node(
+            ExtractedNode::new(&ep_id, NodeKind::Endpoint, field_name)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_prop("http_method", json!(op))
+                .with_prop("protocol", json!("GraphQL"))
+                .with_prop("route", json!(route))
+                .with_prop("framework", json!("pothos-graphql"))
+                .with_prop("handler", json!(resolver_name))
+                .with_line_range(line, line),
+        );
+    }
+    out.parsed
+        .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+
+    if seen_nodes.insert(resolver_id.clone()) {
+        out.parsed.add_node(
+            ExtractedNode::new(&resolver_id, NodeKind::Function, &resolver_name)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_language("typescript")
+                .with_symbol(&resolver_name)
+                .with_line_range(line, line),
+        );
+        out.parsed.add_edge(ExtractedEdge::new(
+            file_id,
+            &resolver_id,
+            RelationshipKind::Contains,
+        ));
+    }
+    out.parsed.add_edge(ExtractedEdge::new(
+        &ep_id,
+        &resolver_id,
+        RelationshipKind::Triggers,
+    ));
+
+    // Extract `type: [PublishedItemRef]` / `type: AuditLogConnection` and `resolve` body calls
+    let mut resolve_body: Option<NodeId> = None;
+    arena.walk_preorder_pruning(scope_id, |id| {
+        let Some(n) = arena.get(id) else {
+            return true;
+        };
+        if let NodePayload::KeyValueExpression {
+            key,
+            value: Some(val_id),
+        } = &n.payload
+        {
+            let k = arena.slice_trimmed(*key, src).trim_matches(['"', '\'']);
+            if k == "type" {
+                let raw = arena
+                    .get(*val_id)
+                    .map(|vn| vn.span.slice().as_trimmed(src))
+                    .unwrap_or("");
+                let clean = raw.trim_matches(|c| matches!(c, '[' | ']' | ' ' | '\'' | '"'));
+                if !clean.is_empty()
+                    && !matches!(clean, "String" | "Int" | "Float" | "Boolean" | "ID")
+                    && seen_refs.insert((
+                        ep_id.clone(),
+                        clean.to_owned(),
+                        RelationshipKind::UsesType,
+                    ))
+                {
+                    out.parsed.add_unresolved(
+                        UnresolvedRef::new(&ep_id, clean, RelationshipKind::UsesType)
+                            .with_line(line),
+                    );
+                }
+            } else if k == "resolve" {
+                resolve_body = Some(*val_id);
+            }
+        }
+        true
+    });
+
+    if let Some(res_id) = resolve_body {
+        // Track `const repo = ctx.container.resolve<PublishedItemRepo>(...)` and direct chained `.resolve<T>(...).method(...)`
+        let mut var_types: FxHashMap<String, String> = FxHashMap::default();
+        arena.walk_preorder_pruning(res_id, |id| {
+            let Some(n) = arena.get(id) else {
+                return true;
+            };
+            match &n.payload {
+                NodePayload::VariableDeclaration {
+                    name,
+                    initializer: Some(init_id),
+                    ..
+                } => {
+                    let vname = arena.slice_trimmed(*name, src);
+                    let raw_init = arena
+                        .get(*init_id)
+                        .map(|in_| in_.span.slice().as_trimmed(src))
+                        .unwrap_or("");
+                    if let Some(ty) = extract_generic_resolve_type(raw_init) {
+                        var_types.insert(vname.to_owned(), ty);
+                    }
+                }
+                NodePayload::CallExpression {
+                    receiver, method, ..
+                } => {
+                    let recv = arena.slice_trimmed(*receiver, src);
+                    let meth = arena.slice_trimmed(*method, src);
+                    if meth.is_empty() || meth == "resolve" {
+                        return true;
+                    }
+                    let qualifier = var_types
+                        .get(recv)
+                        .cloned()
+                        .or_else(|| extract_generic_resolve_type(recv));
+                    if seen_refs.insert((
+                        resolver_id.clone(),
+                        meth.to_owned(),
+                        RelationshipKind::Calls,
+                    )) {
+                        let mut uref =
+                            UnresolvedRef::new(&resolver_id, meth, RelationshipKind::Calls)
+                                .with_line(line);
+                        if let Some(q) = qualifier {
+                            uref = uref.with_qualifier(q);
+                        }
+                        out.parsed.add_unresolved(uref);
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+}
+
+fn extract_generic_resolve_type(expr_raw: &str) -> Option<String> {
+    let idx = expr_raw.find("resolve<")?;
+    let after = &expr_raw[idx + "resolve<".len()..];
+    let end = after.find('>')?;
+    let ty = after[..end].trim();
+    (!ty.is_empty()).then(|| ty.to_owned())
 }
 
 fn apply_cloudflare_default_export<'a>(
@@ -1209,24 +5185,194 @@ fn apply_jsx_ui_renders<'a>(
     out: &mut UastExtractOutput<'a>,
     seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
 ) {
+    let mut fn_id_by_name: FxHashMap<(String, String), String> = FxHashMap::default();
+    let mut fn_id_fallback: FxHashMap<String, String> = FxHashMap::default();
+    for m in &out.semantics.methods {
+        fn_id_by_name.insert(
+            (m.owner_type_name.clone(), m.method_name.to_owned()),
+            m.method_id.clone(),
+        );
+        fn_id_fallback
+            .entry(m.method_name.to_owned())
+            .or_insert_with(|| m.method_id.clone());
+    }
+    for n in &out.parsed.nodes {
+        if n.kind == NodeKind::Function {
+            fn_id_by_name
+                .entry((String::new(), n.name.clone()))
+                .or_insert_with(|| n.id.clone());
+            fn_id_fallback
+                .entry(n.name.clone())
+                .or_insert_with(|| n.id.clone());
+        }
+    }
+    walk_jsx_ui_renders(
+        arena,
+        root,
+        ctx,
+        file_id,
+        None,
+        &fn_id_by_name,
+        &fn_id_fallback,
+        out,
+        seen_refs,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_jsx_ui_renders<'a>(
+    arena: &UastArena,
+    node_id: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    enclosing_fn_id: &str,
+    enclosing_type: Option<&str>,
+    fn_id_by_name: &FxHashMap<(String, String), String>,
+    fn_id_fallback: &FxHashMap<String, String>,
+    out: &mut UastExtractOutput<'a>,
+    seen_refs: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let mut next_enclosing = enclosing_fn_id.to_owned();
+    let mut next_type = enclosing_type;
+
+    match &node.payload {
+        NodePayload::TypeDeclaration { name, .. } => {
+            let tname = arena.slice_trimmed(*name, src);
+            if !tname.is_empty() {
+                next_type = Some(tname);
+            }
+        }
+        NodePayload::FunctionDeclaration { name, .. } => {
+            let fname = arena.slice_trimmed(*name, src);
+            if !fname.is_empty() {
+                let enc_key = enclosing_type.unwrap_or("").to_owned();
+                if let Some(fid) = fn_id_by_name
+                    .get(&(enc_key, fname.to_owned()))
+                    .or_else(|| fn_id_by_name.get(&(String::new(), fname.to_owned())))
+                    .or_else(|| fn_id_fallback.get(fname))
+                {
+                    next_enclosing = fid.clone();
+                } else {
+                    let qualified = match enclosing_type {
+                        Some(ty) => format!("{ty}.{fname}"),
+                        None => fname.to_owned(),
+                    };
+                    next_enclosing = ids::function_id(ctx.file_path, &qualified);
+                }
+            }
+        }
+        NodePayload::UiElement { tag_name, .. } => {
+            let tag = arena.slice_trimmed(*tag_name, src);
+            if tag.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) {
+                let (line_no, _) = node.span.start_pos_1based();
+                for rel_kind in [RelationshipKind::Renders, RelationshipKind::Calls] {
+                    if seen_refs.insert((enclosing_fn_id.to_owned(), tag.to_owned(), rel_kind)) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(enclosing_fn_id, tag, rel_kind).with_line(line_no),
+                        );
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        walk_jsx_ui_renders(
+            arena,
+            c,
+            ctx,
+            &next_enclosing,
+            next_type,
+            fn_id_by_name,
+            fn_id_fallback,
+            out,
+            seen_refs,
+        );
+    }
+}
+
+fn extract_angular_route_data_services(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'_>,
+    file_id: &str,
+    out: &mut UastExtractOutput<'_>,
+    seen_nodes: &mut FxHashSet<String>,
+) {
     let src = ctx.source;
     arena.walk_preorder_pruning(root, |id| {
-        if let Some(node) = arena.get(id)
-            && let NodePayload::UiElement { tag_name, .. } = &node.payload
+        let Some(n) = arena.get(id) else {
+            return true;
+        };
+        if let NodePayload::KeyValueExpression {
+            key,
+            value: Some(val_id),
+        } = &n.payload
+            && arena.slice_trimmed(*key, src).trim_matches(['"', '\'']) == "services"
+            && let Some(arr) = arena.get(*val_id)
+            && let NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Array,
+                elements,
+            } = &arr.payload
         {
-            let tag = arena.slice_trimmed(*tag_name, src);
-            if tag.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
-                && seen_refs.insert((
-                    file_id.to_owned(),
-                    tag.to_owned(),
-                    RelationshipKind::Renders,
-                ))
-            {
-                let (line_no, _) = node.span.start_pos_1based();
-                out.parsed.add_unresolved(
-                    UnresolvedRef::new(file_id, tag, RelationshipKind::Renders).with_line(line_no),
-                );
+            for &eid in arena.children_of(*elements) {
+                let Some(en) = arena.get(eid) else {
+                    continue;
+                };
+                let (line, _) = en.span.start_pos_1based();
+                let raw_name = match &en.payload {
+                    NodePayload::LiteralExpression {
+                        kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+                        value,
+                    } => strip_js_quotes(arena.slice_trimmed(*value, src)).to_owned(),
+                    NodePayload::MemberAccessExpression { member, .. } => {
+                        let m = arena.slice_trimmed(*member, src);
+                        if m.is_empty() {
+                            String::new()
+                        } else {
+                            format!("/{m}")
+                        }
+                    }
+                    NodePayload::IdentifierExpression { name, .. } => {
+                        let s = arena.slice_trimmed(*name, src);
+                        if s.is_empty() {
+                            String::new()
+                        } else {
+                            format!("/{s}")
+                        }
+                    }
+                    _ => String::new(),
+                };
+                if !raw_name.is_empty() {
+                    let es_id = ids::symbol_id(
+                        ctx.file_path,
+                        NodeKind::ExternalService,
+                        &format!("ng_route_svc_{raw_name}_{line}"),
+                    );
+                    if seen_nodes.insert(es_id.clone()) {
+                        out.parsed.add_node(
+                            ExtractedNode::new(&es_id, NodeKind::ExternalService, &raw_name)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_line_range(line, line)
+                                .with_prop("target", json!(raw_name))
+                                .with_prop("http_method", json!("GET")),
+                        );
+                    }
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        file_id,
+                        &es_id,
+                        RelationshipKind::ServiceCall,
+                    ));
+                }
             }
+            return false;
         }
         true
     });
@@ -1293,6 +5439,128 @@ fn short_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name).trim()
 }
 
+fn is_valid_ts_ident_path(raw: &str) -> bool {
+    !raw.is_empty()
+        && !raw.starts_with('{')
+        && !raw.starts_with('[')
+        && raw.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$')
+}
+
+fn extract_ident_or_template_arg(args: &[crate::CallArg<'_>]) -> Option<String> {
+    let raw = args.first()?.raw.trim();
+    if is_valid_ts_ident_path(raw) {
+        Some(format!("{{{raw}}}"))
+    } else {
+        None
+    }
+}
+
+/// Scans a JS/TS `{ key: value, ... }` object literal for a top-level property `prop`,
+/// skipping string literals (with escapes) and nested braces/brackets/parens.
+/// Returns the slice immediately following the `:` after `prop`.
+fn find_top_level_obj_prop_value<'a>(raw: &'a str, prop: &str) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let prop_bytes = prop.as_bytes();
+    let mut i = 0usize;
+    let mut brace_depth = 0usize;
+    let mut other_depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'\'' | b'"' | b'`' => {
+                // Quoted key at depth 1 (`{ "prop": ... }`) or string value to skip.
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() {
+                    if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                        j += 2;
+                        continue;
+                    }
+                    if bytes[j] == b {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    break;
+                }
+                if brace_depth == 1
+                    && other_depth == 0
+                    && &bytes[start..j] == prop_bytes
+                    && let Some(tail) = trimmed.get(j + 1..)
+                    && let Some(after_colon) = tail.trim_start().strip_prefix(':')
+                {
+                    return Some(after_colon.trim_start());
+                }
+                i = j + 1;
+            }
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' | b'(' => {
+                other_depth += 1;
+                i += 1;
+            }
+            b']' | b')' => {
+                other_depth = other_depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => {
+                if brace_depth == 1
+                    && other_depth == 0
+                    && bytes[i..].starts_with(prop_bytes)
+                {
+                    let before_ok = i == 0
+                        || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+                    let after_idx = i + prop_bytes.len();
+                    let after_ok = bytes
+                        .get(after_idx)
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'_');
+                    if before_ok
+                        && after_ok
+                        && let Some(tail) = trimmed.get(after_idx..)
+                        && let Some(after_colon) = tail.trim_start().strip_prefix(':')
+                    {
+                        return Some(after_colon.trim_start());
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn extract_obj_prop_raw(args: &[crate::CallArg<'_>], prop: &str) -> Option<String> {
+    let val = find_top_level_obj_prop_value(args.first()?.raw, prop)?;
+    let end = val.find([',', '}', '\n', '\r']).unwrap_or(val.len());
+    let tok = val[..end].trim();
+    is_valid_ts_ident_path(tok).then(|| tok.to_owned())
+}
+
+fn extract_mongo_collection(receiver: &str) -> Option<String> {
+    let idx = receiver.find(".collection(")?;
+    let rest = receiver[idx + ".collection(".len()..].trim_start();
+    let quote = rest.as_bytes().first().copied()?;
+    if !matches!(quote, b'\'' | b'"' | b'`') {
+        return None;
+    }
+    let q = quote as char;
+    let end = rest[1..].find(q)?;
+    let coll = rest[1..1 + end].trim();
+    (!coll.is_empty()).then(|| coll.to_owned())
+}
+
 fn first_string_arg(args: &[crate::CallArg<'_>]) -> Option<String> {
     args.first()
         .and_then(|a| a.string_value.clone())
@@ -1300,38 +5568,23 @@ fn first_string_arg(args: &[crate::CallArg<'_>]) -> Option<String> {
 }
 
 fn extract_obj_prop_string(args: &[crate::CallArg<'_>], prop: &str) -> Option<String> {
-    let raw = args.first()?.raw.trim();
-    if !raw.starts_with('{') {
+    let val = find_top_level_obj_prop_value(args.first()?.raw, prop)?;
+    let qb = val.as_bytes().first().copied()?;
+    if !matches!(qb, b'\'' | b'"' | b'`') {
         return None;
     }
-    let bytes = raw.as_bytes();
-    let prop_bytes = prop.as_bytes();
-    let mut i = 0;
-    while i + prop_bytes.len() < bytes.len() {
-        if bytes[i..].starts_with(prop_bytes) {
-            let before_ok = i == 0
-                || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
-            let after_idx = i + prop_bytes.len();
-            if before_ok
-                && let Some(tail) = raw.get(after_idx..)
-            {
-                let rest = tail.trim_start();
-                if let Some(after_colon) = rest.strip_prefix(':') {
-                    let val = after_colon.trim_start();
-                    let quote = val.as_bytes().first().copied();
-                    if matches!(quote, Some(b'\'' | b'"' | b'`')) {
-                        let q = quote.unwrap() as char;
-                        if let Some(end) = val[1..].find(q) {
-                            let s = val[1..1 + end].trim();
-                            if !s.is_empty() {
-                                return Some(s.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
+    let vb = val.as_bytes();
+    let mut j = 1usize;
+    while j < vb.len() {
+        if vb[j] == b'\\' && j + 1 < vb.len() {
+            j += 2;
+            continue;
         }
-        i += 1;
+        if vb[j] == qb {
+            let s = val[1..j].trim();
+            return (!s.is_empty()).then(|| s.to_owned());
+        }
+        j += 1;
     }
     None
 }
@@ -1629,6 +5882,473 @@ mod tests {
                 .iter()
                 .any(|r| r.kind == RelationshipKind::Calls && r.target_name == "createContainer"),
             "expected test case to record Calls -> createContainer"
+        );
+    }
+
+    #[test]
+    fn nestjs_roles_public_processor_and_stripe_distinct_calls() {
+        use crate::{CallArg, CallSite, DecoratorSite};
+
+        let src = "";
+        let mut arena = UastArena::with_capacity(4);
+        let kids = arena.push_children(&[]);
+        let root = arena.alloc(ce_uast::TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let ctx = SemanticFileContext::new("payments.controller.ts", src);
+        let mut out = UastExtractOutput {
+            parsed: crate::ParsedFile::new("payments.controller.ts", "typescript"),
+            imports: vec!["@nestjs/common".to_owned(), "stripe".to_owned()],
+            semantics: crate::FileSemantics {
+                decorators: vec![
+                    DecoratorSite {
+                        name: "Controller",
+                        args: vec![CallArg {
+                            raw: "'payments'",
+                            string_value: Some("payments".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 1,
+                        owner_id: "cls:PaymentsController".to_owned(),
+                        target_id: "cls:PaymentsController".to_owned(),
+                        target_name: "PaymentsController".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: true,
+                    },
+                    DecoratorSite {
+                        name: "Roles",
+                        args: vec![CallArg {
+                            raw: "'finance-admin'",
+                            string_value: Some("finance-admin".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 2,
+                        owner_id: "cls:PaymentsController".to_owned(),
+                        target_id: "fn:charge".to_owned(),
+                        target_name: "charge".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "Post",
+                        args: vec![CallArg {
+                            raw: "'charge'",
+                            string_value: Some("charge".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 3,
+                        owner_id: "cls:PaymentsController".to_owned(),
+                        target_id: "fn:charge".to_owned(),
+                        target_name: "charge".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "Public",
+                        args: vec![],
+                        line: 5,
+                        owner_id: "cls:PaymentsController".to_owned(),
+                        target_id: "fn:getPlans".to_owned(),
+                        target_name: "getPlans".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "Get",
+                        args: vec![CallArg {
+                            raw: "'plans'",
+                            string_value: Some("plans".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 6,
+                        owner_id: "cls:PaymentsController".to_owned(),
+                        target_id: "fn:getPlans".to_owned(),
+                        target_name: "getPlans".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "Processor",
+                        args: vec![CallArg {
+                            raw: "{ queueName: MessageQueue.emailQueue }",
+                            string_value: None,
+                            is_numeric: false,
+                        }],
+                        line: 9,
+                        owner_id: "cls:EmailProcessor".to_owned(),
+                        target_id: "cls:EmailProcessor".to_owned(),
+                        target_name: "EmailProcessor".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: true,
+                    },
+                ],
+                calls: vec![
+                    CallSite {
+                        receiver: "stripe.paymentIntents",
+                        method: "create",
+                        full_callee: "stripe.paymentIntents.create",
+                        args: vec![],
+                        line: 12,
+                        col: 5,
+                        enclosing_id: "fn:charge".to_owned(),
+                    },
+                    CallSite {
+                        receiver: "stripe.charges",
+                        method: "create",
+                        full_callee: "stripe.charges.create",
+                        args: vec![],
+                        line: 13,
+                        col: 5,
+                        enclosing_id: "fn:charge".to_owned(),
+                    },
+                    CallSite {
+                        receiver: "stripe.checkout.sessions",
+                        method: "create",
+                        full_callee: "stripe.checkout.sessions.create",
+                        args: vec![],
+                        line: 14,
+                        col: 5,
+                        enclosing_id: "fn:charge".to_owned(),
+                    },
+                ],
+                ..Default::default()
+            },
+            is_test: false,
+            file_namespace: None,
+            first_top_level_stmt_line: None,
+        };
+
+        apply_ts_uast_semantics(&arena, root, &ctx, &mut out);
+
+        let charge_ep = out
+            .parsed
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Endpoint && n.name == "POST:/payments/charge")
+            .expect("POST:/payments/charge");
+        assert_eq!(
+            charge_ep.prop("required_roles").and_then(|v| v.as_str()),
+            Some("finance-admin")
+        );
+
+        let plans_ep = out
+            .parsed
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Endpoint && n.name == "GET:/payments/plans")
+            .expect("GET:/payments/plans");
+        assert_eq!(
+            plans_ep.prop("is_anonymous").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let proc_topic = out
+            .parsed
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::Topic && n.name == "MessageQueue.emailQueue")
+            .expect("Processor enum Topic");
+        assert_eq!(
+            proc_topic.prop("target_kind").and_then(|v| v.as_str()),
+            Some("symbol_expr")
+        );
+
+        let stripe_urls: Vec<&str> = out
+            .parsed
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::ExternalService)
+            .filter_map(|n| n.prop("target").and_then(|v| v.as_str()))
+            .collect();
+        assert!(stripe_urls.contains(&"https://api.stripe.com/v1/payment_intents"));
+        assert!(stripe_urls.contains(&"https://api.stripe.com/v1/charges"));
+        assert!(stripe_urls.contains(&"https://api.stripe.com/v1/checkout/sessions"));
+    }
+
+    #[test]
+    fn nestjs_payload_types_and_gcp_pubsub_ref_prefix() {
+        use crate::{CallArg, DecoratorSite, FileSemantics, SemanticFileContext, UastExtractOutput};
+        use ce_uast::{
+            FunctionSyntaxKind, NodePayload, NodeRange, ParameterPassingMode, SyntaxModifiers,
+            TextSpan, TypeRefKind, UastArena,
+        };
+
+        let src = r#"
+import { Controller, Post, Body } from '@nestjs/common';
+import { Resolver, Mutation } from '@nestjs/graphql';
+import { GrpcMethod } from '@nestjs/microservices';
+import { PubSub } from '@google-cloud/pubsub';
+const pubsub = new PubSub();
+class RidesController {
+  async startRide(@Body() dto: StartRideDto): Promise<RideResultDto> { return {} as any; }
+}
+class RidesResolver {
+  async createRide(@Body() dto: StartRideDto): Promise<RideResultDto> { return {} as any; }
+}
+class RidesGrpcService {
+  startRide(dto: StartRideDto): RideResultDto { return {} as any; }
+}
+async function run() {
+  await pubsub.topic('negative-profit-topic').publish(Buffer.from('data'));
+}
+"#;
+        let mut arena = UastArena::with_capacity(32);
+        let span_at = |pat: &str| {
+            let start = src.find(pat).expect("pat") as u32;
+            let end = start + pat.len() as u32;
+            let line = src[..start as usize].bytes().filter(|&b| b == b'\n').count() as u32;
+            TextSpan {
+                start_byte: start,
+                end_byte: end,
+                start_line: line,
+                start_col: 0,
+                end_line: line,
+                end_col: pat.len() as u32,
+            }
+        };
+        let make_tr = |arena: &mut UastArena, pat: &str| {
+            let sp = span_at(pat);
+            arena.alloc(
+                sp,
+                NodePayload::TypeReference {
+                    kind: TypeRefKind::Named,
+                    name: sp.slice(),
+                    type_args: NodeRange::EMPTY,
+                },
+            )
+        };
+        let mk_fn = |arena: &mut UastArena,
+                     fn_pat: &str,
+                     with_body_dec: bool,
+                     req_pat: &str,
+                     resp_pat: &str,
+                     is_promise: bool| {
+            let req_tr = make_tr(arena, req_pat);
+            let mut anns = Vec::new();
+            if with_body_dec {
+                let bsp = span_at("Body");
+                anns.push(arena.alloc(
+                    bsp,
+                    NodePayload::Annotation {
+                        name: bsp.slice(),
+                        arguments: NodeRange::EMPTY,
+                    },
+                ));
+            }
+            let ann_range = arena.push_children(&anns);
+            let psp = span_at("dto");
+            let param = arena.alloc(
+                psp,
+                NodePayload::ParameterDeclaration {
+                    name: psp.slice(),
+                    modifiers: SyntaxModifiers::NONE,
+                    type_ref: Some(req_tr),
+                    default_value: None,
+                    passing_mode: ParameterPassingMode::Value,
+                    pattern: None,
+                    annotations: ann_range,
+                },
+            );
+            let params = arena.push_children(&[param]);
+            let inner_resp = make_tr(arena, resp_pat);
+            let resp_tr = if is_promise {
+                let p_sp = span_at("Promise");
+                let r = arena.push_children(&[inner_resp]);
+                arena.alloc(
+                    p_sp,
+                    NodePayload::TypeReference {
+                        kind: TypeRefKind::Generic,
+                        name: p_sp.slice(),
+                        type_args: r,
+                    },
+                )
+            } else {
+                inner_resp
+            };
+            let fsp = span_at(fn_pat);
+            arena.alloc(
+                fsp,
+                NodePayload::FunctionDeclaration {
+                    kind: FunctionSyntaxKind::Method,
+                    name: fsp.slice(),
+                    receiver_type: ce_uast::SourceSlice::EMPTY,
+                    modifiers: SyntaxModifiers::NONE,
+                    annotations: NodeRange::EMPTY,
+                    parameters: params,
+                    return_type: Some(resp_tr),
+                    body: None,
+                },
+            )
+        };
+        let fn1 = mk_fn(&mut arena, "startRide", true, "StartRideDto", "RideResultDto", true);
+        let fn2 = mk_fn(&mut arena, "createRide", true, "StartRideDto", "RideResultDto", true);
+        let fn3 = mk_fn(&mut arena, "startRide(dto", false, "StartRideDto", "RideResultDto", false);
+
+        let topic_sp = span_at("topic('negative-profit-topic')");
+        let topic_m = span_at("topic");
+        let topic_lit_sp = span_at("'negative-profit-topic'");
+        let topic_lit = arena.alloc(
+            topic_lit_sp,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: topic_lit_sp.slice(),
+            },
+        );
+        let topic_args = arena.push_children(&[topic_lit]);
+        let topic_call = arena.alloc(
+            topic_sp,
+            NodePayload::CallExpression {
+                kind: ce_uast::CallSyntaxKind::Method,
+                semantics: ce_uast::CallValueSemantics::None,
+                callee: None,
+                receiver: span_at("pubsub").slice(),
+                method: topic_m.slice(),
+                arguments: topic_args,
+            },
+        );
+        let mem_sp = span_at("pubsub.topic('negative-profit-topic').publish");
+        let mem = arena.alloc(
+            mem_sp,
+            NodePayload::MemberAccessExpression {
+                object: Some(topic_call),
+                member: span_at("publish").slice(),
+            },
+        );
+        let pub_sp = span_at("publish(Buffer.from('data'))");
+        let pub_call = arena.alloc(
+            pub_sp,
+            NodePayload::CallExpression {
+                kind: ce_uast::CallSyntaxKind::Method,
+                semantics: ce_uast::CallValueSemantics::None,
+                callee: Some(mem),
+                receiver: topic_sp.slice(),
+                method: span_at("publish").slice(),
+                arguments: NodeRange::EMPTY,
+            },
+        );
+        let doc_children = arena.push_children(&[fn1, fn2, fn3, pub_call]);
+        let root = arena.alloc(
+            TextSpan {
+                start_byte: 0,
+                end_byte: src.len() as u32,
+                start_line: 0,
+                start_col: 0,
+                end_line: 20,
+                end_col: 0,
+            },
+            NodePayload::Document {
+                children: doc_children,
+            },
+        );
+
+        let mut ctx = SemanticFileContext::new("rides.ts", src);
+        ctx.project_name = Some("nest-gateway");
+        let mut out = UastExtractOutput {
+            parsed: crate::ParsedFile::new("rides.ts", "typescript"),
+            imports: vec![
+                "@nestjs/common".to_owned(),
+                "@nestjs/graphql".to_owned(),
+                "@nestjs/microservices".to_owned(),
+                "@google-cloud/pubsub".to_owned(),
+            ],
+            semantics: FileSemantics {
+                decorators: vec![
+                    DecoratorSite {
+                        name: "Controller",
+                        args: vec![CallArg {
+                            raw: "'rides'",
+                            string_value: Some("rides".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 7,
+                        owner_id: "cls:RidesController".to_owned(),
+                        target_id: "cls:RidesController".to_owned(),
+                        target_name: "RidesController".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: true,
+                    },
+                    DecoratorSite {
+                        name: "Post",
+                        args: vec![CallArg {
+                            raw: "'start'",
+                            string_value: Some("start".to_owned()),
+                            is_numeric: false,
+                        }],
+                        line: 8,
+                        owner_id: "cls:RidesController".to_owned(),
+                        target_id: "fn:startRide".to_owned(),
+                        target_name: "startRide".to_owned(),
+                        class_route_prefix: "rides".to_owned(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "Mutation",
+                        args: vec![],
+                        line: 11,
+                        owner_id: "cls:RidesResolver".to_owned(),
+                        target_id: "fn:createRide".to_owned(),
+                        target_name: "createRide".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                    DecoratorSite {
+                        name: "GrpcMethod",
+                        args: vec![
+                            CallArg {
+                                raw: "'RidesService'",
+                                string_value: Some("RidesService".to_owned()),
+                                is_numeric: false,
+                            },
+                            CallArg {
+                                raw: "'StartRide'",
+                                string_value: Some("StartRide".to_owned()),
+                                is_numeric: false,
+                            },
+                        ],
+                        line: 14,
+                        owner_id: "cls:RidesGrpcService".to_owned(),
+                        target_id: "fn:grpcStartRide".to_owned(),
+                        target_name: "startRide".to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level: false,
+                    },
+                ],
+                ..Default::default()
+            },
+            is_test: false,
+            file_namespace: None,
+            first_top_level_stmt_line: None,
+        };
+
+        apply_ts_uast_semantics(&arena, root, &ctx, &mut out);
+
+        let eps: Vec<_> = out
+            .parsed
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Endpoint)
+            .collect();
+        assert_eq!(eps.len(), 3, "expected REST, GraphQL, gRPC endpoints");
+        for ep in &eps {
+            assert_eq!(
+                ep.prop("request_type").and_then(|v| v.as_str()),
+                Some("StartRideDto"),
+                "expected StartRideDto on {}",
+                ep.name
+            );
+            assert_eq!(
+                ep.prop("response_type").and_then(|v| v.as_str()),
+                Some("RideResultDto"),
+                "expected RideResultDto on {}",
+                ep.name
+            );
+        }
+        assert!(
+            out.parsed.unresolved_refs.iter().any(|r| {
+                r.kind == RelationshipKind::PublishesTo
+                    && r.target_name == "gcp:negative-profit-topic"
+            }),
+            "expected PublishesTo gcp:negative-profit-topic, got {:?}",
+            out.parsed.unresolved_refs
         );
     }
 }

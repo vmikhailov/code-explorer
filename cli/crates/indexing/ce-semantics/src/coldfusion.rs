@@ -150,6 +150,41 @@ fn apply_coldfusion_uast_semantics<'a>(
         }
     }
 
+    // 1b. ColdFusion `.cfm` templates act as page-routed HTTP GET endpoints
+    //     (skip partials starting with `_` and test files).
+    let lower_path = ctx.file_path.to_ascii_lowercase();
+    let file_name_low = ctx.file_name().to_ascii_lowercase();
+    if !out.is_test
+        && (file_name_low.ends_with(".cfm") || file_name_low.ends_with(".cfml"))
+        && !file_name_low.starts_with('_')
+        && !lower_path.contains("/includes/")
+        && !lower_path.contains("/layouts/")
+        && !lower_path.contains("/views/")
+    {
+        let route = normalize_http_route("", ctx.file_path);
+        let ep_id = ids::endpoint_id(project_name, "GET", &route);
+        if seen_nodes.insert(ep_id.clone()) {
+            out.parsed.add_node(
+                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("GET {route}"))
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language("coldfusion")
+                    .with_line_range(1, 1)
+                    .with_prop("http_method", json!("GET"))
+                    .with_prop("protocol", json!("REST"))
+                    .with_prop("route", json!(route))
+                    .with_prop("framework", json!("coldfusion")),
+            );
+        }
+        if seen_edges.insert((file_id.clone(), ep_id.clone(), RelationshipKind::Exposes)) {
+            out.parsed.add_edge(ExtractedEdge::new(
+                &file_id,
+                &ep_id,
+                RelationshipKind::Exposes,
+            ));
+        }
+    }
+
     // 2. Walk UAST for remote `Endpoint`, `<cfquery>`, `queryExecute`, `<cfhttp>`,
     //    `createObject`, and `<cfinvoke>`.
     let mut query_counter = 0usize;
@@ -309,6 +344,47 @@ fn walk_coldfusion_uast<'a>(
                     }
                     return;
                 }
+                "cfstoredproc" => {
+                    let ds_name = find_kv_str(arena, *attributes, src, "datasource");
+                    if let Some(ds) = ds_name.filter(|s| !s.is_empty()) {
+                        let db_id = ids::database_id("cfml", ds);
+                        if seen_nodes.insert(db_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&db_id, NodeKind::Database, ds)
+                                    .with_path(file_path)
+                                    .with_file_path(file_path)
+                                    .with_prop("engine", json!("cfml")),
+                            );
+                        }
+                        if seen_edges.insert((owner.to_owned(), db_id.clone(), RelationshipKind::UsesDb)) {
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                owner,
+                                &db_id,
+                                RelationshipKind::UsesDb,
+                            ));
+                        }
+                    }
+                    if let Some(proc_name) = find_kv_str(arena, *attributes, src, "procedure") {
+                        let pid = ids::procedure_id(proc_name);
+                        if seen_nodes.insert(pid.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&pid, NodeKind::Procedure, proc_name)
+                                    .with_path(file_path)
+                                    .with_file_path(file_path)
+                                    .with_language("coldfusion")
+                                    .with_line_range(line, line),
+                            );
+                        }
+                        if seen_edges.insert((owner.to_owned(), pid.clone(), RelationshipKind::Calls)) {
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                owner,
+                                &pid,
+                                RelationshipKind::Calls,
+                            ));
+                        }
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
@@ -321,6 +397,7 @@ fn walk_coldfusion_uast<'a>(
                 if let Some(body) = nth_string_arg(arena, *arguments, src, 0)
                     && looks_like_sql(body)
                 {
+                    let ds_name = named_string_arg(arena, *arguments, src, "datasource");
                     let idx = *query_counter;
                     *query_counter += 1;
                     let qname = format!("queryExecute_{line}_{idx}");
@@ -329,7 +406,7 @@ fn walk_coldfusion_uast<'a>(
                         file_path,
                         owner,
                         &qname,
-                        None,
+                        ds_name,
                         body,
                         line,
                         seen_nodes,
@@ -446,6 +523,9 @@ fn emit_cf_query(
                 RelationshipKind::AccessesTable,
             ));
         }
+        if seen_edges.insert((qid.clone(), tid.clone(), rel)) {
+            out.parsed.add_edge(ExtractedEdge::new(&qid, &tid, rel));
+        }
         if seen_edges.insert((owner.to_owned(), tid.clone(), rel)) {
             out.parsed.add_edge(ExtractedEdge::new(owner, &tid, rel));
         }
@@ -501,6 +581,34 @@ fn nth_string_arg<'a>(
         let v = arena.slice_trimmed(*value, src).trim_matches(['"', '\'']);
         if !v.is_empty() {
             return Some(v);
+        }
+    }
+    None
+}
+
+fn named_string_arg<'a>(
+    arena: &'a UastArena,
+    args: NodeRange,
+    src: &'a str,
+    wanted_name: &str,
+) -> Option<&'a str> {
+    for &aid in arena.children_of(args) {
+        let Some(an) = arena.get(aid) else { continue };
+        if let NodePayload::Argument {
+            name,
+            expression: Some(expr_id),
+        } = &an.payload
+            && arena.slice_trimmed(*name, src) == wanted_name
+            && let Some(en) = arena.get(*expr_id)
+            && let NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+                value,
+            } = &en.payload
+        {
+            let v = arena.slice_trimmed(*value, src).trim_matches(['"', '\'']);
+            if !v.is_empty() {
+                return Some(v);
+            }
         }
     }
     None

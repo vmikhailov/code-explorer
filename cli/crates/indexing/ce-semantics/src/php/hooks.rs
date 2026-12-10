@@ -135,7 +135,12 @@ pub fn apply_php_uast_semantics<'a>(
                 matches!(short, "Model" | "Authenticatable" | "Pivot" | "Zend_Db_Table")
             });
 
-            // Inspect members for Eloquent `$table = '...'`, `__invoke`, and method `#[Route]` attributes.
+            let is_zend_controller = base_names.iter().any(|b| {
+                let short = b.rsplit('\\').next().unwrap_or(b);
+                matches!(short, "Zend_Controller_Action" | "Zend_Rest_Controller")
+            });
+
+            // Inspect members for Eloquent `$table = '...'`, `__invoke`, Zend `*Action`, and method `#[Route]` attributes.
             let mut eloquent_table: Option<String> = None;
             let mut has_method_route = false;
             let mut invoke_fn_id: Option<String> = None;
@@ -172,6 +177,32 @@ pub fn apply_php_uast_semantics<'a>(
                         }
                         if out.is_test {
                             continue;
+                        }
+                        if is_zend_controller
+                            && let Some(action) = fn_name.strip_suffix("Action")
+                            && !action.is_empty()
+                        {
+                            let ctrl_stem = type_name
+                                .strip_suffix("Controller")
+                                .unwrap_or(type_name)
+                                .replace('_', "/")
+                                .to_ascii_lowercase();
+                            let full_route = normalize_http_route(
+                                &ctrl_stem,
+                                &action.to_ascii_lowercase(),
+                            );
+                            emit_php_endpoint(
+                                out,
+                                &mut seen_nodes,
+                                &mut seen_edges,
+                                project_name,
+                                ctx.file_path,
+                                &fn_id,
+                                "ANY",
+                                &full_route,
+                                "zend-framework",
+                                line_no,
+                            );
                         }
                         for &fa_id in arena.children_of(*f_anns) {
                             if let Some((aname, args)) = get_annotation(arena, fa_id, src) {
@@ -293,6 +324,71 @@ pub fn apply_php_uast_semantics<'a>(
     if !out.is_test {
         let calls: Vec<_> = out.semantics.calls.clone();
         for call in &calls {
+            if matches!(
+                call.method.to_ascii_lowercase().as_str(),
+                "update" | "insert" | "delete"
+            ) && (call.receiver.to_ascii_lowercase().contains("conn")
+                || call.receiver.to_ascii_lowercase().contains("db"))
+                && let Some(tbl) = call.args.first().and_then(|a| a.string_value.as_deref())
+                && !tbl.is_empty()
+                && !tbl.contains(' ')
+            {
+                let op_upper = call.method.to_ascii_uppercase();
+                let tid = ids::table_id(tbl);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Table, tbl)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("sql"),
+                    );
+                }
+                let qname = format!("{op_upper} {tbl}");
+                let qid = ids::symbol_id(
+                    ctx.file_path,
+                    NodeKind::Query,
+                    &format!("dbal_{}_{}_{}", call.method.to_ascii_lowercase(), tbl, call.line),
+                );
+                if seen_nodes.insert(qid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&qid, NodeKind::Query, &qname)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("sql")
+                            .with_line_range(call.line, call.line)
+                            .with_prop("operation", op_upper.as_str()),
+                    );
+                }
+                if seen_edges.insert((
+                    call.enclosing_id.clone(),
+                    qid.clone(),
+                    RelationshipKind::QueriesDb,
+                )) {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &qid,
+                        RelationshipKind::QueriesDb,
+                    ));
+                }
+                if seen_edges.insert((qid.clone(), tid.clone(), RelationshipKind::WritesTo)) {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &qid,
+                        &tid,
+                        RelationshipKind::WritesTo,
+                    ));
+                }
+                if seen_edges.insert((
+                    call.enclosing_id.clone(),
+                    tid.clone(),
+                    RelationshipKind::WritesTo,
+                )) {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::WritesTo,
+                    ));
+                }
+            }
             if call.method.eq_ignore_ascii_case("register_rest_route") {
                 let ns = call
                     .args
@@ -306,17 +402,17 @@ pub fn apply_php_uast_semantics<'a>(
                     .unwrap_or("");
                 if !ns.is_empty() || !path.is_empty() {
                     let route = normalize_http_route(ns, path);
-                    let ep_id = ids::endpoint_id(project_name, "REQUEST", &route);
+                    let ep_id = ids::endpoint_id(project_name, "ANY", &route);
                     if seen_nodes.insert(ep_id.clone()) {
                         out.parsed.add_node(
                             ExtractedNode::new(
                                 &ep_id,
                                 NodeKind::Endpoint,
-                                format!("REQUEST {route}"),
+                                format!("ANY {route}"),
                             )
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
-                            .with_prop("http_method", "REQUEST")
+                            .with_prop("http_method", "ANY")
                             .with_prop("route", route.as_str())
                             .with_prop("framework", "wordpress")
                             .with_prop("line", call.line),
@@ -363,6 +459,25 @@ pub fn apply_php_uast_semantics<'a>(
                         RelationshipKind::ReadsFrom,
                     ));
                 }
+            }
+            if matches!(
+                call.method.to_ascii_lowercase().as_str(),
+                "display" | "fetch"
+            ) && let Some(tpl) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .filter(|s| {
+                    s.ends_with(".tpl")
+                        || call.receiver.to_ascii_lowercase().contains("smarty")
+                })
+                && !tpl.is_empty()
+            {
+                out.parsed.add_unresolved(
+                    crate::UnresolvedRef::new(&file_id, tpl, RelationshipKind::DependsOn)
+                        .with_line(call.line)
+                        .with_prop("import_kind", "template"),
+                );
             }
         }
     }

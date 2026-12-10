@@ -6,16 +6,19 @@
 //! inside `ce-semantics` so `ce-indexing` remains 100% strongly typed and language-agnostic.
 
 use ce_ontology::{
-    ArtifactRole, BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CloudProps, ContainerProps,
-    CounterProps, CqrsMessageRole, DataSensitivity, DatabaseCategoryKind, DatabaseEngineKind,
-    DatabaseProps, DbSchemaProps, DocumentProps, DomainProps, EdgeData, EndpointProps,
-    EndpointProtocol, EndpointVerb, EntryPointProps, ExternalServiceProps, FunctionKind,
-    FunctionProps, GraphNode, JobProps, MessageProps, NodeData, NodeKind, ParameterNature,
-    PipelineProps, PolicyProps, ProjectProps, QueryProps, RelationshipKind, TableProps,
-    TargetRefKind, TopicProps, TransactionProps,
+    ArtifactRole, BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CallLiteralProps,
+    CallLiteralRole, CloudProps, ContainerProps, CounterProps, CqrsMessageRole, DataSensitivity,
+    DatabaseCategoryKind, DatabaseEngineKind, DatabaseProps, DbSchemaProps, DocumentProps,
+    DomainProps, EdgeData, EndpointProps, EndpointProtocol, EndpointVerb, EntryPointProps,
+    ExternalServiceProps, FileProps, FunctionKind, FunctionProps, GraphNode, JobProps,
+    LiteralKind, MemberKind, MemberProps, MessageProps, NodeData, NodeKind, PackageProps,
+    ParameterNature, PipelineProps, PolicyProps, ProjectLayer, ProjectProps, QueryProps,
+    RelationshipKind, ServiceCallEdgeProps, TableProps, TargetRefKind, TopicProps,
+    TransactionProps, TypeKind, TypeProps, UsesDbEdgeProps, Visibility,
 };
 use ce_parser_sdk::ParserId;
-use ce_uast::{NodeId, UastArena};
+use ce_uast::{NodeId, NodePayload, UastArena};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::{ExtractedEdge, ExtractedNode, ParsedFile};
 use crate::semantics::{ExtensionRegistry, FileSemantics, SemanticContext};
@@ -47,6 +50,7 @@ pub struct TypedLayer4Delta {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<TypedLayer4Edge>,
     pub unresolved_refs: Vec<TypedUnresolvedRef>,
+    pub file_directive: Option<String>,
 }
 
 impl TypedLayer4Delta {
@@ -54,6 +58,9 @@ impl TypedLayer4Delta {
         self.nodes.extend(other.nodes);
         self.edges.extend(other.edges);
         self.unresolved_refs.extend(other.unresolved_refs);
+        if self.file_directive.is_none() {
+            self.file_directive = other.file_directive;
+        }
     }
 }
 
@@ -140,6 +147,45 @@ pub fn apply_extension_registry_typed(
     convert_parsed_file_delta(pf, 0, 0, 0)
 }
 
+/// Extracts a leading module directive (`BuildProperty { key: "directive", value }`,
+/// e.g. `"use server"` or `"use client"`) from a file's [`UastArena`].
+pub fn extract_file_directive(arena: &UastArena, root: NodeId, source: &str) -> Option<String> {
+    let doc = arena.get(root)?;
+    let NodePayload::Document { children } = &doc.payload else {
+        return None;
+    };
+    for &cid in arena.children_of(*children) {
+        let Some(cn) = arena.get(cid) else {
+            continue;
+        };
+        match &cn.payload {
+            NodePayload::BuildProperty { key, value }
+                if arena.slice_trimmed(*key, source) == "directive" =>
+            {
+                let v = arena.slice_trimmed(*value, source);
+                if !v.is_empty() {
+                    return Some(v.to_owned());
+                }
+            }
+            NodePayload::SyntaxList { items, .. } => {
+                for &sid in arena.children_of(*items) {
+                    if let Some(sn) = arena.get(sid)
+                        && let NodePayload::BuildProperty { key, value } = &sn.payload
+                        && arena.slice_trimmed(*key, source) == "directive"
+                    {
+                        let v = arena.slice_trimmed(*value, source);
+                        if !v.is_empty() {
+                            return Some(v.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Runs a language's bounded UAST-only hook (`LanguageSemantics::apply_uast_semantics`)
 /// directly over a live [`UastArena`] with pre-extracted [`FileSemantics`] and `imports`,
 /// returning only the newly added Layer 4+ semantic delta.
@@ -153,8 +199,13 @@ pub fn apply_uast_hook_typed<'a>(
 ) -> TypedLayer4Delta {
     let lang = sem.parser_id().as_str();
     let is_test = ctx.is_test_project || ctx.is_test_file;
+    let file_directive = extract_file_directive(arena, root, ctx.source);
     let mut pf = ParsedFile::new(ctx.file_path, lang);
-    pf.add_node(crate::extract_file_node_from_ctx(ctx, lang));
+    let mut file_node = crate::extract_file_node_from_ctx(ctx, lang);
+    if let Some(ref dir) = file_directive {
+        file_node.set_prop("directive", dir.as_str());
+    }
+    pf.add_node(file_node);
     let mut out = UastExtractOutput {
         parsed: pf,
         imports,
@@ -167,7 +218,526 @@ pub fn apply_uast_hook_typed<'a>(
     let base_edges = out.parsed.edges.len();
     let base_urefs = out.parsed.unresolved_refs.len();
     sem.apply_uast_semantics(arena, root, ctx, &mut out);
-    convert_parsed_file_delta(out.parsed, base_nodes, base_edges, base_urefs)
+    enrich_endpoint_payload_types(arena, root, ctx.source, &mut out.parsed);
+    if !out.is_test && !out.semantics.calls.is_empty() {
+        apply_uast_fluent_call_chains(arena, root, ctx, &mut out);
+    }
+    let mut delta = convert_parsed_file_delta(out.parsed, base_nodes, base_edges, base_urefs);
+    if delta.file_directive.is_none() {
+        delta.file_directive = file_directive;
+    }
+    delta
+}
+
+fn strip_uast_wrapper_type(raw: &str) -> Option<String> {
+    let mut t = raw.trim().trim_start_matches("->").trim();
+    if t.is_empty() {
+        return None;
+    }
+    for _ in 0..4 {
+        let mut unwrapped = None;
+        for (open, close) in [('<', '>'), ('[', ']')] {
+            if let Some(oi) = t.find(open)
+                && let Some(ci) = t.rfind(close)
+                && ci > oi
+            {
+                let outer = t[..oi].trim().rsplit(['.', ':']).next().unwrap_or("");
+                if matches!(
+                    outer,
+                    "Task"
+                        | "ValueTask"
+                        | "ActionResult"
+                        | "IActionResult"
+                        | "Promise"
+                        | "Observable"
+                        | "ResponseEntity"
+                        | "List"
+                        | "list"
+                        | "Optional"
+                        | "Option"
+                        | "Result"
+                        | "Annotated"
+                ) {
+                    let inner = t[oi + 1..ci].trim();
+                    let first = inner.split(',').next().unwrap_or(inner).trim();
+                    unwrapped = Some(first);
+                    break;
+                }
+            }
+        }
+        if let Some(next) = unwrapped {
+            t = next;
+        } else {
+            break;
+        }
+    }
+    let clean = t
+        .trim_end_matches('?')
+        .trim_end_matches("[]")
+        .split(['<', '['])
+        .next()
+        .unwrap_or(t)
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(t)
+        .trim();
+    let low = clean.to_ascii_lowercase();
+    if clean.is_empty()
+        || matches!(
+            low.as_str(),
+            "self"
+                | "cls"
+                | "string"
+                | "str"
+                | "int"
+                | "float"
+                | "bool"
+                | "boolean"
+                | "number"
+                | "bytes"
+                | "any"
+                | "unknown"
+                | "void"
+                | "none"
+                | "undefined"
+                | "()"
+                | "object"
+                | "dict"
+                | "list"
+                | "tuple"
+                | "set"
+                | "i32"
+                | "i64"
+                | "u32"
+                | "u64"
+                | "f32"
+                | "f64"
+                | "task"
+                | "valuetask"
+                | "promise"
+                | "actionresult"
+                | "iactionresult"
+                | "cancellationtoken"
+                | "httpcontext"
+                | "httprequest"
+                | "httpresponse"
+                | "request"
+                | "response"
+                | "req"
+                | "res"
+                | "nextfunction"
+                | "context"
+        )
+    {
+        return None;
+    }
+    Some(clean.to_owned())
+}
+
+fn enrich_endpoint_payload_types(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    pf: &mut ParsedFile,
+) {
+    struct FnPayloadInfo {
+        name: String,
+        start_line: u32,
+        min_ann_line: u32,
+        request_type: Option<String>,
+        response_type: Option<String>,
+    }
+
+    if !pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint) {
+        return;
+    }
+
+    let mut fns: Vec<FnPayloadInfo> = Vec::new();
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::FunctionDeclaration {
+            name,
+            annotations,
+            parameters,
+            return_type,
+            ..
+        } = &node.payload
+        {
+            let fn_name = name.as_trimmed(src);
+            if !fn_name.is_empty() {
+                let (fn_sl, _) = node.span.line_range_1based();
+                let mut min_ann = fn_sl;
+                for &aid in arena.children_of(*annotations) {
+                    if let Some(an) = arena.get(aid) {
+                        let (asl, _) = an.span.line_range_1based();
+                        if asl < min_ann {
+                            min_ann = asl;
+                        }
+                    }
+                }
+                let mut preferred_req: Option<String> = None;
+                let mut fallback_req: Option<String> = None;
+                for &pid in arena.children_of(*parameters) {
+                    if let Some(pn) = arena.get(pid)
+                        && let NodePayload::ParameterDeclaration {
+                            annotations: p_anns,
+                            type_ref: Some(tr),
+                            ..
+                        } = &pn.payload
+                        && let Some(tr_node) = arena.get(*tr)
+                        && let Some(ty) = strip_uast_wrapper_type(tr_node.span.slice().as_trimmed(src))
+                    {
+                        let is_body = arena.children_of(*p_anns).iter().any(|&aid| {
+                            arena.get(aid).is_some_and(|an| {
+                                let at = an.span.slice().as_trimmed(src);
+                                at.contains("Body")
+                                    || at.contains("FromBody")
+                                    || at.contains("Payload")
+                            })
+                        });
+                        if is_body && preferred_req.is_none() {
+                            preferred_req = Some(ty);
+                        } else if fallback_req.is_none() {
+                            fallback_req = Some(ty);
+                        }
+                    }
+                }
+                let response_type = return_type
+                    .and_then(|tr| arena.get(tr))
+                    .and_then(|trn| strip_uast_wrapper_type(trn.span.slice().as_trimmed(src)));
+                fns.push(FnPayloadInfo {
+                    name: fn_name.to_owned(),
+                    start_line: fn_sl,
+                    min_ann_line: min_ann,
+                    request_type: preferred_req.or(fallback_req),
+                    response_type,
+                });
+            }
+        }
+        true
+    });
+
+    if fns.is_empty() {
+        return;
+    }
+
+    for node in &mut pf.nodes {
+        if node.kind != NodeKind::Endpoint {
+            continue;
+        }
+        let needs_req = node.prop("request_type").is_none();
+        let needs_resp = node.prop("response_type").is_none();
+        if !needs_req && !needs_resp {
+            continue;
+        }
+        let handler = node.prop("handler").and_then(|v| v.as_str()).map(str::to_owned);
+        let ep_line = node
+            .prop("start_line")
+            .or_else(|| node.prop("line"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32);
+        let matched = handler
+            .as_deref()
+            .and_then(|h| fns.iter().find(|f| f.name == h))
+            .or_else(|| {
+                ep_line.and_then(|el| {
+                    fns.iter()
+                        .filter(|f| el >= f.min_ann_line && el <= f.start_line.saturating_add(1))
+                        .min_by_key(|f| f.start_line.abs_diff(el))
+                        .or_else(|| {
+                            fns.iter()
+                                .filter(|f| f.start_line >= el && f.start_line <= el.saturating_add(4))
+                                .min_by_key(|f| f.start_line - el)
+                        })
+                })
+            });
+        if let Some(info) = matched {
+            if needs_req && let Some(ref rq) = info.request_type {
+                node.set_prop("request_type", rq.as_str());
+            }
+            if needs_resp && let Some(ref rs) = info.response_type {
+                node.set_prop("response_type", rs.as_str());
+            }
+        }
+    }
+}
+
+fn strip_await_prefix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    while let Some(rest) = s.strip_prefix("await ") {
+        s = rest.trim_start();
+    }
+    s
+}
+
+fn is_plain_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn expand_var_prefix(expr: &str, active_vars: &FxHashMap<String, String>) -> String {
+    let trimmed = strip_await_prefix(expr);
+    let head = trimmed
+        .split(['.', '(', '<'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !head.is_empty()
+        && let Some(bound) = active_vars.get(head)
+    {
+        if trimmed == head {
+            return bound.clone();
+        }
+        if let Some(rest) = trimmed.strip_prefix(head)
+            && rest.starts_with('.')
+        {
+            return format!("{bound}{rest}");
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn apply_uast_fluent_call_chains(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'_>,
+    out: &mut UastExtractOutput<'_>,
+) {
+    let src = ctx.source;
+    // (start_line, end_line, end_col_1based, var_name, rhs)
+    let mut raw_bindings: Vec<(u32, u32, u32, String, String)> = Vec::new();
+    let mut generic_callees_by_line: FxHashMap<u32, Vec<String>> = FxHashMap::default();
+    let mut fn_spans: Vec<(u32, u32)> = Vec::new();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        let (sl, el) = node.span.line_range_1based();
+        let ec = node.span.end_col.saturating_add(1);
+        match &node.payload {
+            NodePayload::FunctionDeclaration { .. } => {
+                fn_spans.push((sl, el));
+            }
+            NodePayload::VariableDeclaration {
+                name,
+                initializer: Some(init_id),
+                ..
+            } => {
+                let vname = name.as_trimmed(src);
+                if is_plain_ident(vname)
+                    && let Some(init_node) = arena.get(*init_id)
+                {
+                    let rhs = strip_await_prefix(init_node.span.slice().as_trimmed(src));
+                    if rhs.contains('.') && !rhs.is_empty() && rhs.len() <= 400 {
+                        raw_bindings.push((sl, el, ec, vname.to_owned(), rhs.to_owned()));
+                    }
+                }
+            }
+            NodePayload::AssignmentExpression {
+                left: Some(l_id),
+                right: Some(r_id),
+                ..
+            } => {
+                if let (Some(l_node), Some(r_node)) = (arena.get(*l_id), arena.get(*r_id)) {
+                    let vname = l_node.span.slice().as_trimmed(src);
+                    let rhs = strip_await_prefix(r_node.span.slice().as_trimmed(src));
+                    if is_plain_ident(vname)
+                        && rhs.contains('.')
+                        && !rhs.is_empty()
+                        && rhs.len() <= 400
+                    {
+                        raw_bindings.push((sl, el, ec, vname.to_owned(), rhs.to_owned()));
+                    }
+                }
+            }
+            NodePayload::CallExpression { callee, method, .. } => {
+                let meth_raw = method.as_trimmed(src);
+                let callee_raw = callee
+                    .and_then(|cid| arena.get(cid))
+                    .map(|cn| cn.span.slice().as_trimmed(src))
+                    .unwrap_or(meth_raw);
+                if callee_raw.contains('<') && callee_raw.contains('>') {
+                    generic_callees_by_line
+                        .entry(sl)
+                        .or_default()
+                        .push(callee_raw.to_owned());
+                } else if meth_raw.contains('<') && meth_raw.contains('>') {
+                    generic_callees_by_line
+                        .entry(sl)
+                        .or_default()
+                        .push(meth_raw.to_owned());
+                }
+            }
+            _ => {}
+        }
+        true
+    });
+
+    if raw_bindings.is_empty() && generic_callees_by_line.is_empty() {
+        return;
+    }
+
+    fn_spans.sort_unstable_by_key(|&(sl, el)| (sl, std::cmp::Reverse(el)));
+    raw_bindings.sort_unstable_by_key(|(sl, el, ec, _, _)| (*sl, *el, *ec));
+
+    // Sweep-line enclosing function lookup: O(F + Q) amortized when queries are sorted by line.
+    struct FnSpanSweeper<'b> {
+        spans: &'b [(u32, u32)],
+        next: usize,
+        active: Vec<(u32, u32)>,
+    }
+    impl<'b> FnSpanSweeper<'b> {
+        fn new(spans: &'b [(u32, u32)]) -> Self {
+            Self {
+                spans,
+                next: 0,
+                active: Vec::with_capacity(8),
+            }
+        }
+        fn enclosing(&mut self, line: u32) -> (u32, u32) {
+            while self.next < self.spans.len() && self.spans[self.next].0 <= line {
+                let sp = self.spans[self.next];
+                if sp.1 >= line {
+                    self.active.push(sp);
+                }
+                self.next += 1;
+            }
+            self.active.retain(|&(_, el)| el >= line);
+            self.active
+                .iter()
+                .copied()
+                .min_by_key(|(sl, el)| el.saturating_sub(*sl))
+                .unwrap_or((1, u32::MAX))
+        }
+    }
+
+    // Expand variable bindings within each enclosing function span in source order and index by (span, var).
+    type ScopedBindingsMap = FxHashMap<((u32, u32), String), Vec<(u32, u32, String)>>;
+    let mut bindings_by_key: ScopedBindingsMap = FxHashMap::default();
+    let mut scope_maps: FxHashMap<(u32, u32), FxHashMap<String, String>> = FxHashMap::default();
+    let mut bind_sweeper = FnSpanSweeper::new(&fn_spans);
+    for (sl, el, ec, vname, rhs) in raw_bindings {
+        let span = bind_sweeper.enclosing(sl);
+        let map = scope_maps.entry(span).or_default();
+        let expanded_rhs = expand_var_prefix(&rhs, map);
+        map.insert(vname.clone(), expanded_rhs.clone());
+        bindings_by_key
+            .entry((span, vname))
+            .or_default()
+            .push((el, ec, expanded_rhs));
+    }
+
+    // Build expanded CallSite list in line order so FnSpanSweeper runs in O(F + C).
+    let mut call_order: Vec<usize> = (0..out.semantics.calls.len()).collect();
+    call_order.sort_unstable_by_key(|&i| {
+        let c = &out.semantics.calls[i];
+        (c.line, c.col)
+    });
+    let mut call_sweeper = FnSpanSweeper::new(&fn_spans);
+    let mut owned_receivers: Vec<(usize, String, Option<String>)> = Vec::new();
+    for idx in call_order {
+        let call = &out.semantics.calls[idx];
+        let fn_span = call_sweeper.enclosing(call.line);
+        let recv_head = call
+            .receiver
+            .split(['.', '(', '<'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let bound_expr = if !recv_head.is_empty()
+            && let Some(entries) = bindings_by_key.get(&(fn_span, recv_head.to_owned()))
+        {
+            // Find the latest binding that completed at or before (call.line, call.col).
+            let pos = entries
+                .partition_point(|&(bel, bec, _)| (bel, bec) <= (call.line, call.col));
+            if pos > 0 {
+                let expr = &entries[pos - 1].2;
+                let trimmed = call.receiver.trim();
+                Some(if trimmed == recv_head {
+                    expr.clone()
+                } else if let Some(rest) = trimmed.strip_prefix(recv_head)
+                    && rest.starts_with('.')
+                {
+                    format!("{expr}{rest}")
+                } else {
+                    call.receiver.to_owned()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let gen_callee = if !call.full_callee.contains('<') {
+            generic_callees_by_line
+                .get(&call.line)
+                .and_then(|cals| cals.iter().find(|gcal| gcal.contains(call.method)).cloned())
+        } else {
+            None
+        };
+
+        if bound_expr.is_some() || gen_callee.is_some() {
+            owned_receivers.push((
+                idx,
+                bound_expr.unwrap_or_else(|| call.receiver.to_owned()),
+                gen_callee,
+            ));
+        }
+    }
+
+    if owned_receivers.is_empty() {
+        return;
+    }
+
+    let expanded_calls: Vec<crate::CallSite<'_>> = owned_receivers
+        .iter()
+        .map(|(idx, recv, gen_callee)| {
+            let orig = &out.semantics.calls[*idx];
+            crate::CallSite {
+                receiver: recv.as_str(),
+                method: orig.method,
+                full_callee: gen_callee.as_deref().unwrap_or(orig.full_callee),
+                args: orig.args.clone(),
+                line: orig.line,
+                col: orig.col,
+                enclosing_id: orig.enclosing_id.clone(),
+            }
+        })
+        .collect();
+
+    let sem_ctx = SemanticContext {
+        file_path: ctx.file_path,
+        project_name: ctx.project_name.unwrap_or("default"),
+        imports: &out.imports,
+        project_packages: ctx.project_packages,
+        is_test: out.is_test,
+    };
+    let mut seen_tables: FxHashSet<String> = out
+        .parsed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Table)
+        .map(|n| n.id.clone())
+        .collect();
+    let mut seen_endpoints: FxHashSet<String> = out
+        .parsed
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Endpoint)
+        .map(|n| n.id.clone())
+        .collect();
+    crate::semantics::apply_fluent_call_chains(
+        &expanded_calls,
+        &sem_ctx,
+        &mut out.parsed,
+        &mut seen_tables,
+        &mut seen_endpoints,
+    );
 }
 
 /// Runs all UAST-only platform configuration extractors (`.NET` `appsettings*.json`/`web.config`,
@@ -196,13 +766,41 @@ pub fn convert_parsed_file_delta(
     base_urefs: usize,
 ) -> TypedLayer4Delta {
     let mut delta = TypedLayer4Delta::default();
+    if base_nodes > 0
+        && let Some(file_node) = pf.nodes.first()
+        && file_node.kind == NodeKind::File
+        && let Some(dir) = prop_str(file_node, "directive")
+    {
+        delta.file_directive = Some(dir.to_owned());
+    }
+    let mut node_kinds: FxHashMap<String, NodeKind> =
+        FxHashMap::with_capacity_and_hasher(pf.nodes.len(), Default::default());
+    for n in &pf.nodes {
+        node_kinds.insert(n.id.clone(), n.kind);
+    }
+    let mut dropped_ids: FxHashSet<String> = FxHashSet::default();
     for node in pf.nodes.into_iter().skip(base_nodes) {
+        if node.kind == NodeKind::File
+            && delta.file_directive.is_none()
+            && let Some(dir) = prop_str(&node, "directive")
+        {
+            delta.file_directive = Some(dir.to_owned());
+        }
         if let Some(typed) = convert_extracted_node(&node) {
             delta.nodes.push(typed);
+        } else {
+            dropped_ids.insert(node.id);
         }
     }
     for edge in pf.edges.into_iter().skip(base_edges) {
-        delta.edges.push(convert_extracted_edge(edge));
+        if !dropped_ids.is_empty()
+            && (dropped_ids.contains(&edge.from_id) || dropped_ids.contains(&edge.to_id))
+        {
+            continue;
+        }
+        delta
+            .edges
+            .push(convert_extracted_edge(edge, &node_kinds));
     }
     for uref in pf.unresolved_refs.into_iter().skip(base_urefs) {
         delta.unresolved_refs.push(TypedUnresolvedRef {
@@ -232,6 +830,8 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
             line: prop_u32(node, "start_line")
                 .or_else(|| prop_u32(node, "line"))
                 .unwrap_or(1),
+            android_component: prop_str(node, "android_component").map(str::to_owned),
+            is_launcher: prop_bool(node, "is_launcher").unwrap_or(false),
         }),
         NodeKind::ExternalService => NodeData::ExternalService(build_external_service_props(node)),
         NodeKind::ApiInUse => NodeData::ApiInUse(build_external_service_props(node)),
@@ -354,7 +954,7 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
                 .map(str::to_owned),
         }),
         NodeKind::Counter => NodeData::Counter(CounterProps {
-            value: prop_u32(node, "value").unwrap_or(0) as u64,
+            value: prop_u64(node, "value").unwrap_or(0),
         }),
         NodeKind::Domain => NodeData::Domain(DomainProps {
             description: prop_str(node, "description").map(str::to_owned),
@@ -364,43 +964,93 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
             description: prop_str(node, "description").map(str::to_owned),
             source: prop_str(node, "source").map(str::to_owned),
         }),
-        NodeKind::Function => {
+        NodeKind::File => NodeData::File(FileProps {
+            full_path: prop_str(node, "full_path")
+                .or(node.path.as_deref())
+                .unwrap_or(&node.name)
+                .to_owned(),
+            language: prop_str(node, "language").map(str::to_owned),
+            artifact_role: ArtifactRole::Source,
+            extension: prop_str(node, "extension").map(str::to_owned),
+            size_bytes: prop_u64(node, "size_bytes").unwrap_or(0),
+            loc: prop_u32(node, "loc").unwrap_or(0),
+            is_test: prop_bool(node, "is_test").unwrap_or(false),
+            namespace: prop_str(node, "namespace").map(str::to_owned),
+            project_name: prop_str(node, "project_name").map(str::to_owned),
+            directive: prop_str(node, "directive").map(str::to_owned),
+        }),
+        NodeKind::Type => {
             let sl = prop_u32(node, "start_line")
                 .or_else(|| prop_u32(node, "line"))
                 .unwrap_or(1);
             let el = prop_u32(node, "end_line").unwrap_or(sl);
-            NodeData::Function(FunctionProps {
-                kind: FunctionKind::Function,
+            let kind = match prop_str(node, "type_kind")
+                .or_else(|| prop_str(node, "kind"))
+                .unwrap_or("class")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "interface" => TypeKind::Interface,
+                "struct" => TypeKind::Struct,
+                "record" => TypeKind::Record,
+                "enum" => TypeKind::Enum,
+                "trait" => TypeKind::Trait,
+                "union" => TypeKind::Union,
+                "type_alias" | "typealias" => TypeKind::TypeAlias,
+                "module" => TypeKind::Module,
+                "component" => TypeKind::Component,
+                "view" | "xaml_view" => TypeKind::View,
+                "delegate" => TypeKind::Delegate,
+                "annotation" | "attribute" => TypeKind::Annotation,
+                "other" => TypeKind::Other,
+                _ => TypeKind::Class,
+            };
+            NodeData::Type(TypeProps {
+                kind,
                 symbol: prop_str(node, "symbol")
                     .unwrap_or(&node.name)
                     .to_owned(),
                 language: prop_str(node, "language").map(str::to_owned),
+                namespace: prop_str(node, "namespace").map(str::to_owned),
+                project_name: prop_str(node, "project_name").map(str::to_owned),
+                visibility: prop_str(node, "visibility")
+                    .map(parse_visibility)
+                    .unwrap_or(Visibility::Unknown),
+                is_exported: prop_bool(node, "is_exported").unwrap_or(false),
+                is_abstract: prop_bool(node, "is_abstract").unwrap_or(false),
+                is_static: prop_bool(node, "is_static").unwrap_or(false),
+                is_partial: prop_bool(node, "is_partial").unwrap_or(false),
+                is_sealed: prop_bool(node, "is_sealed").unwrap_or(false),
                 is_test: prop_bool(node, "is_test").unwrap_or(false),
                 start_line: sl,
                 end_line: el,
+                start_col: prop_u32(node, "start_col").unwrap_or(1),
+                end_col: prop_u32(node, "end_col").unwrap_or(1),
                 loc: el.saturating_sub(sl).saturating_add(1),
-                ..Default::default()
+                attributes: prop_str_list(node, "attributes"),
+                implements: prop_str_list(node, "implements"),
             })
         }
-        NodeKind::Procedure => {
-            let sl = prop_u32(node, "start_line")
-                .or_else(|| prop_u32(node, "line"))
-                .unwrap_or(1);
-            let el = prop_u32(node, "end_line").unwrap_or(sl);
-            NodeData::Procedure(FunctionProps {
-                kind: FunctionKind::Function,
-                symbol: prop_str(node, "symbol")
-                    .unwrap_or(&node.name)
-                    .to_owned(),
-                language: prop_str(node, "language")
-                    .map(str::to_owned)
-                    .or_else(|| Some("sql".to_owned())),
-                start_line: sl,
-                end_line: el,
-                loc: el.saturating_sub(sl).saturating_add(1),
-                ..Default::default()
-            })
-        }
+        NodeKind::Function => NodeData::Function(build_function_props(node, None)),
+        NodeKind::Test => NodeData::Test(build_function_props(node, None)),
+        NodeKind::Procedure => NodeData::Procedure(build_function_props(node, Some("sql"))),
+        NodeKind::Member => NodeData::Member(build_member_props(node)),
+        NodeKind::Package => NodeData::Package(PackageProps {
+            ecosystem: prop_str(node, "ecosystem")
+                .or_else(|| prop_str(node, "language"))
+                .unwrap_or("infra")
+                .to_owned(),
+            version: prop_str(node, "version").map(str::to_owned),
+            scope: prop_str(node, "scope")
+                .or_else(|| prop_str(node, "provider_local_name"))
+                .map(str::to_owned),
+            is_workspace_inherited: prop_bool(node, "is_workspace_inherited").unwrap_or(false),
+        }),
+        NodeKind::CallLiteral => NodeData::CallLiteral(build_call_literal_props(node)),
+        NodeKind::Project => NodeData::Project(build_project_props(
+            node,
+            prop_str(node, "role").unwrap_or("Library"),
+        )),
         NodeKind::Service
         | NodeKind::App
         | NodeKind::Worker
@@ -411,19 +1061,7 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
         | NodeKind::Module
         | NodeKind::Workload => NodeData::ProjectRole {
             role_kind: node.kind,
-            props: ProjectProps {
-                ecosystem: prop_str(node, "ecosystem")
-                    .or_else(|| prop_str(node, "language"))
-                    .unwrap_or("infra")
-                    .to_owned(),
-                project_type: prop_str(node, "project_type")
-                    .or_else(|| prop_str(node, "resource_type"))
-                    .unwrap_or_else(|| node.kind.label())
-                    .to_owned(),
-                language: prop_str(node, "language").map(str::to_owned),
-                role: node.kind.label().to_owned(),
-                ..Default::default()
-            },
+            props: build_project_props(node, node.kind.label()),
         },
         _ => return None,
     };
@@ -438,7 +1076,25 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
     Some(out)
 }
 
-fn convert_extracted_edge(edge: ExtractedEdge) -> TypedLayer4Edge {
+fn edge_prop_str<'a>(edge: &'a ExtractedEdge, key: &str) -> Option<&'a str> {
+    edge.properties
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.as_str())
+}
+
+fn edge_prop_bool(edge: &ExtractedEdge, key: &str) -> bool {
+    edge.properties
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn convert_extracted_edge(
+    edge: ExtractedEdge,
+    node_kinds: &FxHashMap<String, NodeKind>,
+) -> TypedLayer4Edge {
     let line = edge
         .properties
         .iter()
@@ -452,26 +1108,87 @@ fn convert_extracted_edge(edge: ExtractedEdge) -> TypedLayer4Edge {
         .and_then(|(_, v)| v.as_u64())
         .map(|n| n as u32);
     let data = if matches!(edge.kind, RelationshipKind::Calls | RelationshipKind::Instantiates)
-        && (line.is_some() || col.is_some())
+        && !edge.properties.is_empty()
     {
+        let loop_depth = edge
+            .properties
+            .iter()
+            .find(|(k, _)| k == "loop_depth")
+            .and_then(|(_, v)| v.as_u64())
+            .map(|n| n as u16)
+            .unwrap_or(0);
         EdgeData::Call(CallEdgeProps {
             line,
             col,
-            is_dynamic: false,
+            is_dynamic: edge_prop_bool(&edge, "is_dynamic"),
+            in_loop: edge_prop_bool(&edge, "in_loop"),
+            is_conditional: edge_prop_bool(&edge, "is_conditional"),
+            in_try: edge_prop_bool(&edge, "in_try"),
+            in_catch: edge_prop_bool(&edge, "in_catch"),
+            in_lock: edge_prop_bool(&edge, "in_lock"),
+            is_awaited: edge_prop_bool(&edge, "is_awaited"),
+            is_parallel: edge_prop_bool(&edge, "is_parallel"),
+            loop_depth,
+            arg_flow: edge_prop_str(&edge, "arg_flow").map(str::to_owned),
         })
+    } else if edge.kind == RelationshipKind::ServiceCall {
+        let http_method = edge_prop_str(&edge, "http_method").map(str::to_owned);
+        let url = edge_prop_str(&edge, "url").map(str::to_owned);
+        if http_method.is_some() || url.is_some() || line.is_some() {
+            EdgeData::ServiceCall(ServiceCallEdgeProps {
+                http_method,
+                url,
+                line,
+            })
+        } else {
+            EdgeData::None
+        }
+    } else if edge.kind == RelationshipKind::UsesDb {
+        let via = edge_prop_str(&edge, "via").map(str::to_owned);
+        let provider = edge_prop_str(&edge, "provider").map(str::to_owned);
+        if via.is_some() || provider.is_some() {
+            EdgeData::UsesDb(UsesDbEdgeProps { via, provider })
+        } else {
+            EdgeData::None
+        }
     } else {
         EdgeData::None
     };
     // Canonical L4/L5 orientation: `File|Function|Type` is the implementation backing an
     // `Endpoint` (`Endpoint -[:EXPOSED_BY]-> File|Function|Type`), while `Service|Worker|App`
-    // owns `EXPOSES` (`Workload -[:EXPOSES]-> Endpoint`) materialized in Stage 5.9.
+    // and `CloudResource` own `EXPOSES` (`Workload|CloudResource -[:EXPOSES]-> Endpoint`).
     if edge.kind == RelationshipKind::Exposes {
-        return TypedLayer4Edge {
-            from_id: edge.to_id,
-            to_id: edge.from_id,
-            kind: RelationshipKind::ExposedBy,
-            data,
-        };
+        let to_is_endpoint = node_kinds.get(&edge.to_id) == Some(&NodeKind::Endpoint)
+            || edge.to_id.starts_with("ws:ep:");
+        let from_is_infra_or_workload = matches!(
+            node_kinds.get(&edge.from_id),
+            Some(
+                NodeKind::Cloud
+                    | NodeKind::CloudService
+                    | NodeKind::CloudResource
+                    | NodeKind::Project
+                    | NodeKind::Service
+                    | NodeKind::App
+                    | NodeKind::Worker
+                    | NodeKind::CliTool
+                    | NodeKind::Library
+                    | NodeKind::SharedLibrary
+                    | NodeKind::TestSuite
+                    | NodeKind::Module
+                    | NodeKind::Workload
+                    | NodeKind::Container
+            )
+        ) || edge.from_id.contains(":CloudResource:")
+            || edge.from_id.starts_with("ws:p:")
+            || edge.from_id.starts_with("ws:cloud:");
+        if to_is_endpoint && !from_is_infra_or_workload {
+            return TypedLayer4Edge {
+                from_id: edge.to_id,
+                to_id: edge.from_id,
+                kind: RelationshipKind::ExposedBy,
+                data,
+            };
+        }
     }
     TypedLayer4Edge {
         from_id: edge.from_id,
@@ -481,15 +1198,282 @@ fn convert_extracted_edge(edge: ExtractedEdge) -> TypedLayer4Edge {
     }
 }
 
+fn build_function_props(node: &ExtractedNode, default_lang: Option<&str>) -> FunctionProps {
+    let sl = prop_u32(node, "start_line")
+        .or_else(|| prop_u32(node, "line"))
+        .unwrap_or(1);
+    let el = prop_u32(node, "end_line").unwrap_or(sl);
+    let kind = match prop_str(node, "member_kind")
+        .or_else(|| prop_str(node, "kind"))
+        .unwrap_or("function")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "method" => FunctionKind::Method,
+        "constructor" => FunctionKind::Constructor,
+        "destructor" => FunctionKind::Destructor,
+        "property_accessor" | "accessor" => FunctionKind::PropertyAccessor,
+        "operator" => FunctionKind::Operator,
+        "local_function" => FunctionKind::LocalFunction,
+        "lambda" => FunctionKind::Lambda,
+        "module_init" => FunctionKind::ModuleInit,
+        "macro" => FunctionKind::Macro,
+        "procedure" => FunctionKind::Procedure,
+        _ => FunctionKind::Function,
+    };
+    FunctionProps {
+        kind,
+        symbol: prop_str(node, "symbol")
+            .unwrap_or(&node.name)
+            .to_owned(),
+        language: prop_str(node, "language")
+            .map(str::to_owned)
+            .or_else(|| default_lang.map(str::to_owned)),
+        namespace: prop_str(node, "namespace").map(str::to_owned),
+        project_name: prop_str(node, "project_name").map(str::to_owned),
+        visibility: prop_str(node, "visibility")
+            .map(parse_visibility)
+            .unwrap_or(Visibility::Unknown),
+        is_exported: prop_bool(node, "is_exported").unwrap_or(false),
+        is_async: prop_bool(node, "is_async").unwrap_or(false),
+        is_static: prop_bool(node, "is_static").unwrap_or(false),
+        is_unsafe: prop_bool(node, "is_unsafe").unwrap_or(false),
+        is_abstract: prop_bool(node, "is_abstract").unwrap_or(false),
+        is_module_init: prop_bool(node, "is_module_init").unwrap_or(false),
+        is_test: prop_bool(node, "is_test").unwrap_or(false),
+        start_line: sl,
+        end_line: el,
+        start_col: prop_u32(node, "start_col").unwrap_or(1),
+        end_col: prop_u32(node, "end_col").unwrap_or(1),
+        loc: el.saturating_sub(sl).saturating_add(1),
+        parameter_count: prop_u32(node, "parameter_count")
+            .unwrap_or(0)
+            .min(u16::MAX as u32) as u16,
+        return_type: prop_str(node, "return_type").map(str::to_owned),
+        cyclomatic_complexity: prop_u32(node, "cyclomatic_complexity")
+            .unwrap_or(1)
+            .max(1)
+            .min(u16::MAX as u32) as u16,
+        cognitive_complexity: prop_u32(node, "cognitive_complexity")
+            .unwrap_or(0)
+            .min(u16::MAX as u32) as u16,
+        attributes: prop_str_list(node, "attributes"),
+        test_framework: prop_str(node, "test_framework").map(str::to_owned),
+        sub_kind: prop_str(node, "sub_kind").map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+fn build_member_props(node: &ExtractedNode) -> MemberProps {
+    let sl = prop_u32(node, "start_line")
+        .or_else(|| prop_u32(node, "line"))
+        .unwrap_or(1);
+    let el = prop_u32(node, "end_line").unwrap_or(sl);
+    let kind = match prop_str(node, "member_kind")
+        .or_else(|| prop_str(node, "kind"))
+        .unwrap_or("field")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "property" => MemberKind::Property,
+        "event" => MemberKind::Event,
+        "constant" | "const" => MemberKind::Constant,
+        "enum_member" | "enummember" => MemberKind::EnumMember,
+        "variable" | "var" | "local" | "output" | "attr" => MemberKind::Variable,
+        "indexer" => MemberKind::Indexer,
+        _ => MemberKind::Field,
+    };
+    MemberProps {
+        kind,
+        symbol: prop_str(node, "symbol")
+            .unwrap_or(&node.name)
+            .to_owned(),
+        language: prop_str(node, "language").map(str::to_owned),
+        project_name: prop_str(node, "project_name").map(str::to_owned),
+        visibility: prop_str(node, "visibility")
+            .map(parse_visibility)
+            .unwrap_or(Visibility::Unknown),
+        data_type: prop_str(node, "data_type")
+            .or_else(|| prop_str(node, "variable_type"))
+            .map(str::to_owned),
+        is_static: prop_bool(node, "is_static").unwrap_or(false),
+        is_constant: prop_bool(node, "is_constant").unwrap_or(false),
+        is_readonly: prop_bool(node, "is_readonly").unwrap_or(false),
+        is_test: prop_bool(node, "is_test").unwrap_or(false),
+        start_line: sl,
+        end_line: el,
+        loc: el.saturating_sub(sl).saturating_add(1),
+        string_literal_count: prop_u32(node, "string_literal_count")
+            .unwrap_or(0)
+            .min(u16::MAX as u32) as u16,
+        initializer_preview: prop_str(node, "initializer_preview")
+            .or_else(|| prop_str(node, "initializer"))
+            .or_else(|| prop_str(node, "default_value"))
+            .map(str::to_owned),
+        attributes: prop_str_list(node, "attributes"),
+    }
+}
+
+fn build_project_props(node: &ExtractedNode, default_role: &str) -> ProjectProps {
+    ProjectProps {
+        ecosystem: prop_str(node, "ecosystem")
+            .or_else(|| prop_str(node, "language"))
+            .unwrap_or("infra")
+            .to_owned(),
+        project_type: prop_str(node, "project_type")
+            .or_else(|| prop_str(node, "resource_type"))
+            .unwrap_or(default_role)
+            .to_owned(),
+        language: prop_str(node, "language").map(str::to_owned),
+        role: prop_str(node, "role").unwrap_or(default_role).to_owned(),
+        manifest_path: prop_str(node, "manifest_path").map(str::to_owned),
+        package_name: prop_str(node, "package_name").map(str::to_owned),
+        package_version: prop_str(node, "package_version").map(str::to_owned),
+        target_framework: prop_str(node, "target_framework").map(str::to_owned),
+        is_test: prop_bool(node, "is_test").unwrap_or(false),
+        is_aggregator: prop_bool(node, "is_aggregator").unwrap_or(false),
+        layer: prop_str(node, "layer").map(ProjectLayer::from_label),
+        primary_role: prop_str(node, "primary_role").map(str::to_owned),
+        secondary_roles: prop_str_list(node, "secondary_roles"),
+        all_roles: prop_str_list(node, "all_roles"),
+        architectural_subsystem: prop_str(node, "architectural_subsystem").map(str::to_owned),
+    }
+}
+
+fn build_call_literal_props(node: &ExtractedNode) -> CallLiteralProps {
+    let kind = match prop_str(node, "literal_kind")
+        .or_else(|| prop_str(node, "kind"))
+        .unwrap_or("string")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "number" | "integer" | "float" => LiteralKind::Number,
+        "boolean" | "bool" => LiteralKind::Boolean,
+        "null" => LiteralKind::Null,
+        "char" => LiteralKind::Char,
+        "regex" => LiteralKind::Regex,
+        "interpolated" => LiteralKind::Interpolated,
+        _ => LiteralKind::String,
+    };
+    let role = prop_str(node, "role")
+        .map(parse_call_literal_role)
+        .unwrap_or(CallLiteralRole::Business);
+    let value = node
+        .prop("value")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&node.name)
+        .to_owned();
+    CallLiteralProps {
+        kind,
+        role,
+        value,
+        line: prop_u32(node, "line")
+            .or_else(|| prop_u32(node, "start_line"))
+            .unwrap_or(1),
+        col: prop_u32(node, "column")
+            .or_else(|| prop_u32(node, "col"))
+            .unwrap_or(1),
+        arg_index: prop_u32(node, "arg_index")
+            .unwrap_or(0)
+            .min(u16::MAX as u32) as u16,
+        is_test: prop_bool(node, "is_test").unwrap_or(false),
+        is_decorator: prop_bool(node, "is_decorator").unwrap_or(false),
+        callee: prop_str(node, "callee").map(str::to_owned),
+    }
+}
+
+fn parse_call_literal_role(raw: &str) -> CallLiteralRole {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "logging" => CallLiteralRole::Logging,
+        "assertion" => CallLiteralRole::Assertion,
+        "exception" => CallLiteralRole::Exception,
+        "config" => CallLiteralRole::Config,
+        "routing" => CallLiteralRole::Routing,
+        "querybuilder" | "query_builder" => CallLiteralRole::QueryBuilder,
+        "formatting" => CallLiteralRole::Formatting,
+        "reflection" => CallLiteralRole::Reflection,
+        "numeric" => CallLiteralRole::Numeric,
+        "parambinding" | "param_binding" => CallLiteralRole::ParamBinding,
+        "formaccess" | "form_access" => CallLiteralRole::FormAccess,
+        "storage" => CallLiteralRole::Storage,
+        "webapi" | "web_api" => CallLiteralRole::WebAPI,
+        "testidentifier" | "test_identifier" => CallLiteralRole::TestIdentifier,
+        "state" => CallLiteralRole::State,
+        _ => CallLiteralRole::from_label(raw),
+    }
+}
+
+fn parse_visibility(raw: &str) -> Visibility {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "public" => Visibility::Public,
+        "internal" => Visibility::Internal,
+        "protected" => Visibility::Protected,
+        "private" => Visibility::Private,
+        _ => Visibility::Unknown,
+    }
+}
+
+fn prop_str_list(node: &ExtractedNode, key: &str) -> Vec<String> {
+    let Some(val) = node.prop(key) else {
+        return Vec::new();
+    };
+    if let Some(arr) = val.as_array() {
+        return arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    if let Some(s) = val.as_str() {
+        return s
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    Vec::new()
+}
+
 fn build_endpoint_props(node: &ExtractedNode) -> EndpointProps {
-    let verb = prop_str(node, "http_method")
+    let raw_verb = prop_str(node, "http_method")
         .or_else(|| prop_str(node, "method"))
-        .or_else(|| prop_str(node, "verb"))
-        .and_then(EndpointVerb::from_token_ci)
-        .unwrap_or(EndpointVerb::Get);
+        .or_else(|| prop_str(node, "verb"));
     let protocol = prop_str(node, "protocol")
         .map(EndpointProtocol::from_label)
-        .unwrap_or(EndpointProtocol::Rest);
+        .unwrap_or_else(|| match raw_verb.map(|v| v.trim().to_ascii_uppercase()).as_deref() {
+            Some("GRPC") => EndpointProtocol::Grpc,
+            Some("GRAPHQL" | "QUERY" | "MUTATION" | "SUBSCRIPTION") => EndpointProtocol::GraphQl,
+            Some("WS" | "WEBSOCKET" | "WSS" | "SIGNALR") => EndpointProtocol::WebSocket,
+            Some("RPC" | "TRPC") => EndpointProtocol::Rpc,
+            Some("DUBBO") => EndpointProtocol::Dubbo,
+            Some("MSG" | "MESSAGE") => EndpointProtocol::Message,
+            Some("CLI") => EndpointProtocol::Cli,
+            _ => EndpointProtocol::Rest,
+        });
+    let verb = raw_verb
+        .and_then(|raw| {
+            EndpointVerb::from_token_ci(raw).or_else(|| match raw.trim().to_ascii_uppercase().as_str() {
+                "GRPC" | "DUBBO" | "TRPC" => Some(EndpointVerb::Rpc),
+                "GRAPHQL" => Some(EndpointVerb::Query),
+                "WEBSOCKET" | "WSS" | "SIGNALR" => Some(EndpointVerb::Ws),
+                "REQUEST" | "MATCH" | "ROUTE" | "MSG" | "MESSAGE" => Some(EndpointVerb::Any),
+                _ => None,
+            })
+        })
+        .unwrap_or(match protocol {
+            EndpointProtocol::Grpc
+            | EndpointProtocol::Rpc
+            | EndpointProtocol::Dubbo
+            | EndpointProtocol::Tri => EndpointVerb::Rpc,
+            EndpointProtocol::GraphQl => EndpointVerb::Query,
+            EndpointProtocol::WebSocket => EndpointVerb::Ws,
+            EndpointProtocol::Cli => EndpointVerb::Cli,
+            EndpointProtocol::Message | EndpointProtocol::DeepLink => EndpointVerb::Any,
+            EndpointProtocol::Rest => EndpointVerb::Get,
+        });
     let route = prop_str(node, "route")
         .or_else(|| prop_str(node, "path"))
         .unwrap_or(&node.name)
@@ -504,11 +1488,19 @@ fn build_endpoint_props(node: &ExtractedNode) -> EndpointProps {
         line: prop_u32(node, "start_line")
             .or_else(|| prop_u32(node, "line"))
             .unwrap_or(1),
+        request_type: prop_str(node, "request_type").map(str::to_owned),
+        response_type: prop_str(node, "response_type").map(str::to_owned),
+        operation_type: prop_str(node, "operation_type").map(str::to_owned),
+        status_code: prop_str(node, "status_code").map(str::to_owned),
+        summary: prop_str(node, "summary").map(str::to_owned),
+        required_roles: prop_str(node, "required_roles").map(str::to_owned),
+        is_anonymous: prop_bool(node, "is_anonymous").unwrap_or(false),
     }
 }
 
 fn build_external_service_props(node: &ExtractedNode) -> ExternalServiceProps {
     let protocol = prop_str(node, "protocol")
+        .or_else(|| prop_str(node, "scheme"))
         .map(EndpointProtocol::from_label)
         .unwrap_or(EndpointProtocol::Rest);
     let http_method = prop_str(node, "http_method")
@@ -563,6 +1555,8 @@ fn build_cloud_props(node: &ExtractedNode) -> CloudProps {
         binding: prop_str(node, "binding")
             .or_else(|| prop_str(node, "arn"))
             .map(str::to_owned),
+        start_line: prop_u32(node, "start_line").or_else(|| prop_u32(node, "line")),
+        end_line: prop_u32(node, "end_line"),
     }
 }
 
@@ -577,6 +1571,11 @@ fn prop_str<'a>(node: &'a ExtractedNode, key: &str) -> Option<&'a str> {
 #[inline]
 fn prop_u32(node: &ExtractedNode, key: &str) -> Option<u32> {
     node.prop(key).and_then(|v| v.as_u64()).map(|n| n as u32)
+}
+
+#[inline]
+fn prop_u64(node: &ExtractedNode, key: &str) -> Option<u64> {
+    node.prop(key).and_then(|v| v.as_u64())
 }
 
 #[inline]
@@ -704,10 +1703,21 @@ pub fn classify_config_kv_entry(
         || low_val.starts_with("jdbc:")
     {
         let engine = detect_db_engine_from_conn_str(&low_val);
-        let conn_name = key.rsplit(['.', ':']).next().unwrap_or(key);
+        let leaf = key.rsplit(['.', ':']).next().unwrap_or(key);
+        let leaf_low = leaf.to_ascii_lowercase();
+        let is_generic_leaf = matches!(
+            leaf_low.as_str(),
+            "url" | "uri" | "dsn" | "host" | "connection" | "connectionstring" | "connection_string"
+        );
+        let conn_name = if is_generic_leaf { key } else { leaf };
+        let db_id = if is_generic_leaf && !project_key.is_empty() && project_key != "default" {
+            format!("db:{}:{}", project_key.to_ascii_lowercase(), conn_name.to_ascii_lowercase())
+        } else {
+            format!("db:{}", conn_name.to_ascii_lowercase())
+        };
         return Some(
             GraphNode::new(
-                format!("db:{}", conn_name.to_ascii_lowercase()),
+                db_id,
                 conn_name,
                 NodeData::Database(DatabaseProps {
                     engine,
@@ -755,6 +1765,32 @@ pub fn classify_config_kv_entry(
                     target: value.to_owned(),
                     target_kind: TargetRefKind::Concrete,
                     service_name: Some("kafka".to_owned()),
+                    project_name: Some(project_key.to_owned()),
+                    line,
+                }),
+            )
+            .with_file_path(rel_path),
+        );
+    }
+    if low_key
+        .split(['.', ':', '_', '-', '/'])
+        .any(|seg| seg == "stripe")
+        || low_val.starts_with("sk_live_")
+        || low_val.starts_with("sk_test_")
+        || low_val.starts_with("pk_live_")
+        || low_val.starts_with("pk_test_")
+        || low_val.starts_with("rk_live_")
+    {
+        return Some(
+            GraphNode::new(
+                crate::ids::external_service_id("https", "api.stripe.com"),
+                "Stripe",
+                NodeData::ExternalService(ExternalServiceProps {
+                    protocol: EndpointProtocol::Rest,
+                    http_method: None,
+                    target: "https://api.stripe.com".to_owned(),
+                    target_kind: TargetRefKind::Concrete,
+                    service_name: Some("Stripe".to_owned()),
                     project_name: Some(project_key.to_owned()),
                     line,
                 }),
@@ -956,8 +1992,21 @@ pub fn should_index_discovered_file(
             || low_path.starts_with(".devcontainer/");
     }
 
+    // Documentation files: keep root-level docs (`README.md`, `ARCHITECTURE.md`, `MANIFEST.md`),
+    // `README.md` anywhere, `.mdx`, and ADRs (`adr/`), while skipping loose unowned `.md` notes
+    // under arbitrary folders (e.g. `docs/perf/notes.md`) so empty folders are pruned cleanly.
+    if pid == "markdown" {
+        let low_path = rel_path.to_ascii_lowercase();
+        let is_root = !rel_path.contains('/');
+        return ext == Some("mdx")
+            || is_root
+            || low_name == "readme.md"
+            || low_path.starts_with("adr/")
+            || low_path.contains("/adr/");
+    }
+
     // Reject binary/media/font/archive extensions defensively even if a fallback matched.
-    if matches!(
+    !matches!(
         ext,
         Some(
             "png"
@@ -1003,11 +2052,7 @@ pub fn should_index_discovered_file(
                 | "map"
                 | "lock"
         )
-    ) {
-        return false;
-    }
-
-    true
+    )
 }
 
 /// Returns `true` when `name` is a generic ORM/library placeholder rather than a concrete database.
@@ -1111,6 +2156,39 @@ pub fn is_worker_project_type(project_type: &str) -> bool {
     low.contains("worker") || low.contains("function") || low.contains("lambda")
 }
 
+/// Architectural role implied by a Layer 4 `EntryPoint.kind` label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryPointRole {
+    ServiceBootstrap,
+    Worker,
+    Cli,
+    Other,
+}
+
+/// Classifies an `EntryPoint.kind` string into a typed [`EntryPointRole`].
+pub fn classify_entrypoint_role(kind: &str) -> EntryPointRole {
+    let low = kind.trim().to_ascii_lowercase();
+    if low.contains("bootstrap") || low.contains("server") || low.contains("http") {
+        EntryPointRole::ServiceBootstrap
+    } else if low.contains("worker")
+        || low.contains("queue")
+        || low.contains("cron")
+        || low.contains("scheduled")
+        || low.contains("background")
+    {
+        EntryPointRole::Worker
+    } else if low.contains("cli")
+        || matches!(
+            low.as_str(),
+            "bin" | "main" | "main-method" | "python-main" | "top-level" | "executable"
+        )
+    {
+        EntryPointRole::Cli
+    } else {
+        EntryPointRole::Other
+    }
+}
+
 /// Default fallback semantic vocabulary shared across languages without bespoke profile entries.
 pub mod default_vocab {
     pub const TEST_ANNOTATIONS: &[&str] =
@@ -1197,6 +2275,7 @@ pub mod default_vocab {
         ".cursor",
         ".codex",
         ".worktrees",
+        ".turbo",
         "worktrees",
         "scratch",
         "third_party",
@@ -1317,4 +2396,310 @@ pub const fn enrich_scope_profile(
         profile.unpartitioned_global_tokens = default_vocab::UNPARTITIONED_GLOBAL_TOKENS;
     }
     profile
+}
+
+/// Infers canonical cloud provider (`"GCP"`, `"AWS"`, `"Azure"`, `"Cloudflare"`) for a `Database`
+/// from its typed [`ce_ontology::DatabaseEngineKind`] or naming convention (matching v1 `Database -[:HOSTED_IN]-> Cloud`).
+pub fn infer_cloud_provider_for_database(
+    engine: Option<ce_ontology::DatabaseEngineKind>,
+    db_name: &str,
+) -> Option<&'static str> {
+    if let Some(eng) = engine {
+        match eng {
+            ce_ontology::DatabaseEngineKind::BigQuery => return Some("GCP"),
+            ce_ontology::DatabaseEngineKind::DynamoDb
+            | ce_ontology::DatabaseEngineKind::Redshift
+            | ce_ontology::DatabaseEngineKind::Athena => return Some("AWS"),
+            ce_ontology::DatabaseEngineKind::D1 => return Some("Cloudflare"),
+            _ => {}
+        }
+    }
+    let low = db_name.to_ascii_lowercase();
+    if low.contains("bigquery") || low.contains("gcp") || low.contains("firestore") || low.contains("spanner") || low.contains("cloudsql") {
+        Some("GCP")
+    } else if low.contains("dynamodb") || low.contains("redshift") || low.contains("aws") || low.contains("rds") || low.contains("aurora") {
+        Some("AWS")
+    } else if low.contains("cosmos") || low.contains("azure") {
+        Some("Azure")
+    } else if low.contains("supabase") {
+        Some("Supabase")
+    } else {
+        None
+    }
+}
+
+/// Infers canonical cloud provider (`"GCP"`, `"AWS"`, `"Azure"`, `"Cloudflare"`, `"Supabase"`, `"Stripe"`) for an
+/// `ExternalService` target URL or host (matching v1 `ExternalService -[:HOSTED_IN]-> Cloud`).
+pub fn infer_cloud_provider_for_external(target: &str) -> Option<&'static str> {
+    let low = target.to_ascii_lowercase();
+    if low.contains("googleapis.com") || low.contains("cloudfunctions.net") || low.contains("run.app") || low.contains("gcp") {
+        Some("GCP")
+    } else if low.contains("amazonaws.com") || low.contains("aws.") {
+        Some("AWS")
+    } else if low.contains("azurewebsites.net") || low.contains("azure.com") || low.contains("windows.net") {
+        Some("Azure")
+    } else if low.contains("cloudflare.com") || low.contains("workers.dev") {
+        Some("Cloudflare")
+    } else if low.contains("supabase.co") || low.contains("supabase.com") || low.contains("supabase") {
+        Some("Supabase")
+    } else if low.contains("stripe.com")
+        || low == "stripe"
+        || low.starts_with("sk_live_")
+        || low.starts_with("sk_test_")
+        || low.starts_with("pk_live_")
+        || low.starts_with("pk_test_")
+        || low.starts_with("rk_live_")
+    {
+        Some("Stripe")
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when an `EntryPoint.kind` represents an explicit executable entry point
+/// (`main-method`, framework bootstrap, CLI bin, worker entry) rather than passive top-level script statements.
+pub fn is_executable_entrypoint_kind(kind: &str) -> bool {
+    !kind.eq_ignore_ascii_case("top-level")
+}
+
+/// Returns `true` when a dependency package name belongs to a background-job / queue worker framework.
+pub fn is_worker_package(pkg_name: &str) -> bool {
+    let low = pkg_name.to_ascii_lowercase();
+    let leaf = low.rsplit('/').next().unwrap_or(&low);
+    matches!(
+        leaf,
+        "apalis"
+            | "apalis-core"
+            | "apalis-sql"
+            | "apalis-redis"
+            | "apalis-cron"
+            | "asynq"
+            | "agenda"
+            | "bullmq"
+            | "bull"
+            | "celery"
+            | "dramatiq"
+            | "rq"
+            | "hangfire"
+            | "quartz"
+            | "sidekiq"
+            | "machinery"
+            | "temporalio"
+            | "rdkafka"
+            | "kafka-go"
+            | "sarama"
+            | "lapin"
+    ) || low.starts_with("apalis-")
+        || low.contains("/asynq")
+        || low.contains("/kafka-go")
+        || low.contains("/sarama")
+}
+
+/// Returns `true` when a dependency package name is an explicit HTTP/web-server framework.
+pub fn is_web_service_package(pkg_name: &str) -> bool {
+    let low = pkg_name.to_ascii_lowercase();
+    low.starts_with("microsoft.aspnet.webapi")
+        || low.starts_with("microsoft.aspnet.mvc")
+        || low == "microsoft.aspnetcore.app"
+        || low == "microsoft.aspnetcore.app.ref"
+        || low == "microsoft.aspnetcore.all"
+        || low == "symfony/symfony"
+        || low == "symfony/framework-bundle"
+        || low == "laravel/framework"
+        || low.contains("spring-boot-starter-web")
+        || low.contains("spring-boot-starter-webflux")
+}
+
+/// Returns `true` when a manifest parser emitted a generic placeholder project name
+/// that should fall back to the project's directory or workspace root name.
+pub fn is_placeholder_project_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "python-project"
+            | "gradle-project"
+            | "terraform-root"
+            | "coldfusion-app"
+            | "rust-crate"
+            | "go-module"
+    )
+}
+
+/// Returns `true` when a project name or relative directory clearly designates a test suite.
+pub fn is_test_project_hint(name: &str, rel_dir: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let p = format!("/{}/", rel_dir.replace('\\', "/").trim_matches('/').to_ascii_lowercase());
+    n.ends_with("-tests")
+        || n.ends_with("-test")
+        || n.ends_with(".tests")
+        || n.ends_with(".test")
+        || n.ends_with(".unittests")
+        || n.ends_with(".integrationtests")
+        || n == "e2e"
+        || n == "tests"
+        || p.contains("/tests/")
+        || p.contains("/test/")
+        || p.contains("/e2e/")
+        || p.contains("/__tests__/")
+}
+
+/// Returns `true` for infrastructure-as-code ecosystems whose stacks default to `Service`.
+pub fn is_infra_service_ecosystem(ecosystem: &str) -> bool {
+    matches!(
+        ecosystem.to_ascii_lowercase().as_str(),
+        "terraform" | "terragrunt"
+    )
+}
+
+/// Returns `true` when an annotation/decorator designates a background or scheduled `Job`.
+pub fn is_job_annotation(clean_attr: &str) -> bool {
+    matches!(
+        clean_attr.to_ascii_lowercase().as_str(),
+        "task" | "shared_task" | "scheduled" | "cron" | "backgroundjob" | "recurringjob"
+    )
+}
+
+/// Returns `true` when a base class/interface designates a background worker `Job` type.
+pub fn is_job_base_type(base_type: &str) -> bool {
+    let short = base_type
+        .rsplit(['.', ':', '\\'])
+        .next()
+        .unwrap_or(base_type)
+        .split('<')
+        .next()
+        .unwrap_or(base_type)
+        .trim();
+    matches!(short, "BackgroundService" | "IHostedService" | "IJob")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ce_uast::TextSpan;
+    use serde_json::json;
+
+    #[test]
+    fn extract_file_directive_reads_build_property_directive() {
+        let mut arena = UastArena::new();
+        let k = arena.intern_str("directive");
+        let v = arena.intern_str("use server");
+        let bp = arena.alloc(TextSpan::EMPTY, NodePayload::BuildProperty { key: k, value: v });
+        let kids = arena.push_children(&[bp]);
+        let doc = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+        arena.root = Some(doc);
+
+        assert_eq!(
+            extract_file_directive(&arena, doc, "").as_deref(),
+            Some("use server")
+        );
+
+        let sem = crate::DefaultLanguageSemantics(ParserId("typescript"));
+        let ctx = SemanticFileContext::new("src/actions.ts", "'use server';\n");
+        let delta = apply_uast_hook_typed(
+            &sem,
+            &arena,
+            doc,
+            &ctx,
+            FileSemantics::default(),
+            Vec::new(),
+        );
+        assert_eq!(delta.file_directive.as_deref(), Some("use server"));
+    }
+
+    #[test]
+    fn convert_extracted_node_forwards_typed_properties() {
+        let ep = ExtractedNode::new("ep:1", NodeKind::Endpoint, "POST:/refund")
+            .with_prop("http_method", "POST")
+            .with_prop("route", "/refund")
+            .with_prop("required_roles", "Admin,Manager")
+            .with_prop("is_anonymous", true)
+            .with_prop("request_type", "RefundReq")
+            .with_prop("response_type", "RefundRes")
+            .with_prop("operation_type", "Mutation")
+            .with_prop("status_code", "201")
+            .with_prop("summary", "Issue refund");
+        let g_ep = convert_extracted_node(&ep).expect("endpoint");
+        match g_ep.data {
+            NodeData::Endpoint(p) => {
+                assert_eq!(p.required_roles.as_deref(), Some("Admin,Manager"));
+                assert!(p.is_anonymous);
+                assert_eq!(p.request_type.as_deref(), Some("RefundReq"));
+                assert_eq!(p.response_type.as_deref(), Some("RefundRes"));
+                assert_eq!(p.operation_type.as_deref(), Some("Mutation"));
+                assert_eq!(p.status_code.as_deref(), Some("201"));
+                assert_eq!(p.summary.as_deref(), Some("Issue refund"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let func = ExtractedNode::new("fn:1", NodeKind::Function, "it_works")
+            .with_prop("is_test", true)
+            .with_prop("test_framework", "jest");
+        let g_fn = convert_extracted_node(&func).expect("function");
+        match g_fn.data {
+            NodeData::Function(p) => {
+                assert_eq!(p.test_framework.as_deref(), Some("jest"));
+                assert!(p.is_test);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let proc = ExtractedNode::new("proc:1", NodeKind::Procedure, "trg_audit")
+            .with_prop("sub_kind", "trigger");
+        let g_proc = convert_extracted_node(&proc).expect("procedure");
+        match g_proc.data {
+            NodeData::Procedure(p) => {
+                assert_eq!(p.sub_kind.as_deref(), Some("trigger"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let proj = ExtractedNode::new("proj:1", NodeKind::Project, "orders-api")
+            .with_prop("ecosystem", "dotnet")
+            .with_prop("project_type", "web-api")
+            .with_prop("role", "Service")
+            .with_prop("primary_role", "Service")
+            .with_prop("secondary_roles", json!(["Worker", "Messaging"]))
+            .with_prop("all_roles", json!(["Service", "Worker", "Messaging"]))
+            .with_prop("architectural_subsystem", "Orders");
+        let g_proj = convert_extracted_node(&proj).expect("project");
+        match g_proj.data {
+            NodeData::Project(p) => {
+                assert_eq!(p.primary_role.as_deref(), Some("Service"));
+                assert_eq!(p.secondary_roles, vec!["Worker", "Messaging"]);
+                assert_eq!(p.all_roles, vec!["Service", "Worker", "Messaging"]);
+                assert_eq!(p.architectural_subsystem.as_deref(), Some("Orders"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let lit = ExtractedNode::new("lit:1", NodeKind::CallLiteral, "/api/orders")
+            .with_prop("value", "/api/orders")
+            .with_prop("callee", "HttpGet")
+            .with_prop("role", "routing")
+            .with_prop("literal_kind", "string")
+            .with_prop("line", 12)
+            .with_prop("column", 5)
+            .with_prop("arg_index", 0);
+        let g_lit = convert_extracted_node(&lit).expect("call literal");
+        match g_lit.data {
+            NodeData::CallLiteral(p) => {
+                assert_eq!(p.callee.as_deref(), Some("HttpGet"));
+                assert_eq!(p.role, CallLiteralRole::Routing);
+                assert_eq!(p.value, "/api/orders");
+                assert_eq!(p.line, 12);
+                assert_eq!(p.col, 5);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let ty = ExtractedNode::new("ty:1", NodeKind::Type, "GetOrderQueryHandler")
+            .with_prop("implements", json!(["IQueryHandler<GetOrderQuery, OrderDto>"]));
+        let g_ty = convert_extracted_node(&ty).expect("type");
+        match g_ty.data {
+            NodeData::Type(p) => {
+                assert_eq!(p.implements, vec!["IQueryHandler<GetOrderQuery, OrderDto>"]);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
 }

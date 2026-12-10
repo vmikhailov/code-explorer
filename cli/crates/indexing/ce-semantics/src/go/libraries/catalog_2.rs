@@ -66,6 +66,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             supported_patterns: &[
                 "github.com/valyala/fasthttp*",
                 "github.com/fasthttp/router*",
+                "github.com/buaazp/fasthttprouter*",
             ],
             is_built_in: false,
             data_store_rules: &[],
@@ -77,11 +78,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 service_label: "fasthttp-service",
             }],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-                receiver_hints: &["r", "router", "group"],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -93,13 +90,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &[
-                    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Any",
-                ],
-                receiver_hints: &[],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -111,13 +102,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &[
-                    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Any",
-                ],
-                receiver_hints: &[],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -129,13 +114,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &[
-                    "Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "All",
-                ],
-                receiver_hints: &[],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -147,21 +126,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
-            http_route_rules: &[HttpRouteRule {
-                methods: &[
-                    "Get",
-                    "Post",
-                    "Put",
-                    "Delete",
-                    "Patch",
-                    "Head",
-                    "Options",
-                    "Handle",
-                    "HandleFunc",
-                ],
-                receiver_hints: &[],
-                route_arg_index: 0,
-            }],
+            http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -277,7 +242,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[MessagingRule {
-                broker: "websocket",
+                broker: "ws",
                 publish_methods: &["Publish", "Broadcast"],
                 subscribe_methods: &["OnPublish", "OnSubscribe", "HandleMessage"],
                 receiver_hints: &[],
@@ -345,6 +310,14 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 MessagingRule {
                     broker: "rabbitmq",
                     publish_methods: &["Publish"],
+                    subscribe_methods: &[],
+                    receiver_hints: &[],
+                    topic_arg_index: 1,
+                    static_topic: Some("rabbitmq-queue"),
+                },
+                MessagingRule {
+                    broker: "rabbitmq",
+                    publish_methods: &[],
                     subscribe_methods: &["Consume"],
                     receiver_hints: &[],
                     topic_arg_index: 0,
@@ -353,6 +326,14 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 MessagingRule {
                     broker: "rabbitmq",
                     publish_methods: &["PublishWithContext"],
+                    subscribe_methods: &[],
+                    receiver_hints: &[],
+                    topic_arg_index: 2,
+                    static_topic: Some("rabbitmq-queue"),
+                },
+                MessagingRule {
+                    broker: "rabbitmq",
+                    publish_methods: &[],
                     subscribe_methods: &["ConsumeWithContext"],
                     receiver_hints: &[],
                     topic_arg_index: 1,
@@ -395,14 +376,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             supported_patterns: &["cloud.google.com/go/pubsub*"],
             is_built_in: false,
             data_store_rules: &[],
-            messaging_rules: &[MessagingRule {
-                broker: "pubsub",
-                publish_methods: &["Publish"],
-                subscribe_methods: &["Receive"],
-                receiver_hints: &[],
-                topic_arg_index: 0,
-                static_topic: Some("pubsub-topic"),
-            }],
+            messaging_rules: &[],
             outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
@@ -417,7 +391,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             messaging_rules: &[MessagingRule {
                 broker: "watermill",
                 publish_methods: &["Publish"],
-                subscribe_methods: &["Subscribe", "AddHandler", "AddNoPublisherHandler"],
+                subscribe_methods: &["Subscribe"],
                 receiver_hints: &[],
                 topic_arg_index: 0,
                 static_topic: Some("watermill-topic"),
@@ -537,7 +511,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 methods: &["SaveState", "GetState", "DeleteState"],
                 receiver_hints: &[],
                 db_engine: "DaprState",
-                static_target: Some("dapr-state"),
+                static_target: Some("dapr_state_store"),
                 is_write_methods: &["SaveState", "DeleteState"],
                 emit_query: true,
                 emit_dataset: false,

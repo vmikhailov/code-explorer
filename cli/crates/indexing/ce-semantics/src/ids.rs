@@ -365,7 +365,7 @@ pub fn database_id(engine: &str, name: &str) -> String {
 pub fn database_id_typed(db_type: &str, engine: &str, name: &str) -> String {
     let clean_name = if name.len() > engine.len()
         && name.as_bytes()[engine.len()] == b'.'
-        && name[..engine.len()].eq_ignore_ascii_case(engine)
+        && name.as_bytes()[..engine.len()].eq_ignore_ascii_case(engine.as_bytes())
     {
         &name[engine.len() + 1..]
     } else if name.eq_ignore_ascii_case(engine) {
@@ -383,6 +383,16 @@ pub fn database_id_typed(db_type: &str, engine: &str, name: &str) -> String {
         s.push(':');
         push_ascii_lower(&mut s, clean_name);
     }
+    s
+}
+
+/// Deterministic `DataSet` node ID: `ws:ds:<provider_lower>:<name_lower>`.
+pub fn dataset_id(provider: &str, name: &str) -> String {
+    let mut s = String::with_capacity(8 + provider.len() + name.len());
+    s.push_str("ws:ds:");
+    push_ascii_lower(&mut s, provider);
+    s.push(':');
+    push_ascii_lower(&mut s, name);
     s
 }
 

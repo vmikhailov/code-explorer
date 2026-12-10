@@ -80,35 +80,86 @@ impl<'a> SemanticContext<'a> {
     pub fn matches_any_file_or_project_pattern(&self, patterns: &[&str]) -> bool {
         Self::slice_matches_patterns(self.imports, patterns)
             || Self::slice_matches_patterns(self.project_packages, patterns)
+            || (!self.project_name.is_empty()
+                && Self::single_import_matches_patterns(self.project_name, patterns))
     }
 
     pub fn single_import_matches_patterns(imp: &str, patterns: &[&str]) -> bool {
         if patterns.is_empty() {
             return true;
         }
-        let imp_lower = imp.to_ascii_lowercase().replace('\\', "/");
-        for pat in patterns {
-            let p = pat.to_ascii_lowercase();
-            if p.starts_with('*') && p.ends_with('*') && p.len() > 2 {
-                let inner = &p[1..p.len() - 1];
-                if imp_lower.contains(inner) {
-                    return true;
-                }
-            } else if let Some(prefix) = p.strip_suffix('*') {
-                let prefix = prefix.trim_end_matches('/');
-                if imp_lower.starts_with(prefix) || imp_lower.contains(&format!("/{prefix}")) {
-                    return true;
-                }
-            } else if let Some(suffix) = p.strip_prefix('*') {
-                if imp_lower.ends_with(suffix) {
-                    return true;
-                }
-            } else if imp_lower == p
-                || imp_lower.starts_with(&format!("{p}/"))
-                || imp_lower.starts_with(&format!("{p}."))
-                || imp_lower.ends_with(&format!("/{p}"))
-            {
+        #[inline]
+        fn norm_byte(b: u8) -> u8 {
+            match b {
+                b'\\' => b'/',
+                b'-' => b'_',
+                b'A'..=b'Z' => b + 32,
+                _ => b,
+            }
+        }
+        #[inline]
+        fn eq_norm(a: &[u8], b: &[u8]) -> bool {
+            a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| norm_byte(x) == norm_byte(y))
+        }
+        #[inline]
+        fn starts_with_norm(hay: &[u8], pat: &[u8]) -> bool {
+            hay.len() >= pat.len() && eq_norm(&hay[..pat.len()], pat)
+        }
+        #[inline]
+        fn ends_with_norm(hay: &[u8], pat: &[u8]) -> bool {
+            hay.len() >= pat.len() && eq_norm(&hay[hay.len() - pat.len()..], pat)
+        }
+        fn contains_norm(hay: &[u8], pat: &[u8]) -> bool {
+            if pat.is_empty() {
                 return true;
+            }
+            if hay.len() < pat.len() {
+                return false;
+            }
+            hay.windows(pat.len()).any(|w| eq_norm(w, pat))
+        }
+
+        let imp_b = imp.as_bytes();
+        for &pat in patterns {
+            let pat_b = pat.as_bytes();
+            if pat_b.len() > 2 && pat_b[0] == b'*' && pat_b[pat_b.len() - 1] == b'*' {
+                if contains_norm(imp_b, &pat_b[1..pat_b.len() - 1]) {
+                    return true;
+                }
+            } else if let Some(prefix) = pat.strip_suffix('*') {
+                let prefix_b = prefix.trim_end_matches('/').as_bytes();
+                if starts_with_norm(imp_b, prefix_b) {
+                    return true;
+                }
+                for (idx, &ch) in imp_b.iter().enumerate() {
+                    if (ch == b'/' || ch == b'\\')
+                        && starts_with_norm(&imp_b[idx + 1..], prefix_b)
+                    {
+                        return true;
+                    }
+                }
+            } else if let Some(suffix) = pat.strip_prefix('*') {
+                if ends_with_norm(imp_b, suffix.as_bytes()) {
+                    return true;
+                }
+            } else {
+                let pat_trimmed = pat.trim_end_matches(['.', '/']).as_bytes();
+                if eq_norm(imp_b, pat_b) || eq_norm(imp_b, pat_trimmed) {
+                    return true;
+                }
+                if starts_with_norm(imp_b, pat_trimmed)
+                    && imp_b
+                        .get(pat_trimmed.len())
+                        .is_some_and(|&sep| sep == b'/' || sep == b'\\' || sep == b'.')
+                {
+                    return true;
+                }
+                if ends_with_norm(imp_b, pat_trimmed)
+                    && imp_b.len() > pat_trimmed.len()
+                    && matches!(imp_b[imp_b.len() - pat_trimmed.len() - 1], b'/' | b'\\')
+                {
+                    return true;
+                }
             }
         }
         false
@@ -305,7 +356,9 @@ impl ExtensionRegistry {
         let active: Vec<bool> = self
             .extensions
             .iter()
-            .map(|ext| ext.is_built_in || ctx.matches_any_pattern(ext.supported_patterns))
+            .map(|ext| {
+                ext.is_built_in || ctx.matches_any_file_or_project_pattern(ext.supported_patterns)
+            })
             .collect();
 
         let mut seen_tables: FxHashSet<String> = FxHashSet::default();
@@ -357,6 +410,13 @@ impl ExtensionRegistry {
         );
         let db_rank = self.compute_db_rank(ctx, &pf.language);
         self.apply_calls_with_active(&sem.calls, &active, &db_rank, ctx, pf);
+        apply_fluent_call_chains(
+            &sem.calls,
+            ctx,
+            pf,
+            &mut seen_tables,
+            &mut seen_endpoints,
+        );
     }
 
     /// Evaluates all matching extensions against `calls` in a single indexed pass.
@@ -389,9 +449,15 @@ impl ExtensionRegistry {
                 db_order.push(idx);
             }
         }
-        let is_ts_js = matches!(language, "typescript" | "javascript");
-        let proj_slice: &[String] = if is_ts_js { ctx.project_packages } else { &[] };
-        for pkg in proj_slice.iter().chain(ctx.imports.iter()) {
+        let _ = language;
+        let proj_name_iter = (!ctx.project_name.is_empty()).then_some(ctx.project_name);
+        for pkg in ctx
+            .project_packages
+            .iter()
+            .map(String::as_str)
+            .chain(proj_name_iter)
+            .chain(ctx.imports.iter().map(String::as_str))
+        {
             for (idx, ext) in self.extensions.iter().enumerate() {
                 if !db_seen[idx]
                     && !ext.supported_patterns.is_empty()
@@ -606,11 +672,11 @@ fn apply_data_store_rules(
                     .with_prop("engine", json!(rule.db_engine))
                     .with_prop("extension", json!(ext.id)),
             );
-            pf.add_edge(ExtractedEdge::new(
-                &call.enclosing_id,
-                &db_id,
-                RelationshipKind::UsesDb,
-            ));
+            pf.add_edge(
+                ExtractedEdge::new(&call.enclosing_id, &db_id, RelationshipKind::UsesDb)
+                    .with_prop("via", json!(ext.id))
+                    .with_prop("provider", json!(rule.db_engine)),
+            );
 
             if rule.emit_dataset {
                 maybe_emit_dataset_node(call, rule.db_engine, &db_id, pf);
@@ -620,14 +686,29 @@ fn apply_data_store_rules(
             .is_write_methods
             .iter()
             .any(|m| m.eq_ignore_ascii_case(call.method));
+        let mut ds_query_id: Option<String> = None;
         if rule.emit_query && !emitted_ds_query {
             *query_seq += 1;
-            emit_datastore_query_node(ext, call, rule.db_engine, is_write, ctx, *query_seq, pf);
+            ds_query_id = Some(emit_datastore_query_node(
+                ext,
+                call,
+                rule.db_engine,
+                is_write,
+                ctx,
+                *query_seq,
+                pf,
+            ));
             emitted_ds_query = true;
         }
 
         if !ctx.is_test {
-            emit_inline_sql_procedures_and_tables(call, is_write, ctx.file_path, pf);
+            emit_inline_sql_procedures_and_tables(
+                call,
+                is_write,
+                ctx.file_path,
+                ds_query_id.as_deref(),
+                pf,
+            );
         }
     }
     emitted_ds_query
@@ -673,7 +754,7 @@ fn emit_datastore_query_node(
     ctx: &SemanticContext<'_>,
     seq: usize,
     pf: &mut ParsedFile,
-) {
+) -> String {
     let _ = seq;
     let file_path = ctx.file_path;
     let q_name = format_datastore_query_name(ext.id, ext.name, call, &pf.language);
@@ -695,6 +776,7 @@ fn emit_datastore_query_node(
         &q_id,
         RelationshipKind::QueriesDb,
     ));
+    q_id
 }
 
 fn format_clickhouse_query_name(call: &CallSite<'_>, is_go: bool) -> String {
@@ -843,6 +925,7 @@ fn emit_inline_sql_procedures_and_tables(
     call: &CallSite<'_>,
     force_write: bool,
     file_path: &str,
+    query_id: Option<&str>,
     pf: &mut ParsedFile,
 ) {
     if let Some(first_arg) = call.args.first()
@@ -852,7 +935,15 @@ fn emit_inline_sql_procedures_and_tables(
             emit_called_procedures(first_str, &call.enclosing_id, pf);
         }
         if looks_like_sql(first_str) {
-            emit_sql_table_edges(first_str, None, force_write, file_path, &call.enclosing_id, pf);
+            emit_sql_table_edges(
+                first_str,
+                None,
+                force_write,
+                file_path,
+                &call.enclosing_id,
+                query_id,
+                pf,
+            );
         }
     }
 }
@@ -863,6 +954,7 @@ fn emit_sql_table_edges(
     force_write: bool,
     file_path: &str,
     enclosing_id: &str,
+    query_id: Option<&str>,
     pf: &mut ParsedFile,
 ) {
     let valid_engine = engine_hint
@@ -886,6 +978,9 @@ fn emit_sql_table_edges(
             RelationshipKind::ReadsFrom
         };
         pf.add_edge(ExtractedEdge::new(enclosing_id, &tid, rel));
+        if let Some(qid) = query_id {
+            pf.add_edge(ExtractedEdge::new(qid, &tid, rel));
+        }
     }
 }
 
@@ -1024,7 +1119,15 @@ fn emit_sql_sink_query_node(
             .with_prop("line", json!(call.line))
             .with_prop("raw_sql", json!(sql));
         if !ctx.is_test {
-            emit_sql_table_edges(sql, None, false, ctx.file_path, &call.enclosing_id, pf);
+            emit_sql_table_edges(
+                sql,
+                None,
+                false,
+                ctx.file_path,
+                &call.enclosing_id,
+                Some(&q_id),
+                pf,
+            );
             if is_plain_sql_lit && !call.args.iter().take(2).any(|a| a.raw.contains("${")) {
                 emit_called_procedures(sql, &call.enclosing_id, pf);
             }
@@ -1094,9 +1197,23 @@ fn apply_messaging_rules(
                     .filter(|r| r.starts_with('{'))
                     .and_then(|r| {
                         extract_named_prop_from_object_literal(r, "topicName")
+                            .or_else(|| extract_named_prop_from_object_literal(r, "TopicArn"))
+                            .or_else(|| extract_named_prop_from_object_literal(r, "topicArn"))
+                            .or_else(|| extract_named_prop_from_object_literal(r, "QueueUrl"))
+                            .or_else(|| extract_named_prop_from_object_literal(r, "queueUrl"))
                             .or_else(|| extract_named_prop_from_object_literal(r, "topic"))
                             .or_else(|| extract_named_prop_from_object_literal(r, "queue"))
                             .or_else(|| extract_named_prop_from_object_literal(r, "channel"))
+                    })
+                    .or_else(|| {
+                        call.args
+                            .get(rule.topic_arg_index)
+                            .map(|a| a.raw.trim())
+                            .and_then(|r| {
+                                extract_builder_method_str_arg(r, "topicArn")
+                                    .or_else(|| extract_builder_method_str_arg(r, "queueUrl"))
+                                    .or_else(|| extract_builder_method_str_arg(r, "topic"))
+                            })
                     })
                     .map(|s| {
                         let kind = if s.contains('{') {
@@ -1108,11 +1225,24 @@ fn apply_messaging_rules(
                     })
             })
             .or_else(|| {
-                // Symbolic constant / config expression (e.g. `EVENT_KV_V2_TOPIC`, `this.config.topicName`, `process.env.PUBSUB_TOPIC`)
-                // resolved later in Stage 5.2 `ConstantsPass` (and pruned if unresolved).
                 let raw = call.args.get(rule.topic_arg_index)?.raw.trim();
                 if is_symbolic_topic_expr(raw) {
                     Some((raw.to_owned(), ce_ontology::TargetRefKind::SymbolExpr))
+                } else if rule.static_topic.is_some()
+                    && raw.len() >= 2
+                    && raw.len() <= 48
+                    && raw
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !matches!(
+                        raw,
+                        "self" | "this" | "true" | "false" | "null" | "None" | "nil"
+                    )
+                {
+                    Some((
+                        format!("{}:{raw}", rule.broker),
+                        ce_ontology::TargetRefKind::Concrete,
+                    ))
                 } else {
                     None
                 }
@@ -1196,6 +1326,12 @@ fn apply_outbound_http_rules(
     if ctx.is_test {
         return;
     }
+    if ext.id == "axios"
+        && ctx.matches_any_file_or_project_pattern(&["@angular/*"])
+        && !ctx.matches_any_file_or_project_pattern(&["axios"])
+    {
+        return;
+    }
     for rule in ext.outbound_http_rules {
         if !rule.methods.iter().any(|m| m.eq_ignore_ascii_case(call.method)) {
             continue;
@@ -1255,26 +1391,19 @@ fn apply_outbound_http_rules(
         if url.is_empty() || url == "/" || url.contains('\n') || url.len() > 500 {
             continue;
         }
-        let force_http = rule.service_label == "axios-http";
-        let normalized_url: std::borrow::Cow<'_, str> =
-            if force_http && let Some(rest) = url.strip_prefix("https://") {
-                std::borrow::Cow::Owned(format!("http://{rest}"))
-            } else {
-                std::borrow::Cow::Borrowed(url)
-            };
-        let effective_label = if force_http {
+        let effective_label = if rule.service_label == "axios-http" {
             "http"
         } else {
             rule.service_label
         };
-        let emitted = match classify_outbound_target(&normalized_url, effective_label) {
+        let emitted = match classify_outbound_target(url, effective_label) {
             OutboundTarget::Concrete { service_name } => emit_external_service_call(
                 pf,
                 ctx.file_path,
                 &call.enclosing_id,
                 &service_name,
                 http_method,
-                &normalized_url,
+                url,
                 call.line,
             )
             .is_some(),
@@ -1289,29 +1418,33 @@ fn apply_outbound_http_rules(
             )
             .is_some(),
         };
-        if emitted
-            && force_http
-            && let Some(edge) = pf.edges.last_mut()
-        {
-            edge.properties
-                .push(("force_http_scheme".to_owned(), json!(true)));
-        }
+        let _ = emitted;
     }
 }
 
 fn extract_url_from_object_literal(raw_obj: &str) -> Option<String> {
-    let idx = raw_obj.find("url")?;
-    let after = raw_obj[idx + 3..].trim_start();
-    let rest = after.strip_prefix(':')?.trim_start();
-    if let Some(q) = rest.chars().next().filter(|c| matches!(c, '\'' | '"' | '`')) {
-        let end = rest[1..].find(q)?;
-        return Some(rest[1..1 + end].trim().to_owned());
+    if let Some(quoted) = extract_named_prop_from_object_literal(raw_obj, "url") {
+        return Some(quoted);
     }
-    let token = rest
-        .split([',', '}', '\n'])
-        .next()?
-        .trim();
-    (!token.is_empty()).then(|| token.to_owned())
+    let mut rest = raw_obj;
+    while let Some(idx) = rest.find("url") {
+        let before_ok = idx == 0
+            || (!rest.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                && rest.as_bytes()[idx - 1] != b'_');
+        let after = &rest[idx + 3..];
+        if before_ok && let Some(val) = after.trim_start().strip_prefix(':') {
+            let token = val
+                .trim_start()
+                .split([',', '}', '\n'])
+                .next()?
+                .trim();
+            if !token.is_empty() {
+                return Some(token.to_owned());
+            }
+        }
+        rest = after;
+    }
+    None
 }
 
 fn is_express_skipped_for_nest(ext_id: &str, call: &CallSite<'_>, ctx: &SemanticContext<'_>) -> bool {
@@ -1514,8 +1647,9 @@ enum OutboundTarget {
 fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
     let trimmed = url.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
     if let Some(parsed) = crate::uri::parse_uri(trimmed)
-        && !trimmed.contains('{')
-        && !trimmed.contains('+')
+        && !parsed.host.contains('{')
+        && !parsed.host.contains('+')
+        && !parsed.host.contains('$')
     {
         let host = match parsed.port {
             Some(port) => format!("{}:{port}", parsed.host),
@@ -1593,11 +1727,13 @@ fn extract_concat_route_suffix(s: &str) -> Option<&str> {
 }
 
 fn is_symbolic_url_expr(s: &str) -> bool {
+    let has_plus = s.contains('+');
     s.len() >= 3
         && s.len() <= 120
         && s.as_bytes()[0].is_ascii_alphabetic()
         && !s.contains('(')
         && !matches!(s, "true" | "false" | "null" | "undefined")
+        && (!s.contains(' ') || has_plus)
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b' '))
 }
@@ -1659,6 +1795,732 @@ fn strip_leading_template_var(s: &str) -> &str {
         }
     } else {
         s
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FluentChainHop<'a> {
+    method: &'a str,
+    generic_arg: Option<&'a str>,
+    first_str_arg: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CallbackRouteScope {
+    enclosing_id: String,
+    param: String,
+    line_start: u32,
+    line_end: u32,
+    prefix: String,
+}
+
+fn split_fluent_chain<'a>(expr: &'a str) -> (&'a str, Vec<FluentChainHop<'a>>) {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return ("", Vec::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut segments: Vec<&'a str> = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    let mut angle = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = Some(b),
+            b'(' => paren += 1,
+            b')' => paren = (paren - 1).max(0),
+            b'[' => bracket += 1,
+            b']' => bracket = (bracket - 1).max(0),
+            b'{' => brace += 1,
+            b'}' => brace = (brace - 1).max(0),
+            b'<' if paren == 0 && bracket == 0 && brace == 0 => angle += 1,
+            b'>' if paren == 0 && bracket == 0 && brace == 0 => {
+                if i == 0 || bytes[i - 1] != b'=' {
+                    angle = (angle - 1).max(0);
+                }
+            }
+            b'.' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 => {
+                let seg = trimmed[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = trimmed[start..].trim();
+    if !tail.is_empty() {
+        segments.push(tail);
+    }
+
+    let root = segments
+        .first()
+        .map(|s| {
+            s.split(['(', '<'])
+                .next()
+                .unwrap_or(s)
+                .trim()
+        })
+        .unwrap_or("");
+
+    let mut hops = Vec::with_capacity(segments.len());
+    for seg in segments {
+        let (head, args_slice) = match seg.find('(') {
+            Some(lp) => (&seg[..lp], seg.get(lp + 1..).unwrap_or("")),
+            None => (seg, ""),
+        };
+        let (method, generic_arg) = match head.find('<') {
+            Some(lt) => {
+                let gt = head.rfind('>').filter(|&g| g > lt);
+                let gen_arg = gt.map(|g| head[lt + 1..g].trim()).filter(|s| !s.is_empty());
+                (head[..lt].trim(), gen_arg)
+            }
+            None => (head.trim(), None),
+        };
+        let first_str_arg = extract_first_quoted_arg(args_slice);
+        if !method.is_empty() {
+            hops.push(FluentChainHop {
+                method,
+                generic_arg,
+                first_str_arg,
+            });
+        }
+    }
+    (root, hops)
+}
+
+fn extract_first_quoted_arg(args: &str) -> Option<String> {
+    let trimmed = args.trim_start();
+    let q = trimmed
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    let mut i = 1usize;
+    let bytes = trimmed.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == q as u8 {
+            let val = trimmed[1..i].trim();
+            return (!val.is_empty()).then(|| val.to_owned());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_builder_method_str_arg(raw: &str, method_name: &str) -> Option<String> {
+    let needle = format!(".{method_name}(");
+    let idx = raw.find(&needle)?;
+    extract_first_quoted_arg(&raw[idx + needle.len()..])
+}
+
+fn extract_callback_param(cb_raw: &str) -> Option<String> {
+    let t = cb_raw.trim();
+    if let Some(arrow) = t.find("=>") {
+        let lhs = t[..arrow].trim();
+        let inner = lhs
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(lhs)
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Some(inner.to_owned());
+        }
+    }
+    if let Some(lp) = t.find('(')
+        && let Some(rp) = t[lp + 1..].find(')')
+    {
+        let params = t[lp + 1..lp + 1 + rp].trim();
+        let first = params.split(',').next().unwrap_or("").trim();
+        let ident = first
+            .split([':', ' '])
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !ident.is_empty() && ident.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Some(ident.to_owned());
+        }
+    }
+    None
+}
+
+fn collect_callback_route_scopes(calls: &[CallSite<'_>]) -> Vec<CallbackRouteScope> {
+    struct RawCbScope<'a> {
+        call: &'a CallSite<'a>,
+        seg_prefix: &'a str,
+        param: String,
+        line_start: u32,
+        line_end: u32,
+    }
+
+    let mut raw_scopes: Vec<RawCbScope<'_>> = Vec::new();
+    for call in calls {
+        if !matches!(
+            call.method.to_ascii_lowercase().as_str(),
+            "group" | "route" | "scope" | "namespace"
+        ) || call.args.len() < 2
+        {
+            continue;
+        }
+        let Some(seg_prefix) = call
+            .args
+            .first()
+            .and_then(|a| a.string_value.as_deref())
+            .map(str::trim)
+            .filter(|s| s.starts_with('/'))
+        else {
+            continue;
+        };
+        let Some(cb_arg) = call
+            .args
+            .iter()
+            .skip(1)
+            .find(|a| a.raw.contains("=>") || a.raw.contains("function") || a.raw.contains("func"))
+        else {
+            continue;
+        };
+        let Some(param) = extract_callback_param(cb_arg.raw) else {
+            continue;
+        };
+        let raw_trim = cb_arg.raw.trim_end();
+        let line_count = if raw_trim.ends_with("...") || raw_trim.ends_with('…') {
+            64
+        } else {
+            cb_arg.raw.bytes().filter(|&b| b == b'\n').count() as u32
+        };
+        raw_scopes.push(RawCbScope {
+            call,
+            seg_prefix,
+            param,
+            line_start: call.line,
+            line_end: call.line.saturating_add(line_count).saturating_add(1),
+        });
+    }
+
+    // Sort outermost scopes before inner scopes (source order; wider span first on same line)
+    // so post-order AST extraction never visits a child `.group(...)` before its parent.
+    raw_scopes.sort_by_key(|s| (s.line_start, std::cmp::Reverse(s.line_end), s.call.col));
+
+    let mut scopes: Vec<CallbackRouteScope> = Vec::with_capacity(raw_scopes.len());
+    for raw in raw_scopes {
+        let (root_ident, hops) = split_fluent_chain(raw.call.receiver);
+        let mut prefix = String::new();
+        for sc in scopes.iter().rev() {
+            if sc.enclosing_id == raw.call.enclosing_id
+                && sc.param == root_ident
+                && raw.call.line >= sc.line_start
+                && raw.call.line <= sc.line_end
+            {
+                prefix = sc.prefix.clone();
+                break;
+            }
+        }
+        for hop in &hops {
+            if matches!(
+                hop.method.to_ascii_lowercase().as_str(),
+                "group" | "route" | "prefix" | "scope" | "namespace"
+            ) && let Some(ref p) = hop.first_str_arg
+                && p.starts_with('/')
+            {
+                prefix = crate::semantics_structural::join_route_segments(
+                    (!prefix.is_empty()).then_some(prefix.as_str()),
+                    p,
+                );
+            }
+        }
+        let full_prefix = crate::semantics_structural::join_route_segments(
+            (!prefix.is_empty()).then_some(prefix.as_str()),
+            raw.seg_prefix,
+        );
+        scopes.push(CallbackRouteScope {
+            enclosing_id: raw.call.enclosing_id.clone(),
+            param: raw.param,
+            line_start: raw.line_start,
+            line_end: raw.line_end,
+            prefix: full_prefix,
+        });
+    }
+    scopes
+}
+
+fn normalize_chi_braces_route(route: &str) -> String {
+    if !route.contains('{') {
+        return route.to_owned();
+    }
+    let mut out = String::with_capacity(route.len());
+    let mut in_brace = false;
+    for ch in route.chars() {
+        if ch == '{' {
+            in_brace = true;
+            out.push('*');
+        } else if ch == '}' {
+            in_brace = false;
+        } else if !in_brace {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_valid_fluent_table_name(name: &str) -> bool {
+    let t = name.trim();
+    !t.is_empty()
+        && t.len() <= 80
+        && !t.starts_with('/')
+        && !t.contains("://")
+        && !t.contains([' ', '\t', '\n', '\r', '(', ')', ';', ','])
+        && t.len() > 1
+        && !matches!(
+            t,
+            "string" | "int" | "long" | "bool" | "object" | "dynamic" | "any" | "void" | "TEntity"
+        )
+}
+
+fn is_fluent_write_terminal(method_lower: &str) -> bool {
+    matches!(
+        method_lower,
+        "update"
+            | "insert"
+            | "insertone"
+            | "insertmany"
+            | "delete"
+            | "deleteone"
+            | "deletemany"
+            | "del"
+            | "remove"
+            | "upsert"
+            | "replaceone"
+            | "updateone"
+            | "updatemany"
+            | "findoneandupdate"
+            | "findoneanddelete"
+            | "deleteasync"
+            | "insertasync"
+            | "updateasync"
+            | "execute"
+            | "executeasync"
+            | "save"
+            | "saveasync"
+    )
+}
+
+fn is_fluent_read_terminal(method_lower: &str) -> bool {
+    matches!(
+        method_lower,
+        "select"
+            | "first"
+            | "firstordefault"
+            | "firstordefaultasync"
+            | "single"
+            | "singleordefault"
+            | "singleasync"
+            | "find"
+            | "findone"
+            | "findmany"
+            | "get"
+            | "getasync"
+            | "all"
+            | "tolist"
+            | "tolistasync"
+            | "toarray"
+            | "toarrayasync"
+            | "count"
+            | "countasync"
+            | "exists"
+            | "any"
+            | "anyasync"
+            | "fetch"
+            | "fetchall"
+            | "fetchone"
+    )
+}
+
+pub(crate) fn apply_fluent_call_chains(
+    calls: &[CallSite<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_tables: &mut FxHashSet<String>,
+    seen_endpoints: &mut FxHashSet<String>,
+) {
+    if calls.is_empty() || ctx.is_test {
+        return;
+    }
+
+    let cb_scopes = collect_callback_route_scopes(calls);
+    let has_ds_pkg = ctx.matches_any_file_or_project_pattern(&[
+        "knex",
+        "mongodb",
+        "nhibernate",
+        "sqlkata",
+        "typeorm",
+        "sequelize",
+        "prisma",
+        "drizzle*",
+        "kysely",
+        "sqlalchemy",
+        "gorm*",
+        "jooq",
+        "diesel",
+        "sqlx",
+    ]);
+    let mut seen_http_targets: FxHashSet<(String, String)> = FxHashSet::default();
+    let mut seen_topics: FxHashSet<(String, String)> = FxHashSet::default();
+    let mut seen_table_edges: FxHashSet<(String, String, u16)> = FxHashSet::default();
+
+    for call in calls {
+        let (root_ident, hops) = split_fluent_chain(call.receiver);
+        let meth_lower = call.method.to_ascii_lowercase();
+
+        // 1. Fluent DataStore combinator (inline or variable-expanded chains).
+        let is_write = is_fluent_write_terminal(&meth_lower);
+        let is_read = !is_write && is_fluent_read_terminal(&meth_lower);
+        if (is_write || is_read) && !hops.is_empty() {
+            let mut target_table: Option<String> = None;
+            let mut matched_selector = false;
+            for hop in &hops {
+                let hm = hop.method.to_ascii_lowercase();
+                let is_selector = match hm.as_str() {
+                    "table" | "collection" => true,
+                    "from" | "into" | "query" => has_ds_pkg,
+                    _ => false,
+                };
+                if !is_selector {
+                    continue;
+                }
+                if let Some(ref s) = hop.first_str_arg
+                    && is_valid_fluent_table_name(s)
+                {
+                    target_table = Some(s.clone());
+                    matched_selector = true;
+                    break;
+                }
+                if let Some(g) = hop.generic_arg
+                    && is_valid_fluent_table_name(g)
+                {
+                    target_table = Some(g.to_owned());
+                    matched_selector = true;
+                    break;
+                }
+            }
+            if matched_selector && let Some(tbl_name) = target_table {
+                let tbl_id = crate::semantics_structural::ensure_table_node(
+                    pf,
+                    seen_tables,
+                    ctx.file_path,
+                    &tbl_name,
+                );
+                let rel = if is_write {
+                    RelationshipKind::WritesTo
+                } else {
+                    RelationshipKind::ReadsFrom
+                };
+                if seen_table_edges.insert((
+                    call.enclosing_id.clone(),
+                    tbl_id.clone(),
+                    rel.id() as u16,
+                )) {
+                    pf.add_edge(ExtractedEdge::new(&call.enclosing_id, &tbl_id, rel));
+                }
+            }
+        }
+
+        // 2. Fluent / chained / callback-nested Route Group combinator.
+        let inferred_verb = infer_http_method(call.method);
+        if (inferred_verb != "REQUEST" || meth_lower == "del")
+            && let Some(route_raw) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .map(str::trim)
+                .filter(|s| (s.starts_with('/') || s.starts_with('*')) && !s.contains("://"))
+        {
+            let mut prefix = String::new();
+            for sc in cb_scopes.iter().rev() {
+                if sc.enclosing_id == call.enclosing_id
+                    && sc.param == root_ident
+                    && call.line >= sc.line_start
+                    && call.line <= sc.line_end
+                {
+                    prefix = sc.prefix.clone();
+                    break;
+                }
+            }
+            for hop in &hops {
+                if matches!(
+                    hop.method.to_ascii_lowercase().as_str(),
+                    "group" | "route" | "prefix" | "scope" | "namespace"
+                ) && let Some(ref seg) = hop.first_str_arg
+                    && seg.starts_with('/')
+                {
+                    prefix = crate::semantics_structural::join_route_segments(
+                        (!prefix.is_empty()).then_some(prefix.as_str()),
+                        seg,
+                    );
+                }
+            }
+            if !prefix.is_empty() {
+                let raw_full = normalize_http_route(&prefix, route_raw);
+                let full_route = if ctx.matches_any_file_or_project_pattern(&["github.com/go-chi/chi*"]) {
+                    normalize_chi_braces_route(&raw_full)
+                } else {
+                    raw_full
+                };
+                let ep_id = ids::endpoint_id(ctx.project_name, inferred_verb, &full_route);
+                if seen_endpoints.insert(ep_id.clone()) {
+                    let framework = if ctx.matches_any_file_or_project_pattern(&["hono"]) {
+                        "hono"
+                    } else if ctx.matches_any_file_or_project_pattern(&["*gin*"]) {
+                        "gin"
+                    } else {
+                        "router"
+                    };
+                    pf.add_node(
+                        ExtractedNode::new(
+                            &ep_id,
+                            NodeKind::Endpoint,
+                            format!("{inferred_verb}:{full_route}"),
+                        )
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("http_method", json!(inferred_verb))
+                        .with_prop("route", json!(full_route))
+                        .with_prop("framework", json!(framework))
+                        .with_prop("line", json!(call.line)),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &ep_id,
+                        RelationshipKind::Exposes,
+                    ));
+                }
+            }
+        }
+
+        // 3. Fluent Outbound HTTP builder combinator (WebClient `.post().uri("...").retrieve()`, etc.).
+        if matches!(
+            meth_lower.as_str(),
+            "retrieve" | "exchange" | "toentity" | "tobodilessentity" | "block" | "send" | "execute"
+                | "uri" | "url"
+        ) {
+            let hop_url = if matches!(meth_lower.as_str(), "uri" | "url") {
+                call.args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .map(str::to_owned)
+            } else {
+                hops.iter().find_map(|h| {
+                    matches!(h.method.to_ascii_lowercase().as_str(), "uri" | "url")
+                        .then(|| h.first_str_arg.clone())
+                        .flatten()
+                })
+            };
+            if let Some(url) = hop_url
+                && (url.contains("://") || url.starts_with('/'))
+            {
+                let has_http_signal = hops.iter().any(|h| {
+                    matches!(
+                        h.method.to_ascii_lowercase().as_str(),
+                        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "method"
+                    )
+                }) || root_ident.to_ascii_lowercase().contains("client")
+                    || ctx.matches_any_file_or_project_pattern(&[
+                        "*webflux*",
+                        "*webclient*",
+                        "*restclient*",
+                        "axios",
+                    ]);
+                if has_http_signal
+                    && seen_http_targets.insert((call.enclosing_id.clone(), url.clone()))
+                {
+                    let verb = hops
+                        .iter()
+                        .find_map(|h| {
+                            let v = infer_http_method(h.method);
+                            (v != "REQUEST").then_some(v)
+                        })
+                        .unwrap_or("GET");
+                    match classify_outbound_target(&url, "http") {
+                        OutboundTarget::Concrete { service_name } => {
+                            emit_external_service_call(
+                                pf,
+                                ctx.file_path,
+                                &call.enclosing_id,
+                                &service_name,
+                                verb,
+                                &url,
+                                call.line,
+                            );
+                        }
+                        OutboundTarget::Unresolved { target, kind } => {
+                            emit_unresolved_external_service_call(
+                                pf,
+                                ctx.file_path,
+                                &call.enclosing_id,
+                                &target,
+                                kind,
+                                verb,
+                                call.line,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Fluent Messaging / Builder / Generic Publish combinators.
+        let is_msg_send = matches!(
+            meth_lower.as_str(),
+            "send" | "sendasync" | "publish" | "publishasync" | "enqueue"
+        );
+        if is_msg_send {
+            // (a) Fluent builder `.newMessage().topic("...")`
+            let fluent_topic = hops.iter().find_map(|h| {
+                matches!(
+                    h.method.to_ascii_lowercase().as_str(),
+                    "topic" | "totopic" | "destination" | "topicarn"
+                )
+                .then(|| h.first_str_arg.clone())
+                .flatten()
+            });
+            if let Some(topic) = fluent_topic {
+                let broker = if hops
+                    .iter()
+                    .any(|h| h.method.eq_ignore_ascii_case("newMessage"))
+                    || ctx.matches_any_file_or_project_pattern(&["*pulsar*"])
+                {
+                    "pulsar"
+                } else {
+                    "generic"
+                };
+                if seen_topics.insert((call.enclosing_id.clone(), topic.clone())) {
+                    let tid = ids::topic_id(broker, &topic);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, &topic)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!(broker)),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::Publishes,
+                    ));
+                }
+            }
+
+            // (b) Builder / object-literal AWS SNS or SQS (`PublishRequest.builder().topicArn(...)`, `{ TopicArn: "..." }`)
+            if let Some(arg0) = call.args.first() {
+                let raw = arg0.raw.trim();
+                let sns_topic = extract_named_prop_from_object_literal(raw, "TopicArn")
+                    .or_else(|| extract_named_prop_from_object_literal(raw, "topicArn"))
+                    .or_else(|| extract_builder_method_str_arg(raw, "topicArn"));
+                if let Some(topic) = sns_topic
+                    && seen_topics.insert((call.enclosing_id.clone(), topic.clone()))
+                {
+                    let tid = ids::topic_id("sns", &topic);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, &topic)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!("sns")),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::Publishes,
+                    ));
+                }
+                let sqs_queue = extract_named_prop_from_object_literal(raw, "QueueUrl")
+                    .or_else(|| extract_named_prop_from_object_literal(raw, "queueUrl"))
+                    .or_else(|| extract_builder_method_str_arg(raw, "queueUrl"));
+                if let Some(queue) = sqs_queue
+                    && seen_topics.insert((call.enclosing_id.clone(), queue.clone()))
+                {
+                    let tid = ids::topic_id("sqs", &queue);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, &queue)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!("sqs")),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::Publishes,
+                    ));
+                }
+            }
+
+            // (c) Generic `Publish<EventType>(evt)` / `Send<CommandType>(cmd)`
+            if let Some(lt) = call.full_callee.find('<')
+                && let Some(gt) = call.full_callee[lt + 1..].find('>')
+            {
+                let gen_ty = call.full_callee[lt + 1..lt + 1 + gt].trim();
+                let simple_ty = gen_ty.rsplit(['.', ':']).next().unwrap_or(gen_ty).trim();
+                let recv_low = root_ident.to_ascii_lowercase();
+                let msg_pkg = ctx.matches_any_file_or_project_pattern(&[
+                    "*masstransit*",
+                    "*mediatr*",
+                    "*nservicebus*",
+                    "*rebus*",
+                    "*wolverine*",
+                ]);
+                if is_valid_fluent_table_name(simple_ty)
+                    && (msg_pkg
+                        || recv_low.contains("bus")
+                        || recv_low.contains("publish")
+                        || recv_low.contains("mediator"))
+                    && seen_topics.insert((call.enclosing_id.clone(), simple_ty.to_owned()))
+                {
+                    let broker = if ctx.matches_any_file_or_project_pattern(&["*mediatr*"]) {
+                        "mediatr"
+                    } else if ctx.matches_any_file_or_project_pattern(&["*masstransit*"]) {
+                        "masstransit"
+                    } else {
+                        "generic"
+                    };
+                    let tid = ids::topic_id(broker, simple_ty);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, simple_ty)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!(broker)),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::Publishes,
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -1754,5 +2616,163 @@ mod tests {
         apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod);
         assert_eq!(pf_prod.nodes.len(), 1);
         assert_eq!(pf_prod.nodes[0].kind, NodeKind::ExternalService);
+    }
+
+    #[test]
+    fn import_pattern_handles_trailing_dot_and_symbolic_url_rejects_plain_spaces() {
+        assert!(SemanticContext::single_import_matches_patterns(
+            "Google.Cloud.PubSub.V1",
+            &["Google.Cloud."]
+        ));
+        assert!(!SemanticContext::single_import_matches_patterns(
+            "Google.Clouds.Foo",
+            &["Google.Cloud."]
+        ));
+        assert!(!is_symbolic_url_expr("Summarize order"));
+        assert!(is_symbolic_url_expr("apiBaseUrl"));
+        assert!(is_symbolic_url_expr("baseUrl + path"));
+    }
+
+    #[test]
+    fn fluent_call_chain_combinators_extract_db_routes_http_and_messaging() {
+        let imports = vec!["knex".to_owned(), "hono".to_owned(), "pulsar-client".to_owned()];
+        let pkgs = vec!["knex".to_owned(), "NHibernate".to_owned(), "MassTransit".to_owned()];
+        let ctx = SemanticContext {
+            file_path: "src/gateway.ts",
+            project_name: "gateway",
+            imports: &imports,
+            project_packages: &pkgs,
+            is_test: false,
+        };
+        let calls = vec![
+            CallSite {
+                receiver: r#"db.table("orders").where("id", orderId).timeout(500)"#,
+                method: "update",
+                full_callee: "update",
+                args: vec![],
+                line: 10,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: r#"db.from("customers").where("active", true)"#,
+                method: "select",
+                full_callee: "select",
+                args: vec![],
+                line: 11,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: "session.Query<LedgerEntry>().Where(x => x != null)",
+                method: "ToListAsync",
+                full_callee: "ToListAsync",
+                args: vec![],
+                line: 12,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: r#"app.route("/api/v1").route("/orders")"#,
+                method: "post",
+                full_callee: "post",
+                args: vec![CallArg {
+                    raw: "\"/cancel\"",
+                    string_value: Some("/cancel".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 13,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: "app",
+                method: "group",
+                full_callee: "app.group",
+                args: vec![
+                    CallArg {
+                        raw: "\"/api/v2\"",
+                        string_value: Some("/api/v2".to_owned()),
+                        is_numeric: false,
+                    },
+                    CallArg {
+                        raw: "(r: any) => {\n r.delete(\"/purge\", fn);\n}",
+                        string_value: None,
+                        is_numeric: false,
+                    },
+                ],
+                line: 20,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: "r",
+                method: "delete",
+                full_callee: "r.delete",
+                args: vec![CallArg {
+                    raw: "\"/purge\"",
+                    string_value: Some("/purge".to_owned()),
+                    is_numeric: false,
+                }],
+                line: 21,
+                col: 2,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: r#"webClient.post().uri("https://payments.internal/v1/charge").header("X", "1")"#,
+                method: "retrieve",
+                full_callee: "retrieve",
+                args: vec![],
+                line: 25,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: r#"pulsar.newMessage().topic("billing.invoice.paid").key("1")"#,
+                method: "sendAsync",
+                full_callee: "sendAsync",
+                args: vec![],
+                line: 26,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: "snsClient",
+                method: "publish",
+                full_callee: "snsClient.publish",
+                args: vec![CallArg {
+                    raw: r#"PublishRequest.builder().topicArn("orders-dispatched").build()"#,
+                    string_value: None,
+                    is_numeric: false,
+                }],
+                line: 27,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+            CallSite {
+                receiver: "bus",
+                method: "Publish",
+                full_callee: "bus.Publish<InvoicePaidEvent>",
+                args: vec![],
+                line: 28,
+                col: 1,
+                enclosing_id: "fn:run".to_owned(),
+            },
+        ];
+
+        let mut pf = ParsedFile::new("src/gateway.ts", "typescript");
+        let mut seen_tables = FxHashSet::default();
+        let mut seen_eps = FxHashSet::default();
+        apply_fluent_call_chains(&calls, &ctx, &mut pf, &mut seen_tables, &mut seen_eps);
+
+        assert!(pf.edges.iter().any(|e| e.kind == RelationshipKind::WritesTo && e.to_id.contains("orders")));
+        assert!(pf.edges.iter().any(|e| e.kind == RelationshipKind::ReadsFrom && e.to_id.contains("customers")));
+        assert!(pf.edges.iter().any(|e| e.kind == RelationshipKind::ReadsFrom && e.to_id.contains("ledgerentry")));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint && n.name == "POST:/api/v1/orders/cancel"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint && n.name == "DELETE:/api/v2/purge"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::ExternalService && n.properties.iter().any(|(k, v)| k == "target" && v == "https://payments.internal/v1/charge")));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Topic && n.name == "billing.invoice.paid"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Topic && n.name == "orders-dispatched"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Topic && n.name == "InvoicePaidEvent"));
     }
 }

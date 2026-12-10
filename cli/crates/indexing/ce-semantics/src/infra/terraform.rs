@@ -55,6 +55,15 @@ pub fn apply_terraform_uast_semantics<'a>(
     let src = ctx.source;
     let file_id = ctx.file_id();
     let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut member_ids_by_name: FxHashMap<String, String> = FxHashMap::default();
+    let mut type_ids_by_name: FxHashMap<String, String> = FxHashMap::default();
+    for n in &out.parsed.nodes {
+        if n.kind == NodeKind::Member {
+            member_ids_by_name.entry(n.name.clone()).or_insert_with(|| n.id.clone());
+        } else if n.kind == NodeKind::Type {
+            type_ids_by_name.entry(n.name.clone()).or_insert_with(|| n.id.clone());
+        }
+    }
     let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
         .parsed
         .edges
@@ -220,7 +229,9 @@ pub fn apply_terraform_uast_semantics<'a>(
                                     .with_prop("hcl_block", json!("environment"))
                                     .with_prop("member_kind", json!("env_var"));
                                     if !init.is_empty() {
-                                        n = n.with_prop("initializer", json!(init));
+                                        n = n
+                                            .with_prop("initializer", json!(init))
+                                            .with_prop("initializer_expression", json!(init));
                                     }
                                     out.parsed.add_node(n);
                                 }
@@ -315,7 +326,30 @@ pub fn apply_terraform_uast_semantics<'a>(
                     let config_path = dargs.get(1).copied().unwrap_or("");
                     if !dep_name.is_empty() {
                         let canonical = format!("dependency.{dep_name}");
-                        let node_id = ids::symbol_id(ctx.file_path, NodeKind::Type, &canonical);
+                        let node_id = type_ids_by_name
+                            .get(&canonical)
+                            .cloned()
+                            .unwrap_or_else(|| ids::type_id(ctx.file_path, &canonical));
+                        if seen_nodes.insert(node_id.clone()) {
+                            let mut n = ExtractedNode::new(&node_id, NodeKind::Type, &canonical)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_language("terraform")
+                                .with_symbol(&canonical)
+                                .with_line_range(sl, el)
+                                .with_prop("hcl_block", json!("dependency"));
+                            if !config_path.is_empty() {
+                                n = n.with_prop("config_path", json!(config_path));
+                            }
+                            out.parsed.add_node(n);
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &node_id,
+                            RelationshipKind::Contains,
+                        );
                         symbols_by_canonical.insert(canonical, node_id.clone());
                         if !config_path.is_empty() {
                             out.parsed.add_unresolved(
@@ -331,7 +365,30 @@ pub fn apply_terraform_uast_semantics<'a>(
                     let inc_name = iargs.first().copied().unwrap_or("root");
                     let inc_path = iargs.get(1).copied().unwrap_or("");
                     let canonical = format!("include.{inc_name}");
-                    let node_id = ids::symbol_id(ctx.file_path, NodeKind::Type, &canonical);
+                    let node_id = type_ids_by_name
+                        .get(&canonical)
+                        .cloned()
+                        .unwrap_or_else(|| ids::type_id(ctx.file_path, &canonical));
+                    if seen_nodes.insert(node_id.clone()) {
+                        let mut n = ExtractedNode::new(&node_id, NodeKind::Type, &canonical)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("terraform")
+                            .with_symbol(&canonical)
+                            .with_line_range(sl, el)
+                            .with_prop("hcl_block", json!("include"));
+                        if !inc_path.is_empty() {
+                            n = n.with_prop("include_path", json!(inc_path));
+                        }
+                        out.parsed.add_node(n);
+                    }
+                    add_edge_once(
+                        &mut out.parsed,
+                        &mut seen_edges,
+                        &file_id,
+                        &node_id,
+                        RelationshipKind::Contains,
+                    );
                     symbols_by_canonical.insert(canonical, node_id.clone());
                     if !inc_path.is_empty() {
                         out.parsed.add_unresolved(
@@ -391,27 +448,148 @@ pub fn apply_terraform_uast_semantics<'a>(
                     ann_args(arena, *annotations, src, "tf:variable").first()
                 {
                     let vname = vargs.first().copied().unwrap_or("");
+                    let vtype = vargs.get(1).copied().unwrap_or("");
+                    let vdefault = vargs.get(2).copied().unwrap_or("");
                     if !vname.is_empty() {
                         let canonical = format!("var.{vname}");
-                        let node_id = ids::symbol_id(ctx.file_path, NodeKind::Member, vname);
+                        let node_id = member_ids_by_name
+                            .get(&canonical)
+                            .cloned()
+                            .unwrap_or_else(|| ids::member_id(ctx.file_path, &canonical));
+                        if seen_nodes.insert(node_id.clone()) {
+                            let mut n =
+                                ExtractedNode::new(&node_id, NodeKind::Member, &canonical)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("terraform")
+                                    .with_symbol(&canonical)
+                                    .with_line_range(sl, el)
+                                    .with_prop("hcl_block", json!("variable"))
+                                    .with_prop("member_kind", json!("variable"));
+                            if !vtype.is_empty() {
+                                n = n.with_prop("variable_type", json!(vtype));
+                            }
+                            if !vdefault.is_empty() {
+                                n = n
+                                    .with_prop("default_value", json!(vdefault))
+                                    .with_prop("initializer", json!(vdefault));
+                            }
+                            out.parsed.add_node(n);
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &node_id,
+                            RelationshipKind::Contains,
+                        );
                         symbols_by_canonical.insert(canonical, node_id.clone());
                         collect_tf_refs(arena, *annotations, src, &node_id, &mut pending_refs);
                     }
                 } else if let Some(oargs) = ann_args(arena, *annotations, src, "tf:output").first()
                 {
                     let oname = oargs.first().copied().unwrap_or("");
+                    let oval = oargs.get(1).copied().unwrap_or("");
                     if !oname.is_empty() {
                         let canonical = format!("output.{oname}");
-                        let node_id = ids::symbol_id(ctx.file_path, NodeKind::Member, oname);
+                        let node_id = member_ids_by_name
+                            .get(&canonical)
+                            .cloned()
+                            .unwrap_or_else(|| ids::member_id(ctx.file_path, &canonical));
+                        if seen_nodes.insert(node_id.clone()) {
+                            let mut n =
+                                ExtractedNode::new(&node_id, NodeKind::Member, &canonical)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("terraform")
+                                    .with_symbol(&canonical)
+                                    .with_line_range(sl, el)
+                                    .with_prop("hcl_block", json!("output"))
+                                    .with_prop("member_kind", json!("output"));
+                            if !oval.is_empty() {
+                                n = n
+                                    .with_prop("value", json!(oval))
+                                    .with_prop("initializer", json!(oval));
+                            }
+                            out.parsed.add_node(n);
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &node_id,
+                            RelationshipKind::Contains,
+                        );
                         symbols_by_canonical.insert(canonical, node_id.clone());
                         collect_tf_refs(arena, *annotations, src, &node_id, &mut pending_refs);
                     }
                 } else if let Some(largs) = ann_args(arena, *annotations, src, "tf:local").first() {
                     let lname = largs.first().copied().unwrap_or("");
+                    let lval = largs.get(1).copied().unwrap_or("");
                     if !lname.is_empty() {
                         let canonical = format!("local.{lname}");
-                        let node_id = ids::symbol_id(ctx.file_path, NodeKind::Member, &canonical);
+                        let node_id = member_ids_by_name
+                            .get(&canonical)
+                            .cloned()
+                            .unwrap_or_else(|| ids::member_id(ctx.file_path, &canonical));
+                        if seen_nodes.insert(node_id.clone()) {
+                            let mut n =
+                                ExtractedNode::new(&node_id, NodeKind::Member, &canonical)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("terraform")
+                                    .with_symbol(&canonical)
+                                    .with_line_range(sl, el)
+                                    .with_prop("hcl_block", json!("locals"))
+                                    .with_prop("member_kind", json!("local"));
+                            if !lval.is_empty() {
+                                n = n
+                                    .with_prop("initializer", json!(lval))
+                                    .with_prop("initializer_expression", json!(lval));
+                            }
+                            out.parsed.add_node(n);
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &node_id,
+                            RelationshipKind::Contains,
+                        );
                         symbols_by_canonical.insert(canonical, node_id.clone());
+                        collect_tf_refs(arena, *annotations, src, &node_id, &mut pending_refs);
+                    }
+                } else if let Some(aargs) = ann_args(arena, *annotations, src, "tf:attr").first() {
+                    let aname = aargs.first().copied().unwrap_or("");
+                    let aval = aargs.get(1).copied().unwrap_or("");
+                    if !aname.is_empty() {
+                        let node_id = member_ids_by_name
+                            .get(aname)
+                            .cloned()
+                            .unwrap_or_else(|| ids::member_id(ctx.file_path, aname));
+                        if seen_nodes.insert(node_id.clone()) {
+                            let mut n = ExtractedNode::new(&node_id, NodeKind::Member, aname)
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_language("terraform")
+                                .with_symbol(aname)
+                                .with_line_range(sl, el)
+                                .with_prop("member_kind", json!("attr"));
+                            if !aval.is_empty() {
+                                n = n
+                                    .with_prop("initializer", json!(aval))
+                                    .with_prop("initializer_expression", json!(aval));
+                            }
+                            out.parsed.add_node(n);
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &node_id,
+                            RelationshipKind::Contains,
+                        );
+                        symbols_by_canonical.insert(aname.to_owned(), node_id.clone());
                         collect_tf_refs(arena, *annotations, src, &node_id, &mut pending_refs);
                     }
                 }

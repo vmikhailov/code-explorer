@@ -37,6 +37,7 @@ fn is_valid_table_token(tok: SqlToken<'_>) -> bool {
         SqlTokenKind::Identifier => {
             let t = tok.text;
             !t.is_empty()
+                && !t.ends_with('_')
                 && !t.eq_ignore_ascii_case("dual")
                 && !t.eq_ignore_ascii_case("system")
                 && !is_temp_table(t)
@@ -105,10 +106,21 @@ fn skip_printf_or_template_prefix(tokens: &[SqlToken<'_>], mut pos: usize) -> us
 
 fn read_table_name<'a>(
     tokens: &[SqlToken<'a>],
-    mut pos: usize,
+    pos: usize,
     reject_fn_call: bool,
 ) -> Option<(Option<&'a str>, Option<&'a str>, &'a str, usize)> {
-    // Skip optional clause modifiers before table name (`ONLY`, `LATERAL`, `IF NOT EXISTS`)
+    let (db, sch, leaf, next, _) = read_table_name_quoted(tokens, pos, reject_fn_call)?;
+    Some((db, sch, leaf, next))
+}
+
+type ParsedTableName<'a> = (Option<&'a str>, Option<&'a str>, &'a str, usize, bool);
+
+fn read_table_name_quoted<'a>(
+    tokens: &[SqlToken<'a>],
+    mut pos: usize,
+    reject_fn_call: bool,
+) -> Option<ParsedTableName<'a>> {
+    // Skip optional clause modifiers before table name (`ONLY`, `LATERAL`, `IF NOT EXISTS` / `IF NOT EXIST`)
     while pos < tokens.len() {
         match tokens[pos].kind {
             SqlTokenKind::Only | SqlTokenKind::Lateral => pos += 1,
@@ -117,7 +129,10 @@ fn read_table_name<'a>(
                 if pos < tokens.len() && tokens[pos].kind == SqlTokenKind::Not {
                     pos += 1;
                 }
-                if pos < tokens.len() && tokens[pos].kind == SqlTokenKind::Exists {
+                if pos < tokens.len()
+                    && (tokens[pos].kind == SqlTokenKind::Exists
+                        || tokens[pos].text.eq_ignore_ascii_case("EXIST"))
+                {
                     pos += 1;
                 }
             }
@@ -199,10 +214,14 @@ fn read_table_name<'a>(
         (db, sch, raw_leaf)
     };
 
-    if leaf.is_empty() || is_temp_table(leaf) {
+    let is_quoted = last_tok.kind == SqlTokenKind::QuotedIdentifier;
+    if leaf.is_empty()
+        || is_temp_table(leaf)
+        || (!is_quoted && leaf.ends_with('_'))
+    {
         return None;
     }
-    Some((db_opt, schema_opt, leaf, next))
+    Some((db_opt, schema_opt, leaf, next, is_quoted))
 }
 
 /// Collects CTE names defined in `WITH [RECURSIVE] cte1 [(cols)] AS (...), cte2 AS (...)`.
@@ -283,6 +302,46 @@ fn skip_balanced_parens(tokens: &[SqlToken<'_>], open_idx: usize) -> usize {
     tokens.len()
 }
 
+fn is_ui_or_natural_language(trimmed: &str, tokens: &[SqlToken<'_>]) -> bool {
+    if trimmed.ends_with('.') || trimmed.ends_with('!') {
+        return true;
+    }
+    if trimmed.ends_with('?') && !trimmed.contains('=') && !trimmed.contains('(') {
+        return true;
+    }
+    if let Some(first_word_end) = trimmed.find(|c: char| !c.is_ascii_alphabetic())
+        && trimmed[first_word_end..].starts_with(':')
+    {
+        return true;
+    }
+    if !trimmed.contains([';', '\n', ',', '*', '(', '=', '_', '.'])
+        && let Some(first) = tokens.first()
+        && matches!(first.kind, SqlTokenKind::Select | SqlTokenKind::Delete)
+        && first.text.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && first.text.chars().skip(1).any(|c| c.is_ascii_lowercase())
+        && tokens
+            .iter()
+            .any(|t| t.kind == SqlTokenKind::From && t.text == "from")
+        && !tokens.iter().any(|t| {
+            matches!(
+                t.kind,
+                SqlTokenKind::Where
+                    | SqlTokenKind::Join
+                    | SqlTokenKind::StraightJoin
+                    | SqlTokenKind::Into
+                    | SqlTokenKind::Set
+                    | SqlTokenKind::Union
+            ) || t.text.eq_ignore_ascii_case("GROUP")
+                || t.text.eq_ignore_ascii_case("ORDER")
+                || t.text.eq_ignore_ascii_case("LIMIT")
+                || t.text.eq_ignore_ascii_case("HAVING")
+        })
+    {
+        return true;
+    }
+    false
+}
+
 /// Returns `true` if `sql` looks like a genuine SQL DDL/DML statement (matching C# `NestedSqlParser.TryParseSql`).
 fn is_scalar_select_head(tok: Option<&SqlToken<'_>>) -> bool {
     let Some(t) = tok else {
@@ -323,6 +382,9 @@ pub fn looks_like_sql(raw: &str) -> bool {
     let tokens = tokenize_sql(&pre);
     let min_toks = if starts_with_select { 2 } else { 3 };
     if tokens.len() < min_toks {
+        return false;
+    }
+    if is_ui_or_natural_language(trimmed, &tokens) {
         return false;
     }
     let Some(first_stmt_tok) = tokens
@@ -437,7 +499,7 @@ pub fn looks_like_sql(raw: &str) -> bool {
 /// - dbt `{{ ref('model') }}` -> `model`, `{{ ref('pkg', 'model') }}` -> `pkg.model`
 /// - dbt `{{ source('schema', 'table') }}` -> `schema.table`
 pub fn preprocess_template_sql(sql: &str) -> std::borrow::Cow<'_, str> {
-    if !sql.contains("${") && !sql.contains("{{") {
+    if !sql.contains("${") && !sql.contains("{{") && !sql.contains('{') {
         return std::borrow::Cow::Borrowed(sql);
     }
     let mut out = String::with_capacity(sql.len());
@@ -470,6 +532,24 @@ pub fn preprocess_template_sql(sql: &str) -> std::borrow::Cow<'_, str> {
             if let Some(resolved) = resolve_dbt_template_expr(inner) {
                 out.push_str(&resolved);
                 i += 2 + rel_close + 2;
+                continue;
+            }
+        }
+        if bytes[i] == b'{'
+            && bytes.get(i + 1) != Some(&b'{')
+            && (out.ends_with('_') || out.ends_with('-'))
+            && let Some(rel_close) = sql[i + 1..].find('}')
+        {
+            let inner = &sql[i + 1..i + 1 + rel_close];
+            if !inner.is_empty()
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                if !out.ends_with('*') {
+                    out.push('*');
+                }
+                i += 1 + rel_close + 1;
                 continue;
             }
         }
@@ -887,10 +967,11 @@ fn is_sql_noise_table_name(lower: &str) -> bool {
 }
 
 pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
+    let trimmed = sql.trim();
     let pre = preprocess_template_sql(sql);
     let tokens = tokenize_sql(&pre);
     let len = tokens.len();
-    if len < 2 {
+    if len < 2 || is_ui_or_natural_language(trimmed, &tokens) {
         return Vec::new();
     }
 
@@ -913,11 +994,23 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
     };
 
     let mut push_op =
-        |db: Option<&str>, schema: Option<&str>, name: &str, rel_kind: RelationshipKind| {
+        |db: Option<&str>,
+         schema: Option<&str>,
+         name: &str,
+         rel_kind: RelationshipKind,
+         is_quoted: bool| {
             let lower = name.to_ascii_lowercase();
+            let is_system_schema = schema.is_some_and(|s| {
+                let sl = s.to_ascii_lowercase();
+                matches!(
+                    sl.as_str(),
+                    "information_schema" | "pg_catalog" | "pg_toast" | "performance_schema" | "sys"
+                )
+            });
             if name.len() <= 1
                 || name.starts_with('_')
-                || is_sql_noise_table_name(&lower)
+                || is_system_schema
+                || (!is_quoted && (name.ends_with('_') || is_sql_noise_table_name(&lower)))
                 || cte_names.contains(&lower)
                 || is_temp_table(name)
                 || is_unresolved_interp(name, false)
@@ -968,16 +1061,42 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     i += 1;
                     continue;
                 }
-                in_delete_stmt = true;
-                i += 1;
-                // `DELETE table_name` (without FROM)
-                if i < len
-                    && tokens[i].kind != SqlTokenKind::From
-                    && let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false)
-                {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo);
-                    i = next;
+                // Require SQL `DELETE ... FROM <tbl>` (allowing modifiers like `TOP (20)` or an alias)
+                // so English prose like `"Are you sure you want to delete the rate?"` never emits `WritesTo`.
+                let mut scan = i + 1;
+                let mut paren_depth = 0usize;
+                let mut has_from = false;
+                let mut steps = 0usize;
+                while scan < len && steps < 10 {
+                    match tokens[scan].kind {
+                        SqlTokenKind::LParen => paren_depth += 1,
+                        SqlTokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                        SqlTokenKind::From if paren_depth == 0 => {
+                            has_from = true;
+                            break;
+                        }
+                        SqlTokenKind::Semicolon
+                        | SqlTokenKind::Where
+                        | SqlTokenKind::Set
+                        | SqlTokenKind::Select
+                        | SqlTokenKind::Insert
+                        | SqlTokenKind::Update
+                        | SqlTokenKind::Create
+                        | SqlTokenKind::Alter
+                        | SqlTokenKind::Drop
+                            if paren_depth == 0 =>
+                        {
+                            break;
+                        }
+                        _ => {}
+                    }
+                    scan += 1;
+                    steps += 1;
                 }
+                if has_from {
+                    in_delete_stmt = true;
+                }
+                i += 1;
             }
             SqlTokenKind::From => {
                 let rel = if in_delete_stmt {
@@ -989,8 +1108,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 i += 1;
                 // Handle `FROM a [AS alias], b [AS alias]`
                 loop {
-                    if let Some((db, sch, tbl, mut next)) = read_table_name(&tokens, i, true) {
-                        push_op(db, sch, tbl, rel);
+                    if let Some((db, sch, tbl, mut next, quoted)) =
+                        read_table_name_quoted(&tokens, i, true)
+                    {
+                        push_op(db, sch, tbl, rel, quoted);
                         // Skip optional alias (`AS alias` or bare `alias`)
                         if next < len && tokens[next].kind == SqlTokenKind::As {
                             next += 1;
@@ -1016,8 +1137,9 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
             }
             SqlTokenKind::Join | SqlTokenKind::StraightJoin => {
                 i += 1;
-                if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, true) {
-                    push_op(db, sch, tbl, RelationshipKind::ReadsFrom);
+                if let Some((db, sch, tbl, next, quoted)) = read_table_name_quoted(&tokens, i, true)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::ReadsFrom, quoted);
                     i = next;
                 }
             }
@@ -1036,8 +1158,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 {
                     i += 1;
                 }
-                if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                if let Some((db, sch, tbl, next, quoted)) =
+                    read_table_name_quoted(&tokens, i, false)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
                     i = next;
                 }
             }
@@ -1060,8 +1184,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 {
                     i += 1;
                 }
-                if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                if let Some((db, sch, tbl, next, quoted)) =
+                    read_table_name_quoted(&tokens, i, false)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
                     i = next;
                 }
             }
@@ -1071,8 +1197,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 if i < len && tokens[i].kind == SqlTokenKind::Into {
                     i += 1;
                 }
-                if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                if let Some((db, sch, tbl, next, quoted)) =
+                    read_table_name_quoted(&tokens, i, false)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
                     i = next;
                 }
             }
@@ -1082,8 +1210,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 if i < len && tokens[i].kind == SqlTokenKind::Table {
                     i += 1;
                 }
-                if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                if let Some((db, sch, tbl, next, quoted)) =
+                    read_table_name_quoted(&tokens, i, false)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
                     i = next;
                 }
             }
@@ -1114,9 +1244,11 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 }
                 if i < len && matches!(tokens[i].kind, SqlTokenKind::Table | SqlTokenKind::View) {
                     i += 1;
-                    if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
+                    if let Some((db, sch, tbl, next, quoted)) =
+                        read_table_name_quoted(&tokens, i, false)
+                    {
                         if !is_temp_ddl {
-                            push_op(db, sch, tbl, ddl_rel);
+                            push_op(db, sch, tbl, ddl_rel, quoted);
                         }
                         i = next;
                     }
@@ -1138,8 +1270,10 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     }
                     if i < len && tokens[i].kind == SqlTokenKind::On {
                         i += 1;
-                        if let Some((db, sch, tbl, next)) = read_table_name(&tokens, i, false) {
-                            push_op(db, sch, tbl, RelationshipKind::WritesTo);
+                        if let Some((db, sch, tbl, next, quoted)) =
+                            read_table_name_quoted(&tokens, i, false)
+                        {
+                            push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
                             i = next;
                         }
                     }
@@ -1158,6 +1292,7 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                             sub_op.schema.as_deref(),
                             &sub_op.table_name,
                             sub_op.rel_kind,
+                            true,
                         );
                     }
                 }
@@ -1209,10 +1344,14 @@ pub fn extract_sql_called_procedures(sql: &str) -> Vec<String> {
                 }
             }
         }
-        if matches!(
-            tokens[i].kind,
-            SqlTokenKind::Exec | SqlTokenKind::Execute | SqlTokenKind::Call
-        ) {
+        let is_perform = tokens[i].kind == SqlTokenKind::Identifier
+            && tokens[i].text.eq_ignore_ascii_case("PERFORM");
+        if is_perform
+            || matches!(
+                tokens[i].kind,
+                SqlTokenKind::Exec | SqlTokenKind::Execute | SqlTokenKind::Call
+            )
+        {
             let is_execute = tokens[i].kind == SqlTokenKind::Execute;
             i += 1;
             if is_execute
@@ -1225,6 +1364,11 @@ pub fn extract_sql_called_procedures(sql: &str) -> Vec<String> {
                 i += 1;
             }
             if let Some((_db, _sch, proc_name, next)) = read_table_name(&tokens, i, false) {
+                // Reject plain-English hyphenated phrases like "Execute Read-Only ..."
+                if next < len && tokens[next].text == "-" {
+                    i = next;
+                    continue;
+                }
                 let clean = proc_name
                     .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'))
                     .rsplit('.')
@@ -1243,6 +1387,342 @@ pub fn extract_sql_called_procedures(sql: &str) -> Vec<String> {
     }
 
     out
+}
+
+/// Optional SQL schema + table name pair.
+pub type QualifiedTableKey = (Option<String>, String);
+
+/// Structural SQL DDL relationships extracted from `CREATE`/`ALTER` statements.
+#[derive(Debug, Default, Clone)]
+pub struct SqlDdlRelations {
+    /// Foreign-key edges `(source_table, target_table)` from `REFERENCES`.
+    pub fk_references: Vec<(QualifiedTableKey, QualifiedTableKey)>,
+    /// View / CTAS lineage `(view_or_target_table, source_table)` (`Table -[:READS_FROM]-> Table`).
+    pub view_reads: Vec<(QualifiedTableKey, QualifiedTableKey)>,
+    /// Trigger bindings `((schema, table_name), procedure_name)` (`Table -[:TRIGGERS]-> Procedure`).
+    pub table_triggers: Vec<(QualifiedTableKey, String)>,
+    /// Trigger names created via `CREATE TRIGGER <name>` (with `sub_kind = "trigger"`).
+    pub trigger_names: Vec<String>,
+    /// Stored procedure table accesses `(proc_name, schema, table_name, rel_kind)`.
+    pub proc_table_ops: Vec<(String, Option<String>, String, RelationshipKind)>,
+    /// Stored procedure -> procedure calls `(caller_proc, callee_proc)`.
+    pub proc_calls: Vec<(String, String)>,
+}
+
+/// Extracts DDL-level foreign-key references, view/CTAS reads, table triggers, and
+/// stored-procedure table/procedure relationships from raw SQL.
+pub fn extract_sql_ddl_relations(sql: &str) -> SqlDdlRelations {
+    let mut rels = SqlDdlRelations::default();
+    let tokens = tokenize_sql(sql);
+    let len = tokens.len();
+    let base_ptr = sql.as_ptr() as usize;
+    let slice_tokens = |from_idx: usize, to_excl: usize| -> Option<&str> {
+        if from_idx >= to_excl || to_excl > len {
+            return None;
+        }
+        let s = (tokens[from_idx].text.as_ptr() as usize).checked_sub(base_ptr)?;
+        let last = &tokens[to_excl - 1].text;
+        let e = (last.as_ptr() as usize).checked_sub(base_ptr)? + last.len();
+        (s <= e && e <= sql.len()).then(|| &sql[s..e])
+    };
+    let mut i = 0usize;
+
+    while i < len {
+        // Scan statement-by-statement (`;`-delimited) starting at `CREATE` or `ALTER`.
+        if !matches!(tokens[i].kind, SqlTokenKind::Create | SqlTokenKind::Alter) {
+            i += 1;
+            continue;
+        }
+        let stmt_start = i;
+        let is_create = tokens[i].kind == SqlTokenKind::Create;
+
+        let mut j = stmt_start + 1;
+        let mut is_temp = false;
+        while j < len
+            && matches!(
+                tokens[j].kind,
+                SqlTokenKind::Or
+                    | SqlTokenKind::Replace
+                    | SqlTokenKind::Temporary
+                    | SqlTokenKind::Temp
+                    | SqlTokenKind::External
+                    | SqlTokenKind::Materialized
+            )
+        {
+            if matches!(tokens[j].kind, SqlTokenKind::Temporary | SqlTokenKind::Temp) {
+                is_temp = true;
+            }
+            j += 1;
+        }
+
+        let is_block_routine = is_create
+            && j < len
+            && matches!(
+                tokens[j].kind,
+                SqlTokenKind::Procedure
+                    | SqlTokenKind::Proc
+                    | SqlTokenKind::Function
+                    | SqlTokenKind::Trigger
+            );
+        let mut stmt_end = i + 1;
+        let mut block_depth: usize = 0;
+        while stmt_end < len {
+            let tk = &tokens[stmt_end];
+            if tk.kind == SqlTokenKind::Semicolon {
+                if block_depth == 0 {
+                    break;
+                }
+            } else if is_block_routine && tk.kind == SqlTokenKind::Identifier {
+                if tk.text.eq_ignore_ascii_case("BEGIN") {
+                    let is_tx = stmt_end + 1 < len
+                        && tokens[stmt_end + 1].kind == SqlTokenKind::Identifier
+                        && (tokens[stmt_end + 1].text.eq_ignore_ascii_case("TRAN")
+                            || tokens[stmt_end + 1].text.eq_ignore_ascii_case("TRANSACTION")
+                            || tokens[stmt_end + 1].text.eq_ignore_ascii_case("WORK"));
+                    if !is_tx {
+                        block_depth += 1;
+                    }
+                } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("CASE") {
+                    block_depth += 1;
+                } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("END") {
+                    let next_tk = tokens.get(stmt_end + 1);
+                    let closes_untracked_ctrl = next_tk.is_some_and(|n| {
+                        n.kind == SqlTokenKind::If
+                            || n.text.eq_ignore_ascii_case("IF")
+                            || n.text.eq_ignore_ascii_case("LOOP")
+                            || n.text.eq_ignore_ascii_case("WHILE")
+                            || n.text.eq_ignore_ascii_case("REPEAT")
+                            || n.text.eq_ignore_ascii_case("FOR")
+                            || n.text.eq_ignore_ascii_case("FOREACH")
+                    });
+                    if closes_untracked_ctrl {
+                        stmt_end += 1;
+                    } else if next_tk.is_some_and(|n| n.text.eq_ignore_ascii_case("CASE")) {
+                        block_depth -= 1;
+                        stmt_end += 1;
+                    } else {
+                        block_depth -= 1;
+                    }
+                }
+            }
+            stmt_end += 1;
+        }
+
+        if j < stmt_end && !is_temp {
+            match tokens[j].kind {
+                SqlTokenKind::Table => {
+                    j += 1;
+                    if let Some((_db, sch, tbl, mut k)) = read_table_name(&tokens[..stmt_end], j, false) {
+                        let src_key = (sch.map(str::to_owned), tbl.to_owned());
+                        // Scan for `REFERENCES <target>` and `AS SELECT ...` (CTAS).
+                        while k < stmt_end {
+                            if tokens[k].text.eq_ignore_ascii_case("REFERENCES") {
+                                k += 1;
+                                if let Some((_tdb, tsch, ttbl, next)) =
+                                    read_table_name(&tokens[..stmt_end], k, false)
+                                {
+                                    if !ttbl.eq_ignore_ascii_case(&src_key.1) {
+                                        rels.fk_references.push((
+                                            src_key.clone(),
+                                            (tsch.map(str::to_owned), ttbl.to_owned()),
+                                        ));
+                                    }
+                                    k = next;
+                                    continue;
+                                }
+                            } else if is_create
+                                && tokens[k].kind == SqlTokenKind::As
+                                && k + 1 < stmt_end
+                                && matches!(
+                                    tokens[k + 1].kind,
+                                    SqlTokenKind::Select | SqlTokenKind::With | SqlTokenKind::LParen
+                                )
+                            {
+                                if let Some(body) = slice_tokens(k + 1, stmt_end) {
+                                    for op in extract_sql_table_ops(body) {
+                                        if op.rel_kind == RelationshipKind::ReadsFrom
+                                            && !op.table_name.eq_ignore_ascii_case(&src_key.1)
+                                        {
+                                            rels.view_reads
+                                                .push((src_key.clone(), (op.schema, op.table_name)));
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                            k += 1;
+                        }
+                    }
+                }
+                SqlTokenKind::View if is_create => {
+                    j += 1;
+                    if let Some((_db, sch, view_tbl, mut k)) =
+                        read_table_name(&tokens[..stmt_end], j, false)
+                    {
+                        let view_key = (sch.map(str::to_owned), view_tbl.to_owned());
+                        while k < stmt_end && tokens[k].kind != SqlTokenKind::As {
+                            k += 1;
+                        }
+                        if let Some(body) = slice_tokens(k + 1, stmt_end) {
+                            for op in extract_sql_table_ops(body) {
+                                if op.rel_kind == RelationshipKind::ReadsFrom
+                                    && !op.table_name.eq_ignore_ascii_case(&view_key.1)
+                                {
+                                    rels.view_reads
+                                        .push((view_key.clone(), (op.schema, op.table_name)));
+                                }
+                            }
+                        }
+                    }
+                }
+                SqlTokenKind::Trigger if is_create => {
+                    j += 1;
+                    let mut trigger_name: Option<String> = None;
+                    let mut k = j;
+                    if let Some((_db, _sch, tname, next)) =
+                        read_table_name(&tokens[..stmt_end], j, false)
+                    {
+                        let clean = tname
+                            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'))
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(tname)
+                            .trim();
+                        if !clean.is_empty() {
+                            rels.trigger_names.push(clean.to_owned());
+                            trigger_name = Some(clean.to_owned());
+                        }
+                        k = next;
+                    }
+                    let mut target_tbl: Option<(Option<String>, String)> = None;
+                    let mut has_exec = false;
+                    let mut body_start_idx: Option<usize> = None;
+                    while k < stmt_end {
+                        if tokens[k].kind == SqlTokenKind::On && target_tbl.is_none() {
+                            if let Some((_db, sch, tbl, next)) =
+                                read_table_name(&tokens[..stmt_end], k + 1, false)
+                            {
+                                target_tbl = Some((sch.map(str::to_owned), tbl.to_owned()));
+                                k = next;
+                                continue;
+                            }
+                        } else if target_tbl.is_some()
+                            && body_start_idx.is_none()
+                            && (tokens[k].kind == SqlTokenKind::As
+                                || tokens[k].text.eq_ignore_ascii_case("BEGIN"))
+                        {
+                            body_start_idx = Some(k + 1);
+                        } else if matches!(
+                            tokens[k].kind,
+                            SqlTokenKind::Execute | SqlTokenKind::Exec | SqlTokenKind::Call
+                        ) {
+                            has_exec = true;
+                            let mut p = k + 1;
+                            if p < stmt_end
+                                && matches!(
+                                    tokens[p].kind,
+                                    SqlTokenKind::Procedure | SqlTokenKind::Proc | SqlTokenKind::Function
+                                )
+                            {
+                                p += 1;
+                            }
+                            if let Some((_db, _sch, pname, next)) =
+                                read_table_name(&tokens[..stmt_end], p, false)
+                            {
+                                let clean = pname
+                                    .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'))
+                                    .rsplit('.')
+                                    .next()
+                                    .unwrap_or(pname)
+                                    .trim();
+                                if !clean.is_empty() {
+                                    if let Some(ref tbl_key) = target_tbl {
+                                        rels.table_triggers
+                                            .push((tbl_key.clone(), clean.to_owned()));
+                                    }
+                                    if let Some(ref trig) = trigger_name
+                                        && !trig.eq_ignore_ascii_case(clean)
+                                    {
+                                        rels.proc_calls.push((trig.clone(), clean.to_owned()));
+                                    }
+                                }
+                                k = next;
+                                continue;
+                            }
+                        }
+                        k += 1;
+                    }
+                    if !has_exec
+                        && let (Some(trig), Some(tbl_key)) = (trigger_name, target_tbl)
+                    {
+                        rels.table_triggers.push((tbl_key, trig.clone()));
+                        if let Some(bs) = body_start_idx
+                            && let Some(body) = slice_tokens(bs, stmt_end)
+                        {
+                            for op in extract_sql_table_ops(body) {
+                                if matches!(
+                                    op.rel_kind,
+                                    RelationshipKind::ReadsFrom | RelationshipKind::WritesTo
+                                ) {
+                                    rels.proc_table_ops.push((
+                                        trig.clone(),
+                                        op.schema,
+                                        op.table_name,
+                                        op.rel_kind,
+                                    ));
+                                }
+                            }
+                            for called in extract_sql_called_procedures(body) {
+                                if !called.eq_ignore_ascii_case(&trig) {
+                                    rels.proc_calls.push((trig.clone(), called));
+                                }
+                            }
+                        }
+                    }
+                }
+                SqlTokenKind::Procedure | SqlTokenKind::Proc | SqlTokenKind::Function if is_create => {
+                    j += 1;
+                    if let Some((_db, _sch, pname, k)) =
+                        read_table_name(&tokens[..stmt_end], j, false)
+                    {
+                        let proc_clean = pname
+                            .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'))
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(pname)
+                            .trim();
+                        if !proc_clean.is_empty()
+                            && let Some(body) = slice_tokens(k, stmt_end)
+                        {
+                            for op in extract_sql_table_ops(body) {
+                                if matches!(
+                                    op.rel_kind,
+                                    RelationshipKind::ReadsFrom | RelationshipKind::WritesTo
+                                ) {
+                                    rels.proc_table_ops.push((
+                                        proc_clean.to_owned(),
+                                        op.schema,
+                                        op.table_name,
+                                        op.rel_kind,
+                                    ));
+                                }
+                            }
+                            for called in extract_sql_called_procedures(body) {
+                                if !called.eq_ignore_ascii_case(proc_clean) {
+                                    rels.proc_calls.push((proc_clean.to_owned(), called));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        i = stmt_end.saturating_add(1);
+    }
+
+    rels
 }
 
 const BQ_DIALECT_MARKERS: &[&str] = &[

@@ -123,6 +123,8 @@ pub fn classify_call_literal_role_generic(
     if QUERY_BUILDER_WORDS
         .iter()
         .any(|w| has_word_token(&lower_callee, w))
+        || short_callee.starts_with("query")
+        || short_callee.starts_with("execute")
     {
         return CallLiteralRole::QueryBuilder;
     }
@@ -921,11 +923,21 @@ pub fn emit_external_service_call(
 ) -> Option<String> {
     let target = crate::uri::parse_service_target(service_name, url)?;
     let eid = crate::ids::external_service_id(target.scheme, target.host);
+    let target_prop = if url.trim().is_empty() {
+        target.display_name
+    } else {
+        url.trim()
+    };
+    let scheme_lower = target.scheme.to_ascii_lowercase();
     let mut node = ExtractedNode::new(&eid, NodeKind::ExternalService, target.display_name)
         .with_path(rel_path)
         .with_file_path(rel_path)
-        .with_prop("scheme", json!(target.scheme.to_ascii_lowercase()))
+        .with_prop("target", json!(target_prop))
+        .with_prop("scheme", json!(scheme_lower))
         .with_prop("host", json!(target.host));
+    if matches!(scheme_lower.as_str(), "dubbo" | "tri" | "grpc" | "ws" | "wss") {
+        node = node.with_prop("protocol", json!(scheme_lower));
+    }
     if let Some(port) = target.port {
         node = node.with_prop("port", json!(port));
     }

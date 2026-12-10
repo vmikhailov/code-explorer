@@ -172,20 +172,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             name: "Strawberry & Graphene GraphQL Decorators",
             supported_patterns: &["strawberry*", "graphene*"],
             is_built_in: false,
-            decorator_rules: &[DecoratorRule {
-                names: &["field", "mutation", "subscription", "strawberry.field", "strawberry.mutation", "strawberry.subscription"],
-                is_type_level: false,
-                action: DecoratorAction::TypedEndpoint {
-                    http_method: "GRAPHQL",
-                    protocol: "GraphQL",
-                    framework: "python-graphql",
-                    arg_names: &["name"],
-                    join_with_class_prefix: false,
-                    fallback_to_target_name: true,
-                    leading_slash_for_fallback: false,
-                },
-                require_import: true,
-            }],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {

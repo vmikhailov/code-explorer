@@ -234,6 +234,14 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
+            base_type_rules: &[BaseTypeRule {
+                base_names: &["IIntegrationEventHandler"],
+                target: BaseTypeTarget::ConsumesTopic {
+                    broker: "eventbus",
+                    use_type_name_if_no_generic: false,
+                },
+                require_import: false,
+            }],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -258,6 +266,14 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
+            base_type_rules: &[BaseTypeRule {
+                base_names: &["IMessageHandler"],
+                target: BaseTypeTarget::ConsumesTopic {
+                    broker: "kafka",
+                    use_type_name_if_no_generic: false,
+                },
+                require_import: false,
+            }],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -475,6 +491,17 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
+            base_type_rules: &[BaseTypeRule {
+                base_names: &["Grain"],
+                target: BaseTypeTarget::RpcService {
+                    strip_suffix: "",
+                    verb: "RPC",
+                    framework: "orleans",
+                    emit_method_endpoints: false,
+                    suffix_match: false,
+                },
+                require_import: false,
+            }],
             ..DeclarativeExtension::EMPTY
         },
         // =====================================================================
@@ -503,7 +530,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     "SendAsync",
                 ],
                 subscribe_methods: &["CreateProcessor", "CreateReceiver"],
-                receiver_hints: &["servicebus", "eventhub", "sender", "processor", "queue"],
+                receiver_hints: &["servicebus", "sb", "eventhub", "sender", "processor", "queue"],
                 topic_arg_index: 0,
                 static_topic: Some("azure-servicebus"),
             }],

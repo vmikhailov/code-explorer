@@ -93,9 +93,9 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             }],
             messaging_rules: &[MessagingRule {
                 broker: "sqs",
-                publish_methods: &["send_message", "send_message_batch", "put_events", "put_record"],
-                subscribe_methods: &["receive_message"],
-                receiver_hints: &["sqs", "sns", "kinesis", "eventbridge", "client"],
+                publish_methods: &["put_events", "put_record"],
+                subscribe_methods: &[],
+                receiver_hints: &["kinesis", "eventbridge"],
                 topic_arg_index: 0,
                 static_topic: Some("aws-queue"),
             }],

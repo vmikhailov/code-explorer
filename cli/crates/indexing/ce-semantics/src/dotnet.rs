@@ -1,6 +1,7 @@
 //! `.NET` platform semantics bundle (`ce-semantics/src/dotnet/` — zero `tree-sitter`).
 
 pub mod configs;
+pub mod enhancements;
 pub mod hooks;
 pub mod libraries;
 pub mod profiles;

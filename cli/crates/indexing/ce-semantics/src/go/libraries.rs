@@ -73,6 +73,14 @@ pub fn apply_go_special_semantics(
     let has_sarama =
         ctx.matches_any_pattern(&["github.com/IBM/sarama*", "github.com/Shopify/sarama*"]);
     let has_go_zero = ctx.matches_any_pattern(&["github.com/zeromicro/go-zero*"]);
+    let has_sqlx = ctx.matches_any_pattern(&["github.com/jmoiron/sqlx*"]);
+    let has_watermill = ctx.matches_any_pattern(&["github.com/ThreeDotsLabs/watermill*"]);
+    let has_gcp_pubsub = ctx.matches_any_pattern(&["cloud.google.com/go/pubsub*"]);
+    let has_aws = ctx.matches_any_pattern(&[
+        "github.com/aws/aws-sdk-go*",
+        "github.com/aws/aws-sdk-go-v2*",
+    ]);
+    let has_prometheus = ctx.matches_any_pattern(&["github.com/prometheus/client_golang*"]);
 
     for call in calls {
         if has_grpc {
@@ -145,13 +153,14 @@ pub fn apply_go_special_semantics(
         }
 
         if has_graphql && matches!(call.method, "NewDefaultServer" | "New" | "MustParseSchema") {
-            let ep_id = ids::endpoint_id(ctx.project_name, "GRAPHQL", "/graphql");
+            let ep_id = ids::endpoint_id(ctx.project_name, "QUERY", "/graphql");
             pf.add_node(
                 ExtractedNode::new(&ep_id, NodeKind::Endpoint, "GRAPHQL /graphql")
                     .with_path(ctx.file_path)
                     .with_file_path(ctx.file_path)
                     .with_language("go")
-                    .with_prop("protocol", json!("GraphQL"))
+                    .with_prop("protocol", json!("GRAPHQL"))
+                    .with_prop("http_method", json!("QUERY"))
                     .with_prop("route", json!("/graphql"))
                     .with_prop("line", json!(call.line)),
             );
@@ -169,7 +178,8 @@ pub fn apply_go_special_semantics(
                     .with_path(ctx.file_path)
                     .with_file_path(ctx.file_path)
                     .with_language("go")
-                    .with_prop("protocol", json!("WebSocket"))
+                    .with_prop("protocol", json!("WEBSOCKET"))
+                    .with_prop("http_method", json!("WS"))
                     .with_prop("route", json!("/ws"))
                     .with_prop("line", json!(call.line)),
             );
@@ -182,12 +192,15 @@ pub fn apply_go_special_semantics(
 
         if has_go_zero {
             if matches!(call.method, "AddRoutes" | "AddRoute") {
-                let ep_id = ids::endpoint_id(ctx.project_name, "REST", "/go-zero/routes");
+                let ep_id = ids::endpoint_id(ctx.project_name, "ANY", "/go-zero/routes");
                 pf.add_node(
-                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, "REST /go-zero/routes")
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, "ANY /go-zero/routes")
                         .with_path(ctx.file_path)
                         .with_file_path(ctx.file_path)
                         .with_language("go")
+                        .with_prop("protocol", json!("REST"))
+                        .with_prop("http_method", json!("ANY"))
+                        .with_prop("route", json!("/go-zero/routes"))
                         .with_prop("framework", json!("go-zero"))
                         .with_prop("line", json!(call.line)),
                 );
@@ -199,13 +212,15 @@ pub fn apply_go_special_semantics(
             } else if call.method == "MustNewServer"
                 && call.receiver.to_ascii_lowercase().contains("zrpc")
             {
-                let ep_id = ids::endpoint_id(ctx.project_name, "GRPC", "/zrpc");
+                let ep_id = ids::endpoint_id(ctx.project_name, "RPC", "/zrpc");
                 pf.add_node(
                     ExtractedNode::new(&ep_id, NodeKind::Endpoint, "GRPC /zrpc")
                         .with_path(ctx.file_path)
                         .with_file_path(ctx.file_path)
                         .with_language("go")
-                        .with_prop("protocol", json!("gRPC"))
+                        .with_prop("protocol", json!("GRPC"))
+                        .with_prop("http_method", json!("RPC"))
+                        .with_prop("route", json!("/zrpc"))
                         .with_prop("framework", json!("go-zero"))
                         .with_prop("line", json!(call.line)),
                 );
@@ -213,6 +228,126 @@ pub fn apply_go_special_semantics(
                     &call.enclosing_id,
                     &ep_id,
                     RelationshipKind::Exposes,
+                ));
+            } else if call.method == "MustNewClient"
+                && call.receiver.to_ascii_lowercase().contains("zrpc")
+            {
+                emit_external_service_call(
+                    pf,
+                    ctx.file_path,
+                    &call.enclosing_id,
+                    "zrpc:client",
+                    "RPC",
+                    "grpc://zrpc",
+                    call.line,
+                );
+            }
+        }
+
+        if has_sqlx {
+            for arg in &call.args {
+                if let Some(sql) = arg.string_value.as_deref()
+                    && crate::sql::looks_like_sql(sql)
+                {
+                    for op in crate::sql::extract_sql_table_ops(sql) {
+                        pf.add_unresolved(
+                            UnresolvedRef::new(
+                                &call.enclosing_id,
+                                &op.table_name,
+                                RelationshipKind::DependsOn,
+                            )
+                            .with_line(call.line),
+                        );
+                    }
+                }
+            }
+        }
+
+        if has_watermill {
+            if call.method == "AddHandler" {
+                if let Some(sub_topic) = call
+                    .args
+                    .get(1)
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty())
+                {
+                    let tid = ids::topic_id("watermill", sub_topic);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, sub_topic)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!("watermill")),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::SubscribesTo,
+                    ));
+                }
+                if let Some(pub_topic) = call
+                    .args
+                    .get(3)
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty())
+                {
+                    let tid = ids::topic_id("watermill", pub_topic);
+                    pf.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, pub_topic)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("broker", json!("watermill")),
+                    );
+                    pf.add_edge(ExtractedEdge::new(
+                        &call.enclosing_id,
+                        &tid,
+                        RelationshipKind::PublishesTo,
+                    ));
+                }
+            } else if matches!(
+                call.method,
+                "AddNoPublisherHandler" | "AddConsumerHandler"
+            ) && let Some(sub_topic) = call
+                .args
+                .get(1)
+                .and_then(|a| a.string_value.as_deref())
+                .filter(|s| !s.is_empty())
+            {
+                let tid = ids::topic_id("watermill", sub_topic);
+                pf.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, sub_topic)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", json!("watermill")),
+                );
+                pf.add_edge(ExtractedEdge::new(
+                    &call.enclosing_id,
+                    &tid,
+                    RelationshipKind::SubscribesTo,
+                ));
+            } else if call.method == "Subscribe"
+                && call
+                    .args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+                && let Some(sub_topic) = call
+                    .args
+                    .get(1)
+                    .and_then(|a| a.string_value.as_deref())
+                    .filter(|s| !s.is_empty())
+            {
+                let tid = ids::topic_id("watermill", sub_topic);
+                pf.add_node(
+                    ExtractedNode::new(&tid, NodeKind::Topic, sub_topic)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("broker", json!("watermill")),
+                );
+                pf.add_edge(ExtractedEdge::new(
+                    &call.enclosing_id,
+                    &tid,
+                    RelationshipKind::SubscribesTo,
                 ));
             }
         }
@@ -298,11 +433,90 @@ pub fn apply_go_special_semantics(
             ));
         }
 
-        apply_go_pubsub_builtin_rules(call, ctx.file_path, pf);
+        apply_go_pubsub_builtin_rules(call, ctx.file_path, has_gcp_pubsub, pf);
+
+        if has_aws
+            && matches!(
+                call.method,
+                "PutObject" | "GetObject" | "DeleteObject" | "ListObjectsV2" | "HeadObject" | "CopyObject"
+            )
+            && (ctx.imports.iter().any(|i| i.contains("/service/s3"))
+                || call.receiver.to_ascii_lowercase().contains("s3")
+                || call.receiver.to_ascii_lowercase().contains("client")
+                || call.receiver.to_ascii_lowercase().contains("storage")
+                || call.receiver.to_ascii_lowercase().contains("svc"))
+        {
+            let db_id = ids::database_id("S3", "aws:s3");
+            if !pf.nodes.iter().any(|n| n.id == db_id) {
+                pf.add_node(
+                    ExtractedNode::new(&db_id, NodeKind::Database, "aws:s3")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_prop("engine", json!("S3")),
+                );
+            }
+            pf.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &db_id,
+                RelationshipKind::UsesDb,
+            ));
+            pf.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &db_id,
+                RelationshipKind::DependsOn,
+            ));
+        }
+
+        if has_prometheus
+            && call.receiver.rsplit('.').next() == Some("promhttp")
+            && matches!(call.method, "Handler" | "HandlerFor")
+        {
+            let ep_id = ids::endpoint_id(ctx.project_name, "GET", "/metrics");
+            if !pf.nodes.iter().any(|n| n.id == ep_id) {
+                pf.add_node(
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, "GET:/metrics")
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("go")
+                        .with_prop("protocol", json!("REST"))
+                        .with_prop("http_method", json!("GET"))
+                        .with_prop("route", json!("/metrics"))
+                        .with_prop("framework", json!("prometheus"))
+                        .with_prop("line", json!(call.line)),
+                );
+            }
+            pf.add_edge(ExtractedEdge::new(
+                &call.enclosing_id,
+                &ep_id,
+                RelationshipKind::Exposes,
+            ));
+        }
     }
 }
 
-fn apply_go_pubsub_builtin_rules(call: &CallSite<'_>, file_path: &str, pf: &mut ParsedFile) {
+fn apply_go_pubsub_builtin_rules(
+    call: &CallSite<'_>,
+    file_path: &str,
+    has_gcp_pubsub: bool,
+    pf: &mut ParsedFile,
+) {
+    if has_gcp_pubsub && call.method == "CreateSubscription" {
+        if let Some(sub_name) = call
+            .args
+            .get(1)
+            .and_then(|a| a.string_value.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            emit_go_gcp_topic(
+                pf,
+                file_path,
+                &call.enclosing_id,
+                sub_name,
+                RelationshipKind::SubscribesTo,
+            );
+        }
+        return;
+    }
     if call.method.eq_ignore_ascii_case("getEnv")
         || (call.receiver == "os" && call.method == "Getenv")
     {
