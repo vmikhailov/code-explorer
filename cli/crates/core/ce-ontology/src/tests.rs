@@ -28,7 +28,7 @@ fn node_kind_round_trip_all_ids_and_labels() {
             kind.label()
         );
         assert_eq!(
-            encode_node_kind_label(kind.label()).unwrap(),
+            encode_node_kind_label(kind.label()).expect("encode label"),
             id,
             "encode_node_kind_label failed for {}",
             kind.label()
@@ -203,19 +203,20 @@ fn abstract_label_expansion_matches_csharp_codec() {
     );
 
     assert_eq!(
-        build_single_label_filter_sql("n.kind", "Function").unwrap(),
+        build_single_label_filter_sql("n.kind", "Function").expect("Function filter"),
         "n.kind = 15"
     );
     assert_eq!(
-        build_single_label_filter_sql("n.kind", "Workload").unwrap(),
+        build_single_label_filter_sql("n.kind", "Workload").expect("Workload filter"),
         "n.kind IN (1, 2, 3, 4)"
     );
     assert_eq!(
-        build_single_label_filter_sql("n.kind", "Module").unwrap(),
+        build_single_label_filter_sql("n.kind", "Module").expect("Module filter"),
         "n.kind IN (1, 2, 3, 4, 5, 6, 24, 25)"
     );
     assert_eq!(
-        build_labels_filter_sql("n.kind", &["Workload", "Service", "Project"]).unwrap(),
+        build_labels_filter_sql("n.kind", &["Workload", "Service", "Project"])
+            .expect("multi-label filter"),
         "n.kind IN (1, 2, 3, 4, 10)"
     );
 }

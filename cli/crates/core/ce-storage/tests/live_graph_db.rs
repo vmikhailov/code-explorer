@@ -24,7 +24,7 @@ fn in_memory_v7_schema_and_cypher_roundtrip() {
     // Reject write Cypher queries.
     let err = store
         .execute_cypher("CREATE (n:Type {name: 'Evil'})", &BTreeMap::new())
-        .unwrap_err();
+        .expect_err("CREATE must be rejected");
     assert!(matches!(err, StorageError::ReadOnlyViolation(_)));
 }
 
@@ -136,7 +136,7 @@ fn live_graph_db_taxonomy_cypher_and_symbol_search() {
     // 7. Read-only safety check.
     let write_err = store
         .execute_cypher("MATCH (n:Project) DELETE n", &BTreeMap::new())
-        .unwrap_err();
+        .expect_err("DELETE must be rejected");
     assert!(matches!(write_err, StorageError::ReadOnlyViolation(_)));
 }
 

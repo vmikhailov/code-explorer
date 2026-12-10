@@ -755,8 +755,10 @@ fn test_varlen_match_where_anchor_and_pattern_expr_varlen_execution() {
 
     // 2. Unanchored varlen + variable-length PatternExpression in WHERE (e.g. SIG-P-I-001):
     //    must emit a correlated recursive CTE inside EXISTS(...) and respect min/max hops.
-    let mut cfg = SchemaConfig::default();
-    cfg.allow_unanchored_varlen = true;
+    let cfg = SchemaConfig {
+        allow_unanchored_varlen: true,
+        ..SchemaConfig::default()
+    };
 
     let sig_i001 = r#"
         MATCH (p1:Package)-[:DEPENDS_ON*1..3]->(p2:Package)

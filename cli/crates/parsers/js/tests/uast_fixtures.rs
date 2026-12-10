@@ -204,9 +204,13 @@ fn package_json_pnpm_tsconfig_and_wrangler_emit_manifest_uast() {
         if let Some(n) = pa.get(id) {
             match &n.payload {
                 NodePayload::ProjectDeclaration {
-                    name, role_hint, ..
+                    name,
+                    package_name,
+                    role_hint,
+                    ..
                 } => {
-                    assert_eq!(pa.slice_trimmed(*name, pkg_src), "@acme/web");
+                    assert_eq!(pa.slice_trimmed(*name, pkg_src), "web");
+                    assert_eq!(pa.slice_trimmed(*package_name, pkg_src), "@acme/web");
                     assert_eq!(*role_hint, ProjectRoleHint::Frontend);
                     found_proj = true;
                 }

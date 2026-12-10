@@ -1,7 +1,7 @@
 //! Pure in-memory UAST fixture tests for `ce-parser-common` (zero `std::fs`).
 
 use ce_parser_common::{
-    CommonPlatform, FILE_PARSER_IDS, graphql, make, prisma, proto, shell, thrift,
+    CommonPlatform, FILE_PARSER_IDS, dotenv, graphql, make, prisma, proto, shell, thrift,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::NodePayload;
@@ -16,7 +16,47 @@ fn common_platform_registers_all_file_parser_ids() {
             "missing parser registration for {id}"
         );
     }
-    assert_eq!(FILE_PARSER_IDS.len(), 12);
+    assert!(FILE_PARSER_IDS.contains(&dotenv::ID));
+    assert_eq!(FILE_PARSER_IDS.len(), 13);
+}
+
+#[test]
+fn dotenv_uast_extracts_key_values() {
+    let src = r#"
+# Database config
+DATABASE_URL=postgres://localhost:5432/app
+export API_KEY="secret-value"
+"#;
+    let ctx = ParseContext::new(".env.local", src);
+    let (arena, root) = dotenv::DotEnvParser.parse_to_uast(&ctx).expect("dotenv parse");
+    assert_eq!(arena.root, Some(root));
+    let kvs: Vec<(&str, &str)> = match &arena.get(root).expect("root").payload {
+        NodePayload::Document { children } => arena
+            .children_of(*children)
+            .iter()
+            .filter_map(|&id| match &arena.get(id)?.payload {
+                NodePayload::KeyValueExpression { key, value } => {
+                    let k = arena.slice_trimmed(*key, src);
+                    let v = value.and_then(|vid| match &arena.get(vid)?.payload {
+                        NodePayload::LiteralExpression { value, .. } => {
+                            Some(arena.slice_trimmed(*value, src))
+                        }
+                        _ => None,
+                    })?;
+                    Some((k, v))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => panic!("expected Document"),
+    };
+    assert_eq!(
+        kvs,
+        vec![
+            ("DATABASE_URL", "postgres://localhost:5432/app"),
+            ("API_KEY", "\"secret-value\""),
+        ]
+    );
 }
 
 #[test]
