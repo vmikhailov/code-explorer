@@ -90,56 +90,76 @@ impl ProjectParser for CsprojParser {
         let mut entries = Vec::new();
 
         let mut sdk_val: Option<&str> = None;
+        let mut sdk_is_web = false;
+        let mut sdk_is_test = false;
+        let mut is_aspire_apphost = false;
+        let mut has_aspnet_pkg = false;
         let mut output_type: Option<&str> = None;
         let mut assembly_name: Option<&str> = None;
         let mut is_test_prop = false;
         let mut has_test_pkg = false;
+        let mut is_app_ui = false;
         let mut pending_pkg: Option<(SourceSlice, TextSpan)> = None;
         let mut pending_ivt_attr = false;
+        let mut in_comment = false;
 
         let mut line_start = 0usize;
         let mut line_idx = 0u32;
         for raw_line in source.split_inclusive('\n') {
-            parse_msbuild_line(
-                source,
-                raw_line,
-                line_start,
-                line_idx,
-                &mut arena,
-                &mut deps,
-                &mut proj_refs,
-                &mut props,
-                &mut entries,
-                &mut sdk_val,
-                &mut output_type,
-                &mut assembly_name,
-                &mut is_test_prop,
-                &mut has_test_pkg,
-                &mut pending_pkg,
-                &mut pending_ivt_attr,
-            );
+            for_each_xml_chunk(raw_line, &mut in_comment, |chunk_off, chunk| {
+                parse_msbuild_line(
+                    source,
+                    chunk,
+                    line_start + chunk_off,
+                    line_idx,
+                    &mut arena,
+                    &mut deps,
+                    &mut proj_refs,
+                    &mut props,
+                    &mut entries,
+                    &mut sdk_val,
+                    &mut sdk_is_web,
+                    &mut sdk_is_test,
+                    &mut is_aspire_apphost,
+                    &mut has_aspnet_pkg,
+                    &mut output_type,
+                    &mut assembly_name,
+                    &mut is_test_prop,
+                    &mut has_test_pkg,
+                    &mut is_app_ui,
+                    &mut pending_pkg,
+                    &mut pending_ivt_attr,
+                );
+            });
             line_start += raw_line.len();
             line_idx += 1;
         }
         if line_start < source.len() {
-            parse_msbuild_line(
-                source,
-                &source[line_start..],
-                line_start,
-                line_idx,
-                &mut arena,
-                &mut deps,
-                &mut proj_refs,
-                &mut props,
-                &mut entries,
-                &mut sdk_val,
-                &mut output_type,
-                &mut assembly_name,
-                &mut is_test_prop,
-                &mut has_test_pkg,
-                &mut pending_pkg,
-                &mut pending_ivt_attr,
-            );
+            for_each_xml_chunk(&source[line_start..], &mut in_comment, |chunk_off, chunk| {
+                parse_msbuild_line(
+                    source,
+                    chunk,
+                    line_start + chunk_off,
+                    line_idx,
+                    &mut arena,
+                    &mut deps,
+                    &mut proj_refs,
+                    &mut props,
+                    &mut entries,
+                    &mut sdk_val,
+                    &mut sdk_is_web,
+                    &mut sdk_is_test,
+                    &mut is_aspire_apphost,
+                    &mut has_aspnet_pkg,
+                    &mut output_type,
+                    &mut assembly_name,
+                    &mut is_test_prop,
+                    &mut has_test_pkg,
+                    &mut is_app_ui,
+                    &mut pending_pkg,
+                    &mut pending_ivt_attr,
+                );
+            });
         }
         if let Some((p_slice, p_sp)) = pending_pkg.take() {
             deps.push(arena.alloc(
@@ -153,9 +173,6 @@ impl ProjectParser for CsprojParser {
             ));
         }
 
-        let eco = arena.intern_str("dotnet");
-        let dep_range = arena.push_children(&deps);
-        let prop_range = arena.push_children(&props);
         let doc_span = TextSpan {
             start_byte: 0,
             end_byte: source.len() as u32,
@@ -164,6 +181,24 @@ impl ProjectParser for CsprojParser {
             end_line: source.lines().count().saturating_sub(1) as u32,
             end_col: 0,
         };
+
+        // Implicit MSBuild Web SDK framework reference (`Microsoft.AspNetCore.App`).
+        if !is_build_props && !is_pkg_props && sdk_is_web && !has_aspnet_pkg {
+            let aspnet_name = arena.intern_str("Microsoft.AspNetCore.App");
+            deps.push(arena.alloc(
+                doc_span,
+                NodePayload::PackageDependency {
+                    name: aspnet_name,
+                    version: SourceSlice::EMPTY,
+                    scope: DependencyScope::Runtime,
+                    is_workspace_inherited: false,
+                },
+            ));
+        }
+
+        let eco = arena.intern_str("dotnet");
+        let dep_range = arena.push_children(&deps);
+        let prop_range = arena.push_children(&props);
 
         let root_child = if is_build_props || is_pkg_props {
             let kind = if is_pkg_props {
@@ -196,11 +231,18 @@ impl ProjectParser for CsprojParser {
             let low_name = proj_name.to_ascii_lowercase();
             let is_test = is_test_prop
                 || has_test_pkg
+                || sdk_is_test
                 || low_name.ends_with(".tests")
                 || low_name.ends_with(".test")
                 || low_name.ends_with("tests");
             let role_hint = if is_test {
                 ProjectRoleHint::TestSuite
+            } else if is_aspire_apphost {
+                ProjectRoleHint::Library
+            } else if is_app_ui
+                || output_type.is_some_and(|o| o.eq_ignore_ascii_case("WinExe"))
+            {
+                ProjectRoleHint::Application
             } else if sdk_val.is_some_and(|s| s.contains("Web") || s.contains("Worker")) {
                 ProjectRoleHint::Service
             } else if output_type.is_some_and(|o| o.eq_ignore_ascii_case("Exe")) {
@@ -247,10 +289,15 @@ fn parse_msbuild_line<'a>(
     props: &mut Vec<NodeId>,
     entries: &mut Vec<NodeId>,
     sdk_val: &mut Option<&'a str>,
+    sdk_is_web: &mut bool,
+    sdk_is_test: &mut bool,
+    is_aspire_apphost: &mut bool,
+    has_aspnet_pkg: &mut bool,
     output_type: &mut Option<&'a str>,
     assembly_name: &mut Option<&'a str>,
     is_test_prop: &mut bool,
     has_test_pkg: &mut bool,
+    is_app_ui: &mut bool,
     pending_pkg: &mut Option<(SourceSlice, TextSpan)>,
     pending_ivt_attr: &mut bool,
 ) {
@@ -319,11 +366,19 @@ fn parse_msbuild_line<'a>(
         }
     }
 
-    // `<Project Sdk="Microsoft.NET.Sdk.Web">`
-    if trimmed.starts_with("<Project")
-        && let Some(sdk) = extract_xml_attr(trimmed, "Sdk")
-    {
-        *sdk_val = Some(sdk);
+    // `<Project Sdk="Microsoft.NET.Sdk.Web">` or `<Sdk Name="MSTest.Sdk" />`
+    let matched_sdk = if starts_with_xml_tag(trimmed, "Project") {
+        extract_xml_attr(trimmed, "Sdk")
+    } else if starts_with_xml_tag(trimmed, "Sdk") {
+        extract_xml_attr(trimmed, "Name")
+    } else {
+        None
+    };
+    if let Some(sdk) = matched_sdk {
+        if sdk_val.is_none() || starts_with_xml_tag(trimmed, "Project") {
+            *sdk_val = Some(sdk);
+        }
+        record_sdk_flags(sdk, sdk_is_web, sdk_is_test, is_aspire_apphost);
         let k = arena.intern_str("Sdk");
         let off = subslice_offset(source, sdk);
         props.push(arena.alloc(
@@ -340,6 +395,9 @@ fn parse_msbuild_line<'a>(
         && let Some(pkg) = extract_xml_attr(trimmed, "Include")
             .or_else(|| extract_xml_attr(trimmed, "Update"))
     {
+        if pkg.eq_ignore_ascii_case("Microsoft.AspNetCore.App") {
+            *has_aspnet_pkg = true;
+        }
         let ver = extract_xml_attr(trimmed, "Version")
             .or_else(|| extract_xml_attr(trimmed, "VersionOverride"))
             .or_else(|| {
@@ -353,6 +411,8 @@ fn parse_msbuild_line<'a>(
             || low.contains("nunit")
             || low.contains("mstest")
             || low == "microsoft.net.test.sdk"
+            || low.starts_with("tunit")
+            || low.starts_with("microsoft.testing.platform")
         {
             *has_test_pkg = true;
         }
@@ -404,6 +464,8 @@ fn parse_msbuild_line<'a>(
             || low.contains("nunit")
             || low.contains("mstest")
             || low == "microsoft.net.test.sdk"
+            || low.starts_with("tunit")
+            || low.starts_with("microsoft.testing.platform")
         {
             *has_test_pkg = true;
         }
@@ -527,7 +589,17 @@ fn parse_msbuild_line<'a>(
         match tag {
             "OutputType" => *output_type = Some(val),
             "AssemblyName" => *assembly_name = Some(val),
-            "IsTestProject" if val.eq_ignore_ascii_case("true") => *is_test_prop = true,
+            "IsTestProject"
+            | "IsTestingPlatformApplication"
+            | "EnableMSTestRunner"
+            | "UseMicrosoftTestingPlatformRunner"
+                if val.eq_ignore_ascii_case("true") =>
+            {
+                *is_test_prop = true
+            }
+            "UseMaui" | "UseWPF" | "UseWindowsForms" if val.eq_ignore_ascii_case("true") => {
+                *is_app_ui = true
+            }
             _ => {}
         }
         let k = arena.intern_str(tag);
@@ -601,14 +673,144 @@ fn extract_xml_attr<'a>(line: &'a str, attr: &str) -> Option<&'a str> {
     None
 }
 
+fn find_tag_close(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, b) in s.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+fn for_each_xml_chunk<'a>(
+    raw_line: &'a str,
+    in_comment: &mut bool,
+    mut f: impl FnMut(usize, &'a str),
+) {
+    let trimmed_check = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
+    if trimmed_check.is_empty() {
+        return;
+    }
+    let mut pos = if raw_line.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let len = raw_line.len();
+    while pos < len {
+        if *in_comment {
+            if let Some(end_rel) = raw_line[pos..].find("-->") {
+                pos += end_rel + 3;
+                *in_comment = false;
+                continue;
+            } else {
+                break;
+            }
+        }
+        let rest = &raw_line[pos..];
+        let ws = rest.len() - rest.trim_start().len();
+        pos += ws;
+        if pos >= len {
+            break;
+        }
+        let rest = &raw_line[pos..];
+        if rest.starts_with("<!--") {
+            *in_comment = true;
+            pos += 4;
+            continue;
+        }
+        if !rest.starts_with('<') {
+            if let Some(next_lt) = rest.find('<') {
+                pos += next_lt;
+                continue;
+            } else {
+                break;
+            }
+        }
+        let Some(gt_rel) = find_tag_close(rest) else {
+            f(pos, rest);
+            break;
+        };
+        let header = &rest[1..gt_rel];
+        let is_simple_open = !header.starts_with('/')
+            && !header.starts_with('!')
+            && !header.starts_with('?')
+            && !header.trim_end().ends_with('/');
+        if is_simple_open
+            && let Some(tag) = header.split_whitespace().next()
+            && !tag.is_empty()
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            let after_gt = &rest[gt_rel + 1..];
+            if let Some(next_lt) = after_gt.find('<') {
+                let inner = &after_gt[..next_lt];
+                let tail = &after_gt[next_lt..];
+                if !inner.trim().is_empty()
+                    && let Some(after_slash) = tail.strip_prefix("</")
+                    && let Some(after_tag) = after_slash.strip_prefix(tag)
+                    && after_tag.starts_with('>')
+                {
+                    let chunk_end = pos + gt_rel + 1 + next_lt + 2 + tag.len() + 1;
+                    f(pos, &raw_line[pos..chunk_end]);
+                    pos = chunk_end;
+                    continue;
+                }
+            }
+        }
+        let chunk_end = pos + gt_rel + 1;
+        f(pos, &raw_line[pos..chunk_end]);
+        pos = chunk_end;
+    }
+}
+
+fn starts_with_xml_tag(trimmed: &str, tag: &str) -> bool {
+    let Some(after_lt) = trimmed.strip_prefix('<') else {
+        return false;
+    };
+    let Some(rest) = after_lt.strip_prefix(tag) else {
+        return false;
+    };
+    rest.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+}
+
+fn record_sdk_flags(
+    sdk: &str,
+    sdk_is_web: &mut bool,
+    sdk_is_test: &mut bool,
+    is_aspire_apphost: &mut bool,
+) {
+    for part in sdk.split(';') {
+        let base = part.split('/').next().unwrap_or(part).trim();
+        let low = base.to_ascii_lowercase();
+        if low == "microsoft.net.sdk.web" {
+            *sdk_is_web = true;
+        }
+        if low == "mstest.sdk" || low.contains("test.sdk") || low.starts_with("tunit") {
+            *sdk_is_test = true;
+        }
+        if low.contains("aspire.apphost") || low.ends_with("apphost.sdk") {
+            *is_aspire_apphost = true;
+        }
+    }
+}
+
 fn extract_simple_xml_property(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix('<')?;
     if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
         return None;
     }
-    let gt = rest.find('>')?;
+    let gt = find_tag_close(rest)?;
     let header = &rest[..gt];
-    if header.ends_with('/') {
+    if header.trim_end().ends_with('/') {
         return None;
     }
     let tag = header.split_whitespace().next()?;
@@ -618,10 +820,15 @@ fn extract_simple_xml_property(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let body_and_tail = &rest[gt + 1..];
-    let close = format!("</{tag}>");
-    let end = body_and_tail.find(&close)?;
-    let val = body_and_tail[..end].trim();
-    if val.is_empty() || val.contains('<') {
+    let next_lt = body_and_tail.find('<')?;
+    let val = body_and_tail[..next_lt].trim();
+    if val.is_empty() {
+        return None;
+    }
+    let tail = &body_and_tail[next_lt..];
+    let after_slash = tail.strip_prefix("</")?;
+    let after_tag = after_slash.strip_prefix(tag)?;
+    if !after_tag.starts_with('>') {
         return None;
     }
     Some((tag, val))
@@ -759,6 +966,68 @@ mod tests {
         assert_eq!(
             friends,
             vec!["Core.Tests", "Core.Benchmarks", "Core.IntegrationTests"]
+        );
+    }
+
+    #[test]
+    fn csproj_parses_single_line_and_role_hints_accurately() {
+        fn role_of(path: &str, xml: &str) -> (ProjectRoleHint, bool) {
+            let ctx = ParseContext::new(path, xml);
+            let (arena, doc) = CsprojParser.parse_manifest_to_uast(&ctx).expect("parses");
+            let NodePayload::Document { children } = arena.get(doc).expect("doc").payload else {
+                panic!("expected Document");
+            };
+            let proj_id = arena.children_of(children)[0];
+            let NodePayload::ProjectDeclaration {
+                role_hint, is_test, ..
+            } = arena.get(proj_id).expect("project").payload
+            else {
+                panic!("expected ProjectDeclaration");
+            };
+            (role_hint, is_test)
+        }
+
+        assert_eq!(
+            role_of(
+                "Tools/MyCli/MyCli.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::Cli, false)
+        );
+        assert_eq!(
+            role_of(
+                "Tests/MsTestApp.csproj",
+                "<Project Sdk=\"MSTest.Sdk/3.8.0\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            role_of(
+                "Tests/AspireTests.csproj",
+                "<Project Sdk=\"Aspire.AppHost.Sdk/9.0.0\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><PackageReference Include=\"xunit.v3.mtp-v2\" Version=\"1.0.0\" /></ItemGroup></Project>"
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            role_of(
+                "Orchestration/AppHost.csproj",
+                "<Project Sdk=\"Aspire.AppHost.Sdk/9.0.0\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::Library, false)
+        );
+        assert_eq!(
+            role_of(
+                "Mobile/MauiApp.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><UseMaui>true</UseMaui><OutputType Condition=\"'$(TargetFramework)' != 'net9.0-android'\">Exe</OutputType></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::Application, false)
+        );
+        assert_eq!(
+            role_of(
+                "Components/UiKit.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"
+            ),
+            (ProjectRoleHint::Library, false)
         );
     }
 }

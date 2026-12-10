@@ -38,16 +38,20 @@ impl ProjectParser for BoxJsonParser {
     }
 
     fn manifest_patterns(&self) -> &'static [&'static str] {
-        &["box.json", "Application.cfc"]
+        &["box.json", "Application.cfc", "Application.cfm"]
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
         let low = file_name.to_ascii_lowercase();
-        low == "box.json" || low == "server.json" || low == "application.cfc"
+        low == "box.json"
+            || low == "server.json"
+            || low == "application.cfc"
+            || low == "application.cfm"
     }
 
     fn manifest_is_also_source(&self, file_name: &str) -> bool {
         file_name.eq_ignore_ascii_case("Application.cfc")
+            || file_name.eq_ignore_ascii_case("Application.cfm")
     }
 
     fn ignore_dirs(&self) -> &'static [&'static str] {
@@ -61,6 +65,9 @@ impl ProjectParser for BoxJsonParser {
     fn parse_manifest_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         if ctx.file_name().eq_ignore_ascii_case("Application.cfc") {
             return parse_application_cfc(ctx);
+        }
+        if ctx.file_name().eq_ignore_ascii_case("Application.cfm") {
+            return parse_application_cfm(ctx);
         }
         parse_box_json(ctx)
     }
@@ -212,7 +219,16 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
                     .trim_matches(['"', '\'']);
                 if !key.is_empty() && !val.is_empty() {
                     if key.eq_ignore_ascii_case("name") {
-                        app_name = Some(val);
+                        let clean = strip_app_version_suffix(
+                            val.split(['&', '#'])
+                                .next()
+                                .unwrap_or(val)
+                                .trim()
+                                .trim_matches(['"', '\'']),
+                        );
+                        if !clean.is_empty() {
+                            app_name = Some(clean);
+                        }
                     }
                     let k = arena.intern_str(key);
                     let off = subslice_offset(source, val);
@@ -228,6 +244,15 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
         }
     }
 
+    let is_test = ctx
+        .file_path
+        .split(['/', '\\'])
+        .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
+    let role_hint = if is_test {
+        ProjectRoleHint::TestSuite
+    } else {
+        ProjectRoleHint::Application
+    };
     let name_slice = arena.intern_str(app_name.unwrap_or("coldfusion-app"));
     let eco = arena.intern_str("coldfusion");
     let ptype = arena.intern_str("coldfusion");
@@ -241,8 +266,8 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
             package_name: name_slice,
             ecosystem: eco,
             project_type: ptype,
-            role_hint: ProjectRoleHint::Service,
-            is_test: false,
+            role_hint,
+            is_test,
             dependencies: NodeRange::EMPTY,
             project_refs: NodeRange::EMPTY,
             properties: prop_range,
@@ -254,4 +279,182 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     arena.set_parents(children, doc);
     arena.root = Some(doc);
     Ok((arena, doc))
+}
+
+fn strip_app_version_suffix(raw: &str) -> &str {
+    if let Some((head, tail)) = raw.rsplit_once(' ') {
+        let t = tail.trim();
+        let ver = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or("");
+        if !ver.is_empty()
+            && ver.bytes().any(|b| b.is_ascii_digit())
+            && ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            return head.trim();
+        }
+    }
+    raw
+}
+
+fn parse_application_cfm(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+    let source = ctx.source;
+    let mut arena = UastArena::with_capacity(16);
+    let mut props = Vec::new();
+    let mut app_name: Option<String> = None;
+
+    if let Some((tag_start, tag_end)) = find_cfapplication_tag(source) {
+        let tag_body = &source[tag_start..tag_end];
+        if let Some(val) = extract_tag_attr(tag_body, "name") {
+            let clean = strip_app_version_suffix(val.trim());
+            if !clean.is_empty() {
+                app_name = Some(clean.to_owned());
+            }
+        }
+        if let Some(ds) = extract_tag_attr(tag_body, "datasource") {
+            let ds_trim = ds.trim();
+            if !ds_trim.is_empty() {
+                let k = arena.intern_str("datasource");
+                let v = arena.intern_str(ds_trim);
+                props.push(arena.alloc(
+                    doc_span_for(source),
+                    NodePayload::BuildProperty { key: k, value: v },
+                ));
+            }
+        }
+    }
+
+    let is_test = ctx
+        .file_path
+        .split(['/', '\\'])
+        .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
+    let role_hint = if is_test {
+        ProjectRoleHint::TestSuite
+    } else {
+        ProjectRoleHint::Application
+    };
+    let name_slice = arena.intern_str(app_name.as_deref().unwrap_or("coldfusion-app"));
+    let eco = arena.intern_str("coldfusion");
+    let ptype = arena.intern_str("coldfusion");
+    let doc_span = doc_span_for(source);
+    let prop_range = arena.push_children(&props);
+
+    let proj = arena.alloc(
+        doc_span,
+        NodePayload::ProjectDeclaration {
+            name: name_slice,
+            package_name: name_slice,
+            ecosystem: eco,
+            project_type: ptype,
+            role_hint,
+            is_test,
+            dependencies: NodeRange::EMPTY,
+            project_refs: NodeRange::EMPTY,
+            properties: prop_range,
+            entries: NodeRange::EMPTY,
+        },
+    );
+    let children = arena.push_children(&[proj]);
+    let doc = arena.alloc(doc_span, NodePayload::Document { children });
+    arena.set_parents(children, doc);
+    arena.root = Some(doc);
+    Ok((arena, doc))
+}
+
+fn find_cfapplication_tag(source: &str) -> Option<(usize, usize)> {
+    const TAG: &[u8] = b"<cfapplication";
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        if i + 5 <= len && &bytes[i..i + 5] == b"<!---" {
+            // Skip CFML comment (`<!--- ... --->`)
+            i += 5;
+            if let Some(end_rel) = source[i..].find("--->") {
+                i += end_rel + 4;
+                continue;
+            }
+            return None;
+        }
+        if i + TAG.len() <= len && bytes[i..i + TAG.len()].eq_ignore_ascii_case(TAG) {
+            let after_tag = i + TAG.len();
+            let delim_ok = after_tag < len
+                && (bytes[after_tag].is_ascii_whitespace()
+                    || bytes[after_tag] == b'>'
+                    || bytes[after_tag] == b'/');
+            if delim_ok {
+                let mut j = after_tag;
+                let mut quote: Option<u8> = None;
+                while j < len {
+                    let b = bytes[j];
+                    match quote {
+                        Some(q) if b == q => quote = None,
+                        Some(_) => {}
+                        None if b == b'"' || b == b'\'' => quote = Some(b),
+                        None if b == b'>' => return Some((i, j)),
+                        None => {}
+                    }
+                    j += 1;
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_tag_attr<'a>(raw: &'a str, attr: &str) -> Option<&'a str> {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let attr_bytes = attr.as_bytes();
+    let mut i = 0usize;
+    // Skip `<tagname`
+    if bytes.first() == Some(&b'<') {
+        i = 1;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < len
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+        {
+            i += 1;
+        }
+        let name_end = i;
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < len && bytes[i] == b'=' {
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < len && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let val_start = i;
+                while i < len && bytes[i] != q {
+                    i += 1;
+                }
+                let val_end = i;
+                if i < len {
+                    i += 1;
+                }
+                if name_end > name_start
+                    && bytes[name_start..name_end].eq_ignore_ascii_case(attr_bytes)
+                {
+                    return Some(&raw[val_start..val_end]);
+                }
+                continue;
+            }
+        }
+        if name_end == name_start {
+            i += 1;
+        }
+    }
+    None
 }

@@ -11,6 +11,8 @@ const FORBIDDEN_CYPHER_KEYWORDS: &[&[u8]] = &[
     b"DROP",
     b"LOAD",
     b"FOREACH",
+    b"ALTER",
+    b"TRUNCATE",
 ];
 
 /// Forbidden SQL mutation / DDL keywords when executing read-only SQL.
@@ -66,7 +68,7 @@ fn scan_forbidden_keywords(
             let quote = b;
             i += 1;
             while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
+                if is_cypher && bytes[i] == b'\\' && i + 1 < len {
                     i += 2;
                     continue;
                 }

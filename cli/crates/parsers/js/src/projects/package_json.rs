@@ -193,7 +193,39 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let proj_name = raw_name.unwrap_or_else(|| dir_name_or_default(ctx.file_path, "js-project"));
+
+    // Ignore nested scaffold/template manifests inside `src/` or `templates/` directories.
+    let norm_fp = format!("/{}", ctx.file_path.replace('\\', "/").to_ascii_lowercase());
+    let is_nested_template = norm_fp.contains("/templates/")
+        || norm_fp.contains("/package-template/")
+        || (norm_fp.contains("/src/")
+            && raw_name.is_some_and(|n| {
+                let low = n.to_ascii_lowercase();
+                low == "package-template" || low.ends_with("-template")
+            }));
+    if is_nested_template {
+        let doc = arena.alloc(
+            doc_span,
+            NodePayload::Document {
+                children: NodeRange::EMPTY,
+            },
+        );
+        arena.root = Some(doc);
+        return Ok((arena, doc));
+    }
+
+    let unscoped_name = raw_name.map(|n| {
+        if let Some(rest) = n.strip_prefix('@')
+            && let Some((_, pkg)) = rest.split_once('/')
+        {
+            let trimmed = pkg.trim();
+            if !trimmed.is_empty() {
+                return trimmed;
+            }
+        }
+        n
+    });
+    let proj_name = unscoped_name.unwrap_or_else(|| dir_name_or_default(ctx.file_path, "js-project"));
 
     let mut deps = Vec::new();
     let mut proj_refs = Vec::new();
@@ -455,6 +487,24 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         "webdriverio",
     ];
 
+    const TEST_FRAMEWORK_DEPS: &[&str] = &[
+        "jest",
+        "vitest",
+        "mocha",
+        "cypress",
+        "playwright",
+        "@playwright/test",
+        "@jest/globals",
+    ];
+    const DOCS_DEPS: &[&str] = &[
+        "mintlify",
+        "@mintlify/cli",
+        "docusaurus",
+        "@docusaurus/core",
+        "vitepress",
+        "nextra",
+    ];
+
     let short = name
         .rsplit('/')
         .next()
@@ -471,13 +521,29 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         || short.ends_with("-tests")
         || short.ends_with("-test")
         || short.ends_with(".tests")
-        || short.ends_with(".test");
+        || short.ends_with(".test")
+        || short.starts_with("suite-");
 
     let has_frontend = has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_DEPS);
     let has_web = has_any_dep(val, &["dependencies"], WEB_DEPS);
     let has_e2e = has_any_dep(val, &["dependencies", "devDependencies"], E2E_DEPS);
+    let has_test_fw = has_any_dep(val, &["dependencies", "devDependencies"], TEST_FRAMEWORK_DEPS);
+    let has_runtime_deps = val
+        .get("dependencies")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
 
-    if is_test_path || is_test_name || (has_e2e && !has_web && !has_frontend) {
+    if is_test_path
+        || is_test_name
+        || (has_e2e && !has_web && !has_frontend)
+        || (has_test_fw
+            && !has_web
+            && !has_frontend
+            && !has_runtime_deps
+            && val.get("main").is_none()
+            && val.get("exports").is_none()
+            && val.get("bin").is_none())
+    {
         return (ProjectRoleHint::TestSuite, true);
     }
 
@@ -490,8 +556,28 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         return (ProjectRoleHint::Cli, false);
     }
 
+    let has_docs_runtime_dep = has_any_dep(val, &["dependencies", "peerDependencies"], DOCS_DEPS);
+    let has_docs_dev_dep = has_any_dep(val, &["devDependencies"], DOCS_DEPS);
+    let is_docs = has_docs_runtime_dep
+        || (has_docs_dev_dep && !has_frontend)
+        || val.get("scripts").and_then(Value::as_object).is_some_and(|m| {
+            m.iter().any(|(k, v)| {
+                let kl = k.to_ascii_lowercase();
+                let vl = v.as_str().unwrap_or("").to_ascii_lowercase();
+                kl == "mintlify"
+                    || kl == "docusaurus"
+                    || kl == "vitepress"
+                    || vl.contains("mintlify")
+            })
+        })
+        || ((short.ends_with("-docs") || short == "docs") && !has_web);
+    if is_docs && !has_web {
+        return (ProjectRoleHint::Library, false);
+    }
+
     let has_lib_contract = val.get("peerDependencies").is_some()
         || val.get("publishConfig").is_some()
+        || val.get("ngPackage").is_some()
         || ((val.get("exports").is_some() || val.get("types").is_some())
             && !val
                 .get("scripts")
@@ -501,11 +587,16 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     if has_lib_contract && !has_frontend {
         return (ProjectRoleHint::Library, false);
     }
-    if has_web && !has_frontend {
+    if has_web {
         return (ProjectRoleHint::Service, false);
     }
     if has_frontend {
         return (ProjectRoleHint::Frontend, false);
+    }
+    if val.get("workspaces").is_some()
+        && val.get("private").and_then(Value::as_bool) == Some(true)
+    {
+        return (ProjectRoleHint::Library, false);
     }
     if val.get("main").is_some() {
         return (ProjectRoleHint::Library, false);
@@ -577,5 +668,75 @@ mod tests {
             "script:postinstall".to_owned(),
             "node scripts/setup.js".to_owned()
         )));
+    }
+
+    #[test]
+    fn unscopes_name_classifies_mintlify_suite_and_skips_templates() {
+        let scoped = r#"{"name": "@ats/sample-service"}"#;
+        let (arena, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("svc/package.json", scoped))
+            .expect("scoped");
+        let decl = arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    name, package_name, ..
+                } => Some((
+                    arena.slice_trimmed(*name, scoped),
+                    arena.slice_trimmed(*package_name, scoped),
+                )),
+                _ => None,
+            })
+            .expect("ProjectDeclaration");
+        assert_eq!(decl, ("sample-service", "@ats/sample-service"));
+
+        let docs = r#"{"name": "acme-docs", "scripts": {"mintlify": "npx mintlify"}, "devDependencies": {"@mdx-js/mdx": "3.1.1"}}"#;
+        let (da, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("packages/acme-docs/package.json", docs))
+            .expect("docs");
+        let docs_role = da.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration { role_hint, .. } => Some(*role_hint),
+            _ => None,
+        });
+        assert_eq!(docs_role, Some(ProjectRoleHint::Library));
+
+        let suite = r#"{"name": "suite-jest", "devDependencies": {"jest": "^1.0.0"}}"#;
+        let (sa, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("package.json", suite))
+            .expect("suite");
+        let suite_role = sa.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration {
+                role_hint, is_test, ..
+            } => Some((*role_hint, *is_test)),
+            _ => None,
+        });
+        assert_eq!(suite_role, Some((ProjectRoleHint::TestSuite, true)));
+
+        let tpl = r#"{"name": "package-template"}"#;
+        let (ta, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new(
+                "packages/twenty-server/src/engine/workspace-manager/package-template/package.json",
+                tpl,
+            ))
+            .expect("tpl");
+        assert!(
+            !ta.nodes
+                .iter()
+                .any(|n| matches!(n.payload, NodePayload::ProjectDeclaration { .. }))
+        );
+
+        let ng_lib = r#"{"name": "@myorg/ui-components", "version": "1.0.0", "ngPackage": "./ng-package.json"}"#;
+        let (na, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new(
+                "projects/ui-components/package.json",
+                ng_lib,
+            ))
+            .expect("ngPackage");
+        let ng_role = na.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration { role_hint, .. } => Some(*role_hint),
+            _ => None,
+        });
+        assert_eq!(ng_role, Some(ProjectRoleHint::Library));
     }
 }

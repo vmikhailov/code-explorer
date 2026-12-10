@@ -30,6 +30,7 @@ impl PlatformPlugin for JsPlatform {
         registry.register_file_parser(files::sfc::SfcParser);
 
         registry.register_project_parser(projects::package_json::PackageJsonParser);
+        registry.register_project_parser(projects::nx_project::NxProjectParser);
         registry.register_project_parser(projects::tsconfig::TsconfigParser);
         registry.register_project_parser(projects::wrangler::WranglerParser);
     }

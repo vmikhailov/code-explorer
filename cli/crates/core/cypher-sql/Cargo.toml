@@ -13,6 +13,6 @@ thiserror = "2"
 
 [dev-dependencies]
 mimalloc = { version = "0.1", default-features = false }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 
 [lints]

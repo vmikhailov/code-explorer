@@ -25,6 +25,7 @@ query: |
       'cli/crates/core/ce-ontology/src/rel_kind.rs',
       'cli/crates/core/ce-ontology/src/schema.rs',
       'cli/crates/core/ce-ontology/src/codec.rs',
+      'cli/crates/core/ce-ontology/src/urn.rs',
       'cli/crates/core/ce-ontology/src/call_literal_role.rs',
       'cli/crates/core/ce-ontology/src/endpoint_verb.rs',
       'cli/crates/core/ce-ontology/src/layer.rs'

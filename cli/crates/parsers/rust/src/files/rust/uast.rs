@@ -597,7 +597,7 @@ fn lower_annotated_item(
                             ts_node_span(b),
                             NodePayload::BaseTypeClause {
                                 type_ref: tr,
-                                is_interface: true,
+                                is_interface: false,
                             },
                         ));
                     }
@@ -1306,12 +1306,30 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
         );
     }
 
-    if nid == k.unary_expression || nid == k.await_expression {
+    if nid == k.unary_expression
+        || nid == k.await_expression
+        || nid == k.reference_expression
+        || nid == k.try_expression
+    {
         let operator = if nid == k.await_expression {
             let raw = node_text_trimmed(node, source);
             raw.rfind("await")
                 .map(|i| slice_sub(source, &raw[i..i + "await".len()]))
                 .unwrap_or(SourceSlice::EMPTY)
+        } else if nid == k.reference_expression {
+            let raw = node_text_trimmed(node, source);
+            if raw.starts_with('&') {
+                slice_sub(source, &raw[..1])
+            } else {
+                SourceSlice::EMPTY
+            }
+        } else if nid == k.try_expression {
+            let raw = node_text_trimmed(node, source);
+            if raw.ends_with('?') {
+                slice_sub(source, &raw[raw.len() - 1..])
+            } else {
+                SourceSlice::EMPTY
+            }
         } else {
             node.child_by_field_name("operator")
                 .map(ts_node_slice)
@@ -1324,7 +1342,11 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
                 if cursor.goto_first_child() {
                     loop {
                         let c = cursor.node();
-                        if c.is_named() && !is_rust_comment(c.kind_id(), k) {
+                        let cid = c.kind_id();
+                        if c.is_named()
+                            && cid != k.mutable_specifier
+                            && !is_rust_comment(cid, k)
+                        {
                             return Some(c);
                         }
                         if !cursor.goto_next_sibling() {

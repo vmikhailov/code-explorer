@@ -259,13 +259,59 @@ impl<'a> Compiler<'a> {
                     ))));
                 }
                 if let Expr::Identifier(ref name) = args[0] {
+                    let resolved = self
+                        .var_aliases
+                        .get(name.as_ref())
+                        .map(String::as_str)
+                        .unwrap_or(name.as_ref());
                     let v = self.escape_var(name);
-                    return Some(Ok(self
-                        .schema
-                        .dialect
-                        .array_literal(&[format!("{}.start_id", v), format!("{}.end_id", v)])));
+                    if self.var_len_rels.contains(name.as_ref())
+                        || self.var_len_rels.contains(resolved)
+                    {
+                        return Some(Ok(self.schema.dialect.array_literal(&[
+                            format!("{}.start_id", v),
+                            format!("{}.end_id", v),
+                        ])));
+                    }
+                    if self.declared_rels.contains(resolved) {
+                        return Some(Ok(self.schema.dialect.array_literal(&[
+                            format!("{}.{}", v, self.schema.edge_from_col),
+                            format!("{}.{}", v, self.schema.edge_to_col),
+                        ])));
+                    }
+                    return Some(Ok(self.schema.dialect.array_literal(&[
+                        format!("{}.start_id", v),
+                        format!("{}.end_id", v),
+                    ])));
                 }
                 Some(self.visit_expression(&args[0]))
+            }
+
+            "relationships" => {
+                if args.len() != 1 {
+                    return Some(Err(CypherError::Compile(format!(
+                        "relationships() takes exactly 1 argument, got {}",
+                        args.len()
+                    ))));
+                }
+                if let Expr::Identifier(ref name) = args[0] {
+                    let resolved = self
+                        .var_aliases
+                        .get(name.as_ref())
+                        .map(String::as_str)
+                        .unwrap_or(name.as_ref());
+                    if self.var_len_rels.contains(name.as_ref())
+                        || self.var_len_rels.contains(resolved)
+                        || self.declared_rels.contains(resolved)
+                    {
+                        let item_sql = self.visit_identifier(name);
+                        return Some(Ok(self.schema.dialect.array_literal(&[item_sql])));
+                    }
+                }
+                Some(
+                    self.visit_expression(&args[0])
+                        .map(|s| self.schema.dialect.array_literal(&[s])),
+                )
             }
 
             _ => None,
@@ -447,6 +493,115 @@ impl<'a> Compiler<'a> {
                 }))
             }
 
+            "toboolean" | "tobool" => {
+                if args.len() != 1 {
+                    return Some(Err(CypherError::Compile(format!(
+                        "{}() takes exactly 1 argument, got {}",
+                        orig_name,
+                        args.len()
+                    ))));
+                }
+                Some(self.visit_expression(&args[0]).map(|s| {
+                    match self.schema.dialect.name() {
+                        "clickhouse" => format!(
+                            "(CASE WHEN lower(toString({s})) IN ('true', '1') THEN 1 WHEN lower(toString({s})) IN ('false', '0') THEN 0 ELSE NULL END)"
+                        ),
+                        "postgres" => format!(
+                            "(CASE WHEN lower(CAST({s} AS TEXT)) IN ('true', '1') THEN TRUE WHEN lower(CAST({s} AS TEXT)) IN ('false', '0') THEN FALSE ELSE NULL END)"
+                        ),
+                        _ => format!(
+                            "(CASE WHEN lower(CAST({s} AS TEXT)) IN ('true', '1') THEN 1 WHEN lower(CAST({s} AS TEXT)) IN ('false', '0') THEN 0 ELSE NULL END)"
+                        ),
+                    }
+                }))
+            }
+
+            "substring" => {
+                if args.len() < 2 || args.len() > 3 {
+                    return Some(Err(CypherError::Compile(format!(
+                        "substring() takes 2 or 3 arguments, got {}",
+                        args.len()
+                    ))));
+                }
+                let s_sql = match self.visit_expression(&args[0]) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let start_sql = match self.visit_expression_contextual(&args[1], true) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                if args.len() == 3 {
+                    let len_sql = match self.visit_expression_contextual(&args[2], true) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    Some(Ok(match self.schema.dialect.name() {
+                        "clickhouse" => {
+                            format!("substringUTF8({}, ({}) + 1, {})", s_sql, start_sql, len_sql)
+                        }
+                        "postgres" => {
+                            format!("substring({} FROM ({}) + 1 FOR {})", s_sql, start_sql, len_sql)
+                        }
+                        _ => format!("substr({}, ({}) + 1, {})", s_sql, start_sql, len_sql),
+                    }))
+                } else {
+                    Some(Ok(match self.schema.dialect.name() {
+                        "clickhouse" => format!("substringUTF8({}, ({}) + 1)", s_sql, start_sql),
+                        "postgres" => format!("substring({} FROM ({}) + 1)", s_sql, start_sql),
+                        _ => format!("substr({}, ({}) + 1)", s_sql, start_sql),
+                    }))
+                }
+            }
+
+            "left" => {
+                if args.len() != 2 {
+                    return Some(Err(CypherError::Compile(format!(
+                        "left() takes exactly 2 arguments, got {}",
+                        args.len()
+                    ))));
+                }
+                let s_sql = match self.visit_expression(&args[0]) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let n_sql = match self.visit_expression_contextual(&args[1], true) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                Some(Ok(match self.schema.dialect.name() {
+                    "clickhouse" => format!("substringUTF8({}, 1, {})", s_sql, n_sql),
+                    "postgres" => format!("left({}, {})", s_sql, n_sql),
+                    _ => format!("substr({}, 1, {})", s_sql, n_sql),
+                }))
+            }
+
+            "right" => {
+                if args.len() != 2 {
+                    return Some(Err(CypherError::Compile(format!(
+                        "right() takes exactly 2 arguments, got {}",
+                        args.len()
+                    ))));
+                }
+                let s_sql = match self.visit_expression(&args[0]) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                let n_sql = match self.visit_expression_contextual(&args[1], true) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(e)),
+                };
+                Some(Ok(match self.schema.dialect.name() {
+                    "clickhouse" => format!("rightUTF8({}, {})", s_sql, n_sql),
+                    "postgres" => format!("right({}, {})", s_sql, n_sql),
+                    _ => format!(
+                        "(CASE WHEN ({s}) IS NULL OR ({n}) IS NULL THEN NULL WHEN ({n}) <= 0 THEN '' ELSE substr({s}, -({n})) END)",
+                        s = s_sql,
+                        n = n_sql
+                    ),
+                }))
+            }
+
             "length" => {
                 if args.len() != 1 {
                     return Some(Err(CypherError::Compile(format!(
@@ -498,23 +653,22 @@ impl<'a> Compiler<'a> {
                         args.len()
                     ))));
                 }
-                if let Expr::Literal(ref lit) = args[1] {
-                    if lit.kind == LiteralKind::String {
+                if let Expr::Literal(ref lit) = args[1]
+                    && lit.kind == LiteralKind::String {
                         let prop_name = &lit.str_val;
                         if let Expr::FunctionCall {
                             name: ref inner_name,
                             args: ref inner_args,
                             ..
                         } = args[0]
-                        {
-                            if inner_args.len() == 1 {
+                            && inner_args.len() == 1 {
                                 let inner_lower = inner_name.to_ascii_lowercase();
                                 if matches!(
                                     inner_lower.as_str(),
                                     "startnode" | "start_node" | "endnode" | "end_node"
-                                ) {
-                                    if let Expr::Identifier(ref rel_id) = inner_args[0] {
-                                        if self.declared_rels.contains(rel_id.as_ref()) {
+                                )
+                                    && let Expr::Identifier(ref rel_id) = inner_args[0]
+                                        && self.declared_rels.contains(rel_id.as_ref()) {
                                             let col_name = if inner_lower == "endnode"
                                                 || inner_lower == "end_node"
                                             {
@@ -579,22 +733,17 @@ impl<'a> Compiler<'a> {
                                                 node_id_expr
                                             )));
                                         }
-                                    }
-                                }
                             }
-                        }
-                        if let Expr::Identifier(ref var_id) = args[0] {
-                            if self.declared_nodes.contains(var_id.as_ref())
-                                || self.declared_rels.contains(var_id.as_ref())
+                        if let Expr::Identifier(ref var_id) = args[0]
+                            && (self.declared_nodes.contains(var_id.as_ref())
+                                || self.declared_rels.contains(var_id.as_ref()))
                             {
                                 return Some(Ok(self.visit_property_access(var_id, prop_name)));
                             }
-                        }
                         return Some(self.visit_expression(&args[0]).map(|container_sql| {
                             self.schema.dialect.json_extract(&container_sql, prop_name)
                         }));
                     }
-                }
 
                 // Fast path: `labels(n)[0]` is always the primary decoded node kind
                 // (avoids `json_array` / `json_extract` and touching `n.properties`).

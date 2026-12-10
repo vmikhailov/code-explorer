@@ -192,6 +192,8 @@ CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path I
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(name, kind) WHERE name IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_symbol ON nodes(kind, json_extract(properties, '$.symbol')) WHERE json_extract(properties, '$.symbol') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_nodes_kind_lower_path ON nodes(kind, lower(path)) WHERE lower(path) IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);
 CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);

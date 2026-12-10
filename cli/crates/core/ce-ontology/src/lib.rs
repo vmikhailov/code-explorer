@@ -15,6 +15,7 @@ pub mod parameter_nature;
 pub mod project_taxonomy;
 pub mod rel_kind;
 pub mod schema;
+pub mod urn;
 
 pub use call_literal_role::CallLiteralRole;
 pub use data_sensitivity::DataSensitivity;
@@ -24,7 +25,7 @@ pub use domain_enums::{
 };
 pub use edge_data::{
     CallEdgeProps, ConfidenceEdgeProps, DataAccessEdgeProps, DependencyEdgeProps, EdgeData,
-    FlatEdgeProperties, LiteralArgEdgeProps,
+    FlatEdgeProperties, LiteralArgEdgeProps, ServiceCallEdgeProps, UsesDbEdgeProps,
 };
 pub use endpoint_verb::EndpointVerb;
 pub use layer::OntologyLayer;
@@ -58,6 +59,7 @@ pub use schema::{
     graph_db_label_resolver, graph_db_rel_type_resolver, graph_db_schema_config,
     GRAPH_DB_SCHEMA_VERSION,
 };
+pub use urn::Urn;
 
 #[cfg(test)]
 mod tests;

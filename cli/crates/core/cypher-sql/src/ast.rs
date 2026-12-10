@@ -107,6 +107,15 @@ pub struct OrderByItem<'a> {
     pub is_desc: bool,
 }
 
+/// Source-order tag for clauses before `RETURN`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClauseRef {
+    Match(usize),
+    With(usize),
+    Unwind(usize),
+    Call(usize),
+}
+
 /// A parsed OpenCypher query (zero-copy borrowed from source text).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Query<'a> {
@@ -114,6 +123,7 @@ pub struct Query<'a> {
     pub with_clauses: Vec<WithClause<'a>>,
     pub unwinds: Vec<UnwindClause<'a>>,
     pub calls: Vec<CallClause<'a>>,
+    pub clause_order: Vec<ClauseRef>,
     pub r#where: Option<Expr<'a>>,
     pub return_clause: ReturnClause<'a>,
     pub order_by: Vec<OrderByItem<'a>>,
@@ -159,10 +169,12 @@ pub enum BinaryOp {
     Gte,
     And,
     Or,
+    Xor,
     In,
     StartsWith,
     EndsWith,
     Contains,
+    RegexMatch,
     Is,
     IsNot,
 }
@@ -184,10 +196,12 @@ impl BinaryOp {
             BinaryOp::Gte => ">=",
             BinaryOp::And => "AND",
             BinaryOp::Or => "OR",
+            BinaryOp::Xor => "XOR",
             BinaryOp::In => "IN",
             BinaryOp::StartsWith => "STARTS WITH",
             BinaryOp::EndsWith => "ENDS WITH",
             BinaryOp::Contains => "CONTAINS",
+            BinaryOp::RegexMatch => "=~",
             BinaryOp::Is => "IS",
             BinaryOp::IsNot => "IS NOT",
         }

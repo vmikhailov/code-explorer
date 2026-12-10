@@ -17,6 +17,8 @@ pub enum EdgeData {
     LiteralArg(LiteralArgEdgeProps),
     DataAccess(DataAccessEdgeProps),
     Confidence(ConfidenceEdgeProps),
+    ServiceCall(ServiceCallEdgeProps),
+    UsesDb(UsesDbEdgeProps),
 }
 
 impl EdgeData {
@@ -45,6 +47,8 @@ impl Serialize for FlatEdgeProperties<'_> {
             EdgeData::LiteralArg(p) => p.serialize(serializer),
             EdgeData::DataAccess(p) => p.serialize(serializer),
             EdgeData::Confidence(p) => p.serialize(serializer),
+            EdgeData::ServiceCall(p) => p.serialize(serializer),
+            EdgeData::UsesDb(p) => p.serialize(serializer),
         }
     }
 }
@@ -60,6 +64,42 @@ pub struct CallEdgeProps {
     pub col: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_dynamic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_loop: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_conditional: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_try: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_catch: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_lock: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_awaited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_parallel: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub loop_depth: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg_flow: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceCallEdgeProps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsesDbEdgeProps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +139,11 @@ const fn is_false(b: &bool) -> bool {
     !*b
 }
 
+#[inline]
+const fn is_zero_u16(n: &u16) -> bool {
+    *n == 0
+}
+
 mod call_literal_role_serde {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -110,17 +155,6 @@ mod call_literal_role_serde {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CallLiteralRole, D::Error> {
         let raw = String::deserialize(d)?;
-        match raw.as_str() {
-            "Logging" => Ok(CallLiteralRole::Logging),
-            "Assertion" => Ok(CallLiteralRole::Assertion),
-            "Exception" => Ok(CallLiteralRole::Exception),
-            "Config" => Ok(CallLiteralRole::Config),
-            "Routing" => Ok(CallLiteralRole::Routing),
-            "QueryBuilder" => Ok(CallLiteralRole::QueryBuilder),
-            "Formatting" => Ok(CallLiteralRole::Formatting),
-            "Reflection" => Ok(CallLiteralRole::Reflection),
-            "Numeric" => Ok(CallLiteralRole::Numeric),
-            _ => Ok(CallLiteralRole::Business),
-        }
+        Ok(CallLiteralRole::from_label(&raw))
     }
 }

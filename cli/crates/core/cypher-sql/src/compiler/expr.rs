@@ -45,6 +45,9 @@ fn escape_like_pattern(s: &str) -> String {
 
 impl<'a> Compiler<'a> {
     pub(crate) fn visit_expression(&mut self, expr: &Expr<'a>) -> Result<String> {
+        if let Some(lifted) = self.lifted_agg_ptrs.get(&(expr as *const Expr<'_> as usize)) {
+            return Ok(lifted.clone());
+        }
         match expr {
             Expr::Identifier(name) => Ok(self.visit_identifier(name)),
             Expr::PropertyAccess { variable, property } => {
@@ -134,10 +137,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn visit_identifier(&self, name: &str) -> String {
+    pub(crate) fn visit_identifier(&self, name: &str) -> String {
         if let Some(alias_sql) = self.with_aliases.get(name) {
             return alias_sql.clone();
         }
+        let resolved = self
+            .var_aliases
+            .get(name)
+            .map(String::as_str)
+            .unwrap_or(name);
         let escaped = self.escape_var(name);
         if self.unwind_variables.contains(name) {
             if self.schema.dialect.name() == "clickhouse" {
@@ -161,7 +169,7 @@ impl<'a> Compiler<'a> {
                 },
             ]);
         }
-        if self.var_len_rels.contains(name) {
+        if self.var_len_rels.contains(name) || self.var_len_rels.contains(resolved) {
             return self.schema.dialect.json_object(&[
                 KeyValuePair {
                     key: "from".to_string(),
@@ -177,8 +185,13 @@ impl<'a> Compiler<'a> {
                 },
             ]);
         }
-        if self.declared_rels.contains(name) {
-            let props = format!("{}.{}", escaped, self.schema.edge_props_col);
+        if self.declared_rels.contains(name) || self.declared_rels.contains(resolved) {
+            let props = self
+                .rel_props_source
+                .get(name)
+                .or_else(|| self.rel_props_source.get(resolved))
+                .cloned()
+                .unwrap_or_else(|| format!("{}.{}", escaped, self.schema.edge_props_col));
             return self.schema.dialect.json_object(&[
                 KeyValuePair {
                     key: "type".to_string(),
@@ -204,13 +217,10 @@ impl<'a> Compiler<'a> {
     pub(crate) fn node_prop_sql(&self, node_var: &str, prop_name: &str, numeric: bool) -> String {
         if !self.node_props_source.contains_key(node_var)
             && !self.schema.node_promoted_props.is_empty()
-        {
-            if let Some(col) = self.schema.node_promoted_props.get(prop_name) {
-                if !col.is_empty() {
+            && let Some(col) = self.schema.node_promoted_props.get(prop_name)
+                && !col.is_empty() {
                     return format!("{}.{}", self.escape_var(node_var), col);
                 }
-            }
-        }
         let props_sql = self.get_node_props_sql(node_var);
         if numeric {
             self.schema.dialect.json_extract_number(&props_sql, prop_name)
@@ -220,13 +230,18 @@ impl<'a> Compiler<'a> {
     }
 
     pub(crate) fn edge_prop_sql(&self, edge_alias: &str, prop_name: &str, numeric: bool) -> String {
-        if !self.schema.edge_promoted_props.is_empty() {
-            if let Some(col) = self.schema.edge_promoted_props.get(prop_name) {
-                if !col.is_empty() {
+        if let Some(src) = self.rel_props_source.get(edge_alias) {
+            return if numeric {
+                self.schema.dialect.json_extract_number(src, prop_name)
+            } else {
+                self.schema.dialect.json_extract(src, prop_name)
+            };
+        }
+        if !self.schema.edge_promoted_props.is_empty()
+            && let Some(col) = self.schema.edge_promoted_props.get(prop_name)
+                && !col.is_empty() {
                     return format!("{}.{}", edge_alias, col);
                 }
-            }
-        }
         let props_sql = format!("{}.{}", edge_alias, self.schema.edge_props_col);
         if numeric {
             self.schema.dialect.json_extract_number(&props_sql, prop_name)
@@ -297,6 +312,9 @@ impl<'a> Compiler<'a> {
         if self.declared_rels.contains(variable) {
             return match prop_name.to_ascii_lowercase().as_str() {
                 "id" => {
+                    if let Some(src) = self.rel_id_source.get(variable) {
+                        return src.clone();
+                    }
                     let d = self.schema.dialect.name();
                     if d == "postgres" || d == "clickhouse" {
                         format!(
@@ -319,8 +337,20 @@ impl<'a> Compiler<'a> {
                 "to" | "to_id" => {
                     self.get_rel_endpoint_external_id_sql(&v, &self.schema.edge_to_col)
                 }
-                "properties" => self.render_entity_properties(&format!("{}.{}", v, self.schema.edge_props_col)),
-                _ => self.edge_prop_sql(&v, prop_name, numeric),
+                "properties" => {
+                    if let Some(src) = self.rel_props_source.get(variable) {
+                        self.render_entity_properties(src)
+                    } else {
+                        self.render_entity_properties(&format!("{}.{}", v, self.schema.edge_props_col))
+                    }
+                }
+                _ => {
+                    if let Some(src) = self.rel_props_source.get(variable) {
+                        extract(src, prop_name)
+                    } else {
+                        self.edge_prop_sql(&v, prop_name, numeric)
+                    }
+                }
             };
         }
 
@@ -346,7 +376,12 @@ impl<'a> Compiler<'a> {
             Expr::Unary { op, .. } => matches!(op, UnaryOp::Minus | UnaryOp::Plus),
             Expr::Binary { op, .. } => matches!(
                 op,
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod
+                    | BinaryOp::Power
             ),
             Expr::FunctionCall { name, .. } => matches!(
                 name.to_ascii_lowercase().as_str(),
@@ -361,11 +396,10 @@ impl<'a> Compiler<'a> {
         expr: &Expr<'a>,
         numeric: bool,
     ) -> Result<String> {
-        if numeric {
-            if let Expr::PropertyAccess { variable, property } = expr {
+        if numeric
+            && let Expr::PropertyAccess { variable, property } = expr {
                 return Ok(self.visit_property_access_typed(variable, property, true));
             }
-        }
         self.visit_expression(expr)
     }
 
@@ -407,11 +441,10 @@ impl<'a> Compiler<'a> {
             Expr::FunctionCall { name, args, .. }
                 if name.eq_ignore_ascii_case("type") && args.len() == 1 =>
             {
-                if let Expr::Identifier(ref var) = args[0] {
-                    if self.declared_rels.contains(var.as_ref()) {
+                if let Expr::Identifier(ref var) = args[0]
+                    && self.declared_rels.contains(var.as_ref()) {
                         return Some(var.as_ref());
                     }
-                }
                 None
             }
             Expr::PropertyAccess { variable, property }
@@ -469,12 +502,11 @@ impl<'a> Compiler<'a> {
                 }
                 let mut labels = Vec::with_capacity(items.len());
                 for it in items {
-                    if let Expr::Literal(lit) = it {
-                        if lit.kind == LiteralKind::String {
+                    if let Expr::Literal(lit) = it
+                        && lit.kind == LiteralKind::String {
                             labels.push(lit.str_val.as_ref());
                             continue;
                         }
-                    }
                     return None;
                 }
                 let esc = self.escape_var(rel_var);
@@ -485,15 +517,271 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    pub(crate) fn is_list_expr(&self, expr: &Expr<'_>) -> bool {
+        match expr {
+            Expr::List(_)
+            | Expr::ListComprehension { .. }
+            | Expr::ListSlice { .. }
+            | Expr::PatternComprehension { .. } => true,
+            Expr::FunctionCall { name, .. } => matches!(
+                name.to_ascii_lowercase().as_str(),
+                "collect" | "labels" | "keys" | "nodes" | "relationships" | "tail" | "range" | "split"
+            ),
+            Expr::Identifier(name) => self.list_aliases.contains(name.as_ref()),
+            Expr::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } => self.is_list_expr(left) || self.is_list_expr(right),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_string_expr(&self, expr: &Expr<'_>) -> bool {
+        if self.is_list_expr(expr) {
+            return false;
+        }
+        match expr {
+            Expr::Literal(lit) => lit.kind == LiteralKind::String,
+            Expr::FunctionCall { name, .. } => matches!(
+                name.to_ascii_lowercase().as_str(),
+                "tostring"
+                    | "tolower"
+                    | "toupper"
+                    | "trim"
+                    | "ltrim"
+                    | "rtrim"
+                    | "replace"
+                    | "reverse"
+                    | "substring"
+                    | "left"
+                    | "right"
+                    | "type"
+            ),
+            Expr::Identifier(name) => self.string_aliases.contains(name.as_ref()),
+            Expr::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } => self.is_string_expr(left) || self.is_string_expr(right),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_json_value_expr(&self, expr: &Expr<'_>) -> bool {
+        if self.is_list_expr(expr) {
+            return true;
+        }
+        match expr {
+            Expr::Map(_) | Expr::MapProjection { .. } => true,
+            Expr::FunctionCall { name, .. } => name.eq_ignore_ascii_case("properties"),
+            Expr::Identifier(name) => {
+                self.json_aliases.contains(name.as_ref())
+                    || self.declared_nodes.contains(name.as_ref())
+                    || self.declared_rels.contains(name.as_ref())
+            }
+            _ => false,
+        }
+    }
+
+    fn extract_declared_node_kind_var<'b>(&self, expr: &'b Expr<'_>) -> Option<&'b str> {
+        let inner_labels = match expr {
+            Expr::FunctionCall { name, args, .. }
+                if name.eq_ignore_ascii_case("item_at") && args.len() == 2 =>
+            {
+                let is_zero = matches!(
+                    &args[1],
+                    Expr::Literal(lit)
+                        if lit.kind == LiteralKind::Number && lit.is_integer && lit.num_val == 0.0
+                );
+                if is_zero {
+                    Some(&args[0])
+                } else {
+                    None
+                }
+            }
+            Expr::FunctionCall { name, args, .. }
+                if name.eq_ignore_ascii_case("head") && args.len() == 1 =>
+            {
+                Some(&args[0])
+            }
+            _ => None,
+        };
+        if let Some(Expr::FunctionCall {
+            name: inner_name,
+            args: inner_args,
+            ..
+        }) = inner_labels
+            && inner_name.eq_ignore_ascii_case("labels")
+            && inner_args.len() == 1
+            && let Expr::Identifier(ref node_var) = inner_args[0]
+            && self.declared_nodes.contains(node_var.as_ref())
+            && !self.node_kind_source.contains_key(node_var.as_ref())
+        {
+            return Some(node_var.as_ref());
+        }
+        None
+    }
+
+    fn try_compile_fast_node_kind_binary(
+        &self,
+        left: &Expr<'_>,
+        op: BinaryOp,
+        right: &Expr<'_>,
+    ) -> Option<String> {
+        let resolver = self.schema.label_resolver.as_ref()?;
+        match op {
+            BinaryOp::Eq | BinaryOp::Neq => {
+                let (node_var, lit_str) = if let (Some(nv), Expr::Literal(lit)) =
+                    (self.extract_declared_node_kind_var(left), right)
+                {
+                    if lit.kind != LiteralKind::String {
+                        return None;
+                    }
+                    (nv, lit.str_val.as_ref())
+                } else if let (Expr::Literal(lit), Some(nv)) =
+                    (left, self.extract_declared_node_kind_var(right))
+                {
+                    if lit.kind != LiteralKind::String {
+                        return None;
+                    }
+                    (nv, lit.str_val.as_ref())
+                } else {
+                    return None;
+                };
+                let esc = self.escape_var(node_var);
+                if !lit_str.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+                    return None;
+                }
+                let pred = resolver(&esc, lit_str)?;
+                let prefix_eq = format!("{}.{} = ", esc, self.schema.node_kind_col);
+                if !pred.starts_with(&prefix_eq) {
+                    return None;
+                }
+                if op == BinaryOp::Eq {
+                    Some(format!("({})", pred))
+                } else {
+                    Some(format!("(NOT ({}))", pred))
+                }
+            }
+            BinaryOp::In => {
+                let node_var = self.extract_declared_node_kind_var(left)?;
+                let Expr::List(items) = right else {
+                    return None;
+                };
+                if items.is_empty() {
+                    return None;
+                }
+                let esc = self.escape_var(node_var);
+                let prefix_eq = format!("{}.{} = ", esc, self.schema.node_kind_col);
+                let mut merged_ids: Vec<String> = Vec::new();
+                for it in items {
+                    let Expr::Literal(lit) = it else {
+                        return None;
+                    };
+                    if lit.kind != LiteralKind::String
+                        || !lit
+                            .str_val
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_uppercase)
+                    {
+                        return None;
+                    }
+                    let pred = resolver(&esc, lit.str_val.as_ref())?;
+                    let id = pred.strip_prefix(&prefix_eq)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    if !merged_ids.iter().any(|x| x == id) {
+                        merged_ids.push(id.to_string());
+                    }
+                }
+                if !merged_ids.is_empty() {
+                    Some(format!(
+                        "({}.{} IN ({}))",
+                        esc,
+                        self.schema.node_kind_col,
+                        merged_ids.join(", ")
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn visit_binary(&mut self, left: &Expr<'a>, op: BinaryOp, right: &Expr<'a>) -> Result<String> {
         if let Some(fast) = self.try_compile_fast_rel_kind_binary(left, op, right) {
             return Ok(fast);
         }
+        if let Some(fast) = self.try_compile_fast_node_kind_binary(left, op, right) {
+            return Ok(fast);
+        }
 
-        let is_arith = matches!(
-            op,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
-        );
+        if matches!(op, BinaryOp::Is | BinaryOp::IsNot)
+            && matches!(
+                right,
+                Expr::Literal(LiteralExpr {
+                    kind: LiteralKind::Null,
+                    ..
+                })
+            )
+            && let Expr::Identifier(name) = left
+            && !self.with_aliases.contains_key(name.as_ref())
+            && !self.unwind_variables.contains(name.as_ref())
+        {
+            let resolved = self
+                .var_aliases
+                .get(name.as_ref())
+                .map(String::as_str)
+                .unwrap_or(name.as_ref());
+            let target_sql = if self.declared_nodes.contains(name.as_ref()) {
+                Some(self.get_node_id_sql(name))
+            } else if self.var_len_rels.contains(name.as_ref())
+                || self.var_len_rels.contains(resolved)
+            {
+                Some(format!("{}.start_id", self.escape_var(name)))
+            } else if self.declared_rels.contains(name.as_ref())
+                || self.declared_rels.contains(resolved)
+            {
+                let col = self
+                    .rel_from_source
+                    .get(name.as_ref())
+                    .or_else(|| self.rel_from_source.get(resolved))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        format!("{}.{}", self.escape_var(name), self.schema.edge_from_col)
+                    });
+                Some(col)
+            } else {
+                None
+            };
+            if let Some(col_sql) = target_sql {
+                return Ok(if op == BinaryOp::Is {
+                    format!("({} IS NULL)", col_sql)
+                } else {
+                    format!("({} IS NOT NULL)", col_sql)
+                });
+            }
+        }
+
+        let is_list_add = op == BinaryOp::Add && (self.is_list_expr(left) || self.is_list_expr(right));
+        let is_str_add =
+            op == BinaryOp::Add && !is_list_add && (self.is_string_expr(left) || self.is_string_expr(right));
+
+        let is_arith = !is_list_add
+            && !is_str_add
+            && matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod
+                    | BinaryOp::Power
+            );
         let is_comp = matches!(
             op,
             BinaryOp::Eq
@@ -519,12 +807,102 @@ impl<'a> Compiler<'a> {
             BinaryOp::Gte => format!("({} >= {})", left_sql, right_sql),
             BinaryOp::And => format!("({} AND {})", left_sql, right_sql),
             BinaryOp::Or => format!("({} OR {})", left_sql, right_sql),
-            BinaryOp::Add => format!("({} + {})", left_sql, right_sql),
+            BinaryOp::Xor => format!(
+                "(CASE WHEN ({l}) IS NULL OR ({r}) IS NULL THEN NULL ELSE ((CASE WHEN {l} THEN 1 ELSE 0 END) != (CASE WHEN {r} THEN 1 ELSE 0 END)) END)",
+                l = left_sql,
+                r = right_sql
+            ),
+            BinaryOp::Add => {
+                if is_list_add {
+                    let left_is_list = self.is_list_expr(left);
+                    let right_is_list = self.is_list_expr(right);
+                    match self.schema.dialect.name() {
+                        "clickhouse" => {
+                            let l = if left_is_list {
+                                left_sql.clone()
+                            } else {
+                                format!("[{}]", left_sql)
+                            };
+                            let r = if right_is_list {
+                                right_sql.clone()
+                            } else {
+                                format!("[{}]", right_sql)
+                            };
+                            format!("arrayConcat({}, {})", l, r)
+                        }
+                        "postgres" => {
+                            let l = if left_is_list {
+                                format!("({})::jsonb", left_sql)
+                            } else {
+                                format!("jsonb_build_array({})", left_sql)
+                            };
+                            let r = if right_is_list {
+                                format!("({})::jsonb", right_sql)
+                            } else {
+                                format!("jsonb_build_array({})", right_sql)
+                            };
+                            format!("({} || {})", l, r)
+                        }
+                        _ => {
+                            let wrap_arr = |s: &str, known_list: bool| {
+                                if known_list {
+                                    format!(
+                                        "CASE WHEN json_valid({s}) AND json_type({s}) = 'array' THEN {s} ELSE json_array({s}) END"
+                                    )
+                                } else {
+                                    format!("json_array({s})")
+                                }
+                            };
+                            let l_arr = wrap_arr(&left_sql, left_is_list);
+                            let r_arr = wrap_arr(&right_sql, right_is_list);
+                            format!(
+                                "(CASE WHEN ({l}) IS NULL OR ({r}) IS NULL THEN NULL ELSE (SELECT COALESCE(json_group_array(CASE WHEN type IN ('object', 'array') THEN json(value) ELSE value END), '[]') FROM (SELECT value, type FROM json_each({la}) UNION ALL SELECT value, type FROM json_each({ra}))) END)",
+                                l = left_sql,
+                                r = right_sql,
+                                la = l_arr,
+                                ra = r_arr
+                            )
+                        }
+                    }
+                } else if is_str_add {
+                    if self.schema.dialect.name() == "clickhouse" {
+                        format!("concat({}, {})", left_sql, right_sql)
+                    } else {
+                        format!("({} || {})", left_sql, right_sql)
+                    }
+                } else {
+                    format!("({} + {})", left_sql, right_sql)
+                }
+            }
             BinaryOp::Sub => format!("({} - {})", left_sql, right_sql),
             BinaryOp::Mul => format!("({} * {})", left_sql, right_sql),
             BinaryOp::Div => format!("({} / {})", left_sql, right_sql),
             BinaryOp::Mod => format!("({} % {})", left_sql, right_sql),
-            BinaryOp::In => format!("({})", self.schema.dialect.in_array(&left_sql, &right_sql)),
+            BinaryOp::In => {
+                if let Expr::Identifier(name) = left
+                    && self.declared_nodes.contains(name.as_ref())
+                    && !self.with_aliases.contains_key(name.as_ref())
+                    && !self.unwind_variables.contains(name.as_ref())
+                    && self.schema.dialect.name() == "sqlite"
+                {
+                    let is_nodes_call = matches!(
+                        right,
+                        Expr::FunctionCall { name: fn_name, .. } if fn_name.eq_ignore_ascii_case("nodes")
+                    );
+                    if is_nodes_call {
+                        let nid_sql = self.get_node_id_sql(name);
+                        format!("({} IN (SELECT value FROM json_each({})))", nid_sql, right_sql)
+                    } else {
+                        let ext_id = self.get_node_external_id_sql(name);
+                        format!(
+                            "({} IN (SELECT CASE WHEN type = 'object' THEN json_extract(value, '$.id') ELSE value END FROM json_each({})))",
+                            ext_id, right_sql
+                        )
+                    }
+                } else {
+                    format!("({})", self.schema.dialect.in_array(&left_sql, &right_sql))
+                }
+            }
             BinaryOp::StartsWith => {
                 let pat = self.compile_like_pattern(right, &right_sql);
                 format!("({} LIKE ({} || '%') ESCAPE '\\')", left_sql, pat)
@@ -537,18 +915,32 @@ impl<'a> Compiler<'a> {
                 let pat = self.compile_like_pattern(right, &right_sql);
                 format!("({} LIKE ('%' || {} || '%') ESCAPE '\\')", left_sql, pat)
             }
+            BinaryOp::RegexMatch => match self.schema.dialect.name() {
+                "clickhouse" => format!("match({}, {})", left_sql, right_sql),
+                "postgres" => format!("({} ~ {})", left_sql, right_sql),
+                _ => format!(
+                    "(CASE WHEN ({l}) IS NULL OR ({r}) IS NULL THEN NULL ELSE (regexp({r}, {l}) = 1) END)",
+                    l = left_sql,
+                    r = right_sql
+                ),
+            },
             BinaryOp::Is => format!("({} IS {})", left_sql, right_sql),
             BinaryOp::IsNot => format!("({} IS NOT {})", left_sql, right_sql),
-            BinaryOp::Power => format!("({} ^ {})", left_sql, right_sql),
+            BinaryOp::Power => {
+                if self.schema.dialect.name() == "clickhouse" {
+                    format!("pow({}, {})", left_sql, right_sql)
+                } else {
+                    format!("power({}, {})", left_sql, right_sql)
+                }
+            }
         })
     }
 
     fn compile_like_pattern(&self, expr: &Expr<'_>, default_sql: &str) -> String {
-        if let Expr::Literal(lit) = expr {
-            if lit.kind == LiteralKind::String {
+        if let Expr::Literal(lit) = expr
+            && lit.kind == LiteralKind::String {
                 return format!("'{}'", sanitize_sql_literal(&escape_like_pattern(&lit.str_val)));
             }
-        }
         default_sql.to_string()
     }
 
@@ -571,8 +963,15 @@ impl<'a> Compiler<'a> {
 
     fn visit_map(&mut self, entries: &[(Cow<'a, str>, Expr<'a>)]) -> Result<String> {
         let mut pairs = Vec::with_capacity(entries.len());
+        let is_sqlite = self.schema.dialect.name() == "sqlite";
         for (k, v) in entries {
-            let v_sql = self.visit_expression(v)?;
+            let mut v_sql = self.visit_expression(v)?;
+            if is_sqlite && self.is_json_value_expr(v) {
+                v_sql = format!(
+                    "CASE WHEN json_valid({v}) THEN json({v}) ELSE {v} END",
+                    v = v_sql
+                );
+            }
             pairs.push(KeyValuePair {
                 key: sanitize_sql_literal(k),
                 value: v_sql,
@@ -664,10 +1063,11 @@ impl<'a> Compiler<'a> {
         self.unwind_variables.remove(variable);
         let where_sql = where_res?;
 
+        let esc_var = self.escape_var(variable).into_owned();
         Ok(self.schema.dialect.render_quantifier(&QuantifierModel {
             quantifier: quantifier.to_string(),
             list: list_sql,
-            var: variable.to_string(),
+            var: esc_var,
             predicate: where_sql,
         }))
     }
@@ -688,16 +1088,16 @@ impl<'a> Compiler<'a> {
             String::new()
         };
 
+        let esc_var = self.escape_var(variable).into_owned();
         let mut proj_sql = if self.schema.dialect.name() == "clickhouse" {
-            variable.to_string()
+            esc_var.clone()
         } else {
-            format!("{}.value", variable)
+            format!("{}.value", esc_var)
         };
-        if let Some(p) = projection {
-            if let Ok(p_sql) = self.visit_expression(p) {
+        if let Some(p) = projection
+            && let Ok(p_sql) = self.visit_expression(p) {
                 proj_sql = p_sql;
             }
-        }
         self.unwind_variables.remove(variable);
 
         Ok(self
@@ -705,7 +1105,7 @@ impl<'a> Compiler<'a> {
             .dialect
             .render_list_comprehension(&ListCompModel {
                 list: list_sql,
-                var: variable.to_string(),
+                var: esc_var,
                 filter: filter_sql,
                 projection: proj_sql,
             }))
@@ -718,12 +1118,11 @@ impl<'a> Compiler<'a> {
         else_expr: Option<&Expr<'a>>,
     ) -> Result<String> {
         let mut out = String::from("CASE");
-        if let Some(t) = test {
-            if let Ok(t_sql) = self.visit_expression(t) {
+        if let Some(t) = test
+            && let Ok(t_sql) = self.visit_expression(t) {
                 out.push(' ');
                 out.push_str(&t_sql);
             }
-        }
         for branch in when_branches {
             let w_sql = self.visit_expression(&branch.when)?;
             let t_sql = self.visit_expression(&branch.then)?;
@@ -742,13 +1141,11 @@ impl<'a> Compiler<'a> {
     }
 
     fn visit_has_label(&mut self, node: &Expr<'a>, label: &str) -> Result<String> {
-        let var_name = if let Expr::Identifier(name) = node {
-            name.to_string()
-        } else {
-            self.visit_expression(node)?
-        };
-        let n_var = self.escape_var(&var_name);
-        Ok(self.compile_node_label_predicate(&n_var, label))
+        if let Expr::Identifier(name) = node {
+            return Ok(self.compile_node_var_label_predicate(name.as_ref(), label));
+        }
+        let expr_sql = self.visit_expression(node)?;
+        Ok(self.compile_node_label_predicate(&expr_sql, label))
     }
 
     fn visit_map_projection(
@@ -1694,6 +2091,28 @@ impl<'a> Compiler<'a> {
                 r#where.as_deref(),
                 set,
             ),
+            Expr::Pattern(path) => {
+                if !path.head.variable.is_empty() {
+                    set.insert(path.head.variable.as_ref());
+                }
+                for (_, v) in &path.head.properties {
+                    self.collect_identifiers(v, set);
+                }
+                for elem in &path.chain {
+                    if !elem.relationship.variable.is_empty() {
+                        set.insert(elem.relationship.variable.as_ref());
+                    }
+                    for (_, v) in &elem.relationship.properties {
+                        self.collect_identifiers(v, set);
+                    }
+                    if !elem.target.variable.is_empty() {
+                        set.insert(elem.target.variable.as_ref());
+                    }
+                    for (_, v) in &elem.target.properties {
+                        self.collect_identifiers(v, set);
+                    }
+                }
+            }
             _ => {}
         }
     }

@@ -23,7 +23,102 @@ static CSHARP_LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_c_shar
 ce_parser_sdk::define_node_kinds! {
     struct ExtraCSharpKinds {
         array_type => "array_type",
+        accessor_list => "accessor_list",
+        accessor_declaration => "accessor_declaration",
     }
+}
+
+fn uast_is_literal_expr(arena: &UastArena, id: NodeId) -> bool {
+    let Some(node) = arena.get(id) else {
+        return false;
+    };
+    match &node.payload {
+        NodePayload::LiteralExpression { kind, .. } => *kind != LiteralSyntaxKind::Null,
+        NodePayload::UnaryExpression { operand: Some(op), .. } => uast_is_literal_expr(arena, *op),
+        NodePayload::SyntaxList { items, .. } => {
+            let children = arena.children_of(*items);
+            children.len() == 1 && uast_is_literal_expr(arena, children[0])
+        }
+        NodePayload::VariableDeclaration {
+            initializer: Some(init),
+            ..
+        } => uast_is_literal_expr(arena, *init),
+        _ => false,
+    }
+}
+
+fn uast_is_string_literal_expr(arena: &UastArena, id: NodeId) -> bool {
+    let Some(node) = arena.get(id) else {
+        return false;
+    };
+    match &node.payload {
+        NodePayload::LiteralExpression { kind, .. } => {
+            matches!(kind, LiteralSyntaxKind::String | LiteralSyntaxKind::RawString)
+        }
+        NodePayload::SyntaxList { items, .. } => {
+            let children = arena.children_of(*items);
+            children.len() == 1 && uast_is_string_literal_expr(arena, children[0])
+        }
+        _ => false,
+    }
+}
+
+fn has_accessor_list(node: Node<'_>) -> bool {
+    let acc_list_id = EXTRA_CSHARP_KINDS.accessor_list;
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            if cursor.node().kind_id() == acc_list_id {
+                return true;
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn has_setter_or_init_accessor(node: Node<'_>, source: &str) -> bool {
+    let acc_list_id = EXTRA_CSHARP_KINDS.accessor_list;
+    let acc_decl_id = EXTRA_CSHARP_KINDS.accessor_declaration;
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let ch = cursor.node();
+            if ch.kind_id() == acc_list_id {
+                let mut ac = ch.walk();
+                if ac.goto_first_child() {
+                    loop {
+                        let a = ac.node();
+                        if a.kind_id() == acc_decl_id {
+                            let mut tc = a.walk();
+                            if tc.goto_first_child() {
+                                loop {
+                                    let t = tc.node();
+                                    if !t.is_named()
+                                        && matches!(node_text_trimmed(t, source), "set" | "init")
+                                    {
+                                        return true;
+                                    }
+                                    if !tc.goto_next_sibling() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if !ac.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    false
 }
 
 static EXTRA_CSHARP_KINDS: LazyLock<ExtraCSharpKinds> =
@@ -33,6 +128,7 @@ static EXTRA_CSHARP_KINDS: LazyLock<ExtraCSharpKinds> =
 pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
     let tree = parse_tree(&CSHARP_LANGUAGE, source, "csharp")?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
+    arena.syntax_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
     let root = convert_csharp_file_to_uast(&mut arena, tree.root_node(), source);
     Ok((arena, root))
 }
@@ -95,22 +191,6 @@ fn extract_csharp_modifiers(node: Node<'_>, source: &str) -> SyntaxModifiers {
     mods
 }
 
-fn is_likely_interface_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() >= 2 && bytes[0] == b'I' && bytes[1].is_ascii_uppercase()
-}
-
-fn strip_generic_args(raw: &str) -> &str {
-    match raw.find('<') {
-        Some(idx) => raw[..idx].trim(),
-        None => raw.trim(),
-    }
-}
-
-fn last_segment(raw: &str) -> &str {
-    raw.rsplit('.').next().unwrap_or(raw).trim()
-}
-
 fn alloc_type_ref(arena: &mut UastArena, node: Node<'_>) -> NodeId {
     arena.alloc(
         ts_node_span(node),
@@ -143,10 +223,18 @@ fn lower_attribute_list(
     }
 }
 
+fn is_csharp_interface_name(raw: &str) -> bool {
+    let before = raw.split('<').next().unwrap_or(raw).trim();
+    let simple = before.rsplit(['.', ':']).next().unwrap_or(before).trim();
+    let b = simple.as_bytes();
+    b.len() >= 2 && b[0] == b'I' && b[1].is_ascii_uppercase()
+}
+
 fn lower_base_list(
     arena: &mut UastArena,
     base_list: Node<'_>,
     source: &str,
+    owner_is_interface: bool,
     out_bases: &mut Vec<NodeId>,
     out_extra_members: &mut Vec<NodeId>,
 ) {
@@ -155,10 +243,10 @@ fn lower_base_list(
     if !cursor.goto_first_child() {
         return;
     }
+    let mut base_idx = 0usize;
     loop {
         let c = cursor.node();
         if c.is_named() && c.kind_id() != k.comment {
-            let raw = node_text_trimmed(c, source);
             let mut type_node = c;
             if let Some(t) = c.child_by_field_name("type") {
                 type_node = t;
@@ -175,10 +263,9 @@ fn lower_base_list(
                     }
                 }
             }
-            let type_raw = node_text_trimmed(type_node, source);
-            let clean = strip_generic_args(if type_raw.is_empty() { raw } else { type_raw });
-            let simple = last_segment(clean);
-            let is_interface = is_likely_interface_name(simple);
+            let is_interface = !owner_is_interface
+                && (base_idx > 0 || is_csharp_interface_name(node_text_trimmed(type_node, source)));
+            base_idx += 1;
             let tr = alloc_type_ref(arena, type_node);
             out_bases.push(arena.alloc(
                 ts_node_span(c),
@@ -483,7 +570,14 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                     if cid == k.attribute_list {
                         lower_attribute_list(arena, c, source, &mut ann_ids);
                     } else if cid == k.base_list {
-                        lower_base_list(arena, c, source, &mut base_ids, &mut member_ids);
+                        lower_base_list(
+                            arena,
+                            c,
+                            source,
+                            nid == k.interface_declaration,
+                            &mut base_ids,
+                            &mut member_ids,
+                        );
                     } else if cid == k.parameter_list
                         && (nid == k.record_declaration
                             || nid == k.class_declaration
@@ -649,7 +743,7 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
                 .map(ts_node_slice)
                 .unwrap_or(SourceSlice::EMPTY)
         };
-        let modifiers = extract_csharp_modifiers(node, source);
+        let mut modifiers = extract_csharp_modifiers(node, source);
         let direct_type = node.child_by_field_name("type");
         let direct_type_id = direct_type.map(|n| n.id());
         let var_decl_type = if direct_type.is_none() {
@@ -658,9 +752,8 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         } else {
             None
         };
-        let type_ref = direct_type
-            .or(var_decl_type)
-            .map(|t| alloc_type_ref(arena, t));
+        let type_node = direct_type.or(var_decl_type);
+        let type_ref = type_node.map(|t| alloc_type_ref(arena, t));
 
         let mut ann_ids = Vec::new();
         let mut kids = Vec::new();
@@ -700,6 +793,32 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         } else {
             None
         };
+        if nid == k.field_declaration
+            && modifiers.contains(SyntaxModifiers::STATIC)
+            && modifiers.contains(SyntaxModifiers::READONLY)
+            && init.is_some_and(|id| uast_is_literal_expr(arena, id))
+        {
+            modifiers.insert(SyntaxModifiers::CONST);
+        } else if nid == k.property_declaration {
+            let is_string_ty = direct_type.is_some_and(|t| {
+                matches!(
+                    node_text_trimmed(t, source),
+                    "string" | "String" | "System.String"
+                )
+            });
+            let is_overridable = modifiers.contains(SyntaxModifiers::VIRTUAL)
+                || modifiers.contains(SyntaxModifiers::ABSTRACT);
+            let is_expr_bodied_or_static_get =
+                !has_accessor_list(node) || modifiers.contains(SyntaxModifiers::STATIC);
+            if is_string_ty
+                && !is_overridable
+                && is_expr_bodied_or_static_get
+                && !has_setter_or_init_accessor(node, source)
+                && kids.iter().any(|&kid| uast_is_string_literal_expr(arena, kid))
+            {
+                modifiers.insert(SyntaxModifiers::CONST);
+            }
+        }
         return arena.alloc(
             span,
             NodePayload::MemberDeclaration {
@@ -1436,8 +1555,22 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         if cursor.goto_first_child() {
             loop {
                 let c = cursor.node();
-                if c.is_named() && c.kind_id() != k.comment {
-                    parts_vec.push(convert_file_node(arena, c, source));
+                let cid = c.kind_id();
+                if c.is_named() {
+                    if cid != k.comment
+                        && cid != k.interpolation_start
+                        && cid != k.interpolation_quote
+                    {
+                        parts_vec.push(convert_file_node(arena, c, source));
+                    }
+                } else if matches!(node_text(c, source), "{{" | "}}") {
+                    parts_vec.push(arena.alloc(
+                        ts_node_span(c),
+                        NodePayload::LiteralExpression {
+                            kind: LiteralSyntaxKind::String,
+                            value: SourceSlice::new(c.start_byte(), c.start_byte() + 1),
+                        },
+                    ));
                 }
                 if !cursor.goto_next_sibling() {
                     break;
@@ -1446,6 +1579,36 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         }
         let parts = arena.push_children(&parts_vec);
         return arena.alloc(span, NodePayload::InterpolatedStringExpression { parts });
+    }
+
+    if nid == k.interpolation {
+        let mut expr_kids = Vec::new();
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                let cid = c.kind_id();
+                if c.is_named()
+                    && cid != k.comment
+                    && cid != k.interpolation_brace
+                    && cid != k.interpolation_alignment_clause
+                    && cid != k.interpolation_format_clause
+                {
+                    expr_kids.push(convert_file_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let items = arena.push_children(&expr_kids);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
+            },
+        );
     }
 
     if nid == k.string_literal
@@ -1474,11 +1637,16 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         } else {
             LiteralSyntaxKind::String
         };
+        let value = if nid == k.escape_sequence && matches!(node_text(node, source), "{{" | "}}") {
+            SourceSlice::new(node.start_byte(), node.start_byte() + 1)
+        } else {
+            ts_node_slice(node)
+        };
         return arena.alloc(
             span,
             NodePayload::LiteralExpression {
                 kind: lit_kind,
-                value: ts_node_slice(node),
+                value,
             },
         );
     }
@@ -1607,6 +1775,12 @@ fn convert_file_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> Nod
         } else {
             None
         };
+        if var_mods.contains(SyntaxModifiers::STATIC)
+            && var_mods.contains(SyntaxModifiers::READONLY)
+            && init.is_some_and(|id| uast_is_literal_expr(arena, id))
+        {
+            var_mods.insert(SyntaxModifiers::CONST);
+        }
         return arena.alloc(
             span,
             NodePayload::VariableDeclaration {
@@ -1691,5 +1865,62 @@ class C {
         assert!(has_promoted_fn, "expected `cached` lambda var to promote to FunctionDeclaration");
         assert!(!has_lambda, "promoted lambda var must not also emit a LambdaExpression");
         assert_eq!(int_literals, 0, "array_type rank literals must not leak into UAST");
+    }
+
+    #[test]
+    fn static_readonly_scalar_and_getonly_string_property_promote_to_const() {
+        let src = r#"
+using System.Collections.Concurrent;
+class OrderProcessor {
+    public static readonly string ImmutableVersion = "1.0.0";
+    private static readonly ConcurrentDictionary<string, int> _fetchCounts = new();
+    public string HandlerName => "GetContributor";
+    public string MutableProp { get; set; } = "nope";
+}
+"#;
+        let (arena, root) = parse_csharp_to_uast(src).expect("parse C#");
+        let mut const_names = Vec::new();
+        let mut non_const_names = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id) {
+                match &n.payload {
+                    NodePayload::VariableDeclaration { name, modifiers, .. }
+                    | NodePayload::MemberDeclaration { name, modifiers, .. } => {
+                        let s = arena.slice_trimmed(*name, src);
+                        if !s.is_empty() {
+                            if modifiers.contains(SyntaxModifiers::CONST) {
+                                const_names.push(s);
+                            } else {
+                                non_const_names.push(s);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            true
+        });
+        assert!(const_names.contains(&"ImmutableVersion"), "const_names={const_names:?}");
+        assert!(const_names.contains(&"HandlerName"), "const_names={const_names:?}");
+        assert!(!const_names.contains(&"_fetchCounts"), "const_names={const_names:?}");
+        assert!(!const_names.contains(&"MutableProp"), "const_names={const_names:?}");
+    }
+
+    #[test]
+    fn syntax_errors_populated_only_on_malformed_csharp() {
+        let valid = "class Ok { int M() => 42; }\n";
+        let (valid_arena, _) = parse_csharp_to_uast(valid).expect("parse valid C#");
+        assert!(
+            valid_arena.syntax_errors.is_empty(),
+            "expected no syntax errors on valid C#, got {:?}",
+            valid_arena.syntax_errors
+        );
+
+        let broken = "class Broken { void M( { int x = ; } }\n";
+        let (broken_arena, _) = parse_csharp_to_uast(broken).expect("parse broken C#");
+        assert!(
+            !broken_arena.syntax_errors.is_empty(),
+            "expected syntax errors on malformed C#"
+        );
     }
 }

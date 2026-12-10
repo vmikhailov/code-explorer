@@ -1,6 +1,7 @@
 //! JS/TS project & workspace manifest parsers (`package.json`, `pnpm-workspace.yaml`,
 //! `tsconfig.json`, `wrangler.toml`/`wrangler.jsonc`) — pure UAST output, zero `std::fs`.
 
+pub mod nx_project;
 pub mod package_json;
 pub mod tsconfig;
 pub mod wrangler;
@@ -9,7 +10,7 @@ pub mod wrangler;
 pub(crate) fn strip_jsonc(input: &str) -> String {
     let bytes = input.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len);
+    let mut out = Vec::with_capacity(len);
     let mut i = 0;
     let mut in_str = false;
     let mut escape = false;
@@ -17,7 +18,7 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
     while i < len {
         let b = bytes[i];
         if in_str {
-            out.push(b as char);
+            out.push(b);
             if escape {
                 escape = false;
             } else if b == b'\\' {
@@ -30,7 +31,7 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
         }
         if b == b'"' {
             in_str = true;
-            out.push('"');
+            out.push(b'"');
             i += 1;
             continue;
         }
@@ -45,26 +46,25 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
             i += 2;
             while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 if bytes[i] == b'\n' {
-                    out.push('\n');
+                    out.push(b'\n');
                 }
                 i += 1;
             }
             i = (i + 2).min(len);
             continue;
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
 
-    let mut cleaned = String::with_capacity(out.len());
-    let out_bytes = out.as_bytes();
+    let mut cleaned = Vec::with_capacity(out.len());
     let mut j = 0;
     let mut in_s = false;
     let mut esc = false;
-    while j < out_bytes.len() {
-        let c = out_bytes[j];
+    while j < out.len() {
+        let c = out[j];
         if in_s {
-            cleaned.push(c as char);
+            cleaned.push(c);
             if esc {
                 esc = false;
             } else if c == b'\\' {
@@ -77,22 +77,22 @@ pub(crate) fn strip_jsonc(input: &str) -> String {
         }
         if c == b'"' {
             in_s = true;
-            cleaned.push('"');
+            cleaned.push(b'"');
             j += 1;
             continue;
         }
         if c == b',' {
             let mut k = j + 1;
-            while k < out_bytes.len() && out_bytes[k].is_ascii_whitespace() {
+            while k < out.len() && out[k].is_ascii_whitespace() {
                 k += 1;
             }
-            if k < out_bytes.len() && (out_bytes[k] == b'}' || out_bytes[k] == b']') {
+            if k < out.len() && (out[k] == b'}' || out[k] == b']') {
                 j += 1;
                 continue;
             }
         }
-        cleaned.push(c as char);
+        cleaned.push(c);
         j += 1;
     }
-    cleaned
+    String::from_utf8(cleaned).unwrap_or_else(|_| input.to_owned())
 }

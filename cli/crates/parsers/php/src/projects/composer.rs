@@ -124,6 +124,7 @@ impl ProjectParser for ComposerParser {
                         }
                         let low = dep_name.to_ascii_lowercase();
                         if low.starts_with("laravel/")
+                            || low == "symfony/symfony"
                             || low.starts_with("symfony/framework-bundle")
                             || low.starts_with("slim/")
                             || low.starts_with("cakephp/")

@@ -39,8 +39,94 @@ pub(crate) fn parse_ts_to_uast(file_path: &str, source: &str) -> ParseResult<(Ua
     let (language, k, label) = select_grammar(file_path);
     let tree = parse_tree(language, source, label)?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
+    let raw_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
+    arena.syntax_errors = filter_false_positive_ts_syntax_errors(language, label, source, raw_errors);
     let root = convert_program(&mut arena, tree.root_node(), source, k);
     Ok((arena, root))
+}
+
+fn looks_like_untyped_destructured_arrow_type(msg: &str) -> bool {
+    let t = msg.trim();
+    let Some(arrow_pos) = t.rfind("=>") else {
+        return false;
+    };
+    let before = t[..arrow_pos].trim();
+    (before.starts_with('(') || before.starts_with('{') || before.starts_with('['))
+        && (before.contains("})") || before.contains("])") || before.contains("} )") || before.contains("] )"))
+}
+
+fn patch_untyped_destructured_arrow_types(
+    source: &str,
+    errors: &[(u32, u32, String)],
+) -> Option<(String, Vec<u32>)> {
+    let err_lines: Vec<u32> = errors
+        .iter()
+        .filter(|(_, _, msg)| looks_like_untyped_destructured_arrow_type(msg))
+        .map(|(line, _, _)| *line)
+        .collect();
+    if err_lines.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(source.len() + 32);
+    let mut patched_lines = Vec::new();
+    for (idx, line_str) in source.split_inclusive('\n').enumerate() {
+        let line_no = idx as u32 + 1;
+        if err_lines.contains(&line_no) {
+            let patched_line = patch_line_destructured_arrow(line_str);
+            if patched_line != line_str {
+                patched_lines.push(line_no);
+            }
+            out.push_str(&patched_line);
+        } else {
+            out.push_str(line_str);
+        }
+    }
+    (!patched_lines.is_empty()).then_some((out, patched_lines))
+}
+
+fn patch_line_destructured_arrow(line: &str) -> String {
+    let mut cur = line.to_owned();
+    for (needle, repl) in [
+        ("}) =>", "}: any) =>"),
+        ("})=>", "}: any)=>"),
+        ("]) =>", "]: any) =>"),
+        ("])=>", "]: any)=>"),
+        ("} ) =>", "}: any) =>"),
+        ("] ) =>", "]: any) =>"),
+    ] {
+        if cur.contains(needle) {
+            cur = cur.replace(needle, repl);
+        }
+    }
+    cur
+}
+
+fn filter_false_positive_ts_syntax_errors(
+    language: &'static Language,
+    label: &'static str,
+    source: &str,
+    errors: Vec<(u32, u32, String)>,
+) -> Vec<(u32, u32, String)> {
+    if errors.is_empty() {
+        return errors;
+    }
+    let Some((patched, patched_lines)) = patch_untyped_destructured_arrow_types(source, &errors)
+    else {
+        return errors;
+    };
+    let Ok(reparse) = parse_tree(language, &patched, label) else {
+        return errors;
+    };
+    if !reparse.root_node().has_error() {
+        return Vec::new();
+    }
+    let reparsed_errors = ce_parser_sdk::collect_tree_syntax_errors(&reparse, &patched);
+    errors
+        .into_iter()
+        .filter(|(line, _, _)| {
+            !patched_lines.contains(line) || reparsed_errors.iter().any(|(rl, _, _)| rl == line)
+        })
+        .collect()
 }
 
 fn convert_program(
@@ -52,6 +138,7 @@ fn convert_program(
     let span = ts_node_span(root);
     let mut kids = Vec::new();
     let mut pending_decorators = Vec::new();
+    let mut in_directive_prologue = true;
     let mut cursor = root.walk();
     if cursor.goto_first_child() {
         loop {
@@ -59,9 +146,34 @@ fn convert_program(
             let cid = c.kind_id();
             if c.is_named() && !is_kind(cid, k.comment) {
                 if is_kind(cid, k.decorator) {
+                    in_directive_prologue = false;
                     pending_decorators.push(lower_decorator(arena, c, source, k));
                 } else {
-                    lower_top_or_stmt(arena, c, source, k, &mut pending_decorators, true, &mut kids);
+                    if in_directive_prologue
+                        && is_kind(cid, k.expression_statement)
+                        && let Some(str_node) = first_child_of_kind_id(c, k.string)
+                        && c.named_child_count() == 1
+                    {
+                        let raw = node_text_trimmed(str_node, source);
+                        let unquoted = raw.trim_matches(|ch| ch == '\'' || ch == '"').trim();
+                        if matches!(unquoted, "use server" | "use client") {
+                            let dk = arena.intern_str("directive");
+                            let dv = arena.intern_str(unquoted);
+                            kids.push(arena.alloc(
+                                ts_node_span(c),
+                                NodePayload::BuildProperty { key: dk, value: dv },
+                            ));
+                            if !cursor.goto_next_sibling() {
+                                break;
+                            }
+                            continue;
+                        }
+                        // Other leading string directives (e.g. `"use strict"`) keep the prologue open.
+                        lower_top_or_stmt(arena, c, source, k, &mut pending_decorators, true, &mut kids);
+                    } else {
+                        in_directive_prologue = false;
+                        lower_top_or_stmt(arena, c, source, k, &mut pending_decorators, true, &mut kids);
+                    }
                 }
             }
             if !cursor.goto_next_sibling() {
@@ -212,7 +324,9 @@ fn alloc_type_ref(arena: &mut UastArena, node: Node<'_>, k: &TsKinds) -> NodeId 
             },
         );
     }
-    let kind = if is_kind(nid, k.union_type) {
+    let kind = if is_kind(nid, k.array_type) {
+        TypeRefKind::Array
+    } else if is_kind(nid, k.union_type) {
         TypeRefKind::Union
     } else if is_kind(nid, k.intersection_type) {
         TypeRefKind::Intersection
@@ -344,11 +458,11 @@ fn lower_type_decl(
                     annotations_vec.push(lower_decorator(arena, c, source, k));
                 } else if is_kind(cid, k.class_heritage) {
                     lower_class_heritage(arena, c, k, &mut base_ids);
-                } else if is_kind(cid, k.extends_clause) {
-                    lower_heritage_clause(arena, c, k, false, &mut base_ids);
-                } else if is_kind(cid, k.implements_clause)
+                } else if is_kind(cid, k.extends_clause)
                     || is_kind(cid, k.extends_type_clause)
                 {
+                    lower_heritage_clause(arena, c, k, false, &mut base_ids);
+                } else if is_kind(cid, k.implements_clause) {
                     lower_heritage_clause(arena, c, k, true, &mut base_ids);
                 } else if is_kind(cid, k.class_body)
                     || is_kind(cid, k.interface_body)
@@ -395,9 +509,9 @@ fn lower_class_heritage(
     loop {
         let c = cursor.node();
         let cid = c.kind_id();
-        if is_kind(cid, k.extends_clause) {
+        if is_kind(cid, k.extends_clause) || is_kind(cid, k.extends_type_clause) {
             lower_heritage_clause(arena, c, k, false, out_bases);
-        } else if is_kind(cid, k.implements_clause) || is_kind(cid, k.extends_type_clause) {
+        } else if is_kind(cid, k.implements_clause) {
             lower_heritage_clause(arena, c, k, true, out_bases);
         } else if c.is_named() && !is_kind(cid, k.comment) {
             let tr = alloc_type_ref(arena, c, k);
@@ -630,13 +744,20 @@ fn lower_member_decl(
             convert_node(arena, v, source, k)
         }
     });
+    let extra_mods = if is_kind(nid, k.enum_assignment) {
+        SyntaxModifiers::CONST
+            .union(SyntaxModifiers::PUBLIC)
+            .union(SyntaxModifiers::READONLY)
+    } else {
+        SyntaxModifiers::NONE
+    };
     let annotations = arena.push_children(&annotations_vec);
     arena.alloc(
         span,
         NodePayload::MemberDeclaration {
             kind,
             name,
-            modifiers: extract_ts_decl_modifiers(node, source, k, SyntaxModifiers::NONE),
+            modifiers: extract_ts_decl_modifiers(node, source, k, extra_mods),
             type_ref,
             initializer,
             annotations,
@@ -688,9 +809,12 @@ fn lower_variable_declarator(
     let name_node = node.child_by_field_name("name");
     let value_node = node.child_by_field_name("value");
 
-    // Promote `const foo = (...) => { ... }` / `const foo = function(...) { ... }` to FunctionDeclaration
-    // so UniversalUastExtractor computes scopes, complexity, parameters, and calls directly.
-    if let (Some(nn), Some(vn)) = (name_node, value_node)
+    // Promote top-level `const foo = (...) => { ... }` / `const foo = function(...) { ... }`
+    // to FunctionDeclaration so module exports expose full function metadata, while local
+    // `const mapper = async (x) => x` inside functions/methods lowers as VariableDeclaration +
+    // named LambdaExpression.
+    if is_global
+        && let (Some(nn), Some(vn)) = (name_node, value_node)
         && is_kind(nn.kind_id(), k.identifier)
         && k.is_function_expr(vn.kind_id())
     {
@@ -737,7 +861,16 @@ fn lower_variable_declarator(
     {
         collect_pattern_default_exprs(arena, nn, source, k, &mut pattern_defaults);
     }
-    let raw_init = value_node.map(|v| convert_node(arena, v, source, k));
+    let raw_init = value_node.map(|v| {
+        if let Some(nn) = name_node
+            && is_kind(nn.kind_id(), k.identifier)
+            && k.is_function_expr(v.kind_id())
+        {
+            lower_function_expr(arena, v, source, k, ts_node_slice(nn))
+        } else {
+            convert_node(arena, v, source, k)
+        }
+    });
     let initializer = if pattern_defaults.is_empty() {
         raw_init
     } else {
@@ -2206,5 +2339,71 @@ type Direct = 'alpha' | 'beta';
         assert!(p.should_skip_file("dist/vendor.chunk.mjs"));
         assert!(p.should_skip_file("dist/vendor.chunk.cjs"));
         assert!(!p.should_skip_file("src/chunk.ts"));
+    }
+
+    #[test]
+    fn array_type_and_module_directives_are_lowered() {
+        let src = "'use server';\nexport async function compute(items: string[]): Promise<void> {}\n";
+        let (arena, _root) = parse_ts_to_uast("actions.ts", src).expect("parse ok");
+        let has_array = arena.nodes.iter().any(|n| {
+            matches!(
+                &n.payload,
+                NodePayload::TypeReference {
+                    kind: TypeRefKind::Array,
+                    ..
+                }
+            )
+        });
+        assert!(has_array, "expected TypeRefKind::Array for string[]");
+        let has_directive = arena.nodes.iter().any(|n| {
+            matches!(
+                &n.payload,
+                NodePayload::BuildProperty { key, value }
+                    if arena.slice_trimmed(*key, src) == "directive"
+                        && arena.slice_trimmed(*value, src) == "use server"
+            )
+        });
+        assert!(has_directive, "expected BuildProperty directive='use server'");
+    }
+
+    #[test]
+    fn syntax_errors_populated_only_on_malformed_tsx() {
+        let valid = "export function App() { return <div>ok</div>; }\n";
+        let (valid_arena, _) = parse_ts_to_uast("App.tsx", valid).expect("parse valid TSX");
+        assert!(
+            valid_arena.syntax_errors.is_empty(),
+            "expected no syntax errors on valid TSX, got {:?}",
+            valid_arena.syntax_errors
+        );
+
+        let broken = "export function Broken( { return <div>; }\n";
+        let (broken_arena, _) = parse_ts_to_uast("Broken.tsx", broken).expect("parse broken TSX");
+        assert!(
+            !broken_arena.syntax_errors.is_empty(),
+            "expected syntax errors on malformed TSX"
+        );
+
+        let destructured_fn_type = r#"
+import React from 'react';
+interface DatatableProps {
+  renderTopToolbar?: React.ReactNode | (({ table }) => React.ReactNode);
+}
+export const DataTable = (_props: DatatableProps) => <div />;
+"#;
+        let (fn_type_arena, _) =
+            parse_ts_to_uast("src/DataTable.tsx", destructured_fn_type).expect("parse DataTable.tsx");
+        assert!(
+            fn_type_arena.syntax_errors.is_empty(),
+            "expected zero syntax errors for untyped destructured arrow fn type in TSX interface, got {:?}",
+            fn_type_arena.syntax_errors
+        );
+        let has_render_member = fn_type_arena.nodes.iter().any(|n| {
+            matches!(
+                &n.payload,
+                NodePayload::MemberDeclaration { name, .. }
+                    if fn_type_arena.slice_trimmed(*name, destructured_fn_type) == "renderTopToolbar"
+            )
+        });
+        assert!(has_render_member, "expected renderTopToolbar MemberDeclaration");
     }
 }

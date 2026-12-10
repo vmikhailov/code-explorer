@@ -154,7 +154,7 @@ impl<'a> Compiler<'a> {
         let cte_name = format!("_vl{}", self.ctes.len() + 1);
         let mut seed_where = Vec::new();
         let seed_sql: String;
-        let recursive_sql: String;
+        
 
         let forward_from_prev = (rel.direction == Direction::Outgoing || is_undirected)
             && anchor_end == "prev"
@@ -169,7 +169,7 @@ impl<'a> Compiler<'a> {
             "JOIN"
         };
 
-        if forward_from_prev {
+        let recursive_sql: String = if forward_from_prev {
             let filters = if anchor_end == "prev" {
                 &prev_filters
             } else {
@@ -220,7 +220,7 @@ impl<'a> Compiler<'a> {
                 rec_join.push_str(" AND ");
                 rec_join.push_str(&edge_filter_sql);
             }
-            recursive_sql = if use_dedup_union {
+            if use_dedup_union {
                 format!(
                     "SELECT v.start_id, e.{}, v.depth + 1, '' FROM {} v {} {} e ON {} WHERE v.depth < {}",
                     self.schema.edge_to_col, cte_name, rec_join_kw, edges_source, rec_join, max_hops
@@ -237,7 +237,7 @@ impl<'a> Compiler<'a> {
                     max_hops,
                     no_cycle_check
                 )
-            };
+            }
         } else {
             let filters = if anchor_end == "prev" {
                 &prev_filters
@@ -289,7 +289,7 @@ impl<'a> Compiler<'a> {
                 rec_join.push_str(" AND ");
                 rec_join.push_str(&edge_filter_sql);
             }
-            recursive_sql = if use_dedup_union {
+            if use_dedup_union {
                 format!(
                     "SELECT e.{}, v.end_id, v.depth + 1, '' FROM {} v {} {} e ON {} WHERE v.depth < {}",
                     self.schema.edge_from_col, cte_name, rec_join_kw, edges_source, rec_join, max_hops
@@ -306,8 +306,8 @@ impl<'a> Compiler<'a> {
                     max_hops,
                     no_cycle_check
                 )
-            };
-        }
+            }
+        };
 
         let union_kw = if use_dedup_union { "UNION" } else { "UNION ALL" };
         let cte_def = format!(
@@ -696,11 +696,10 @@ impl<'a> Compiler<'a> {
     fn collect_non_optional_where_conjuncts(&self) -> Vec<&'a Expr<'a>> {
         let mut out = Vec::new();
         for m in &self.query.matches {
-            if !m.is_optional {
-                if let Some(ref w) = m.r#where {
+            if !m.is_optional
+                && let Some(ref w) = m.r#where {
                     out.extend(flatten_and(w));
                 }
-            }
         }
         if let Some(ref w) = self.query.r#where {
             out.extend(flatten_and(w));
@@ -716,17 +715,32 @@ impl<'a> Compiler<'a> {
                 let prev_alias = self
                     .var_aliases
                     .insert(var_name.to_string(), seed_alias.to_string());
+                let saved_id = self.node_id_source.remove(var_name);
+                let saved_ext = self.node_ext_id_source.remove(var_name);
+                let saved_kind = self.node_kind_source.remove(var_name);
+                let saved_props = self.node_props_source.remove(var_name);
                 let expr_res = self.visit_expression(conj);
+                if let Some(v) = saved_id {
+                    self.node_id_source.insert(var_name.to_string(), v);
+                }
+                if let Some(v) = saved_ext {
+                    self.node_ext_id_source.insert(var_name.to_string(), v);
+                }
+                if let Some(v) = saved_kind {
+                    self.node_kind_source.insert(var_name.to_string(), v);
+                }
+                if let Some(v) = saved_props {
+                    self.node_props_source.insert(var_name.to_string(), v);
+                }
                 if let Some(prev) = prev_alias {
                     self.var_aliases.insert(var_name.to_string(), prev);
                 } else {
                     self.var_aliases.remove(var_name);
                 }
-                if let Ok(expr_sql) = expr_res {
-                    if !expr_sql.is_empty() {
+                if let Ok(expr_sql) = expr_res
+                    && !expr_sql.is_empty() {
                         res.push(expr_sql);
                     }
-                }
             }
         }
         res

@@ -105,8 +105,10 @@ pub fn render_query(m: &QueryModel) -> String {
         out.push_str(&j.join_type);
         out.push(' ');
         out.push_str(&j.table);
-        out.push(' ');
-        out.push_str(&j.alias);
+        if !j.alias.is_empty() {
+            out.push(' ');
+            out.push_str(&j.alias);
+        }
         if !j.on.is_empty() {
             out.push_str(" ON ");
             out.push_str(&j.on);

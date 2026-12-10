@@ -26,6 +26,7 @@ pub enum TokenType {
     As,
     And,
     Or,
+    Xor,
     Not,
     In,
     Is,
@@ -59,12 +60,14 @@ pub enum TokenType {
     Colon,    // :
     Comma,    // ,
     Dot,      // .
+    DotDot,   // ..
     Pipe,     // |
     ArrowR,   // ->
     ArrowL,   // <-
     Dash,     // -
-    Equal,    // =
-    NotEqual, // <> or !=
+    Equal,      // =
+    RegexMatch, // =~
+    NotEqual,   // <> or !=
     Lt,       // <
     Lte,      // <=
     Gt,       // >
@@ -100,6 +103,7 @@ impl TokenType {
             TokenType::As => "AS",
             TokenType::And => "AND",
             TokenType::Or => "OR",
+            TokenType::Xor => "XOR",
             TokenType::Not => "NOT",
             TokenType::In => "IN",
             TokenType::Is => "IS",
@@ -131,11 +135,13 @@ impl TokenType {
             TokenType::Colon => ":",
             TokenType::Comma => ",",
             TokenType::Dot => ".",
+            TokenType::DotDot => "..",
             TokenType::Pipe => "|",
             TokenType::ArrowR => "->",
             TokenType::ArrowL => "<-",
             TokenType::Dash => "-",
             TokenType::Equal => "=",
+            TokenType::RegexMatch => "=~",
             TokenType::NotEqual => "!=",
             TokenType::Lt => "<",
             TokenType::Lte => "<=",

@@ -19,6 +19,7 @@ define_node_kinds! {
             arguments => "arguments",
             array => "array",
             array_pattern => "array_pattern",
+            array_type => "array_type",
             arrow_function => "arrow_function",
             as_expression => "as_expression",
             assignment_expression => "assignment_expression",

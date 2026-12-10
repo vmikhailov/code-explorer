@@ -27,6 +27,7 @@ fn lookup_keyword(ident: &str) -> Option<TokenType> {
         b"AS" => Some(TokenType::As),
         b"AND" => Some(TokenType::And),
         b"OR" => Some(TokenType::Or),
+        b"XOR" => Some(TokenType::Xor),
         b"NOT" => Some(TokenType::Not),
         b"IN" => Some(TokenType::In),
         b"IS" => Some(TokenType::Is),
@@ -174,7 +175,7 @@ impl<'a> Lexer<'a> {
                 if self.peek_char() == Some('.') {
                     self.read_char();
                     self.read_char();
-                    tok(TokenType::Ident, "..")
+                    tok(TokenType::DotDot, "..")
                 } else {
                     self.read_char();
                     tok(TokenType::Dot, ".")
@@ -205,8 +206,14 @@ impl<'a> Lexer<'a> {
                 tok(TokenType::Caret, "^")
             }
             '=' => {
-                self.read_char();
-                tok(TokenType::Equal, "=")
+                if self.peek_char() == Some('~') {
+                    self.read_char();
+                    self.read_char();
+                    tok(TokenType::RegexMatch, "=~")
+                } else {
+                    self.read_char();
+                    tok(TokenType::Equal, "=")
+                }
             }
             '!' => {
                 if self.peek_char() == Some('=') {
@@ -338,6 +345,22 @@ impl<'a> Lexer<'a> {
                         self.read_char();
                     }
                 }
+                Some('/') if self.peek_char() == Some('*') => {
+                    self.read_char(); // skip '/'
+                    self.read_char(); // skip '*'
+                    while let Some(c) = self.ch {
+                        if c == '*' && self.peek_char() == Some('/') {
+                            self.read_char(); // skip '*'
+                            self.read_char(); // skip '/'
+                            break;
+                        }
+                        if c == '\n' {
+                            self.line += 1;
+                            self.column = 0;
+                        }
+                        self.read_char();
+                    }
+                }
                 _ => break,
             }
         }
@@ -408,6 +431,24 @@ impl<'a> Lexer<'a> {
     #[inline]
     fn read_number(&mut self) -> &'a str {
         let start = self.pos;
+        if self.ch == Some('0')
+            && matches!(self.peek_char(), Some('x' | 'X'))
+            && self.input[self.read..]
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c.is_ascii_hexdigit())
+        {
+            self.read_char(); // '0'
+            self.read_char(); // 'x'/'X'
+            while let Some(c) = self.ch {
+                if c.is_ascii_hexdigit() {
+                    self.read_char();
+                } else {
+                    break;
+                }
+            }
+            return &self.input[start..self.pos];
+        }
         while let Some(c) = self.ch {
             if c.is_ascii_digit() {
                 self.read_char();
@@ -422,6 +463,27 @@ impl<'a> Lexer<'a> {
                     self.read_char();
                 } else {
                     break;
+                }
+            }
+        }
+        if matches!(self.ch, Some('e' | 'E')) {
+            let tail = &self.input[self.read..];
+            let has_exp_digit = match tail.as_bytes().first() {
+                Some(b'+' | b'-') => tail.as_bytes().get(1).is_some_and(u8::is_ascii_digit),
+                Some(b) => b.is_ascii_digit(),
+                None => false,
+            };
+            if has_exp_digit {
+                self.read_char(); // 'e'/'E'
+                if matches!(self.ch, Some('+' | '-')) {
+                    self.read_char();
+                }
+                while let Some(c) = self.ch {
+                    if c.is_ascii_digit() {
+                        self.read_char();
+                    } else {
+                        break;
+                    }
                 }
             }
         }

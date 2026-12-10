@@ -369,14 +369,21 @@ fn parse_build_gradle(
         "gradle"
     });
 
-    let is_android_app = source.contains("com.android.application");
-    let is_web = source.contains("spring-boot-starter-web")
-        || source.contains("spring-boot-starter-webflux")
-        || source.contains("org.springframework.boot")
-        || source.contains("io.ktor.plugin")
-        || source.contains("ktor-server")
-        || source.contains("quarkus-resteasy")
-        || source.contains("micronaut-http-server");
+    let is_android_app = source.lines().any(|raw_line| {
+        let line = raw_line.split("//").next().unwrap_or("");
+        line.contains("android.application") && !line.contains("apply false")
+    });
+    let is_java_library = source.contains("java-library")
+        || source.contains("com.android.library")
+        || has_disabled_boot_jar(source);
+    let is_web = !is_java_library
+        && (source.contains("spring-boot-starter-web")
+            || source.contains("spring-boot-starter-webflux")
+            || source.contains("org.springframework.boot")
+            || source.contains("io.ktor.plugin")
+            || source.contains("ktor-server")
+            || source.contains("quarkus-resteasy")
+            || source.contains("micronaut-http-server"));
     let low = proj_name.to_ascii_lowercase();
     let is_test = low.ends_with("-test") || low.ends_with("-tests");
     let role_hint = if is_test {
@@ -392,6 +399,28 @@ fn parse_build_gradle(
     let dep_range = arena.push_children(&deps);
     let ref_range = arena.push_children(&proj_refs);
     let prop_range = arena.push_children(&props);
+
+    let is_root_aggregator = !file_path.contains(['/', '\\'])
+        && deps.is_empty()
+        && proj_refs.is_empty()
+        && !is_android_app
+        && !source.contains("kotlin(\"multiplatform\")")
+        && (source.contains("allprojects")
+            || source.contains("subprojects")
+            || source.contains("apply false"));
+
+    if is_root_aggregator {
+        return arena.alloc(
+            doc_span,
+            NodePayload::PropertySheetDeclaration {
+                kind: PropertySheetKind::PackageVersions,
+                ecosystem: eco,
+                extends: SourceSlice::EMPTY,
+                dependencies: dep_range,
+                properties: prop_range,
+            },
+        );
+    }
 
     arena.alloc(
         doc_span,
@@ -687,4 +716,41 @@ fn camel_to_kebab(s: &str) -> String {
         }
     }
     out
+}
+
+fn has_disabled_boot_jar(source: &str) -> bool {
+    if source.contains("bootJar.enabled = false")
+        || source.contains("bootJar.enabled=false")
+        || source.contains("bootJar { enabled = false }")
+    {
+        return true;
+    }
+    let mut rest = source;
+    while let Some(pos) = rest.find("bootJar") {
+        let after = &rest[pos + "bootJar".len()..];
+        let trimmed = after.trim_start();
+        if let Some(after_brace) = trimmed.strip_prefix('{') {
+            let mut depth = 1usize;
+            let mut end = after_brace.len();
+            for (idx, b) in after_brace.bytes().enumerate() {
+                match b {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = idx;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let block = &after_brace[..end];
+            if block.contains("enabled = false") || block.contains("enabled=false") {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
 }

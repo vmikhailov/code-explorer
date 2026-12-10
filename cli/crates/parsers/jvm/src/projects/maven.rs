@@ -75,20 +75,24 @@ impl ProjectParser for MavenProjectParser {
         let mut proj_refs = Vec::new();
         let mut props = Vec::new();
 
-        let parent_group = find_xml_block(source, "parent")
-            .and_then(|blk| extract_first_xml_tag(blk, "groupId"));
+        let parent_blk = find_xml_block(source, "parent");
+        let parent_group = parent_blk.and_then(|blk| extract_first_xml_tag(blk, "groupId"));
+        let parent_version = parent_blk.and_then(|blk| extract_first_xml_tag(blk, "version"));
 
         let header_xml = strip_xml_blocks(
             &strip_xml_blocks(
-                &strip_xml_blocks(&strip_xml_blocks(source, "parent"), "dependencies"),
-                "dependencyManagement",
+                &strip_xml_blocks(
+                    &strip_xml_blocks(&strip_xml_blocks(source, "parent"), "dependencies"),
+                    "dependencyManagement",
+                ),
+                "build",
             ),
-            "build",
+            "profiles",
         );
 
         let artifact = extract_first_xml_tag(&header_xml, "artifactId");
         let group = extract_first_xml_tag(&header_xml, "groupId").or(parent_group);
-        let version = extract_first_xml_tag(&header_xml, "version");
+        let version = extract_first_xml_tag(&header_xml, "version").or(parent_version);
         let packaging = extract_first_xml_tag(&header_xml, "packaging").unwrap_or("jar");
 
         let doc_span = full_doc_span(source);
@@ -104,10 +108,30 @@ impl ProjectParser for MavenProjectParser {
             props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: val }));
         }
 
+        let mut prop_map: Vec<(&str, &str)> = Vec::new();
+        if let Some(g) = group {
+            prop_map.push(("project.groupId", g));
+        }
+        if let Some(a) = artifact {
+            prop_map.push(("project.artifactId", a));
+        }
+        if let Some(v) = version {
+            prop_map.push(("project.version", v));
+        }
+        if let Some(pg) = parent_group {
+            prop_map.push(("project.parent.groupId", pg));
+            prop_map.push(("parent.groupId", pg));
+        }
+        if let Some(pv) = parent_version {
+            prop_map.push(("project.parent.version", pv));
+            prop_map.push(("parent.version", pv));
+        }
+
         // Extract `<properties>` entries
         if let Some(props_blk) = find_xml_block(source, "properties") {
             for (line_idx, line) in props_blk.lines().enumerate() {
                 if let Some((tag, val)) = extract_simple_xml_tag(line.trim()) {
+                    prop_map.push((tag, val));
                     let k = arena.intern_str(tag);
                     let v = arena.intern_str(val);
                     props.push(arena.alloc(
@@ -154,12 +178,15 @@ impl ProjectParser for MavenProjectParser {
             let blk = &rest[..end];
             rest = &rest[end + 13..];
 
-            let g = extract_first_xml_tag(blk, "groupId").unwrap_or("");
-            let a = extract_first_xml_tag(blk, "artifactId").unwrap_or("");
+            let g_raw = extract_first_xml_tag(blk, "groupId").unwrap_or("");
+            let a_raw = extract_first_xml_tag(blk, "artifactId").unwrap_or("");
+            let g = resolve_maven_placeholders(g_raw, &prop_map);
+            let a = resolve_maven_placeholders(a_raw, &prop_map);
             if a.is_empty() {
                 continue;
             }
-            let ver = extract_first_xml_tag(blk, "version");
+            let ver = extract_first_xml_tag(blk, "version")
+                .map(|v| resolve_maven_placeholders(v, &prop_map));
             let scope_raw = extract_first_xml_tag(blk, "scope").unwrap_or("compile");
             let scope = match scope_raw.to_ascii_lowercase().as_str() {
                 "test" => DependencyScope::Test,
@@ -168,12 +195,12 @@ impl ProjectParser for MavenProjectParser {
                 _ => DependencyScope::Runtime,
             };
             let full = if g.is_empty() {
-                a.to_owned()
+                a.clone()
             } else {
                 format!("{g}:{a}")
             };
             let name_slice = arena.intern_str(&full);
-            let ver_slice = match ver {
+            let ver_slice = match ver.as_deref() {
                 Some(v) => arena.intern_str(v),
                 None => SourceSlice::EMPTY,
             };
@@ -343,4 +370,34 @@ fn byte_to_line_0based(src: &str, offset: usize) -> u32 {
         .iter()
         .filter(|&&b| b == b'\n')
         .count() as u32
+}
+
+fn resolve_maven_placeholders(input: &str, props: &[(&str, &str)]) -> String {
+    const MAX_PASSES: usize = 8;
+    const MAX_EXPANDED_LEN: usize = 4096;
+
+    if !input.contains("${") {
+        return input.to_owned();
+    }
+    let mut out = input.to_owned();
+    for _ in 0..MAX_PASSES {
+        if !out.contains("${") || out.len() > MAX_EXPANDED_LEN {
+            break;
+        }
+        let mut changed = false;
+        for (k, v) in props {
+            let needle = format!("${{{k}}}");
+            if out.contains(&needle) {
+                let next = out.replace(&needle, v);
+                if next.len() <= MAX_EXPANDED_LEN && next != out {
+                    out = next;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
 }

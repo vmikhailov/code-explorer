@@ -133,13 +133,12 @@ fn validate_node_pattern(node: &NodePattern<'_>) -> Result<()> {
 }
 
 fn validate_rel_pattern(rel: &RelationshipPattern<'_>) -> Result<()> {
-    if let Some(min) = rel.min_hops {
-        if min < 0 {
+    if let Some(min) = rel.min_hops
+        && min < 0 {
             return Err(CypherError::Validation(
                 "negative variable-length relationship bounds are invalid".to_string(),
             ));
         }
-    }
     if !rel.variable.is_empty() {
         validate_identifier("variable", &rel.variable)?;
     }

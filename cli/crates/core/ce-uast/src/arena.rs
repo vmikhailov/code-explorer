@@ -22,9 +22,15 @@ pub struct UastArena {
     pub all_calls: Vec<NodeId>,
     pub all_imports: Vec<NodeId>,
     pub all_lambdas: Vec<NodeId>,
+    pub syntax_errors: Vec<(u32, u32, String)>,
 }
 
 impl UastArena {
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn with_capacity(nodes: usize) -> Self {
         Self {
             nodes: Vec::with_capacity(nodes),
@@ -36,6 +42,7 @@ impl UastArena {
             all_calls: Vec::with_capacity(128),
             all_imports: Vec::with_capacity(32),
             all_lambdas: Vec::with_capacity(32),
+            syntax_errors: Vec::new(),
         }
     }
 
@@ -49,6 +56,7 @@ impl UastArena {
         self.all_calls.clear();
         self.all_imports.clear();
         self.all_lambdas.clear();
+        self.syntax_errors.clear();
     }
 
     /// Interns a synthesized string into the arena's lazy string pool and returns a
@@ -521,6 +529,18 @@ impl UastArena {
             self.strings.push_str(&child.strings);
             base
         };
+        for &(line, col, ref msg) in &child.syntax_errors {
+            if prefix_lines > 0 && line <= prefix_lines {
+                continue;
+            }
+            let rebased_line = line
+                .saturating_sub(prefix_lines)
+                .saturating_add(target_line_offset);
+            let entry = (rebased_line, col, msg.clone());
+            if !self.syntax_errors.contains(&entry) {
+                self.syntax_errors.push(entry);
+            }
+        }
         let rebase = SpliceRebase {
             prefix_bytes,
             max_child_bytes,

@@ -40,6 +40,9 @@ fn detect_nid_fts(conn: &Connection) -> bool {
         == Some(META_FTS_MODE_CONTENTLESS_NID)
 }
 
+/// Summary returned by [`GraphStore::get_node_kind_counts`]: `(total_nodes, Vec<(label, kind_id, count)>)`.
+pub type NodeKindCounts = (u64, Vec<(String, i32, u64)>);
+
 impl GraphStore {
     /// Opens an existing `graph.db` in strict read-only mode (`PRAGMA query_only = ON`).
     ///
@@ -222,7 +225,7 @@ impl GraphStore {
     }
 
     /// Fast index-only node counts grouped by `NodeKind` (uses covering `idx_nodes_kind`).
-    pub fn get_node_kind_counts(&self) -> Result<(u64, Vec<(String, i32, u64)>)> {
+    pub fn get_node_kind_counts(&self) -> Result<NodeKindCounts> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let mut stmt = conn.prepare_cached(
             "SELECT kind, count(*) FROM nodes GROUP BY kind ORDER BY count(*) DESC;",

@@ -78,6 +78,16 @@ static CF_INVOKE_RE: LazyLock<Regex> =
 static CF_COMPONENT_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\bcomponent\s*=\s*["']([^"']+)["']"#).expect("valid cf component attr regex")
 });
+static CF_STOREDPROC_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<cfstoredproc\b([^>]*)>"#).expect("valid cfstoredproc regex")
+});
+static CF_PROC_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\bprocedure\s*=\s*["']([^"']+)["']"#).expect("valid cf procedure attr regex")
+});
+static CF_QE_DATASOURCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\bdatasource\s*[:=]\s*["']([^"']+)["']"#)
+        .expect("valid queryExecute datasource regex")
+});
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ColdfusionParser;
@@ -308,7 +318,67 @@ fn parse_coldfusion_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
                 expression: Some(lit),
             },
         );
-        let arguments = arena.push_children(&[arg]);
+        let mut arg_nodes = vec![arg];
+        if let Some(rel_paren) = src[full.start()..full.end()].find('(') {
+            let tail_start = full.end();
+            let tail_bytes = src.as_bytes();
+            let mut depth = 1i32;
+            let mut end_call = tail_start;
+            let mut idx = tail_start;
+            let scan_limit = (tail_start + 4096).min(tail_bytes.len());
+            let mut quote: Option<u8> = None;
+            let _ = rel_paren;
+            while idx < scan_limit {
+                let b = tail_bytes[idx];
+                match quote {
+                    Some(q) => {
+                        if b == q {
+                            if idx + 1 < scan_limit && tail_bytes[idx + 1] == q {
+                                idx += 2;
+                                continue;
+                            }
+                            quote = None;
+                        }
+                    }
+                    None => match b {
+                        b'\'' | b'"' => quote = Some(b),
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end_call = idx + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+                idx += 1;
+            }
+            let args_tail = &src[tail_start..end_call];
+            if let Some(ds_m) = CF_QE_DATASOURCE_RE.captures(args_tail).and_then(|c| c.get(1)) {
+                let ds_val = ds_m.as_str().trim();
+                if !ds_val.is_empty() {
+                    let ds_lit = arena.alloc(
+                        sp,
+                        NodePayload::LiteralExpression {
+                            kind: LiteralSyntaxKind::String,
+                            value: slice_of(src, ds_val),
+                        },
+                    );
+                    let ds_key = arena.intern_str("datasource");
+                    let ds_arg = arena.alloc(
+                        sp,
+                        NodePayload::Argument {
+                            name: ds_key,
+                            expression: Some(ds_lit),
+                        },
+                    );
+                    arg_nodes.push(ds_arg);
+                }
+            }
+        }
+        let arguments = arena.push_children(&arg_nodes);
         let meth_end = full.start() + "queryExecute".len();
         let call = arena.alloc(
             sp,
@@ -426,6 +496,39 @@ fn parse_coldfusion_to_uast(ctx: &ParseContext<'_>) -> (UastArena, NodeId) {
         }
         if !attr_nodes.is_empty() {
             let tag = arena.intern_str("cfinvoke");
+            let attributes = arena.push_children(&attr_nodes);
+            let elem = arena.alloc(
+                sp,
+                NodePayload::UiElement {
+                    tag_name: tag,
+                    attributes,
+                    children: NodeRange::EMPTY,
+                },
+            );
+            attach_to_fn_or_doc(elem, full.start(), &mut pending_fns, &mut doc_kids);
+        }
+    }
+
+    // 9. `<cfstoredproc procedure="..." datasource="...">` -> `UiElement("cfstoredproc")`
+    for cap in CF_STOREDPROC_RE.captures_iter(src) {
+        let Some(full) = cap.get(0) else { continue };
+        let attrs_str = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        let sp = span_for_range(src, full.start(), full.end());
+        let mut attr_nodes = Vec::new();
+        if let Some(pm) = CF_PROC_ATTR_RE.captures(attrs_str).and_then(|c| c.get(1)) {
+            let pv = pm.as_str().trim();
+            if !pv.is_empty() {
+                attr_nodes.push(make_kv_literal(&mut arena, src, sp, "procedure", pv));
+            }
+        }
+        if let Some(dm) = CF_DATASOURCE_ATTR_RE.captures(attrs_str).and_then(|c| c.get(1)) {
+            let dv = dm.as_str().trim();
+            if !dv.is_empty() {
+                attr_nodes.push(make_kv_literal(&mut arena, src, sp, "datasource", dv));
+            }
+        }
+        if !attr_nodes.is_empty() {
+            let tag = arena.intern_str("cfstoredproc");
             let attributes = arena.push_children(&attr_nodes);
             let elem = arena.alloc(
                 sp,

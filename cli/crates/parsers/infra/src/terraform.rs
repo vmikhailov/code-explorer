@@ -187,6 +187,15 @@ impl ProjectParser for TerraformProjectParser {
         let ref_range = arena.push_children(&proj_refs);
         let prop_range = arena.push_children(&props);
 
+        let is_test = ctx
+            .file_path
+            .split(['/', '\\'])
+            .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
+        let role_hint = if is_test {
+            ProjectRoleHint::TestSuite
+        } else {
+            ProjectRoleHint::Infrastructure
+        };
         let proj = arena.alloc(
             TextSpan {
                 start_byte: doc_span.start_byte,
@@ -201,8 +210,8 @@ impl ProjectParser for TerraformProjectParser {
                 package_name: name_s,
                 ecosystem: eco_s,
                 project_type: ptype_s,
-                role_hint: ProjectRoleHint::Infrastructure,
-                is_test: false,
+                role_hint,
+                is_test,
                 dependencies: dep_range,
                 project_refs: ref_range,
                 properties: prop_range,
@@ -269,16 +278,98 @@ impl FileParser for TerraformParser {
             for block in &hcl.blocks {
                 lower_block(&mut arena, ctx.source, &li, block, &mut children);
             }
+            let is_tfvars = ctx.file_path.to_ascii_lowercase().ends_with(".tfvars");
             for attr in &hcl.attributes {
                 if !attr.name.is_empty() {
+                    if !is_tfvars && attr.name == "inputs" {
+                        let mut entries = Vec::new();
+                        attr.value.collect_object_entries(&mut entries);
+                        if !entries.is_empty() {
+                            let mut covered_targets: Vec<String> = Vec::new();
+                            for entry in entries {
+                                let espan = li.span_for_line(entry.line);
+                                let ename = format!("inputs.{}", entry.name);
+                                let mut anns = vec![make_tag_ann(
+                                    &mut arena,
+                                    espan,
+                                    "tf:attr",
+                                    &[&ename],
+                                )];
+                                if let Some(summary) = entry.value.format_value_summary() {
+                                    anns.push(make_tag_ann(&mut arena, espan, "tf:val", &[&summary]));
+                                }
+                                let entry_refs = entry.value.collect_references(&entry.name);
+                                push_ref_anns(&mut arena, espan, &entry_refs, &mut anns);
+                                covered_targets
+                                    .extend(entry_refs.iter().map(HclReference::canonical_target));
+                                let annotations = arena.push_children(&anns);
+                                let name_slice = arena.intern_str(&ename);
+                                let mid = arena.alloc(
+                                    espan,
+                                    NodePayload::MemberDeclaration {
+                                        kind: MemberSyntaxKind::Field,
+                                        name: name_slice,
+                                        modifiers: SyntaxModifiers::PUBLIC,
+                                        type_ref: None,
+                                        initializer: None,
+                                        annotations,
+                                    },
+                                );
+                                arena.set_parents(annotations, mid);
+                                children.push(mid);
+                            }
+                            let extra_refs: Vec<HclReference> = attr
+                                .value
+                                .collect_references(&attr.name)
+                                .into_iter()
+                                .filter(|r| !covered_targets.contains(&r.canonical_target()))
+                                .collect();
+                            if !extra_refs.is_empty() {
+                                let span = li.span_for_line(attr.line);
+                                let mut anns = vec![make_tag_ann(
+                                    &mut arena,
+                                    span,
+                                    "tf:attr",
+                                    &[&attr.name],
+                                )];
+                                push_ref_anns(&mut arena, span, &extra_refs, &mut anns);
+                                let annotations = arena.push_children(&anns);
+                                let name_slice = arena.intern_str(&attr.name);
+                                let mid = arena.alloc(
+                                    span,
+                                    NodePayload::MemberDeclaration {
+                                        kind: MemberSyntaxKind::Field,
+                                        name: name_slice,
+                                        modifiers: SyntaxModifiers::PUBLIC,
+                                        type_ref: None,
+                                        initializer: None,
+                                        annotations,
+                                    },
+                                );
+                                arena.set_parents(annotations, mid);
+                                children.push(mid);
+                            }
+                            continue;
+                        }
+                    }
                     let span = li.span_for_line(attr.line);
-                    let mut anns = vec![make_tag_ann(&mut arena, span, "tf:attr", &[])];
+                    let member_name = if is_tfvars {
+                        format!("tfvars.{}", attr.name)
+                    } else {
+                        attr.name.clone()
+                    };
+                    let mut anns = vec![make_tag_ann(
+                        &mut arena,
+                        span,
+                        "tf:attr",
+                        &[&member_name],
+                    )];
                     if let Some(summary) = attr.value.format_value_summary() {
                         anns.push(make_tag_ann(&mut arena, span, "tf:val", &[&summary]));
                     }
                     push_ref_anns(&mut arena, span, &attr.value.collect_references(&attr.name), &mut anns);
                     let annotations = arena.push_children(&anns);
-                    let name_slice = arena.intern_str(&attr.name);
+                    let name_slice = arena.intern_str(&member_name);
                     let mid = arena.alloc(
                         span,
                         NodePayload::MemberDeclaration {
@@ -509,10 +600,7 @@ fn lower_block(
             )];
             push_ref_anns(arena, span, &refs, &mut anns);
             let annotations = arena.push_children(&anns);
-            let (mut name_slice, _) = li.find_slice(src, var_name, span.start_byte as usize);
-            if name_slice.is_empty() {
-                name_slice = arena.intern_str(var_name);
-            }
+            let name_slice = arena.intern_str(&format!("var.{var_name}"));
             let mid = arena.alloc(
                 span,
                 NodePayload::MemberDeclaration {
@@ -544,10 +632,7 @@ fn lower_block(
             )];
             push_ref_anns(arena, span, &refs, &mut anns);
             let annotations = arena.push_children(&anns);
-            let (mut name_slice, _) = li.find_slice(src, out_name, span.start_byte as usize);
-            if name_slice.is_empty() {
-                name_slice = arena.intern_str(out_name);
-            }
+            let name_slice = arena.intern_str(&format!("output.{out_name}"));
             let mid = arena.alloc(
                 span,
                 NodePayload::MemberDeclaration {
@@ -582,7 +667,7 @@ fn lower_block(
                     &mut anns,
                 );
                 let annotations = arena.push_children(&anns);
-                let lname = arena.intern_str(&attr.name);
+                let lname = arena.intern_str(&format!("local.{}", attr.name));
                 let mid = arena.alloc(
                     lspan,
                     NodePayload::MemberDeclaration {

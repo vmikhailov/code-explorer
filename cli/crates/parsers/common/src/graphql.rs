@@ -5,6 +5,7 @@
 //! executable operations (`query`/`mutation`/`subscription`), and `fragment` definitions
 //! into canonical `UastArena` nodes.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use ce_parser_sdk::{
@@ -55,6 +56,7 @@ define_node_kinds! {
         selection_set => "selection_set",
         selection => "selection",
         field => "field",
+        inline_fragment => "inline_fragment",
         fragment_name => "fragment_name",
         type_condition => "type_condition",
         named_type => "named_type",
@@ -80,7 +82,8 @@ impl FileParser for GraphqlParser {
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
-        let tree = parse_tree(&GRAPHQL_LANGUAGE, ctx.source, "graphql")?;
+        let masked = mask_template_interpolations(ctx.source);
+        let tree = parse_tree(&GRAPHQL_LANGUAGE, &masked, "graphql")?;
         let mut arena = UastArena::with_capacity((ctx.source.len() / 24).max(32));
 
         let mut children = Vec::new();
@@ -138,6 +141,12 @@ fn visit_defs(arena: &mut UastArena, node: Node<'_>, src: &str, out: &mut Vec<No
         return;
     }
     if kid == k.operation_definition {
+        if node.has_error()
+            && first_child_of_kind_id(node, k.name).is_none()
+            && first_child_of_kind_id(node, k.selection_set).is_none()
+        {
+            return;
+        }
         out.push(lower_operation(arena, node, src));
         return;
     }
@@ -577,26 +586,7 @@ fn lower_operation(arena: &mut UastArena, node: Node<'_>, src: &str) -> NodeId {
 
     let mut calls = Vec::new();
     if let Some(sel_set) = first_child_of_kind_id(node, k.selection_set) {
-        let mut cursor = sel_set.walk();
-        for sel in sel_set.named_children(&mut cursor) {
-            if is_kind(sel, k.selection)
-                && let Some(field) = first_child_of_kind_id(sel, k.field)
-                && let Some(fname) = first_child_of_kind_id(field, k.name)
-            {
-                let recv = arena.intern_str(root_type);
-                calls.push(arena.alloc(
-                    ts_node_span(field),
-                    NodePayload::CallExpression {
-                        kind: CallSyntaxKind::Method,
-                        semantics: CallValueSemantics::None,
-                        callee: None,
-                        receiver: recv,
-                        method: ts_node_slice(fname),
-                        arguments: NodeRange::EMPTY,
-                    },
-                ));
-            }
-        }
+        collect_selection_set_fields(arena, sel_set, src, root_type, &mut calls);
     }
 
     let body = if calls.is_empty() {
@@ -719,5 +709,212 @@ fn collect_named_type_nodes<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         collect_named_type_nodes(child, out);
+    }
+}
+
+const MAX_SELECTION_DEPTH: usize = 64;
+
+fn collect_selection_set_fields(
+    arena: &mut UastArena,
+    sel_set: Node<'_>,
+    src: &str,
+    root_type: &str,
+    calls: &mut Vec<NodeId>,
+) {
+    collect_selection_set_fields_inner(arena, sel_set, src, root_type, calls, 0);
+}
+
+fn collect_selection_set_fields_inner(
+    arena: &mut UastArena,
+    sel_set: Node<'_>,
+    src: &str,
+    root_type: &str,
+    calls: &mut Vec<NodeId>,
+    depth: usize,
+) {
+    if depth >= MAX_SELECTION_DEPTH {
+        return;
+    }
+    let k = &*GRAPHQL_KINDS;
+    let mut cursor = sel_set.walk();
+    for sel in sel_set.named_children(&mut cursor) {
+        if !is_kind(sel, k.selection) {
+            continue;
+        }
+        if let Some(field) = first_child_of_kind_id(sel, k.field)
+            && let Some(fname) = first_child_of_kind_id(field, k.name)
+        {
+            let recv = arena.intern_str(root_type);
+            calls.push(arena.alloc(
+                ts_node_span(field),
+                NodePayload::CallExpression {
+                    kind: CallSyntaxKind::Method,
+                    semantics: CallValueSemantics::None,
+                    callee: None,
+                    receiver: recv,
+                    method: ts_node_slice(fname),
+                    arguments: NodeRange::EMPTY,
+                },
+            ));
+        } else if let Some(inl) = first_child_of_kind_id(sel, k.inline_fragment)
+            && let Some(sub_sel) = first_child_of_kind_id(inl, k.selection_set)
+        {
+            let sub_root = first_child_of_kind_id(inl, k.type_condition)
+                .and_then(|tc| first_child_of_kind_id(tc, k.named_type))
+                .and_then(|nt| first_child_of_kind_id(nt, k.name))
+                .map(|n| node_text_trimmed(n, src))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(root_type);
+            collect_selection_set_fields_inner(arena, sub_sel, src, sub_root, calls, depth + 1);
+        }
+    }
+}
+
+/// Masks JS/TS `${...}` template interpolations outside comments and string literals
+/// with byte-for-byte spaces (preserving `\n` and `\r`) so tree-sitter-graphql sees
+/// valid offsets into the original source without inventing phantom operations.
+fn mask_template_interpolations(src: &str) -> Cow<'_, str> {
+    if !src.contains("${") {
+        return Cow::Borrowed(src);
+    }
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'#' => {
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                if i + 2 < len && bytes[i + 1] == b'"' && bytes[i + 2] == b'"' {
+                    i += 3;
+                    while i < len {
+                        if bytes[i] == b'\\' && i + 1 < len {
+                            i += 2;
+                        } else if i + 2 < len
+                            && bytes[i] == b'"'
+                            && bytes[i + 1] == b'"'
+                            && bytes[i + 2] == b'"'
+                        {
+                            i += 3;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 1;
+                    while i < len {
+                        if bytes[i] == b'\\' && i + 1 < len {
+                            i += 2;
+                        } else if bytes[i] == b'"' || bytes[i] == b'\n' {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            b'$' if i + 1 < len && bytes[i + 1] == b'{' => {
+                let start = i;
+                i += 2;
+                let mut depth = 1usize;
+                while i < len && depth > 0 {
+                    match bytes[i] {
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                            i += 2;
+                            while i < len && bytes[i] != b'\n' {
+                                i += 1;
+                            }
+                        }
+                        b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                            i += 2;
+                            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                                i += 1;
+                            }
+                            i = (i + 2).min(len);
+                        }
+                        b'"' | b'\'' | b'`' => {
+                            let q = bytes[i];
+                            i += 1;
+                            while i < len {
+                                if bytes[i] == b'\\' && i + 1 < len {
+                                    i += 2;
+                                } else if bytes[i] == q {
+                                    i += 1;
+                                    break;
+                                } else {
+                                    i += 1;
+                                }
+                            }
+                        }
+                        _ => i += 1,
+                    }
+                }
+                if depth == 0 {
+                    for b in &mut out[start..i] {
+                        if *b != b'\n' && *b != b'\r' {
+                            *b = b' ';
+                        }
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Cow::Owned(String::from_utf8(out).unwrap_or_else(|_| src.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_interpolation_is_masked_without_bogus_operation() {
+        let doc = concat!(
+            "query GetWorkspaceDashboard($id: ID!) {\n",
+            "    primaryWorkspace: workspace(id: $id) { id }\n",
+            "    ... on Query { currentUser { id } }\n",
+            "}\n",
+            "${WORKSPACE_FIELDS_FRAGMENT}\n",
+            "extend type Subscription { workspaceUpdated(id: ID!): Workspace! }\n",
+        );
+        let ctx = ParseContext::new("dashboard.graphql", doc);
+        let (arena, _) = GraphqlParser.parse_to_uast(&ctx).expect("parse graphql");
+        let ops: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::FunctionDeclaration {
+                    kind: FunctionSyntaxKind::Function,
+                    name,
+                    ..
+                } => Some(name.as_trimmed(doc)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops, vec!["GetWorkspaceDashboard"]);
+        let fields: Vec<&str> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::CallExpression { method, .. } => Some(method.as_trimmed(doc)),
+                _ => None,
+            })
+            .collect();
+        assert!(fields.contains(&"workspace"), "got {fields:?}");
+        assert!(fields.contains(&"currentUser"), "got {fields:?}");
     }
 }

@@ -19,6 +19,7 @@ pub enum EndpointVerb {
     Query,
     Mutation,
     Subscription,
+    Cli,
 }
 
 impl EndpointVerb {
@@ -52,6 +53,8 @@ impl EndpointVerb {
             Some(Self::Mutation)
         } else if raw.eq_ignore_ascii_case("SUBSCRIPTION") {
             Some(Self::Subscription)
+        } else if raw.eq_ignore_ascii_case("CLI") {
+            Some(Self::Cli)
         } else {
             None
         }
@@ -74,6 +77,7 @@ impl EndpointVerb {
             Self::Query => "QUERY",
             Self::Mutation => "MUTATION",
             Self::Subscription => "SUBSCRIPTION",
+            Self::Cli => "CLI",
         }
     }
 }

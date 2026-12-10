@@ -206,15 +206,42 @@ pub enum LiteralKind {
 
 /// Canonical `Endpoint` transport protocol (`Endpoint.protocol`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
 pub enum EndpointProtocol {
     #[default]
+    #[serde(rename = "REST", alias = "rest", alias = "Rest")]
     Rest,
+    #[serde(rename = "GRPC", alias = "gRPC", alias = "grpc")]
     Grpc,
+    #[serde(rename = "GRAPHQL", alias = "GraphQL", alias = "graphql")]
     GraphQl,
+    #[serde(
+        rename = "WEBSOCKET",
+        alias = "WS",
+        alias = "ws",
+        alias = "websocket",
+        alias = "wss",
+        alias = "WSS",
+        alias = "SignalR",
+        alias = "signalr"
+    )]
     WebSocket,
+    #[serde(rename = "RPC", alias = "rpc")]
     Rpc,
+    #[serde(rename = "DUBBO", alias = "dubbo", alias = "Dubbo")]
+    Dubbo,
+    #[serde(rename = "TRI", alias = "tri", alias = "Tri", alias = "triple")]
+    Tri,
+    #[serde(
+        rename = "DEEPLINK",
+        alias = "DeepLink",
+        alias = "deeplink",
+        alias = "deep_link"
+    )]
+    DeepLink,
+    #[serde(rename = "MESSAGE", alias = "MSG", alias = "message", alias = "msg")]
     Message,
+    #[serde(rename = "CLI", alias = "cli")]
+    Cli,
 }
 
 impl EndpointProtocol {
@@ -223,13 +250,33 @@ impl EndpointProtocol {
         matches!(self, Self::Rest)
     }
 
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rest => "REST",
+            Self::Grpc => "GRPC",
+            Self::GraphQl => "GRAPHQL",
+            Self::WebSocket => "WEBSOCKET",
+            Self::Rpc => "RPC",
+            Self::Dubbo => "DUBBO",
+            Self::Tri => "TRI",
+            Self::DeepLink => "DEEPLINK",
+            Self::Message => "MESSAGE",
+            Self::Cli => "CLI",
+        }
+    }
+
     pub fn from_label(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "grpc" => Self::Grpc,
             "graphql" => Self::GraphQl,
-            "ws" | "websocket" => Self::WebSocket,
+            "ws" | "wss" | "websocket" | "signalr" => Self::WebSocket,
             "rpc" => Self::Rpc,
-            "message" => Self::Message,
+            "dubbo" => Self::Dubbo,
+            "tri" | "triple" => Self::Tri,
+            "deeplink" | "deep_link" => Self::DeepLink,
+            "message" | "msg" => Self::Message,
+            "cli" => Self::Cli,
             _ => Self::Rest,
         }
     }
@@ -456,6 +503,8 @@ pub struct FileProps {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directive: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -498,6 +547,14 @@ pub struct ProjectProps {
     pub is_aggregator: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<ProjectLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architectural_subsystem: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -547,6 +604,8 @@ pub struct TypeProps {
     pub loc: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implements: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -591,8 +650,32 @@ pub struct FunctionProps {
     pub has_empty_catch: bool,
     #[serde(default, skip_serializing_if = "is_zero_u16")]
     pub magic_number_count: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub string_match_arms: u16,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub max_loop_depth: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub loop_await_count: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub max_nesting_depth: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub transitive_loop_depth: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_framework: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub df_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub df_return: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub df_writes: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub loop_linear_scan_count: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_unpartitioned_loop: bool,
 }
 
 impl Default for FunctionProps {
@@ -624,7 +707,19 @@ impl Default for FunctionProps {
             effective_loop_depth: 0,
             has_empty_catch: false,
             magic_number_count: 0,
+            string_match_arms: 0,
             attributes: Vec::new(),
+            max_loop_depth: 0,
+            loop_await_count: 0,
+            max_nesting_depth: 0,
+            transitive_loop_depth: 0,
+            test_framework: None,
+            sub_kind: None,
+            df_summary: None,
+            df_return: None,
+            df_writes: None,
+            loop_linear_scan_count: 0,
+            has_unpartitioned_loop: false,
         }
     }
 }
@@ -688,6 +783,16 @@ pub struct ScopeProps {
     pub has_comment: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_linear_scan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub await_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -701,6 +806,26 @@ pub struct CallLiteralProps {
     pub arg_index: u16,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_test: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_decorator: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee: Option<String>,
+}
+
+impl Default for CallLiteralProps {
+    fn default() -> Self {
+        Self {
+            kind: LiteralKind::String,
+            role: CallLiteralRole::Business,
+            value: String::new(),
+            line: 1,
+            col: 1,
+            arg_index: 0,
+            is_test: false,
+            is_decorator: false,
+            callee: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -710,6 +835,22 @@ pub struct CallArgumentProps {
     pub position: u16,
     pub expression: String,
     pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nature: Option<ParameterNature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -725,6 +866,20 @@ pub struct EndpointProps {
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_spec_contract: bool,
     pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_roles: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_anonymous: bool,
 }
 
 impl Default for EndpointProps {
@@ -737,6 +892,13 @@ impl Default for EndpointProps {
             project_name: None,
             is_spec_contract: false,
             line: 1,
+            request_type: None,
+            response_type: None,
+            operation_type: None,
+            status_code: None,
+            summary: None,
+            required_roles: None,
+            is_anonymous: false,
         }
     }
 }
@@ -747,6 +909,10 @@ pub struct EntryPointProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
     pub line: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub android_component: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_launcher: bool,
 }
 
 /// Resolution state of a semantic target reference (`ExternalService.target`, `Topic.channel`).
@@ -858,14 +1024,33 @@ pub struct QueryProps {
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TopicProps {
-    #[serde(default, with = "opt_broker_serde", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "opt_broker_serde::deserialize")]
     pub broker: Option<BrokerKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub channel: Option<String>,
-    #[serde(default, skip_serializing_if = "TargetRefKind::is_concrete")]
+    #[serde(default)]
     pub target_kind: TargetRefKind,
+}
+
+impl Serialize for TopicProps {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(broker) = self.broker {
+            map.serialize_entry("broker", broker.as_str())?;
+            map.serialize_entry("broker_type", broker.broker_type_str())?;
+        }
+        if let Some(ref channel) = self.channel {
+            map.serialize_entry("channel", channel)?;
+        }
+        if !TargetRefKind::is_concrete(&self.target_kind) {
+            map.serialize_entry("target_kind", &self.target_kind)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -917,6 +1102,10 @@ pub struct CloudProps {
     pub resource_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1015,18 +1204,7 @@ mod role_serde {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CallLiteralRole, D::Error> {
         let raw = String::deserialize(d)?;
-        match raw.as_str() {
-            "Logging" => Ok(CallLiteralRole::Logging),
-            "Assertion" => Ok(CallLiteralRole::Assertion),
-            "Exception" => Ok(CallLiteralRole::Exception),
-            "Config" => Ok(CallLiteralRole::Config),
-            "Routing" => Ok(CallLiteralRole::Routing),
-            "QueryBuilder" => Ok(CallLiteralRole::QueryBuilder),
-            "Formatting" => Ok(CallLiteralRole::Formatting),
-            "Reflection" => Ok(CallLiteralRole::Reflection),
-            "Numeric" => Ok(CallLiteralRole::Numeric),
-            _ => Ok(CallLiteralRole::Business),
-        }
+        Ok(CallLiteralRole::from_label(&raw))
     }
 }
 
@@ -1092,16 +1270,9 @@ mod opt_db_cat_serde {
 }
 
 mod opt_broker_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer};
 
     use crate::BrokerKind;
-
-    pub fn serialize<S: Serializer>(val: &Option<BrokerKind>, s: S) -> Result<S::Ok, S::Error> {
-        match val {
-            Some(v) => s.serialize_str(v.as_str()),
-            None => s.serialize_none(),
-        }
-    }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BrokerKind>, D::Error> {
         let opt = Option::<String>::deserialize(d)?;

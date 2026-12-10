@@ -15,6 +15,12 @@ pub enum CallLiteralRole {
     Reflection,
     Numeric,
     Business,
+    ParamBinding,
+    FormAccess,
+    Storage,
+    WebAPI,
+    TestIdentifier,
+    State,
 }
 
 impl CallLiteralRole {
@@ -32,6 +38,35 @@ impl CallLiteralRole {
             Self::Reflection => "Reflection",
             Self::Numeric => "Numeric",
             Self::Business => "Business",
+            Self::ParamBinding => "ParamBinding",
+            Self::FormAccess => "FormAccess",
+            Self::Storage => "Storage",
+            Self::WebAPI => "WebAPI",
+            Self::TestIdentifier => "TestIdentifier",
+            Self::State => "State",
+        }
+    }
+
+    /// Parses a persisted string back to a [`CallLiteralRole`], defaulting to [`Self::Business`].
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim() {
+            "Logging" => Self::Logging,
+            "Assertion" => Self::Assertion,
+            "Exception" => Self::Exception,
+            "Config" => Self::Config,
+            "Routing" => Self::Routing,
+            "QueryBuilder" => Self::QueryBuilder,
+            "Formatting" => Self::Formatting,
+            "Reflection" => Self::Reflection,
+            "Numeric" => Self::Numeric,
+            "ParamBinding" => Self::ParamBinding,
+            "FormAccess" => Self::FormAccess,
+            "Storage" => Self::Storage,
+            "WebAPI" => Self::WebAPI,
+            "TestIdentifier" => Self::TestIdentifier,
+            "State" => Self::State,
+            _ => Self::Business,
         }
     }
 }

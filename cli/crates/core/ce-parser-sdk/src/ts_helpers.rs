@@ -253,3 +253,49 @@ fn apply_named_modifier_token(mods: &mut SyntaxModifiers, tok: &str) {
     };
     mods.0 |= flag.0;
 }
+
+/// Collects `(line, col, snippet)` tuples (1-based line and column) for every `ERROR` or
+/// `MISSING` CST node in `tree`. Only descends along branches where `has_error()` is true.
+pub fn collect_tree_syntax_errors(tree: &Tree, source: &str) -> Vec<(u32, u32, String)> {
+    const MAX_ERRORS: usize = 64;
+    let root = tree.root_node();
+    if !root.has_error() {
+        return Vec::new();
+    }
+
+    let mut errors = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if errors.len() >= MAX_ERRORS {
+            break;
+        }
+        if node.is_error() || node.is_missing() {
+            let pos = node.start_position();
+            let line = pos.row as u32 + 1;
+            let col = pos.column as u32 + 1;
+            let snippet = if node.is_missing() {
+                "<missing>".to_owned()
+            } else {
+                let raw = source.get(node.start_byte()..node.end_byte()).unwrap_or("");
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    "<error>".to_owned()
+                } else {
+                    trimmed.chars().take(120).collect()
+                }
+            };
+            errors.push((line, col, snippet));
+            continue;
+        }
+        if node.has_error() {
+            let mut cursor = node.walk();
+            let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+            for child in children.into_iter().rev() {
+                if child.has_error() || child.is_error() || child.is_missing() {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    errors
+}

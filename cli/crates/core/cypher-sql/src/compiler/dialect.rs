@@ -44,6 +44,45 @@ pub fn sqlite_dialect() -> Arc<dyn Dialect> {
     Arc::clone(&SQLITE_DIALECT)
 }
 
+fn escape_sql_single_quote(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\'') {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(s.replace('\'', "''"))
+    }
+}
+
+fn escape_sqlite_json_path_prop(property: &str) -> String {
+    if !property.is_empty()
+        && property
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("'$.{}'", property);
+    }
+    let mut out = String::with_capacity(property.len() + 8);
+    out.push_str("'$." );
+    out.push('"');
+    for ch in property.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\'' => out.push_str("''"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("\"'");
+    out
+}
+
+fn escape_clickhouse_str(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\'') && !s.contains('\\') {
+        std::borrow::Cow::Borrowed(s)
+    } else {
+        std::borrow::Cow::Owned(s.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
 impl Dialect for SqliteDialect {
     fn name(&self) -> &'static str {
         "sqlite"
@@ -51,12 +90,13 @@ impl Dialect for SqliteDialect {
 
     #[inline]
     fn json_extract(&self, column: &str, property: &str) -> String {
-        let mut s = String::with_capacity(column.len() + property.len() + 20);
+        let path = escape_sqlite_json_path_prop(property);
+        let mut s = String::with_capacity(column.len() + path.len() + 16);
         s.push_str("json_extract(");
         s.push_str(column);
-        s.push_str(", '$.");
-        s.push_str(property);
-        s.push_str("')");
+        s.push_str(", ");
+        s.push_str(&path);
+        s.push(')');
         s
     }
 
@@ -112,7 +152,12 @@ impl Dialect for SqliteDialect {
     fn json_object(&self, pairs: &[KeyValuePair]) -> String {
         let parts: Vec<String> = pairs
             .iter()
-            .flat_map(|p| [format!("'{}'", p.key), p.value.clone()])
+            .flat_map(|p| {
+                [
+                    format!("'{}'", escape_sql_single_quote(&p.key)),
+                    p.value.clone(),
+                ]
+            })
             .collect();
         format!("json_object({})", parts.join(", "))
     }
@@ -142,11 +187,19 @@ impl Dialect for ClickHouseDialect {
     }
 
     fn json_extract(&self, column: &str, property: &str) -> String {
-        format!("JSONExtractString({}, '{}')", column, property)
+        format!(
+            "JSONExtractString({}, '{}')",
+            column,
+            escape_clickhouse_str(property)
+        )
     }
 
     fn json_extract_number(&self, column: &str, property: &str) -> String {
-        format!("JSONExtractFloat({}, '{}')", column, property)
+        format!(
+            "JSONExtractFloat({}, '{}')",
+            column,
+            escape_clickhouse_str(property)
+        )
     }
 
     fn array_agg(&self, expr: &str, filter: &str, distinct: bool) -> String {
@@ -243,7 +296,12 @@ impl Dialect for ClickHouseDialect {
     fn json_object(&self, pairs: &[KeyValuePair]) -> String {
         let parts: Vec<String> = pairs
             .iter()
-            .flat_map(|p| [format!("'{}'", p.key), format!("toString({})", p.value)])
+            .flat_map(|p| {
+                [
+                    format!("'{}'", escape_clickhouse_str(&p.key)),
+                    format!("toString({})", p.value),
+                ]
+            })
             .collect();
         format!("map({})", parts.join(", "))
     }
@@ -273,13 +331,18 @@ impl Dialect for PostgresDialect {
     }
 
     fn json_extract(&self, column: &str, property: &str) -> String {
-        format!("(({})::jsonb->>'{}')", column, property)
+        format!(
+            "(({})::jsonb->>'{}')",
+            column,
+            escape_sql_single_quote(property)
+        )
     }
 
     fn json_extract_number(&self, column: &str, property: &str) -> String {
         format!(
             "CAST((({})::jsonb->>'{}') AS DOUBLE PRECISION)",
-            column, property
+            column,
+            escape_sql_single_quote(property)
         )
     }
 

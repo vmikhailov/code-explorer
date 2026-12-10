@@ -37,7 +37,6 @@ impl FileParser for GoParser {
     fn should_skip_file(&self, rel_path: &str) -> bool {
         let lower = rel_path.to_ascii_lowercase();
         lower.ends_with(".pb.go")
-            || lower.ends_with(".pb.gw.go")
             || lower.ends_with("_generated.go")
             || lower.ends_with(".generated.go")
     }

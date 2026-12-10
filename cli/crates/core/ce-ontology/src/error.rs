@@ -8,4 +8,7 @@ pub enum OntologyError {
 
     #[error("unknown RelationshipKind label: '{0}'. Use a valid RelationshipKind from the ontology.")]
     UnknownRelationshipKind(String),
+
+    #[error("invalid CodeExplorer URN format: '{0}'")]
+    InvalidUrn(String),
 }

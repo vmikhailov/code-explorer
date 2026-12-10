@@ -21,6 +21,7 @@ pub use traits::{
 };
 #[cfg(feature = "tree-sitter")]
 pub use ts_helpers::{
-    extract_uast_modifiers, first_child_of_kind_id, first_child_of_kind_ids, is_kind, node_text,
-    node_text_trimmed, parse_tree, ts_node_slice, ts_node_span,
+    collect_tree_syntax_errors, extract_uast_modifiers, first_child_of_kind_id,
+    first_child_of_kind_ids, is_kind, node_text, node_text_trimmed, parse_tree, ts_node_slice,
+    ts_node_span,
 };

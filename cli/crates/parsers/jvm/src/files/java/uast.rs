@@ -24,6 +24,7 @@ static JAVA_LANGUAGE: LazyLock<Language> = LazyLock::new(|| tree_sitter_java::LA
 pub(crate) fn parse_java_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
     let tree = parse_tree(&JAVA_LANGUAGE, source, "java")?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
+    arena.syntax_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
     let root = convert_java_root(&mut arena, tree.root_node(), source);
     Ok((arena, root))
 }
@@ -1329,4 +1330,27 @@ fn first_java_ident_child<'a>(node: Node<'a>, k: &JavaKinds) -> Option<Node<'a>>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syntax_errors_populated_only_on_malformed_java() {
+        let valid = "class Ok { int m() { return 42; } }\n";
+        let (valid_arena, _) = parse_java_to_uast(valid).expect("parse valid Java");
+        assert!(
+            valid_arena.syntax_errors.is_empty(),
+            "expected no syntax errors on valid Java, got {:?}",
+            valid_arena.syntax_errors
+        );
+
+        let broken = "class Broken { void m( { int x = ; } }\n";
+        let (broken_arena, _) = parse_java_to_uast(broken).expect("parse broken Java");
+        assert!(
+            !broken_arena.syntax_errors.is_empty(),
+            "expected syntax errors on malformed Java"
+        );
+    }
 }

@@ -25,6 +25,7 @@ static KOTLIN_LANGUAGE: LazyLock<Language> =
 pub(crate) fn parse_kotlin_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
     let tree = parse_tree(&KOTLIN_LANGUAGE, source, "kotlin")?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
+    arena.syntax_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
     let root = convert_kotlin_root(&mut arena, tree.root_node(), source);
     Ok((arena, root))
 }

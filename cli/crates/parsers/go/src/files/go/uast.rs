@@ -1330,6 +1330,38 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
         );
     }
 
+    if nid == k.literal_value {
+        let mut elems = Vec::new();
+        let mut has_keyed = false;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if c.is_named() && c.kind_id() != k.comment {
+                    if c.kind_id() == k.keyed_element {
+                        has_keyed = true;
+                    }
+                    elems.push(convert_node(arena, c, source));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        let elements = arena.push_children(&elems);
+        return arena.alloc(
+            span,
+            NodePayload::CollectionExpression {
+                kind: if has_keyed {
+                    CollectionSyntaxKind::Object
+                } else {
+                    CollectionSyntaxKind::Array
+                },
+                elements,
+            },
+        );
+    }
+
     if nid == k.keyed_element {
         let mut named = Vec::new();
         let mut cursor = node.walk();

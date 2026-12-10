@@ -19,9 +19,27 @@ impl<'a> Compiler<'a> {
             return;
         }
 
+        let min_eligible_match_idx = if !query.clause_order.is_empty() {
+            let last_barrier = query.clause_order.iter().rposition(|c| {
+                matches!(
+                    c,
+                    ClauseRef::With(_) | ClauseRef::Unwind(_) | ClauseRef::Call(_)
+                )
+            });
+            match last_barrier {
+                Some(pos) => query.clause_order[..pos]
+                    .iter()
+                    .filter(|c| matches!(c, ClauseRef::Match(_)))
+                    .count(),
+                None => 0,
+            }
+        } else {
+            0
+        };
+
         let mut declared_so_far: FxHashSet<&str> = FxHashSet::default();
-        for m in &query.matches {
-            if !m.is_optional {
+        for (idx, m) in query.matches.iter().enumerate() {
+            if !m.is_optional || idx < min_eligible_match_idx {
                 for path in &m.paths {
                     if !path.head.variable.is_empty() {
                         declared_so_far.insert(path.head.variable.as_ref());
@@ -41,7 +59,7 @@ impl<'a> Compiler<'a> {
         let mut candidate_branches: Vec<(usize, &str, Vec<&str>)> = Vec::new();
 
         for (match_idx, m) in query.matches.iter().enumerate() {
-            if !m.is_optional || m.paths.len() != 1 {
+            if match_idx < min_eligible_match_idx || !m.is_optional || m.paths.len() != 1 {
                 continue;
             }
             let path = &m.paths[0];
@@ -180,13 +198,11 @@ impl<'a> Compiler<'a> {
             }
         }
 
-        if let Some(ref w) = branch_match.r#where {
-            if let Ok(w_sql) = self.visit_expression(w) {
-                if !w_sql.is_empty() {
+        if let Some(ref w) = branch_match.r#where
+            && let Ok(w_sql) = self.visit_expression(w)
+                && !w_sql.is_empty() {
                     conditions.push(w_sql);
                 }
-            }
-        }
 
         let proj_sql = self.visit_expression(&args[0]).unwrap_or_default();
 
@@ -240,11 +256,10 @@ fn has_variable_outside_aggregation(
         if idx == current_match_idx {
             continue;
         }
-        if let Some(ref w) = m.r#where {
-            if has_variable(w, var_name) {
+        if let Some(ref w) = m.r#where
+            && has_variable(w, var_name) {
                 return true;
             }
-        }
         for p in &m.paths {
             if p.head.variable == var_name {
                 return true;
@@ -257,11 +272,10 @@ fn has_variable_outside_aggregation(
         }
     }
 
-    if let Some(ref w) = query.r#where {
-        if has_variable_outside_aggregation_expr(w, var_name, false) {
+    if let Some(ref w) = query.r#where
+        && has_variable_outside_aggregation_expr(w, var_name, false) {
             return true;
         }
-    }
 
     let mut carried_aliases: FxHashSet<&str> = FxHashSet::default();
     for with in &query.with_clauses {

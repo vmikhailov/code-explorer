@@ -80,6 +80,12 @@ impl<'a> Parser<'a> {
                 | TokenType::Contains
                 | TokenType::Asc
                 | TokenType::Desc
+                | TokenType::Unwind
+                | TokenType::Call
+                | TokenType::Union
+                | TokenType::All
+                | TokenType::Reduce
+                | TokenType::Xor
         )
     }
 
@@ -145,16 +151,24 @@ impl<'a> Parser<'a> {
         ) {
             match self.current.ty {
                 TokenType::Match | TokenType::Optional => {
+                    let idx = q.matches.len();
                     q.matches.push(self.parse_match()?);
+                    q.clause_order.push(ClauseRef::Match(idx));
                 }
                 TokenType::With => {
+                    let idx = q.with_clauses.len();
                     q.with_clauses.push(self.parse_with()?);
+                    q.clause_order.push(ClauseRef::With(idx));
                 }
                 TokenType::Unwind => {
+                    let idx = q.unwinds.len();
                     q.unwinds.push(self.parse_unwind()?);
+                    q.clause_order.push(ClauseRef::Unwind(idx));
                 }
                 TokenType::Call => {
+                    let idx = q.calls.len();
                     q.calls.push(self.parse_call()?);
+                    q.clause_order.push(ClauseRef::Call(idx));
                 }
                 _ => unreachable!(),
             }
@@ -450,11 +464,17 @@ impl<'a> Parser<'a> {
         if self.current.ty == TokenType::ArrowL {
             rel.direction = Direction::Incoming;
             self.next_token();
-            self.expect(TokenType::LBracket)?;
-            self.parse_relationship_details(&mut rel)?;
-            self.expect(TokenType::RBracket)?;
-            self.expect(TokenType::Dash)?;
+            if self.current.ty == TokenType::Dash {
+                self.next_token();
+            } else {
+                self.expect(TokenType::LBracket)?;
+                self.parse_relationship_details(&mut rel)?;
+                self.expect(TokenType::RBracket)?;
+                self.expect(TokenType::Dash)?;
+            }
         } else if self.current.ty == TokenType::Dash {
+            let dash_line = self.current.line;
+            let dash_col = self.current.column;
             self.next_token();
             if self.current.ty == TokenType::LBracket {
                 self.next_token();
@@ -474,6 +494,12 @@ impl<'a> Parser<'a> {
                 }
             } else if self.current.ty == TokenType::ArrowR {
                 rel.direction = Direction::Outgoing;
+                self.next_token();
+            } else if self.current.ty == TokenType::Dash
+                && self.current.line == dash_line
+                && self.current.column == dash_col.saturating_add(1)
+            {
+                rel.direction = Direction::Undirected;
                 self.next_token();
             } else {
                 return Err(self.error(format!(
@@ -536,7 +562,7 @@ impl<'a> Parser<'a> {
                 self.next_token();
             }
 
-            if self.current.ty == TokenType::Ident && self.current.value == ".." {
+            if self.current.ty == TokenType::DotDot {
                 has_dots = true;
                 self.next_token();
                 if self.current.ty == TokenType::Number {
@@ -609,13 +635,27 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_or(&mut self) -> Result<Expr<'a>> {
-        let mut left = self.parse_and()?;
+        let mut left = self.parse_xor()?;
         while self.current.ty == TokenType::Or {
+            self.next_token();
+            let right = self.parse_xor()?;
+            left = Expr::Binary {
+                left: Box::new(left),
+                op: BinaryOp::Or,
+                right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_xor(&mut self) -> Result<Expr<'a>> {
+        let mut left = self.parse_and()?;
+        while self.current.ty == TokenType::Xor {
             self.next_token();
             let right = self.parse_and()?;
             left = Expr::Binary {
                 left: Box::new(left),
-                op: BinaryOp::Or,
+                op: BinaryOp::Xor,
                 right: Box::new(right),
             };
         }
@@ -658,6 +698,15 @@ impl<'a> Parser<'a> {
                     left = Expr::Binary {
                         left: Box::new(left),
                         op: BinaryOp::Eq,
+                        right: Box::new(right),
+                    };
+                }
+                TokenType::RegexMatch => {
+                    self.next_token();
+                    let right = self.parse_additive()?;
+                    left = Expr::Binary {
+                        left: Box::new(left),
+                        op: BinaryOp::RegexMatch,
                         right: Box::new(right),
                     };
                 }
@@ -798,7 +847,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_multiplicative(&mut self) -> Result<Expr<'a>> {
-        let mut left = self.parse_unary()?;
+        let mut left = self.parse_power()?;
         while matches!(
             self.current.ty,
             TokenType::Asterisk | TokenType::Slash | TokenType::Percent
@@ -809,10 +858,24 @@ impl<'a> Parser<'a> {
                 _ => BinaryOp::Mul,
             };
             self.next_token();
-            let right = self.parse_unary()?;
+            let right = self.parse_power()?;
             left = Expr::Binary {
                 left: Box::new(left),
                 op,
+                right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_power(&mut self) -> Result<Expr<'a>> {
+        let mut left = self.parse_unary()?;
+        while self.current.ty == TokenType::Caret {
+            self.next_token();
+            let right = self.parse_unary()?;
+            left = Expr::Binary {
+                left: Box::new(left),
+                op: BinaryOp::Power,
                 right: Box::new(right),
             };
         }
@@ -876,11 +939,11 @@ impl<'a> Parser<'a> {
                 self.next_token();
                 let mut from_expr = None;
                 let mut is_slice = false;
-                if !(self.current.ty == TokenType::Ident && self.current.value == "..") {
+                if self.current.ty != TokenType::DotDot {
                     from_expr = Some(self.parse_expression()?);
                 }
                 let mut to_expr = None;
-                if self.current.ty == TokenType::Ident && self.current.value == ".." {
+                if self.current.ty == TokenType::DotDot {
                     is_slice = true;
                     self.next_token();
                     if self.current.ty != TokenType::RBracket {
@@ -1013,8 +1076,18 @@ impl<'a> Parser<'a> {
                 }))
             }
             TokenType::Number => {
-                let is_integer = !self.current.value.contains('.');
-                let num_val = self.current.value.parse::<f64>().unwrap_or(0.0);
+                let raw_str = self.current.value.as_ref();
+                let (is_integer, num_val) = if raw_str.starts_with("0x") || raw_str.starts_with("0X")
+                {
+                    let v = i64::from_str_radix(&raw_str[2..], 16).unwrap_or(0);
+                    (true, v as f64)
+                } else {
+                    let is_int = !raw_str.contains('.')
+                        && !raw_str.contains('e')
+                        && !raw_str.contains('E');
+                    let v = raw_str.parse::<f64>().unwrap_or(0.0);
+                    (is_int, v)
+                };
                 let raw = self.take_current_value();
                 Ok(Expr::Literal(LiteralExpr {
                     kind: LiteralKind::Number,
@@ -1077,7 +1150,34 @@ impl<'a> Parser<'a> {
                     args: vec![inner],
                 })
             }
-            TokenType::Ident | TokenType::Reduce => {
+            TokenType::Ident
+            | TokenType::Reduce
+            | TokenType::All
+            | TokenType::In
+            | TokenType::Optional
+            | TokenType::Order
+            | TokenType::Group
+            | TokenType::By
+            | TokenType::Skip
+            | TokenType::Limit
+            | TokenType::As
+            | TokenType::Asc
+            | TokenType::Desc
+            | TokenType::Starts
+            | TokenType::Ends
+            | TokenType::Contains
+            | TokenType::Unwind
+            | TokenType::Call
+            | TokenType::Union
+            | TokenType::Match
+            | TokenType::With
+            | TokenType::Where
+            | TokenType::Return
+            | TokenType::Distinct
+            | TokenType::When
+            | TokenType::Then
+            | TokenType::Else
+            | TokenType::End => {
                 if self.current.value.eq_ignore_ascii_case("count")
                     && self.peek.ty == TokenType::LBrace
                 {
@@ -1101,13 +1201,7 @@ impl<'a> Parser<'a> {
                     };
                     self.next_token();
                     self.next_token();
-                    if self.current.ty != TokenType::Ident {
-                        return Err(self.error(format!(
-                            "expected variable name in quantifier {}, got {}",
-                            quant, self.current.ty
-                        )));
-                    }
-                    let var_name = self.take_current_value();
+                    let var_name = self.parse_name()?;
                     self.expect(TokenType::In)?;
                     let list = self.parse_expression()?;
                     self.expect(TokenType::Where)?;
@@ -1198,11 +1292,13 @@ impl<'a> Parser<'a> {
             TokenType::Colon | TokenType::RParen | TokenType::Ident | TokenType::LBrace
         ) {
             let saved = self.save_state();
-            if let Ok(path) = self.parse_path_pattern() {
-                if !path.chain.is_empty() {
+            if let Ok(path) = self.parse_path_pattern()
+                && (!path.chain.is_empty()
+                    || (!path.head.labels.is_empty()
+                        && (path.head.variable.is_empty() || !path.head.properties.is_empty())))
+                {
                     return Ok(Expr::Pattern(Box::new(path)));
                 }
-            }
             self.restore_state(saved);
         }
 
@@ -1220,7 +1316,7 @@ impl<'a> Parser<'a> {
             return Ok(Expr::List(Vec::new()));
         }
 
-        if self.current.ty == TokenType::Ident && self.peek.ty == TokenType::In {
+        if self.is_name_token() && self.peek.ty == TokenType::In {
             let variable = self.take_current_value();
             self.next_token(); // skip IN
             let list = self.parse_expression()?;
@@ -1247,8 +1343,8 @@ impl<'a> Parser<'a> {
 
         if self.current.ty == TokenType::LParen {
             let saved = self.save_state();
-            if let Ok(path) = self.parse_path_pattern() {
-                if !path.chain.is_empty() {
+            if let Ok(path) = self.parse_path_pattern()
+                && !path.chain.is_empty() {
                     let filter = if self.current.ty == TokenType::Where {
                         self.next_token();
                         Some(Box::new(self.parse_expression()?))
@@ -1266,7 +1362,6 @@ impl<'a> Parser<'a> {
                         });
                     }
                 }
-            }
             self.restore_state(saved);
         }
 
@@ -1331,8 +1426,8 @@ impl<'a> Parser<'a> {
                 | TokenType::Call
         ) {
             let saved = self.save_state();
-            if let Ok(q) = self.parse_single_query() {
-                if self.current.ty == TokenType::RBrace {
+            if let Ok(q) = self.parse_single_query()
+                && self.current.ty == TokenType::RBrace {
                     self.next_token();
                     let m = q.matches.clone();
                     let w = q.r#where.clone().map(Box::new);
@@ -1351,7 +1446,6 @@ impl<'a> Parser<'a> {
                         })
                     };
                 }
-            }
             self.restore_state(saved);
 
             while matches!(self.current.ty, TokenType::Match | TokenType::Optional) {
