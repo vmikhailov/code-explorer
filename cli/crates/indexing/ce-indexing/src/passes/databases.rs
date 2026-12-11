@@ -1,6 +1,8 @@
 //! Stage 5.6f: `Query` deduplication, `DbSchema` materialization, and `Project -> Database` links.
 
-use ce_ontology::{DbSchemaProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind};
+use ce_ontology::{
+    DbSchemaProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind, UsesDbEdgeProps,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::NodeIdx;
@@ -16,6 +18,10 @@ impl GraphPass for DatabasesPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
+
+        // 0. Normalize generic connection-key Database nodes (`DefaultConnection`, `*ConnectionString`)
+        //    to their concrete DB names (`orders_db`, `billing_db`) and merge alias duplicates.
+        normalize_and_merge_databases(ctx, &mut stats);
 
         // 1. Deduplicate identical `Query` nodes by `sql_hash` using tombstone merge.
         let queries = ctx.graph.collect_kind(NodeKind::Query);
@@ -34,117 +40,23 @@ impl GraphPass for DatabasesPass {
             }
         }
 
-        // 2. Materialize `DbSchema` nodes for schema-qualified `Table`s.
-        let tables = ctx.graph.collect_kind(NodeKind::Table);
-        for tidx in tables {
-            let schema_opt = match ctx.graph.data(tidx) {
-                NodeData::Table(tp) => tp.schema.clone().filter(|s| !s.is_empty()),
-                _ => None,
-            };
-            if let Some(schema_name) = schema_opt {
-                let (sidx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
-                    ids::db_schema_id(&schema_name),
-                    schema_name.clone(),
-                    NodeData::DbSchema(DbSchemaProps {
-                        schema_name,
-                        database_name: None,
-                    }),
-                ));
-                if inserted {
-                    stats.nodes_added += 1;
-                }
-                if ctx
-                    .graph
-                    .add_edge(sidx, tidx, RelationshipKind::Contains, EdgeData::None)
-                    .is_some()
-                {
-                    stats.edges_added += 1;
-                }
-            }
-        }
-
-        // 2b. Materialize `Database` nodes for non-test `DbContext` subclasses when their project
+        // 2. Materialize `Database` nodes for non-test `DbContext` subclasses when their project
         // has no config/explicit `Database` linked yet.
-        let mut projects_with_db: FxHashSet<NodeIdx> = FxHashSet::default();
-        for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
-            if let Some(p) = ctx.graph.owner_project(db_idx) {
-                projects_with_db.insert(p);
-            }
-            for e in ctx.graph.in_edges(db_idx) {
-                if let Some(p) = ctx.graph.owner_project(e.from) {
-                    projects_with_db.insert(p);
-                }
-            }
-        }
-        let db_ctx_hints: Vec<(NodeIdx, String, Option<String>)> = ctx
-            .scratch
-            .type_hints
-            .iter()
-            .filter_map(|(&tidx, h)| {
-                if !ctx.graph.is_alive(tidx) || h.base_types.is_empty() {
-                    return None;
-                }
-                if let Some(owner) = ctx.graph.owner_project(tidx)
-                    && projects_with_db.contains(&owner)
-                {
-                    return None;
-                }
-                let lang = match ctx.graph.data(tidx) {
-                    NodeData::Type(tp) if !tp.is_test => tp.language.as_deref().unwrap_or(""),
-                    _ => return None,
-                };
-                let prof = ctx.semantics.profile_for_language(lang);
-                let is_db_ctx = h.base_types.iter().any(|b| {
-                    let short = b
-                        .split('<')
-                        .next()
-                        .unwrap_or(b)
-                        .rsplit(['.', ':'])
-                        .next()
-                        .unwrap_or(b)
-                        .trim();
-                    prof.db_context_bases.iter().any(|k| k.eq_ignore_ascii_case(short))
-                });
-                if !is_db_ctx {
-                    return None;
-                }
-                let node = ctx.graph.node(tidx);
-                Some((tidx, node.name.clone(), node.file_path.clone()))
-            })
-            .collect();
-        for (tidx, tname, file_path) in db_ctx_hints {
-            let db_name = tname
-                .strip_suffix("DbContext")
-                .or_else(|| tname.strip_suffix("Context"))
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&tname)
-                .to_owned();
-            let mut db_node = GraphNode::new(
-                ids::database_id(&db_name),
-                db_name,
-                NodeData::Database(ce_ontology::DatabaseProps::default()),
-            );
-            if let Some(fp) = file_path {
-                db_node = db_node.with_file_path(fp);
-            }
-            let (db_idx, inserted) = ctx.graph.add_node_or_get(db_node);
-            if inserted {
-                stats.nodes_added += 1;
-            }
-            if ctx
-                .graph
-                .add_edge(tidx, db_idx, RelationshipKind::UsesDb, EdgeData::None)
-                .is_some()
-            {
-                stats.edges_added += 1;
-            }
-        }
+        // (`DbSchema` nodes are materialized once in `link_tables_to_databases` so tables bound
+        // to a concrete database do not also get a second orphaned `DbSchema` node.)
+        materialize_dbcontext_databases(ctx, &mut stats);
 
         // 3. Consolidate generic ORM database placeholders (e.g. `TypeORM`, `Sequelize`) into
         //    per-project concrete `{Engine}.{project}` `Database` nodes (matching ce1 DatabaseConsolidation).
         let mut proj_inferred_engines: FxHashMap<NodeIdx, Vec<ce_ontology::DatabaseEngineKind>> =
             FxHashMap::default();
-        for pidx in ctx.graph.collect_kind(NodeKind::Project) {
+        let non_infra_projects: Vec<NodeIdx> = ctx
+            .graph
+            .collect_kind(NodeKind::Project)
+            .into_iter()
+            .filter(|&pidx| !is_infra_project(ctx.graph, pidx))
+            .collect();
+        for &pidx in &non_infra_projects {
             let mut engines: Vec<ce_ontology::DatabaseEngineKind> = Vec::new();
             for e in ctx.graph.out_edges(pidx) {
                 if e.kind == RelationshipKind::DependsOn
@@ -158,6 +70,43 @@ impl GraphPass for DatabasesPass {
             }
             if !engines.is_empty() {
                 proj_inferred_engines.insert(pidx, engines);
+            }
+        }
+        // Propagate inferred DB engines transitively across Project -[:DependsOn]-> Project.
+        for _ in 0..8 {
+            let mut additions: Vec<(NodeIdx, ce_ontology::DatabaseEngineKind)> = Vec::new();
+            for &pidx in &non_infra_projects {
+                let is_test_or_agg = matches!(
+                    ctx.graph.data(pidx),
+                    NodeData::Project(p) if p.is_test || p.is_aggregator
+                );
+                if is_test_or_agg {
+                    continue;
+                }
+                for e in ctx.graph.out_edges(pidx) {
+                    if e.kind == RelationshipKind::DependsOn
+                        && ctx.graph.node(e.to).kind() == NodeKind::Project
+                        && let Some(dep_engines) = proj_inferred_engines.get(&e.to)
+                    {
+                        for &eng in dep_engines {
+                            let already = proj_inferred_engines
+                                .get(&pidx)
+                                .is_some_and(|v| v.contains(&eng));
+                            if !already {
+                                additions.push((pidx, eng));
+                            }
+                        }
+                    }
+                }
+            }
+            if additions.is_empty() {
+                break;
+            }
+            for (pidx, eng) in additions {
+                let entry = proj_inferred_engines.entry(pidx).or_default();
+                if !entry.contains(&eng) {
+                    entry.push(eng);
+                }
             }
         }
 
@@ -212,9 +161,18 @@ impl GraphPass for DatabasesPass {
                 if ctx.graph.add_edge(from_idx, scoped_idx, rkind, EdgeData::None).is_some() {
                     stats.edges_added += 1;
                 }
+                let provider = db_provider_str(ctx.graph, scoped_idx);
                 if ctx
                     .graph
-                    .add_edge(pidx, scoped_idx, RelationshipKind::UsesDb, EdgeData::None)
+                    .add_edge(
+                        pidx,
+                        scoped_idx,
+                        RelationshipKind::UsesDb,
+                        EdgeData::UsesDb(UsesDbEdgeProps {
+                            via: Some("orm".to_owned()),
+                            provider,
+                        }),
+                    )
                     .is_some()
                 {
                     stats.edges_added += 1;
@@ -242,10 +200,15 @@ impl GraphPass for DatabasesPass {
                 }
             }
         }
-        for (pidx, engines) in &proj_inferred_engines {
-            let proj_name = ctx.graph.node(*pidx).name.clone();
+        let mut inferred_proj_ids: Vec<NodeIdx> = proj_inferred_engines.keys().copied().collect();
+        inferred_proj_ids.sort_by_key(|n| n.0);
+        for pidx in inferred_proj_ids {
+            let Some(engines) = proj_inferred_engines.get(&pidx) else {
+                continue;
+            };
+            let proj_name = ctx.graph.node(pidx).name.clone();
             for &eng in engines {
-                if projects_with_concrete_db.contains(pidx)
+                if projects_with_concrete_db.contains(&pidx)
                     && !matches!(
                         eng,
                         ce_ontology::DatabaseEngineKind::BigQuery
@@ -269,34 +232,146 @@ impl GraphPass for DatabasesPass {
                 }
                 if ctx
                     .graph
-                    .add_edge(*pidx, scoped_idx, RelationshipKind::UsesDb, EdgeData::None)
+                    .add_edge(
+                        pidx,
+                        scoped_idx,
+                        RelationshipKind::UsesDb,
+                        EdgeData::UsesDb(UsesDbEdgeProps {
+                            via: Some("package".to_owned()),
+                            provider: Some(eng.as_str().to_owned()),
+                        }),
+                    )
                     .is_some()
                 {
                     stats.edges_added += 1;
                 }
+                projects_with_concrete_db.insert(pidx);
             }
         }
 
-        // 3b. Link owning projects to any `Database` configured or queried by their files.
+        // Materialize a default `Database.{project}` node for any project that owns SQL `Query` or
+        // `Table` nodes (e.g. `sqlx`, `sea-orm`, `diesel`, raw DBI/SQL) but has no concrete DB yet.
+        let mut projects_with_sql_activity: FxHashSet<NodeIdx> = FxHashSet::default();
+        for qidx in ctx.graph.collect_kind(NodeKind::Query) {
+            if let Some(p) = ctx.graph.owner_project(qidx) {
+                projects_with_sql_activity.insert(p);
+            }
+        }
+        for tidx in ctx.graph.collect_kind(NodeKind::Table) {
+            if let Some(p) = ctx.graph.owner_project(tidx) {
+                projects_with_sql_activity.insert(p);
+            }
+            for e in ctx.graph.in_edges(tidx) {
+                if matches!(e.kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+                    && let Some(p) = ctx.graph.owner_project(e.from)
+                {
+                    projects_with_sql_activity.insert(p);
+                }
+            }
+        }
+        for pidx in projects_with_sql_activity {
+            if projects_with_concrete_db.contains(&pidx) || is_infra_project(ctx.graph, pidx) {
+                continue;
+            }
+            let proj_name = ctx.graph.node(pidx).name.clone();
+            let scoped_name = format!("Database.{proj_name}");
+            let (db_idx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                ids::database_id(&scoped_name),
+                scoped_name,
+                NodeData::Database(ce_ontology::DatabaseProps::default()),
+            ));
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            let provider = db_provider_str(ctx.graph, db_idx);
+            if ctx
+                .graph
+                .add_edge(
+                    pidx,
+                    db_idx,
+                    RelationshipKind::UsesDb,
+                    EdgeData::UsesDb(UsesDbEdgeProps {
+                        via: Some("sql".to_owned()),
+                        provider,
+                    }),
+                )
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+
+        // 3b. Link owning projects & SemanticStructure to every `Database` (`BELONGS_TO`, `DECLARED_IN`, `USES_DB`).
+        let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
         let dbs = ctx.graph.collect_kind(NodeKind::Database);
         let mut db_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
         let mut proj_dbs: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for &db_idx in &dbs {
             db_by_name.insert(ctx.graph.node(db_idx).name.to_ascii_lowercase(), db_idx);
+            if let Some(ss) = sem_struct
+                && ctx
+                    .graph
+                    .add_edge(ss, db_idx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(fidx) = ctx.graph.owner_file(db_idx)
+                && ctx
+                    .graph
+                    .add_edge(db_idx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
             let mut projects: Vec<NodeIdx> = Vec::new();
-            if let Some(p) = ctx.graph.owner_project(db_idx) {
+            if let Some(p) = ctx.graph.owner_project(db_idx)
+                && !is_infra_project(ctx.graph, p)
+            {
                 projects.push(p);
-            }
-            for e in ctx.graph.in_edges(db_idx) {
-                if let Some(p) = ctx.graph.owner_project(e.from) {
-                    projects.push(p);
-                }
-            }
-            for p in projects {
-                proj_dbs.entry(p).or_default().push(db_idx);
                 if ctx
                     .graph
-                    .add_edge(p, db_idx, RelationshipKind::UsesDb, EdgeData::None)
+                    .add_edge(db_idx, p, RelationshipKind::BelongsTo, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+            for e in ctx.graph.in_edges(db_idx) {
+                if e.kind == RelationshipKind::Deploys {
+                    continue;
+                }
+                if let Some(p) = ctx.graph.owner_project(e.from)
+                    && !is_infra_project(ctx.graph, p)
+                {
+                    projects.push(p);
+                }
+                if ctx.graph.node(e.from).kind() == NodeKind::Project
+                    && !is_infra_project(ctx.graph, e.from)
+                {
+                    projects.push(e.from);
+                }
+            }
+            let provider = db_provider_str(ctx.graph, db_idx);
+            let via = existing_uses_db_via(ctx.graph, db_idx)
+                .or_else(|| has_config_conn_name(ctx.graph, db_idx).then(|| "config".to_owned()))
+                .or_else(|| Some("orm".to_owned()));
+            for p in projects {
+                let entry = proj_dbs.entry(p).or_default();
+                if !entry.contains(&db_idx) {
+                    entry.push(db_idx);
+                }
+                if ctx
+                    .graph
+                    .add_edge(
+                        p,
+                        db_idx,
+                        RelationshipKind::UsesDb,
+                        EdgeData::UsesDb(UsesDbEdgeProps {
+                            via: via.clone(),
+                            provider: provider.clone(),
+                        }),
+                    )
                     .is_some()
                 {
                     stats.edges_added += 1;
@@ -305,74 +380,492 @@ impl GraphPass for DatabasesPass {
         }
 
         // 3c. Link ORM repository/DbSet queries (`Function -[:QUERIES_DB]-> Query`) to target `Table`s
-        //     via generic entity type bindings (`Member`/`Parameter` `Repository<Entity>` + `Type -[:PERSISTED_IN]-> Table`).
+        //     via generic entity type bindings (`Member`/`Parameter` `Repository<Entity>` + `Type -[:PERSISTED_IN]-> Table`),
+        //     reconcile cross-file entity-named Tables (`OrderEntity` -> `orders`), and propagate
+        //     `Function -[:QUERIES_DB]-> Query -[:READS_FROM|WRITES_TO]-> Table`.
         link_orm_queries_to_tables(ctx, &mut stats);
+        reconcile_entity_table_aliases(ctx, &mut stats);
+        link_entity_fk_references(ctx, &mut stats);
+        propagate_query_table_lineage(ctx, &mut stats);
 
-        // 4. Table ownership (`Project -[:OWNS]-> Table`) & database consolidation (`Database -[:CONTAINS]-> Table`).
-        let tables_for_own = ctx.graph.collect_kind(NodeKind::Table);
-        for tidx in tables_for_own {
-            let db_name_hint = match ctx.graph.data(tidx) {
-                NodeData::Table(tp) => tp.database_name.clone(),
-                _ => None,
-            };
-            let mut owner_projects: FxHashSet<NodeIdx> = FxHashSet::default();
-            if let Some(p) = ctx.graph.owner_project(tidx) {
-                owner_projects.insert(p);
-            }
-            for e in ctx.graph.in_edges(tidx) {
-                if matches!(
-                    e.kind,
-                    RelationshipKind::PersistedIn | RelationshipKind::WritesTo
-                ) && let Some(p) = ctx.graph.owner_project(e.from)
-                {
-                    owner_projects.insert(p);
-                }
-            }
-            for &pidx in &owner_projects {
-                if ctx
-                    .graph
-                    .add_edge(pidx, tidx, RelationshipKind::Owns, EdgeData::None)
-                    .is_some()
-                {
-                    stats.edges_added += 1;
-                }
-            }
+        // 4. Table ownership (`Project -[:OWNS]-> Table`) & canonical `Database -[:CONTAINS]-> DbSchema -[:CONTAINS]-> Table`.
+        link_tables_to_databases(ctx, &dbs, &db_by_name, &proj_dbs, sem_struct, &mut stats);
 
-            // Link Table into its matching Database (`Database -[:CONTAINS]-> Table`).
-            let matched_db = db_name_hint
-                .as_deref()
-                .and_then(|n| db_by_name.get(&n.to_ascii_lowercase()).copied())
-                .or_else(|| {
-                    owner_projects.iter().find_map(|p| {
-                        let list = proj_dbs.get(p)?;
-                        (list.len() == 1).then(|| list[0])
-                    })
-                })
-                .or_else(|| (dbs.len() == 1).then(|| dbs[0]));
-            if let Some(db_idx) = matched_db
-                && ctx
-                    .graph
-                    .add_edge(db_idx, tidx, RelationshipKind::Contains, EdgeData::None)
-                    .is_some()
-            {
-                stats.edges_added += 1;
-            }
-        }
+        // 5. Canonical cloud hosting (`Database -[:HOSTED_IN]-> Cloud`, `ExternalService -[:HOSTED_IN]-> Cloud`).
+        link_cloud_providers(ctx, sem_struct, &mut stats);
 
         stats
     }
 }
 
-/// Resolves ORM repository `Query` calls (`Function -[:QUERIES_DB]-> Query`) to concrete
-/// `(Function)-[ReadsFrom|WritesTo]->(Table)` and `(Query)-[ReadsFrom|WritesTo]->(Table)` edges
-/// using typed generic member/constructor-parameter declarations (`Repository<Entity>`, `DbSet<Entity>`,
-/// `JpaRepository<Entity, ID>`, etc.) and `Type -[:PERSISTED_IN]-> Table` mappings.
-fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
-    // 1. Index `(project_opt, entity_name_lower) -> table_idx` and global `entity_name_lower -> table_idx`.
-    let mut scoped_entity_table: FxHashMap<(Option<NodeIdx>, String), NodeIdx> = FxHashMap::default();
-    let mut global_entity_table: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
+fn infer_cloud_with_conn(target: &str) -> Option<&'static str> {
+    ce_semantics::typed_bridge::infer_cloud_provider_for_external(target).or_else(|| {
+        target
+            .to_ascii_lowercase()
+            .contains("supabase")
+            .then_some("Supabase")
+    })
+}
+
+fn link_cloud_providers(
+    ctx: &mut PassContext<'_>,
+    sem_struct: Option<NodeIdx>,
+    stats: &mut PassStats,
+) {
+    let link_cloud = |graph: &mut crate::graph::WorkGraph,
+                      target_idx: NodeIdx,
+                      src_file_hint: Option<NodeIdx>,
+                      provider: &str,
+                      stats: &mut PassStats| {
+        let src_file = graph.owner_file(target_idx).or(src_file_hint);
+        let mut cnode = GraphNode::new(
+            ids::cloud_id(provider),
+            provider,
+            NodeData::Cloud(ce_ontology::CloudProps {
+                provider: Some(provider.to_owned()),
+                resource_type: None,
+                binding: None,
+                ..Default::default()
+            }),
+        );
+        cnode.file_path = graph
+            .node(target_idx)
+            .file_path
+            .clone()
+            .or_else(|| src_file.and_then(|f| graph.node(f).file_path.clone()));
+        let (cidx, inserted) = graph.add_node_or_get(cnode);
+        if inserted {
+            stats.nodes_added += 1;
+        }
+        if let Some(ss) = sem_struct
+            && graph
+                .add_edge(ss, cidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+        {
+            stats.edges_added += 1;
+        }
+        if let Some(fidx) = src_file
+            && graph
+                .add_edge(cidx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+                .is_some()
+        {
+            stats.edges_added += 1;
+        }
+        if graph
+            .add_edge(target_idx, cidx, RelationshipKind::HostedIn, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    };
+    for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+        let (eng, name, conn) = match ctx.graph.data(db_idx) {
+            NodeData::Database(dp) => (
+                dp.engine,
+                ctx.graph.node(db_idx).name.clone(),
+                dp.connection_name.clone(),
+            ),
+            _ => continue,
+        };
+        if let Some(provider) = ce_semantics::typed_bridge::infer_cloud_provider_for_database(eng, &name)
+            .or_else(|| conn.as_deref().and_then(infer_cloud_with_conn))
+        {
+            link_cloud(ctx.graph, db_idx, None, provider, stats);
+        }
+    }
+    for ext_idx in ctx.graph.collect_kind(NodeKind::ExternalService) {
+        let target = match ctx.graph.data(ext_idx) {
+            NodeData::ExternalService(ep) => ep.target.clone(),
+            _ => ctx.graph.node(ext_idx).name.clone(),
+        };
+        if let Some(provider) = infer_cloud_with_conn(&target) {
+            link_cloud(ctx.graph, ext_idx, None, provider, stats);
+        }
+    }
+    for cs_idx in ctx.graph.collect_kind(NodeKind::CloudService) {
+        let provider = match ctx.graph.data(cs_idx) {
+            NodeData::CloudService(cp) => cp
+                .provider
+                .clone()
+                .unwrap_or_else(|| ctx.graph.node(cs_idx).name.clone()),
+            _ => ctx.graph.node(cs_idx).name.clone(),
+        };
+        if !provider.is_empty() {
+            link_cloud(ctx.graph, cs_idx, None, &provider, stats);
+        }
+    }
+    let mut cfg_files: Vec<NodeIdx> = ctx.scratch.config_kv.keys().copied().collect();
+    cfg_files.sort_by_key(|n| n.0);
+    for fidx in cfg_files {
+        let Some(entries) = ctx.scratch.config_kv.get(&fidx) else {
+            continue;
+        };
+        let target = ctx.graph.owner_project(fidx).unwrap_or(fidx);
+        for entry in entries {
+            let by_val = infer_cloud_with_conn(&entry.value);
+            let by_key = entry
+                .key
+                .split([':', '.'])
+                .find_map(|seg| infer_cloud_with_conn(seg.trim()));
+            if let Some(provider) = by_val.or(by_key) {
+                link_cloud(ctx.graph, target, Some(fidx), provider, stats);
+            }
+        }
+    }
+}
+
+fn reconcile_entity_table_aliases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut tables_by_low: FxHashMap<(Option<NodeIdx>, String), NodeIdx> = FxHashMap::default();
+    let mut global_tables_by_low: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
     for tidx in ctx.graph.collect_kind(NodeKind::Table) {
         let proj = ctx.graph.owner_project(tidx);
+        let low = ctx.graph.node(tidx).name.to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        tables_by_low.entry((proj, low.clone())).or_insert(tidx);
+        global_tables_by_low
+            .entry(low)
+            .and_modify(|slot| {
+                if *slot != Some(tidx) {
+                    *slot = None;
+                }
+            })
+            .or_insert(Some(tidx));
+    }
+
+    let mut entity_tables: FxHashMap<(Option<NodeIdx>, String), (u8, NodeIdx)> =
+        FxHashMap::default();
+    let mut global_entity_tables: FxHashMap<String, Option<(u8, NodeIdx)>> = FxHashMap::default();
+    let mut record = |proj: Option<NodeIdx>, key_low: String, prio: u8, tidx: NodeIdx| {
+        entity_tables
+            .entry((proj, key_low.clone()))
+            .and_modify(|cur| {
+                if prio > cur.0 {
+                    *cur = (prio, tidx);
+                }
+            })
+            .or_insert((prio, tidx));
+        global_entity_tables
+            .entry(key_low)
+            .and_modify(|slot| {
+                if let Some((cp, ct)) = slot {
+                    if prio > *cp {
+                        *slot = Some((prio, tidx));
+                    } else if prio == *cp && *ct != tidx {
+                        *slot = None;
+                    }
+                }
+            })
+            .or_insert(Some((prio, tidx)));
+    };
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+        let proj = ctx.graph.owner_project(tidx);
+        let tname_low = ctx.graph.node(tidx).name.to_ascii_lowercase();
+        for e in ctx.graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::PersistedIn
+                && ctx.graph.node(e.to).kind() == NodeKind::Table
+                && ctx.graph.node(e.to).name.to_ascii_lowercase() != tname_low
+            {
+                record(proj, tname_low.clone(), 2, e.to);
+            }
+        }
+    }
+    let mut dbset_renames: FxHashMap<String, String> = FxHashMap::default();
+    for midx in ctx.graph.nodes_of_kind(NodeKind::Member) {
+        let m_name = ctx.graph.node(midx).name.clone();
+        let m_name_low = m_name.to_ascii_lowercase();
+        let (lang, dt_opt) = match ctx.graph.data(midx) {
+            NodeData::Member(mp) => (
+                mp.language.as_deref().unwrap_or(""),
+                mp.data_type.as_deref(),
+            ),
+            _ => ("", None),
+        };
+        let Some(raw_dt) = dt_opt else {
+            continue;
+        };
+        let Some(entity_name) = extract_first_generic_type_arg(raw_dt) else {
+            continue;
+        };
+        let profile = ctx.semantics.profile_for_language(lang);
+        if crate::semantics::is_generic_type_param_name(entity_name)
+            || crate::semantics::is_generic_type_param_name(&m_name)
+            || profile
+                .entity_set_wrappers
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(&m_name))
+        {
+            continue;
+        }
+        let entity_low = entity_name.to_ascii_lowercase();
+        if m_name_low == entity_low {
+            continue;
+        }
+        let dt_head = raw_dt
+            .trim()
+            .split('<')
+            .next()
+            .unwrap_or("")
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let is_entity_set = profile
+            .entity_set_wrappers
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(dt_head));
+        let proj = ctx.graph.owner_project(midx);
+        let mut matched_tbl = None;
+        for e in ctx.graph.out_edges(midx) {
+            if e.kind == RelationshipKind::AccessesTable
+                && ctx.graph.node(e.to).kind() == NodeKind::Table
+                && ctx.graph.node(e.to).name.to_ascii_lowercase() == m_name_low
+            {
+                matched_tbl = Some(e.to);
+                break;
+            }
+        }
+        if matched_tbl.is_none() {
+            matched_tbl = tables_by_low
+                .get(&(proj, m_name_low.clone()))
+                .copied()
+                .or_else(|| global_tables_by_low.get(&m_name_low).and_then(|o| *o));
+        }
+        if let Some(tbl_idx) = matched_tbl {
+            record(proj, entity_low, 1, tbl_idx);
+        } else if is_entity_set {
+            dbset_renames.entry(entity_low).or_insert(m_name);
+        }
+    }
+    if entity_tables.is_empty() && global_entity_tables.is_empty() && dbset_renames.is_empty() {
+        return;
+    }
+    for tbl_idx in ctx.graph.collect_kind(NodeKind::Table) {
+        let tbl_name = ctx.graph.node(tbl_idx).name.clone();
+        let tbl_low = tbl_name.to_ascii_lowercase();
+        let tbl_lang = ctx
+            .graph
+            .owner_file(tbl_idx)
+            .and_then(|f| match ctx.graph.data(f) {
+                NodeData::File(fp) => fp.language.as_deref(),
+                _ => None,
+            })
+            .unwrap_or("");
+        let is_empty_orm_placeholder = matches!(
+            ctx.graph.data(tbl_idx),
+            NodeData::Table(tp) if tp.database_name.is_none() && tp.schema.is_none()
+        );
+        if is_empty_orm_placeholder
+            && (crate::semantics::is_generic_type_param_name(&tbl_name)
+                || ctx
+                    .semantics
+                    .profile_for_language(tbl_lang)
+                    .entity_set_wrappers
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case(&tbl_name)))
+        {
+            if ctx.graph.tombstone_node(tbl_idx) {
+                stats.nodes_pruned += 1;
+            }
+            continue;
+        }
+        let proj = ctx.graph.owner_project(tbl_idx);
+        let target = entity_tables
+            .get(&(proj, tbl_low.clone()))
+            .map(|&(_, t)| t)
+            .or_else(|| {
+                global_entity_tables
+                    .get(&tbl_low)
+                    .and_then(|o| o.map(|(_, t)| t))
+            });
+        if let Some(real_tbl) = target {
+            if real_tbl != tbl_idx && ctx.graph.merge_and_tombstone(tbl_idx, real_tbl) {
+                stats.nodes_pruned += 1;
+            }
+        } else if let Some(new_name) = dbset_renames.get(&tbl_low) {
+            let schema_opt = match ctx.graph.data(tbl_idx) {
+                NodeData::Table(tp) => tp.schema.clone().filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let new_id = ids::table_id(schema_opt.as_deref(), new_name);
+            ctx.graph.node_mut(tbl_idx).name = new_name.clone();
+            if !ctx.graph.rename_node_id(tbl_idx, new_id.clone())
+                && let Some(canonical) = ctx.graph.get_by_id(&new_id)
+                && canonical != tbl_idx
+                && ctx.graph.merge_and_tombstone(tbl_idx, canonical)
+            {
+                stats.nodes_pruned += 1;
+            }
+            stats.refs_resolved += 1;
+        }
+    }
+}
+
+fn propagate_query_table_lineage(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+    for qidx in ctx.graph.nodes_of_kind(NodeKind::Query) {
+        let fns: Vec<NodeIdx> = ctx
+            .graph
+            .in_edges(qidx)
+            .filter(|e| {
+                e.kind == RelationshipKind::QueriesDb
+                    && ctx.graph.node(e.from).kind() == NodeKind::Function
+            })
+            .map(|e| e.from)
+            .collect();
+        if fns.is_empty() {
+            continue;
+        }
+        let tbl_ops: Vec<(NodeIdx, RelationshipKind)> = ctx
+            .graph
+            .out_edges(qidx)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RelationshipKind::ReadsFrom | RelationshipKind::WritesTo
+                ) && ctx.graph.node(e.to).kind() == NodeKind::Table
+            })
+            .map(|e| (e.to, e.kind))
+            .collect();
+        for fn_idx in fns {
+            for &(tbl_idx, rkind) in &tbl_ops {
+                to_add.push((fn_idx, tbl_idx, rkind));
+            }
+        }
+    }
+    for (fn_idx, tbl_idx, rkind) in to_add {
+        if ctx
+            .graph
+            .add_edge(fn_idx, tbl_idx, rkind, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+/// Resolves ORM repository `Query` calls (`Function -[:QUERIES_DB]-> Query`) to concrete
+/// `(Function)-[ReadsFrom|WritesTo]->(Table)` and `(Query)-[ReadsFrom|WritesTo]->(Table)` edges
+/// using typed generic member/constructor-parameter declarations (`Repository<Entity>`,
+/// `JpaRepository<Entity, ID>`, etc.), `Member -[:ACCESSES_TABLE]-> Table`,
+/// `Query -[:USES_TYPE]-> Type`, and `Type -[:PERSISTED_IN]-> Table` mappings.
+fn is_infra_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
+    matches!(
+        graph.data(pidx),
+        NodeData::Project(p)
+            if ce_semantics::typed_bridge::is_infra_service_ecosystem(&p.ecosystem)
+    )
+}
+
+fn is_cache_db(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> bool {
+    matches!(
+        graph.data(db_idx),
+        NodeData::Database(dp)
+            if dp.engine == Some(ce_ontology::DatabaseEngineKind::Redis)
+                || dp.category == Some(ce_ontology::DatabaseCategoryKind::Cache)
+    )
+}
+
+fn pick_relational_db(graph: &crate::graph::WorkGraph, candidates: &[NodeIdx]) -> Option<NodeIdx> {
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    let non_cache: Vec<NodeIdx> = candidates
+        .iter()
+        .copied()
+        .filter(|&d| !is_cache_db(graph, d))
+        .collect();
+    if non_cache.len() == 1 {
+        return Some(non_cache[0]);
+    }
+    non_cache
+        .iter()
+        .copied()
+        .find(|&d| {
+            matches!(graph.data(d), NodeData::Database(dp) if dp.connection_name.is_some())
+                || !graph.node(d).name.contains('.')
+        })
+        .or_else(|| non_cache.first().copied())
+}
+
+fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    // 1. Index `(project_opt, entity_name_lower) -> (priority, table_idx)`,
+    //    global `entity_name_lower -> (priority, table_idx)`,
+    //    and direct `table_name_lower -> table_idx`.
+    let mut member_set_tables: FxHashSet<NodeIdx> = FxHashSet::default();
+    let mut member_entity_tables: Vec<(Option<NodeIdx>, String, NodeIdx)> = Vec::new();
+    for m_idx in ctx.graph.collect_kind(NodeKind::Member) {
+        let m_name = ctx.graph.node(m_idx).name.clone();
+        let inner_low = match ctx.graph.data(m_idx) {
+            NodeData::Member(mp) => mp
+                .data_type
+                .as_deref()
+                .and_then(extract_first_generic_type_arg)
+                .map(|s| s.to_ascii_lowercase()),
+            _ => None,
+        };
+        let Some(inner_low) = inner_low else {
+            continue;
+        };
+        let proj = ctx.graph.owner_project(m_idx);
+        for e in ctx.graph.out_edges(m_idx) {
+            if e.kind == RelationshipKind::AccessesTable
+                && ctx.graph.node(e.to).kind() == NodeKind::Table
+                && ctx.graph.node(e.to).name.eq_ignore_ascii_case(&m_name)
+            {
+                member_set_tables.insert(e.to);
+                member_entity_tables.push((proj, inner_low.clone(), e.to));
+            }
+        }
+    }
+
+    let mut scoped_entity_table: FxHashMap<(Option<NodeIdx>, String), (u8, NodeIdx)> =
+        FxHashMap::default();
+    let mut global_entity_table: FxHashMap<String, Option<(u8, NodeIdx)>> = FxHashMap::default();
+    let mut global_table_by_name: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
+
+    let insert_entity_table = |scoped: &mut FxHashMap<(Option<NodeIdx>, String), (u8, NodeIdx)>,
+                               global: &mut FxHashMap<String, Option<(u8, NodeIdx)>>,
+                               proj: Option<NodeIdx>,
+                               key: String,
+                               prio: u8,
+                               tidx: NodeIdx| {
+        scoped
+            .entry((proj, key.clone()))
+            .and_modify(|existing| {
+                if prio > existing.0 {
+                    *existing = (prio, tidx);
+                }
+            })
+            .or_insert((prio, tidx));
+        global
+            .entry(key)
+            .and_modify(|slot| {
+                if let Some((cur_p, cur_idx)) = slot {
+                    if prio > *cur_p {
+                        *slot = Some((prio, tidx));
+                    } else if prio == *cur_p && *cur_idx != tidx {
+                        *slot = None;
+                    }
+                }
+            })
+            .or_insert(Some((prio, tidx)));
+    };
+
+    for tidx in ctx.graph.collect_kind(NodeKind::Table) {
+        let proj = ctx.graph.owner_project(tidx);
+        let tname_low = ctx.graph.node(tidx).name.to_ascii_lowercase();
+        if !tname_low.is_empty() {
+            global_table_by_name
+                .entry(tname_low.clone())
+                .and_modify(|slot| {
+                    if *slot != Some(tidx) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(tidx));
+        }
         for e in ctx.graph.in_edges(tidx) {
             if e.kind == RelationshipKind::PersistedIn
                 && ctx.graph.node(e.from).kind() == NodeKind::Type
@@ -381,19 +874,38 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
                 if key.is_empty() {
                     continue;
                 }
-                scoped_entity_table.insert((proj, key.clone()), tidx);
-                global_entity_table
-                    .entry(key)
-                    .and_modify(|slot| {
-                        if *slot != Some(tidx) {
-                            *slot = None;
-                        }
-                    })
-                    .or_insert(Some(tidx));
+                let prio = if !member_set_tables.contains(&tidx)
+                    && tname_low != key
+                    && tname_low != format!("{key}s")
+                {
+                    3
+                } else if member_set_tables.contains(&tidx) || tname_low == format!("{key}s") {
+                    2
+                } else {
+                    1
+                };
+                insert_entity_table(
+                    &mut scoped_entity_table,
+                    &mut global_entity_table,
+                    proj,
+                    key,
+                    prio,
+                    tidx,
+                );
             }
         }
     }
-    if scoped_entity_table.is_empty() {
+    for (proj, inner_low, tidx) in member_entity_tables {
+        insert_entity_table(
+            &mut scoped_entity_table,
+            &mut global_entity_table,
+            proj,
+            inner_low,
+            2,
+            tidx,
+        );
+    }
+    if scoped_entity_table.is_empty() && global_table_by_name.is_empty() {
         return;
     }
 
@@ -402,13 +914,48 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
         let key = inner.to_ascii_lowercase();
         scoped_entity_table
             .get(&(proj, key.clone()))
-            .copied()
-            .or_else(|| global_entity_table.get(&key).copied().flatten())
+            .map(|&(_, tidx)| tidx)
+            .or_else(|| {
+                global_entity_table
+                    .get(&key)
+                    .and_then(|slot| slot.as_ref().map(|&(_, tidx)| tidx))
+            })
     };
 
     // 2. For each Type, map `(type_idx, field_name_lower) -> table_idx` from Members, constructor
-    //    Parameters (TS parameter properties / DI), and inherited generic base types (`this`).
+    //    Parameters (TS parameter properties / DI), and inherited generic base types (`this`),
+    //    plus global `entity_set_member_lower -> table_idx`.
+    let mut type_repo_table: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for type_idx in ctx.graph.collect_kind(NodeKind::Type) {
+        let proj = ctx.graph.owner_project(type_idx);
+        if let Some(hints) = ctx.scratch.type_hints.get(&type_idx) {
+            for base in &hints.base_types {
+                if let Some(tidx) = lookup_entity_table(proj, base) {
+                    type_repo_table
+                        .entry(ctx.graph.node(type_idx).name.to_ascii_lowercase())
+                        .or_insert(tidx);
+                    break;
+                }
+            }
+        }
+    }
+    let resolve_repo_member_table = |proj: Option<NodeIdx>, dt: &str| -> Option<NodeIdx> {
+        lookup_entity_table(proj, dt).or_else(|| {
+            let short = dt
+                .trim()
+                .split('<')
+                .next()
+                .unwrap_or(dt)
+                .rsplit(['.', ':'])
+                .next()
+                .unwrap_or(dt)
+                .trim()
+                .to_ascii_lowercase();
+            type_repo_table.get(&short).copied()
+        })
+    };
     let mut member_table_map: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+    let mut global_member_table: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
     for type_idx in ctx.graph.collect_kind(NodeKind::Type) {
         let proj = ctx.graph.owner_project(type_idx);
         if let Some(hints) = ctx.scratch.type_hints.get(&type_idx) {
@@ -424,10 +971,18 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
                 RelationshipKind::HasMember => {
                     if let NodeData::Member(mp) = ctx.graph.data(e.to)
                         && let Some(ref dt) = mp.data_type
-                        && let Some(tidx) = lookup_entity_table(proj, dt)
+                        && let Some(tidx) = resolve_repo_member_table(proj, dt)
                     {
                         let mkey = ctx.graph.node(e.to).name.to_ascii_lowercase();
-                        member_table_map.insert((type_idx, mkey), tidx);
+                        member_table_map.insert((type_idx, mkey.clone()), tidx);
+                        global_member_table
+                            .entry(mkey)
+                            .and_modify(|slot| {
+                                if *slot != Some(tidx) {
+                                    *slot = None;
+                                }
+                            })
+                            .or_insert(Some(tidx));
                     }
                 }
                 RelationshipKind::HasMethod => {
@@ -441,7 +996,7 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
                             if pe.kind == RelationshipKind::HasParameter
                                 && let NodeData::Parameter(pp) = ctx.graph.data(pe.to)
                                 && let Some(ref dt) = pp.data_type
-                                && let Some(tidx) = lookup_entity_table(proj, dt)
+                                && let Some(tidx) = resolve_repo_member_table(proj, dt)
                             {
                                 let pkey = ctx.graph.node(pe.to).name.to_ascii_lowercase();
                                 member_table_map.entry((type_idx, pkey)).or_insert(tidx);
@@ -453,12 +1008,12 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
             }
         }
     }
-    if member_table_map.is_empty() {
+    if member_table_map.is_empty() && global_table_by_name.is_empty() && scoped_entity_table.is_empty() {
         return;
     }
 
-    // 3. Resolve `(fn:Function)-[:QUERIES_DB]->(q:Query)` using `QueryProps.operation` (`READ`/`WRITE`)
-    //    and the receiver member name recorded in `q.name` (`"<Engine>: <recv>.<method>:<line>"`).
+    // 3. Resolve `(fn:Function)-[:QUERIES_DB]->(q:Query)` using `QueryProps.operation` (`READ`/`WRITE`),
+    //    receiver member name recorded in `q.name`, or typed `(Query)-[:USES_TYPE]->(Type)`.
     let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
     for fn_idx in ctx.graph.collect_kind(NodeKind::Function) {
         let owner_type = ctx
@@ -472,6 +1027,7 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
         let Some(type_idx) = owner_type else {
             continue;
         };
+        let fn_proj = ctx.graph.owner_project(fn_idx);
 
         for e in ctx.graph.out_edges(fn_idx) {
             if e.kind != RelationshipKind::QueriesDb
@@ -488,7 +1044,33 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
             let q_name = &ctx.graph.node(q_idx).name;
             let recv_field = extract_receiver_member_from_query_name(q_name);
             let target_table = recv_field
-                .and_then(|f| member_table_map.get(&(type_idx, f.to_ascii_lowercase())).copied())
+                .and_then(|f| {
+                    let low = f.to_ascii_lowercase();
+                    member_table_map
+                        .get(&(type_idx, low.clone()))
+                        .copied()
+                        .or_else(|| global_member_table.get(&low).copied().flatten())
+                        .or_else(|| global_table_by_name.get(&low).copied().flatten())
+                })
+                .or_else(|| {
+                    ctx.graph.out_edges(q_idx).find_map(|qe| {
+                        if qe.kind != RelationshipKind::UsesType
+                            || ctx.graph.node(qe.to).kind() != NodeKind::Type
+                        {
+                            return None;
+                        }
+                        let ent_low = ctx.graph.node(qe.to).name.to_ascii_lowercase();
+                        let ent_proj = fn_proj.or_else(|| ctx.graph.owner_project(qe.to));
+                        scoped_entity_table
+                            .get(&(ent_proj, ent_low.clone()))
+                            .map(|&(_, tidx)| tidx)
+                            .or_else(|| {
+                                global_entity_table
+                                    .get(&ent_low)
+                                    .and_then(|slot| slot.as_ref().map(|&(_, tidx)| tidx))
+                            })
+                    })
+                })
                 .or_else(|| member_table_map.get(&(type_idx, String::new())).copied());
 
             if let Some(table_idx) = target_table {
@@ -505,6 +1087,596 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
 
     for (from, to, rel) in to_add {
         if ctx.graph.add_edge(from, to, rel, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+
+    // 4. Propagate `READS_FROM`/`WRITES_TO` from ORM interface/repository methods (e.g.
+    //    `OrderRepository.findByStatus`) to direct service callers (`OrderService.loadOpenOrders`).
+    let mut caller_table_rels: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+    for fn_idx in ctx.graph.collect_kind(NodeKind::Function) {
+        let is_iface_repo_method = ctx.graph.in_edges(fn_idx).any(|e| {
+            e.kind == RelationshipKind::HasMethod
+                && matches!(
+                    ctx.graph.data(e.from),
+                    NodeData::Type(tp) if tp.kind == ce_ontology::TypeKind::Interface
+                )
+        });
+        if !is_iface_repo_method {
+            continue;
+        }
+        let table_rels: Vec<(NodeIdx, RelationshipKind)> = ctx
+            .graph
+            .out_edges(fn_idx)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RelationshipKind::ReadsFrom | RelationshipKind::WritesTo
+                ) && ctx.graph.node(e.to).kind() == NodeKind::Table
+            })
+            .map(|e| (e.to, e.kind))
+            .collect();
+        if table_rels.is_empty() {
+            continue;
+        }
+        for ce in ctx.graph.in_edges(fn_idx) {
+            if ce.kind == RelationshipKind::Calls
+                && ctx.graph.node(ce.from).kind() == NodeKind::Function
+            {
+                for &(tidx, rel) in &table_rels {
+                    caller_table_rels.push((ce.from, tidx, rel));
+                }
+            }
+        }
+    }
+    for (from, to, rel) in caller_table_rels {
+        if ctx.graph.add_edge(from, to, rel, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+
+    // 5. Fallback for direct repository member method calls (e.g. `repo.save(...)`,
+    //    `this.invoiceRepository.update(...)`) captured in `call_slices`.
+    let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+        for e in ctx.graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::HasMethod
+                && ctx.graph.node(e.to).kind() == NodeKind::Function
+            {
+                fn_owner_type.insert(e.to, tidx);
+            }
+        }
+    }
+    let mut slice_table_rels: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+    for cs in &ctx.scratch.call_slices {
+        let Some(&type_idx) = fn_owner_type.get(&cs.caller) else {
+            continue;
+        };
+        let Some(recv_raw) = cs.receiver.as_deref() else {
+            continue;
+        };
+        let recv_low = recv_raw.rsplit('.').next().unwrap_or(recv_raw).trim().to_ascii_lowercase();
+        let Some(&tidx) = member_table_map
+            .get(&(type_idx, recv_low.clone()))
+            .or_else(|| global_member_table.get(&recv_low).and_then(|o| o.as_ref()))
+        else {
+            continue;
+        };
+        if let Some(rel) = classify_orm_repo_call(&cs.callee_name) {
+            slice_table_rels.push((cs.caller, tidx, rel));
+        }
+    }
+    for (from, to, rel) in slice_table_rels {
+        if ctx.graph.add_edge(from, to, rel, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+fn classify_orm_repo_call(method: &str) -> Option<RelationshipKind> {
+    let short = method.rsplit('.').next().unwrap_or(method).trim().to_ascii_lowercase();
+    if is_orm_write_verb(&short) {
+        Some(RelationshipKind::WritesTo)
+    } else if is_orm_read_verb(&short) {
+        Some(RelationshipKind::ReadsFrom)
+    } else {
+        None
+    }
+}
+
+fn is_orm_write_verb(short: &str) -> bool {
+    short.starts_with("save")
+        || short.starts_with("update")
+        || short.starts_with("insert")
+        || short.starts_with("delete")
+        || short.starts_with("remove")
+        || short.starts_with("upsert")
+}
+
+fn is_orm_read_verb(short: &str) -> bool {
+    short.starts_with("find")
+        || short.starts_with("get")
+        || short.starts_with("count")
+        || short.starts_with("exists")
+}
+
+fn db_provider_str(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> Option<String> {
+    match graph.data(db_idx) {
+        NodeData::Database(dp) => dp.engine.map(|e| e.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+fn materialize_dbcontext_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut projects_with_db: FxHashSet<NodeIdx> = FxHashSet::default();
+    for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+        if let Some(p) = ctx.graph.owner_project(db_idx) {
+            projects_with_db.insert(p);
+        }
+        for e in ctx.graph.in_edges(db_idx) {
+            if let Some(p) = ctx.graph.owner_project(e.from) {
+                projects_with_db.insert(p);
+            }
+        }
+    }
+    let db_ctx_hints: Vec<(NodeIdx, String, Option<String>)> = ctx
+        .scratch
+        .type_hints
+        .iter()
+        .filter_map(|(&tidx, h)| {
+            if !ctx.graph.is_alive(tidx) || h.base_types.is_empty() {
+                return None;
+            }
+            if let Some(owner) = ctx.graph.owner_project(tidx)
+                && projects_with_db.contains(&owner)
+            {
+                return None;
+            }
+            let lang = match ctx.graph.data(tidx) {
+                NodeData::Type(tp) if !tp.is_test => tp.language.as_deref().unwrap_or(""),
+                _ => return None,
+            };
+            let prof = ctx.semantics.profile_for_language(lang);
+            let is_db_ctx = h.base_types.iter().any(|b| {
+                let short = b
+                    .split('<')
+                    .next()
+                    .unwrap_or(b)
+                    .rsplit(['.', ':'])
+                    .next()
+                    .unwrap_or(b)
+                    .trim();
+                prof.db_context_bases.iter().any(|k| k.eq_ignore_ascii_case(short))
+            });
+            if !is_db_ctx {
+                return None;
+            }
+            let node = ctx.graph.node(tidx);
+            Some((tidx, node.name.clone(), node.file_path.clone()))
+        })
+        .collect();
+    for (tidx, tname, file_path) in db_ctx_hints {
+        let db_name = tname
+            .strip_suffix("DbContext")
+            .or_else(|| tname.strip_suffix("Context"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&tname)
+            .to_owned();
+        let mut db_node = GraphNode::new(
+            ids::database_id(&db_name),
+            db_name,
+            NodeData::Database(ce_ontology::DatabaseProps::default()),
+        );
+        if let Some(fp) = file_path {
+            db_node = db_node.with_file_path(fp);
+        }
+        let (db_idx, inserted) = ctx.graph.add_node_or_get(db_node);
+        if inserted {
+            stats.nodes_added += 1;
+        }
+        let provider = db_provider_str(ctx.graph, db_idx);
+        if ctx
+            .graph
+            .add_edge(
+                tidx,
+                db_idx,
+                RelationshipKind::UsesDb,
+                EdgeData::UsesDb(UsesDbEdgeProps {
+                    via: Some("efcore".to_owned()),
+                    provider,
+                }),
+            )
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+fn link_tables_to_databases(
+    ctx: &mut PassContext<'_>,
+    dbs: &[NodeIdx],
+    db_by_name: &FxHashMap<String, NodeIdx>,
+    proj_dbs: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
+    sem_struct: Option<NodeIdx>,
+    stats: &mut PassStats,
+) {
+    let tables_for_own = ctx.graph.collect_kind(NodeKind::Table);
+    for tidx in tables_for_own {
+        let (db_name_hint, schema_hint) = match ctx.graph.data(tidx) {
+            NodeData::Table(tp) => (
+                tp.database_name.clone(),
+                tp.schema.clone().filter(|s| !s.is_empty()),
+            ),
+            _ => (None, None),
+        };
+        let mut owner_projects: Vec<NodeIdx> = Vec::new();
+        if let Some(p) = ctx.graph.owner_project(tidx) {
+            owner_projects.push(p);
+        }
+        for e in ctx.graph.in_edges(tidx) {
+            if matches!(
+                e.kind,
+                RelationshipKind::PersistedIn | RelationshipKind::WritesTo
+            ) && let Some(p) = ctx.graph.owner_project(e.from)
+            {
+                owner_projects.push(p);
+            }
+        }
+        owner_projects.sort_by_key(|n| n.0);
+        owner_projects.dedup();
+        for &pidx in &owner_projects {
+            if ctx
+                .graph
+                .add_edge(pidx, tidx, RelationshipKind::Owns, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        let matched_db = db_name_hint
+            .as_deref()
+            .and_then(|n| db_by_name.get(&n.to_ascii_lowercase()).copied())
+            .or_else(|| {
+                owner_projects.iter().find_map(|p| {
+                    let list = proj_dbs.get(p)?;
+                    pick_relational_db(ctx.graph, list)
+                })
+            })
+            .or_else(|| pick_relational_db(ctx.graph, dbs));
+        if let Some(db_idx) = matched_db {
+            let db_name = ctx.graph.node(db_idx).name.clone();
+            let schema_name = schema_hint.clone().unwrap_or_else(|| "default".to_owned());
+            let schema_key = format!("{db_name}:{schema_name}");
+            let (sidx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                ids::db_schema_id(&schema_key),
+                schema_name.clone(),
+                NodeData::DbSchema(DbSchemaProps {
+                    schema_name,
+                    database_name: Some(db_name),
+                }),
+            ));
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(db_idx, sidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(sidx, tidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        } else if let Some(schema_name) = schema_hint.clone() {
+            let (sidx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+                ids::db_schema_id(&schema_name),
+                schema_name.clone(),
+                NodeData::DbSchema(DbSchemaProps {
+                    schema_name,
+                    database_name: None,
+                }),
+            ));
+            if inserted {
+                stats.nodes_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(sidx, tidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        if let Some(ds_name) = schema_hint
+            && !ds_name.eq_ignore_ascii_case("default")
+            && !ds_name.eq_ignore_ascii_case("public")
+            && !ds_name.eq_ignore_ascii_case("dbo")
+        {
+            let mut ds_node = GraphNode::new(
+                ids::dataset_id(&ds_name),
+                ds_name.clone(),
+                NodeData::DataSet(ce_ontology::TableProps {
+                    schema: Some(ds_name),
+                    ..Default::default()
+                }),
+            );
+            ds_node.file_path = ctx.graph.node(tidx).file_path.clone();
+            let tbl_file = ctx.graph.owner_file(tidx);
+            let tbl_proj = ctx.graph.owner_project(tidx);
+            let (ds_idx, inserted) = ctx.graph.add_node_or_get(ds_node);
+            if inserted {
+                ctx.graph.set_owner(ds_idx, tbl_file, tbl_proj, 0);
+                stats.nodes_added += 1;
+            }
+            if let Some(ss) = sem_struct
+                && ctx
+                    .graph
+                    .add_edge(ss, ds_idx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(fidx) = tbl_file
+                && ctx
+                    .graph
+                    .add_edge(ds_idx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(ds_idx, tidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(tidx, ds_idx, RelationshipKind::DeclaredIn, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+    }
+}
+
+fn has_config_conn_name(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> bool {
+    matches!(graph.data(db_idx), NodeData::Database(dp) if dp.connection_name.is_some())
+}
+
+fn existing_uses_db_via(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> Option<String> {
+    graph.in_edges(db_idx).find_map(|e| {
+        if e.kind == RelationshipKind::UsesDb
+            && let EdgeData::UsesDb(props) = &e.data
+        {
+            props.via.clone()
+        } else {
+            None
+        }
+    })
+}
+
+fn is_generic_db_key(name: &str) -> bool {
+    let tail = name
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_lowercase();
+    tail == "defaultconnection"
+        || tail.ends_with("connectionstring")
+        || (tail.ends_with("connection") && tail.len() <= 24)
+}
+
+fn extract_db_name_from_conn_str(raw: &str) -> Option<String> {
+    for part in raw.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            let kl = k.trim().to_ascii_lowercase();
+            if kl == "database" || kl == "initial catalog" {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_owned());
+                }
+            }
+        }
+    }
+    if let Some((_, after)) = raw.trim().split_once("://")
+        && let Some((_, path)) = after.split_once('/')
+    {
+        let db = path.split(['?', '#']).next().unwrap_or("").trim();
+        if !db.is_empty() && !db.contains('/') {
+            return Some(db.to_owned());
+        }
+    }
+    None
+}
+
+fn normalize_and_merge_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut cfg_conn_by_key: FxHashMap<String, String> = FxHashMap::default();
+    let mut cfg_files: Vec<NodeIdx> = ctx.scratch.config_kv.keys().copied().collect();
+    cfg_files.sort_by_key(|n| n.0);
+    for fidx in cfg_files {
+        let Some(entries) = ctx.scratch.config_kv.get(&fidx) else {
+            continue;
+        };
+        for e in entries {
+            let tail = e
+                .key
+                .rsplit([':', '.'])
+                .next()
+                .unwrap_or(&e.key)
+                .trim()
+                .to_ascii_lowercase();
+            if let Some(db) = extract_db_name_from_conn_str(&e.value) {
+                cfg_conn_by_key.insert(tail, db);
+            }
+        }
+    }
+
+    let dbs = ctx.graph.collect_kind(NodeKind::Database);
+    let mut existing_dbs_by_low: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for &d in &dbs {
+        let low = ctx.graph.node(d).name.to_ascii_lowercase();
+        if !low.is_empty() {
+            existing_dbs_by_low.entry(low).or_insert(d);
+        }
+    }
+    for db_idx in dbs {
+        let cur_name = ctx.graph.node(db_idx).name.clone();
+        let is_generic = is_generic_db_key(&cur_name);
+        let conn_hint = match ctx.graph.data(db_idx) {
+            NodeData::Database(dp) => dp.connection_name.clone(),
+            _ => None,
+        };
+        let conn_tail = cur_name
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(&cur_name)
+            .trim()
+            .to_ascii_lowercase();
+        let resolved = conn_hint
+            .as_deref()
+            .and_then(|c| {
+                extract_db_name_from_conn_str(c).or_else(|| {
+                    (!c.is_empty()
+                        && !c.contains('=')
+                        && !c.contains(' ')
+                        && !is_generic_db_key(c)
+                        && !c.eq_ignore_ascii_case(&cur_name))
+                    .then(|| c.to_owned())
+                })
+            })
+            .or_else(|| cfg_conn_by_key.get(&conn_tail).cloned())
+            .or_else(|| cfg_conn_by_key.get(&cur_name.to_ascii_lowercase()).cloned());
+        if let Some(real_name) = resolved
+            && !real_name.eq_ignore_ascii_case(&cur_name)
+        {
+            let real_low = real_name.to_ascii_lowercase();
+            let existing_by_name = existing_dbs_by_low.get(&real_low).copied();
+            if let Some(canonical) = existing_by_name {
+                if canonical != db_idx && ctx.graph.merge_and_tombstone(db_idx, canonical) {
+                    stats.nodes_pruned += 1;
+                    stats.refs_resolved += 1;
+                }
+                continue;
+            }
+            if !is_generic {
+                continue;
+            }
+            let new_id = ids::database_id(&real_name);
+            ctx.graph.node_mut(db_idx).name = real_name;
+            if !ctx.graph.rename_node_id(db_idx, new_id.clone())
+                && let Some(canonical) = ctx.graph.get_by_id(&new_id)
+                && canonical != db_idx
+                && ctx.graph.merge_and_tombstone(db_idx, canonical)
+            {
+                stats.nodes_pruned += 1;
+            }
+            stats.refs_resolved += 1;
+        }
+    }
+
+    let mut canonical_by_low: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+        let low = ctx.graph.node(db_idx).name.to_ascii_lowercase();
+        if let Some(&canonical) = canonical_by_low.get(&low) {
+            if canonical != db_idx && ctx.graph.merge_and_tombstone(db_idx, canonical) {
+                stats.nodes_pruned += 1;
+            }
+        } else {
+            canonical_by_low.insert(low, db_idx);
+        }
+    }
+}
+
+fn is_collection_type_expr(dt: &str) -> bool {
+    let t = dt.trim();
+    t.ends_with("[]")
+        || t.starts_with("ICollection<")
+        || t.starts_with("IList<")
+        || t.starts_with("List<")
+        || t.starts_with("IEnumerable<")
+        || t.starts_with("HashSet<")
+}
+
+fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let mut entity_tables: FxHashMap<(Option<NodeIdx>, String), NodeIdx> = FxHashMap::default();
+    let mut global_entity_tables: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+        let proj = ctx.graph.owner_project(tidx);
+        let tname = ctx.graph.node(tidx).name.to_ascii_lowercase();
+        for e in ctx.graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::PersistedIn
+                && ctx.graph.node(e.to).kind() == NodeKind::Table
+            {
+                entity_tables.entry((proj, tname.clone())).or_insert(e.to);
+                match global_entity_tables.get_mut(&tname) {
+                    None => {
+                        global_entity_tables.insert(tname.clone(), Some(e.to));
+                    }
+                    Some(slot) if *slot != Some(e.to) => *slot = None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if entity_tables.is_empty() {
+        return;
+    }
+
+    let mut to_add: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    for src_ty in ctx.graph.nodes_of_kind(NodeKind::Type) {
+        let proj = ctx.graph.owner_project(src_ty);
+        let src_tname = ctx.graph.node(src_ty).name.to_ascii_lowercase();
+        let Some(&src_tbl) = entity_tables.get(&(proj, src_tname)) else {
+            continue;
+        };
+        for e in ctx.graph.out_edges(src_ty) {
+            if e.kind != RelationshipKind::HasMember {
+                continue;
+            }
+            let NodeData::Member(mp) = ctx.graph.data(e.to) else {
+                continue;
+            };
+            let Some(ref raw_dt) = mp.data_type else {
+                continue;
+            };
+            if is_collection_type_expr(raw_dt) {
+                continue;
+            }
+            let clean_dt = raw_dt
+                .trim()
+                .trim_end_matches(['?', '!'])
+                .rsplit(['.', ':'])
+                .next()
+                .unwrap_or(raw_dt)
+                .trim()
+                .to_ascii_lowercase();
+            let tgt_tbl = entity_tables
+                .get(&(proj, clean_dt.clone()))
+                .copied()
+                .or_else(|| global_entity_tables.get(&clean_dt).and_then(|o| *o));
+            if let Some(tt) = tgt_tbl
+                && tt != src_tbl
+            {
+                to_add.push((src_tbl, tt));
+            }
+        }
+    }
+    for (src_tbl, tgt_tbl) in to_add {
+        if ctx
+            .graph
+            .add_edge(src_tbl, tgt_tbl, RelationshipKind::References, EdgeData::None)
+            .is_some()
+        {
             stats.edges_added += 1;
         }
     }
@@ -538,4 +1710,122 @@ fn extract_receiver_member_from_query_name(name: &str) -> Option<&str> {
     let (recv, _method) = without_line.rsplit_once('.')?;
     let leaf = recv.rsplit('.').next().unwrap_or(recv).trim();
     (!leaf.is_empty()).then_some(leaf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::WorkGraph;
+    use crate::graph::scratch::{AnalysisScratch, ConfigEntry};
+    use crate::passes::GraphPass;
+    use crate::semantics::SemanticsRegistry;
+    use ce_ontology::{
+        CloudProps, DatabaseEngineKind, DatabaseProps, FileProps, ProjectProps, TableProps,
+    };
+    use ce_parser_sdk::ParserRegistry;
+
+    #[test]
+    fn single_dbschema_per_bound_table_and_cloud_does_not_hijack_first_db() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:api",
+            "Api",
+            NodeData::Project(ProjectProps {
+                ecosystem: "dotnet".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (cfg_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:Api/appsettings.json",
+                "appsettings.json",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("Api/appsettings.json"),
+        );
+        g.set_owner(cfg_file, None, Some(pidx), 0);
+
+        let (db_idx, _) = g.add_node_or_get(GraphNode::new(
+            ids::database_id("orders_db"),
+            "orders_db",
+            NodeData::Database(DatabaseProps {
+                engine: Some(DatabaseEngineKind::PostgreSql),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(db_idx, Some(cfg_file), Some(pidx), 0);
+        g.add_edge(
+            pidx,
+            db_idx,
+            RelationshipKind::UsesDb,
+            EdgeData::UsesDb(UsesDbEdgeProps::default()),
+        );
+
+        let (tbl_idx, _) = g.add_node_or_get(GraphNode::new(
+            ids::table_id(Some("billing"), "orders"),
+            "orders",
+            NodeData::Table(TableProps {
+                schema: Some("billing".to_owned()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(tbl_idx, Some(cfg_file), Some(pidx), 0);
+
+        let (cs_idx, _) = g.add_node_or_get(GraphNode::new(
+            "cloudsvc:s3-bucket",
+            "S3Bucket",
+            NodeData::CloudService(CloudProps {
+                provider: Some("AWS".to_owned()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(cs_idx, Some(cfg_file), Some(pidx), 0);
+
+        scratch.config_kv.entry(cfg_file).or_default().push(ConfigEntry {
+            key: "Storage:BlobEndpoint".to_owned(),
+            value: "https://acct.blob.core.windows.net/files".to_owned(),
+            line: 4,
+        });
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let opts = crate::IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &opts,
+        };
+        DatabasesPass.run(&mut ctx);
+
+        // Exactly 1 DbSchema node (`orders_db:billing`), never a duplicate unattached `billing` schema.
+        let schemas = g.collect_kind(NodeKind::DbSchema);
+        assert_eq!(schemas.len(), 1, "expected 1 DbSchema node, got {schemas:?}");
+
+        // `orders_db` (local Postgres) must NOT be misattributed to AWS or Azure.
+        let db_hosted_in: Vec<String> = g
+            .out_edges(db_idx)
+            .filter(|e| e.kind == RelationshipKind::HostedIn)
+            .map(|e| g.node(e.to).name.clone())
+            .collect();
+        assert!(
+            db_hosted_in.is_empty(),
+            "unrelated Postgres DB must not be hosted in AWS/Azure: {db_hosted_in:?}"
+        );
+
+        // `CloudService` links itself to AWS; config_kv links owning Project to Azure.
+        assert!(
+            g.out_edges(cs_idx)
+                .any(|e| e.kind == RelationshipKind::HostedIn && g.node(e.to).name == "AWS"),
+            "CloudService should link directly to AWS"
+        );
+        assert!(
+            g.out_edges(pidx)
+                .any(|e| e.kind == RelationshipKind::HostedIn && g.node(e.to).name == "Azure"),
+            "config_kv cloud endpoint should link to owning project, not dbs[0]"
+        );
+    }
 }

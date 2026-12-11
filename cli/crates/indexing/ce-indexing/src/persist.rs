@@ -22,6 +22,7 @@ pub const META_ONTOLOGY_SCHEMA_VALUE: &str = "canonical-v2";
 pub const META_SEMANTICS_VERSION_KEY: &str = "semantics_version";
 pub const META_SCAN_PROFILE_KEY: &str = "scan_profile";
 pub const META_MAX_LAYER_KEY: &str = "max_layer";
+pub const META_CONFIG_FINGERPRINT_KEY: &str = "config_fingerprint";
 
 /// Consumes (drops) `scratch`, compacts `graph`, writes `graph.db` atomically, and updates `stats`.
 pub fn persist_graph(
@@ -29,6 +30,7 @@ pub fn persist_graph(
     graph: &WorkGraph,
     scratch: AnalysisScratch,
     file_registry: &[FileRegistryEntry],
+    config_fingerprint: &str,
     stats: &mut IndexStats,
 ) -> IndexResult<()> {
     // Law 2: Explicitly drop all ephemeral inter-pass scratch state before persistence.
@@ -50,6 +52,7 @@ pub fn persist_graph(
         (META_SEMANTICS_VERSION_KEY, SEMANTICS_VERSION),
         (META_SCAN_PROFILE_KEY, options.profile.as_str()),
         (META_MAX_LAYER_KEY, max_layer_str.as_str()),
+        (META_CONFIG_FINGERPRINT_KEY, config_fingerprint),
     ];
 
     let write_stats = IndexedGraphWriter::write_atomic(

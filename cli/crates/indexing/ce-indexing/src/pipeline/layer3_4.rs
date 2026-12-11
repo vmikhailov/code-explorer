@@ -2,7 +2,7 @@
 //! and deterministic merge into `WorkGraph` + `AnalysisScratch`.
 
 use ce_ontology::{
-    EdgeData, GraphNode, IssueSeverity, NodeData, OntologyLayer, ProjectSyntaxProps,
+    EdgeData, GraphNode, IssueSeverity, NodeData, NodeKind, OntologyLayer, ProjectSyntaxProps,
     RelationshipKind, ScanIssueProps,
 };
 use ce_parser_sdk::{ParseContext, ParserRegistry};
@@ -27,9 +27,11 @@ enum FileWorkOutcome {
         owner_idx: Option<usize>,
         snapshot: Box<FileSnapshot>,
         entry: FileRegistryEntry,
+        syntax_errors: Vec<(u32, String)>,
     },
     UnparsedTracked {
         entry: FileRegistryEntry,
+        tombstone_file: bool,
     },
     Issue {
         rel_path: String,
@@ -89,22 +91,6 @@ pub fn run_layers_3_and_4(
             graph.add_edge(ps_idx, pnode, RelationshipKind::BelongsTo, EdgeData::None);
         }
         proj.syntax_node = Some(ps_idx);
-
-        if let Some(ss) = semantic_struct {
-            let psem_id = ids::project_semantic_id(&proj.id);
-            let (psem_idx, _) = graph.add_node_or_get(GraphNode::new(
-                psem_id,
-                format!("{} semantic", proj.name),
-                NodeData::ProjectSemantic(ProjectSyntaxProps {
-                    project_name: proj.name.clone(),
-                }),
-            ));
-            graph.add_edge(ss, psem_idx, RelationshipKind::Contains, EdgeData::None);
-            if let Some(pnode) = proj.graph_node {
-                graph.add_edge(psem_idx, pnode, RelationshipKind::BelongsTo, EdgeData::None);
-            }
-            proj.semantic_node = Some(psem_idx);
-        }
     }
 
     let source_files: Vec<&DiscoveredFile> = discovery
@@ -121,15 +107,16 @@ pub fn run_layers_3_and_4(
     let mut outcomes: Vec<FileWorkOutcome> = source_files
         .par_iter()
         .map(|df| {
-            process_one_file(
-                options,
-                df,
-                parsers,
-                semantics,
-                ownership,
-                has_projects,
-                run_l4,
-            )
+        process_one_file(
+            options,
+            discovery,
+            df,
+            parsers,
+            semantics,
+            ownership,
+            has_projects,
+            run_l4,
+        )
         })
         .collect();
 
@@ -146,6 +133,7 @@ pub fn run_layers_3_and_4(
                 owner_idx,
                 snapshot,
                 entry,
+                syntax_errors,
             } => {
                 stats.files_parsed += 1;
                 merge_file_snapshot(
@@ -159,10 +147,41 @@ pub fn run_layers_3_and_4(
                     graph,
                     scratch,
                 );
+                if !syntax_errors.is_empty() {
+                    let fidx = graph.get_file(&rel_path);
+                    for (line_no, msg) in syntax_errors {
+                        issue_seq += 1;
+                        let (issue_idx, _) = graph.add_node_or_get(
+                            GraphNode::new(
+                                ids::scan_issue_id(&rel_path, "parse_error", issue_seq),
+                                format!("Parse error: {rel_path}:{line_no}"),
+                                NodeData::ScanIssue(ScanIssueProps {
+                                    severity: IssueSeverity::Warning,
+                                    code: "parse_error".to_owned(),
+                                    message: msg,
+                                    line: Some(line_no),
+                                }),
+                            )
+                            .with_path(rel_path.clone())
+                            .with_file_path(rel_path.clone()),
+                        );
+                        if let Some(fi) = fidx {
+                            graph.add_edge(fi, issue_idx, RelationshipKind::Contains, EdgeData::None);
+                        }
+                    }
+                }
                 registry_entries.push(entry);
             }
-            FileWorkOutcome::UnparsedTracked { entry } => {
+            FileWorkOutcome::UnparsedTracked {
+                entry,
+                tombstone_file,
+            } => {
                 stats.files_skipped += 1;
+                if tombstone_file
+                    && let Some(fidx) = graph.get_file(&entry.relative_path)
+                {
+                    graph.tombstone_node(fidx);
+                }
                 registry_entries.push(entry);
             }
             FileWorkOutcome::Issue { rel_path, message } => {
@@ -188,13 +207,39 @@ pub fn run_layers_3_and_4(
         }
     }
 
+    // Promote large pure-library Rust crates (`src/lib.rs` >= 1500 LOC) to `architectural_subsystem`.
+    let rust_lib_locs: Vec<(NodeIdx, u32)> = graph
+        .collect_kind(NodeKind::File)
+        .into_iter()
+        .filter_map(|fidx| {
+            let path = graph.node(fidx).path.as_deref()?;
+            if (path == "src/lib.rs" || path.ends_with("/src/lib.rs"))
+                && let NodeData::File(fp) = &graph.node(fidx).data
+                && fp.loc >= 1500
+                && let Some(pidx) = graph.owner_project(fidx)
+            {
+                return Some((pidx, fp.loc));
+            }
+            None
+        })
+        .collect();
+    for (pidx, _) in rust_lib_locs {
+        if let NodeData::Project(pp) = graph.data_mut(pidx)
+            && pp.ecosystem.eq_ignore_ascii_case("rust")
+            && !pp.is_test
+            && pp.role.eq_ignore_ascii_case("Library")
+        {
+            pp.architectural_subsystem = Some("true".to_owned());
+        }
+    }
+
     registry_entries
 }
 
 fn outcome_path(o: &FileWorkOutcome) -> &str {
     match o {
         FileWorkOutcome::Ready { rel_path, .. } => rel_path,
-        FileWorkOutcome::UnparsedTracked { entry } => &entry.relative_path,
+        FileWorkOutcome::UnparsedTracked { entry, .. } => &entry.relative_path,
         FileWorkOutcome::Issue { rel_path, .. } => rel_path,
     }
 }
@@ -202,6 +247,7 @@ fn outcome_path(o: &FileWorkOutcome) -> &str {
 #[allow(clippy::too_many_arguments)]
 fn process_one_file(
     options: &IndexOptions,
+    discovery: &DiscoveryResult,
     df: &DiscoveredFile,
     parsers: &ParserRegistry,
     semantics: &SemanticsRegistry,
@@ -217,18 +263,84 @@ fn process_one_file(
     if df.is_oversized || (owner.is_none() && has_projects && !options.index_unowned_files) {
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
+            tombstone_file: false,
         };
     }
 
     let Some(parser) = ownership.dispatch_file_parser(&df.rel_path, owner, parsers) else {
+        if df.extension.as_deref() == Some("properties")
+            && let Ok((source, content_hash)) = read_file_and_hash(&options.workspace_root, &df.rel_path)
+        {
+            let mut l3 = crate::snapshot::Layer3FilePayload {
+                file_language: Some("properties".to_owned()),
+                file_loc: source.lines().count().max(1) as u32,
+                runtime_family: 0,
+                ..Default::default()
+            };
+            for (idx, line_raw) in source.lines().enumerate() {
+                let t = line_raw.trim();
+                if t.is_empty() || t.starts_with('#') || t.starts_with('!') {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=').or_else(|| t.split_once(':')) {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if !key.is_empty() && !val.is_empty() {
+                        l3.config_kv.push(crate::graph::scratch::ConfigEntry {
+                            key: key.to_owned(),
+                            value: val.to_owned(),
+                            line: (idx + 1) as u32,
+                        });
+                    }
+                }
+            }
+            let l4 = if run_l4 {
+                let project_key = owner.map(|p| p.name.as_str()).unwrap_or("default");
+                let project_pkgs: &[String] = owner.map(|p| p.packages.as_slice()).unwrap_or(&[]);
+                let sem_ctx = SemanticFileContext {
+                    rel_path: &df.rel_path,
+                    file_name: &df.file_name,
+                    source: Some(&source),
+                    project_key,
+                    project_packages: project_pkgs,
+                    is_test: owner.is_some_and(|p| p.is_test),
+                };
+                let mut out = crate::snapshot::Layer4FilePayload::default();
+                crate::semantics::apply_config_kv_semantics(&sem_ctx, &l3, &mut out);
+                Some(out)
+            } else {
+                None
+            };
+            return FileWorkOutcome::Ready {
+                rel_path: df.rel_path.clone(),
+                owner_idx,
+                snapshot: Box::new(FileSnapshot {
+                    parser_id: "properties".to_owned(),
+                    rel_path: df.rel_path.clone(),
+                    content_hash: content_hash.clone(),
+                    layer3: l3,
+                    layer4: l4,
+                }),
+                entry: FileRegistryEntry {
+                    relative_path: df.rel_path.clone(),
+                    content_hash,
+                    last_modified_utc: df.mtime_utc.clone(),
+                    size_bytes: df.size_bytes as i64,
+                    project_path,
+                },
+                syntax_errors: Vec::new(),
+            };
+        }
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
+            tombstone_file: false,
         };
     };
 
     if parsers.should_skip_file(&df.rel_path, parser.as_ref()) {
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
+            tombstone_file: true,
         };
     }
 
@@ -257,12 +369,14 @@ fn process_one_file(
                 size_bytes: df.size_bytes as i64,
                 project_path,
             },
+            tombstone_file: true,
         };
     }
 
     // Full single-pass parse -> UastArena -> Layer 3 (+ Layer 4) -> drop UastArena immediately.
     parse_fresh_file(
         df,
+        discovery,
         &source,
         content_hash,
         parser.as_ref(),
@@ -280,6 +394,7 @@ fn process_one_file(
 #[allow(clippy::too_many_arguments)]
 fn parse_fresh_file(
     df: &DiscoveredFile,
+    discovery: &DiscoveryResult,
     source: &str,
     content_hash: String,
     parser: &dyn ce_parser_sdk::FileParser,
@@ -325,7 +440,7 @@ fn parse_fresh_file(
         lang_sem,
     );
 
-    let l4 = if run_l4 {
+    let mut l4 = if run_l4 {
         let sem_ctx = SemanticFileContext {
             rel_path: &df.rel_path,
             file_name: &df.file_name,
@@ -334,16 +449,37 @@ fn parse_fresh_file(
             project_packages: project_pkgs,
             is_test,
         };
-        Some(enrich_file_layer4(
+        let mut out = enrich_file_layer4(
             lang_sem,
             Some(&arena),
             Some(root),
             &sem_ctx,
             &l3,
-        ))
+        );
+        if !discovery.custom_detectors.is_empty() {
+            crate::semantics::apply_custom_detectors_layer4(
+                &discovery.custom_detectors,
+                parser_id.as_str(),
+                &sem_ctx,
+                &l3,
+                &mut out,
+            );
+        }
+        crate::semantics::filter_placeholder_topics(&discovery.placeholder_topics, &mut out);
+        Some(out)
     } else {
         None
     };
+
+    let _ = &mut l4;
+    let mut syntax_errors: Vec<(u32, String)> = Vec::new();
+    let mut seen_lines: rustc_hash::FxHashSet<u32> = rustc_hash::FxHashSet::default();
+    for (line_0, _col_0, msg) in &arena.syntax_errors {
+        let line_1 = line_0.saturating_add(1);
+        if seen_lines.insert(line_1) {
+            syntax_errors.push((line_1, msg.clone()));
+        }
+    }
 
     // Streaming memory guarantee: drop `UastArena` immediately once extraction completes.
     drop(arena);
@@ -367,6 +503,7 @@ fn parse_fresh_file(
             size_bytes: df.size_bytes as i64,
             project_path,
         },
+        syntax_errors,
     }
 }
 
@@ -387,12 +524,9 @@ fn merge_file_snapshot(
     };
     let owner_proj = owner_idx.map(|i| ownership.get(i));
     let owner_proj_node = owner_proj.and_then(|p| p.graph_node);
-    let syntax_parent = owner_proj
-        .and_then(|p| p.syntax_node)
-        .unwrap_or(syntax_struct);
-    let semantic_parent = owner_proj
-        .and_then(|p| p.semantic_node)
-        .or(semantic_struct);
+    let _ = syntax_struct;
+    let project_syntax_node = owner_proj.and_then(|p| p.syntax_node);
+    let semantic_parent = semantic_struct;
 
     let l3 = snap.layer3;
     let family = l3.runtime_family;
@@ -417,7 +551,13 @@ fn merge_file_snapshot(
         graph.set_owner(nidx, Some(file_node_idx), owner_proj_node, family);
         if matches!(
             kind,
-            ce_ontology::NodeKind::Type | ce_ontology::NodeKind::Function
+            ce_ontology::NodeKind::Type
+                | ce_ontology::NodeKind::Function
+                | ce_ontology::NodeKind::Member
+                | ce_ontology::NodeKind::Scope
+                | ce_ontology::NodeKind::CallLiteral
+                | ce_ontology::NodeKind::CallArgument
+                | ce_ontology::NodeKind::Parameter
         ) {
             graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
         }
@@ -428,22 +568,48 @@ fn merge_file_snapshot(
 
     for edge in l3.edges {
         if let (Some(from), Some(to)) = (resolve_local(edge.from), resolve_local(edge.to)) {
-            graph.add_edge(from, to, edge.kind, edge.data);
-            // Attach top-level Type/Function declarations under `ProjectSyntax`.
-            if edge.from == LocalNodeIdx(0)
-                && matches!(
-                    graph.node(to).kind(),
-                    ce_ontology::NodeKind::Type | ce_ontology::NodeKind::Function
-                )
-            {
-                graph.add_edge(syntax_parent, to, RelationshipKind::Contains, EdgeData::None);
+            if edge.from == LocalNodeIdx(0) {
+                let to_kind = graph.node(to).kind();
+                // Strict v1 ontology: `File` does not emit `CONTAINS`/`DECLARES_TYPE`/`HAS_MEMBER`
+                // to syntax children or `PASSES_LITERAL`/`PASSES_ARGUMENT` directly; top-level
+                // Type/Function/Member nodes attach under `ProjectSyntax -[:CONTAINS]-> ...` and
+                // point back to `File` via `DECLARED_IN`.
+                if matches!(
+                    to_kind,
+                    ce_ontology::NodeKind::Type
+                        | ce_ontology::NodeKind::Function
+                        | ce_ontology::NodeKind::Member
+                ) && matches!(
+                    edge.kind,
+                    RelationshipKind::Contains
+                        | RelationshipKind::DeclaresType
+                        | RelationshipKind::HasMember
+                ) {
+                    if let Some(ps) = project_syntax_node {
+                        graph.add_edge(ps, to, RelationshipKind::Contains, EdgeData::None);
+                    }
+                    continue;
+                }
+                if matches!(
+                    edge.kind,
+                    RelationshipKind::PassesLiteral | RelationshipKind::PassesArgument
+                ) {
+                    continue;
+                }
             }
+            graph.add_edge(from, to, edge.kind, edge.data);
         }
     }
 
     // Populate ephemeral `AnalysisScratch` (never stored on `NodeData`!).
     for uref in l3.unresolved_refs {
         if let Some(src) = resolve_local(uref.source) {
+            if let Some(cp) = uref.call_props {
+                scratch.call_site_props.insert(
+                    (src, uref.line, uref.col, uref.target_name.clone()),
+                    cp,
+                );
+            }
             scratch.unresolved_refs.push(ScratchUnresolvedRef {
                 source: src,
                 target_name: uref.target_name,
@@ -509,7 +675,47 @@ fn merge_file_snapshot(
     // Layer 4 merge (strictly skipped when `max_layer <= L3`).
     if run_l4 && let Some(l4) = snap.layer4 {
         let mut l4_map: Vec<NodeIdx> = Vec::with_capacity(l4.nodes.len());
-        for node in l4.nodes {
+        let fn_spans: Vec<(NodeIdx, u32, u32)> = l3_map
+            .iter()
+            .skip(1)
+            .filter_map(|&nidx| match &graph.node(nidx).data {
+                NodeData::Function(fp) if !fp.is_module_init && fp.start_line > 0 => {
+                    Some((nidx, fp.start_line, fp.end_line.max(fp.start_line)))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut l4_fn_service_calls: rustc_hash::FxHashSet<(u32, String)> =
+            rustc_hash::FxHashSet::default();
+        let mut l4_fn_service_targets: rustc_hash::FxHashSet<NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        let mut l4_fn_service_urls: rustc_hash::FxHashSet<String> =
+            rustc_hash::FxHashSet::default();
+        let mut l4_fn_service_hosts: rustc_hash::FxHashSet<String> =
+            rustc_hash::FxHashSet::default();
+        for mut node in l4.nodes {
+            if let NodeData::File(ref fp_patch) = node.data {
+                if fp_patch.directive.is_some()
+                    && let NodeData::File(existing_fp) = graph.data_mut(file_node_idx)
+                {
+                    existing_fp.directive = fp_patch.directive.clone();
+                }
+                l4_map.push(file_node_idx);
+                continue;
+            }
+            if let NodeData::Endpoint(ref ep) = node.data
+                && !ep.is_spec_contract
+                && ep.route.contains('{')
+                && let Some(existing_idx) = graph.get_by_id(&node.id)
+                && graph.node(existing_idx).file_path.as_deref() != Some(rel_path)
+            {
+                node.id = format!("{}@{rel_path}", node.id);
+            }
+            if let Some(existing_idx) = graph.get_by_id(&node.id) {
+                merge_existing_l4_node(graph.data_mut(existing_idx), node.data);
+                l4_map.push(existing_idx);
+                continue;
+            }
             let kind = node.kind();
             let (nidx, inserted) = graph.add_node_or_get(node);
             if inserted {
@@ -519,17 +725,18 @@ fn merge_file_snapshot(
                 && matches!(
                     kind,
                     ce_ontology::NodeKind::Endpoint
-                        | ce_ontology::NodeKind::EntryPoint
                         | ce_ontology::NodeKind::Ingress
                         | ce_ontology::NodeKind::ExternalService
                         | ce_ontology::NodeKind::ApiInUse
                         | ce_ontology::NodeKind::Database
-                        | ce_ontology::NodeKind::DbSchema
                         | ce_ontology::NodeKind::Table
+                        | ce_ontology::NodeKind::Procedure
+                        | ce_ontology::NodeKind::Query
                         | ce_ontology::NodeKind::DataSet
                         | ce_ontology::NodeKind::Topic
                         | ce_ontology::NodeKind::Message
                         | ce_ontology::NodeKind::Cache
+                        | ce_ontology::NodeKind::Transaction
                         | ce_ontology::NodeKind::Job
                         | ce_ontology::NodeKind::Policy
                         | ce_ontology::NodeKind::Cloud
@@ -543,18 +750,56 @@ fn merge_file_snapshot(
             {
                 graph.add_edge(sp, nidx, RelationshipKind::Contains, EdgeData::None);
             }
-            if kind == ce_ontology::NodeKind::Function {
-                graph.add_edge(syntax_parent, nidx, RelationshipKind::Contains, EdgeData::None);
+            if matches!(
+                kind,
+                ce_ontology::NodeKind::Query
+                    | ce_ontology::NodeKind::EntryPoint
+                    | ce_ontology::NodeKind::Endpoint
+                    | ce_ontology::NodeKind::Database
+                    | ce_ontology::NodeKind::DbSchema
+                    | ce_ontology::NodeKind::Table
+                    | ce_ontology::NodeKind::Procedure
+                    | ce_ontology::NodeKind::ExternalService
+                    | ce_ontology::NodeKind::Cloud
+                    | ce_ontology::NodeKind::CloudService
+                    | ce_ontology::NodeKind::CloudResource
+                    | ce_ontology::NodeKind::ApiInUse
+                    | ce_ontology::NodeKind::Topic
+                    | ce_ontology::NodeKind::Message
+                    | ce_ontology::NodeKind::Cache
+                    | ce_ontology::NodeKind::Transaction
+                    | ce_ontology::NodeKind::Policy
+                    | ce_ontology::NodeKind::Job
+            ) {
+                graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
             }
-            if let Some(pnode) = owner_proj_node
-                && matches!(
-                    kind,
-                    ce_ontology::NodeKind::Endpoint
-                        | ce_ontology::NodeKind::EntryPoint
-                        | ce_ontology::NodeKind::ExternalService
-                )
+            if matches!(
+                kind,
+                ce_ontology::NodeKind::Endpoint | ce_ontology::NodeKind::ExternalService
+            ) && let Some(pnode) = owner_proj_node
             {
+                graph.add_edge(nidx, pnode, RelationshipKind::DeclaredIn, EdgeData::None);
+            }
+            if kind == ce_ontology::NodeKind::Function
+                && let Some(ps) = project_syntax_node
+            {
+                graph.add_edge(ps, nidx, RelationshipKind::Contains, EdgeData::None);
+                graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
+            }
+            if kind == ce_ontology::NodeKind::Member {
+                if let Some(ps) = project_syntax_node {
+                    graph.add_edge(ps, nidx, RelationshipKind::Contains, EdgeData::None);
+                } else {
+                    graph.add_edge(file_node_idx, nidx, RelationshipKind::Contains, EdgeData::None);
+                }
+                graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
+            }
+            if kind == ce_ontology::NodeKind::EntryPoint
+                && let Some(pnode) = owner_proj_node
+            {
+                graph.add_edge(pnode, nidx, RelationshipKind::HasEntrypoint, EdgeData::None);
                 graph.add_edge(pnode, nidx, RelationshipKind::Contains, EdgeData::None);
+                graph.add_edge(nidx, pnode, RelationshipKind::BelongsTo, EdgeData::None);
             }
             l4_map.push(nidx);
         }
@@ -568,8 +813,125 @@ fn merge_file_snapshot(
             }
         };
 
+        for edge in &l4.edges {
+            if edge.kind == RelationshipKind::ServiceCall
+                && let (Some(from), Some(to)) =
+                    (resolve_ref(&edge.from, graph), resolve_ref(&edge.to, graph))
+                && graph.node(from).kind() == NodeKind::Function
+                && let NodeData::ExternalService(es) = &graph.node(to).data
+            {
+                l4_fn_service_calls.insert((es.line, es.target.clone()));
+                l4_fn_service_targets.insert(to);
+                l4_fn_service_urls.insert(es.target.clone());
+                if let Some(ref svc) = es.service_name {
+                    l4_fn_service_hosts.insert(svc.to_ascii_lowercase());
+                }
+            }
+        }
+
         for edge in l4.edges {
-            if let (Some(from), Some(to)) = (resolve_ref(&edge.from, graph), resolve_ref(&edge.to, graph)) {
+            if let (Some(mut from), Some(to)) =
+                (resolve_ref(&edge.from, graph), resolve_ref(&edge.to, graph))
+            {
+                let from_kind = graph.node(from).kind();
+                let to_kind = graph.node(to).kind();
+                if edge.kind == RelationshipKind::ServiceCall
+                    && from_kind == NodeKind::File
+                    && let NodeData::ExternalService(es) = &graph.node(to).data
+                {
+                    let same_fn_host = es.line == 0
+                        && es
+                            .service_name
+                            .as_deref()
+                            .is_some_and(|s| l4_fn_service_hosts.contains(&s.to_ascii_lowercase()));
+                    if same_fn_host
+                        || l4_fn_service_targets.contains(&to)
+                        || l4_fn_service_urls.contains(&es.target)
+                        || l4_fn_service_calls.contains(&(es.line, es.target.clone()))
+                    {
+                        continue;
+                    }
+                    if let Some(&(fn_idx, _, _)) = fn_spans
+                        .iter()
+                        .filter(|(_, sl, el)| es.line >= *sl && es.line <= *el)
+                        .min_by_key(|(_, sl, el)| el - sl)
+                    {
+                        from = fn_idx;
+                    }
+                }
+                let from_kind = graph.node(from).kind();
+                // Rewrite legacy L4 edges to strict canonical v1 ontology:
+                if edge.kind == RelationshipKind::HasEntrypoint
+                    && matches!(from_kind, NodeKind::File | NodeKind::Function)
+                {
+                    if let Some(pnode) = owner_proj_node {
+                        graph.add_edge(pnode, to, RelationshipKind::HasEntrypoint, edge.data);
+                    }
+                    continue;
+                }
+                if edge.kind == RelationshipKind::Triggers
+                    && from_kind == NodeKind::Function
+                    && to_kind == NodeKind::EntryPoint
+                {
+                    graph.add_edge(to, from, RelationshipKind::Triggers, edge.data);
+                    continue;
+                }
+                if edge.kind == RelationshipKind::PersistedIn && from_kind == NodeKind::File {
+                    continue;
+                }
+                if edge.kind == RelationshipKind::Calls && to_kind == NodeKind::ApiInUse {
+                    graph.add_edge(to, from, RelationshipKind::AccessedBy, edge.data.clone());
+                    graph.add_edge(from, to, edge.kind, edge.data);
+                    continue;
+                }
+                if edge.kind == RelationshipKind::Contains
+                    && from_kind == NodeKind::File
+                    && matches!(
+                        to_kind,
+                        NodeKind::Function
+                            | NodeKind::Type
+                            | NodeKind::Member
+                            | NodeKind::Pipeline
+                            | NodeKind::Container
+                            | NodeKind::CloudResource
+                            | NodeKind::Policy
+                    )
+                {
+                    if matches!(to_kind, NodeKind::Function | NodeKind::Type | NodeKind::Member)
+                        && let Some(ps) = project_syntax_node
+                    {
+                        graph.add_edge(ps, to, RelationshipKind::Contains, EdgeData::None);
+                    }
+                    continue;
+                }
+                // Strict v1 ontology: `Endpoint` is `EXPOSED_BY` `Function`/`Type` (never `File`),
+                // and `EXPOSES_ENDPOINT` normalizes to `(Endpoint)-[:EXPOSED_BY]->(Function|Type)`.
+                if edge.kind == RelationshipKind::ExposedBy
+                    && from_kind == NodeKind::Endpoint
+                    && to_kind == NodeKind::File
+                {
+                    continue;
+                }
+                if edge.kind == RelationshipKind::ExposesEndpoint && to_kind == NodeKind::Endpoint {
+                    if matches!(from_kind, NodeKind::Function | NodeKind::Type) {
+                        graph.add_edge(to, from, RelationshipKind::ExposedBy, edge.data);
+                    }
+                    continue;
+                }
+                // Strict v1 ontology: `File` does not directly emit `QUERIES_DB` / `READS_FROM` /
+                // `WRITES_TO` / `DEFINES` to `Query`/`Table` (SQL queries already connect via
+                // `(Query)-[:DECLARED_IN]->(File)` and `(Query)-[:READS_FROM|WRITES_TO]->(Table)`).
+                if from_kind == NodeKind::File
+                    && ((edge.kind == RelationshipKind::QueriesDb && to_kind == NodeKind::Query)
+                        || (matches!(
+                            edge.kind,
+                            RelationshipKind::ReadsFrom
+                                | RelationshipKind::WritesTo
+                                | RelationshipKind::Defines
+                        ) && to_kind == NodeKind::Table))
+                {
+                    continue;
+                }
                 graph.add_edge(from, to, edge.kind, edge.data);
             }
         }
@@ -601,6 +963,57 @@ fn merge_file_snapshot(
         if let Some(hints) = l4.db_hints {
             scratch.file_db_hints.insert(file_node_idx, hints);
         }
+    }
+}
+
+fn merge_existing_l4_node(existing: &mut NodeData, incoming: NodeData) {
+    match (existing, incoming) {
+        (NodeData::Function(old), NodeData::Function(new)) => {
+            if old.test_framework.is_none() {
+                old.test_framework = new.test_framework;
+            }
+            if old.sub_kind.is_none() {
+                old.sub_kind = new.sub_kind;
+            }
+            old.is_test = old.is_test || new.is_test;
+        }
+        (NodeData::Endpoint(old), NodeData::Endpoint(new)) => {
+            if old.request_type.is_none() {
+                old.request_type = new.request_type;
+            }
+            if old.response_type.is_none() {
+                old.response_type = new.response_type;
+            }
+            if old.operation_type.is_none() {
+                old.operation_type = new.operation_type;
+            }
+            if old.status_code.is_none() {
+                old.status_code = new.status_code;
+            }
+            if old.summary.is_none() {
+                old.summary = new.summary;
+            }
+            if old.required_roles.is_none() {
+                old.required_roles = new.required_roles;
+            }
+            old.is_anonymous = old.is_anonymous || new.is_anonymous;
+        }
+        (NodeData::Type(old), NodeData::Type(new)) => {
+            for imp in new.implements {
+                if !old.implements.contains(&imp) {
+                    old.implements.push(imp);
+                }
+            }
+        }
+        (NodeData::Table(old), NodeData::Table(new)) => {
+            if new.sensitivity > old.sensitivity {
+                old.sensitivity = new.sensitivity;
+            }
+            if old.schema.is_none() {
+                old.schema = new.schema;
+            }
+        }
+        _ => {}
     }
 }
 

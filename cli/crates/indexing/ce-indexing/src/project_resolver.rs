@@ -233,8 +233,9 @@ fn read_project_refs(
             refs.push(ManifestProjectRef {
                 target_path: target.to_owned(),
                 alias: non_empty_opt(arena.slice_trimmed(*alias, source)),
-                is_workspace_member: default_member
-                    || matches!(kind, ProjectRefKind::SolutionMember | ProjectRefKind::WorkspaceGlob),
+                is_workspace_member: !matches!(kind, ProjectRefKind::ProjectRef)
+                    && (default_member
+                        || matches!(kind, ProjectRefKind::SolutionMember | ProjectRefKind::WorkspaceGlob)),
             });
         }
     }
@@ -281,21 +282,54 @@ fn read_properties(arena: &UastArena, range: NodeRange, source: &str) -> Vec<(St
 
 /// Resolves cross-manifest inheritance, emits Layer 2 `Project` / `Package` nodes and
 /// `DEPENDS_ON` / `CONTAINS` / `LOCATED_IN` edges into `graph`, and builds [`OwnershipIndex`].
-pub fn resolve_projects_into_graph(
-    snapshots: &[ManifestSnapshot],
-    graph: &mut WorkGraph,
-    projects_struct_idx: NodeIdx,
-    ws_idx: NodeIdx,
-) -> (OwnershipIndex, usize) {
-    // 1. Index ancestor property sheets & workspace declarations by `(ecosystem, rel_dir)`.
+struct AncestorManifestIndex {
+    inherited_versions: FxHashMap<(String, String), FxHashMap<String, String>>,
+    inherited_props: FxHashMap<(String, String), FxHashMap<String, String>>,
+    sibling_pkg_configs: FxHashMap<(String, String), Vec<ManifestDependency>>,
+    workspace_dirs_by_eco: FxHashMap<String, Vec<String>>,
+}
+
+struct ManifestPrecedenceIndex {
+    decl_name_counts: FxHashMap<String, usize>,
+    concrete_dirs: rustc_hash::FxHashSet<(String, String)>,
+    wrangler_dirs: rustc_hash::FxHashSet<String>,
+    js_ts_dirs: rustc_hash::FxHashSet<String>,
+    js_workspace_dirs: rustc_hash::FxHashSet<String>,
+    absorbed_wrangler_deps: FxHashMap<String, Vec<ManifestDependency>>,
+    concrete_js_dirs: Vec<String>,
+    has_child_js_proj: bool,
+    colocated_ws_refs: FxHashMap<(String, String), Vec<ManifestProjectRef>>,
+}
+
+struct PendingPackages {
+    proj_idx: NodeIdx,
+    eco_low: String,
+    ecosystem: String,
+    is_test: bool,
+    deps: Vec<ManifestDependency>,
+    ancestor_vers: FxHashMap<String, String>,
+}
+
+fn index_ancestor_manifests(snapshots: &[ManifestSnapshot]) -> AncestorManifestIndex {
     let mut inherited_versions: FxHashMap<(String, String), FxHashMap<String, String>> =
         FxHashMap::default();
     let mut inherited_props: FxHashMap<(String, String), FxHashMap<String, String>> =
         FxHashMap::default();
+    let mut sibling_pkg_configs: FxHashMap<(String, String), Vec<ManifestDependency>> =
+        FxHashMap::default();
+    let mut workspace_dirs_by_eco: FxHashMap<String, Vec<String>> = FxHashMap::default();
 
     for snap in snapshots {
+        let is_packages_config = snap
+            .rel_path
+            .rsplit('/')
+            .next()
+            .is_some_and(|f| f.eq_ignore_ascii_case("packages.config"));
         for decl in &snap.declarations {
-            if matches!(decl.kind, ManifestKind::PropertySheet | ManifestKind::Workspace) {
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            if matches!(decl.kind, ManifestKind::PropertySheet | ManifestKind::Workspace)
+                || decl.is_aggregator
+            {
                 let effective_dir = if decl
                     .properties
                     .iter()
@@ -308,7 +342,7 @@ pub fn resolve_projects_into_graph(
                 } else {
                     snap.rel_dir.clone()
                 };
-                let key = (decl.ecosystem.to_ascii_lowercase(), effective_dir);
+                let key = (eco_low.clone(), effective_dir);
                 let ver_map = inherited_versions.entry(key.clone()).or_default();
                 for dep in &decl.dependencies {
                     if let Some(v) = &dep.version {
@@ -320,38 +354,6 @@ pub fn resolve_projects_into_graph(
                     prop_map.insert(k.to_ascii_lowercase(), v.clone());
                 }
             }
-        }
-    }
-
-    // 2. Materialize concrete `Project` and aggregator `Workspace` declarations.
-    struct PendingLinks {
-        proj_idx: NodeIdx,
-        rel_dir: String,
-        ecosystem: String,
-        refs: Vec<ManifestProjectRef>,
-    }
-
-    struct PendingPackages {
-        proj_idx: NodeIdx,
-        eco_low: String,
-        ecosystem: String,
-        deps: Vec<ManifestDependency>,
-        ancestor_vers: FxHashMap<String, String>,
-    }
-
-    // Collect sibling `packages.config` direct dependencies keyed by `(ecosystem_low, rel_dir)`
-    // and `.sln` / aggregator workspace root directories for `$(SolutionDir)` macro expansion.
-    let mut sibling_pkg_configs: FxHashMap<(String, String), Vec<ManifestDependency>> =
-        FxHashMap::default();
-    let mut workspace_dirs_by_eco: FxHashMap<String, Vec<String>> = FxHashMap::default();
-    for snap in snapshots {
-        let is_packages_config = snap
-            .rel_path
-            .rsplit('/')
-            .next()
-            .is_some_and(|f| f.eq_ignore_ascii_case("packages.config"));
-        for decl in &snap.declarations {
-            let eco_low = decl.ecosystem.to_ascii_lowercase();
             if is_packages_config && !decl.dependencies.is_empty() {
                 sibling_pkg_configs
                     .entry((eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
@@ -367,6 +369,256 @@ pub fn resolve_projects_into_graph(
         }
     }
 
+    AncestorManifestIndex {
+        inherited_versions,
+        inherited_props,
+        sibling_pkg_configs,
+        workspace_dirs_by_eco,
+    }
+}
+
+fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPrecedenceIndex {
+    let mut unique_proj_dirs: rustc_hash::FxHashSet<(String, String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut decl_name_counts: FxHashMap<String, usize> = FxHashMap::default();
+    let mut concrete_dirs: rustc_hash::FxHashSet<(String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut wrangler_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut js_ts_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut js_workspace_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut absorbed_wrangler_deps: FxHashMap<String, Vec<ManifestDependency>> = FxHashMap::default();
+
+    for snap in snapshots {
+        let dir_low = snap.rel_dir.to_ascii_lowercase();
+        if snap.parser_id == "js.wrangler" {
+            wrangler_dirs.insert(dir_low.clone());
+        }
+        if snap.rel_path.to_ascii_lowercase().ends_with("tsconfig.json") {
+            js_ts_dirs.insert(dir_low.clone());
+        }
+        for decl in &snap.declarations {
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            if decl.kind != ManifestKind::PropertySheet && !decl.is_aggregator {
+                let name_low = decl.name.to_ascii_lowercase();
+                if unique_proj_dirs.insert((eco_low.clone(), dir_low.clone(), name_low.clone())) {
+                    *decl_name_counts.entry(name_low).or_insert(0) += 1;
+                }
+            }
+            if decl.kind == ManifestKind::Project && !decl.is_aggregator {
+                concrete_dirs.insert((eco_low.clone(), dir_low.clone()));
+                if eco_low == "js" && decl.project_type.eq_ignore_ascii_case("typescript") {
+                    js_ts_dirs.insert(dir_low.clone());
+                }
+            }
+            if decl.kind == ManifestKind::Workspace && eco_low == "js" {
+                js_workspace_dirs.insert(dir_low.clone());
+            }
+        }
+    }
+
+    for snap in snapshots {
+        if let Some(parent_wrangler) = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs)
+        {
+            for decl in &snap.declarations {
+                if decl.ecosystem.eq_ignore_ascii_case("js") {
+                    absorbed_wrangler_deps
+                        .entry(parent_wrangler.clone())
+                        .or_default()
+                        .extend(decl.dependencies.iter().cloned());
+                }
+            }
+        }
+    }
+
+    let concrete_js_dirs: Vec<String> = concrete_dirs
+        .iter()
+        .filter(|(e, _)| e == "js")
+        .map(|(_, d)| d.clone())
+        .collect();
+    let has_child_js_proj = concrete_js_dirs.iter().any(|d| !d.is_empty());
+
+    let mut colocated_ws_refs: FxHashMap<(String, String), Vec<ManifestProjectRef>> =
+        FxHashMap::default();
+    for snap in snapshots {
+        for decl in &snap.declarations {
+            if decl.kind == ManifestKind::Workspace
+                && decl.project_refs.iter().any(|r| !r.is_workspace_member)
+            {
+                let key = (
+                    decl.ecosystem.to_ascii_lowercase(),
+                    snap.rel_dir.to_ascii_lowercase(),
+                );
+                if concrete_dirs.contains(&key) {
+                    colocated_ws_refs
+                        .entry(key)
+                        .or_default()
+                        .extend(decl.project_refs.iter().cloned());
+                }
+            }
+        }
+    }
+
+    ManifestPrecedenceIndex {
+        decl_name_counts,
+        concrete_dirs,
+        wrangler_dirs,
+        js_ts_dirs,
+        js_workspace_dirs,
+        absorbed_wrangler_deps,
+        concrete_js_dirs,
+        has_child_js_proj,
+        colocated_ws_refs,
+    }
+}
+
+fn extract_tsconfig_path_refs(
+    merged_props: &FxHashMap<String, String>,
+    rel_dir: &str,
+) -> Vec<ManifestProjectRef> {
+    let mut out = Vec::new();
+    for (k, v) in merged_props {
+        if k.starts_with("path:") {
+            let target_dir = v
+                .trim()
+                .trim_start_matches("./")
+                .trim_end_matches("/*")
+                .trim_end_matches('*')
+                .trim_matches('/');
+            let clean_dir = target_dir
+                .rsplit_once('/')
+                .filter(|(_, file)| file.contains('.'))
+                .map(|(d, _)| d)
+                .unwrap_or(target_dir);
+            if !clean_dir.is_empty() && clean_dir != rel_dir {
+                out.push(ManifestProjectRef {
+                    target_path: format!("/{clean_dir}"),
+                    alias: None,
+                    is_workspace_member: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+struct MaterializedPackages {
+    local_dep_edges: usize,
+    non_dev_local_deps: rustc_hash::FxHashSet<(NodeIdx, NodeIdx)>,
+    dev_local_deps: rustc_hash::FxHashSet<(NodeIdx, NodeIdx)>,
+}
+
+fn materialize_pending_packages(
+    pending_pkgs: Vec<PendingPackages>,
+    proj_by_name: &FxHashMap<(String, String), NodeIdx>,
+    graph: &mut WorkGraph,
+) -> MaterializedPackages {
+    let mut local_dep_edges = 0usize;
+    let mut non_dev_local_deps: rustc_hash::FxHashSet<(NodeIdx, NodeIdx)> =
+        rustc_hash::FxHashSet::default();
+    let mut dev_local_deps: rustc_hash::FxHashSet<(NodeIdx, NodeIdx)> =
+        rustc_hash::FxHashSet::default();
+
+    for item in pending_pkgs {
+        for dep in &item.deps {
+            let dep_low = dep.name.to_ascii_lowercase();
+            let is_dev_dep = !item.is_test
+                && dep
+                    .scope
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("dev"));
+            if let Some(&target_proj) = proj_by_name.get(&(item.eco_low.clone(), dep_low.clone()))
+                && target_proj != item.proj_idx
+            {
+                if is_dev_dep {
+                    dev_local_deps.insert((item.proj_idx, target_proj));
+                } else {
+                    non_dev_local_deps.insert((item.proj_idx, target_proj));
+                    if graph
+                        .add_edge(
+                            item.proj_idx,
+                            target_proj,
+                            RelationshipKind::DependsOn,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                    {
+                        local_dep_edges += 1;
+                    }
+                    continue;
+                }
+            }
+            let resolved_ver = dep
+                .version
+                .clone()
+                .or_else(|| item.ancestor_vers.get(&dep_low).cloned());
+            let inherited =
+                dep.is_workspace_inherited || (dep.version.is_none() && resolved_ver.is_some());
+
+            let pkg_id = ids::package_id(&item.ecosystem, &dep.name);
+            let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
+                pkg_id,
+                dep.name.clone(),
+                NodeData::Package(PackageProps {
+                    ecosystem: item.ecosystem.clone(),
+                    version: resolved_ver.clone(),
+                    scope: dep.scope.clone(),
+                    is_workspace_inherited: inherited,
+                }),
+            ));
+            graph.add_edge(
+                item.proj_idx,
+                pkg_idx,
+                RelationshipKind::DependsOn,
+                EdgeData::Dependency(DependencyEdgeProps {
+                    version: resolved_ver,
+                    scope: dep.scope.clone(),
+                    is_workspace_inherited: inherited,
+                }),
+            );
+        }
+    }
+
+    MaterializedPackages {
+        local_dep_edges,
+        non_dev_local_deps,
+        dev_local_deps,
+    }
+}
+
+pub fn resolve_projects_into_graph(
+    snapshots: &[ManifestSnapshot],
+    graph: &mut WorkGraph,
+    projects_struct_idx: NodeIdx,
+    ws_idx: NodeIdx,
+) -> (OwnershipIndex, usize) {
+    // 1. Index ancestor property sheets, sibling configs, and workspace declarations.
+    let AncestorManifestIndex {
+        inherited_versions,
+        inherited_props,
+        sibling_pkg_configs,
+        workspace_dirs_by_eco,
+    } = index_ancestor_manifests(snapshots);
+
+    // 2. Compute multi-manifest precedence, co-located workspace refs, and name counts.
+    let ManifestPrecedenceIndex {
+        decl_name_counts,
+        concrete_dirs,
+        wrangler_dirs,
+        js_ts_dirs,
+        js_workspace_dirs,
+        absorbed_wrangler_deps,
+        concrete_js_dirs,
+        has_child_js_proj,
+        mut colocated_ws_refs,
+    } = build_manifest_precedence_index(snapshots);
+
+    struct PendingLinks {
+        proj_idx: NodeIdx,
+        rel_dir: String,
+        ecosystem: String,
+        refs: Vec<ManifestProjectRef>,
+    }
+
     let mut resolved_projects: Vec<ResolvedProject> = Vec::new();
     let mut pending_links: Vec<PendingLinks> = Vec::new();
     let mut pending_pkgs: Vec<PendingPackages> = Vec::new();
@@ -374,33 +626,61 @@ pub fn resolve_projects_into_graph(
     let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
 
-    // Count unique `(ecosystem, rel_dir, name)` non-aggregator projects so copied template names
-    // (e.g. multiple services sharing `"name": "atstracker"` in `package.json`) are cleanly
-    // disambiguated by their directory name, while multi-file project dirs (e.g. `*.tf`) stay merged.
-    let mut unique_proj_dirs: rustc_hash::FxHashSet<(String, String, String)> =
-        rustc_hash::FxHashSet::default();
-    let mut decl_name_counts: FxHashMap<String, usize> = FxHashMap::default();
+    let ws_name = graph.node(ws_idx).name.clone();
     for snap in snapshots {
-        for decl in &snap.declarations {
-            if decl.kind != ManifestKind::PropertySheet && !decl.is_aggregator {
-                let name_low = decl.name.to_ascii_lowercase();
-                if unique_proj_dirs.insert((
-                    decl.ecosystem.to_ascii_lowercase(),
-                    snap.rel_dir.to_ascii_lowercase(),
-                    name_low.clone(),
-                )) {
-                    *decl_name_counts.entry(name_low).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-
-    for snap in snapshots {
+        let snap_dir_low = snap.rel_dir.to_ascii_lowercase();
+        let is_absorbed_wrangler = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs).is_some();
         for decl in &snap.declarations {
             if decl.kind == ManifestKind::PropertySheet {
                 continue;
             }
-            let effective_name = if !decl.is_aggregator
+            // Gradle `settings.gradle*` WorkspaceDeclaration only links subprojects and provides catalog metadata.
+            if decl.kind == ManifestKind::Workspace && snap.parser_id == "jvm.gradle" {
+                continue;
+            }
+            if decl.ecosystem.eq_ignore_ascii_case("js") && is_absorbed_wrangler {
+                continue;
+            }
+            if decl.ecosystem.eq_ignore_ascii_case("js")
+                && !decl.is_aggregator
+                && is_nested_src_manifest(&snap_dir_low, &concrete_js_dirs)
+            {
+                continue;
+            }
+            if decl.ecosystem.eq_ignore_ascii_case("python")
+                && !decl.is_aggregator
+                && concrete_dirs.contains(&("js".to_owned(), snap_dir_low.clone()))
+                && js_ts_dirs.contains(&snap_dir_low)
+            {
+                continue;
+            }
+            if decl.kind == ManifestKind::Workspace
+                && decl.project_refs.iter().any(|r| !r.is_workspace_member)
+                && concrete_dirs.contains(&(
+                    decl.ecosystem.to_ascii_lowercase(),
+                    snap.rel_dir.to_ascii_lowercase(),
+                ))
+            {
+                continue;
+            }
+            let base_name = if ce_semantics::typed_bridge::is_placeholder_project_name(&decl.name) {
+                let dir_leaf = snap
+                    .rel_dir
+                    .trim_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("");
+                if !dir_leaf.is_empty() {
+                    dir_leaf.to_owned()
+                } else if !ws_name.is_empty() {
+                    ws_name.clone()
+                } else {
+                    decl.name.clone()
+                }
+            } else {
+                decl.name.clone()
+            };
+            let raw_effective_name = if !decl.is_aggregator
                 && decl_name_counts
                     .get(&decl.name.to_ascii_lowercase())
                     .copied()
@@ -413,14 +693,59 @@ pub fn resolve_projects_into_graph(
                     .trim_matches('/')
                     .rsplit('/')
                     .next()
-                    .unwrap_or(&decl.name);
+                    .unwrap_or(&base_name);
                 if dir_leaf.is_empty() {
-                    decl.name.clone()
+                    base_name
                 } else {
                     dir_leaf.to_owned()
                 }
             } else {
-                decl.name.clone()
+                base_name
+            };
+            let eff_is_test = decl.is_test
+                || ce_semantics::typed_bridge::is_test_project_hint(&raw_effective_name, &snap.rel_dir);
+            let effective_name = if decl.ecosystem.eq_ignore_ascii_case("js")
+                && !decl.is_aggregator
+                && !eff_is_test
+                && snap.parser_id != "js.nx"
+            {
+                if !snap.rel_dir.is_empty() {
+                    let dir_leaf = snap
+                        .rel_dir
+                        .trim_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("");
+                    let dir_low = dir_leaf.to_ascii_lowercase();
+                    let decl_low = decl.name.to_ascii_lowercase();
+                    let is_dir_affix_of_manifest = decl_low.starts_with(&format!("{dir_low}-"))
+                        || decl_low.ends_with(&format!("-{dir_low}"))
+                        || (dir_low.len() >= 6 && decl_low.ends_with(&dir_low));
+                    if !dir_leaf.is_empty()
+                        && !is_generic_container_folder(dir_leaf)
+                        && !is_dir_affix_of_manifest
+                        && shares_significant_token(dir_leaf, &decl.name)
+                    {
+                        dir_leaf.to_owned()
+                    } else {
+                        raw_effective_name
+                    }
+                } else if !ws_name.is_empty() && shares_significant_token(&ws_name, &decl.name) {
+                    ws_name.clone()
+                } else {
+                    raw_effective_name
+                }
+            } else {
+                raw_effective_name
+            };
+            let eff_is_aggregator = decl.is_aggregator
+                || (decl.ecosystem.eq_ignore_ascii_case("js")
+                    && has_child_js_proj
+                    && js_workspace_dirs.contains(&snap_dir_low));
+            let eff_role = if eff_is_test {
+                NodeKind::TestSuite
+            } else {
+                decl.role
             };
             let pid = ids::project_id(&decl.ecosystem, &snap.rel_dir, &effective_name);
             let eco_low = decl.ecosystem.to_ascii_lowercase();
@@ -437,22 +762,63 @@ pub fn resolve_projects_into_graph(
                 .or_else(|| merged_props.get("targetframeworks"))
                 .cloned();
             let package_version = merged_props.get("version").cloned();
+            let arch_subsys = merged_props.get("architectural_subsystem").cloned();
+            let eff_project_type = if eco_low == "js"
+                && !eff_is_aggregator
+                && (js_ts_dirs.contains(&snap_dir_low)
+                    || merged_props.keys().any(|k| k.starts_with("path:")))
+            {
+                "typescript".to_owned()
+            } else {
+                decl.project_type.clone()
+            };
+            let eff_language = if eco_low == "js" && eff_project_type == "typescript" {
+                "typescript".to_owned()
+            } else {
+                decl.ecosystem.clone()
+            };
 
+            // If a sibling JS worker manifest (`wrangler.toml`) sits in the same directory as an
+            // existing JS `package.json`, merge its specialized role & project_type onto that JS project
+            // (never clobbering a co-located Rust/Go/Python project in the same folder).
+            if !eff_is_aggregator
+                && decl.role != NodeKind::TestSuite
+                && eco_low == "js"
+                && ce_semantics::typed_bridge::is_worker_project_type(&decl.project_type)
+                && let Some(&existing_idx) = proj_by_dir.get(&snap.rel_dir.to_ascii_lowercase())
+                && matches!(
+                    graph.data(existing_idx),
+                    NodeData::Project(ep) if ep.ecosystem.eq_ignore_ascii_case("js")
+                )
+            {
+                if let NodeData::Project(ep) = graph.data_mut(existing_idx) {
+                    ep.project_type = decl.project_type.clone();
+                    ep.role = NodeKind::Worker.label().to_owned();
+                    ep.primary_role = Some(NodeKind::Worker.label().to_owned());
+                }
+                continue;
+            }
+
+            let role_str = eff_role.label().to_owned();
             let node = GraphNode::new(
                 pid.clone(),
                 effective_name.clone(),
                 NodeData::Project(ProjectProps {
                     ecosystem: decl.ecosystem.clone(),
-                    project_type: decl.project_type.clone(),
-                    language: Some(decl.ecosystem.clone()),
-                    role: decl.role.label().to_owned(),
+                    project_type: eff_project_type.clone(),
+                    language: Some(eff_language),
+                    role: role_str.clone(),
                     manifest_path: Some(snap.rel_path.clone()),
                     package_name: decl.package_name.clone(),
                     package_version: package_version.clone(),
                     target_framework: target_framework.clone(),
-                    is_test: decl.is_test,
-                    is_aggregator: decl.is_aggregator,
+                    is_test: eff_is_test,
+                    is_aggregator: eff_is_aggregator,
                     layer: None,
+                    primary_role: Some(role_str.clone()),
+                    secondary_roles: Vec::new(),
+                    all_roles: vec![role_str],
+                    architectural_subsystem: arch_subsys,
                 }),
             )
             .with_path(snap.rel_dir.clone())
@@ -488,10 +854,40 @@ pub fn resolve_projects_into_graph(
                 proj_by_name
                     .entry((eco_low.clone(), effective_name.to_ascii_lowercase()))
                     .or_insert(proj_node_idx);
+                proj_by_name
+                    .entry((eco_low.clone(), decl.name.to_ascii_lowercase()))
+                    .or_insert(proj_node_idx);
                 if let Some(pkg) = &decl.package_name {
                     proj_by_name
                         .entry((eco_low.clone(), pkg.to_ascii_lowercase()))
                         .or_insert(proj_node_idx);
+                }
+                // Canonical v1 Layer 2: every concrete project produces its own internal `Package`
+                // (`Project -[:PRODUCES]-> Package` and `Package -[:IMPLEMENTED_BY]-> Project`).
+                let produced_name = decl
+                    .package_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(effective_name.as_str());
+                if !produced_name.is_empty() && !decl.is_test {
+                    let pkg_id = ids::package_id(&decl.ecosystem, produced_name);
+                    let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
+                        pkg_id,
+                        produced_name,
+                        NodeData::Package(PackageProps {
+                            ecosystem: decl.ecosystem.clone(),
+                            version: package_version.clone(),
+                            scope: None,
+                            is_workspace_inherited: false,
+                        }),
+                    ));
+                    graph.add_edge(proj_node_idx, pkg_idx, RelationshipKind::Produces, EdgeData::None);
+                    graph.add_edge(
+                        pkg_idx,
+                        proj_node_idx,
+                        RelationshipKind::ImplementedBy,
+                        EdgeData::None,
+                    );
                 }
             }
 
@@ -515,6 +911,13 @@ pub fn resolve_projects_into_graph(
                 for d in &decl.dependencies {
                     push_resolved_dep(d.clone());
                 }
+                if snap.parser_id == "js.wrangler"
+                    && let Some(extra_w) = absorbed_wrangler_deps.get(&snap_dir_low)
+                {
+                    for d in extra_w {
+                        push_resolved_dep(d.clone());
+                    }
+                }
                 if let Some(extra) =
                     sibling_pkg_configs.get(&(eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
                 {
@@ -525,21 +928,46 @@ pub fn resolve_projects_into_graph(
                 for dep in &combined_deps {
                     pkg_names.push(dep.name.to_ascii_lowercase());
                 }
+                // Include the project's own package name in-memory (NOT as an external L2 `Package`
+                // node) so library repos activate their own L4 semantic rules in examples/samples.
+                let self_name_low = effective_name.to_ascii_lowercase();
+                if !self_name_low.is_empty() && !pkg_names.contains(&self_name_low) {
+                    pkg_names.push(self_name_low);
+                }
+                if let Some(ref own_pkg) = decl.package_name {
+                    let own_low = own_pkg.to_ascii_lowercase();
+                    if !own_low.is_empty() && !pkg_names.contains(&own_low) {
+                        pkg_names.push(own_low);
+                    }
+                }
                 pending_pkgs.push(PendingPackages {
                     proj_idx: proj_node_idx,
                     eco_low: eco_low.clone(),
                     ecosystem: decl.ecosystem.clone(),
+                    is_test: eff_is_test,
                     deps: combined_deps,
                     ancestor_vers,
                 });
             }
 
-            if !decl.project_refs.is_empty() {
+            let mut all_refs = decl.project_refs.clone();
+            if !eff_is_aggregator && eco_low == "js" {
+                all_refs.extend(extract_tsconfig_path_refs(&merged_props, &snap.rel_dir));
+            }
+            if !eff_is_aggregator
+                && let Some(extra_refs) = colocated_ws_refs.remove(&(
+                    eco_low.clone(),
+                    snap.rel_dir.to_ascii_lowercase(),
+                ))
+            {
+                all_refs.extend(extra_refs);
+            }
+            if !all_refs.is_empty() {
                 pending_links.push(PendingLinks {
                     proj_idx: proj_node_idx,
                     rel_dir: snap.rel_dir.clone(),
                     ecosystem: eco_low,
-                    refs: decl.project_refs.clone(),
+                    refs: all_refs,
                 });
             }
 
@@ -557,10 +985,10 @@ pub fn resolve_projects_into_graph(
                     rel_dir: snap.rel_dir.clone(),
                     manifest_path: snap.rel_path.clone(),
                     ecosystem: decl.ecosystem.clone(),
-                    project_type: decl.project_type.clone(),
-                    role: decl.role,
-                    is_test: decl.is_test,
-                    is_aggregator: decl.is_aggregator,
+                    project_type: eff_project_type,
+                    role: eff_role,
+                    is_test: eff_is_test,
+                    is_aggregator: eff_is_aggregator,
                     parser_id: pid_static,
                     package_name: decl.package_name.clone(),
                     package_version,
@@ -574,51 +1002,11 @@ pub fn resolve_projects_into_graph(
         }
     }
 
-    let mut local_dep_edges = 0usize;
-    for item in pending_pkgs {
-        for dep in &item.deps {
-            let dep_low = dep.name.to_ascii_lowercase();
-            if let Some(&target_proj) = proj_by_name.get(&(item.eco_low.clone(), dep_low.clone()))
-                && target_proj != item.proj_idx
-            {
-                if graph
-                    .add_edge(item.proj_idx, target_proj, RelationshipKind::DependsOn, EdgeData::None)
-                    .is_some()
-                {
-                    local_dep_edges += 1;
-                }
-                continue;
-            }
-            let resolved_ver = dep
-                .version
-                .clone()
-                .or_else(|| item.ancestor_vers.get(&dep_low).cloned());
-            let inherited = dep.is_workspace_inherited
-                || (dep.version.is_none() && resolved_ver.is_some());
-
-            let pkg_id = ids::package_id(&item.ecosystem, &dep.name);
-            let (pkg_idx, _) = graph.add_node_or_get(GraphNode::new(
-                pkg_id,
-                dep.name.clone(),
-                NodeData::Package(PackageProps {
-                    ecosystem: item.ecosystem.clone(),
-                    version: resolved_ver.clone(),
-                    scope: dep.scope.clone(),
-                    is_workspace_inherited: inherited,
-                }),
-            ));
-            graph.add_edge(
-                item.proj_idx,
-                pkg_idx,
-                RelationshipKind::DependsOn,
-                EdgeData::Dependency(DependencyEdgeProps {
-                    version: resolved_ver,
-                    scope: dep.scope.clone(),
-                    is_workspace_inherited: inherited,
-                }),
-            );
-        }
-    }
+    let MaterializedPackages {
+        mut local_dep_edges,
+        non_dev_local_deps,
+        dev_local_deps,
+    } = materialize_pending_packages(pending_pkgs, &proj_by_name, graph);
 
     // 3. Link local project-to-project references and workspace members.
     for item in pending_links {
@@ -633,16 +1021,48 @@ pub fn resolve_projects_into_graph(
             } else {
                 join_relative_path(&item.rel_dir, &expanded).to_ascii_lowercase()
             };
+            let clean_gradle_ref = pref
+                .target_path
+                .trim_start_matches(':')
+                .replace(':', "/")
+                .to_ascii_lowercase();
+            let gradle_ws_joined = if clean_gradle_ref.is_empty() {
+                String::new()
+            } else if sln_dir.is_empty() {
+                clean_gradle_ref.clone()
+            } else {
+                format!("{}/{}", sln_dir.to_ascii_lowercase(), clean_gradle_ref)
+            };
+            let gradle_leaf = clean_gradle_ref
+                .rsplit('/')
+                .next()
+                .unwrap_or(&clean_gradle_ref);
             let target = proj_by_manifest
                 .get(&joined)
                 .or_else(|| proj_by_dir.get(&joined))
+                .or_else(|| (!gradle_ws_joined.is_empty()).then(|| proj_by_dir.get(&gradle_ws_joined)).flatten())
                 .or_else(|| {
                     proj_by_name.get(&(item.ecosystem.clone(), pref.target_path.to_ascii_lowercase()))
+                })
+                .or_else(|| {
+                    (!gradle_leaf.is_empty())
+                        .then(|| proj_by_name.get(&(item.ecosystem.clone(), gradle_leaf.to_owned())))
+                        .flatten()
+                })
+                .or_else(|| {
+                    resolve_ancestor_proj_dir(&joined, &proj_by_dir)
+                        .filter(|&&idx| idx != item.proj_idx)
                 })
                 .copied();
             if let Some(target_idx) = target
                 && target_idx != item.proj_idx
             {
+                let is_dev_only = !pref.is_workspace_member
+                    && dev_local_deps.contains(&(item.proj_idx, target_idx))
+                    && !non_dev_local_deps.contains(&(item.proj_idx, target_idx));
+                if is_dev_only {
+                    continue;
+                }
                 let rel = if pref.is_workspace_member {
                     RelationshipKind::Contains
                 } else {
@@ -655,6 +1075,41 @@ pub fn resolve_projects_into_graph(
         }
     }
 
+    // 4. Link nested monorepo sub-projects to their nearest same-ecosystem ancestor project
+    //    (`ParentProject -[:CONTAINS]-> ChildProject`), matching v1 monorepo visibility (e.g.
+    //    Laravel root `composer.json` containing `src/Illuminate/*` sub-packages).
+    for child in &resolved_projects {
+        let Some(child_idx) = child.graph_node else {
+            continue;
+        };
+        let child_dir = child.rel_dir.trim_matches('/');
+        if child_dir.is_empty() {
+            continue;
+        }
+        let best_parent = resolved_projects
+            .iter()
+            .filter(|p| {
+                p.graph_node.is_some_and(|pi| pi != child_idx)
+                    && p.ecosystem.eq_ignore_ascii_case(&child.ecosystem)
+            })
+            .filter_map(|p| {
+                let gn = p.graph_node?;
+                let pdir = p.rel_dir.trim_matches('/');
+                let is_ancestor = pdir.is_empty()
+                    || (child_dir.len() > pdir.len()
+                        && child_dir.starts_with(pdir)
+                        && child_dir.as_bytes().get(pdir.len()) == Some(&b'/'));
+                is_ancestor.then_some((pdir.len(), gn, !p.is_aggregator && p.role == NodeKind::App))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        if let Some((_, parent_idx, parent_is_concrete_app)) = best_parent {
+            graph.add_edge(parent_idx, child_idx, RelationshipKind::Contains, EdgeData::None);
+            if parent_is_concrete_app && child.role == NodeKind::Library {
+                graph.add_edge(parent_idx, child_idx, RelationshipKind::DependsOn, EdgeData::None);
+            }
+        }
+    }
+
     (OwnershipIndex::build(resolved_projects), local_dep_edges)
 }
 
@@ -663,26 +1118,99 @@ fn resolve_catalog_dependency(
     props: &FxHashMap<String, String>,
 ) -> Vec<ManifestDependency> {
     let low = dep.name.to_ascii_lowercase();
-    let Some(alias) = low.strip_prefix("libs.") else {
-        return vec![dep.clone()];
-    };
-    if let Some(bundle_name) = alias.strip_prefix("bundles.")
-        && let Some(members) = props.get(&format!("catalog_bundle:{bundle_name}"))
-    {
-        let mut out = Vec::new();
-        for m in members.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(entry) = props.get(&format!("catalog:{m}")) {
-                out.push(catalog_entry_to_dep(entry, dep));
+    if let Some(alias) = low.strip_prefix("libs.") {
+        if let Some(bundle_name) = alias.strip_prefix("bundles.")
+            && let Some(members) = props.get(&format!("catalog_bundle:{bundle_name}"))
+        {
+            let mut out = Vec::new();
+            for m in members.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(entry) = props.get(&format!("catalog:{m}")) {
+                    out.push(catalog_entry_to_dep(entry, dep));
+                }
+            }
+            if !out.is_empty() {
+                return out;
             }
         }
-        if !out.is_empty() {
-            return out;
+        if let Some(entry) = props.get(&format!("catalog:{alias}")) {
+            return vec![catalog_entry_to_dep(entry, dep)];
         }
     }
-    if let Some(entry) = props.get(&format!("catalog:{alias}")) {
-        return vec![catalog_entry_to_dep(entry, dep)];
+    let mut resolved = dep.clone();
+    if resolved.name.contains("${") {
+        resolved.name = expand_maven_props(&resolved.name, props);
     }
-    vec![dep.clone()]
+    if let Some(ref v) = resolved.version
+        && v.contains("${")
+    {
+        resolved.version = Some(expand_maven_props(v, props));
+    }
+    vec![resolved]
+}
+
+fn expand_maven_props(input: &str, props: &FxHashMap<String, String>) -> String {
+    let mut out = input.to_owned();
+    for _ in 0..3 {
+        let Some(start) = out.find("${") else {
+            break;
+        };
+        let Some(rel_end) = out[start + 2..].find('}') else {
+            break;
+        };
+        let key = out[start + 2..start + 2 + rel_end].trim().to_ascii_lowercase();
+        let Some(val) = props.get(&key) else {
+            break;
+        };
+        out.replace_range(start..start + 2 + rel_end + 1, val);
+    }
+    out
+}
+
+fn is_generic_container_folder(dir_leaf: &str) -> bool {
+    matches!(
+        dir_leaf.to_ascii_lowercase().as_str(),
+        "src" | "app" | "lib" | "dist" | "build" | "server" | "client" | "web" | "api"
+    )
+}
+
+fn shares_significant_token(a: &str, b: &str) -> bool {
+    let b_low = b.to_ascii_lowercase();
+    let min_tok_len = if !b_low.contains('-') { 6 } else { 7 };
+    a.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok.len() >= min_tok_len && b_low.contains(&tok.to_ascii_lowercase()))
+}
+
+fn resolve_ancestor_proj_dir<'a>(
+    joined: &str,
+    proj_by_dir: &'a FxHashMap<String, NodeIdx>,
+) -> Option<&'a NodeIdx> {
+    let mut cur = joined;
+    while let Some((parent, _)) = cur.rsplit_once('/') {
+        if let Some(idx) = proj_by_dir.get(parent) {
+            return Some(idx);
+        }
+        cur = parent;
+    }
+    None
+}
+
+fn find_absorbed_wrangler_parent(
+    rel_dir: &str,
+    wrangler_dirs: &rustc_hash::FxHashSet<String>,
+) -> Option<String> {
+    let norm = rel_dir.trim_matches('/').to_ascii_lowercase();
+    let parent = norm.strip_suffix("/workers-site").or_else(|| (norm == "workers-site").then_some(""))?;
+    wrangler_dirs.contains(parent).then(|| parent.to_owned())
+}
+
+fn is_nested_src_manifest(rel_dir_low: &str, concrete_js_dirs: &[String]) -> bool {
+    concrete_js_dirs.iter().any(|parent| {
+        if parent.is_empty() {
+            rel_dir_low.starts_with("src/")
+        } else {
+            rel_dir_low.starts_with(&format!("{parent}/src/"))
+        }
+    })
 }
 
 fn catalog_entry_to_dep(entry: &str, orig: &ManifestDependency) -> ManifestDependency {

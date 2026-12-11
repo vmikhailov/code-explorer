@@ -4,7 +4,8 @@
 //! [`WorkGraph`] is deterministic integer rebasing.
 
 use ce_ontology::{
-    CallLiteralRole, EdgeData, GraphNode, NodeKind, ParameterNature, RelationshipKind,
+    CallEdgeProps, CallLiteralRole, EdgeData, GraphNode, NodeKind, ParameterNature,
+    RelationshipKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,8 @@ pub struct LocalUnresolvedRef {
     pub line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub col: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_props: Option<CallEdgeProps>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +155,8 @@ pub struct CachedFileSemantics {
     pub member_types: Vec<CachedMemberTypeSite>,
     pub base_types: Vec<CachedBaseTypeSite>,
     pub sql_sites: Vec<CachedSqlSite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_alias_modules: Vec<(String, String)>,
     pub has_top_level_statements: bool,
     pub first_top_level_line: Option<u32>,
 }
@@ -179,7 +184,7 @@ pub struct Layer3FilePayload {
 }
 
 /// Edge connecting an L4 node (`l4_idx`) or L3 node (`l3_idx`) inside [`Layer4FilePayload`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnapshotNodeRef {
     File,
     Layer3(LocalNodeIdx),

@@ -152,6 +152,14 @@ pub fn db_schema_id(schema_name: &str) -> String {
     format!("dbschema:{}", schema_name.to_ascii_lowercase())
 }
 
+pub fn dataset_id(name: &str) -> String {
+    format!("ws:ds:{}", name.to_ascii_lowercase())
+}
+
+pub fn cloud_id(provider: &str) -> String {
+    format!("cloud:{}", provider.to_ascii_lowercase())
+}
+
 pub fn table_id(schema: Option<&str>, table_name: &str) -> String {
     match schema {
         Some(s) if !s.is_empty() => format!(

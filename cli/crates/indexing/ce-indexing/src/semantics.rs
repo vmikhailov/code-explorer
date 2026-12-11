@@ -15,6 +15,7 @@ use ce_uast::enricher::ScopeAnalysisProfile;
 use ce_uast::{NodeId, UastArena};
 use rustc_hash::FxHashMap;
 
+use crate::discovery::CustomDetectorSpec;
 use crate::graph::scratch::FileDbHints;
 use crate::ids::{self, normalize_route, sha256_hex};
 use crate::snapshot::{
@@ -280,8 +281,9 @@ pub fn enrich_file_layer4(
     };
 
     apply_top_level_entrypoint(ctx, l3, sem, &mut l4);
-    apply_decorator_endpoints(ctx, sem, semantics.extension_rules(), &mut l4);
+    apply_decorator_endpoints(ctx, l3, sem, semantics.extension_rules(), &mut l4);
     apply_entity_set_tables(ctx, sem, profile, &mut l4, &mut db_hints);
+    semantics.apply_uast_hook(arena, root, ctx, l3, &mut l4);
     apply_sql_sites(ctx, sem, &mut l4, &mut db_hints);
     apply_call_semantics(ctx, sem, profile, semantics.extension_rules(), &mut l4, &mut db_hints);
     apply_config_kv_semantics(ctx, l3, &mut l4);
@@ -295,7 +297,6 @@ pub fn enrich_file_layer4(
         l4.db_hints = Some(db_hints);
     }
 
-    semantics.apply_uast_hook(arena, root, ctx, l3, &mut l4);
     l4
 }
 
@@ -314,7 +315,7 @@ fn apply_top_level_entrypoint(
     if ctx.is_test {
         return;
     }
-    for node in &l3.nodes {
+    for (i, node) in l3.nodes.iter().enumerate() {
         if let NodeData::Function(fp) = &node.data
             && !fp.is_test
             && (fp.kind == FunctionKind::Function || fp.is_static)
@@ -330,15 +331,29 @@ fn apply_top_level_entrypoint(
                         kind: "main-method".to_owned(),
                         project_name: Some(ctx.project_key.to_owned()),
                         line: fp.start_line,
+                        ..Default::default()
                     }),
                 )
                 .with_path(ctx.rel_path)
                 .with_file_path(ctx.rel_path),
             );
+            let fn_local = LocalNodeIdx((i + 1) as u32);
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::File,
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::HasEntrypoint,
+                data: EdgeData::None,
+            });
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::Layer4(idx),
+                to: SnapshotNodeRef::Layer3(fn_local),
+                kind: RelationshipKind::Triggers,
+                data: EdgeData::None,
+            });
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::Layer4(idx),
+                to: SnapshotNodeRef::Layer3(fn_local),
+                kind: RelationshipKind::ImplementedBy,
                 data: EdgeData::None,
             });
             return;
@@ -360,6 +375,7 @@ fn apply_top_level_entrypoint(
                 kind: "top-level".to_owned(),
                 project_name: Some(ctx.project_key.to_owned()),
                 line,
+                ..Default::default()
             }),
         )
         .with_path(ctx.rel_path)
@@ -375,6 +391,7 @@ fn apply_top_level_entrypoint(
 
 fn apply_decorator_endpoints(
     ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
     sem: &CachedFileSemantics,
     rules: Option<&ExtensionRuleSet>,
     l4: &mut Layer4FilePayload,
@@ -435,6 +452,7 @@ fn apply_decorator_endpoints(
             .or_else(|| method_route_override.get(&dec.target).map(String::as_str))
             .unwrap_or("");
         let norm = normalize_route(prefix, method_route);
+        let (request_type, response_type) = extract_handler_payload_types(l3, dec.target);
         let ep_id = ids::endpoint_id(ctx.project_key, rule.verb.as_str(), &norm);
         let idx = push_l4_node(
             l4,
@@ -449,6 +467,9 @@ fn apply_decorator_endpoints(
                     project_name: Some(ctx.project_key.to_owned()),
                     is_spec_contract: false,
                     line: dec.line,
+                    request_type,
+                    response_type,
+                    ..Default::default()
                 }),
             )
             .with_path(ctx.rel_path)
@@ -469,6 +490,78 @@ fn apply_decorator_endpoints(
     }
 }
 
+pub(crate) fn is_generic_type_param_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed == "T" {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2
+        && bytes[0] == b'T'
+        && bytes[1].is_ascii_uppercase()
+        && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(trimmed, "Task" | "Table" | "Topic" | "Transaction" | "Token" | "Tenant")
+}
+
+fn simple_type_name(raw: &str) -> Option<String> {
+    let base = raw
+        .trim()
+        .trim_start_matches("->")
+        .trim()
+        .trim_end_matches('?')
+        .trim_end_matches("[]")
+        .split(['<', '['])
+        .next()
+        .unwrap_or("")
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        None
+    } else {
+        Some(base.to_owned())
+    }
+}
+
+fn extract_handler_payload_types(
+    l3: &Layer3FilePayload,
+    fn_local: LocalNodeIdx,
+) -> (Option<String>, Option<String>) {
+    let response_type = l3
+        .nodes
+        .get(fn_local.index().saturating_sub(1))
+        .and_then(|n| match &n.data {
+            NodeData::Function(fp) => fp.return_type.as_deref(),
+            _ => None,
+        })
+        .and_then(simple_type_name);
+
+    let mut preferred_req: Option<String> = None;
+    let mut fallback_req: Option<String> = None;
+    for edge in &l3.edges {
+        if edge.from == fn_local
+            && edge.kind == RelationshipKind::HasParameter
+            && let Some(pnode) = l3.nodes.get(edge.to.index().saturating_sub(1))
+            && let NodeData::Parameter(pp) = &pnode.data
+            && let Some(raw_ty) = pp.data_type.as_deref()
+            && let Some(clean_ty) = simple_type_name(raw_ty)
+        {
+            if pp
+                .attributes
+                .iter()
+                .any(|a| a.to_ascii_lowercase().contains("body"))
+                && preferred_req.is_none()
+            {
+                preferred_req = Some(clean_ty);
+            } else if fallback_req.is_none() {
+                fallback_req = Some(clean_ty);
+            }
+        }
+    }
+    (preferred_req.or(fallback_req), response_type)
+}
+
 fn apply_entity_set_tables(
     ctx: &SemanticFileContext<'_>,
     sem: &CachedFileSemantics,
@@ -477,12 +570,23 @@ fn apply_entity_set_tables(
     db_hints: &mut FileDbHints,
 ) {
     for mt in &sem.member_types {
-        if let Some(inner) = unwrap_generic_wrapper(&mt.type_raw, profile.entity_set_wrappers) {
+        if let Some((wrapper, inner)) = unwrap_generic_wrapper(&mt.type_raw, profile.entity_set_wrappers) {
+            if is_generic_type_param_name(inner) {
+                continue;
+            }
             let table_name = if mt.member_name.is_empty() {
                 inner
             } else {
                 mt.member_name.as_str()
             };
+            if profile
+                .entity_set_wrappers
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(table_name))
+                || is_generic_type_param_name(table_name)
+            {
+                continue;
+            }
             let tid = ids::table_id(None, table_name);
             let idx = push_l4_node(
                 l4,
@@ -493,7 +597,10 @@ fn apply_entity_set_tables(
                 from: SnapshotNodeRef::Layer3(mt.owner),
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::UsesDb,
-                data: EdgeData::None,
+                data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
+                    via: Some(wrapper.to_owned()),
+                    provider: None,
+                }),
             });
             db_hints.has_entity = true;
         }
@@ -571,6 +678,141 @@ fn apply_sql_sites(
                 kind: op.rel_kind,
                 data: EdgeData::None,
             });
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::Layer4(q_idx),
+                to: SnapshotNodeRef::Layer4(t_idx),
+                kind: op.rel_kind,
+                data: EdgeData::None,
+            });
+            if matches!(op.rel_kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo) {
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(q_idx),
+                    to: SnapshotNodeRef::Layer4(t_idx),
+                    kind: RelationshipKind::DependsOn,
+                    data: EdgeData::None,
+                });
+            }
+        }
+        // DDL relations: Foreign-key `Table -[:REFERENCES]-> Table`, View/CTAS `Table -[:READS_FROM]-> Table`,
+        // `Table -[:TRIGGERS]-> Procedure`, and stored-procedure table/procedure calls.
+        if sql.operation == "CREATE" || sql.operation == "ALTER" {
+            let ddl_rels = ce_semantics::extract_sql_ddl_relations(&sql.raw_sql);
+            let push_tbl = |l4: &mut Layer4FilePayload, sch: Option<String>, name: String| -> u32 {
+                let tid = ids::table_id(sch.as_deref(), &name);
+                push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        tid,
+                        name,
+                        NodeData::Table(TableProps {
+                            schema: sch,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                )
+            };
+            let push_proc = |l4: &mut Layer4FilePayload, proc_name: String, is_trig: bool| -> u32 {
+                let pid = ids::procedure_id(&proc_name);
+                if let Some((pos, existing)) = l4
+                    .nodes
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, n)| n.id == pid)
+                {
+                    if is_trig
+                        && let NodeData::Procedure(ref mut fp) = existing.data
+                        && fp.sub_kind.is_none()
+                    {
+                        fp.sub_kind = Some("trigger".to_owned());
+                    }
+                    return pos as u32;
+                }
+                push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        pid,
+                        proc_name.clone(),
+                        NodeData::Procedure(ce_ontology::FunctionProps {
+                            kind: ce_ontology::FunctionKind::Function,
+                            symbol: proc_name,
+                            language: Some("sql".to_owned()),
+                            start_line: sql.line,
+                            end_line: sql.line,
+                            loc: 1,
+                            sub_kind: is_trig.then(|| "trigger".to_owned()),
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                )
+            };
+            let trig_names = &ddl_rels.trigger_names;
+            let is_trigger_name =
+                |name: &str| trig_names.iter().any(|t| t.eq_ignore_ascii_case(name));
+            for ((s_sch, s_tbl), (t_sch, t_tbl)) in ddl_rels.fk_references {
+                let s_idx = push_tbl(l4, s_sch, s_tbl);
+                let t_idx = push_tbl(l4, t_sch, t_tbl);
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(s_idx),
+                    to: SnapshotNodeRef::Layer4(t_idx),
+                    kind: RelationshipKind::References,
+                    data: EdgeData::None,
+                });
+            }
+            for ((v_sch, v_tbl), (b_sch, b_tbl)) in ddl_rels.view_reads {
+                let v_idx = push_tbl(l4, v_sch, v_tbl);
+                let b_idx = push_tbl(l4, b_sch, b_tbl);
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(v_idx),
+                    to: SnapshotNodeRef::Layer4(b_idx),
+                    kind: RelationshipKind::ReadsFrom,
+                    data: EdgeData::None,
+                });
+            }
+            for ((t_sch, t_tbl), proc_name) in ddl_rels.table_triggers {
+                let t_idx = push_tbl(l4, t_sch, t_tbl);
+                let is_trig = is_trigger_name(&proc_name) || true;
+                let p_idx = push_proc(l4, proc_name, is_trig);
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(t_idx),
+                    to: SnapshotNodeRef::Layer4(p_idx),
+                    kind: RelationshipKind::Triggers,
+                    data: EdgeData::None,
+                });
+            }
+            for trig_name in trig_names {
+                let _ = push_proc(l4, trig_name.clone(), true);
+            }
+            for (proc_name, t_sch, t_tbl, rel_kind) in ddl_rels.proc_table_ops {
+                let is_trig = is_trigger_name(&proc_name);
+                let p_idx = push_proc(l4, proc_name, is_trig);
+                let t_idx = push_tbl(l4, t_sch, t_tbl);
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(p_idx),
+                    to: SnapshotNodeRef::Layer4(t_idx),
+                    kind: rel_kind,
+                    data: EdgeData::None,
+                });
+            }
+            for (caller_proc, callee_proc) in ddl_rels.proc_calls {
+                let t1 = is_trigger_name(&caller_proc);
+                let t2 = is_trigger_name(&callee_proc);
+                let p1 = push_proc(l4, caller_proc, t1);
+                let p2 = push_proc(l4, callee_proc, t2);
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(p1),
+                    to: SnapshotNodeRef::Layer4(p2),
+                    kind: RelationshipKind::Calls,
+                    data: EdgeData::None,
+                });
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(p2),
+                    to: SnapshotNodeRef::Layer4(p1),
+                    kind: RelationshipKind::CalledBy,
+                    data: EdgeData::None,
+                });
+            }
         }
         if sql.operation != "CREATE" {
             for proc_name in ce_semantics::extract_sql_called_procedures(&sql.raw_sql) {
@@ -596,6 +838,18 @@ fn apply_sql_sites(
                     from: SnapshotNodeRef::Layer3(sql.enclosing),
                     to: SnapshotNodeRef::Layer4(p_idx),
                     kind: RelationshipKind::Calls,
+                    data: EdgeData::None,
+                });
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(q_idx),
+                    to: SnapshotNodeRef::Layer4(p_idx),
+                    kind: RelationshipKind::Calls,
+                    data: EdgeData::None,
+                });
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(p_idx),
+                    to: SnapshotNodeRef::Layer4(q_idx),
+                    kind: RelationshipKind::CalledBy,
                     data: EdgeData::None,
                 });
             }
@@ -625,13 +879,32 @@ fn apply_call_semantics(
             .iter()
             .any(|m| m.eq_ignore_ascii_case(&call.method))
             && call.args.len() >= 2
-            && let Some(prefix) = call.args[0].string_value.as_deref()
-            && prefix.starts_with('/')
         {
-            l4.route_mounts.push(LocalRouteMount {
-                target_hint: call.args[1].raw.trim().to_owned(),
-                prefix: prefix.to_owned(),
-            });
+            let resolve_mount_target = |raw: &str| -> String {
+                let t = raw
+                    .trim()
+                    .strip_suffix(".router")
+                    .or_else(|| raw.trim().strip_suffix(".routes"))
+                    .unwrap_or(raw.trim());
+                sem.import_alias_modules
+                    .iter()
+                    .find(|(alias, _)| alias == t)
+                    .map(|(_, mod_stem)| mod_stem.clone())
+                    .unwrap_or_else(|| t.to_owned())
+            };
+            if let Some(prefix) = call.args[0].string_value.as_deref()
+                && prefix.starts_with('/')
+            {
+                l4.route_mounts.push(LocalRouteMount {
+                    target_hint: resolve_mount_target(&call.args[1].raw),
+                    prefix: prefix.to_owned(),
+                });
+            } else if let Some(prefix) = extract_mount_prefix_arg(&call.args[1]) {
+                l4.route_mounts.push(LocalRouteMount {
+                    target_hint: resolve_mount_target(&call.args[0].raw),
+                    prefix,
+                });
+            }
         }
         if profile
             .global_prefix_methods
@@ -739,6 +1012,7 @@ fn emit_call_rule_action(
                             project_name: Some(ctx.project_key.to_owned()),
                             is_spec_contract: false,
                             line: call.line,
+                            ..Default::default()
                         }),
                     )
                     .with_path(ctx.rel_path)
@@ -865,7 +1139,10 @@ fn emit_call_rule_action(
                 from: SnapshotNodeRef::Layer3(call.enclosing),
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::UsesDb,
-                data: EdgeData::None,
+                data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
+                    via: (!call.method.is_empty()).then(|| call.method.clone()),
+                    provider: Some(engine.as_str().to_owned()),
+                }),
             });
         }
         CallSemanticAction::CacheEngine { engine } => {
@@ -892,20 +1169,103 @@ fn emit_call_rule_action(
     }
 }
 
-/// Pure UAST-based config enrichment (operates on `l3.config_kv` extracted from JSON/YAML/TOML/XML UAST — zero `std::fs`).
-fn apply_config_kv_semantics(
+fn extract_uri_db_name(raw_val: &str) -> Option<String> {
+    let trimmed = raw_val.trim();
+    let (_, after_scheme) = trimmed.split_once("://")?;
+    let (_, path) = after_scheme.split_once('/')?;
+    let db = path.split(['?', '#', ';']).next().unwrap_or("").trim();
+    if db.is_empty() || db.contains('/') || db.contains('{') || db.contains('$') {
+        None
+    } else {
+        Some(db.to_owned())
+    }
+}
+
+/// Pure UAST-based config enrichment (operates on `l3.config_kv` extracted from JSON/YAML/TOML/XML/dotenv/properties UAST — zero `std::fs`).
+pub(crate) fn apply_config_kv_semantics(
     ctx: &SemanticFileContext<'_>,
     l3: &Layer3FilePayload,
     l4: &mut Layer4FilePayload,
 ) {
+    let low_rel = ctx.rel_path.to_ascii_lowercase();
+    if ctx.file_name.eq_ignore_ascii_case("podman-compose.yml")
+        || ctx.file_name.eq_ignore_ascii_case("podman-compose.yaml")
+        || low_rel.contains("/templates/")
+    {
+        return;
+    }
     for entry in &l3.config_kv {
-        if let Some(node) = ce_semantics::typed_bridge::classify_config_kv_entry(
+        let val = entry.value.trim();
+        if val.is_empty() || val.contains("${") || val.contains("{{") {
+            continue;
+        }
+        let low_key = entry.key.to_ascii_lowercase();
+        if low_key.ends_with("rabbitmq.host") {
+            let ext_id = ids::external_service_id(ctx.project_key, val, entry.line);
+            let idx = push_l4_node(
+                l4,
+                GraphNode::new(
+                    ext_id,
+                    "rabbitmq",
+                    NodeData::ExternalService(ExternalServiceProps {
+                        protocol: EndpointProtocol::Message,
+                        http_method: None,
+                        target: val.to_owned(),
+                        target_kind: TargetRefKind::Concrete,
+                        service_name: Some("rabbitmq".to_owned()),
+                        project_name: Some(ctx.project_key.to_owned()),
+                        line: entry.line,
+                    }),
+                )
+                .with_file_path(ctx.rel_path),
+            );
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::File,
+                to: SnapshotNodeRef::Layer4(idx),
+                kind: RelationshipKind::Configures,
+                data: EdgeData::None,
+            });
+            continue;
+        }
+        if low_key.ends_with(".default-topic") || low_key == "default-topic" {
+            let tid = ids::topic_id(val);
+            let idx = push_l4_node(
+                l4,
+                GraphNode::new(
+                    tid,
+                    val,
+                    NodeData::Topic(TopicProps {
+                        broker: low_key.contains("kafka").then_some(BrokerKind::Kafka),
+                        channel: Some(val.to_owned()),
+                        target_kind: TargetRefKind::Concrete,
+                    }),
+                )
+                .with_file_path(ctx.rel_path),
+            );
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::File,
+                to: SnapshotNodeRef::Layer4(idx),
+                kind: RelationshipKind::Configures,
+                data: EdgeData::None,
+            });
+            continue;
+        }
+        if let Some(mut node) = ce_semantics::typed_bridge::classify_config_kv_entry(
             ctx.project_key,
             ctx.rel_path,
             &entry.key,
-            &entry.value,
+            val,
             entry.line,
         ) {
+            if let NodeData::Database(_) = &node.data
+                && let Some(db_name) = extract_uri_db_name(val)
+            {
+                node.id = ids::database_id(&db_name);
+                node.name = db_name;
+            }
+            let also_redis_db = matches!(&node.data, NodeData::Cache(_))
+                && ctx.rel_path.ends_with(".env")
+                && node.name.eq_ignore_ascii_case("redis");
             let idx = push_l4_node(l4, node);
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::File,
@@ -913,6 +1273,27 @@ fn apply_config_kv_semantics(
                 kind: RelationshipKind::Configures,
                 data: EdgeData::None,
             });
+            if also_redis_db {
+                let r_idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        ids::database_id("redis"),
+                        "redis",
+                        NodeData::Database(ce_ontology::DatabaseProps {
+                            engine: Some(DatabaseEngineKind::Redis),
+                            category: None,
+                            connection_name: None,
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::File,
+                    to: SnapshotNodeRef::Layer4(r_idx),
+                    kind: RelationshipKind::Configures,
+                    data: EdgeData::None,
+                });
+            }
         }
     }
 }
@@ -922,13 +1303,16 @@ fn short_attr_name(raw: &str) -> &str {
     tail.strip_suffix("Attribute").unwrap_or(tail)
 }
 
-fn unwrap_generic_wrapper<'a>(type_raw: &'a str, wrappers: &[&str]) -> Option<&'a str> {
+fn unwrap_generic_wrapper<'a>(
+    type_raw: &'a str,
+    wrappers: &[&str],
+) -> Option<(&'a str, &'a str)> {
     let trimmed = type_raw.trim();
     let (head, rest) = trimmed.split_once('<')?;
     let inner = rest.strip_suffix('>')?.trim();
     let short_head = head.rsplit(['.', ':']).next().unwrap_or(head).trim();
     if wrappers.iter().any(|w| w.eq_ignore_ascii_case(short_head)) && !inner.is_empty() {
-        Some(inner.split(',').next().unwrap_or(inner).trim())
+        Some((short_head, inner.split(',').next().unwrap_or(inner).trim()))
     } else {
         None
     }
@@ -961,6 +1345,368 @@ fn extract_host(url: &str) -> Option<String> {
     } else {
         Some(host.to_owned())
     }
+}
+
+fn extract_mount_prefix_arg(arg: &crate::snapshot::CachedArg) -> Option<String> {
+    if let Some(ref s) = arg.string_value
+        && s.starts_with('/')
+    {
+        return Some(s.clone());
+    }
+    let raw = arg.raw.trim();
+    if let Some((_, rhs)) = raw.split_once('=') {
+        let val = rhs.trim().trim_matches(['"', '\'', '`']);
+        if val.starts_with('/') {
+            return Some(val.to_owned());
+        }
+    }
+    None
+}
+
+/// Evaluates workspace custom YAML detectors (`.ce/detectors/*.yaml`) over a single file's L3 payload.
+pub fn apply_custom_detectors_layer4(
+    detectors: &[CustomDetectorSpec],
+    language: &str,
+    ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
+    l4: &mut Layer4FilePayload,
+) {
+    if detectors.is_empty() {
+        return;
+    }
+    for spec in detectors {
+        if !detector_matches_file(spec, language, ctx, &l3.semantics.imports) {
+            continue;
+        }
+        apply_single_custom_detector(spec, ctx, l3, l4);
+    }
+}
+
+fn is_default_topic_placeholder(chan: &str) -> bool {
+    matches!(
+        chan.trim().to_ascii_lowercase().as_str(),
+        "topic_name" | "queue_name" | "network_topic" | "default-topic" | "default-sub-id"
+    )
+}
+
+/// Removes `Topic` nodes whose channel name matches built-in placeholders or
+/// workspace-configured `messaging.placeholderTopics`, remapping remaining
+/// `SnapshotNodeRef::Layer4(idx)` references so no edge or unresolved ref shifts
+/// onto an unrelated node.
+pub fn filter_placeholder_topics(placeholders: &[String], l4: &mut Layer4FilePayload) {
+    let mut removed_ids: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut remap: Vec<Option<u32>> = Vec::with_capacity(l4.nodes.len());
+    let mut next_idx: u32 = 0;
+
+    for n in &l4.nodes {
+        let remove = if let NodeData::Topic(tp) = &n.data {
+            let chan = tp.channel.as_deref().unwrap_or(&n.name);
+            is_default_topic_placeholder(chan)
+                || placeholders.iter().any(|p| p.eq_ignore_ascii_case(chan))
+        } else {
+            false
+        };
+        if remove {
+            removed_ids.insert(n.id.clone());
+            remap.push(None);
+        } else {
+            remap.push(Some(next_idx));
+            next_idx += 1;
+        }
+    }
+    if removed_ids.is_empty() {
+        return;
+    }
+
+    let mut old_idx = 0usize;
+    l4.nodes.retain(|_| {
+        let keep = remap[old_idx].is_some();
+        old_idx += 1;
+        keep
+    });
+
+    let remap_ref = |r: &mut SnapshotNodeRef| -> bool {
+        match r {
+            SnapshotNodeRef::Layer4(idx) => {
+                if let Some(Some(new_idx)) = remap.get(*idx as usize) {
+                    *idx = *new_idx;
+                    true
+                } else {
+                    false
+                }
+            }
+            SnapshotNodeRef::ById(id) => !removed_ids.contains(id),
+            SnapshotNodeRef::File | SnapshotNodeRef::Layer3(_) => true,
+        }
+    };
+
+    l4.edges
+        .retain_mut(|e| remap_ref(&mut e.from) && remap_ref(&mut e.to));
+    l4.unresolved_refs
+        .retain_mut(|u| remap_ref(&mut u.source));
+}
+
+fn detector_matches_file(
+    spec: &CustomDetectorSpec,
+    language: &str,
+    ctx: &SemanticFileContext<'_>,
+    imports: &[String],
+) -> bool {
+    let lang_ok = spec.languages.is_empty()
+        || spec
+            .languages
+            .iter()
+            .any(|l| l == "*" || l.eq_ignore_ascii_case(language));
+    if !lang_ok {
+        return false;
+    }
+    if spec.supported_patterns.is_empty() {
+        return true;
+    }
+    spec.supported_patterns.iter().any(|pat| {
+        let p = pat.trim_matches('*').to_ascii_lowercase();
+        if p.is_empty() {
+            return true;
+        }
+        imports
+            .iter()
+            .any(|imp| imp.to_ascii_lowercase().contains(&p))
+            || ctx
+                .project_packages
+                .iter()
+                .any(|pkg| pkg.to_ascii_lowercase().contains(&p))
+    })
+}
+
+fn apply_single_custom_detector(
+    spec: &CustomDetectorSpec,
+    ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
+    l4: &mut Layer4FilePayload,
+) {
+    let sem = &l3.semantics;
+    for ep_rule in &spec.annotation_endpoints {
+        let mut class_prefixes: FxHashMap<LocalNodeIdx, String> = FxHashMap::default();
+        for dec in &sem.decorators {
+            if dec.is_type_level
+                && ep_rule
+                    .route_prefix_annotation_names
+                    .iter()
+                    .any(|p| decorator_name_matches(&dec.name, p))
+                && let Some(route) = dec.args.first().and_then(|a| a.string_value.as_deref())
+            {
+                class_prefixes.insert(dec.target, route.to_owned());
+            }
+        }
+        for dec in &sem.decorators {
+            if dec.is_type_level {
+                continue;
+            }
+            for (ann, verb_s) in &ep_rule.annotation_to_http_method {
+                if !decorator_name_matches(&dec.name, ann) {
+                    continue;
+                }
+                let verb = EndpointVerb::from_token_ci(verb_s).unwrap_or(EndpointVerb::Get);
+                let prefix = class_prefixes.get(&dec.owner).map(String::as_str).unwrap_or("");
+                let method_route = dec
+                    .args
+                    .first()
+                    .and_then(|a| a.string_value.as_deref())
+                    .unwrap_or("");
+                let norm = normalize_route(prefix, method_route);
+                let ep_id = ids::endpoint_id(ctx.project_key, verb.as_str(), &norm);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        ep_id,
+                        format!("{}:{norm}", verb.as_str()),
+                        NodeData::Endpoint(EndpointProps {
+                            protocol: EndpointProtocol::Rest,
+                            http_method: verb,
+                            route: norm,
+                            framework: ep_rule.framework.clone().or_else(|| Some(spec.name.clone())),
+                            project_name: Some(ctx.project_key.to_owned()),
+                            is_spec_contract: false,
+                            line: dec.line,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_path(ctx.rel_path)
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(idx),
+                    to: SnapshotNodeRef::Layer3(dec.target),
+                    kind: RelationshipKind::Triggers,
+                    data: EdgeData::None,
+                });
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer4(idx),
+                    to: SnapshotNodeRef::Layer3(dec.target),
+                    kind: RelationshipKind::ExposedBy,
+                    data: EdgeData::None,
+                });
+            }
+        }
+    }
+
+    for orm in &spec.orm_tables {
+        for dec in &sem.decorators {
+            if !orm
+                .table_annotation_names
+                .iter()
+                .any(|t| decorator_name_matches(&dec.name, t))
+            {
+                continue;
+            }
+            let tbl_name = dec
+                .args
+                .first()
+                .and_then(|a| {
+                    a.string_value.as_deref().or_else(|| {
+                        a.raw
+                            .split_once('=')
+                            .map(|(_, v)| v.trim().trim_matches(['"', '\'']))
+                    })
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or(dec.target_name.as_str());
+            let tid = ids::table_id(None, tbl_name);
+            let idx = push_l4_node(
+                l4,
+                GraphNode::new(tid, tbl_name, NodeData::Table(TableProps::default()))
+                    .with_file_path(ctx.rel_path),
+            );
+            l4.edges.push(Layer4Edge {
+                from: SnapshotNodeRef::Layer3(dec.target),
+                to: SnapshotNodeRef::Layer4(idx),
+                kind: RelationshipKind::UsesDb,
+                data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
+                    via: Some(dec.name.clone()),
+                    provider: None,
+                }),
+            });
+        }
+    }
+
+    for broker in &spec.messaging_brokers {
+        for dec in &sem.decorators {
+            if broker
+                .listener_annotation_names
+                .iter()
+                .any(|l| decorator_name_matches(&dec.name, l))
+                && let Some(chan) = dec.args.first().and_then(|a| a.string_value.as_deref())
+            {
+                let tid = ids::topic_id(chan);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        tid,
+                        chan,
+                        NodeData::Topic(TopicProps {
+                            channel: Some(chan.to_owned()),
+                            broker: None,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer3(dec.target),
+                    to: SnapshotNodeRef::Layer4(idx),
+                    kind: RelationshipKind::SubscribesTo,
+                    data: EdgeData::None,
+                });
+            }
+        }
+        for call in &sem.calls {
+            let arg_idx = broker.topic_arg_index.unwrap_or(0);
+            let is_pub = broker
+                .publish_method_names
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&call.method))
+                && (broker.publish_receiver_substrings.is_empty()
+                    || broker.publish_receiver_substrings.iter().any(|sub| {
+                        call.receiver
+                            .to_ascii_lowercase()
+                            .contains(&sub.to_ascii_lowercase())
+                    }));
+            let is_sub = broker
+                .subscribe_method_names
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(&call.method));
+            if (is_pub || is_sub)
+                && let Some(chan) = call.args.get(arg_idx).and_then(|a| a.string_value.as_deref())
+            {
+                let tid = ids::topic_id(chan);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        tid,
+                        chan,
+                        NodeData::Topic(TopicProps {
+                            channel: Some(chan.to_owned()),
+                            broker: None,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer3(call.enclosing),
+                    to: SnapshotNodeRef::Layer4(idx),
+                    kind: if is_pub {
+                        RelationshipKind::PublishesTo
+                    } else {
+                        RelationshipKind::SubscribesTo
+                    },
+                    data: EdgeData::None,
+                });
+            }
+        }
+    }
+
+    for sink in &spec.annotation_sinks {
+        let rel = RelationshipKind::from_label(&sink.target_relation)
+            .unwrap_or(RelationshipKind::Calls);
+        for dec in &sem.decorators {
+            if sink
+                .annotation_names
+                .iter()
+                .any(|a| decorator_name_matches(&dec.name, a))
+            {
+                let tgt_name = sink.target_name.as_deref().unwrap_or(&dec.name);
+                let ext_id = ids::external_service_id(ctx.project_key, tgt_name, dec.line);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        ext_id,
+                        tgt_name,
+                        NodeData::ExternalService(ExternalServiceProps {
+                            protocol: EndpointProtocol::Rest,
+                            target: tgt_name.to_owned(),
+                            http_method: None,
+                            line: dec.line,
+                            ..Default::default()
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::Layer3(dec.target),
+                    to: SnapshotNodeRef::Layer4(idx),
+                    kind: rel,
+                    data: EdgeData::None,
+                });
+            }
+        }
+    }
+}
+
+fn decorator_name_matches(actual: &str, rule: &str) -> bool {
+    let a = actual.rsplit('.').next().unwrap_or(actual);
+    let r = rule.rsplit('.').next().unwrap_or(rule);
+    a.eq_ignore_ascii_case(r)
 }
 
 #[cfg(test)]
@@ -1109,5 +1855,88 @@ mod tests {
         let p1 = reg.profile_for_language("csharp") as *const LanguageSemanticProfile;
         let p2 = reg.profile_for_language("C-Sharp") as *const LanguageSemanticProfile;
         assert_eq!(p1, p2);
+    }
+
+    #[test]
+    fn filter_placeholder_topics_remaps_edges_and_unresolved_refs() {
+        use crate::snapshot::Layer4UnresolvedRef;
+
+        let mut l4 = Layer4FilePayload::default();
+        // Index 0: placeholder Topic that will be pruned.
+        l4.nodes.push(GraphNode::new(
+            ids::topic_id("topic"),
+            "topic",
+            NodeData::Topic(TopicProps {
+                channel: Some("topic".to_owned()),
+                ..Default::default()
+            }),
+        ));
+        // Index 1: real Topic that survives -> new index 0.
+        l4.nodes.push(GraphNode::new(
+            ids::topic_id("orders.created"),
+            "orders.created",
+            NodeData::Topic(TopicProps {
+                channel: Some("orders.created".to_owned()),
+                ..Default::default()
+            }),
+        ));
+        // Index 2: ExternalService that survives -> new index 1.
+        l4.nodes.push(GraphNode::new(
+            ids::external_service_id("app", "https://api.stripe.com", 1),
+            "api.stripe.com",
+            NodeData::ExternalService(ExternalServiceProps {
+                target: "https://api.stripe.com".to_owned(),
+                ..Default::default()
+            }),
+        ));
+
+        // Edge referencing pruned node 0 must be dropped.
+        l4.edges.push(Layer4Edge {
+            from: SnapshotNodeRef::Layer3(LocalNodeIdx(0)),
+            to: SnapshotNodeRef::Layer4(0),
+            kind: RelationshipKind::Publishes,
+            data: EdgeData::None,
+        });
+        // Edges referencing surviving nodes 1 and 2 must be remapped to 0 and 1.
+        l4.edges.push(Layer4Edge {
+            from: SnapshotNodeRef::Layer3(LocalNodeIdx(0)),
+            to: SnapshotNodeRef::Layer4(1),
+            kind: RelationshipKind::Publishes,
+            data: EdgeData::None,
+        });
+        l4.edges.push(Layer4Edge {
+            from: SnapshotNodeRef::Layer4(1),
+            to: SnapshotNodeRef::Layer4(2),
+            kind: RelationshipKind::DependsOn,
+            data: EdgeData::None,
+        });
+        // UnresolvedRef from pruned node 0 dropped; from surviving node 2 remapped to 1.
+        l4.unresolved_refs.push(Layer4UnresolvedRef {
+            source: SnapshotNodeRef::Layer4(0),
+            kind: RelationshipKind::Calls,
+            target_name: "dropped".to_owned(),
+            receiver: None,
+            line: Some(1),
+        });
+        l4.unresolved_refs.push(Layer4UnresolvedRef {
+            source: SnapshotNodeRef::Layer4(2),
+            kind: RelationshipKind::Calls,
+            target_name: "charge".to_owned(),
+            receiver: None,
+            line: Some(2),
+        });
+
+        filter_placeholder_topics(&["topic".to_owned()], &mut l4);
+
+        assert_eq!(l4.nodes.len(), 2);
+        assert_eq!(l4.nodes[0].name, "orders.created");
+        assert_eq!(l4.nodes[1].name, "api.stripe.com");
+        assert_eq!(l4.edges.len(), 2);
+        assert_eq!(l4.edges[0].to, SnapshotNodeRef::Layer4(0));
+        assert_eq!(l4.edges[1].from, SnapshotNodeRef::Layer4(0));
+        assert_eq!(l4.edges[1].to, SnapshotNodeRef::Layer4(1));
+        assert_eq!(l4.unresolved_refs.len(), 1);
+        assert_eq!(l4.unresolved_refs[0].source, SnapshotNodeRef::Layer4(1));
+        assert_eq!(l4.unresolved_refs[0].target_name, "charge");
     }
 }

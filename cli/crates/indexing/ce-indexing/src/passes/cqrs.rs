@@ -68,12 +68,13 @@ impl GraphPass for CqrsPass {
 
         // 1. Class-level handlers declared via generic base types (`IRequestHandler<Cmd, Res>`,
         //    `ICommandHandler<Cmd, Res>`, `IIntegrationEventHandler<Evt>`, `IConsumer<Msg>`).
-        let hints: Vec<(NodeIdx, Vec<String>)> = ctx
+        let mut hints: Vec<(NodeIdx, Vec<String>)> = ctx
             .scratch
             .type_hints
             .iter()
             .map(|(&idx, h)| (idx, h.base_types.clone()))
             .collect();
+        hints.sort_by_key(|(idx, _)| idx.0);
         let mut handled_types: FxHashSet<NodeIdx> = FxHashSet::default();
 
         for (type_idx, bases) in &hints {
@@ -93,40 +94,76 @@ impl GraphPass for CqrsPass {
             }
             let profile = ctx.semantics.profile_for_language(lang);
             for base_raw in bases {
-                let Some((head, generic_args)) = extract_generic_args(base_raw) else {
-                    continue;
-                };
-                let short_head = clean_type_name(head);
-                if !matches_handler_base(short_head, profile.cqrs_handler_bases) {
-                    continue;
-                }
-                let Some(first_arg) = generic_args.first() else {
-                    continue;
-                };
-                let short_msg = clean_type_name(first_arg);
-                if short_msg.is_empty() || is_likely_type_param(short_msg, &declared_types) {
-                    continue;
-                }
+                if let Some((head, generic_args)) = extract_generic_args(base_raw) {
+                    let short_head = clean_type_name(head);
+                    if !matches_handler_base(short_head, profile.cqrs_handler_bases) {
+                        continue;
+                    }
+                    let Some(first_arg) = generic_args.first() else {
+                        continue;
+                    };
+                    let short_msg = clean_type_name(first_arg);
+                    if short_msg.is_empty() || is_likely_type_param(short_msg, &declared_types) {
+                        continue;
+                    }
 
-                let (role, rel) = resolve_message_role(
-                    short_head,
-                    short_msg,
-                    &declared_types,
-                    &ctx.scratch.type_hints,
-                );
-                let handler_target =
-                    find_primary_handler_method(ctx.graph, type_idx, &type_methods)
-                        .unwrap_or(type_idx);
-                emit_message_and_handler(
-                    ctx.graph,
-                    handler_target,
-                    short_msg,
-                    role,
-                    rel,
-                    declared_types.get(short_msg).copied(),
-                    &mut stats,
-                );
-                handled_types.insert(type_idx);
+                    let (role, rel) = resolve_message_role(
+                        short_head,
+                        short_msg,
+                        &declared_types,
+                        &ctx.scratch.type_hints,
+                    );
+                    let handler_target =
+                        find_primary_handler_method(ctx.graph, type_idx, &type_methods)
+                            .unwrap_or(type_idx);
+                    emit_message_and_handler(
+                        ctx.graph,
+                        handler_target,
+                        short_msg,
+                        role,
+                        rel,
+                        declared_types.get(short_msg).copied(),
+                        &mut stats,
+                    );
+                    handled_types.insert(type_idx);
+                } else {
+                    let short_head = clean_type_name(base_raw);
+                    if !matches_handler_base(short_head, profile.cqrs_handler_bases) {
+                        continue;
+                    }
+                    let primary_fn =
+                        find_primary_handler_method(ctx.graph, type_idx, &type_methods);
+                    let type_name = ctx.graph.node(type_idx).name.as_str();
+                    let msg_from_param = primary_fn
+                        .and_then(|f| fn_params_by_fn.get(&f))
+                        .and_then(|ps| extract_param_message_type(ps, &declared_types));
+                    let short_msg = msg_from_param.or_else(|| {
+                        let stripped = strip_handler_suffix(type_name)?;
+                        declared_types
+                            .contains_key(stripped)
+                            .then(|| stripped.to_owned())
+                    });
+                    if let Some(msg) = short_msg
+                        && !is_likely_type_param(&msg, &declared_types)
+                    {
+                        let (role, rel) = resolve_message_role(
+                            short_head,
+                            &msg,
+                            &declared_types,
+                            &ctx.scratch.type_hints,
+                        );
+                        emit_message_and_handler(
+                            ctx.graph,
+                            primary_fn.unwrap_or(type_idx),
+                            &msg,
+                            role,
+                            rel,
+                            declared_types.get(&msg).copied(),
+                            &mut stats,
+                        );
+                        handled_types.insert(type_idx);
+                    }
+                }
             }
         }
 
@@ -187,10 +224,61 @@ impl GraphPass for CqrsPass {
                     declared_types.get(&short_msg).copied(),
                     &mut stats,
                 );
+                handled_types.insert(type_idx);
             }
         }
 
-        // 3. Method-level CQRS handler annotations (e.g. `@CommandHandler`, `@QueryHandler`, `@EventHandler`).
+        // 2b. Convention `*Handler` classes/structs (e.g. Go `AvailableHoursHandler.Handle(ctx, AvailableHoursQuery)`)
+        //     with a standard handler method taking a CQRS message parameter.
+        let convention_types = ctx.graph.collect_kind(NodeKind::Type);
+        for type_idx in convention_types {
+            if handled_types.contains(&type_idx) {
+                continue;
+            }
+            let (skip, type_name) = match ctx.graph.data(type_idx) {
+                NodeData::Type(tp) => (
+                    tp.is_test || matches!(tp.kind, TypeKind::Interface | TypeKind::Annotation),
+                    ctx.graph.node(type_idx).name.clone(),
+                ),
+                _ => (true, String::new()),
+            };
+            if skip || strip_handler_suffix(&type_name).is_none() {
+                continue;
+            }
+            let Some(primary_fn) = find_standard_handler_method(ctx.graph, type_idx, &type_methods)
+            else {
+                continue;
+            };
+            let Some(params) = fn_params_by_fn.get(&primary_fn) else {
+                continue;
+            };
+            let Some(short_msg) = extract_param_message_type(params, &declared_types) else {
+                continue;
+            };
+            if is_likely_type_param(&short_msg, &declared_types)
+                || classify_role_from_tokens(&short_msg).is_none()
+            {
+                continue;
+            }
+            let (role, rel) = resolve_message_role(
+                &type_name,
+                &short_msg,
+                &declared_types,
+                &ctx.scratch.type_hints,
+            );
+            emit_message_and_handler(
+                ctx.graph,
+                primary_fn,
+                &short_msg,
+                role,
+                rel,
+                declared_types.get(&short_msg).copied(),
+                &mut stats,
+            );
+            handled_types.insert(type_idx);
+        }
+
+        // 3. Method-level CQRS handler annotations (e.g. `@CommandHandler`, `@QueryHandler`, `@EventHandler`, `@EventSourcingHandler`).
         let all_fns = ctx.graph.collect_kind(NodeKind::Function);
         for fn_idx in all_fns {
             let (lang, attrs) = match ctx.graph.data(fn_idx) {
@@ -199,14 +287,6 @@ impl GraphPass for CqrsPass {
                     fp.attributes.clone(),
                 ),
                 _ => continue,
-            };
-            let profile = ctx.semantics.profile_for_language(&lang);
-            let matched_attr = attrs.iter().find_map(|a| {
-                let short = clean_type_name(a);
-                matches_handler_base(short, profile.cqrs_handler_bases).then_some(short)
-            });
-            let Some(attr_short) = matched_attr else {
-                continue;
             };
             let Some(params) = fn_params_by_fn.get(&fn_idx) else {
                 continue;
@@ -217,6 +297,17 @@ impl GraphPass for CqrsPass {
             if is_likely_type_param(&short_msg, &declared_types) {
                 continue;
             }
+            let profile = ctx.semantics.profile_for_language(&lang);
+            let matched_attr = attrs.iter().find_map(|a| {
+                let short = clean_type_name(a);
+                let by_profile = matches_handler_base(short, profile.cqrs_handler_bases);
+                let by_suffix = short.ends_with("Handler")
+                    && classify_role_from_tokens(&short_msg).is_some();
+                (by_profile || by_suffix).then_some(short)
+            });
+            let Some(attr_short) = matched_attr else {
+                continue;
+            };
             let (role, rel) = resolve_message_role(
                 attr_short,
                 &short_msg,
@@ -266,10 +357,17 @@ impl GraphPass for CqrsPass {
                     Some((h, g)) => (h.trim(), Some(g)),
                     None => (cs.callee_name.trim(), None),
                 };
-                if !profile
-                    .cqrs_publish_methods
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(callee_base))
+                let callee_leaf = callee_base.rsplit(['.', ':']).next().unwrap_or(callee_base).trim();
+                let is_bus_execute = callee_leaf.eq_ignore_ascii_case("execute")
+                    && cs.receiver.as_deref().is_some_and(|r| {
+                        let low = r.to_ascii_lowercase();
+                        low.contains("bus") || low.contains("mediator") || low.contains("dispatcher")
+                    });
+                if !is_bus_execute
+                    && !profile
+                        .cqrs_publish_methods
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case(callee_leaf))
                 {
                     continue;
                 }
@@ -285,13 +383,13 @@ impl GraphPass for CqrsPass {
                     }
                 }
 
-                if !matched_any
-                    && let Some((_, msg_idx)) = known_msgs
-                        .iter()
-                        .find(|(mname, _)| contains_word(&cs.raw_expr, mname))
-                {
-                    pub_edges.push((cs.caller, *msg_idx));
-                    matched_any = true;
+                if !matched_any {
+                    for (mname, msg_idx) in &known_msgs {
+                        if contains_word(&cs.raw_expr, mname) {
+                            pub_edges.push((cs.caller, *msg_idx));
+                            matched_any = true;
+                        }
+                    }
                 }
 
                 if !matched_any && cs.arg_index == 0 {
@@ -329,10 +427,38 @@ impl GraphPass for CqrsPass {
                 }
             }
 
+            let mut dispatched_calls: Vec<(NodeIdx, NodeIdx)> = Vec::new();
             for (caller, msg_idx) in pub_edges {
                 if ctx
                     .graph
                     .add_edge(caller, msg_idx, RelationshipKind::PublishesTo, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                let is_sync_dispatch = matches!(
+                    ctx.graph.data(msg_idx),
+                    NodeData::Message(mp)
+                        if matches!(
+                            mp.role,
+                            Some(CqrsMessageRole::Command | CqrsMessageRole::Query)
+                        )
+                );
+                if is_sync_dispatch {
+                    for me in ctx.graph.out_edges(msg_idx) {
+                        if me.kind == RelationshipKind::Triggers
+                            && ctx.graph.node(me.to).kind() == NodeKind::Function
+                            && me.to != caller
+                        {
+                            dispatched_calls.push((caller, me.to));
+                        }
+                    }
+                }
+            }
+            for (caller, handler_fn) in dispatched_calls {
+                if ctx
+                    .graph
+                    .add_edge(caller, handler_fn, RelationshipKind::Calls, EdgeData::None)
                     .is_some()
                 {
                     stats.edges_added += 1;
@@ -358,16 +484,43 @@ fn emit_message_and_handler(
     msg_type_idx: Option<NodeIdx>,
     stats: &mut PassStats,
 ) {
-    let (msg_idx, inserted) = graph.add_node_or_get(GraphNode::new(
+    let owner_src = msg_type_idx.unwrap_or(handler_target);
+    let src_file = graph.owner_file(owner_src).or_else(|| graph.owner_file(handler_target));
+    let src_proj = graph
+        .owner_project(owner_src)
+        .or_else(|| graph.owner_project(handler_target));
+    let src_fp = graph
+        .node(owner_src)
+        .file_path
+        .clone()
+        .or_else(|| graph.node(handler_target).file_path.clone());
+    let mut mnode = GraphNode::new(
         ids::message_id(short_msg),
         short_msg,
         NodeData::Message(MessageProps {
             role: Some(role),
             type_name: Some(short_msg.to_owned()),
         }),
-    ));
+    );
+    mnode.file_path = src_fp;
+    let (msg_idx, inserted) = graph.add_node_or_get(mnode);
     if inserted {
+        graph.set_owner(msg_idx, src_file, src_proj, 0);
         stats.nodes_added += 1;
+    }
+    if let Some(ss) = graph.get_by_id(ids::SEMANTIC_STRUCT_ID)
+        && graph
+            .add_edge(ss, msg_idx, RelationshipKind::Contains, EdgeData::None)
+            .is_some()
+    {
+        stats.edges_added += 1;
+    }
+    if let Some(fidx) = src_file
+        && graph
+            .add_edge(msg_idx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+            .is_some()
+    {
+        stats.edges_added += 1;
     }
     if graph.add_edge(handler_target, msg_idx, rel, EdgeData::None).is_some() {
         stats.edges_added += 1;
@@ -492,10 +645,10 @@ fn extract_generic_args(raw: &str) -> Option<(&str, Vec<&str>)> {
 fn clean_type_name(raw: &str) -> &str {
     let trimmed = raw
         .trim()
-        .trim_start_matches(['*', '&'])
+        .trim_start_matches(['*', '&', '@'])
         .trim_end_matches('?')
         .trim();
-    let without_gen = match trimmed.find('<') {
+    let without_gen = match trimmed.find(['<', '(']) {
         Some(lt) => trimmed[..lt].trim(),
         None => trimmed,
     };
@@ -527,6 +680,24 @@ fn is_likely_type_param(name: &str, declared_types: &FxHashMap<String, NodeIdx>)
 fn strip_handler_suffix(name: &str) -> Option<&str> {
     let stem = name.strip_suffix("Handler")?;
     (!stem.is_empty()).then_some(stem)
+}
+
+fn find_standard_handler_method(
+    graph: &WorkGraph,
+    type_idx: NodeIdx,
+    type_methods: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
+) -> Option<NodeIdx> {
+    let methods = type_methods.get(&type_idx)?;
+    for &m in methods {
+        let name = graph.node(m).name.as_str();
+        let short = name.rsplit('.').next().unwrap_or(name);
+        let low = short.to_ascii_lowercase();
+        let stem = low.strip_suffix("async").unwrap_or(&low);
+        if matches!(stem, "handle" | "execute" | "consume" | "__invoke") {
+            return Some(m);
+        }
+    }
+    None
 }
 
 fn find_primary_handler_method(
@@ -586,12 +757,14 @@ fn extract_param_message_type(
     None
 }
 
+type FnParamEntry = (u16, String, Option<String>);
+
 fn resolve_arg_type<'a>(
     graph: &WorkGraph,
     caller: NodeIdx,
     ident: &str,
     tail: &str,
-    fn_params: &'a FxHashMap<NodeIdx, Vec<(u16, String, Option<String>)>>,
+    fn_params: &'a FxHashMap<NodeIdx, Vec<FnParamEntry>>,
     var_bindings: &'a FxHashMap<(NodeIdx, String), String>,
     fn_owner_type: &FxHashMap<NodeIdx, NodeIdx>,
 ) -> Option<&'a str> {

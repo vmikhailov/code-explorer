@@ -58,19 +58,48 @@ impl GraphPass for CachesPass {
             })
             .collect();
 
+        let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
         for (src, cache_name, rel) in hits {
-            if !ctx.graph.is_alive(src) {
+            if !ctx.graph.is_alive(src) || ctx.graph.node(src).kind() != ce_ontology::NodeKind::Function {
                 continue;
             }
-            let (cidx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
+            let src_file = ctx.graph.owner_file(src);
+            let src_proj = ctx.graph.owner_project(src);
+            let mut cnode = GraphNode::new(
                 ids::cache_id(&cache_name),
                 cache_name,
                 NodeData::Cache(CacheProps::default()),
-            ));
+            );
+            cnode.file_path = ctx.graph.node(src).file_path.clone();
+            let (cidx, inserted) = ctx.graph.add_node_or_get(cnode);
             if inserted {
+                ctx.graph.set_owner(cidx, src_file, src_proj, 0);
                 stats.nodes_added += 1;
             }
+            if let Some(ss) = sem_struct
+                && ctx
+                    .graph
+                    .add_edge(ss, cidx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(fidx) = src_file
+                && ctx
+                    .graph
+                    .add_edge(cidx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
             if ctx.graph.add_edge(src, cidx, rel, EdgeData::None).is_some() {
+                stats.edges_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(cidx, src, RelationshipKind::AccessedBy, EdgeData::None)
+                .is_some()
+            {
                 stats.edges_added += 1;
             }
         }

@@ -71,7 +71,7 @@ fn rust_2024_layout_has_no_mod_rs_and_no_forbidden_io() {
         );
         let rel = file
             .strip_prefix(&src_dir)
-            .unwrap()
+            .expect("strip src_dir prefix")
             .to_string_lossy()
             .replace('\\', "/");
         if !io_allowed.contains(&rel.as_str()) {

@@ -4,7 +4,7 @@
 //! inside `ce_ontology::NodeData`. Dropping `AnalysisScratch` before Phase 6 guarantees zero
 //! scratch keys can leak into SQLite `nodes.properties` without any `retain(...)` blacklist.
 
-use ce_ontology::{CallLiteralRole, ParameterNature, RelationshipKind};
+use ce_ontology::{CallEdgeProps, CallLiteralRole, ParameterNature, RelationshipKind};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -121,4 +121,5 @@ pub struct AnalysisScratch {
     pub file_db_hints: FxHashMap<NodeIdx, FileDbHints>,
     pub type_hints: FxHashMap<NodeIdx, TypeScratchHints>,
     pub fn_hints: FxHashMap<NodeIdx, FunctionScratchHints>,
+    pub call_site_props: FxHashMap<(NodeIdx, Option<u32>, Option<u32>, String), CallEdgeProps>,
 }

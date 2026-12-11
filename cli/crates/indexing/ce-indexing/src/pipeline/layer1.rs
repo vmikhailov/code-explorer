@@ -119,6 +119,7 @@ pub fn build_layer1_topology(
                     is_test: ce_parser_sdk::is_test_file_path(&df.rel_path),
                     namespace: None,
                     project_name: None,
+                    directive: None,
                 }),
             )
             .with_path(df.rel_path.clone())

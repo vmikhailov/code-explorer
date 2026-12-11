@@ -5,7 +5,7 @@
 //! template interpolation (`${CONST}` / `{CONST}`), and route prefix resolution
 //! while remaining strictly language-agnostic.
 
-use ce_ontology::{NodeData, NodeKind, TargetRefKind};
+use ce_ontology::{MemberKind, NodeData, NodeKind, TargetRefKind};
 use rustc_hash::FxHashMap;
 
 use crate::graph::NodeIdx;
@@ -21,11 +21,10 @@ impl GraphPass for ConstantsPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        if ctx.scratch.const_tables.is_empty() && ctx.scratch.config_kv.is_empty() {
+        let lookup = ConstLookup::build(ctx);
+        if lookup.is_empty() {
             return stats;
         }
-
-        let lookup = ConstLookup::build(ctx);
 
         // 1. Fold unresolved `call_slices` and interpolated literals in `call_slices`.
         let mut resolved_updates: Vec<(usize, String)> = Vec::new();
@@ -114,7 +113,7 @@ impl GraphPass for ConstantsPass {
                     } else if !r.starts_with('/') {
                         lookup.resolve_ident(owner_file, r, true)
                     } else {
-                        None
+                        lookup.fold_route_segments(owner_file, r)
                     };
                     folded.and_then(|raw_route| {
                         let mut route = normalize_route("", &raw_route);
@@ -169,19 +168,30 @@ impl GraphPass for ConstantsPass {
                 _ => continue,
             };
             let folded = match target_kind {
-                TargetRefKind::Concrete | TargetRefKind::RelativeRoute => continue,
-                TargetRefKind::SymbolExpr => lookup
-                    .resolve_ident(owner_file, &raw_ch, true)
-                    .or_else(|| {
-                        let tail = raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
-                        let snake = camel_to_upper_snake(tail);
-                        if snake != tail {
-                            lookup.resolve_ident(owner_file, &snake, true)
-                        } else {
-                            None
-                        }
-                    })
-                    .filter(|v| is_plausible_folded_target(v, &raw_ch)),
+                TargetRefKind::RelativeRoute => continue,
+                TargetRefKind::Concrete => {
+                    if raw_ch.starts_with('{') && raw_ch.ends_with('}') {
+                        lookup
+                            .fold_template(owner_file, &raw_ch, true, true)
+                            .filter(|v| is_plausible_folded_target(v, &raw_ch))
+                    } else {
+                        continue;
+                    }
+                }
+                TargetRefKind::SymbolExpr => {
+                    let val = if raw_ch.contains('{') {
+                        lookup.fold_template(owner_file, &raw_ch, true, true)
+                    } else {
+                        lookup.resolve_ident(owner_file, &raw_ch, true).or_else(|| {
+                            let tail = raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
+                            let snake = camel_to_upper_snake(tail);
+                            (snake != tail)
+                                .then(|| lookup.resolve_ident(owner_file, &snake, true))
+                                .flatten()
+                        })
+                    };
+                    val.filter(|v| is_plausible_folded_target(v, &raw_ch))
+                }
                 TargetRefKind::TemplateExpr => {
                     let val = if raw_ch.contains('{') {
                         lookup.fold_template(owner_file, &raw_ch, true, true)
@@ -213,6 +223,46 @@ impl GraphPass for ConstantsPass {
             }
         }
 
+        // 5. Fold constant/enum/template table & schema names on `Table` nodes.
+        let table_nodes = ctx.graph.collect_kind(NodeKind::Table);
+        for idx in table_nodes {
+            let owner_file = ctx.graph.owner_file(idx);
+            let cur_name = ctx.graph.node(idx).name.clone();
+            let cur_schema = match ctx.graph.data(idx) {
+                NodeData::Table(tp) => tp.schema.clone(),
+                _ => None,
+            };
+            let new_name = lookup
+                .fold_table_expr(owner_file, &cur_name)
+                .filter(|v| is_plausible_folded_target(v, &cur_name));
+            let new_schema = cur_schema.as_deref().and_then(|s| {
+                lookup
+                    .fold_table_expr(owner_file, s)
+                    .filter(|v| is_plausible_folded_target(v, s))
+            });
+            if new_schema.is_some()
+                && let NodeData::Table(tp) = ctx.graph.data_mut(idx)
+            {
+                tp.schema = new_schema;
+                stats.refs_resolved += 1;
+            }
+            if let Some(val) = new_name {
+                let final_schema = match ctx.graph.data(idx) {
+                    NodeData::Table(tp) => tp.schema.as_deref(),
+                    _ => None,
+                };
+                let new_id = ids::table_id(final_schema, &val);
+                ctx.graph.node_mut(idx).name = val;
+                if !ctx.graph.rename_node_id(idx, new_id.clone())
+                    && let Some(canonical) = ctx.graph.get_by_id(&new_id)
+                    && ctx.graph.merge_and_tombstone(idx, canonical)
+                {
+                    stats.nodes_pruned += 1;
+                }
+                stats.refs_resolved += 1;
+            }
+        }
+
         stats
     }
 }
@@ -225,51 +275,230 @@ struct ConstLookup {
 }
 
 impl ConstLookup {
+    fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.global.is_empty() && self.config_full.is_empty()
+    }
+
+    fn record_global(global: &mut FxHashMap<String, Option<String>>, key: &str, val: &str) {
+        if key.is_empty() {
+            return;
+        }
+        match global.get_mut(key) {
+            None => {
+                global.insert(key.to_owned(), Some(val.to_owned()));
+            }
+            Some(slot) if slot.as_deref() != Some(val) => {
+                *slot = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn record_with_dot_suffixes(
+        local: &mut FxHashMap<(NodeIdx, String), String>,
+        global: &mut FxHashMap<String, Option<String>>,
+        fidx: Option<NodeIdx>,
+        key: &str,
+        val: &str,
+        is_exported: bool,
+    ) {
+        let mut cur = key;
+        loop {
+            if let Some(f) = fidx {
+                local.entry((f, cur.to_owned())).or_insert_with(|| val.to_owned());
+            }
+            if is_exported {
+                Self::record_global(global, cur, val);
+            }
+            match cur.split_once('.') {
+                Some((_, rest)) if !rest.is_empty() => cur = rest,
+                _ => break,
+            }
+        }
+    }
+
     fn build(ctx: &PassContext<'_>) -> Self {
         let mut local: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
         let mut global: FxHashMap<String, Option<String>> = FxHashMap::default();
 
         for (&fidx, entries) in &ctx.scratch.const_tables {
             for e in entries {
-                local.insert((fidx, e.name.clone()), e.value.clone());
-                if !e.is_exported {
+                let tv = e.value.trim();
+                if ingest_destructured_binding(&mut local, fidx, &e.name, tv) {
                     continue;
                 }
-                match global.get_mut(&e.name) {
-                    None => {
-                        global.insert(e.name.clone(), Some(e.value.clone()));
-                    }
-                    Some(slot) if slot.as_deref() != Some(e.value.as_str()) => {
-                        *slot = None;
-                    }
-                    _ => {}
+                if tv.starts_with('{')
+                    && ingest_object_preview(&mut local, &mut global, Some(fidx), &e.name, tv)
+                {
+                    continue;
                 }
+                local.insert((fidx, e.name.clone()), e.value.clone());
+                if e.is_exported {
+                    Self::record_global(&mut global, &e.name, &e.value);
+                }
+                if let Some((_, rest)) = e.name.split_once('.') {
+                    Self::record_with_dot_suffixes(
+                        &mut local,
+                        &mut global,
+                        Some(fidx),
+                        rest,
+                        &e.value,
+                        e.is_exported,
+                    );
+                }
+            }
+        }
+
+        for vb in &ctx.scratch.var_bindings {
+            let trimmed = vb.type_name.trim();
+            if trimmed.is_empty() || vb.var_name.trim().is_empty() {
+                continue;
+            }
+            if matches!(ctx.graph.node(vb.scope).kind(), NodeKind::Type)
+                || trimmed.starts_with('*')
+                || trimmed.starts_with('&')
+                || trimmed.contains(['<', '>', '[', ']'])
+            {
+                continue;
+            }
+            if let Some(fidx) = ctx.graph.owner_file(vb.scope).or_else(|| {
+                (ctx.graph.node(vb.scope).kind() == NodeKind::File).then_some(vb.scope)
+            }) {
+                if ingest_destructured_binding(&mut local, fidx, &vb.var_name, trimmed) {
+                    continue;
+                }
+                let unquoted = unquote_expr(trimmed);
+                let is_value_expr = !is_non_constant_expr(trimmed)
+                    && (trimmed.starts_with('{')
+                        || trimmed.contains('.')
+                        || trimmed.contains('+')
+                        || trimmed.contains("://"));
+                if unquoted.is_some()
+                    || is_value_expr
+                    || extract_config_key_arg(trimmed).is_some()
+                {
+                    let val = unquoted.unwrap_or_else(|| trimmed.to_owned());
+                    local
+                        .entry((fidx, vb.var_name.clone()))
+                        .or_insert(val);
+                }
+            }
+        }
+
+        // Ingest enum members & constant/readonly fields from Member nodes (`initializer_preview`).
+        for midx in ctx.graph.collect_kind(NodeKind::Member) {
+            let (m_kind, is_const_like, preview) = match ctx.graph.data(midx) {
+                NodeData::Member(mp) => (
+                    mp.kind,
+                    mp.is_constant
+                        || mp.is_readonly
+                        || mp.is_static
+                        || matches!(mp.kind, MemberKind::Constant | MemberKind::EnumMember),
+                    mp.initializer_preview.clone(),
+                ),
+                _ => continue,
+            };
+            if !is_const_like {
+                continue;
+            }
+            let Some(raw_init) = preview else {
+                continue;
+            };
+            let trimmed_init = raw_init
+                .trim()
+                .strip_prefix("=>")
+                .map(str::trim)
+                .unwrap_or(raw_init.trim());
+            if trimmed_init.is_empty() {
+                continue;
+            }
+            let owner_file = ctx.graph.owner_file(midx);
+            let m_name = ctx.graph.node(midx).name.clone();
+            let type_name = ctx
+                .graph
+                .in_edges(midx)
+                .find(|e| ctx.graph.node(e.from).kind() == NodeKind::Type)
+                .map(|e| ctx.graph.node(e.from).name.clone());
+            let _ = m_kind;
+            let unquoted = unquote_expr(trimmed_init);
+            if unquoted.is_none()
+                && trimmed_init.starts_with('{')
+                && ingest_object_preview(
+                    &mut local,
+                    &mut global,
+                    owner_file,
+                    &m_name,
+                    trimmed_init,
+                )
+            {
+                continue;
+            }
+            if unquoted.is_none()
+                && is_non_constant_expr(trimmed_init)
+                && extract_config_key_arg(trimmed_init).is_none()
+            {
+                continue;
+            }
+            let val = unquoted.unwrap_or_else(|| trimmed_init.to_owned());
+            if val.is_empty() {
+                continue;
+            }
+            if let Some(ref tname) = type_name {
+                let qual = format!("{tname}.{m_name}");
+                Self::record_with_dot_suffixes(&mut local, &mut global, owner_file, &qual, &val, true);
+            } else {
+                Self::record_with_dot_suffixes(&mut local, &mut global, owner_file, &m_name, &val, true);
             }
         }
 
         let mut config_full: FxHashMap<String, String> = FxHashMap::default();
         let mut config_tail: FxHashMap<String, Option<String>> = FxHashMap::default();
-        for entries in ctx.scratch.config_kv.values() {
+        let insert_tail = |map: &mut FxHashMap<String, Option<String>>, key: &str, val: &str| {
+            if key.is_empty() {
+                return;
+            }
+            match map.get_mut(key) {
+                None => {
+                    map.insert(key.to_owned(), Some(val.to_owned()));
+                }
+                Some(slot) if slot.as_deref() != Some(val) => {
+                    *slot = None;
+                }
+                _ => {}
+            }
+        };
+        let mut cfg_files: Vec<NodeIdx> = ctx.scratch.config_kv.keys().copied().collect();
+        cfg_files.sort_by_key(|n| n.0);
+        for fidx in cfg_files {
+            let Some(entries) = ctx.scratch.config_kv.get(&fidx) else {
+                continue;
+            };
             for e in entries {
                 let low = e.key.to_ascii_lowercase();
                 config_full
                     .entry(low.clone())
                     .or_insert_with(|| e.value.clone());
-                let dotted = low.replace(':', ".");
+                let dotted = low.replace("__", ".").replace(':', ".");
                 config_full
-                    .entry(dotted)
+                    .entry(dotted.clone())
                     .or_insert_with(|| e.value.clone());
-                if let Some(tail) = low.rsplit(['.', ':']).next()
-                    && !tail.is_empty()
-                {
-                    match config_tail.get_mut(tail) {
-                        None => {
-                            config_tail.insert(tail.to_owned(), Some(e.value.clone()));
-                        }
-                        Some(slot) if slot.as_deref() != Some(e.value.as_str()) => {
-                            *slot = None;
-                        }
-                        _ => {}
+                let dotted_compact = dotted.replace('_', "");
+                if dotted_compact != dotted {
+                    config_full
+                        .entry(dotted_compact.clone())
+                        .or_insert_with(|| e.value.clone());
+                }
+                let snake = dotted_compact.replace('.', "_");
+                if snake != low && snake != dotted {
+                    config_full
+                        .entry(snake)
+                        .or_insert_with(|| e.value.clone());
+                }
+                if let Some(tail) = dotted.rsplit('.').next() {
+                    insert_tail(&mut config_tail, tail, &e.value);
+                    let tail_compact = tail.replace('_', "");
+                    if tail_compact != tail {
+                        insert_tail(&mut config_tail, &tail_compact, &e.value);
                     }
                 }
             }
@@ -282,23 +511,127 @@ impl ConstLookup {
             config_tail,
         };
 
-        // One-pass self-folding for config entries that reference other config/global keys.
-        let cfg_updates: Vec<(String, String)> = lookup
-            .config_full
-            .iter()
-            .filter_map(|(k, v)| {
-                v.contains('{')
-                    .then(|| lookup.fold_template(None, v, true, true))
-                    .flatten()
-                    .filter(|nv| nv != v)
-                    .map(|nv| (k.clone(), nv))
-            })
-            .collect();
-        for (k, v) in cfg_updates {
-            lookup.config_full.insert(k, v);
+        // Multi-hop fixed-point folding across local constants, exported constants, and config keys.
+        for _ in 0..6 {
+            let mut changed = false;
+
+            let local_updates: Vec<((NodeIdx, String), String)> = lookup
+                .local
+                .iter()
+                .filter_map(|((fidx, name), val)| {
+                    lookup
+                        .fold_chained_value(Some(*fidx), name, val)
+                        .filter(|nv| nv != val)
+                        .map(|nv| ((*fidx, name.clone()), nv))
+                })
+                .collect();
+            for (k, v) in local_updates {
+                lookup.local.insert(k, v);
+                changed = true;
+            }
+
+            let global_updates: Vec<(String, String)> = lookup
+                .global
+                .iter()
+                .filter_map(|(name, opt_val)| {
+                    let val = opt_val.as_deref()?;
+                    lookup
+                        .fold_chained_value(None, name, val)
+                        .filter(|nv| nv != val)
+                        .map(|nv| (name.clone(), nv))
+                })
+                .collect();
+            for (k, v) in global_updates {
+                lookup.global.insert(k, Some(v));
+                changed = true;
+            }
+
+            let cfg_updates: Vec<(String, String)> = lookup
+                .config_full
+                .iter()
+                .filter_map(|(k, v)| {
+                    v.contains('{')
+                        .then(|| lookup.fold_template(None, v, true, true))
+                        .flatten()
+                        .filter(|nv| nv != v)
+                        .map(|nv| (k.clone(), nv))
+                })
+                .collect();
+            for (k, v) in cfg_updates {
+                lookup.config_full.insert(k, v);
+                changed = true;
+            }
+
+            if !changed {
+                break;
+            }
         }
 
         lookup
+    }
+
+    fn fold_chained_value(&self, owner_file: Option<NodeIdx>, key: &str, val: &str) -> Option<String> {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.contains('+')
+            && let Some(c) = self.fold_concat(owner_file, trimmed)
+        {
+            return Some(c);
+        }
+        if trimmed.contains('{')
+            && let Some(t) = self.fold_template(owner_file, trimmed, true, true)
+        {
+            return Some(t);
+        }
+        if is_ident_expr(trimmed) && trimmed != key {
+            return self.resolve_ident(owner_file, trimmed, true).or_else(|| {
+                let leaf = key.rsplit(['.', ':']).next().unwrap_or(key).trim();
+                let nested = format!("{trimmed}.{leaf}");
+                self.resolve_ident(owner_file, &nested, true)
+            });
+        }
+        None
+    }
+
+    fn fold_table_expr(&self, owner_file: Option<NodeIdx>, raw: &str) -> Option<String> {
+        let t = raw.trim();
+        if t.contains('+') {
+            self.fold_concat(owner_file, t)
+        } else if t.contains('{') {
+            self.fold_template(owner_file, t, false, false)
+        } else {
+            self.resolve_ident(owner_file, t, false)
+        }
+    }
+
+    fn fold_route_segments(&self, owner_file: Option<NodeIdx>, route: &str) -> Option<String> {
+        let mut changed = false;
+        let mut out_segs: Vec<String> = Vec::new();
+        for seg in route.trim().split('/') {
+            if seg.is_empty()
+                || seg.starts_with('{')
+                || seg.starts_with(':')
+                || seg == "*"
+            {
+                out_segs.push(seg.to_owned());
+                continue;
+            }
+            if is_ident_expr(seg)
+                && let Some(resolved) = self.resolve_ident(owner_file, seg, false)
+                && is_plausible_folded_target(&resolved, seg)
+                && !is_non_constant_expr(&resolved)
+                && !resolved.contains(['*', '&', '<', '>', '[', ']', ' ', '"', '\''])
+                && !resolved.contains("://")
+            {
+                out_segs.push(resolved.trim_matches('/').to_owned());
+                changed = true;
+                continue;
+            }
+            out_segs.push(seg.to_owned());
+        }
+        changed.then(|| out_segs.join("/"))
     }
 
     fn resolve_ident(
@@ -308,6 +641,12 @@ impl ConstLookup {
         allow_config: bool,
     ) -> Option<String> {
         let trimmed = raw.trim().trim_start_matches('&').trim();
+        if allow_config
+            && let Some(cfg_key) = extract_config_key_arg(trimmed)
+            && let Some(val) = self.resolve_config_key(&cfg_key)
+        {
+            return Some(val);
+        }
         if trimmed.is_empty()
             || trimmed.contains("://")
             || trimmed.starts_with('/')
@@ -319,35 +658,103 @@ impl ConstLookup {
         }
         let ident = trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim();
 
-        if let Some(f) = owner_file
-            && let Some(v) = self
-                .local
-                .get(&(f, trimmed.to_owned()))
-                .or_else(|| self.local.get(&(f, ident.to_owned())))
-        {
-            return Some(v.clone());
-        }
-        if let Some(v) = self
-            .global
-            .get(trimmed)
-            .and_then(Clone::clone)
-            .or_else(|| self.global.get(ident).and_then(Clone::clone))
-        {
-            return Some(v);
-        }
-        if allow_config {
-            let low = trimmed.to_ascii_lowercase();
-            let dotted = low.replace(':', ".");
-            if let Some(v) = self
-                .config_full
-                .get(&low)
-                .or_else(|| self.config_full.get(&dotted))
+        let mut cur = trimmed;
+        loop {
+            if let Some(f) = owner_file
+                && let Some(v) = self.local.get(&(f, cur.to_owned()))
             {
                 return Some(v.clone());
             }
-            if let Some(Some(v)) = self.config_tail.get(&ident.to_ascii_lowercase()) {
+            if let Some(Some(v)) = self.global.get(cur) {
                 return Some(v.clone());
             }
+            match cur.split_once('.') {
+                Some((_, rest)) if !rest.is_empty() => cur = rest,
+                _ => break,
+            }
+        }
+        if let Some(f) = owner_file
+            && let Some(v) = self.local.get(&(f, ident.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        if let Some(Some(v)) = self.global.get(ident) {
+            return Some(v.clone());
+        }
+        if allow_config
+            && let Some(hit) = self
+                .resolve_config_key(trimmed)
+                .or_else(|| self.resolve_config_key(ident))
+        {
+            return Some(hit);
+        }
+        self.resolve_heuristic_getter(trimmed)
+    }
+
+    fn resolve_heuristic_getter(&self, trimmed: &str) -> Option<String> {
+        let bare = trimmed
+            .strip_suffix("()")
+            .unwrap_or(trimmed)
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(trimmed)
+            .trim();
+        let stem = strip_getter_affixes(bare, trimmed.ends_with("()"))?;
+        let words = split_camel_words(stem);
+        let first_word = words.first()?;
+        let mut best: Option<(u8, &str, &str)> = None;
+        for (k, v_opt) in &self.global {
+            let Some(v) = v_opt.as_deref() else {
+                continue;
+            };
+            if !(v.contains("://") || v.starts_with('/')) {
+                continue;
+            }
+            let leaf = k.rsplit('.').next().unwrap_or(k).to_ascii_lowercase();
+            let score = if singular_plural_eq(&leaf, first_word) {
+                2
+            } else if words
+                .iter()
+                .any(|w| w.len() >= 4 && singular_plural_eq(&leaf, w))
+            {
+                1
+            } else {
+                0
+            };
+            if score > 0
+                && best
+                    .as_ref()
+                    .is_none_or(|(bs, bk, _)| score > *bs || (score == *bs && k.as_str() < *bk))
+            {
+                best = Some((score, k.as_str(), v));
+            }
+        }
+        best.map(|(_, _, v)| v.to_owned())
+    }
+
+    fn resolve_config_key(&self, key: &str) -> Option<String> {
+        let low = key.trim().to_ascii_lowercase();
+        if low.is_empty() {
+            return None;
+        }
+        let dotted = low.replace("__", ".").replace(':', ".");
+        let dotted_compact = dotted.replace('_', "");
+        if let Some(v) = self
+            .config_full
+            .get(&low)
+            .or_else(|| self.config_full.get(&dotted))
+            .or_else(|| self.config_full.get(&dotted_compact))
+        {
+            return Some(v.clone());
+        }
+        let tail = dotted.rsplit('.').next().unwrap_or(&dotted);
+        let tail_compact = tail.replace('_', "");
+        if let Some(Some(v)) = self
+            .config_tail
+            .get(tail)
+            .or_else(|| self.config_tail.get(&tail_compact))
+        {
+            return Some(v.clone());
         }
         None
     }
@@ -395,17 +802,43 @@ impl ConstLookup {
                 } else {
                     out.push_str(&lit);
                 }
-            } else if let Some(val) = self.resolve_ident(owner_file, p, true) {
+            } else {
+                let val = self.resolve_ident(owner_file, p, true)?;
                 out.push_str(&val);
                 any_const = true;
-            } else {
-                return None;
             }
         }
         (any_const && !out.is_empty()).then_some(out)
     }
 
     fn fold_template(
+        &self,
+        owner_file: Option<NodeIdx>,
+        text: &str,
+        require_all: bool,
+        allow_bare_config: bool,
+    ) -> Option<String> {
+        let mut cur = text.to_owned();
+        let mut any = false;
+        for _ in 0..3 {
+            if !cur.contains('{') {
+                break;
+            }
+            let Some(next) =
+                self.fold_template_once(owner_file, &cur, require_all, allow_bare_config)
+            else {
+                break;
+            };
+            if next == cur {
+                break;
+            }
+            cur = next;
+            any = true;
+        }
+        any.then_some(cur)
+    }
+
+    fn fold_template_once(
         &self,
         owner_file: Option<NodeIdx>,
         text: &str,
@@ -458,11 +891,208 @@ impl ConstLookup {
     }
 }
 
+fn strip_getter_affixes(bare: &str, is_call: bool) -> Option<&str> {
+    let rest = bare
+        .strip_prefix("get")
+        .or_else(|| bare.strip_prefix("fetch"))
+        .or_else(|| bare.strip_prefix("build"))?;
+    let stem = rest
+        .strip_suffix("BaseUrl")
+        .or_else(|| rest.strip_suffix("ApiUrl"))
+        .or_else(|| rest.strip_suffix("Endpoint"))
+        .or_else(|| rest.strip_suffix("Url"))
+        .or_else(|| rest.strip_suffix("Uri"))
+        .unwrap_or(rest);
+    (!stem.is_empty() && (is_call || stem != rest)).then_some(stem)
+}
+
+fn singular_plural_eq(a: &str, b: &str) -> bool {
+    a == b || a.strip_suffix('s') == Some(b) || b.strip_suffix('s') == Some(a)
+}
+
+fn split_camel_words(s: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_uppercase() && !cur.is_empty() {
+            words.push(cur.to_ascii_lowercase());
+            cur.clear();
+        }
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            words.push(cur.to_ascii_lowercase());
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur.to_ascii_lowercase());
+    }
+    words
+}
+
+fn ingest_destructured_binding(
+    local: &mut FxHashMap<(NodeIdx, String), String>,
+    fidx: NodeIdx,
+    raw_pattern: &str,
+    raw_value: &str,
+) -> bool {
+    let pat = raw_pattern.trim();
+    let Some(inner) = pat.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    let mut base = raw_value.trim();
+    if let Some(unwrapped) = base.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+        && !unwrapped.contains(':')
+        && !unwrapped.contains(' ')
+    {
+        base = unwrapped.trim();
+    }
+    if base.is_empty() {
+        return false;
+    }
+    let mut added = false;
+    for part in inner.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (prop, local_name) = match item.split_once(':') {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (item, item),
+        };
+        if !prop.is_empty() && !local_name.is_empty() {
+            let prop_clean = prop.split('=').next().unwrap_or(prop).trim();
+            let local_clean = local_name.split('=').next().unwrap_or(local_name).trim();
+            if is_ident_expr(prop_clean) && is_ident_expr(local_clean) {
+                local.insert(
+                    (fidx, local_clean.to_owned()),
+                    format!("{{{base}.{prop_clean}}}"),
+                );
+                added = true;
+            }
+        }
+    }
+    added
+}
+
+fn is_non_constant_expr(raw: &str) -> bool {
+    raw.contains('(') || raw.contains(')') || raw.contains("=>") || raw.contains('\n')
+}
+
+fn ingest_object_preview(
+    local: &mut FxHashMap<(NodeIdx, String), String>,
+    global: &mut FxHashMap<String, Option<String>>,
+    fidx: Option<NodeIdx>,
+    root_name: &str,
+    raw: &str,
+) -> bool {
+    let trimmed = raw
+        .trim()
+        .strip_suffix("as const")
+        .unwrap_or(raw.trim())
+        .trim();
+    let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    let mut stack: Vec<String> = vec![root_name.to_owned()];
+    let mut added = false;
+    let mut i = 0usize;
+    let bytes = inner.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'}' {
+            if stack.len() > 1 {
+                stack.pop();
+            }
+            i += 1;
+            continue;
+        }
+        let k_start = i;
+        while i < bytes.len() && bytes[i] != b':' && bytes[i] != b'}' {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            break;
+        }
+        let key = inner[k_start..i]
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\''));
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || key.is_empty() {
+            break;
+        }
+        if bytes[i] == b'{' {
+            stack.push(key.to_owned());
+            i += 1;
+        } else if matches!(bytes[i], b'"' | b'\'' | b'`') {
+            let q = bytes[i];
+            i += 1;
+            let v_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let val = &inner[v_start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            let full_key = format!("{}.{key}", stack.join("."));
+            ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, val, true);
+            added = true;
+        } else {
+            while i < bytes.len() && bytes[i] != b',' && bytes[i] != b'}' {
+                i += 1;
+            }
+        }
+    }
+    added
+}
+
+fn extract_config_key_arg(raw: &str) -> Option<String> {
+    let open_close = if let Some(rest) = raw.strip_suffix(')') {
+        rest.rsplit_once('(')
+    } else if let Some(rest) = raw.strip_suffix(']') {
+        rest.rsplit_once('[')
+    } else {
+        None
+    };
+    let (prefix, arg) = open_close?;
+    let arg_trimmed = arg.trim();
+    if arg_trimmed.contains(',') || prefix.contains('(') {
+        return None;
+    }
+    unquote_expr(arg_trimmed).filter(|k| !k.is_empty() && !k.contains(' '))
+}
+
+fn is_ident_expr(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+}
+
 fn is_plausible_folded_target(val: &str, original: &str) -> bool {
     let low = val.trim().to_ascii_lowercase();
     !low.is_empty()
         && val != original
-        && !matches!(low.as_str(), "true" | "false" | "null" | "undefined")
+        && !matches!(
+            low.as_str(),
+            "true" | "false" | "null" | "undefined" | "placeholder"
+        )
         && !low.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
@@ -523,10 +1153,10 @@ fn unquote_expr(raw: &str) -> Option<String> {
     if n < 2 {
         return None;
     }
-    if n >= 6 && b[..3] == [b'"', b'"', b'"'] && b[n - 3..] == [b'"', b'"', b'"'] {
+    if n >= 6 && b[..3] == *b"\"\"\"" && b[n - 3..] == *b"\"\"\"" {
         return Some(t[3..n - 3].trim_matches(|c| c == '\r' || c == '\n').to_owned());
     }
-    if n >= 5 && b[..3] == [b'r', b'#', b'"'] && b[n - 2..] == [b'"', b'#'] {
+    if n >= 5 && b[..3] == *b"r#\"" && b[n - 2..] == *b"\"#" {
         return Some(t[3..n - 2].to_owned());
     }
     if n >= 3 && b[0] == b'r' && b[1] == b'"' && b[n - 1] == b'"' {

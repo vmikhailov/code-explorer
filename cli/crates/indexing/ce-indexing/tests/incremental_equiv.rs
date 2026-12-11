@@ -38,9 +38,18 @@ fn full_pipeline_and_incremental_equivalence() {
     // Verify metadata, nested ownership, inheritance, and L5 semantic graph features.
     {
         let store = GraphStore::open_read_only(&inc_db).expect("open db");
-        assert_eq!(store.get_metadata("indexer_engine").unwrap().as_deref(), Some("v2"));
         assert_eq!(
-            store.get_metadata("ontology_schema").unwrap().as_deref(),
+            store
+                .get_metadata("indexer_engine")
+                .expect("read indexer_engine")
+                .as_deref(),
+            Some("v2")
+        );
+        assert_eq!(
+            store
+                .get_metadata("ontology_schema")
+                .expect("read ontology_schema")
+                .as_deref(),
             Some("canonical-v2")
         );
 
@@ -51,10 +60,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 "SELECT json_extract(properties, '$.project_name') FROM nodes WHERE id = 'file:Api/ClientApp/App.dts'",
                 &empty,
             )
-            .unwrap()
+            .expect("query app_proj")
             .rows[0][0]
             .as_str()
-            .unwrap()
+            .expect("app_proj str")
             .to_owned();
         assert_eq!(app_proj, "ClientApp");
 
@@ -64,10 +73,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 "SELECT json_extract(properties, '$.version') FROM nodes WHERE id = 'pkg:dotnet:newtonsoft.json'",
                 &empty,
             )
-            .unwrap()
+            .expect("query pkg_ver")
             .rows[0][0]
             .as_str()
-            .unwrap()
+            .expect("pkg_ver str")
             .to_owned();
         assert_eq!(pkg_ver, "13.0.3");
 
@@ -77,7 +86,7 @@ fn full_pipeline_and_incremental_equivalence() {
                 "SELECT id FROM nodes WHERE id = 'ep:Api:GET:/v1/orders/{id}'",
                 &empty,
             )
-            .unwrap()
+            .expect("query ep_rows")
             .rows;
         assert_eq!(ep_rows.len(), 1, "global route prefix should rename endpoint to /v1/orders/{{id}}");
 
@@ -93,10 +102,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 ),
                 &empty,
             )
-            .unwrap()
+            .expect("query bound_calls")
             .rows[0][0]
             .as_i64()
-            .unwrap();
+            .expect("bound_calls i64");
         assert_eq!(bound_calls, 1);
 
         // Runtime-family isolation: C# `GetOrder` (family 4) resolves `SaveOrder` to C# `OrderService.SaveOrder`,
@@ -112,10 +121,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 ),
                 &empty,
             )
-            .unwrap()
+            .expect("query cross_family_calls")
             .rows[0][0]
             .as_i64()
-            .unwrap();
+            .expect("cross_family_calls i64");
         assert_eq!(cross_family_calls, 0);
 
         // Domain enrichers: Message, Transaction, Cache, Policy, Job, DbSchema, Database (from JSON UAST config), PII sensitivity on Orders table.
@@ -133,10 +142,10 @@ fn full_pipeline_and_incremental_equivalence() {
                     &format!("SELECT COUNT(*) FROM nodes WHERE kind = {}", kind.id()),
                     &empty,
                 )
-                .unwrap()
+                .expect("query kind count")
                 .rows[0][0]
                 .as_i64()
-                .unwrap();
+                .expect("kind count i64");
             assert!(cnt >= 1, "expected at least one {label} node");
         }
 
@@ -145,10 +154,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
                 &empty,
             )
-            .unwrap()
+            .expect("query sensitivity")
             .rows[0][0]
             .as_str()
-            .unwrap()
+            .expect("sensitivity str")
             .to_owned();
         assert_eq!(sens, "pii");
 
@@ -158,10 +167,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 &format!("SELECT COUNT(*) FROM nodes WHERE kind = {}", NodeKind::Topic.id()),
                 &empty,
             )
-            .unwrap()
+            .expect("query topic count")
             .rows[0][0]
             .as_i64()
-            .unwrap();
+            .expect("topic count i64");
         assert_eq!(topic_cnt, 0);
     }
 
@@ -190,10 +199,10 @@ fn full_pipeline_and_incremental_equivalence() {
                 "SELECT COUNT(*) FROM nodes WHERE id = 'topic:orders.fetched'",
                 &BTreeMap::new(),
             )
-            .unwrap()
+            .expect("query topic count")
             .rows[0][0]
             .as_i64()
-            .unwrap();
+            .expect("topic count i64");
         assert_eq!(topic_cnt, 1, "L4 re-enrichment should emit Topic once package is added");
     }
 
@@ -241,16 +250,47 @@ fn full_pipeline_and_incremental_equivalence() {
     assert_eq!(inc_edges, clean_edges, "incremental edges must equal clean full scan");
 
     // Confirm upgraded sensitivity from `Email` (pii) -> `PasswordHash` (secret) propagated accurately.
-    let store = GraphStore::open_read_only(&inc_db).unwrap();
+    let store = GraphStore::open_read_only(&inc_db).expect("open inc db");
     let sens = store
         .execute_sql(
             "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
             &BTreeMap::new(),
         )
-        .unwrap()
+        .expect("query upgraded sensitivity")
         .rows[0][0]
         .as_str()
-        .unwrap()
+        .expect("upgraded sensitivity str")
         .to_owned();
     assert_eq!(sens, "secret");
+}
+
+#[test]
+fn config_fingerprint_change_invalidates_noop_fast_path() {
+    let ws = harness::TempWorkspace::new("cfg_fp");
+    harness::seed_sample_workspace(&ws);
+
+    let (parsers, semantics) = harness::build_registries();
+    let indexer = IndexerV2::new(&parsers, &semantics);
+    let db = ws.db_path("cfg_fp.db");
+
+    let s1 = indexer
+        .scan(&IndexOptions::new(&ws.root, &db).with_clear(true).with_gitignore(false))
+        .expect("initial scan");
+    assert!(!s1.was_noop_fast_path);
+
+    let s2 = indexer
+        .scan(&IndexOptions::new(&ws.root, &db).with_gitignore(false))
+        .expect("noop scan");
+    assert!(s2.was_noop_fast_path, "unchanged workspace should hit no-op fast path");
+
+    // Mutate `.ce/settings.json` without touching any source file.
+    ws.write(".ce/settings.json", r#"{ "exclude": ["**/generated/**"] }"#);
+
+    let s3 = indexer
+        .scan(&IndexOptions::new(&ws.root, &db).with_gitignore(false))
+        .expect("rescan after settings.json change");
+    assert!(
+        !s3.was_noop_fast_path,
+        "editing .ce/settings.json must invalidate the no-op fast path via config_fingerprint"
+    );
 }

@@ -1,7 +1,9 @@
 //! Stage 5.3: Global symbol resolution (`SymbolTable`) with runtime-family isolation and
 //! `var_bindings` receiver disambiguation.
 
-use ce_ontology::{CallEdgeProps, EdgeData, NodeData, NodeKind, RelationshipKind, Visibility};
+use ce_ontology::{
+    CallEdgeProps, DataAccessEdgeProps, EdgeData, NodeData, NodeKind, RelationshipKind, Visibility,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{NodeIdx, WorkGraph};
@@ -16,6 +18,12 @@ impl GraphPass for SymbolResolutionPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
+
+        // Pass 0: Attach Rust `impl Type { fn ... }` and Go `func (r *Type) ...` receiver methods
+        // to their owning `Type` via `Type -[:HAS_METHOD]-> Function` BEFORE `SymbolIndex::build`,
+        // so `fn_owner_type` and `self`/`this` method dispatch work uniformly across all languages.
+        stats.edges_added += attach_receiver_methods(ctx.graph, &ctx.scratch.fn_hints);
+
         if ctx.scratch.unresolved_refs.is_empty() {
             return stats;
         }
@@ -26,6 +34,7 @@ impl GraphPass for SymbolResolutionPass {
             &ctx.scratch.type_hints,
             &ctx.scratch.config_kv,
             &ctx.scratch.call_slices,
+            &ctx.scratch.const_tables,
         );
 
         let refs = ctx.scratch.unresolved_refs.clone();
@@ -58,43 +67,319 @@ impl GraphPass for SymbolResolutionPass {
                 }
             }
         }
+        table.expand_barrel_imports(ctx.graph);
 
         // Pass 2: resolve type, inheritance, instantiation, render, and call references.
         for uref in refs.iter().filter(|r| r.kind != RelationshipKind::DependsOn) {
             if !ctx.graph.is_alive(uref.source) {
                 continue;
             }
+            // For detached trait/interface impl blocks (`impl Trait for Struct` in Rust),
+            // resolve `uref.receiver` (`Struct`) as the true `Implements` source instead of `File`.
+            let effective_source = if uref.kind == RelationshipKind::Implements
+                && ctx.graph.node(uref.source).kind() == NodeKind::File
+                && let Some(ref recv_ty) = uref.receiver
+            {
+                match table.resolve(
+                    ctx.graph,
+                    uref.source,
+                    recv_ty,
+                    None,
+                    RelationshipKind::UsesType,
+                    uref.runtime_family,
+                ) {
+                    Some(ty_idx) => ty_idx,
+                    None => continue,
+                }
+            } else {
+                uref.source
+            };
+            // Canonical v1 `(Member)-[:ACCESSED_BY]->(Function)`: emitted when a method/operation
+            // is invoked on a receiver matching a `Member` of the caller's enclosing `Type`.
+            if uref.kind == RelationshipKind::Calls
+                && ctx.graph.node(effective_source).kind() == NodeKind::Function
+                && let Some(ref raw_recv) = uref.receiver
+                && let Some(&owner_ty) = table.fn_owner_type.get(&effective_source)
+            {
+                let stripped = raw_recv
+                    .strip_prefix("self.")
+                    .or_else(|| raw_recv.strip_prefix("this."))
+                    .unwrap_or(raw_recv);
+                let field_name = stripped.split('.').next().unwrap_or(stripped).trim();
+                if !field_name.is_empty()
+                    && let Some(&member_idx) = table
+                        .members_by_type
+                        .get(&(owner_ty, field_name.to_owned()))
+                {
+                    let access_data = EdgeData::DataAccess(DataAccessEdgeProps {
+                        operation: Some(uref.target_name.clone()),
+                        line: uref.line,
+                    });
+                    if ctx
+                        .graph
+                        .add_edge(member_idx, effective_source, RelationshipKind::AccessedBy, access_data)
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                }
+            }
             let target = table.resolve(
                 ctx.graph,
-                uref.source,
+                effective_source,
                 &uref.target_name,
                 uref.receiver.as_deref(),
                 uref.kind,
                 uref.runtime_family,
             );
             if let Some(target_idx) = target {
-                if target_idx == uref.source {
+                if target_idx == effective_source {
                     continue;
                 }
-                let data = if matches!(uref.kind, RelationshipKind::Calls | RelationshipKind::Instantiates)
-                    && (uref.line.is_some() || uref.col.is_some())
-                {
-                    EdgeData::Call(CallEdgeProps {
-                        line: uref.line,
-                        col: uref.col,
-                        is_dynamic: false,
-                    })
+                let data = if matches!(uref.kind, RelationshipKind::Calls | RelationshipKind::Instantiates) {
+                    if let Some(props) = ctx
+                        .scratch
+                        .call_site_props
+                        .get(&(uref.source, uref.line, uref.col, uref.target_name.clone()))
+                        .or_else(|| {
+                            ctx.scratch.call_site_props.get(&(
+                                effective_source,
+                                uref.line,
+                                uref.col,
+                                uref.target_name.clone(),
+                            ))
+                        })
+                    {
+                        let mut cp = props.clone();
+                        if cp.line.is_none() {
+                            cp.line = uref.line;
+                        }
+                        if cp.col.is_none() {
+                            cp.col = uref.col;
+                        }
+                        EdgeData::Call(cp)
+                    } else if uref.line.is_some() || uref.col.is_some() {
+                        EdgeData::Call(CallEdgeProps {
+                            line: uref.line,
+                            col: uref.col,
+                            is_dynamic: false,
+                            ..Default::default()
+                        })
+                    } else {
+                        EdgeData::None
+                    }
                 } else {
                     EdgeData::None
                 };
                 stats.refs_resolved += 1;
-                if ctx.graph.add_edge(uref.source, target_idx, uref.kind, data).is_some() {
+                let (edge_from, edge_to) = if uref.kind == RelationshipKind::Declares
+                    && ctx.graph.node(effective_source).kind() == NodeKind::Type
+                    && ctx.graph.node(target_idx).kind() == NodeKind::Type
+                {
+                    (target_idx, effective_source)
+                } else {
+                    (effective_source, target_idx)
+                };
+                if ctx
+                    .graph
+                    .add_edge(edge_from, edge_to, uref.kind, data)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                // MyBatis XML `Query -[:CALLED_BY]-> DAO.method` also projects `Function -[:QUERIES_DB]-> Query`
+                // so Stage 5.6f `DatabasesPass` materializes `Function -[:READS_FROM|WRITES_TO]-> Table`.
+                if uref.kind == RelationshipKind::CalledBy
+                    && ctx.graph.node(effective_source).kind() == NodeKind::Query
+                    && ctx.graph.node(target_idx).kind() == NodeKind::Function
+                    && ctx
+                        .graph
+                        .add_edge(
+                            target_idx,
+                            effective_source,
+                            RelationshipKind::QueriesDb,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                // Canonical v1 C#/unified base-list projection: when a non-interface `Type`
+                // inherits from an `Interface`/`Trait` `Type`, also emit `Implements`.
+                if uref.kind == RelationshipKind::InheritsFrom
+                    && matches!(
+                        ctx.graph.data(effective_source),
+                        NodeData::Type(sp)
+                            if !matches!(
+                                sp.kind,
+                                ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
+                            )
+                    )
+                    && matches!(
+                        ctx.graph.data(target_idx),
+                        NodeData::Type(tp)
+                            if matches!(
+                                tp.kind,
+                                ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
+                            )
+                    )
+                    && ctx
+                        .graph
+                        .add_edge(
+                            effective_source,
+                            target_idx,
+                            RelationshipKind::Implements,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                // Canonical v1 instantiation projections:
+                // `(Function)-[:INSTANTIATES]->(Type)` also emits `(Function)-[:CALLS]->(Type)`
+                // and `(Function)-[:INSTANTIATES]->(ConstructorFunction)` when a constructor exists.
+                if uref.kind == RelationshipKind::Instantiates
+                    && ctx.graph.node(effective_source).kind() == NodeKind::Function
+                    && ctx.graph.node(target_idx).kind() == NodeKind::Type
+                {
+                    if ctx
+                        .graph
+                        .add_edge(effective_source, target_idx, RelationshipKind::Calls, EdgeData::None)
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                    if let Some(&ctor_idx) = table.ctors_by_type.get(&target_idx)
+                        && ctor_idx != effective_source
+                        && ctx
+                            .graph
+                            .add_edge(
+                                effective_source,
+                                ctor_idx,
+                                RelationshipKind::Instantiates,
+                                EdgeData::None,
+                            )
+                            .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                }
+            }
+        }
+        // Pass 3: Connect top-level `<module_init>` registration sites to file-owned `Endpoint`
+        // handler/middleware functions (`Endpoint -[:TRIGGERS]-> Function`).
+        let mut init_by_file: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        for fidx in ctx.graph.nodes_of_kind(NodeKind::Function) {
+            if ctx.graph.node(fidx).name == "<module_init>"
+                && let Some(owner_f) = ctx.graph.owner_file(fidx)
+            {
+                init_by_file.insert(owner_f, fidx);
+            }
+        }
+        if !init_by_file.is_empty() {
+            let mut mod_calls: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+            for ep_idx in ctx.graph.nodes_of_kind(NodeKind::Endpoint) {
+                let Some(ep_file) = ctx.graph.owner_file(ep_idx) else {
+                    continue;
+                };
+                let Some(&init_fn) = init_by_file.get(&ep_file) else {
+                    continue;
+                };
+                for e in ctx.graph.out_edges(ep_idx) {
+                    if e.kind == RelationshipKind::Triggers
+                        && ctx.graph.node(e.to).kind() == NodeKind::Function
+                        && e.to != init_fn
+                    {
+                        mod_calls.push((init_fn, e.to));
+                    }
+                }
+            }
+            for (init_fn, handler_fn) in mod_calls {
+                if ctx
+                    .graph
+                    .add_edge(init_fn, handler_fn, RelationshipKind::Calls, EdgeData::None)
+                    .is_some()
+                {
                     stats.edges_added += 1;
                 }
             }
         }
         stats
     }
+}
+
+/// Resolves detached receiver methods (`impl Type { fn ... }` in Rust, `func (r *Type) ...` in Go)
+/// recorded in `fn_hints` into canonical `Type -[:HAS_METHOD]-> Function` edges.
+fn attach_receiver_methods(
+    graph: &mut WorkGraph,
+    fn_hints: &FxHashMap<NodeIdx, crate::graph::scratch::FunctionScratchHints>,
+) -> usize {
+    if fn_hints.is_empty() {
+        return 0;
+    }
+    let mut types_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+    for tidx in graph.nodes_of_kind(NodeKind::Type) {
+        let name = graph.node(tidx).name.clone();
+        let clean = clean_type_name(&name).to_owned();
+        if !clean.is_empty() {
+            types_by_name.entry(clean).or_default().push(tidx);
+        }
+    }
+    if types_by_name.is_empty() {
+        return 0;
+    }
+
+    let mut to_link: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    let mut fn_hint_ids: Vec<NodeIdx> = fn_hints.keys().copied().collect();
+    fn_hint_ids.sort_by_key(|n| n.0);
+    for fn_idx in fn_hint_ids {
+        let Some(hints) = fn_hints.get(&fn_idx) else {
+            continue;
+        };
+        let Some(ref raw_recv) = hints.receiver_type else {
+            continue;
+        };
+        if !graph.is_alive(fn_idx) {
+            continue;
+        }
+        let clean = clean_type_name(raw_recv);
+        if clean.is_empty() {
+            continue;
+        }
+        let Some(cands) = types_by_name.get(clean) else {
+            continue;
+        };
+        let fn_file = graph.owner_file(fn_idx);
+        let fn_proj = graph.owner_project(fn_idx);
+        let fn_family = graph.runtime_family(fn_idx);
+        let best = cands
+            .iter()
+            .copied()
+            .filter(|&tidx| {
+                let tf = graph.runtime_family(tidx);
+                fn_family == 0 || tf == 0 || tf == fn_family
+            })
+            .max_by_key(|&tidx| {
+                let same_file = usize::from(fn_file.is_some() && graph.owner_file(tidx) == fn_file);
+                let same_proj =
+                    usize::from(fn_proj.is_some() && graph.owner_project(tidx) == fn_proj);
+                (same_file, same_proj)
+            });
+        if let Some(ty_idx) = best {
+            to_link.push((ty_idx, fn_idx));
+        }
+    }
+
+    let mut added = 0usize;
+    for (ty_idx, fn_idx) in to_link {
+        if graph
+            .add_edge(ty_idx, fn_idx, RelationshipKind::HasMethod, EdgeData::None)
+            .is_some()
+        {
+            added += 1;
+        }
+    }
+    added
 }
 
 struct SymbolIndex {
@@ -122,6 +407,23 @@ struct SymbolIndex {
     fn_owner_type: FxHashMap<NodeIdx, NodeIdx>,
     /// `nested_type_idx -> enclosing_type_idx`.
     type_owner_type: FxHashMap<NodeIdx, NodeIdx>,
+    /// `(owner_type_idx, member_name) -> Member node` for canonical `(Member)-[:ACCESSED_BY]->(Function)`.
+    members_by_type: FxHashMap<(NodeIdx, String), NodeIdx>,
+    /// `member_name -> Vec<Member>` for cross-file infra variable references (e.g. Terraform `var.*`, `local.*`).
+    members_by_name: FxHashMap<String, Vec<NodeIdx>>,
+    /// `type_idx -> constructor Function` for canonical `(Function)-[:INSTANTIATES]->(Function)`.
+    ctors_by_type: FxHashMap<NodeIdx, NodeIdx>,
+    /// `table_name -> Vec<Table>` for fallback entity/table lookups.
+    tables_by_name: FxHashMap<String, Vec<NodeIdx>>,
+    /// `type_idx -> Vec<Table>` via `PERSISTED_IN` edges (JPA/Mongo entity mapping).
+    type_persisted_tables: FxHashMap<NodeIdx, Vec<NodeIdx>>,
+    /// `(file_idx, alias) -> target_symbol` & global identifier alias map for CJS re-exports/destructuring.
+    local_aliases: FxHashMap<(NodeIdx, String), String>,
+    global_aliases: FxHashMap<String, Vec<String>>,
+    /// Sibling partial type `(type_name, var_name) -> type_name` unification map.
+    partial_var_types: FxHashMap<(String, String), String>,
+    /// Files that act as re-export barrels (`index.*`, `mod.*`, `__init__.*`, or pure re-export files).
+    barrel_files: FxHashSet<NodeIdx>,
     /// Direct Layer 2 `Project -[:DEPENDS_ON]-> Project` edges.
     direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// Transitive closure of declared Layer 2 `Project -[:DEPENDS_ON]-> Project` edges.
@@ -139,6 +441,7 @@ impl SymbolIndex {
         type_hints: &FxHashMap<NodeIdx, crate::graph::scratch::TypeScratchHints>,
         config_kv: &FxHashMap<NodeIdx, Vec<crate::graph::scratch::ConfigEntry>>,
         call_slices: &[crate::graph::scratch::CallSliceSignal],
+        const_tables: &FxHashMap<NodeIdx, Vec<crate::graph::scratch::ConstEntry>>,
     ) -> Self {
         let mut types_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut fns_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
@@ -151,10 +454,29 @@ impl SymbolIndex {
         let mut files_by_dir_index: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
         let mut type_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        let mut members_by_type: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut members_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        let mut ctors_by_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        let mut tables_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        let mut type_persisted_tables: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut barrel_files: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut files_with_fns: FxHashSet<NodeIdx> = FxHashSet::default();
 
         for tidx in graph.nodes_of_kind(NodeKind::Type) {
             let n = graph.node(tidx);
             types_by_name.entry(n.name.clone()).or_default().push(tidx);
+            if let Some((_, leaf)) = n.name.rsplit_once("::")
+                && !leaf.is_empty()
+            {
+                types_by_name.entry(leaf.to_owned()).or_default().push(tidx);
+            }
+            if let NodeData::Type(tp) = graph.data(tidx) {
+                for attr in &tp.attributes {
+                    if let Some(bean) = extract_named_bean_attr(attr) {
+                        types_by_name.entry(bean).or_default().push(tidx);
+                    }
+                }
+            }
             if let Some(hints) = type_hints.get(&tidx) {
                 for raw_base in &hints.base_types {
                     let base = clean_type_name(raw_base);
@@ -173,12 +495,32 @@ impl SymbolIndex {
             for e in graph.out_edges(tidx) {
                 if e.kind == RelationshipKind::HasMethod && graph.node(e.to).kind() == NodeKind::Function {
                     fn_owner_type.insert(e.to, tidx);
+                    if matches!(
+                        graph.data(e.to),
+                        NodeData::Function(fp) if fp.kind == ce_ontology::FunctionKind::Constructor
+                    ) {
+                        ctors_by_type.entry(tidx).or_insert(e.to);
+                    }
                     methods_by_type
                         .entry((n.name.clone(), graph.node(e.to).name.clone()))
                         .or_default()
                         .push(e.to);
-                } else if e.kind == RelationshipKind::Contains && graph.node(e.to).kind() == NodeKind::Type {
+                } else if matches!(
+                    e.kind,
+                    RelationshipKind::Declares | RelationshipKind::Contains
+                ) && graph.node(e.to).kind() == NodeKind::Type
+                {
                     type_owner_type.insert(e.to, tidx);
+                } else if e.kind == RelationshipKind::HasMember
+                    && graph.node(e.to).kind() == NodeKind::Member
+                {
+                    members_by_type
+                        .entry((tidx, graph.node(e.to).name.clone()))
+                        .or_insert(e.to);
+                } else if e.kind == RelationshipKind::PersistedIn
+                    && graph.node(e.to).kind() == NodeKind::Table
+                {
+                    type_persisted_tables.entry(tidx).or_default().push(e.to);
                 }
             }
         }
@@ -192,7 +534,12 @@ impl SymbolIndex {
             for _ in 0..4 {
                 let parent = graph
                     .in_edges(cur)
-                    .find(|e| e.kind == RelationshipKind::HasMethod)
+                    .find(|e| {
+                        matches!(
+                            e.kind,
+                            RelationshipKind::HasMethod | RelationshipKind::Declares
+                        )
+                    })
                     .map(|e| e.from);
                 let Some(p) = parent else {
                     break;
@@ -212,6 +559,19 @@ impl SymbolIndex {
         for fidx in graph.nodes_of_kind(NodeKind::Function) {
             let name = graph.node(fidx).name.clone();
             fns_by_name.entry(name).or_default().push(fidx);
+            if let Some(owner_f) = graph.owner_file(fidx) {
+                files_with_fns.insert(owner_f);
+            }
+        }
+        for tbl_idx in graph.nodes_of_kind(NodeKind::Table) {
+            let name = graph.node(tbl_idx).name.clone();
+            tables_by_name.entry(name).or_default().push(tbl_idx);
+        }
+        if graph.nodes_of_kind(NodeKind::CloudResource).next().is_some() {
+            for midx in graph.nodes_of_kind(NodeKind::Member) {
+                let name = graph.node(midx).name.clone();
+                members_by_name.entry(name).or_default().push(midx);
+            }
         }
 
         for file_idx in graph.nodes_of_kind(NodeKind::File) {
@@ -234,13 +594,85 @@ impl SymbolIndex {
                     && let Some((dir, _)) = no_ext_low.rsplit_once('/')
                 {
                     files_by_dir_index.entry(dir.to_owned()).or_default().push(file_idx);
+                    barrel_files.insert(file_idx);
+                } else if !files_with_fns.contains(&file_idx) {
+                    barrel_files.insert(file_idx);
                 }
             }
         }
 
         let mut var_types: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut partial_var_types: FxHashMap<(String, String), String> = FxHashMap::default();
         for vb in bindings {
             var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
+            if matches!(
+                graph.data(vb.scope),
+                NodeData::Function(fp) if fp.kind == ce_ontology::FunctionKind::Constructor
+            ) && let Some(&owner_ty) = fn_owner_type.get(&vb.scope)
+            {
+                var_types
+                    .entry((owner_ty, vb.var_name.clone()))
+                    .or_insert_with(|| vb.type_name.clone());
+            }
+            if matches!(
+                graph.data(vb.scope),
+                NodeData::Type(tp) if tp.is_partial
+            ) {
+                let tname = graph.node(vb.scope).name.clone();
+                partial_var_types.insert((tname, vb.var_name.clone()), vb.type_name.clone());
+            }
+        }
+
+        let mut local_aliases: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut global_aliases: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut record_alias = |fidx_opt: Option<NodeIdx>, key: &str, target: &str| {
+            let t = target.trim();
+            let tail = t.rsplit('.').next().unwrap_or(t).trim();
+            let resolved = if is_simple_symbol_ident(t) {
+                t
+            } else if t.contains('.') && is_simple_symbol_ident(tail) {
+                tail
+            } else {
+                return;
+            };
+            if resolved == key {
+                return;
+            }
+            if let Some(fidx) = fidx_opt {
+                local_aliases.insert((fidx, key.to_owned()), resolved.to_owned());
+                let short_key = key.rsplit('.').next().unwrap_or(key);
+                if short_key != key {
+                    local_aliases.insert((fidx, short_key.to_owned()), resolved.to_owned());
+                }
+            }
+            let short_key = key.rsplit('.').next().unwrap_or(key);
+            let list = global_aliases.entry(short_key.to_owned()).or_default();
+            if !list.iter().any(|x| x == resolved) {
+                list.push(resolved.to_owned());
+            }
+        };
+        let mut ct_files: Vec<NodeIdx> = const_tables.keys().copied().collect();
+        ct_files.sort_by_key(|n| n.0);
+        for fidx in ct_files {
+            let Some(entries) = const_tables.get(&fidx) else {
+                continue;
+            };
+            for e in entries {
+                record_alias(Some(fidx), &e.name, &e.value);
+            }
+        }
+        for vb in bindings {
+            let fidx_opt = graph
+                .owner_file(vb.scope)
+                .or_else(|| (graph.node(vb.scope).kind() == NodeKind::File).then_some(vb.scope));
+            record_alias(fidx_opt, &vb.var_name, &vb.type_name);
+        }
+        for midx in graph.nodes_of_kind(NodeKind::Member) {
+            if let NodeData::Member(mp) = graph.data(midx)
+                && let Some(ref prev) = mp.initializer_preview
+            {
+                record_alias(graph.owner_file(midx), &graph.node(midx).name, prev);
+            }
         }
 
         let mut direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
@@ -249,13 +681,19 @@ impl SymbolIndex {
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
             for e in graph.out_edges(pidx) {
-                if e.kind != RelationshipKind::DependsOn || e.to == pidx {
+                if !matches!(
+                    e.kind,
+                    RelationshipKind::DependsOn | RelationshipKind::Contains
+                ) || e.to == pidx
+                {
                     continue;
                 }
                 match graph.node(e.to).kind() {
                     NodeKind::Project => {
                         direct_proj_deps.entry(pidx).or_default().insert(e.to);
-                        if let Some(eco) = src_eco {
+                        if e.kind == RelationshipKind::DependsOn
+                            && let Some(eco) = src_eco
+                        {
                             strict_ecosystems.insert(eco.to_ascii_lowercase());
                         }
                     }
@@ -304,6 +742,15 @@ impl SymbolIndex {
             var_types,
             fn_owner_type,
             type_owner_type,
+            members_by_type,
+            members_by_name,
+            ctors_by_type,
+            tables_by_name,
+            type_persisted_tables,
+            local_aliases,
+            global_aliases,
+            partial_var_types,
+            barrel_files,
             direct_proj_deps,
             reachable_projects,
             friend_projects,
@@ -313,6 +760,32 @@ impl SymbolIndex {
 
     fn record_file_import(&mut self, src_file: NodeIdx, dst_file: NodeIdx) {
         self.imported_files.entry(src_file).or_default().insert(dst_file);
+    }
+
+    fn expand_barrel_imports(&mut self, graph: &WorkGraph) {
+        for _ in 0..4 {
+            let mut additions: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+            for (&src, targets) in &self.imported_files {
+                for &mid in targets {
+                    if !self.barrel_files.contains(&mid) && !is_index_stem_file(graph, mid) {
+                        continue;
+                    }
+                    if let Some(reexports) = self.imported_files.get(&mid) {
+                        for &dst in reexports {
+                            if dst != src && !targets.contains(&dst) {
+                                additions.push((src, dst));
+                            }
+                        }
+                    }
+                }
+            }
+            if additions.is_empty() {
+                break;
+            }
+            for (src, dst) in additions {
+                self.imported_files.entry(src).or_default().insert(dst);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -422,9 +895,11 @@ impl SymbolIndex {
 
         match kind {
             RelationshipKind::UsesType
+            | RelationshipKind::OfType
             | RelationshipKind::InheritsFrom
             | RelationshipKind::Implements
-            | RelationshipKind::Instantiates
+            | RelationshipKind::ImplementedBy
+            | RelationshipKind::Declares
             | RelationshipKind::Renders => {
                 let clean = clean_type_name(target_name);
                 let cands = self
@@ -433,11 +908,150 @@ impl SymbolIndex {
                     .or_else(|| self.types_by_name.get(target_name))?;
                 self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
             }
-            RelationshipKind::DependsOn => {
+            RelationshipKind::Instantiates => {
+                let clean = clean_type_name(target_name);
+                if let Some(cands) = self
+                    .types_by_name
+                    .get(clean)
+                    .or_else(|| self.types_by_name.get(target_name))
+                    && let Some(hit) =
+                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                {
+                    return Some(hit);
+                }
                 self.resolve_import_target(graph, source, target_name, src_file, src_proj, src_family)
+            }
+            RelationshipKind::Handles => {
+                let clean = clean_type_name(target_name);
+                if let Some(cands) = self
+                    .types_by_name
+                    .get(clean)
+                    .or_else(|| self.types_by_name.get(target_name))
+                    && let Some(hit) =
+                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                {
+                    return Some(hit);
+                }
+                self.fns_by_name
+                    .get(target_name)
+                    .and_then(|c| self.pick_best(graph, source, c, src_file, src_proj, src_family, false))
+            }
+            RelationshipKind::Triggers => {
+                if let Some(recv) = receiver {
+                    let short_ty = clean_type_name(recv);
+                    if !short_ty.is_empty()
+                        && let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            short_ty,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
+                    {
+                        return Some(hit);
+                    }
+                }
+                let leaf = target_name.rsplit(['.', ':']).next().unwrap_or(target_name);
+                let cands = self
+                    .fns_by_name
+                    .get(target_name)
+                    .or_else(|| self.fns_by_name.get(leaf))?;
+                let hit = self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)?;
+                if src_proj.is_some()
+                    && graph.owner_project(hit).is_some()
+                    && graph.owner_project(hit) != src_proj
+                {
+                    return None;
+                }
+                Some(hit)
+            }
+            RelationshipKind::CalledBy => {
+                if let Some(recv) = receiver {
+                    let short_ty = clean_type_name(recv);
+                    if !short_ty.is_empty()
+                        && let Some(hit) = self.lookup_method_with_hierarchy(
+                            graph,
+                            source,
+                            short_ty,
+                            target_name,
+                            false,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
+                    {
+                        return Some(hit);
+                    }
+                }
+                self.fns_by_name
+                    .get(target_name)
+                    .and_then(|c| self.pick_best(graph, source, c, src_file, src_proj, src_family, true))
+            }
+            RelationshipKind::ReadsFrom | RelationshipKind::WritesTo => {
+                let clean = clean_type_name(target_name);
+                if let Some(cands) = self
+                    .types_by_name
+                    .get(clean)
+                    .or_else(|| self.types_by_name.get(target_name))
+                    && let Some(ty_idx) =
+                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                    && let Some(tbls) = self.type_persisted_tables.get(&ty_idx)
+                    && let Some(&tbl_idx) = tbls.first()
+                {
+                    return Some(tbl_idx);
+                }
+                self.tables_by_name
+                    .get(target_name)
+                    .and_then(|c| self.pick_best(graph, source, c, src_file, src_proj, src_family, true))
+            }
+            RelationshipKind::DependsOn => {
+                if graph.node(source).kind() == NodeKind::CloudResource {
+                    let member_cands = self.members_by_name.get(target_name).or_else(|| {
+                        let stripped = target_name
+                            .strip_prefix("var.")
+                            .or_else(|| target_name.strip_prefix("local."))?;
+                        let leaf = stripped.split('.').next().unwrap_or(stripped);
+                        self.members_by_name.get(leaf)
+                    });
+                    if let Some(cands) = member_cands
+                        && let Some(hit) = self.pick_best(
+                            graph, source, cands, src_file, src_proj, src_family, false,
+                        )
+                    {
+                        return Some(hit);
+                    }
+                }
+                if let Some(hit) =
+                    self.resolve_import_target(graph, source, target_name, src_file, src_proj, src_family)
+                {
+                    return Some(hit);
+                }
+                if graph.node(source).kind() == NodeKind::Type
+                    && let Some(cands) = self.types_by_name.get(clean_type_name(target_name))
+                {
+                    return self.pick_best(
+                        graph, source, cands, src_file, src_proj, src_family, true,
+                    );
+                }
+                None
             }
             RelationshipKind::Calls => {
                 if let Some(recv) = receiver {
+                    if let Some(req_spec) = extract_require_spec(recv)
+                        && let Some(req_file) = self.resolve_import_target(
+                            graph, source, req_spec, src_file, src_proj, src_family,
+                        )
+                        && let Some(cands) = self.fns_by_name.get(target_name)
+                        && let Some(&hit) = cands
+                            .iter()
+                            .find(|&&c| graph.is_alive(c) && graph.owner_file(c) == Some(req_file))
+                    {
+                        return Some(hit);
+                    }
+
                     let clean_recv = recv
                         .strip_prefix("this.")
                         .or_else(|| recv.strip_prefix("self."))
@@ -464,20 +1078,25 @@ impl SymbolIndex {
                         }
                     }
 
-                    // Resolve receiver via function-local, enclosing-type, or file-level `var_bindings`.
-                    let bound_type = self
+                    // Resolve receiver via function-local, enclosing-type, partial-type, or file-level `var_bindings`.
+                    let owner_ty_opt = self.fn_owner_type.get(&source).copied();
+                    let bound_opt = self
                         .var_types
                         .get(&(source, clean_recv.to_owned()))
                         .or_else(|| {
-                            self.fn_owner_type
-                                .get(&source)
-                                .and_then(|&t| self.var_types.get(&(t, clean_recv.to_owned())))
+                            owner_ty_opt.and_then(|t| self.var_types.get(&(t, clean_recv.to_owned())))
+                        })
+                        .or_else(|| {
+                            owner_ty_opt.and_then(|t| {
+                                self.partial_var_types
+                                    .get(&(graph.node(t).name.clone(), clean_recv.to_owned()))
+                            })
                         })
                         .or_else(|| {
                             src_file.and_then(|f| self.var_types.get(&(f, clean_recv.to_owned())))
                         })
-                        .map(String::as_str)
-                        .unwrap_or(clean_recv);
+                        .map(String::as_str);
+                    let bound_type = bound_opt.unwrap_or(clean_recv);
 
                     let short_ty = clean_type_name(bound_type);
                     if !short_ty.is_empty()
@@ -494,6 +1113,73 @@ impl SymbolIndex {
                     {
                         return Some(hit);
                     }
+                    if graph.node(source).kind() == NodeKind::Type
+                        && let Some(hit) = self.resolve_javabean_getter(
+                            graph,
+                            source,
+                            target_name,
+                            src_file,
+                            src_proj,
+                            src_family,
+                        )
+                    {
+                        return Some(hit);
+                    }
+
+                    // Fallback for factory/call receivers (`$this->datasource('orders')->markPaidByIds`):
+                    // match quoted class hint or unique project method, or caller's `Instantiates` targets.
+                    if bound_opt.is_none() && recv.contains('(') {
+                        if let Some(hint_ty) = extract_quoted_arg(recv)
+                            && let Some(hit) = self.lookup_method_with_hierarchy(
+                                graph, source, hint_ty, target_name, false, src_file, src_proj, src_family,
+                            )
+                        {
+                            return Some(hit);
+                        }
+                        if let Some(cands) = self.fns_by_name.get(target_name) {
+                            let proj_cands: Vec<NodeIdx> = cands
+                                .iter()
+                                .copied()
+                                .filter(|&c| {
+                                    graph.is_alive(c)
+                                        && src_proj.is_some()
+                                        && graph.owner_project(c) == src_proj
+                                })
+                                .collect();
+                            if proj_cands.len() == 1 {
+                                return Some(proj_cands[0]);
+                            }
+                        }
+                    } else if bound_opt.is_none()
+                        && !recv.starts_with("this.")
+                        && !recv.starts_with("self.")
+                    {
+                        for e in graph.out_edges(source) {
+                            if e.kind == RelationshipKind::Instantiates
+                                && graph.node(e.to).kind() == NodeKind::Type
+                            {
+                                let inst_tname = &graph.node(e.to).name;
+                                if let Some(hit) = self.lookup_method_with_hierarchy(
+                                    graph, source, inst_tname, target_name, false, src_file, src_proj, src_family,
+                                ) {
+                                    return Some(hit);
+                                }
+                            }
+                        }
+                    }
+
+                    // Never strip instance/field receivers (`this.*`, `self.*`) or explicitly typed
+                    // external receivers (`HttpClient`) down to unrelated bare workspace functions.
+                    let is_explicit_field_or_bound =
+                        recv.starts_with("this.") || recv.starts_with("self.") || bound_opt.is_some();
+                    if !is_explicit_field_or_bound
+                        && let Some(cands) = self.fns_by_name.get(target_name)
+                        && let Some(hit) =
+                            self.pick_imported_only(graph, source, cands, src_file, src_proj, src_family)
+                    {
+                        return Some(hit);
+                    }
+                    return None;
                 } else if let Some(&owner_ty) = self.fn_owner_type.get(&source) {
                     // Unqualified call inside a class — check sibling or inherited method first.
                     let tname = &graph.node(owner_ty).name;
@@ -511,9 +1197,38 @@ impl SymbolIndex {
                     }
                 }
 
-                // Fallback to unambiguous, imported, or single-owner-type function match.
-                let cands = self.fns_by_name.get(target_name)?;
-                self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+                // Unqualified call: check direct name, then CJS/export alias chains, then JavaBean getters
+                // for view templates, then callable `Type` constructor invocation.
+                if let Some(cands) = self.fns_by_name.get(target_name)
+                    && let Some(hit) =
+                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+                if let Some(hit) =
+                    self.resolve_aliased_fn(graph, source, target_name, src_file, src_proj, src_family)
+                {
+                    return Some(hit);
+                }
+                if graph.node(source).kind() == NodeKind::Type
+                    && let Some(hit) =
+                        self.resolve_javabean_getter(graph, source, target_name, src_file, src_proj, src_family)
+                {
+                    return Some(hit);
+                }
+                if graph.node(source).kind() == NodeKind::Function {
+                    let clean = clean_type_name(target_name);
+                    if let Some(tcands) = self
+                        .types_by_name
+                        .get(clean)
+                        .or_else(|| self.types_by_name.get(target_name))
+                    {
+                        return self.pick_best(
+                            graph, source, tcands, src_file, src_proj, src_family, true,
+                        );
+                    }
+                }
+                None
             }
             _ => None,
         }
@@ -557,6 +1272,7 @@ impl SymbolIndex {
 
     /// Enforces production-to-test isolation, `Private` / `Protected` / `Internal` visibility,
     /// and `InternalsVisibleTo` friend-project grants.
+    #[allow(clippy::too_many_arguments)]
     fn is_symbol_visible(
         &self,
         graph: &WorkGraph,
@@ -580,7 +1296,23 @@ impl SymbolIndex {
         let same_proj = same_file || (src_proj.is_some() && cand_proj == src_proj);
 
         match vis {
-            Visibility::Public | Visibility::Unknown => true,
+            Visibility::Public => true,
+            Visibility::Unknown => {
+                // Top-level unexported functions in module-scoped languages (JS/TS = 1, Python = 2)
+                // must never leak across files unless the defining file is imported (including barrels).
+                if let NodeData::Function(fp) = graph.data(cand)
+                    && !fp.is_exported
+                    && self.owner_type_of(cand).is_none()
+                    && !same_file
+                    && matches!(graph.runtime_family(cand), 1 | 2)
+                {
+                    let is_imported = src_file
+                        .and_then(|sf| self.imported_files.get(&sf))
+                        .is_some_and(|set| cand_file.is_some_and(|cf| set.contains(&cf)));
+                    return is_imported;
+                }
+                true
+            }
             Visibility::Private => {
                 if let Some(cand_owner) = self.owner_type_of(cand) {
                     let src_owner = if graph.node(source).kind() == NodeKind::Type {
@@ -588,7 +1320,9 @@ impl SymbolIndex {
                     } else {
                         self.owner_type_of(source)
                     };
-                    if src_owner == Some(cand_owner) {
+                    if let Some(so) = src_owner
+                        && same_or_partial_type(graph, so, cand_owner)
+                    {
                         return true;
                     }
                     return same_file && src_owner.is_none();
@@ -603,7 +1337,7 @@ impl SymbolIndex {
                         self.owner_type_of(source)
                     };
                     if let Some(so) = src_owner {
-                        if so == cand_owner {
+                        if same_or_partial_type(graph, so, cand_owner) {
                             return true;
                         }
                         return self.type_inherits_from(
@@ -752,22 +1486,22 @@ impl SymbolIndex {
         let src_path = src_file.and_then(|f| graph.node(f).path.as_deref()).unwrap_or("");
 
         // 1. Relative file imports (`./foo`, `../bar/baz`) resolved against importer's directory.
-        if spec_slash.starts_with("./") || spec_slash.starts_with("../") {
-            if let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash) {
-                let low = rel_path.to_ascii_lowercase();
-                if let Some(&hit) = self.files_by_path.get(&low) {
-                    return Some(hit);
-                }
-                if let Some(cands) = self.files_by_stem.get(&low)
-                    && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
-                {
-                    return Some(hit);
-                }
-                if let Some(cands) = self.files_by_dir_index.get(&low)
-                    && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
-                {
-                    return Some(hit);
-                }
+        if (spec_slash.starts_with("./") || spec_slash.starts_with("../"))
+            && let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash)
+        {
+            let low = rel_path.to_ascii_lowercase();
+            if let Some(&hit) = self.files_by_path.get(&low) {
+                return Some(hit);
+            }
+            if let Some(cands) = self.files_by_stem.get(&low)
+                && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+            {
+                return Some(hit);
+            }
+            if let Some(cands) = self.files_by_dir_index.get(&low)
+                && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+            {
+                return Some(hit);
             }
         }
 
@@ -822,10 +1556,10 @@ impl SymbolIndex {
         }
 
         // 4. External package dependency resolution (`File -[:DEPENDS_ON]-> Package`).
-        if let Some(proj) = src_proj {
-            if let Some(hit) = self.resolve_external_package(proj, clean) {
-                return Some(hit);
-            }
+        if let Some(proj) = src_proj
+            && let Some(hit) = self.resolve_external_package(proj, clean)
+        {
+            return Some(hit);
         }
         None
     }
@@ -860,6 +1594,166 @@ impl SymbolIndex {
         }
         None
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_imported_only(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let imported = src_file.and_then(|f| self.imported_files.get(&f));
+        let filtered: Vec<NodeIdx> = candidates
+            .iter()
+            .copied()
+            .filter(|&cand| {
+                let cf = graph.owner_file(cand);
+                (src_file.is_some() && cf == src_file)
+                    || (imported.is_some()
+                        && cf.is_some_and(|f| imported.is_some_and(|set| set.contains(&f))))
+            })
+            .collect();
+        if filtered.is_empty() {
+            return None;
+        }
+        self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_aliased_fn(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        target_name: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let mut cur = target_name.to_owned();
+        for _ in 0..3 {
+            let next = src_file
+                .and_then(|f| self.local_aliases.get(&(f, cur.clone())).cloned())
+                .or_else(|| {
+                    self.global_aliases
+                        .get(&cur)
+                        .and_then(|list| (list.len() == 1).then(|| list[0].clone()))
+                });
+            let Some(n) = next else {
+                break;
+            };
+            cur = n;
+            if let Some(cands) = self.fns_by_name.get(&cur)
+                && let Some(hit) =
+                    self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+            {
+                return Some(hit);
+            }
+        }
+        if let Some(list) = self.global_aliases.get(target_name) {
+            for alias_target in list {
+                if let Some(cands) = self.fns_by_name.get(alias_target)
+                    && let Some(hit) = self.pick_imported_only(
+                        graph, source, cands, src_file, src_proj, src_family,
+                    )
+                {
+                    return Some(hit);
+                }
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_javabean_getter(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        prop: &str,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let mut chars = prop.chars();
+        let first = chars.next()?;
+        let cap: String = first.to_uppercase().chain(chars).collect();
+        for prefix in ["get", "is"] {
+            let getter = format!("{prefix}{cap}");
+            if let Some(cands) = self.fns_by_name.get(&getter)
+                && let Some(hit) =
+                    self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+            {
+                return Some(hit);
+            }
+        }
+        None
+    }
+}
+
+fn same_or_partial_type(graph: &WorkGraph, a: NodeIdx, b: NodeIdx) -> bool {
+    if a == b {
+        return true;
+    }
+    if graph.owner_project(a) != graph.owner_project(b) {
+        return false;
+    }
+    let na = graph.node(a);
+    let nb = graph.node(b);
+    if na.name != nb.name {
+        return false;
+    }
+    match (graph.data(a), graph.data(b)) {
+        (NodeData::Type(ta), NodeData::Type(tb)) => {
+            (ta.is_partial || tb.is_partial) && ta.namespace == tb.namespace
+        }
+        _ => false,
+    }
+}
+
+fn is_index_stem_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
+    let Some(p) = graph.node(fidx).path.as_deref() else {
+        return false;
+    };
+    let fname = p.replace('\\', "/");
+    let leaf = fname.rsplit('/').next().unwrap_or(&fname);
+    let stem = leaf.rsplit_once('.').map(|(s, _)| s).unwrap_or(leaf);
+    matches!(stem.to_ascii_lowercase().as_str(), "index" | "mod" | "__init__")
+}
+
+fn is_simple_symbol_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn extract_quoted_arg(raw: &str) -> Option<&str> {
+    let (_, after) = raw.split_once('(')?;
+    let end = after.find(')')?;
+    let inner = after[..end].trim().trim_matches(|c| matches!(c, '\'' | '"'));
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn extract_require_spec(recv: &str) -> Option<&str> {
+    let idx = recv.find("require(")?;
+    let after = &recv[idx + "require(".len()..];
+    let end = after.find(')')?;
+    let inner = after[..end].trim().trim_matches(|c| matches!(c, '\'' | '"'));
+    (!inner.is_empty()).then_some(inner)
+}
+
+fn extract_named_bean_attr(attr: &str) -> Option<String> {
+    let trimmed = attr.trim();
+    let after_name = trimmed
+        .strip_prefix("@Name(")
+        .or_else(|| trimmed.strip_prefix("Name("))?;
+    let inner = after_name.strip_suffix(')')?.trim();
+    let unquoted = inner.trim_matches(|c| matches!(c, '"' | '\''));
+    (!unquoted.is_empty()).then(|| unquoted.to_owned())
 }
 
 fn resolve_relative_import_path(importer_path: &str, spec: &str) -> Option<String> {

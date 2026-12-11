@@ -5,17 +5,17 @@
 //! and zero `tree-sitter` imports.
 
 use ce_ontology::{
-    CallArgumentProps, CallLiteralProps, EdgeData, FunctionKind, FunctionProps, GraphNode,
-    LiteralKind, LiteralArgEdgeProps, MemberKind, MemberProps, NodeData, ParameterProps,
-    RelationshipKind, ScopeKind, ScopeProps, TypeKind, TypeProps, Visibility,
+    CallArgumentProps, CallEdgeProps, CallLiteralProps, CallLiteralRole, EdgeData, FunctionKind,
+    FunctionProps, GraphNode, LiteralArgEdgeProps, LiteralKind, MemberKind, MemberProps, NodeData,
+    ParameterProps, RelationshipKind, ScopeKind, ScopeProps, TypeKind, TypeProps, Visibility,
 };
 use ce_uast::enricher::analyze_function_body_scopes_with_profile;
 use ce_uast::{
-    CallSyntaxKind, FunctionSyntaxKind, LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload,
-    NodeRange, ScopeKind as UastScopeKind, SqlOperationKind, SyntaxListKind, SyntaxModifiers,
-    TypeSyntaxKind, UastArena,
+    CallSyntaxKind, CallValueSemantics, ControlFlowKind, FunctionSyntaxKind, LiteralSyntaxKind,
+    MemberSyntaxKind, NodeId, NodePayload, NodeRange, ScopeKind as UastScopeKind, SqlOperationKind,
+    SyntaxListKind, SyntaxModifiers, TypeSyntaxKind, UastArena,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use ce_semantics::{classify_sql_query_name, looks_like_sql, typed_bridge::is_non_primitive_type};
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
@@ -70,9 +70,34 @@ pub fn extract_layer3_from_uast(
         namespace_stack: Vec::new(),
         config_key_stack: Vec::new(),
         id_counts: FxHashMap::default(),
+        module_init_local: None,
+        file_loc,
+        is_test_file: input.is_test,
+        enclosing_type_exported: false,
+        consts_env: FxHashMap::default(),
+        local_consts_stack: Vec::new(),
+        import_aliases: FxHashMap::default(),
+        imported_symbols: FxHashSet::default(),
+        flow: FlowCtx::default(),
+        call_arg_flows: FxHashMap::default(),
+        parallel_call_ids: FxHashSet::default(),
+        parallel_awaited_ids: FxHashSet::default(),
     };
+    ex.preseed_module_consts(root);
     ex.visit_top(root, FILE_LOCAL, None, input.is_test, 0);
+    ex.resolve_local_calls();
     payload
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlowCtx {
+    loop_depth: u16,
+    cond_depth: u16,
+    try_depth: u16,
+    catch_depth: u16,
+    lock_depth: u16,
+    await_depth: u16,
+    parallel_depth: u16,
 }
 
 struct Extractor<'a> {
@@ -86,9 +111,53 @@ struct Extractor<'a> {
     namespace_stack: Vec<String>,
     config_key_stack: Vec<String>,
     id_counts: FxHashMap<String, u32>,
+    module_init_local: Option<LocalNodeIdx>,
+    file_loc: u32,
+    is_test_file: bool,
+    enclosing_type_exported: bool,
+    consts_env: FxHashMap<String, String>,
+    local_consts_stack: Vec<FxHashMap<String, String>>,
+    import_aliases: FxHashMap<String, String>,
+    imported_symbols: FxHashSet<String>,
+    flow: FlowCtx,
+    call_arg_flows: FxHashMap<NodeId, String>,
+    parallel_call_ids: FxHashSet<NodeId>,
+    parallel_awaited_ids: FxHashSet<NodeId>,
 }
 
 impl<'a> Extractor<'a> {
+    fn ensure_module_init(&mut self) -> LocalNodeIdx {
+        if let Some(idx) = self.module_init_local {
+            return idx;
+        }
+        let fid = self.unique_id(ids::function_id(self.rel_path, "<module_init>"));
+        let fn_props = FunctionProps {
+            kind: FunctionKind::Function,
+            symbol: "<module_init>".to_owned(),
+            language: Some(self.language.to_owned()),
+            namespace: self.current_namespace(),
+            project_name: self.project_name.map(str::to_owned),
+            visibility: Visibility::Private,
+            is_exported: false,
+            is_module_init: true,
+            is_test: self.is_test_file,
+            start_line: 1,
+            end_line: self.file_loc.max(1),
+            start_col: 1,
+            end_col: 1,
+            loc: self.file_loc.max(1),
+            cyclomatic_complexity: 1,
+            ..Default::default()
+        };
+        let idx = self.push_node(
+            GraphNode::new(fid, "<module_init>", NodeData::Function(fn_props))
+                .with_path(self.rel_path)
+                .with_file_path(self.rel_path),
+        );
+        self.push_edge(FILE_LOCAL, idx, RelationshipKind::Contains, EdgeData::None);
+        self.module_init_local = Some(idx);
+        idx
+    }
     fn unique_id(&mut self, base: String) -> String {
         let entry = self.id_counts.entry(base.clone()).or_insert(0);
         *entry += 1;
@@ -172,6 +241,7 @@ impl<'a> Extractor<'a> {
             }
             NodePayload::ImportDeclaration {
                 source: imp,
+                alias,
                 is_reexport,
                 specifiers,
                 ..
@@ -180,6 +250,12 @@ impl<'a> Extractor<'a> {
                     .arena
                     .slice_trimmed(*imp, self.source)
                     .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+                let mod_stem = target
+                    .trim_start_matches('.')
+                    .rsplit(['.', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
                 if !target.is_empty() {
                     self.out.semantics.imports.push(target.to_owned());
                     self.out.unresolved_refs.push(LocalUnresolvedRef {
@@ -189,11 +265,59 @@ impl<'a> Extractor<'a> {
                         kind: RelationshipKind::DependsOn,
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
+                        call_props: None,
                     });
+                }
+                let al_top = self.arena.slice_trimmed(*alias, self.source);
+                if !al_top.is_empty() {
+                    self.imported_symbols.insert(al_top.to_owned());
+                    if !mod_stem.is_empty() {
+                        self.out
+                            .semantics
+                            .import_alias_modules
+                            .push((al_top.to_owned(), mod_stem.to_owned()));
+                    }
                 }
                 if *is_reexport {
                     for &spec in self.arena.children_of(*specifiers) {
                         self.visit_top(spec, parent, enclosing_type, enclosing_is_test, depth + 1);
+                    }
+                } else {
+                    for &spec in self.arena.children_of(*specifiers) {
+                        let raw_spec = self.expr_text(spec);
+                        let clean = raw_spec
+                            .trim()
+                            .trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'));
+                        for item in clean.split(',') {
+                            let part = item.trim();
+                            if part.is_empty() {
+                                continue;
+                            }
+                            if let Some((orig, al)) = part.split_once(" as ") {
+                                let o = orig.trim();
+                                let a = al.trim();
+                                if !o.is_empty() && !a.is_empty() {
+                                    self.import_aliases.insert(a.to_owned(), o.to_owned());
+                                    self.imported_symbols.insert(a.to_owned());
+                                    if !mod_stem.is_empty() {
+                                        self.out
+                                            .semantics
+                                            .import_alias_modules
+                                            .push((a.to_owned(), mod_stem.to_owned()));
+                                    }
+                                }
+                            } else if part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                                self.imported_symbols.insert(part.to_owned());
+                                if !mod_stem.is_empty()
+                                    && matches!(part, "router" | "routes")
+                                {
+                                    self.out
+                                        .semantics
+                                        .import_alias_modules
+                                        .push((part.to_owned(), mod_stem.to_owned()));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -240,6 +364,7 @@ impl<'a> Extractor<'a> {
                         kind: RelationshipKind::Implements,
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
+                        call_props: None,
                     });
                 }
                 for &m in self.arena.children_of(*members) {
@@ -312,6 +437,23 @@ impl<'a> Extractor<'a> {
                     depth,
                 );
             }
+            NodePayload::AssignmentExpression {
+                left: Some(lhs),
+                right: Some(rhs),
+                ..
+            } => {
+                let lhs_text = self.expr_text(*lhs);
+                if !lhs_text.is_empty()
+                    && lhs_text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && let Some(val) = self.eval_string_literal(*rhs)
+                {
+                    self.record_const_binding(&lhs_text, &val, parent == FILE_LOCAL, false);
+                }
+                self.visit_expr(*lhs, parent, enclosing_is_test, depth + 1);
+                self.visit_expr(*rhs, parent, enclosing_is_test, depth + 1);
+            }
             NodePayload::SqlStatement { operation, raw_sql } => {
                 let raw = self.arena.slice_trimmed(*raw_sql, self.source);
                 if !raw.is_empty() {
@@ -337,6 +479,7 @@ impl<'a> Extractor<'a> {
                         kind: RelationshipKind::Renders,
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
+                        call_props: None,
                     });
                 }
                 for &a in self.arena.children_of(*attributes) {
@@ -432,6 +575,7 @@ impl<'a> Extractor<'a> {
                 end_col,
                 loc,
                 attributes: attr_names,
+                implements: Vec::new(),
             }),
         )
         .with_path(self.rel_path)
@@ -441,9 +585,23 @@ impl<'a> Extractor<'a> {
         let rel = if parent == FILE_LOCAL {
             RelationshipKind::DeclaresType
         } else {
-            RelationshipKind::Contains
+            RelationshipKind::Declares
         };
         self.push_edge(parent, type_local, rel, EdgeData::None);
+        if parent == FILE_LOCAL
+            && let Some(enc_ty) = enclosing_type
+            && !enc_ty.is_empty()
+        {
+            self.out.unresolved_refs.push(LocalUnresolvedRef {
+                source: type_local,
+                target_name: enc_ty.to_owned(),
+                receiver: None,
+                kind: RelationshipKind::Declares,
+                line: Some(start_line),
+                col: None,
+                call_props: None,
+            });
+        }
         self.record_decorators(annotations, type_local, parent, name, true, is_test, depth);
 
         let profile = self.semantics.semantic_profile();
@@ -486,9 +644,16 @@ impl<'a> Extractor<'a> {
                         },
                         line: Some(bt_node.span.start_line.saturating_add(1)),
                         col: Some(bt_node.span.start_col.saturating_add(1)),
+                        call_props: None,
                     });
                 }
             }
+        }
+        if !base_names.is_empty()
+            && let Some(gn) = self.out.nodes.get_mut(type_local.index().saturating_sub(1))
+            && let NodeData::Type(ref mut tp) = gn.data
+        {
+            tp.implements = base_names.clone();
         }
         if is_db_context || !base_names.is_empty() {
             self.out.type_hints.push((
@@ -502,9 +667,12 @@ impl<'a> Extractor<'a> {
             ));
         }
 
+        let prev_type_exp = self.enclosing_type_exported;
+        self.enclosing_type_exported = is_exported;
         for &m in self.arena.children_of(members) {
             self.visit_top(m, type_local, Some(&qualified), is_test, depth + 1);
         }
+        self.enclosing_type_exported = prev_type_exp;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -553,6 +721,24 @@ impl<'a> Extractor<'a> {
         let attr_names = self.collect_annotation_names(annotations);
         let is_test = enclosing_is_test || self.has_test_attr(&attr_names);
         let param_ids = self.arena.children_of(parameters);
+        let param_names: Vec<String> = param_ids
+            .iter()
+            .filter_map(|&pid| {
+                let pn = self.arena.get(pid)?;
+                if let NodePayload::ParameterDeclaration { name, .. } = &pn.payload {
+                    let s = self.arena.slice_trimmed(*name, self.source);
+                    (!s.is_empty()).then(|| s.to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let (df_return, df_writes, df_summary, body_arg_flows, body_par_calls, body_par_awaited) =
+            body.map(|b| analyze_fn_dataflow(self.arena, b, self.source, &param_names))
+                .unwrap_or_default();
+        let resource_targets = body
+            .map(|b| self.collect_resource_target_types(b))
+            .unwrap_or_default();
         let ret_str = return_type.map(|r| self.type_ref_text(r)).filter(|s| !s.is_empty());
 
         let scope_res = body.map(|b| {
@@ -596,7 +782,17 @@ impl<'a> Extractor<'a> {
             effective_loop_depth: eff_loop.max(local_loop),
             has_empty_catch: metrics.has_empty_catch,
             magic_number_count: metrics.magic_number_count.min(u16::MAX as u32) as u16,
+            string_match_arms: metrics.string_match_arms.min(u16::MAX as u32) as u16,
             attributes: attr_names,
+            max_loop_depth: local_loop,
+            loop_await_count: metrics.loop_await_count.min(u16::MAX as u32) as u16,
+            max_nesting_depth: metrics.max_nesting_depth.min(u16::MAX as u32) as u16,
+            loop_linear_scan_count: metrics.loop_linear_scan_count.min(u16::MAX as u32) as u16,
+            has_unpartitioned_loop: metrics.has_unpartitioned_loop,
+            df_summary,
+            df_return,
+            df_writes,
+            ..Default::default()
         };
 
         let fn_local = self.push_node(
@@ -606,6 +802,13 @@ impl<'a> Extractor<'a> {
         );
         let rel = if parent == FILE_LOCAL {
             RelationshipKind::Contains
+        } else if self
+            .out
+            .nodes
+            .get(parent.index().saturating_sub(1))
+            .is_some_and(|n| matches!(n.data, NodeData::Function(_)))
+        {
+            RelationshipKind::Declares
         } else {
             RelationshipKind::HasMethod
         };
@@ -622,16 +825,24 @@ impl<'a> Extractor<'a> {
                     kind: RelationshipKind::UsesType,
                     line: Some(start_line),
                     col: Some(start_col),
+                    call_props: None,
                 });
             }
         }
 
-        if local_loop > 0 || !recv_text.is_empty() {
+        let eff_receiver = if !recv_text.is_empty() {
+            Some(recv_text.to_owned())
+        } else if parent == FILE_LOCAL {
+            enclosing_type.filter(|s| !s.is_empty()).map(str::to_owned)
+        } else {
+            None
+        };
+        if local_loop > 0 || eff_receiver.is_some() {
             self.out.fn_hints.push((
                 fn_local,
                 FunctionScratchHints {
                     is_extension: false,
-                    receiver_type: (!recv_text.is_empty()).then(|| recv_text.to_owned()),
+                    receiver_type: eff_receiver,
                     trait_name: None,
                     local_max_loop_depth: local_loop,
                 },
@@ -677,6 +888,7 @@ impl<'a> Extractor<'a> {
                     .with_file_path(self.rel_path),
                 );
                 self.push_edge(fn_local, param_local, RelationshipKind::HasParameter, EdgeData::None);
+                self.record_decorator_literals(*p_ann, fn_local, is_test);
                 self.out.fn_params.push(LocalFnParam {
                     function: fn_local,
                     position,
@@ -699,40 +911,98 @@ impl<'a> Extractor<'a> {
                             kind: RelationshipKind::UsesType,
                             line: Some(pn.span.start_line.saturating_add(1)),
                             col: Some(pn.span.start_col.saturating_add(1)),
+                            call_props: None,
                         });
+                    }
+                    let mut nested = Vec::new();
+                    if let Some(tr_id) = *type_ref {
+                        self.collect_type_ref_args(tr_id, &mut nested, 0);
+                    }
+                    collect_bracket_type_args(dt, &mut nested);
+                    for arg_ty in nested {
+                        let clean = strip_generics(&arg_ty);
+                        if !clean.is_empty() && clean != short && is_non_primitive_type(clean) {
+                            self.out.unresolved_refs.push(LocalUnresolvedRef {
+                                source: fn_local,
+                                target_name: clean.to_owned(),
+                                receiver: None,
+                                kind: RelationshipKind::UsesType,
+                                line: Some(pn.span.start_line.saturating_add(1)),
+                                col: Some(pn.span.start_col.saturating_add(1)),
+                                call_props: None,
+                            });
+                        }
                     }
                 }
             }
         }
 
-        // Control-flow scopes computed once from the same `UastArena`.
+        // Control-flow scopes computed once from the same `UastArena`:
+        // `Function -[:DECLARES]-> Scope` for top-level scopes, `Scope -[:CONTAINS]-> Scope` for nested scopes.
         if let Some(res) = scope_res {
+            let mut scope_stack: Vec<(u32, LocalNodeIdx)> = Vec::new();
             for (seq, sc) in res.scopes.into_iter().enumerate() {
                 let s_id = ids::scope_id(&fid, sc.scope_kind.as_str(), sc.start_line, seq as u32);
                 let loc = sc.end_line.saturating_sub(sc.start_line).saturating_add(1);
+                let sc_depth = sc.depth;
+                let target_type = if sc.scope_kind == UastScopeKind::Resource {
+                    resource_targets.get(&sc.start_line).cloned()
+                } else {
+                    None
+                };
                 let s_local = self.push_node(
                     GraphNode::new(
                         s_id,
                         sc.scope_name,
                         NodeData::Scope(ScopeProps {
                             kind: map_scope_kind(sc.scope_kind),
-                            depth: sc.depth.min(u16::MAX as u32) as u16,
+                            depth: sc_depth.min(u16::MAX as u32) as u16,
                             start_line: sc.start_line,
                             end_line: sc.end_line,
                             loc,
                             is_empty: sc.is_empty,
                             has_comment: sc.has_comment,
                             has_linear_scan: sc.linear_scan_count > 0,
+                            statement_count: Some(sc.statement_count),
+                            loop_depth: Some(sc.loop_depth),
+                            await_count: Some(sc.await_count),
+                            target_type,
+                            exception_type: sc.exception_type,
                         }),
                     )
                     .with_file_path(self.rel_path),
                 );
-                self.push_edge(fn_local, s_local, RelationshipKind::Contains, EdgeData::None);
+                while let Some(&(top_depth, _)) = scope_stack.last() {
+                    if top_depth < sc_depth {
+                        break;
+                    }
+                    scope_stack.pop();
+                }
+                if let Some(&(_, parent_scope)) = scope_stack.last() {
+                    self.push_edge(parent_scope, s_local, RelationshipKind::Contains, EdgeData::None);
+                } else {
+                    self.push_edge(fn_local, s_local, RelationshipKind::Declares, EdgeData::None);
+                }
+                scope_stack.push((sc_depth, s_local));
             }
         }
 
         if let Some(b) = body {
+            if param_ids.is_empty() && enclosing_type.is_none() {
+                self.try_record_getter_const(name, b, is_exported);
+            }
+            let prev_flow = self.flow;
+            let prev_arg_flows = std::mem::replace(&mut self.call_arg_flows, body_arg_flows);
+            let prev_par = std::mem::replace(&mut self.parallel_call_ids, body_par_calls);
+            let prev_par_aw = std::mem::replace(&mut self.parallel_awaited_ids, body_par_awaited);
+            self.flow = FlowCtx::default();
+            self.local_consts_stack.push(FxHashMap::default());
             self.visit_expr(b, fn_local, is_test, depth + 1);
+            self.local_consts_stack.pop();
+            self.flow = prev_flow;
+            self.call_arg_flows = prev_arg_flows;
+            self.parallel_call_ids = prev_par;
+            self.parallel_awaited_ids = prev_par_aw;
         }
     }
 
@@ -808,22 +1078,36 @@ impl<'a> Extractor<'a> {
         let dt = type_ref
             .map(|t| self.type_ref_text(t))
             .filter(|s| !s.is_empty());
-        let is_const =
-            kind == MemberSyntaxKind::Constant || modifiers.contains(SyntaxModifiers::CONST);
-        let init_preview = initializer.map(|i| self.node_preview(i));
+        let is_const = matches!(kind, MemberSyntaxKind::Constant | MemberSyntaxKind::EnumMember)
+            || modifiers.contains(SyntaxModifiers::CONST);
+        let is_const_like = is_const
+            || modifiers.contains(SyntaxModifiers::STATIC)
+            || modifiers.contains(SyntaxModifiers::READONLY)
+            || parent == FILE_LOCAL;
+        let init_preview = initializer.and_then(|i| self.clean_member_init_preview(i));
         let str_lits = initializer.map_or(0, |i| self.count_string_literals(i, 0));
         let attrs = self.collect_annotation_names(annotations);
 
-        if is_const
-            && let Some(init_id) = initializer
-            && let Some(val) = self.eval_string_literal(init_id)
-        {
-            self.out.consts.push(ConstEntry {
-                name: name.to_owned(),
-                value: val,
-                is_exported: modifiers.contains(SyntaxModifiers::PUBLIC)
-                    || modifiers.contains(SyntaxModifiers::EXPORT),
-            });
+        if let Some(init_id) = initializer {
+            let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
+                || modifiers.contains(SyntaxModifiers::EXPORT)
+                || self.enclosing_type_exported
+                || (modifiers.contains(SyntaxModifiers::READONLY)
+                    && !modifiers.contains(SyntaxModifiers::PRIVATE)
+                    && !modifiers.contains(SyntaxModifiers::PROTECTED));
+            if is_const_like {
+                if let Some(val) = self.eval_string_literal(init_id) {
+                    self.record_const_binding(name, &val, true, is_exp);
+                    if enclosing_type.is_some() {
+                        self.record_const_binding(&qualified, &val, true, is_exp);
+                    }
+                } else {
+                    self.record_object_consts(name, init_id, is_exp, 0);
+                    if enclosing_type.is_some() {
+                        self.record_object_consts(&qualified, init_id, is_exp, 0);
+                    }
+                }
+            }
         }
 
         let m_local = self.push_node(
@@ -882,9 +1166,10 @@ impl<'a> Extractor<'a> {
                     source: m_local,
                     target_name: short.to_owned(),
                     receiver: None,
-                    kind: RelationshipKind::UsesType,
+                    kind: RelationshipKind::OfType,
                     line: Some(start_line),
                     col: None,
+                    call_props: None,
                 });
             }
         }
@@ -911,62 +1196,85 @@ impl<'a> Extractor<'a> {
             return;
         }
         let is_const = modifiers.contains(SyntaxModifiers::CONST);
+        let mut bound_var_type = false;
         if let Some(tr) = type_ref {
             let dt = self.type_ref_text(tr);
             let short = strip_generics(&dt);
             if is_non_primitive_type(short) {
+                bound_var_type = true;
                 self.out.var_bindings.push(LocalVarBinding {
                     scope: enclosing,
                     var_name: name.to_owned(),
                     type_name: short.to_owned(),
                 });
             }
-        } else if let Some(init_id) = initializer
-            && let Some(ctor_ty) = self.inferred_constructor_type(init_id)
-        {
-            self.out.var_bindings.push(LocalVarBinding {
-                scope: enclosing,
-                var_name: name.to_owned(),
-                type_name: ctor_ty,
-            });
         }
-
-        if let Some(init_id) = initializer {
-            if let Some(init_node) = self.arena.get(init_id)
-                && let NodePayload::FunctionDeclaration {
-                    kind,
-                    name: fn_name,
-                    receiver_type,
-                    modifiers: fn_mods,
-                    annotations,
-                    parameters,
-                    return_type,
-                    body,
-                } = &init_node.payload
-                && self.arena.slice_trimmed(*fn_name, self.source).is_empty()
-            {
-                let init_span = init_node.span;
-                self.extract_function(
-                    init_span,
-                    *kind,
-                    name_slice,
-                    *receiver_type,
-                    modifiers.union(*fn_mods),
-                    *annotations,
-                    *parameters,
-                    *return_type,
-                    *body,
-                    enclosing,
-                    None,
-                    enclosing_is_test,
-                    depth + 1,
-                );
-                return;
+        if !bound_var_type && let Some(init_id) = initializer {
+            if let Some(ctor_ty) = self.inferred_constructor_type(init_id) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: enclosing,
+                    var_name: name.to_owned(),
+                    type_name: ctor_ty,
+                });
+            } else if matches!(
+                self.arena.get(init_id).map(|n| &n.payload),
+                Some(
+                    NodePayload::IndexExpression { .. }
+                        | NodePayload::MemberAccessExpression { .. }
+                        | NodePayload::IdentifierExpression { .. }
+                )
+            ) {
+                let raw_init = self.expr_text(init_id);
+                if !raw_init.is_empty()
+                    && raw_init.len() <= 200
+                    && !raw_init.contains('(')
+                    && !raw_init.contains("=>")
+                {
+                    self.out.var_bindings.push(LocalVarBinding {
+                        scope: enclosing,
+                        var_name: name.to_owned(),
+                        type_name: raw_init,
+                    });
+                }
             }
         }
 
-        // Emit module-level variable/constant declarations (`enclosing == FILE_LOCAL`) as
-        // `Member` nodes (excluding callable initializers, which are emitted as `Function`).
+        if let Some(init_id) = initializer
+            && let Some(init_node) = self.arena.get(init_id)
+            && let NodePayload::FunctionDeclaration {
+                kind,
+                name: fn_name,
+                receiver_type,
+                modifiers: fn_mods,
+                annotations,
+                parameters,
+                return_type,
+                body,
+            } = &init_node.payload
+            && self.arena.slice_trimmed(*fn_name, self.source).is_empty()
+        {
+            let init_span = init_node.span;
+            self.extract_function(
+                init_span,
+                *kind,
+                name_slice,
+                *receiver_type,
+                modifiers.union(*fn_mods),
+                *annotations,
+                *parameters,
+                *return_type,
+                *body,
+                enclosing,
+                None,
+                enclosing_is_test,
+                depth + 1,
+            );
+            return;
+        }
+
+        // Emit module-level variable/constant declarations (`enclosing == FILE_LOCAL`) and
+        // semantically meaningful function-local constants (`UPPER_CASE` or explicitly-typed `const`)
+        // as `Member` nodes (excluding callable initializers, which are emitted as `Function`).
         let is_callable_init = initializer
             .and_then(|id| self.arena.get(id))
             .is_some_and(|n| {
@@ -975,21 +1283,29 @@ impl<'a> Extractor<'a> {
                     NodePayload::FunctionDeclaration { .. } | NodePayload::LambdaExpression { .. }
                 )
             });
-        if enclosing == FILE_LOCAL && !is_callable_init {
+        let dt = type_ref
+            .map(|t| self.type_ref_text(t))
+            .filter(|s| !s.is_empty());
+        let is_upper_const = name.len() >= 2
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && name.bytes().any(|b| b.is_ascii_uppercase());
+        let enclosing_is_fn = enclosing != FILE_LOCAL
+            && self
+                .out
+                .nodes
+                .get((enclosing.0 - 1) as usize)
+                .is_some_and(|n| n.kind() == ce_ontology::NodeKind::Function);
+        let emit_member = !is_callable_init
+            && (enclosing == FILE_LOCAL || (enclosing_is_fn && (is_upper_const || is_const)));
+        if emit_member {
             let (start_line, end_line, _, _, loc) = span_coords(span);
             let qualified = self.qualify(None, name);
             let symbol = self.full_symbol(&qualified);
             let mid = self.unique_id(ids::member_id(self.rel_path, &qualified, start_line));
-            let dt = type_ref
-                .map(|t| self.type_ref_text(t))
-                .filter(|s| !s.is_empty());
-            let is_upper_const = name.len() >= 2
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                && name.bytes().any(|b| b.is_ascii_uppercase());
             let eff_const = is_const || is_upper_const;
-            let init_preview = initializer.map(|i| self.node_preview(i));
+            let init_preview = initializer.and_then(|i| self.clean_member_init_preview(i));
             let str_lits = initializer.map_or(0, |i| self.count_string_literals(i, 0));
             let m_local = self.push_node(
                 GraphNode::new(
@@ -1021,19 +1337,20 @@ impl<'a> Extractor<'a> {
                 .with_path(self.rel_path)
                 .with_file_path(self.rel_path),
             );
-            self.push_edge(FILE_LOCAL, m_local, RelationshipKind::Contains, EdgeData::None);
+            if enclosing == FILE_LOCAL {
+                self.push_edge(FILE_LOCAL, m_local, RelationshipKind::Contains, EdgeData::None);
+            } else {
+                self.push_edge(enclosing, m_local, RelationshipKind::Declares, EdgeData::None);
+            }
         }
 
         if let Some(init_id) = initializer {
+            let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
+                || modifiers.contains(SyntaxModifiers::EXPORT)
+                || (enclosing == FILE_LOCAL && is_upper_const && !name.starts_with('_'));
+            let track_global = is_const || enclosing == FILE_LOCAL;
             if let Some(val) = self.eval_string_literal(init_id) {
-                if is_const || enclosing == FILE_LOCAL {
-                    self.out.consts.push(ConstEntry {
-                        name: name.to_owned(),
-                        value: val.clone(),
-                        is_exported: modifiers.contains(SyntaxModifiers::PUBLIC)
-                            || modifiers.contains(SyntaxModifiers::EXPORT),
-                    });
-                }
+                self.record_const_binding(name, &val, track_global, is_exp);
                 if looks_like_sql(&val) {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing,
@@ -1042,38 +1359,11 @@ impl<'a> Extractor<'a> {
                         line: span.start_line.saturating_add(1),
                     });
                 }
-            } else if (is_const || enclosing == FILE_LOCAL)
-                && let Some(init_node) = self.arena.get(init_id)
-                && let NodePayload::CollectionExpression {
-                    kind: ce_uast::CollectionSyntaxKind::Object,
-                    elements,
-                } = &init_node.payload
-            {
-                let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
-                    || modifiers.contains(SyntaxModifiers::EXPORT);
-                for &eid in self.arena.children_of(*elements) {
-                    if let Some(en) = self.arena.get(eid)
-                        && let NodePayload::KeyValueExpression {
-                            key,
-                            value: Some(vid),
-                        } = &en.payload
-                        && let Some(val) = self.eval_string_literal(*vid)
-                    {
-                        let k = unquote_literal(self.arena.slice_trimmed(*key, self.source));
-                        if !k.is_empty() {
-                            self.out.consts.push(ConstEntry {
-                                name: format!("{name}.{k}"),
-                                value: val.clone(),
-                                is_exported: is_exp,
-                            });
-                            self.out.consts.push(ConstEntry {
-                                name: k,
-                                value: val,
-                                is_exported: is_exp,
-                            });
-                        }
-                    }
+            } else {
+                if track_global {
+                    self.record_object_consts(name, init_id, is_exp, 0);
                 }
+                self.record_destructured_consts(name, init_id, track_global, is_exp);
             }
             self.visit_expr(init_id, enclosing, enclosing_is_test, depth + 1);
         }
@@ -1197,6 +1487,23 @@ impl<'a> Extractor<'a> {
                     depth,
                 );
             }
+            NodePayload::AssignmentExpression {
+                left: Some(lhs),
+                right: Some(rhs),
+                ..
+            } => {
+                let lhs_text = self.expr_text(*lhs);
+                if !lhs_text.is_empty()
+                    && lhs_text
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && let Some(val) = self.eval_string_literal(*rhs)
+                {
+                    self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
+                }
+                self.visit_expr(*lhs, enclosing, enclosing_is_test, depth + 1);
+                self.visit_expr(*rhs, enclosing, enclosing_is_test, depth + 1);
+            }
             NodePayload::SqlStatement { operation, raw_sql } => {
                 let raw = self.arena.slice_trimmed(*raw_sql, self.source);
                 if !raw.is_empty() {
@@ -1208,6 +1515,143 @@ impl<'a> Extractor<'a> {
                     });
                 }
             }
+            NodePayload::BlockStatement { statements, .. } => {
+                for &s in self.arena.children_of(*statements) {
+                    self.visit_expr(s, enclosing, enclosing_is_test, depth + 1);
+                }
+            }
+            NodePayload::ControlFlowStatement {
+                kind,
+                is_async,
+                condition,
+                body,
+                else_branch,
+                catches,
+                finally_block,
+                children,
+            } => {
+                let prev = self.flow;
+                match kind {
+                    ControlFlowKind::Loop => {
+                        if *is_async {
+                            self.flow.await_depth = self.flow.await_depth.saturating_add(1);
+                        }
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.flow.loop_depth = self.flow.loop_depth.saturating_add(1);
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::If | ControlFlowKind::Switch | ControlFlowKind::Branch => {
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.flow.cond_depth = self.flow.cond_depth.saturating_add(1);
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        if let Some(e) = else_branch {
+                            self.visit_expr(*e, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::Try => {
+                        self.flow.try_depth = self.flow.try_depth.saturating_add(1);
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.flow = prev;
+                        self.flow.catch_depth = self.flow.catch_depth.saturating_add(1);
+                        for &cc in self.arena.children_of(*catches) {
+                            self.visit_expr(cc, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.flow = prev;
+                        if let Some(fb) = finally_block {
+                            self.visit_expr(*fb, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::Lock => {
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        self.flow.lock_depth = self.flow.lock_depth.saturating_add(1);
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    ControlFlowKind::Goroutine => {
+                        self.flow.parallel_depth = self.flow.parallel_depth.saturating_add(1);
+                        if let Some(c) = condition {
+                            self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        if let Some(b) = body {
+                            self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                        }
+                        for &ch in self.arena.children_of(*children) {
+                            self.visit_expr(ch, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                    _ => {
+                        if *is_async {
+                            self.flow.await_depth = self.flow.await_depth.saturating_add(1);
+                        }
+                        let mut kids = Vec::new();
+                        self.arena.visit_direct_children(nid, |c| kids.push(c));
+                        for c in kids {
+                            self.visit_expr(c, enclosing, enclosing_is_test, depth + 1);
+                        }
+                    }
+                }
+                self.flow = prev;
+            }
+            NodePayload::CatchClause { body, .. } => {
+                let prev = self.flow;
+                self.flow.catch_depth = self.flow.catch_depth.saturating_add(1);
+                if let Some(b) = body {
+                    self.visit_expr(*b, enclosing, enclosing_is_test, depth + 1);
+                }
+                self.flow = prev;
+            }
+            NodePayload::ConditionalExpression {
+                condition,
+                consequence,
+                alternative,
+            } => {
+                let prev = self.flow;
+                if let Some(c) = condition {
+                    self.visit_expr(*c, enclosing, enclosing_is_test, depth + 1);
+                }
+                self.flow.cond_depth = self.flow.cond_depth.saturating_add(1);
+                if let Some(cs) = consequence {
+                    self.visit_expr(*cs, enclosing, enclosing_is_test, depth + 1);
+                }
+                if let Some(al) = alternative {
+                    self.visit_expr(*al, enclosing, enclosing_is_test, depth + 1);
+                }
+                self.flow = prev;
+            }
+            NodePayload::UnaryExpression {
+                operator,
+                operand: Some(op),
+            } if self.arena.slice_trimmed(*operator, self.source) == "await" => {
+                let prev = self.flow;
+                self.flow.await_depth = self.flow.await_depth.saturating_add(1);
+                self.visit_expr(*op, enclosing, enclosing_is_test, depth + 1);
+                self.flow = prev;
+            }
             NodePayload::CallExpression {
                 kind,
                 callee,
@@ -1217,6 +1661,7 @@ impl<'a> Extractor<'a> {
                 ..
             } => {
                 self.extract_call(
+                    nid,
                     span,
                     *kind,
                     *callee,
@@ -1242,6 +1687,7 @@ impl<'a> Extractor<'a> {
                         kind: RelationshipKind::Renders,
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
+                        call_props: None,
                     });
                 }
                 for &a in self.arena.children_of(*attributes) {
@@ -1264,6 +1710,7 @@ impl<'a> Extractor<'a> {
     #[allow(clippy::too_many_arguments)]
     fn extract_call(
         &mut self,
+        call_nid: NodeId,
         span: ce_uast::TextSpan,
         kind: CallSyntaxKind,
         callee: Option<NodeId>,
@@ -1289,24 +1736,59 @@ impl<'a> Extractor<'a> {
         }
         let line = span.start_line.saturating_add(1);
         let col = span.start_col.saturating_add(1);
+        let is_par_batch = is_parallel_batch_call(&recv, &meth);
 
+        let call_source = if enclosing == FILE_LOCAL && !meth.is_empty() {
+            self.ensure_module_init()
+        } else {
+            enclosing
+        };
         if !meth.is_empty() {
             let rel_kind = if kind == CallSyntaxKind::Constructor {
                 RelationshipKind::Instantiates
             } else {
                 RelationshipKind::Calls
             };
+            let is_parallel =
+                self.flow.parallel_depth > 0 || self.parallel_call_ids.contains(&call_nid);
+            let is_awaited =
+                self.flow.await_depth > 0 || self.parallel_awaited_ids.contains(&call_nid);
+            let call_props = CallEdgeProps {
+                line: Some(line),
+                col: Some(col),
+                is_dynamic: false,
+                in_loop: self.flow.loop_depth > 0,
+                is_conditional: self.flow.cond_depth > 0,
+                in_try: self.flow.try_depth > 0,
+                in_catch: self.flow.catch_depth > 0,
+                in_lock: self.flow.lock_depth > 0,
+                is_awaited,
+                is_parallel,
+                loop_depth: self.flow.loop_depth,
+                arg_flow: self.call_arg_flows.get(&call_nid).cloned(),
+            };
             self.out.unresolved_refs.push(LocalUnresolvedRef {
-                source: enclosing,
+                source: call_source,
                 target_name: strip_generics(&meth).to_owned(),
                 receiver: (!recv.is_empty()).then(|| recv.clone()),
                 kind: rel_kind,
                 line: Some(line),
                 col: Some(col),
+                call_props: Some(call_props),
             });
         }
 
+        let prev_flow = self.flow;
+        if is_par_batch {
+            self.flow.parallel_depth = self.flow.parallel_depth.saturating_add(1);
+        }
+
         let arg_ids = self.arena.children_of(arguments);
+        let full_callee = if recv.is_empty() {
+            meth.clone()
+        } else {
+            format!("{recv}.{meth}")
+        };
         let mut cached_args = Vec::with_capacity(arg_ids.len().min(MAX_CALL_ARGS));
 
         for (idx, &aid) in arg_ids.iter().enumerate() {
@@ -1318,7 +1800,9 @@ impl<'a> Extractor<'a> {
                 }
                 _ => (None, aid),
             };
-            let raw_expr = self.node_preview(expr_id);
+            let raw_expr = self
+                .resolve_object_arg_raw(expr_id)
+                .unwrap_or_else(|| self.node_preview(expr_id));
             let string_val = self.eval_string_literal(expr_id);
             let is_numeric = self.is_numeric_literal(expr_id);
             let pos = idx.min(u16::MAX as usize) as u16;
@@ -1342,44 +1826,50 @@ impl<'a> Extractor<'a> {
                     .classify_call_literal_role(&meth, &lit_val, is_numeric);
                 let l_line = lit_node.span.start_line.saturating_add(1);
                 let l_col = lit_node.span.start_col.saturating_add(1);
-                let lid = self.unique_id(ids::call_literal_id(self.rel_path, l_line, l_col, pos));
-                let lit_local = self.push_node(
-                    GraphNode::new(
-                        lid,
-                        truncate(&lit_val, 80),
-                        NodeData::CallLiteral(CallLiteralProps {
-                            kind: map_literal_kind(*lk),
-                            role,
-                            value: lit_val.clone(),
-                            line: l_line,
-                            col: l_col,
+                let is_sql_lit = matches!(lk, LiteralSyntaxKind::String | LiteralSyntaxKind::RawString)
+                    && looks_like_sql(&lit_val);
+
+                if !enclosing_is_test && should_emit_call_literal(*lk, role, &lit_val, is_sql_lit) {
+                    let lid =
+                        self.unique_id(ids::call_literal_id(self.rel_path, l_line, l_col, pos));
+                    let lit_local = self.push_node(
+                        GraphNode::new(
+                            lid,
+                            truncate(&lit_val, 80),
+                            NodeData::CallLiteral(CallLiteralProps {
+                                kind: map_literal_kind(*lk),
+                                role,
+                                value: lit_val.clone(),
+                                line: l_line,
+                                col: l_col,
+                                arg_index: pos,
+                                is_test: false,
+                                is_decorator: false,
+                                callee: (!full_callee.is_empty()).then(|| full_callee.clone()),
+                            }),
+                        )
+                        .with_file_path(self.rel_path),
+                    );
+                    self.push_edge(
+                        call_source,
+                        lit_local,
+                        RelationshipKind::PassesLiteral,
+                        EdgeData::LiteralArg(LiteralArgEdgeProps {
                             arg_index: pos,
-                            is_test: enclosing_is_test,
+                            role,
                         }),
-                    )
-                    .with_file_path(self.rel_path),
-                );
-                self.push_edge(
-                    enclosing,
-                    lit_local,
-                    RelationshipKind::PassesLiteral,
-                    EdgeData::LiteralArg(LiteralArgEdgeProps {
-                        arg_index: pos,
-                        role,
-                    }),
-                );
-                if matches!(lk, LiteralSyntaxKind::String | LiteralSyntaxKind::RawString)
-                    && looks_like_sql(&lit_val)
-                {
+                    );
+                }
+                if is_sql_lit {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
-                        enclosing,
+                        enclosing: call_source,
                         operation: sql_op_verb(&lit_val).to_owned(),
                         raw_sql: lit_val.clone(),
                         line: l_line,
                     });
                 }
                 self.out.call_slices.push(LocalCallSlice {
-                    caller: enclosing,
+                    caller: call_source,
                     callee_name: meth.clone(),
                     receiver: (!recv.is_empty()).then(|| recv.clone()),
                     arg_index: pos,
@@ -1392,29 +1882,48 @@ impl<'a> Extractor<'a> {
                 let role = self
                     .semantics
                     .classify_call_literal_role(&meth, &raw_expr, false);
-                let arg_id_str =
-                    self.unique_id(ids::call_argument_id(self.rel_path, line, col, pos));
-                let arg_local = self.push_node(
-                    GraphNode::new(
-                        arg_id_str,
-                        arg_name.clone().unwrap_or_else(|| truncate(&raw_expr, 64)),
-                        NodeData::CallArgument(CallArgumentProps {
-                            name: arg_name,
-                            position: pos,
-                            expression: raw_expr.clone(),
-                            line,
-                        }),
-                    )
-                    .with_file_path(self.rel_path),
-                );
-                self.push_edge(
-                    enclosing,
-                    arg_local,
-                    RelationshipKind::PassesArgument,
-                    EdgeData::None,
-                );
+                if !enclosing_is_test && should_emit_call_argument(role) {
+                    let arg_id_str =
+                        self.unique_id(ids::call_argument_id(self.rel_path, line, col, pos));
+                    let arg_local = self.push_node(
+                        GraphNode::new(
+                            arg_id_str,
+                            arg_name.clone().unwrap_or_else(|| truncate(&raw_expr, 64)),
+                            NodeData::CallArgument(CallArgumentProps {
+                                name: arg_name,
+                                position: pos,
+                                expression: raw_expr.clone(),
+                                line,
+                                callee: (!full_callee.is_empty()).then(|| full_callee.clone()),
+                                ..Default::default()
+                            }),
+                        )
+                        .with_file_path(self.rel_path),
+                    );
+                    self.push_edge(
+                        call_source,
+                        arg_local,
+                        RelationshipKind::PassesArgument,
+                        EdgeData::None,
+                    );
+                }
+                if let Some(ref sv) = string_val
+                    && looks_like_sql(sv)
+                {
+                    let l_line = self
+                        .arena
+                        .get(expr_id)
+                        .map(|n| n.span.start_line.saturating_add(1))
+                        .unwrap_or(line);
+                    self.out.semantics.sql_sites.push(CachedSqlSite {
+                        enclosing: call_source,
+                        operation: sql_op_verb(sv).to_owned(),
+                        raw_sql: sv.clone(),
+                        line: l_line,
+                    });
+                }
                 self.out.call_slices.push(LocalCallSlice {
-                    caller: enclosing,
+                    caller: call_source,
                     callee_name: meth.clone(),
                     receiver: (!recv.is_empty()).then(|| recv.clone()),
                     arg_index: pos,
@@ -1432,17 +1941,101 @@ impl<'a> Extractor<'a> {
         if let Some(cid) = callee {
             self.visit_expr(cid, enclosing, enclosing_is_test, depth + 1);
         }
+        self.flow = prev_flow;
 
         if !meth.is_empty() {
+            let clean_meth = strip_generics(&meth).to_owned();
             self.out.semantics.calls.push(CachedCallSite {
-                enclosing,
+                enclosing: call_source,
                 receiver: recv,
-                method: meth,
+                method: clean_meth,
                 args: cached_args,
                 line,
                 col,
             });
         }
+    }
+
+    fn resolve_local_calls(&mut self) {
+        let mut fn_owner: FxHashMap<LocalNodeIdx, LocalNodeIdx> = FxHashMap::default();
+        for e in &self.out.edges {
+            if e.kind == RelationshipKind::HasMethod {
+                fn_owner.insert(e.to, e.from);
+            }
+        }
+        let mut fn_by_name: FxHashMap<String, Vec<(Option<String>, LocalNodeIdx)>> =
+            FxHashMap::default();
+        for (idx, n) in self.out.nodes.iter().enumerate() {
+            if matches!(n.data, NodeData::Function(_)) {
+                let loc = LocalNodeIdx((idx + 1) as u32);
+                let owner_name = fn_owner
+                    .get(&loc)
+                    .and_then(|o| self.out.nodes.get(o.index().saturating_sub(1)))
+                    .map(|on| on.name.clone());
+                fn_by_name
+                    .entry(n.name.clone())
+                    .or_default()
+                    .push((owner_name, loc));
+            }
+        }
+        let mut var_types: FxHashMap<(LocalNodeIdx, String), String> = FxHashMap::default();
+        for vb in &self.out.var_bindings {
+            var_types.insert((vb.scope, vb.var_name.clone()), vb.type_name.clone());
+        }
+
+        let mut local_edges = Vec::new();
+        for uref in &self.out.unresolved_refs {
+            if uref.kind != RelationshipKind::Calls {
+                continue;
+            }
+            let Some(cands) = fn_by_name.get(&uref.target_name) else {
+                continue;
+            };
+            let caller_owner = fn_owner
+                .get(&uref.source)
+                .and_then(|o| self.out.nodes.get(o.index().saturating_sub(1)))
+                .map(|on| on.name.as_str());
+            let target_local = match uref.receiver.as_deref() {
+                None | Some("this") | Some("self") => {
+                    if cands.len() == 1 {
+                        Some(cands[0].1)
+                    } else if let Some(co) = caller_owner {
+                        let matching: Vec<LocalNodeIdx> = cands
+                            .iter()
+                            .filter_map(|(ow, loc)| (ow.as_deref() == Some(co)).then_some(*loc))
+                            .collect();
+                        (matching.len() == 1).then(|| matching[0])
+                    } else {
+                        None
+                    }
+                }
+                Some(recv) => {
+                    let eff_ty = var_types
+                        .get(&(uref.source, recv.to_owned()))
+                        .map(String::as_str)
+                        .unwrap_or(recv);
+                    let matching: Vec<LocalNodeIdx> = cands
+                        .iter()
+                        .filter_map(|(ow, loc)| (ow.as_deref() == Some(eff_ty)).then_some(*loc))
+                        .collect();
+                    (matching.len() == 1).then(|| matching[0])
+                }
+            };
+            if let Some(to_local) = target_local {
+                let cp = uref.call_props.clone().unwrap_or(CallEdgeProps {
+                    line: uref.line,
+                    col: uref.col,
+                    ..Default::default()
+                });
+                local_edges.push(LocalEdge {
+                    from: uref.source,
+                    to: to_local,
+                    kind: RelationshipKind::Calls,
+                    data: EdgeData::Call(cp),
+                });
+            }
+        }
+        self.out.edges.extend(local_edges);
     }
 
     fn extract_config_kv(
@@ -1510,6 +2103,93 @@ impl<'a> Extractor<'a> {
         out
     }
 
+    fn clean_member_init_preview(&self, init_id: NodeId) -> Option<String> {
+        if let Some(val) = self.eval_string_literal(init_id) {
+            return (!val.is_empty()).then_some(val);
+        }
+        let preview = self.node_preview(init_id);
+        if preview.is_empty()
+            || preview.contains('(')
+            || preview.contains(')')
+            || preview.contains("=>")
+            || preview.contains('{')
+            || preview.contains('\n')
+        {
+            None
+        } else {
+            Some(preview)
+        }
+    }
+
+    fn record_decorator_literals(&mut self, range: NodeRange, target: LocalNodeIdx, enclosing_is_test: bool) {
+        if enclosing_is_test {
+            return;
+        }
+        for &aid in self.arena.children_of(range) {
+            let Some(an) = self.arena.get(aid) else {
+                continue;
+            };
+            if let NodePayload::Annotation { name, arguments } = &an.payload {
+                let dname = self.arena.slice_trimmed(*name, self.source);
+                if dname.is_empty() {
+                    continue;
+                }
+                let arg_ids: Vec<NodeId> = self.arena.children_of(*arguments).to_vec();
+                for (idx, arg_id) in arg_ids.into_iter().enumerate() {
+                    let expr_id = match self.arena.get(arg_id).map(|n| &n.payload) {
+                        Some(NodePayload::Argument { expression: Some(e), .. }) => *e,
+                        _ => arg_id,
+                    };
+                    if let Some(ref lit_val) = self.eval_string_literal(expr_id) {
+                        let role = self
+                            .semantics
+                            .classify_call_literal_role(dname, lit_val, false);
+                        let is_sql = looks_like_sql(lit_val);
+                        if should_emit_call_literal(LiteralSyntaxKind::String, role, lit_val, is_sql) {
+                            let (d_line, _, d_col, _, _) = span_coords(
+                                self.arena.get(expr_id).map_or(an.span, |n| n.span),
+                            );
+                            let pos = idx.min(u16::MAX as usize) as u16;
+                            let lid = self.unique_id(ids::call_literal_id(
+                                self.rel_path,
+                                d_line,
+                                d_col,
+                                pos,
+                            ));
+                            let lit_local = self.push_node(
+                                GraphNode::new(
+                                    lid,
+                                    truncate(lit_val, 80),
+                                    NodeData::CallLiteral(CallLiteralProps {
+                                        kind: LiteralKind::String,
+                                        role,
+                                        value: lit_val.clone(),
+                                        line: d_line,
+                                        col: d_col,
+                                        arg_index: pos,
+                                        is_test: false,
+                                        is_decorator: true,
+                                        callee: Some(dname.to_owned()),
+                                    }),
+                                )
+                                .with_file_path(self.rel_path),
+                            );
+                            self.push_edge(
+                                target,
+                                lit_local,
+                                RelationshipKind::PassesLiteral,
+                                EdgeData::LiteralArg(LiteralArgEdgeProps {
+                                    arg_index: pos,
+                                    role,
+                                }),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record_decorators(
         &mut self,
@@ -1538,10 +2218,72 @@ impl<'a> Extractor<'a> {
                         Some(NodePayload::Argument { expression: Some(e), .. }) => *e,
                         _ => arg_id,
                     };
+                    let str_val = self.eval_string_literal(expr_id);
+                    if !enclosing_is_test
+                        && let Some(ref lit_val) = str_val
+                    {
+                        let role = self
+                            .semantics
+                            .classify_call_literal_role(dname, lit_val, false);
+                        let is_sql = looks_like_sql(lit_val);
+                        if should_emit_call_literal(LiteralSyntaxKind::String, role, lit_val, is_sql) {
+                            let (d_line, _, d_col, _, _) = span_coords(
+                                self.arena.get(expr_id).map_or(an.span, |n| n.span),
+                            );
+                            let pos = idx.min(u16::MAX as usize) as u16;
+                            let lid = self.unique_id(ids::call_literal_id(
+                                self.rel_path,
+                                d_line,
+                                d_col,
+                                pos,
+                            ));
+                            let lit_local = self.push_node(
+                                GraphNode::new(
+                                    lid,
+                                    truncate(lit_val, 80),
+                                    NodeData::CallLiteral(CallLiteralProps {
+                                        kind: LiteralKind::String,
+                                        role,
+                                        value: lit_val.clone(),
+                                        line: d_line,
+                                        col: d_col,
+                                        arg_index: pos,
+                                        is_test: false,
+                                        is_decorator: true,
+                                        callee: Some(dname.to_owned()),
+                                    }),
+                                )
+                                .with_file_path(self.rel_path),
+                            );
+                            self.push_edge(
+                                target,
+                                lit_local,
+                                RelationshipKind::PassesLiteral,
+                                EdgeData::LiteralArg(LiteralArgEdgeProps {
+                                    arg_index: pos,
+                                    role,
+                                }),
+                            );
+                        }
+                    }
+                    if !enclosing_is_test
+                        && let Some(ref sql_txt) = str_val
+                        && looks_like_sql(sql_txt)
+                    {
+                        self.out.semantics.sql_sites.push(CachedSqlSite {
+                            enclosing: target,
+                            operation: sql_op_verb(sql_txt).to_owned(),
+                            raw_sql: sql_txt.clone(),
+                            line: an.span.start_line.saturating_add(1),
+                        });
+                    }
                     if idx < MAX_CALL_ARGS {
+                        let dec_raw = self
+                            .resolve_object_arg_raw(expr_id)
+                            .unwrap_or_else(|| self.node_preview(expr_id));
                         args.push(CachedArg {
-                            raw: self.node_preview(expr_id),
-                            string_value: self.eval_string_literal(expr_id),
+                            raw: dec_raw,
+                            string_value: str_val,
                             is_numeric: self.is_numeric_literal(expr_id),
                         });
                     }
@@ -1569,6 +2311,13 @@ impl<'a> Extractor<'a> {
     }
 
     fn type_ref_text(&self, nid: NodeId) -> String {
+        self.type_ref_text_depth(nid, 0)
+    }
+
+    fn type_ref_text_depth(&self, nid: NodeId, depth: usize) -> String {
+        if depth > 64 {
+            return String::new();
+        }
         let Some(node) = self.arena.get(nid) else {
             return String::new();
         };
@@ -1578,13 +2327,23 @@ impl<'a> Extractor<'a> {
             if args.is_empty() {
                 return base.to_owned();
             }
-            let arg_strs: Vec<String> = args.iter().map(|&a| self.type_ref_text(a)).collect();
+            let arg_strs: Vec<String> = args
+                .iter()
+                .map(|&a| self.type_ref_text_depth(a, depth + 1))
+                .collect();
             return format!("{base}<{}>", arg_strs.join(", "));
         }
-        self.expr_text(nid)
+        self.expr_text_depth(nid, depth + 1)
     }
 
     fn expr_text(&self, nid: NodeId) -> String {
+        self.expr_text_depth(nid, 0)
+    }
+
+    fn expr_text_depth(&self, nid: NodeId, depth: usize) -> String {
+        if depth > 64 {
+            return String::new();
+        }
         let Some(node) = self.arena.get(nid) else {
             return String::new();
         };
@@ -1597,7 +2356,10 @@ impl<'a> Extractor<'a> {
             }
             NodePayload::MemberAccessExpression { object, member } => {
                 let m = self.arena.slice_trimmed(*member, self.source);
-                match object.map(|o| self.expr_text(o)).filter(|s| !s.is_empty()) {
+                match object
+                    .map(|o| self.expr_text_depth(o, depth + 1))
+                    .filter(|s| !s.is_empty())
+                {
                     Some(o) => format!("{o}.{m}"),
                     None => m.to_owned(),
                 }
@@ -1619,14 +2381,130 @@ impl<'a> Extractor<'a> {
     }
 
     fn eval_string_literal(&self, nid: NodeId) -> Option<String> {
+        self.eval_string_literal_depth(nid, 0)
+    }
+
+    fn eval_string_literal_depth(&self, nid: NodeId, depth: u8) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
         let node = self.arena.get(nid)?;
         match &node.payload {
             NodePayload::LiteralExpression {
-                kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+                kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString | LiteralSyntaxKind::Char,
                 value,
             } => Some(unquote_literal(self.arena.slice_trimmed(*value, self.source))),
-            NodePayload::ParenthesizedExpression { expression: Some(inner) } => {
-                self.eval_string_literal(*inner)
+            NodePayload::IdentifierExpression { name, .. } => {
+                let ident = self.arena.slice_trimmed(*name, self.source);
+                self.lookup_const(ident).map(str::to_owned).or_else(|| {
+                    self.imported_symbols
+                        .contains(ident)
+                        .then(|| format!("{{{ident}}}"))
+                })
+            }
+            NodePayload::MemberAccessExpression { .. } => {
+                let full = self.expr_text(nid);
+                let rewritten = if let Some((head, tail)) = full.split_once('.')
+                    && let Some(orig) = self.import_aliases.get(head.trim())
+                {
+                    format!("{orig}.{}", tail.trim())
+                } else {
+                    full.clone()
+                };
+                self.lookup_const(&rewritten)
+                    .or_else(|| self.lookup_const(&full))
+                    .or_else(|| rewritten.rsplit('.').next().and_then(|k| self.lookup_const(k)))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let head = rewritten.split('.').next().unwrap_or("").trim();
+                        (!head.is_empty() && self.imported_symbols.contains(head))
+                            .then(|| format!("{{{rewritten}}}"))
+                    })
+            }
+            NodePayload::InterpolatedStringExpression { parts } => {
+                let slice = self.arena.children_of(*parts);
+                if !slice.is_empty() {
+                    let mut out = String::new();
+                    for &pid in slice {
+                        if let Some(pn) = self.arena.get(pid) {
+                            match &pn.payload {
+                                NodePayload::LiteralExpression {
+                                    kind:
+                                        LiteralSyntaxKind::String
+                                        | LiteralSyntaxKind::RawString
+                                        | LiteralSyntaxKind::Char,
+                                    value,
+                                } => {
+                                    let seg = self.arena.slice_str(*value, self.source);
+                                    let unquoted = if seg.len() >= 2
+                                        && ((seg.starts_with('"') && seg.ends_with('"'))
+                                            || (seg.starts_with('\'') && seg.ends_with('\''))
+                                            || (seg.starts_with('`') && seg.ends_with('`')))
+                                    {
+                                        &seg[1..seg.len() - 1]
+                                    } else {
+                                        seg
+                                    };
+                                    out.push_str(unquoted);
+                                }
+                                NodePayload::SyntaxList { items, .. } => {
+                                    let kids = self.arena.children_of(*items);
+                                    if kids.is_empty() {
+                                        out.push_str(&self.expr_text(pid));
+                                    } else {
+                                        for &cid in kids {
+                                            if let Some(v) =
+                                                self.eval_string_literal_depth(cid, depth + 1)
+                                            {
+                                                out.push_str(&v);
+                                            } else {
+                                                let raw_c = self.expr_text(cid);
+                                                if raw_c.is_empty() {
+                                                    out.push('*');
+                                                } else {
+                                                    out.push('{');
+                                                    out.push_str(raw_c.trim_matches(['{', '}', '$']));
+                                                    out.push('}');
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    if let Some(v) = self.eval_string_literal_depth(pid, depth + 1)
+                                    {
+                                        out.push_str(&v);
+                                    } else {
+                                        let raw_p = self.expr_text(pid);
+                                        if raw_p.is_empty() {
+                                            out.push('*');
+                                        } else {
+                                            out.push('{');
+                                            out.push_str(raw_p.trim_matches(['{', '}', '$']));
+                                            out.push('}');
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return (!out.is_empty()).then_some(out);
+                }
+                let raw = self.arena.slice_trimmed(
+                    ce_uast::SourceSlice::new(
+                        node.span.start_byte as usize,
+                        node.span.end_byte as usize,
+                    ),
+                    self.source,
+                );
+                let trimmed = raw
+                    .trim_start_matches(['$', '@', 'f', 'F', 'r', 'R'])
+                    .trim_matches(['"', '\'', '`']);
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            NodePayload::ParenthesizedExpression { expression: Some(inner) }
+            | NodePayload::TypeCastExpression { expression: Some(inner), .. } => {
+                self.eval_string_literal_depth(*inner, depth + 1)
             }
             NodePayload::BinaryExpression {
                 operator,
@@ -1635,16 +2513,618 @@ impl<'a> Extractor<'a> {
             } => {
                 let op = self.arena.slice_trimmed(*operator, self.source);
                 if op == "+" {
-                    let mut a = self.eval_string_literal(*l)?;
-                    let b = self.eval_string_literal(*r)?;
-                    a.push_str(&b);
-                    Some(a)
+                    if let Some(mut a) = self.eval_string_literal_depth(*l, depth + 1) {
+                        if let Some(b) = self.eval_string_literal_depth(*r, depth + 1) {
+                            a.push_str(&b);
+                        } else if a.starts_with("http://")
+                            || a.starts_with("https://")
+                            || a.starts_with('/')
+                        {
+                            a.push_str(&self.placeholder_for_expr(*r));
+                        } else {
+                            return None;
+                        }
+                        Some(a)
+                    } else if let Some(b) = self.eval_string_literal_depth(*r, depth + 1)
+                        && b.starts_with('/')
+                        && matches!(
+                            self.arena.get(*l).map(|n| &n.payload),
+                            Some(
+                                NodePayload::IdentifierExpression { .. }
+                                    | NodePayload::MemberAccessExpression { .. }
+                            )
+                        )
+                    {
+                        let l_raw = self.expr_text(*l);
+                        if !l_raw.is_empty()
+                            && !l_raw.starts_with("process.")
+                            && !l_raw.starts_with("req.")
+                            && !l_raw.chars().any(char::is_whitespace)
+                        {
+                            Some(format!("{{{l_raw}}}{b}"))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 } else if op == "??" || op == "||" {
-                    self.eval_string_literal(*l)
-                        .or_else(|| self.eval_string_literal(*r))
+                    self.eval_string_literal_depth(*l, depth + 1)
+                        .or_else(|| self.eval_string_literal_depth(*r, depth + 1))
                 } else {
                     None
                 }
+            }
+            NodePayload::CallExpression {
+                semantics,
+                callee,
+                method,
+                arguments,
+                ..
+            } => {
+                let m = self.arena.slice_trimmed(*method, self.source);
+                let full_c = if m.is_empty() {
+                    callee.map(|c| self.expr_text(c)).unwrap_or_default()
+                } else {
+                    m.to_owned()
+                };
+                let short_m = full_c.rsplit(['.', ':']).next().unwrap_or(&full_c).trim();
+                let args = self.arena.children_of(*arguments);
+                if *semantics == CallValueSemantics::StringFormat
+                    || short_m.eq_ignore_ascii_case("sprintf")
+                {
+                    let first_expr = args.first().and_then(|&aid| self.arg_expr_id(aid))?;
+                    let fmt = self.eval_string_literal_depth(first_expr, depth + 1)?;
+                    let rest: Vec<String> = args
+                        .iter()
+                        .skip(1)
+                        .map(|&aid| {
+                            self.arg_expr_id(aid)
+                                .and_then(|e| {
+                                    self.eval_string_literal_depth(e, depth + 1)
+                                        .or_else(|| Some(self.placeholder_for_expr(e)))
+                                })
+                                .unwrap_or_else(|| "{param}".to_owned())
+                        })
+                        .collect();
+                    Some(format_sprintf_template(&fmt, &rest))
+                } else if args.is_empty()
+                    && !full_c.is_empty()
+                    && !full_c.contains('.')
+                    && !full_c.contains(':')
+                {
+                    self.lookup_const(&full_c)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            self.imported_symbols
+                                .contains(full_c.as_str())
+                                .then(|| format!("{{{full_c}}}"))
+                        })
+                } else {
+                    None
+                }
+            }
+            NodePayload::IndexExpression { index: Some(idx_id), .. } => {
+                self.eval_string_literal_depth(*idx_id, depth + 1)
+                    .filter(|k| !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_whitespace))
+                    .map(|k| format!("{{{k}}}"))
+            }
+            NodePayload::SyntaxList { items, .. } => {
+                let kids = self.arena.children_of(*items);
+                if kids.len() == 1 {
+                    self.eval_string_literal_depth(kids[0], depth + 1)
+                } else if kids.len() == 2
+                    && matches!(
+                        self.arena.get(kids[0]).map(|n| &n.payload),
+                        Some(NodePayload::IdentifierExpression { .. })
+                    )
+                    && self.expr_text(kids[1]).starts_with("=>")
+                {
+                    self.eval_string_literal_depth(kids[1], depth + 1)
+                } else {
+                    let raw = self.expr_text(nid);
+                    if raw.ends_with(']')
+                        && let Some((_, tail)) = raw.rsplit_once('[')
+                        && let Some(inner) = tail.strip_suffix(']')
+                    {
+                        let t = inner.trim();
+                        if ((t.starts_with('"') && t.ends_with('"'))
+                            || (t.starts_with('\'') && t.ends_with('\'')))
+                            && t.len() >= 3
+                        {
+                            let k = &t[1..t.len() - 1];
+                            if !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_whitespace) {
+                                return Some(format!("{{{k}}}"));
+                            }
+                        }
+                    }
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn arg_expr_id(&self, nid: NodeId) -> Option<NodeId> {
+        match self.arena.get(nid).map(|n| &n.payload)? {
+            NodePayload::Argument { expression, .. } => expression.or(Some(nid)),
+            _ => Some(nid),
+        }
+    }
+
+    fn placeholder_for_expr(&self, eid: NodeId) -> String {
+        let raw = self.expr_text(eid);
+        let tail = raw.rsplit(['.', ':']).next().unwrap_or(&raw).trim();
+        if !tail.is_empty()
+            && tail.len() <= 48
+            && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            format!("{{{tail}}}")
+        } else {
+            "{param}".to_owned()
+        }
+    }
+
+    fn lookup_const(&self, key: &str) -> Option<&str> {
+        for frame in self.local_consts_stack.iter().rev() {
+            if let Some(v) = frame.get(key) {
+                return Some(v.as_str());
+            }
+        }
+        self.consts_env.get(key).map(String::as_str)
+    }
+
+    fn try_record_getter_const(&mut self, name: &str, body: NodeId, is_exported: bool) {
+        let Some(expr_id) = self.unwrap_single_return_expr(body) else {
+            return;
+        };
+        if let Some(val) = self.eval_string_literal(expr_id) {
+            self.record_const_binding(name, &val, true, is_exported);
+            return;
+        }
+        let raw = self.expr_text(expr_id);
+        let t = raw.trim();
+        if t.is_empty() || t.len() > 200 || t.contains('(') || t.contains('\n') {
+            return;
+        }
+        let rewritten = if let Some((head, tail)) = t.split_once('.')
+            && let Some(orig) = self.import_aliases.get(head.trim())
+        {
+            format!("{orig}.{}", tail.trim())
+        } else {
+            t.to_owned()
+        };
+        if rewritten
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
+        {
+            let tpl = format!("{{{rewritten}}}");
+            self.record_const_binding(name, &tpl, true, is_exported);
+        }
+    }
+
+    fn unwrap_single_return_expr(&self, mut nid: NodeId) -> Option<NodeId> {
+        for _ in 0..4 {
+            let node = self.arena.get(nid)?;
+            match &node.payload {
+                NodePayload::BlockStatement { statements, .. } => {
+                    let stmts = self.arena.children_of(*statements);
+                    if stmts.len() != 1 {
+                        return None;
+                    }
+                    nid = stmts[0];
+                }
+                NodePayload::SyntaxList { items, .. } => {
+                    let kids = self.arena.children_of(*items);
+                    if kids.len() != 1 {
+                        return None;
+                    }
+                    nid = kids[0];
+                }
+                NodePayload::ReturnStatement {
+                    expression: Some(v),
+                    ..
+                } => {
+                    return Some(*v);
+                }
+                _ => return Some(nid),
+            }
+        }
+        None
+    }
+
+    fn record_const_binding(&mut self, name: &str, val: &str, to_global: bool, is_exported: bool) {
+        if name.is_empty() || val.is_empty() || val.len() > 512 {
+            return;
+        }
+        if let Some(frame) = self.local_consts_stack.last_mut() {
+            frame.insert(name.to_owned(), val.to_owned());
+        }
+        if to_global {
+            self.consts_env.entry(name.to_owned()).or_insert_with(|| val.to_owned());
+            self.out.consts.push(ConstEntry {
+                name: name.to_owned(),
+                value: val.to_owned(),
+                is_exported,
+            });
+        }
+    }
+
+    fn resolve_object_arg_raw(&self, expr_id: NodeId) -> Option<String> {
+        let obj = self.arena.get(expr_id)?;
+        let NodePayload::CollectionExpression {
+            kind: ce_uast::CollectionSyntaxKind::Object,
+            elements,
+        } = &obj.payload
+        else {
+            return None;
+        };
+        let elems = self.arena.children_of(*elements);
+        if elems.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::with_capacity(elems.len());
+        let mut modified = false;
+        for &eid in elems {
+            if let Some(en) = self.arena.get(eid)
+                && let NodePayload::KeyValueExpression { key, value: Some(vid) } = &en.payload
+            {
+                let k = self.arena.slice_trimmed(*key, self.source);
+                if let Some(val) = self.eval_string_literal(*vid) {
+                    let v_raw = self.expr_text(*vid);
+                    if !(v_raw.starts_with('"') || v_raw.starts_with('\'') || v_raw.starts_with('`')) {
+                        modified = true;
+                    }
+                    parts.push(format!("{k}: \"{}\"", val.replace('"', "\\\"")));
+                } else {
+                    let v_raw = self.expr_text(*vid);
+                    if matches!(
+                        self.arena.get(*vid).map(|n| &n.payload),
+                        Some(
+                            NodePayload::IdentifierExpression { .. }
+                                | NodePayload::MemberAccessExpression { .. }
+                                | NodePayload::IndexExpression { .. }
+                        )
+                    ) {
+                        modified = true;
+                        parts.push(format!("{k}: \"{{{v_raw}}}\""));
+                    } else {
+                        parts.push(format!("{k}: {v_raw}"));
+                    }
+                }
+            }
+        }
+        if modified {
+            Some(format!("{{ {} }}", parts.join(", ")))
+        } else {
+            None
+        }
+    }
+
+    fn unwrap_const_expr(&self, mut nid: NodeId) -> NodeId {
+        for _ in 0..4 {
+            match self.arena.get(nid).map(|n| &n.payload) {
+                Some(
+                    NodePayload::TypeCastExpression { expression: Some(inner), .. }
+                    | NodePayload::ParenthesizedExpression { expression: Some(inner) },
+                ) => {
+                    nid = *inner;
+                }
+                _ => break,
+            }
+        }
+        nid
+    }
+
+    fn record_object_consts(&mut self, prefix: &str, init_id: NodeId, is_exported: bool, depth: u8) {
+        if depth > 4 {
+            return;
+        }
+        let target_id = self.unwrap_const_expr(init_id);
+        let Some(init_node) = self.arena.get(target_id) else {
+            return;
+        };
+        if let NodePayload::CollectionExpression {
+            kind: ce_uast::CollectionSyntaxKind::Object,
+            elements,
+        } = &init_node.payload
+        {
+            let elems: Vec<NodeId> = self.arena.children_of(*elements).to_vec();
+            for eid in elems {
+                if let Some(en) = self.arena.get(eid)
+                    && let NodePayload::KeyValueExpression { key, value: Some(vid) } = &en.payload
+                {
+                    let k = unquote_literal(self.arena.slice_trimmed(*key, self.source));
+                    if k.is_empty() {
+                        continue;
+                    }
+                    let qualified = format!("{prefix}.{k}");
+                    if let Some(val) = self.eval_string_literal(*vid) {
+                        let inserted = !self.consts_env.contains_key(qualified.as_str());
+                        self.consts_env
+                            .entry(qualified.clone())
+                            .or_insert_with(|| val.clone());
+                        if inserted {
+                            self.out.consts.push(ConstEntry {
+                                name: qualified,
+                                value: val,
+                                is_exported,
+                            });
+                        }
+                    } else {
+                        self.record_object_consts(&qualified, *vid, is_exported, depth + 1);
+                    }
+                }
+            }
+        } else if let NodePayload::CollectionExpression {
+            kind: ce_uast::CollectionSyntaxKind::Array,
+            elements,
+        } = &init_node.payload
+        {
+            let elems: Vec<NodeId> = self.arena.children_of(*elements).to_vec();
+            for eid in elems {
+                let elem_id = self.unwrap_const_expr(eid);
+                if let Some(en) = self.arena.get(elem_id)
+                    && let NodePayload::CollectionExpression {
+                        kind: ce_uast::CollectionSyntaxKind::Object,
+                        elements: obj_elems,
+                    } = &en.payload
+                {
+                    let mut route_key: Option<String> = None;
+                    let mut route_path: Option<String> = None;
+                    for &kv_id in self.arena.children_of(*obj_elems) {
+                        if let Some(kvn) = self.arena.get(kv_id)
+                            && let NodePayload::KeyValueExpression { key, value: Some(vid) } = &kvn.payload
+                        {
+                            let k = unquote_literal(self.arena.slice_trimmed(*key, self.source));
+                            if let Some(v) = self.eval_string_literal(*vid) {
+                                if matches!(k.as_str(), "route" | "key" | "name") && route_key.is_none() {
+                                    route_key = Some(v);
+                                } else if matches!(k.as_str(), "path" | "url" | "endpoint" | "value")
+                                    && route_path.is_none()
+                                {
+                                    route_path = Some(v);
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(rk), Some(rp)) = (route_key, route_path) {
+                        let qual = format!("{prefix}.{rk}");
+                        let inserted = !self.consts_env.contains_key(qual.as_str());
+                        self.consts_env
+                            .entry(qual.clone())
+                            .or_insert_with(|| rp.clone());
+                        if inserted {
+                            self.out.consts.push(ConstEntry {
+                                name: qual,
+                                value: rp,
+                                is_exported,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_destructured_consts(
+        &mut self,
+        lhs_name: &str,
+        init_id: NodeId,
+        to_global: bool,
+        is_exported: bool,
+    ) {
+        let trimmed = lhs_name.trim();
+        let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+            return;
+        };
+        let obj_name = self.expr_text(init_id);
+        if obj_name.is_empty() {
+            return;
+        }
+        for part in inner.split(',') {
+            let entry = part.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (prop, alias) = if let Some((k, v)) = entry.split_once(':') {
+                (k.trim(), v.trim())
+            } else {
+                (entry, entry)
+            };
+            let lookup_key = format!("{obj_name}.{prop}");
+            if let Some(val) = self.lookup_const(&lookup_key).or_else(|| self.lookup_const(prop)) {
+                let v = val.to_owned();
+                self.record_const_binding(alias, &v, to_global, is_exported);
+            } else {
+                let head = obj_name.split('.').next().unwrap_or("").trim();
+                if !head.is_empty()
+                    && (self.imported_symbols.contains(head)
+                        || self.import_aliases.contains_key(head))
+                {
+                    let placeholder = format!("{{{lookup_key}}}");
+                    self.record_const_binding(alias, &placeholder, to_global, is_exported);
+                }
+            }
+        }
+    }
+
+    fn preseed_module_consts(&mut self, root: NodeId) {
+        let mut decls = Vec::new();
+        self.collect_top_const_decls(root, None, &mut decls, 0);
+        for _pass in 0..3 {
+            let mut changed = false;
+            for (name, qual, init_id) in &decls {
+                if let Some(val) = self.eval_string_literal(*init_id) {
+                    if !self.consts_env.contains_key(name.as_str()) {
+                        self.consts_env.insert(name.clone(), val.clone());
+                        changed = true;
+                    }
+                    if let Some(q) = qual
+                        && !self.consts_env.contains_key(q.as_str())
+                    {
+                        self.consts_env.insert(q.clone(), val);
+                        changed = true;
+                    }
+                } else {
+                    self.record_object_consts(name, *init_id, false, 0);
+                    if let Some(q) = qual {
+                        self.record_object_consts(q, *init_id, false, 0);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn collect_top_const_decls(
+        &self,
+        nid: NodeId,
+        enc_type: Option<&str>,
+        out: &mut Vec<(String, Option<String>, NodeId)>,
+        depth: u8,
+    ) {
+        if depth > 6 {
+            return;
+        }
+        let Some(node) = self.arena.get(nid) else {
+            return;
+        };
+        let mut next_type: Option<String> = None;
+        match &node.payload {
+            NodePayload::FunctionDeclaration { .. } | NodePayload::LambdaExpression { .. } => return,
+            NodePayload::TypeDeclaration { name, .. } => {
+                let tn = self.arena.slice_trimmed(*name, self.source);
+                if !tn.is_empty() {
+                    next_type = Some(match enc_type {
+                        Some(p) => format!("{p}.{tn}"),
+                        None => tn.to_owned(),
+                    });
+                }
+            }
+            NodePayload::VariableDeclaration {
+                name,
+                initializer: Some(init),
+                ..
+            }
+            | NodePayload::MemberDeclaration {
+                name,
+                initializer: Some(init),
+                ..
+            } => {
+                let n = self.arena.slice_trimmed(*name, self.source);
+                if !n.is_empty() {
+                    let qual = enc_type.map(|t| format!("{t}.{n}"));
+                    out.push((n.to_owned(), qual, *init));
+                }
+            }
+            _ => {}
+        }
+        let child_enc = next_type.as_deref().or(enc_type);
+        let mut kids = Vec::new();
+        self.arena.visit_direct_children(nid, |c| kids.push(c));
+        for c in kids {
+            self.collect_top_const_decls(c, child_enc, out, depth + 1);
+        }
+    }
+
+    fn collect_type_ref_args(&self, nid: NodeId, out: &mut Vec<String>, depth: u8) {
+        if depth > 6 {
+            return;
+        }
+        let Some(node) = self.arena.get(nid) else {
+            return;
+        };
+        if let NodePayload::TypeReference { name, type_args, .. } = &node.payload {
+            if depth > 0 {
+                let n = self.arena.slice_trimmed(*name, self.source);
+                if !n.is_empty() {
+                    out.push(n.to_owned());
+                }
+            }
+            for &arg in self.arena.children_of(*type_args) {
+                self.collect_type_ref_args(arg, out, depth + 1);
+            }
+        } else if depth > 0 {
+            let txt = self.expr_text(nid);
+            if !txt.is_empty() {
+                out.push(txt);
+            }
+        }
+    }
+
+    fn collect_resource_target_types(&self, body: NodeId) -> FxHashMap<u32, String> {
+        let mut out = FxHashMap::default();
+        self.arena.walk_preorder_pruning(body, |nid| {
+            let Some(node) = self.arena.get(nid) else {
+                return false;
+            };
+            if nid != body
+                && matches!(
+                    node.payload,
+                    NodePayload::FunctionDeclaration { .. } | NodePayload::TypeDeclaration { .. }
+                )
+            {
+                return false;
+            }
+            if let NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Using | ControlFlowKind::Defer,
+                condition,
+                children,
+                ..
+            } = &node.payload
+            {
+                let mut found: Option<String> = None;
+                if let Some(cid) = condition {
+                    found = self.extract_resource_type_from_node(*cid);
+                }
+                if found.is_none() {
+                    for &ch in self.arena.children_of(*children) {
+                        if let Some(ty) = self.extract_resource_type_from_node(ch) {
+                            found = Some(ty);
+                            break;
+                        }
+                    }
+                }
+                if let Some(ty) = found {
+                    out.insert(node.span.start_line.saturating_add(1), ty);
+                }
+            }
+            true
+        });
+        out
+    }
+
+    fn extract_resource_type_from_node(&self, nid: NodeId) -> Option<String> {
+        let node = self.arena.get(nid)?;
+        match &node.payload {
+            NodePayload::VariableDeclaration {
+                type_ref,
+                initializer,
+                ..
+            } => {
+                if let Some(tr) = type_ref {
+                    let dt = self.type_ref_text(*tr);
+                    let short = strip_generics(&dt);
+                    if !short.is_empty() && short != "var" && short != "auto" {
+                        return Some(short.to_owned());
+                    }
+                }
+                initializer.and_then(|init| self.inferred_constructor_type(init))
+            }
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Constructor,
+                ..
+            } => self.inferred_constructor_type(nid),
+            NodePayload::SyntaxList { items, .. } => {
+                for &c in self.arena.children_of(*items) {
+                    if let Some(t) = self.extract_resource_type_from_node(c) {
+                        return Some(t);
+                    }
+                }
+                None
             }
             _ => None,
         }
@@ -1799,6 +3279,49 @@ fn map_literal_kind(k: LiteralSyntaxKind) -> LiteralKind {
     }
 }
 
+/// Filters out low-signal literals (booleans, nulls, empty/punctuation-only strings,
+/// trivial numbers `0/1/2/-1`, assertions, and non-SQL formatting strings).
+fn should_emit_call_literal(
+    lk: LiteralSyntaxKind,
+    role: CallLiteralRole,
+    value: &str,
+    is_sql_lit: bool,
+) -> bool {
+    if matches!(lk, LiteralSyntaxKind::Boolean | LiteralSyntaxKind::Null) {
+        return false;
+    }
+    if role == CallLiteralRole::Assertion {
+        return false;
+    }
+    if role == CallLiteralRole::Formatting && !is_sql_lit {
+        return false;
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+        return false;
+    }
+    if matches!(lk, LiteralSyntaxKind::Integer | LiteralSyntaxKind::Float)
+        && matches!(trimmed, "0" | "1" | "2" | "-1" | "0.0" | "1.0")
+    {
+        return false;
+    }
+    true
+}
+
+/// Only persist `CallArgument` graph nodes when the call carries a semantic role
+/// (config, query builder, routing, exception, or reflection). In-memory `call_slices`
+/// remain complete for Layer 5 inter-procedural constant propagation regardless.
+fn should_emit_call_argument(role: CallLiteralRole) -> bool {
+    matches!(
+        role,
+        CallLiteralRole::Config
+            | CallLiteralRole::QueryBuilder
+            | CallLiteralRole::Routing
+            | CallLiteralRole::Exception
+            | CallLiteralRole::Reflection
+    )
+}
+
 fn map_sql_op(op: SqlOperationKind, raw: &str) -> &'static str {
     match op {
         SqlOperationKind::Select => "SELECT",
@@ -1845,6 +3368,471 @@ fn strip_generics(raw: &str) -> &str {
     let before = raw.split('<').next().unwrap_or(raw).trim();
     let trimmed = before.trim_end_matches(['?', '[', ']', '&', '*']).trim();
     trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim()
+}
+
+fn collect_bracket_type_args(raw: &str, out: &mut Vec<String>) {
+    collect_bracket_type_args_depth(raw, out, 0);
+}
+
+fn collect_bracket_type_args_depth(raw: &str, out: &mut Vec<String>, rec_depth: usize) {
+    if rec_depth > 32 {
+        return;
+    }
+    let Some(start) = raw.find('<') else {
+        return;
+    };
+    let Some(end) = raw.rfind('>') else {
+        return;
+    };
+    if end <= start + 1 {
+        return;
+    }
+    let inner = &raw[start + 1..end];
+    let mut depth = 0i32;
+    let mut seg_start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '<' | '[' | '(' => depth += 1,
+            '>' | ']' | ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                let seg = inner[seg_start..i].trim();
+                if !seg.is_empty() {
+                    out.push(seg.to_owned());
+                    collect_bracket_type_args_depth(seg, out, rec_depth + 1);
+                }
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[seg_start..].trim();
+    if !tail.is_empty() {
+        out.push(tail.to_owned());
+        collect_bracket_type_args_depth(tail, out, rec_depth + 1);
+    }
+}
+
+fn format_sprintf_template(fmt: &str, args: &[String]) -> String {
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    let mut arg_idx = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'%' {
+                out.push('%');
+                i += 2;
+                continue;
+            }
+            if matches!(next, b's' | b'v' | b'd' | b'q' | b'f' | b'x' | b'X') {
+                if let Some(val) = args.get(arg_idx) {
+                    out.push_str(val);
+                } else {
+                    out.push('*');
+                }
+                arg_idx += 1;
+                i += 2;
+                continue;
+            }
+        }
+        let ch = fmt[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_parallel_batch_call(recv: &str, meth: &str) -> bool {
+    let m = meth.to_ascii_lowercase();
+    let r = recv.to_ascii_lowercase();
+    (r == "task" && matches!(m.as_str(), "whenall" | "whenany"))
+        || (r == "promise" && matches!(m.as_str(), "all" | "allsettled" | "race"))
+        || (r == "parallel" && matches!(m.as_str(), "for" | "foreach"))
+        || (r == "asyncio" && m == "gather")
+}
+
+fn unwrap_df_expr(arena: &UastArena, mut nid: NodeId) -> NodeId {
+    for _ in 0..4 {
+        let Some(node) = arena.get(nid) else {
+            break;
+        };
+        match &node.payload {
+            NodePayload::ParenthesizedExpression {
+                expression: Some(inner),
+            }
+            | NodePayload::TypeCastExpression {
+                expression: Some(inner),
+                ..
+            } => nid = *inner,
+            _ => break,
+        }
+    }
+    nid
+}
+
+fn extract_call_recv_meth(arena: &UastArena, nid: NodeId, source: &str) -> (String, String) {
+    let Some(node) = arena.get(nid) else {
+        return (String::new(), String::new());
+    };
+    let NodePayload::CallExpression {
+        callee,
+        receiver,
+        method,
+        ..
+    } = &node.payload
+    else {
+        return (String::new(), String::new());
+    };
+    let mut recv = arena.slice_trimmed(*receiver, source).to_owned();
+    let mut meth = arena.slice_trimmed(*method, source).to_owned();
+    if meth.is_empty()
+        && let Some(cid) = callee
+        && let Some(cn) = arena.get(*cid)
+    {
+        let full = cn.span.slice().as_trimmed(source);
+        if let Some((r, m)) = full.rsplit_once(['.', ':']) {
+            recv = r.trim_end_matches(':').trim().to_owned();
+            meth = m.trim().to_owned();
+        } else {
+            meth = full.to_owned();
+        }
+    }
+    (recv, meth)
+}
+
+fn bind_loop_iter_vars(
+    arena: &UastArena,
+    condition: Option<NodeId>,
+    children: NodeRange,
+    source: &str,
+    env: &mut FxHashMap<String, String>,
+) {
+    let mut idents: Vec<String> = Vec::new();
+    let mut origin: Option<String> = None;
+    let mut scan_node = |id: NodeId| {
+        let Some(n) = arena.get(id) else {
+            return;
+        };
+        match &n.payload {
+            NodePayload::VariableDeclaration {
+                name,
+                initializer: None,
+                ..
+            } => {
+                let s = arena.slice_trimmed(*name, source);
+                if !s.is_empty() {
+                    idents.push(s.to_owned());
+                }
+            }
+            NodePayload::IdentifierExpression { name, .. } => {
+                let s = arena.slice_trimmed(*name, source);
+                if origin.is_none()
+                    && let Some(o) = env.get(s)
+                {
+                    origin = Some(o.clone());
+                } else if !s.is_empty() && !matches!(s, "var" | "let" | "const" | "val") {
+                    idents.push(s.to_owned());
+                }
+            }
+            _ => {
+                if origin.is_none() {
+                    origin = df_resolve_expr(arena, id, source, env);
+                }
+            }
+        }
+    };
+    if let Some(c) = condition {
+        scan_node(c);
+    }
+    for &ch in arena.children_of(children) {
+        scan_node(ch);
+    }
+    if let Some(orig) = origin {
+        for v in idents {
+            env.entry(v).or_insert_with(|| orig.clone());
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn analyze_fn_dataflow(
+    arena: &UastArena,
+    body: NodeId,
+    source: &str,
+    param_names: &[String],
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    FxHashMap<NodeId, String>,
+    FxHashSet<NodeId>,
+    FxHashSet<NodeId>,
+) {
+    let mut env: FxHashMap<String, String> = FxHashMap::default();
+    for (idx, pname) in param_names.iter().enumerate() {
+        env.insert(pname.clone(), format!("p{idx}"));
+    }
+    let mut var_to_call: FxHashMap<String, NodeId> = FxHashMap::default();
+    let mut awaited_nodes: FxHashSet<NodeId> = FxHashSet::default();
+    let mut parallel_call_ids: FxHashSet<NodeId> = FxHashSet::default();
+    let mut parallel_awaited_ids: FxHashSet<NodeId> = FxHashSet::default();
+    let mut call_arg_flows: FxHashMap<NodeId, String> = FxHashMap::default();
+    let mut returns: Vec<String> = Vec::new();
+    let mut writes: Vec<String> = Vec::new();
+    let mut calls: Vec<String> = Vec::new();
+
+    arena.walk_preorder_pruning(body, |nid| {
+        let Some(node) = arena.get(nid) else {
+            return false;
+        };
+        if nid != body
+            && matches!(
+                node.payload,
+                NodePayload::FunctionDeclaration { .. }
+                    | NodePayload::LambdaExpression { .. }
+                    | NodePayload::TypeDeclaration { .. }
+            )
+        {
+            return false;
+        }
+        match &node.payload {
+            NodePayload::UnaryExpression {
+                operator,
+                operand: Some(op),
+            } if arena.slice_trimmed(*operator, source) == "await" => {
+                awaited_nodes.insert(unwrap_df_expr(arena, *op));
+            }
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Loop,
+                condition,
+                children,
+                ..
+            } => {
+                bind_loop_iter_vars(arena, *condition, *children, source, &mut env);
+            }
+            NodePayload::VariableDeclaration {
+                name,
+                initializer: Some(init),
+                ..
+            } => {
+                let v = arena.slice_trimmed(*name, source);
+                if !v.is_empty() {
+                    let unwrapped = unwrap_df_expr(arena, *init);
+                    if let Some(in_node) = arena.get(unwrapped)
+                        && matches!(in_node.payload, NodePayload::CallExpression { .. })
+                    {
+                        var_to_call.insert(v.to_owned(), unwrapped);
+                    }
+                    if let Some(origin) = df_resolve_expr(arena, *init, source, &env) {
+                        env.insert(v.to_owned(), origin);
+                    }
+                }
+            }
+            NodePayload::AssignmentExpression {
+                left: Some(lhs),
+                right: Some(rhs),
+                ..
+            } => {
+                let origin = df_resolve_expr(arena, *rhs, source, &env);
+                if let Some(ln) = arena.get(*lhs) {
+                    match &ln.payload {
+                        NodePayload::MemberAccessExpression { member, .. } => {
+                            let f = arena.slice_trimmed(*member, source);
+                            if !f.is_empty()
+                                && let Some(ref orig) = origin
+                            {
+                                let entry = format!("{f}<-{orig}");
+                                if !writes.contains(&entry) {
+                                    writes.push(entry);
+                                }
+                            }
+                        }
+                        NodePayload::IdentifierExpression { name, .. } => {
+                            let v = arena.slice_trimmed(*name, source);
+                            if !v.is_empty() {
+                                let unwrapped = unwrap_df_expr(arena, *rhs);
+                                if let Some(in_node) = arena.get(unwrapped)
+                                    && matches!(in_node.payload, NodePayload::CallExpression { .. })
+                                {
+                                    var_to_call.insert(v.to_owned(), unwrapped);
+                                }
+                                if let Some(orig) = origin {
+                                    env.insert(v.to_owned(), orig);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            NodePayload::ReturnStatement {
+                expression: Some(expr),
+            } => {
+                if let Some(orig) = df_resolve_expr(arena, *expr, source, &env)
+                    && !returns.contains(&orig)
+                {
+                    returns.push(orig);
+                }
+            }
+            NodePayload::CallExpression { arguments, .. } => {
+                let (recv, m) = extract_call_recv_meth(arena, nid, source);
+                if is_parallel_batch_call(&recv, &m) {
+                    let batch_awaited = awaited_nodes.contains(&nid);
+                    for &aid in arena.children_of(*arguments) {
+                        let expr = match arena.get(aid).map(|n| &n.payload) {
+                            Some(NodePayload::Argument {
+                                expression: Some(e),
+                                ..
+                            }) => *e,
+                            _ => aid,
+                        };
+                        let u = unwrap_df_expr(arena, expr);
+                        if let Some(en) = arena.get(u) {
+                            match &en.payload {
+                                NodePayload::CallExpression { .. } => {
+                                    parallel_call_ids.insert(u);
+                                    if batch_awaited {
+                                        parallel_awaited_ids.insert(u);
+                                    }
+                                }
+                                NodePayload::IdentifierExpression { name, .. } => {
+                                    let var_s = arena.slice_trimmed(*name, source);
+                                    if let Some(&call_id) = var_to_call.get(var_s) {
+                                        parallel_call_ids.insert(call_id);
+                                        if batch_awaited {
+                                            parallel_awaited_ids.insert(call_id);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if !m.is_empty() && !env.is_empty() {
+                    let mut arg_flows = Vec::new();
+                    for (idx, &aid) in arena.children_of(*arguments).iter().enumerate() {
+                        let expr = match arena.get(aid).map(|n| &n.payload) {
+                            Some(NodePayload::Argument {
+                                expression: Some(e),
+                                ..
+                            }) => *e,
+                            _ => aid,
+                        };
+                        if let Some(orig) = df_resolve_expr(arena, expr, source, &env) {
+                            arg_flows.push(format!("{idx}<-{orig}"));
+                        }
+                    }
+                    if !arg_flows.is_empty() {
+                        let joined = arg_flows.join(",");
+                        call_arg_flows.insert(nid, joined.clone());
+                        calls.push(format!("{m}:{joined}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        true
+    });
+
+    let df_return = (!returns.is_empty()).then(|| returns.join(","));
+    let df_writes = (!writes.is_empty()).then(|| writes.join(","));
+    let mut sum_parts = Vec::new();
+    if let Some(ref r) = df_return {
+        sum_parts.push(format!("ret:{r}"));
+    }
+    if let Some(ref w) = df_writes {
+        sum_parts.push(format!("writes:{w}"));
+    }
+    for c in calls {
+        sum_parts.push(format!("calls:{c}"));
+    }
+    let df_summary = (!sum_parts.is_empty()).then(|| sum_parts.join("; "));
+    (
+        df_return,
+        df_writes,
+        df_summary,
+        call_arg_flows,
+        parallel_call_ids,
+        parallel_awaited_ids,
+    )
+}
+
+fn df_resolve_expr(
+    arena: &UastArena,
+    nid: NodeId,
+    source: &str,
+    env: &FxHashMap<String, String>,
+) -> Option<String> {
+    df_resolve_expr_rec(arena, nid, source, env, 0)
+}
+
+fn df_resolve_expr_rec(
+    arena: &UastArena,
+    nid: NodeId,
+    source: &str,
+    env: &FxHashMap<String, String>,
+    depth: u8,
+) -> Option<String> {
+    if env.is_empty() || depth > 24 {
+        return None;
+    }
+    let node = arena.get(nid)?;
+    match &node.payload {
+        NodePayload::IdentifierExpression { name, .. } => {
+            let ident = arena.slice_trimmed(*name, source);
+            env.get(ident).cloned()
+        }
+        NodePayload::ParenthesizedExpression {
+            expression: Some(inner),
+        }
+        | NodePayload::TypeCastExpression {
+            expression: Some(inner),
+            ..
+        }
+        | NodePayload::UnaryExpression {
+            operand: Some(inner),
+            ..
+        } => df_resolve_expr_rec(arena, *inner, source, env, depth + 1),
+        NodePayload::MemberAccessExpression {
+            object: Some(obj), ..
+        }
+        | NodePayload::IndexExpression {
+            object: Some(obj), ..
+        } => df_resolve_expr_rec(arena, *obj, source, env, depth + 1),
+        NodePayload::BinaryExpression { left, right, .. } => left
+            .and_then(|l| df_resolve_expr_rec(arena, l, source, env, depth + 1))
+            .or_else(|| right.and_then(|r| df_resolve_expr_rec(arena, r, source, env, depth + 1))),
+        NodePayload::ConditionalExpression {
+            consequence,
+            alternative,
+            ..
+        } => consequence
+            .and_then(|c| df_resolve_expr_rec(arena, c, source, env, depth + 1))
+            .or_else(|| {
+                alternative.and_then(|a| df_resolve_expr_rec(arena, a, source, env, depth + 1))
+            }),
+        NodePayload::CallExpression { arguments, .. } => {
+            for &aid in arena.children_of(*arguments) {
+                let expr = match arena.get(aid).map(|n| &n.payload) {
+                    Some(NodePayload::Argument {
+                        expression: Some(e),
+                        ..
+                    }) => *e,
+                    _ => aid,
+                };
+                if let Some(orig) = df_resolve_expr_rec(arena, expr, source, env, depth + 1) {
+                    return Some(orig);
+                }
+            }
+            None
+        }
+        _ => {
+            let txt = node.span.slice().as_trimmed(source);
+            env.get(txt).cloned()
+        }
+    }
 }
 
 fn truncate(s: &str, max_bytes: usize) -> String {
@@ -2021,6 +4009,153 @@ mod tests {
                 .iter()
                 .any(|r| r.target_name == "run" && r.kind == RelationshipKind::Calls),
             "missing call inside field initializer lambda"
+        );
+    }
+
+    #[test]
+    fn top_level_calls_attach_to_module_init_and_object_keys_do_not_leak_globals() {
+        let src = "const cfg = { url: \"/api/orders\", id: \"42\" }; db.query(\"SELECT * FROM users\")";
+        let mut arena = UastArena::with_capacity(32);
+        let span = TextSpan::default();
+
+        // Build `const cfg = { url: "/api/orders", id: "42" }`
+        let url_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"/api/orders\""),
+            },
+        );
+        let id_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"42\""),
+            },
+        );
+        let kv_url = arena.alloc(
+            span,
+            NodePayload::KeyValueExpression {
+                key: slice_of(src, "url"),
+                value: Some(url_lit),
+            },
+        );
+        let kv_id = arena.alloc(
+            span,
+            NodePayload::KeyValueExpression {
+                key: slice_of(src, "id"),
+                value: Some(id_lit),
+            },
+        );
+        let obj_elems = arena.push_children(&[kv_url, kv_id]);
+        let obj = arena.alloc(
+            span,
+            NodePayload::CollectionExpression {
+                kind: ce_uast::CollectionSyntaxKind::Object,
+                elements: obj_elems,
+            },
+        );
+        let cfg_var = arena.alloc(
+            span,
+            NodePayload::VariableDeclaration {
+                name: slice_of(src, "cfg"),
+                modifiers: SyntaxModifiers(SyntaxModifiers::EXPORT.0 | SyntaxModifiers::CONST.0),
+                type_ref: None,
+                initializer: Some(obj),
+                is_global: true,
+            },
+        );
+
+        // Build top-level call `db.query("SELECT * FROM users")`
+        let sql_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"SELECT * FROM users\""),
+            },
+        );
+        let arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(sql_lit),
+            },
+        );
+        let args = arena.push_children(&[arg]);
+        let call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Method,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "db"),
+                method: slice_of(src, "query"),
+                arguments: args,
+            },
+        );
+
+        let doc_kids = arena.push_children(&[cfg_var, call]);
+        let root = arena.alloc(span, NodePayload::Document { children: doc_kids });
+        arena.root = Some(root);
+
+        let sem = TestSemantics;
+        let payload = extract_layer3_from_uast(
+            &arena,
+            root,
+            &Layer3ExtractInput {
+                rel_path: "script.ts",
+                source: src,
+                language: "typescript",
+                project_name: None,
+                is_test: false,
+                runtime_family: 1,
+            },
+            &sem,
+        );
+
+        // Object literal keys must be stored ONLY under qualified `cfg.*`, never bare `url` or `id`.
+        assert!(
+            payload.consts.iter().any(|c| c.name == "cfg.url" && c.value == "/api/orders"),
+            "expected qualified cfg.url const: {:?}",
+            payload.consts
+        );
+        assert!(
+            !payload.consts.iter().any(|c| c.name == "url" || c.name == "id"),
+            "bare object keys must NOT leak into global consts: {:?}",
+            payload.consts
+        );
+
+        // Top-level call artifacts must attach to `<module_init>`, not `FILE_LOCAL`.
+        let mod_init_idx = payload
+            .nodes
+            .iter()
+            .position(|n| n.name == "<module_init>" && matches!(n.data, NodeData::Function(_)))
+            .map(|i| LocalNodeIdx((i + 1) as u32))
+            .expect("expected synthetic <module_init> function for top-level call");
+
+        assert!(
+            payload
+                .edges
+                .iter()
+                .any(|e| e.from == mod_init_idx && e.kind == RelationshipKind::PassesLiteral),
+            "PassesLiteral must attach to <module_init>, not FILE_LOCAL"
+        );
+        assert!(
+            payload
+                .semantics
+                .sql_sites
+                .iter()
+                .all(|s| s.enclosing == mod_init_idx),
+            "top-level sql_sites must attach to <module_init>: {:?}",
+            payload.semantics.sql_sites
+        );
+        assert!(
+            payload
+                .call_slices
+                .iter()
+                .all(|s| s.caller == mod_init_idx),
+            "top-level call_slices must attach to <module_init>: {:?}",
+            payload.call_slices
         );
     }
 }

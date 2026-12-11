@@ -89,7 +89,7 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
         .expect("count fine")
         .rows[0][0]
         .as_i64()
-        .unwrap();
+        .expect("fine count i64");
     assert_eq!(fine_count, 0, "Arch profile must omit Scope/CallLiteral/CallArgument");
 
     // Effective loop depth computed from Scope in-memory MUST still be preserved on `SaveOrder`!
@@ -102,7 +102,7 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
         .expect("full depth")
         .rows[0][0]
         .as_i64()
-        .unwrap();
+        .expect("full depth i64");
     let arch_depth = arch_store
         .execute_sql(
             "SELECT json_extract(properties, '$.effective_loop_depth') FROM nodes WHERE id LIKE '%Core/Order.dcs:Function:OrderService.SaveOrder'",
@@ -111,7 +111,7 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
         .expect("arch depth")
         .rows[0][0]
         .as_i64()
-        .unwrap();
+        .expect("arch depth i64");
     assert!(full_depth >= 1, "caller loop depth should propagate into SaveOrder");
     assert_eq!(full_depth, arch_depth);
 }

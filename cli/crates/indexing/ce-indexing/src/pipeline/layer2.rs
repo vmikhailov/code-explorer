@@ -52,6 +52,7 @@ pub fn run_layer2_projects(
     let manifests: Vec<&DiscoveredFile> = discovery
         .files
         .iter()
+        .chain(discovery.enclosing_manifests.iter())
         .filter(|f| f.is_manifest && !f.is_oversized)
         .collect();
 
@@ -63,13 +64,20 @@ pub fn run_layer2_projects(
     let mut snapshots: Vec<ManifestSnapshot> = Vec::with_capacity(results.len());
     let mut entries: Vec<FileRegistryEntry> = Vec::with_capacity(results.len());
     let mut issue_seq: u32 = 0;
+    let is_enclosing: rustc_hash::FxHashSet<&str> = discovery
+        .enclosing_manifests
+        .iter()
+        .map(|f| f.rel_path.as_str())
+        .collect();
 
     for res in results {
         match res {
             ManifestWorkResult::Parsed { snapshot, entry } => {
                 stats.manifests_parsed += 1;
+                if !is_enclosing.contains(entry.relative_path.as_str()) {
+                    entries.push(entry);
+                }
                 snapshots.push(snapshot);
-                entries.push(entry);
             }
             ManifestWorkResult::Issue { rel_path, message } => {
                 issue_seq += 1;
@@ -93,8 +101,30 @@ pub fn run_layer2_projects(
         }
     }
 
-    // Sort strictly by `rel_path` so Rayon thread scheduling never changes `WorkGraph` order.
-    snapshots.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    // Synthesize subprojects/projects discovered structurally from file layout:
+    // - Multi-binary Go `cmd/<bin>/main.go` layouts (>= 2 cmd binaries)
+    // - Standalone `AndroidManifest.xml` without `build.gradle`
+    // - JS -> TypeScript upgrade when TypeScript source files exist; Razor UI `App` classification
+    synthesize_structural_projects(discovery, &mut snapshots);
+    enrich_manifest_languages_and_roles(discovery, parsers, &mut snapshots);
+    promote_manifestless_and_clean_vendor_subdirs(discovery, parsers, &mut snapshots);
+
+    // Manifest-less nested `.git` sub-repos (e.g. PHP/Perl sibling repos alongside JS/TS repos)
+    // get scoped fallback `Project` nodes without collapsing multi-repo workspaces.
+    let extra_repo_snaps = collect_manifestless_git_repo_snapshots_from_snaps(
+        discovery,
+        parsers,
+        &snapshots,
+    );
+    snapshots.extend(extra_repo_snaps);
+
+    // Sort strictly by `(rel_path, rel_dir, parser_id)` so Rayon thread scheduling never changes `WorkGraph` order.
+    snapshots.sort_by(|a, b| {
+        a.rel_path
+            .cmp(&b.rel_path)
+            .then_with(|| a.rel_dir.cmp(&b.rel_dir))
+            .then_with(|| a.parser_id.cmp(&b.parser_id))
+    });
     entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
     let (projects_struct_idx, _) = graph.add_node_or_get(GraphNode::new(
@@ -109,12 +139,87 @@ pub fn run_layer2_projects(
         EdgeData::None,
     );
 
-    let (ownership, local_dep_edges) = resolve_projects_into_graph(
+    let (mut ownership, local_dep_edges) = resolve_projects_into_graph(
         &snapshots,
         graph,
         projects_struct_idx,
         ws_idx,
     );
+
+    // Manifest-less workspace fallback (e.g. legacy PHP/ZF1, Perl, ColdFusion `.cfc`, scripts):
+    // when zero manifests were found but recognized code files exist, synthesize a `Project`
+    // (or `ScriptProject` named after the shared folder like `scripts/`) so L2-L5 topology stays intact.
+    if ownership.projects().is_empty() {
+        let mut lang_counts: FxHashMap<&'static str, usize> = FxHashMap::default();
+        let mut top_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+        for df in &discovery.files {
+            if !df.is_oversized
+                && let Some(p) = parsers.get_for_path(&df.rel_path)
+            {
+                let pid = p.id().as_str();
+                if !matches!(
+                    pid,
+                    "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
+                ) {
+                    *lang_counts.entry(pid).or_insert(0) += 1;
+                    let first_seg = df.rel_path.split('/').next().unwrap_or("");
+                    if df.rel_path.contains('/') && !first_seg.is_empty() {
+                        top_dirs.insert(first_seg.to_owned());
+                    } else {
+                        top_dirs.insert(String::new());
+                    }
+                }
+            }
+        }
+        if let Some((&dom_lang, _)) = lang_counts
+            .iter()
+            .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
+        {
+            let shared_dir = if top_dirs.len() == 1 {
+                top_dirs.into_iter().next().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let proj_name = if !shared_dir.is_empty() {
+                shared_dir.clone()
+            } else {
+                graph.node(ws_idx).name.clone()
+            };
+            let proj_type = if !shared_dir.is_empty() {
+                "ScriptProject".to_owned()
+            } else {
+                dom_lang.to_owned()
+            };
+            let synth_snap = ManifestSnapshot {
+                parser_id: dom_lang.to_owned(),
+                rel_path: String::new(),
+                rel_dir: shared_dir,
+                content_hash: String::new(),
+                declarations: vec![crate::snapshot::ParsedManifestData {
+                    kind: crate::snapshot::ManifestKind::Project,
+                    name: proj_name,
+                    package_name: None,
+                    ecosystem: dom_lang.to_owned(),
+                    project_type: proj_type,
+                    role: NodeKind::Project,
+                    is_test: false,
+                    is_aggregator: false,
+                    extends: None,
+                    dependencies: Vec::new(),
+                    project_refs: Vec::new(),
+                    properties: Vec::new(),
+                    excluded_paths: Vec::new(),
+                }],
+            };
+            let (synth_own, _) = resolve_projects_into_graph(
+                &[synth_snap],
+                graph,
+                projects_struct_idx,
+                ws_idx,
+            );
+            ownership = synth_own;
+        }
+    }
     stats.projects_discovered = ownership.projects().len();
 
     // Prune Layer 1 files & empty folders declared as `FileEntryKind::Excluded` / `outDir`
@@ -195,7 +300,7 @@ fn prune_manifest_excluded_files(snapshots: &[ManifestSnapshot], graph: &mut Wor
             (depth, idx)
         })
         .collect();
-    folders.sort_by(|a, b| b.0.cmp(&a.0));
+    folders.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, dir_idx) in folders {
         let has_live_child = graph
             .out_edges(dir_idx)
@@ -297,13 +402,15 @@ fn apply_manifest_config_semantics(
             if inserted {
                 graph.set_owner(nidx, file_idx, owner_proj_idx, 0);
             }
-            if let Some(pidx) = owner_proj_idx
-                && matches!(
-                    kind,
-                    NodeKind::Endpoint | NodeKind::EntryPoint | NodeKind::ExternalService
-                )
-            {
-                graph.add_edge(pidx, nidx, RelationshipKind::Contains, EdgeData::None);
+            if kind == NodeKind::EntryPoint {
+                if let Some(pidx) = owner_proj_idx {
+                    graph.add_edge(pidx, nidx, RelationshipKind::HasEntrypoint, EdgeData::None);
+                    graph.add_edge(pidx, nidx, RelationshipKind::Contains, EdgeData::None);
+                    graph.add_edge(nidx, pidx, RelationshipKind::BelongsTo, EdgeData::None);
+                }
+                if let Some(fidx) = file_idx {
+                    graph.add_edge(nidx, fidx, RelationshipKind::DeclaredIn, EdgeData::None);
+                }
             }
             id_map.insert(orig_id, nidx);
         }
@@ -318,6 +425,14 @@ fn apply_manifest_config_semantics(
                 .copied()
                 .or_else(|| graph.get_by_id(&edge.to_id));
             if let (Some(f), Some(t)) = (from, to) {
+                if edge.kind == RelationshipKind::HasEntrypoint
+                    && graph.node(f).kind() == NodeKind::File
+                {
+                    if let Some(pidx) = owner_proj_idx {
+                        graph.add_edge(pidx, t, RelationshipKind::HasEntrypoint, edge.data);
+                    }
+                    continue;
+                }
                 graph.add_edge(f, t, edge.kind, edge.data);
             }
         }
@@ -376,4 +491,404 @@ fn process_one_manifest(
             message: err.to_string(),
         }),
     }
+}
+
+fn synthesize_structural_projects(
+    discovery: &DiscoveryResult,
+    snapshots: &mut Vec<ManifestSnapshot>,
+) {
+    // 1. Go multi-binary `cmd/<bin>/main.go` subproject splitting (>= 2 targets inside module).
+    let mut go_modules: Vec<(String, String)> = Vec::new();
+    for snap in snapshots.iter() {
+        for decl in &snap.declarations {
+            if decl.ecosystem.eq_ignore_ascii_case("go")
+                && decl.kind == crate::snapshot::ManifestKind::Project
+                && !decl.is_aggregator
+            {
+                go_modules.push((snap.rel_dir.clone(), decl.name.clone()));
+            }
+        }
+    }
+    for (mod_dir, mod_name) in go_modules {
+        let cmd_prefix = if mod_dir.is_empty() {
+            "cmd/".to_owned()
+        } else {
+            format!("{}/cmd/", mod_dir.trim_matches('/'))
+        };
+        let mut cmd_bins: Vec<(String, String)> = Vec::new();
+        for df in &discovery.files {
+            if let Some(rest) = df.rel_path.strip_prefix(&cmd_prefix)
+                && let Some((bin_name, file_part)) = rest.split_once('/')
+                && file_part == "main.go"
+                && !bin_name.is_empty()
+            {
+                let bin_dir = format!("{cmd_prefix}{bin_name}");
+                cmd_bins.push((bin_name.to_owned(), bin_dir));
+            }
+        }
+        if cmd_bins.len() >= 2 {
+            for (bin_name, bin_dir) in cmd_bins {
+                snapshots.push(ManifestSnapshot {
+                    parser_id: "go.gomod".to_owned(),
+                    rel_path: format!("{bin_dir}/main.go"),
+                    rel_dir: bin_dir,
+                    content_hash: String::new(),
+                    declarations: vec![crate::snapshot::ParsedManifestData {
+                        kind: crate::snapshot::ManifestKind::Project,
+                        name: bin_name,
+                        package_name: None,
+                        ecosystem: "go".to_owned(),
+                        project_type: "go".to_owned(),
+                        role: NodeKind::App,
+                        is_test: false,
+                        is_aggregator: false,
+                        extends: None,
+                        dependencies: Vec::new(),
+                        project_refs: vec![crate::snapshot::ManifestProjectRef {
+                            target_path: mod_name.clone(),
+                            alias: None,
+                            is_workspace_member: false,
+                        }],
+                        properties: Vec::new(),
+                        excluded_paths: Vec::new(),
+                    }],
+                });
+            }
+        }
+    }
+
+    // 2. Standalone `AndroidManifest.xml` without an owning Gradle/Maven manifest.
+    let owned_dirs: rustc_hash::FxHashSet<String> = snapshots
+        .iter()
+        .filter(|s| s.declarations.iter().any(|d| !d.is_aggregator))
+        .map(|s| s.rel_dir.trim_matches('/').to_ascii_lowercase())
+        .collect();
+    for df in &discovery.files {
+        if df.file_name.eq_ignore_ascii_case("AndroidManifest.xml") {
+            let app_dir = df
+                .rel_dir
+                .strip_suffix("/src/main")
+                .or_else(|| (df.rel_dir == "src/main").then_some(""))
+                .unwrap_or(&df.rel_dir);
+            let norm_dir = app_dir.trim_matches('/');
+            if owned_dirs.contains(&norm_dir.to_ascii_lowercase()) {
+                continue;
+            }
+            let app_name = norm_dir
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("app")
+                .to_owned();
+            snapshots.push(ManifestSnapshot {
+                parser_id: "jvm.gradle".to_owned(),
+                rel_path: df.rel_path.clone(),
+                rel_dir: norm_dir.to_owned(),
+                content_hash: df.cached_hash.clone().unwrap_or_default(),
+                declarations: vec![crate::snapshot::ParsedManifestData {
+                    kind: crate::snapshot::ManifestKind::Project,
+                    name: app_name,
+                    package_name: None,
+                    ecosystem: "jvm".to_owned(),
+                    project_type: "android".to_owned(),
+                    role: NodeKind::App,
+                    is_test: false,
+                    is_aggregator: false,
+                    extends: None,
+                    dependencies: Vec::new(),
+                    project_refs: Vec::new(),
+                    properties: Vec::new(),
+                    excluded_paths: Vec::new(),
+                }],
+            });
+        }
+    }
+}
+
+fn enrich_manifest_languages_and_roles(
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    snapshots: &mut [ManifestSnapshot],
+) {
+    // Pre-collect directories containing active TypeScript or Razor UI files once (O(F))
+    // instead of scanning all files per manifest (O(M * F)).
+    let mut ts_dirs: Vec<&str> = Vec::new();
+    let mut blazor_dirs: Vec<&str> = Vec::new();
+    for df in &discovery.files {
+        if let Some(p) = parsers.get_for_path(&df.rel_path) {
+            let pid = p.id().as_str();
+            if pid == "typescript" && !parsers.should_skip_file(&df.rel_path, p.as_ref()) {
+                ts_dirs.push(df.rel_dir.as_str());
+            }
+        }
+        if df.file_name.eq_ignore_ascii_case("App.razor")
+            || df.file_name.eq_ignore_ascii_case("_Imports.razor")
+        {
+            blazor_dirs.push(df.rel_dir.as_str());
+        }
+    }
+    ts_dirs.sort_unstable();
+    ts_dirs.dedup();
+    blazor_dirs.sort_unstable();
+    blazor_dirs.dedup();
+
+    let dir_contains_any = |dirs: &[&str], snap_dir: &str| -> bool {
+        if snap_dir.is_empty() {
+            return !dirs.is_empty();
+        }
+        let prefix = format!("{snap_dir}/");
+        dirs.iter()
+            .any(|&d| d == snap_dir || d.starts_with(prefix.as_str()))
+    };
+
+    for snap in snapshots.iter_mut() {
+        let snap_dir = snap.rel_dir.trim_matches('/');
+        let has_ts = dir_contains_any(&ts_dirs, snap_dir);
+        let has_blazor_app = dir_contains_any(&blazor_dirs, snap_dir);
+        for decl in &mut snap.declarations {
+            if decl.ecosystem.eq_ignore_ascii_case("js")
+                && !decl.is_aggregator
+                && has_ts
+                && decl.project_type.eq_ignore_ascii_case("javascript")
+            {
+                decl.project_type = "typescript".to_owned();
+            }
+            if decl.ecosystem.eq_ignore_ascii_case("dotnet")
+                && !decl.is_aggregator
+                && !decl.is_test
+                && has_blazor_app
+                && decl.role == NodeKind::Service
+            {
+                decl.role = NodeKind::App;
+            }
+        }
+    }
+}
+
+fn collect_manifestless_git_repo_snapshots_from_snaps(
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    existing_snaps: &[ManifestSnapshot],
+) -> Vec<ManifestSnapshot> {
+    let mut out = Vec::new();
+    for (repo_dir, _) in &discovery.git_repos {
+        let rdir = repo_dir.trim_matches('/');
+        if rdir.is_empty() {
+            continue;
+        }
+        let has_proj = existing_snaps.iter().any(|s| {
+            s.declarations.iter().any(|d| !d.is_aggregator)
+                && (s.rel_dir.eq_ignore_ascii_case(rdir)
+                    || s.rel_dir
+                        .to_ascii_lowercase()
+                        .starts_with(&format!("{}/", rdir.to_ascii_lowercase())))
+        });
+        if has_proj {
+            continue;
+        }
+        let mut lang_counts: FxHashMap<&'static str, usize> = FxHashMap::default();
+        for df in &discovery.files {
+            let in_repo = df.rel_path == rdir
+                || df
+                    .rel_path
+                    .strip_prefix(rdir)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if !in_repo || df.is_oversized {
+                continue;
+            }
+            if let Some(p) = parsers.get_for_path(&df.rel_path) {
+                let pid = p.id().as_str();
+                if !matches!(
+                    pid,
+                    "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
+                ) {
+                    *lang_counts.entry(pid).or_insert(0) += 1;
+                }
+            }
+        }
+        if let Some((&dom_lang, _)) = lang_counts
+            .iter()
+            .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
+        {
+            let name = rdir.rsplit('/').next().unwrap_or(rdir).to_owned();
+            out.push(ManifestSnapshot {
+                parser_id: dom_lang.to_owned(),
+                rel_path: String::new(),
+                rel_dir: rdir.to_owned(),
+                content_hash: String::new(),
+                declarations: vec![crate::snapshot::ParsedManifestData {
+                    kind: crate::snapshot::ManifestKind::Project,
+                    name,
+                    package_name: None,
+                    ecosystem: dom_lang.to_owned(),
+                    project_type: dom_lang.to_owned(),
+                    role: NodeKind::Project,
+                    is_test: false,
+                    is_aggregator: false,
+                    extends: None,
+                    dependencies: Vec::new(),
+                    project_refs: Vec::new(),
+                    properties: Vec::new(),
+                    excluded_paths: Vec::new(),
+                }],
+            });
+        }
+    }
+    out
+}
+
+fn is_data_config_parser(pid: &str) -> bool {
+    matches!(
+        pid,
+        "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
+    )
+}
+
+fn is_container_top_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "src" | "packages" | "crates" | "apps" | "services" | "tests" | "test" | "docs" | "lib"
+    )
+}
+
+fn has_version_suffix_segment(rel_dir: &str) -> bool {
+    let leaf = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
+    leaf.split(['-', '_'])
+        .skip(1)
+        .any(|seg| seg.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+}
+
+fn promote_manifestless_and_clean_vendor_subdirs(
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    snapshots: &mut Vec<ManifestSnapshot>,
+) {
+    let has_root_concrete = snapshots.iter().any(|s| {
+        s.rel_dir.is_empty()
+            && s.declarations
+                .iter()
+                .any(|d| d.kind == crate::snapshot::ManifestKind::Project && !d.is_aggregator)
+    });
+    if has_root_concrete {
+        return;
+    }
+
+    let mut code_by_top: std::collections::BTreeMap<String, Vec<(&str, &'static str)>> =
+        std::collections::BTreeMap::new();
+    for df in &discovery.files {
+        if df.is_oversized || df.is_manifest {
+            continue;
+        }
+        let Some((top, _)) = df.rel_path.split_once('/') else {
+            continue;
+        };
+        if let Some(p) = parsers.get_for_path(&df.rel_path) {
+            let pid = p.id().as_str();
+            if !is_data_config_parser(pid) {
+                code_by_top
+                    .entry(top.to_owned())
+                    .or_default()
+                    .push((df.rel_path.as_str(), pid));
+            }
+        }
+    }
+    if code_by_top.len() < 2 {
+        return;
+    }
+
+    let mut suppress_prefixes: Vec<String> = Vec::new();
+    let mut new_snaps: Vec<ManifestSnapshot> = Vec::new();
+
+    for (top, files) in &code_by_top {
+        if is_container_top_dir(top) || files.is_empty() {
+            continue;
+        }
+        let has_top_manifest = snapshots.iter().any(|s| {
+            s.rel_dir.eq_ignore_ascii_case(top)
+                && s.declarations
+                    .iter()
+                    .any(|d| d.kind == crate::snapshot::ManifestKind::Project && !d.is_aggregator)
+        });
+        if has_top_manifest {
+            continue;
+        }
+        let top_prefix = format!("{}/", top.to_ascii_lowercase());
+        let nested_dirs: Vec<String> = snapshots
+            .iter()
+            .filter(|s| {
+                s.rel_dir.to_ascii_lowercase().starts_with(&top_prefix)
+                    && s.declarations
+                        .iter()
+                        .any(|d| d.kind == crate::snapshot::ManifestKind::Project && !d.is_aggregator)
+            })
+            .map(|s| s.rel_dir.clone())
+            .collect();
+
+        let should_promote = if nested_dirs.is_empty() {
+            true
+        } else {
+            let path_under_dir = |rp: &str, nd: &str| -> bool {
+                rp.as_bytes()
+                    .get(..nd.len())
+                    .is_some_and(|pref| pref.eq_ignore_ascii_case(nd.as_bytes()))
+                    && rp.as_bytes().get(nd.len()) == Some(&b'/')
+            };
+            let has_unowned_code = files
+                .iter()
+                .any(|(rp, _)| !nested_dirs.iter().any(|nd| path_under_dir(rp, nd)));
+            let all_nested_are_vendor_or_reqs = nested_dirs.iter().all(|nd| {
+                let inner = nd.get(top.len() + 1..).unwrap_or("");
+                let inner_depth = inner.split('/').count();
+                let nd_has_code = files.iter().any(|(rp, _)| path_under_dir(rp, nd));
+                inner_depth >= 2 || !nd_has_code || has_version_suffix_segment(inner)
+            });
+            has_unowned_code && all_nested_are_vendor_or_reqs
+        };
+
+        if !should_promote {
+            continue;
+        }
+        if !nested_dirs.is_empty() {
+            suppress_prefixes.push(top_prefix);
+        }
+
+        let mut lang_counts: FxHashMap<&'static str, usize> = FxHashMap::default();
+        for &(_, pid) in files {
+            *lang_counts.entry(pid).or_insert(0) += 1;
+        }
+        if let Some((&dom_lang, _)) = lang_counts
+            .iter()
+            .max_by(|(la, ca), (lb, cb)| ca.cmp(cb).then_with(|| lb.cmp(la)))
+        {
+            new_snaps.push(ManifestSnapshot {
+                parser_id: dom_lang.to_owned(),
+                rel_path: String::new(),
+                rel_dir: top.clone(),
+                content_hash: String::new(),
+                declarations: vec![crate::snapshot::ParsedManifestData {
+                    kind: crate::snapshot::ManifestKind::Project,
+                    name: top.clone(),
+                    package_name: None,
+                    ecosystem: dom_lang.to_owned(),
+                    project_type: dom_lang.to_owned(),
+                    role: NodeKind::Project,
+                    is_test: false,
+                    is_aggregator: false,
+                    extends: None,
+                    dependencies: Vec::new(),
+                    project_refs: Vec::new(),
+                    properties: Vec::new(),
+                    excluded_paths: Vec::new(),
+                }],
+            });
+        }
+    }
+
+    if !suppress_prefixes.is_empty() {
+        snapshots.retain(|s| {
+            let low = s.rel_dir.to_ascii_lowercase();
+            !suppress_prefixes.iter().any(|p| low.starts_with(p))
+        });
+    }
+    snapshots.extend(new_snaps);
 }

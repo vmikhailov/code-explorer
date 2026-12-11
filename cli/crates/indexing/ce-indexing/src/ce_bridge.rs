@@ -66,6 +66,7 @@ static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLo
         ParserId("xml"),
         ParserId("yaml"),
         ParserId("toml"),
+        ParserId("dotenv"),
     ] {
         adapters.push(Arc::new(ConfigFileSemantics(cfg_id)));
     }
@@ -171,8 +172,8 @@ impl CeSemanticsAdapter {
                 entity_set_wrappers: Box::leak(entity_set_wrappers.into_boxed_slice()),
                 sql_sink_methods: Box::leak(sql_sink_methods.into_boxed_slice()),
                 http_client_methods: Box::leak(http_client_methods.into_boxed_slice()),
-                route_mount_methods: LanguageSemanticProfile::EMPTY.route_mount_methods,
-                global_prefix_methods: LanguageSemanticProfile::EMPTY.global_prefix_methods,
+                route_mount_methods: typed_bridge::default_vocab::ROUTE_MOUNT_METHODS,
+                global_prefix_methods: typed_bridge::default_vocab::GLOBAL_PREFIX_METHODS,
             }));
 
         Self {
@@ -226,24 +227,33 @@ impl LanguageSemantics for CeSemanticsAdapter {
         let run_uast_hook = matches!((arena, root, ctx.source), (Some(_), Some(_), Some(_)))
             && typed_bridge::is_live_uast_hook_parser(self.inner.parser_id());
 
-        let file_sem = if has_ext_reg || run_uast_hook {
-            Some(build_ce_file_semantics(ctx.rel_path, l3))
-        } else {
-            None
-        };
+        let mut full_callees_buf: Vec<String> = Vec::new();
+        let mut enriched_recvs_buf: Vec<String> = Vec::new();
+        let sem_ctx_opt = (has_ext_reg || run_uast_hook).then(|| CeSemanticContext {
+            file_path: ctx.rel_path,
+            project_name: ctx.project_key,
+            imports: &l3.semantics.imports,
+            project_packages: ctx.project_packages,
+            is_test: ctx.is_test,
+        });
+        let file_sem = sem_ctx_opt.as_ref().map(|sem_ctx| {
+            build_ce_file_semantics(
+                ctx.rel_path,
+                l3,
+                self.inner.extension_registry(),
+                Some(sem_ctx),
+                &mut enriched_recvs_buf,
+                &mut full_callees_buf,
+            )
+        });
 
-        if let (Some(reg), Some(sem)) = (self.inner.extension_registry(), file_sem.as_ref()) {
-            let sem_ctx = CeSemanticContext {
-                file_path: ctx.rel_path,
-                project_name: ctx.project_key,
-                imports: &l3.semantics.imports,
-                project_packages: ctx.project_packages,
-                is_test: ctx.is_test,
-            };
+        if let (Some(reg), Some(sem), Some(sem_ctx)) =
+            (self.inner.extension_registry(), file_sem.as_ref(), sem_ctx_opt.as_ref())
+        {
             delta.extend(typed_bridge::apply_extension_registry_typed(
                 reg,
                 sem,
-                &sem_ctx,
+                sem_ctx,
                 self.inner.parser_id().as_str(),
             ));
         }
@@ -260,6 +270,12 @@ impl LanguageSemantics for CeSemanticsAdapter {
                 project_packages: ctx.project_packages,
                 is_test_file: ctx.is_test,
             };
+            let run_fw_patch = l3.nodes.iter().any(|n| {
+                matches!(
+                    &n.data,
+                    NodeData::Function(fp) if fp.is_test && fp.test_framework.is_none()
+                )
+            });
             delta.extend(typed_bridge::apply_uast_hook_typed(
                 self.inner.as_ref(),
                 arena,
@@ -268,9 +284,31 @@ impl LanguageSemantics for CeSemanticsAdapter {
                 file_sem.unwrap_or_default(),
                 l3.semantics.imports.clone(),
             ));
+            typed_bridge::enrich_delta_endpoint_payload_types(arena, root, source, &mut delta);
+            if run_fw_patch {
+                let mut fw_recvs = Vec::new();
+                let mut fw_callees = Vec::new();
+                let fw_file_sem = build_ce_file_semantics(
+                    ctx.rel_path,
+                    l3,
+                    None,
+                    None,
+                    &mut fw_recvs,
+                    &mut fw_callees,
+                );
+                append_function_framework_patches(
+                    self.inner.as_ref(),
+                    arena,
+                    root,
+                    &ce_ctx,
+                    l3,
+                    fw_file_sem,
+                    &mut delta,
+                );
+            }
         }
 
-        merge_typed_delta(ctx, l3, delta, l4);
+        merge_typed_delta(ctx, self.profile, l3, delta, l4);
     }
 }
 
@@ -303,7 +341,7 @@ impl LanguageSemantics for ConfigFileSemantics {
                 ctx.rel_path,
                 self.0.as_str(),
             );
-            merge_typed_delta(ctx, l3, delta, l4);
+            merge_typed_delta(ctx, &LanguageSemanticProfile::EMPTY, l3, delta, l4);
         }
     }
 }
@@ -318,27 +356,132 @@ fn l3_node_id<'a>(l3: &'a Layer3FilePayload, local: LocalNodeIdx, file_id: &'a s
         .unwrap_or_else(|| file_id.to_owned())
 }
 
+fn resolve_receiver_type<'a>(
+    l3: &'a Layer3FilePayload,
+    enclosing: LocalNodeIdx,
+    recv: &str,
+) -> Option<&'a str> {
+    let head = recv.split('.').next().unwrap_or(recv).trim();
+    if head.is_empty() {
+        return None;
+    }
+    if let Some(p) = l3.fn_params.iter().find(|p| p.function == enclosing && p.name == head)
+        && let Some(ref dt) = p.data_type
+    {
+        let short = dt.split('<').next().unwrap_or(dt).trim();
+        if !short.is_empty() {
+            return Some(short);
+        }
+    }
+    l3.var_bindings
+        .iter()
+        .find(|v| (v.scope == enclosing || v.scope.0 == 0) && v.var_name == head)
+        .map(|v| v.type_name.split('<').next().unwrap_or(&v.type_name).trim())
+        .filter(|s| !s.is_empty())
+}
+
+fn messaging_object_hint(
+    reg: &ce_semantics::ExtensionRegistry,
+    sem_ctx: &CeSemanticContext<'_>,
+    method: &str,
+    recv_lower: &str,
+    args: &[crate::snapshot::CachedArg],
+) -> Option<&'static str> {
+    for ext in reg.extensions() {
+        if !ext.is_built_in && !sem_ctx.matches_any_file_or_project_pattern(ext.supported_patterns) {
+            continue;
+        }
+        for rule in ext.messaging_rules {
+            let matches_m = rule
+                .publish_methods
+                .iter()
+                .chain(rule.subscribe_methods.iter())
+                .any(|m| m.eq_ignore_ascii_case(method));
+            if !matches_m || rule.receiver_hints.is_empty() {
+                continue;
+            }
+            if rule
+                .receiver_hints
+                .iter()
+                .any(|h| recv_lower.contains(&h.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            if let Some(arg) = args.get(rule.topic_arg_index) {
+                let raw = arg.raw.trim();
+                if raw.starts_with('{') && raw.contains(':') {
+                    return Some(rule.receiver_hints[0]);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn build_ce_file_semantics<'a>(
     rel_path: &str,
     l3: &'a Layer3FilePayload,
+    ext_reg: Option<&ce_semantics::ExtensionRegistry>,
+    sem_ctx: Option<&CeSemanticContext<'_>>,
+    enriched_recvs: &'a mut Vec<String>,
+    full_callees: &'a mut Vec<String>,
 ) -> FileSemantics<'a> {
     let file_id = ids::file_id(rel_path);
     let sem = &l3.semantics;
 
+    enriched_recvs.clear();
+    full_callees.clear();
+    for c in &sem.calls {
+        let mut recv = c.receiver.clone();
+        if !recv.is_empty() {
+            if let Some(ty) = resolve_receiver_type(l3, c.enclosing, &recv)
+                && !recv.to_ascii_lowercase().contains(&ty.to_ascii_lowercase())
+            {
+                recv.push(':');
+                recv.push_str(ty);
+            }
+            if let (Some(reg), Some(ctx)) = (ext_reg, sem_ctx) {
+                let low = recv.to_ascii_lowercase();
+                if let Some(hint) = messaging_object_hint(reg, ctx, &c.method, &low, &c.args) {
+                    recv.push(':');
+                    recv.push_str(hint);
+                }
+            }
+        }
+        if c.receiver.is_empty() {
+            full_callees.push(c.method.clone());
+        } else {
+            full_callees.push(format!("{}.{}", c.receiver, c.method));
+        }
+        enriched_recvs.push(recv);
+    }
+
     let calls = sem
         .calls
         .iter()
-        .map(|c| CallSite {
-            receiver: c.receiver.as_str(),
+        .zip(enriched_recvs.iter().zip(full_callees.iter()))
+        .map(|(c, (recv_s, full))| CallSite {
+            receiver: recv_s.as_str(),
             method: c.method.as_str(),
-            full_callee: c.method.as_str(),
+            full_callee: full.as_str(),
             args: c
                 .args
                 .iter()
-                .map(|a| CallArg {
-                    raw: a.raw.as_str(),
-                    string_value: a.string_value.clone(),
-                    is_numeric: a.is_numeric,
+                .map(|a| {
+                    let sv = a.string_value.clone().or_else(|| {
+                        let raw_t = a.raw.trim();
+                        let fn_name = raw_t.strip_suffix("()")?.trim();
+                        (!fn_name.is_empty()
+                            && fn_name
+                                .chars()
+                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+                        .then(|| format!("{{{fn_name}}}"))
+                    });
+                    CallArg {
+                        raw: a.raw.as_str(),
+                        string_value: sv,
+                        is_numeric: a.is_numeric,
+                    }
                 })
                 .collect(),
             line: c.line,
@@ -475,14 +618,74 @@ fn canonicalize_l4_node(ctx: &SemanticFileContext<'_>, node: &mut GraphNode) {
     }
 }
 
+fn extract_decorator_schema_prop(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if !t.starts_with('{') {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let needle = b"schema";
+    let mut i = 0;
+    while i + needle.len() < bytes.len() {
+        if bytes[i..].starts_with(needle) {
+            let before_ok =
+                i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+            let mut j = i + needle.len();
+            if before_ok {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b':' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'' | b'`') {
+                        let q = bytes[j];
+                        j += 1;
+                        let start = j;
+                        while j < bytes.len() && bytes[j] != q {
+                            if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                                j += 2;
+                            } else {
+                                j += 1;
+                            }
+                        }
+                        if j > start && j < bytes.len() {
+                            return Some(t[start..j].to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn merge_typed_delta(
     ctx: &SemanticFileContext<'_>,
+    profile: &LanguageSemanticProfile,
     l3: &Layer3FilePayload,
     delta: typed_bridge::TypedLayer4Delta,
     l4: &mut Layer4FilePayload,
 ) {
-    if delta.nodes.is_empty() && delta.edges.is_empty() && delta.unresolved_refs.is_empty() {
+    if delta.nodes.is_empty()
+        && delta.edges.is_empty()
+        && delta.unresolved_refs.is_empty()
+        && delta.file_directive.is_none()
+    {
         return;
+    }
+    if let Some(dir) = delta.file_directive {
+        l4.nodes.push(GraphNode::new(
+            ids::file_id(ctx.rel_path),
+            ctx.rel_path,
+            NodeData::File(ce_ontology::FileProps {
+                directive: Some(dir),
+                ..Default::default()
+            }),
+        ));
     }
 
     let mut id_map: FxHashMap<String, SnapshotNodeRef> = FxHashMap::default();
@@ -497,12 +700,103 @@ fn merge_typed_delta(
     for (idx, n) in l4.nodes.iter().enumerate() {
         existing_l4.insert(n.id.clone(), idx as u32);
         id_map.insert(n.id.clone(), SnapshotNodeRef::Layer4(idx as u32));
+        if let NodeData::Endpoint(ref ep) = n.data {
+            let sem_id = ce_semantics::ids::endpoint_id(
+                ctx.project_key,
+                ep.http_method.as_str(),
+                &ep.route,
+            );
+            existing_l4.entry(sem_id.clone()).or_insert(idx as u32);
+            id_map
+                .entry(sem_id)
+                .or_insert(SnapshotNodeRef::Layer4(idx as u32));
+        }
     }
 
+    let mut table_schema_overrides: FxHashMap<String, String> = FxHashMap::default();
+    let mut target_schema_hints: FxHashMap<&str, String> = FxHashMap::default();
+    for dec in &l3.semantics.decorators {
+        if !dec.is_type_level {
+            continue;
+        }
+        if let Some(arg0) = dec.args.first()
+            && let Some(sch) = extract_decorator_schema_prop(&arg0.raw)
+            && let Some(target_n) = l3.nodes.get(dec.target.index().saturating_sub(1))
+        {
+            target_schema_hints.insert(target_n.id.as_str(), sch);
+        }
+    }
+    if !target_schema_hints.is_empty() {
+        for edge in &delta.edges {
+            if edge.kind == ce_ontology::RelationshipKind::PersistedIn
+                && let Some(sch) = target_schema_hints.get(edge.from_id.as_str())
+            {
+                table_schema_overrides.insert(edge.to_id.clone(), sch.clone());
+            }
+        }
+    }
+
+    let mut skipped_table_ids: FxHashSet<String> = FxHashSet::default();
     for mut node in delta.nodes {
+        if let NodeData::Table(ref mut tp) = node.data {
+            if profile
+                .entity_set_wrappers
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(&node.name))
+                || crate::semantics::is_generic_type_param_name(&node.name)
+            {
+                skipped_table_ids.insert(node.id.clone());
+                continue;
+            }
+            if tp.schema.is_none()
+                && let Some(sch) = table_schema_overrides.get(&node.id)
+            {
+                tp.schema = Some(sch.clone());
+            }
+        }
         let orig_id = node.id.clone();
+        if let NodeData::Endpoint(ref mut ep) = node.data {
+            if ep.project_name.is_none() || ep.project_name.as_deref() == Some("default") {
+                ep.project_name = Some(ctx.project_key.to_owned());
+            }
+            node.id = ids::endpoint_id(ctx.project_key, ep.http_method.as_str(), &ep.route);
+        }
+        if let NodeData::ExternalService(ref mut es) = node.data
+            && es.target.is_empty()
+        {
+            es.target = node.name.clone();
+        }
         canonicalize_l4_node(ctx, &mut node);
         let l4_idx = if let Some(&existing) = existing_l4.get(&node.id) {
+            let ex = &mut l4.nodes[existing as usize];
+            if let (NodeData::Table(_), NodeData::Table(_)) = (&ex.data, &node.data)
+                && ex.name.chars().any(|c| c.is_ascii_uppercase())
+                && !node.name.chars().any(|c| c.is_ascii_uppercase())
+            {
+                ex.name = node.name.clone();
+            } else if let (NodeData::Endpoint(ep_old), NodeData::Endpoint(ep_new)) =
+                (&mut ex.data, &node.data)
+            {
+                if ep_old.request_type.is_none() {
+                    ep_old.request_type = ep_new.request_type.clone();
+                }
+                if ep_old.response_type.is_none() {
+                    ep_old.response_type = ep_new.response_type.clone();
+                }
+                if ep_old.operation_type.is_none() {
+                    ep_old.operation_type = ep_new.operation_type.clone();
+                }
+                if ep_old.status_code.is_none() {
+                    ep_old.status_code = ep_new.status_code.clone();
+                }
+                if ep_old.summary.is_none() {
+                    ep_old.summary = ep_new.summary.clone();
+                }
+                if ep_old.required_roles.is_none() {
+                    ep_old.required_roles = ep_new.required_roles.clone();
+                }
+                ep_old.is_anonymous = ep_old.is_anonymous || ep_new.is_anonymous;
+            }
             existing
         } else {
             let idx = l4.nodes.len() as u32;
@@ -517,6 +811,9 @@ fn merge_typed_delta(
 
     let mut seen_edges: FxHashSet<(String, String, u16)> = FxHashSet::default();
     for edge in delta.edges {
+        if skipped_table_ids.contains(&edge.from_id) || skipped_table_ids.contains(&edge.to_id) {
+            continue;
+        }
         if !seen_edges.insert((edge.from_id.clone(), edge.to_id.clone(), edge.kind.id() as u16)) {
             continue;
         }
@@ -548,6 +845,75 @@ fn merge_typed_delta(
             kind: uref.kind,
             line: uref.line,
         });
+    }
+}
+
+fn append_function_framework_patches(
+    sem: &dyn CeLanguageSemantics,
+    arena: &UastArena,
+    root: NodeId,
+    ce_ctx: &CeSemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
+    file_sem: FileSemantics<'_>,
+    delta: &mut typed_bridge::TypedLayer4Delta,
+) {
+    let mut pf = ce_semantics::ParsedFile::new(ce_ctx.file_path, sem.parser_id().as_str());
+    let mut l3_is_test_by_id: FxHashMap<&str, bool> = FxHashMap::default();
+    for n in &l3.nodes {
+        if let NodeData::Function(fp) = &n.data {
+            l3_is_test_by_id.insert(n.id.as_str(), fp.is_test);
+            pf.add_node(
+                ce_semantics::ExtractedNode::new(&n.id, ce_ontology::NodeKind::Function, &n.name)
+                    .with_path(ce_ctx.file_path)
+                    .with_file_path(ce_ctx.file_path)
+                    .with_line_range(fp.start_line, fp.end_line)
+                    .with_prop("is_test", fp.is_test),
+            );
+        }
+    }
+    let mut out = ce_semantics::UastExtractOutput {
+        parsed: pf,
+        imports: Vec::new(),
+        semantics: file_sem,
+        is_test: ce_ctx.is_test_file,
+        file_namespace: None,
+        first_top_level_stmt_line: None,
+    };
+    sem.apply_uast_semantics(arena, root, ce_ctx, &mut out);
+    for en in &out.parsed.nodes {
+        if en.kind != ce_ontology::NodeKind::Function {
+            continue;
+        }
+        let prop_str = |k: &str| {
+            en.properties
+                .iter()
+                .find(|(pk, _)| pk == k)
+                .and_then(|(_, v)| v.as_str())
+                .map(str::to_owned)
+        };
+        let fw = prop_str("test_framework");
+        let sk = prop_str("sub_kind");
+        if fw.is_some() || sk.is_some() {
+            let is_test = en
+                .prop("is_test")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| {
+                    l3_is_test_by_id
+                        .get(en.id.as_str())
+                        .copied()
+                        .unwrap_or(false)
+                });
+            delta.nodes.push(GraphNode::new(
+                en.id.clone(),
+                en.name.clone(),
+                NodeData::Function(ce_ontology::FunctionProps {
+                    test_framework: fw,
+                    sub_kind: sk,
+                    is_test,
+                    ..Default::default()
+                }),
+            ));
+        }
     }
 }
 

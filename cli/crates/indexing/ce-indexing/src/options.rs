@@ -74,6 +74,8 @@ pub fn format_thousands(n: u128) -> String {
 pub struct IndexOptions {
     /// Root directory of the workspace/repository to index.
     pub workspace_root: PathBuf,
+    /// Optional subdirectory inside `workspace_root` to scope parsing during subtree scans.
+    pub subtree_root: Option<PathBuf>,
     /// Output path for the v7-compatible SQLite `graph.db`.
     pub output_db: PathBuf,
     /// Maximum file size in bytes eligible for parsing (default: 2 MiB).
@@ -100,6 +102,7 @@ impl IndexOptions {
     pub fn new(workspace_root: impl Into<PathBuf>, output_db: impl Into<PathBuf>) -> Self {
         Self {
             workspace_root: workspace_root.into(),
+            subtree_root: None,
             output_db: output_db.into(),
             max_file_size_bytes: 2 * 1024 * 1024,
             respect_gitignore: true,
@@ -111,6 +114,12 @@ impl IndexOptions {
             max_layer: OntologyLayer::L5,
             progress: None,
         }
+    }
+
+    #[inline]
+    pub fn with_subtree_root(mut self, subtree_root: impl Into<PathBuf>) -> Self {
+        self.subtree_root = Some(subtree_root.into());
+        self
     }
 
     #[inline]

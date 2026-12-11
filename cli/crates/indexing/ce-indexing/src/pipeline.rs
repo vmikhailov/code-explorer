@@ -4,22 +4,28 @@ pub mod layer1;
 pub mod layer2;
 pub mod layer3_4;
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ce_ontology::OntologyLayer;
+use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, OntologyLayer, RelationshipKind};
 use ce_parser_sdk::ParserRegistry;
-use ce_storage::{FileRegistryEntry, IndexedGraphWriter, StoredFileRegistry};
+use ce_storage::{FileRegistryEntry, GraphStore, IndexedGraphWriter, StoredFileRegistry};
 
-use crate::discovery::{discover_workspace, DiscoveryResult};
+use crate::discovery::{
+    common_workspace_ancestor, discover_workspace, resolve_enclosing_workspace_dir,
+    DiscoveryResult,
+};
 use crate::error::IndexResult;
 use crate::graph::scratch::AnalysisScratch;
-use crate::graph::WorkGraph;
+use crate::graph::{NodeIdx, WorkGraph};
+use crate::ids::normalize_rel_path;
 use crate::options::{IndexOptions, IndexStats};
 use crate::passes::run_layer5_passes;
 use crate::persist::{
-    persist_graph, META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY,
-    META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE, META_SCAN_PROFILE_KEY,
-    META_SEMANTICS_VERSION_KEY,
+    persist_graph, META_CONFIG_FINGERPRINT_KEY, META_INDEXER_ENGINE_KEY,
+    META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
+    META_ONTOLOGY_SCHEMA_VALUE, META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
 };
 use crate::semantics::{SemanticsRegistry, SEMANTICS_VERSION};
 
@@ -39,17 +45,21 @@ pub fn execute_pipeline(
         IndexedGraphWriter::load_file_registry(&options.output_db)?
     };
 
+    let (effective_opts, prev_root_for_rebase, subtree_rel) =
+        resolve_effective_scan_scope(options, prev_registry.as_ref(), parsers);
+
     // Phase 0: Single ignore-aware workspace walk + fast metadata diff.
-    let discovery = discover_workspace(options, parsers, prev_registry.as_ref())?;
+    let discovery = discover_workspace(&effective_opts, parsers, prev_registry.as_ref())?;
     stats.files_discovered = discovery.files.len();
 
     // Zero-change fast path: return immediately without rewriting `graph.db`.
-    if let Some(ref reg) = prev_registry
-        && can_skip_unchanged_workspace(options, &discovery, reg)
+    if effective_opts.subtree_root.is_none()
+        && let Some(ref reg) = prev_registry
+        && can_skip_unchanged_workspace(&effective_opts, &discovery, reg)
     {
         stats.was_noop_fast_path = true;
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
-        options.emit(
+        effective_opts.emit(
             crate::options::log_tags::CE,
             format_args!("Workspace unchanged — skipped rebuild."),
         );
@@ -60,15 +70,43 @@ pub fn execute_pipeline(
     let mut scratch = AnalysisScratch::default();
     let mut all_registry_entries: Vec<FileRegistryEntry> =
         Vec::with_capacity(discovery.files.len());
+    let mut hydrated_links: Option<HydratedSubtreeLinks> = None;
+
+    if let (Some(sub_rel), Some(reg)) = (subtree_rel.as_deref(), prev_registry.as_ref()) {
+        if let Ok(store) = GraphStore::open_read_only(&effective_opts.output_db) {
+            hydrated_links = Some(hydrate_non_subtree_graph(
+                &store,
+                &effective_opts.workspace_root,
+                prev_root_for_rebase.as_deref(),
+                sub_rel,
+                parsers,
+                &mut graph,
+            ));
+        }
+        let rebase_prefix = prev_root_for_rebase
+            .as_deref()
+            .and_then(|pr| pr.strip_prefix(&effective_opts.workspace_root).ok())
+            .map(|p| normalize_rel_path(&p.to_string_lossy()))
+            .unwrap_or_default();
+        for entry in reg.files.values() {
+            let rebased_rel = rebase_rel(&entry.relative_path, &rebase_prefix);
+            if !path_in_subtree(&rebased_rel, sub_rel) {
+                let mut kept = entry.clone();
+                kept.relative_path = rebased_rel;
+                kept.project_path = rebase_rel(&entry.project_path, &rebase_prefix);
+                all_registry_entries.push(kept);
+            }
+        }
+    }
 
     // Phase 1 (Layer 1): Physical filesystem topology.
-    options.emit(
+    effective_opts.emit(
         crate::options::log_tags::L1,
         format_args!("Starting physical scan of directory topology..."),
     );
     let l1_t = Instant::now();
-    let l1 = layer1::build_layer1_topology(options, &discovery, &mut graph);
-    options.emit(
+    let l1 = layer1::build_layer1_topology(&effective_opts, &discovery, &mut graph);
+    effective_opts.emit(
         crate::options::log_tags::L1,
         format_args!(
             "Physical topology scan complete in {}ms. Found {} files, {} folders.",
@@ -79,22 +117,22 @@ pub fn execute_pipeline(
     );
 
     // Early stop if `--max-layer 1` — zero higher-layer nodes ever created.
-    if options.max_layer >= OntologyLayer::L2 {
+    if effective_opts.max_layer >= OntologyLayer::L2 {
         // Phase 2 (Layer 2): Manifest UAST parsing & cross-manifest inheritance resolution.
-        options.emit(
+        effective_opts.emit(
             crate::options::log_tags::L2,
             format_args!("Starting project boundary detection and dependency scan..."),
         );
         let l2_t = Instant::now();
         let mut l2 = layer2::run_layer2_projects(
-            options,
+            &effective_opts,
             &discovery,
             parsers,
             l1.workspace,
             &mut graph,
             &mut stats,
         );
-        options.emit(
+        effective_opts.emit(
             crate::options::log_tags::L2,
             format_args!(
                 "Project detection scan complete in {}ms. Found {} projects.",
@@ -104,21 +142,37 @@ pub fn execute_pipeline(
         );
         all_registry_entries.extend(l2.manifest_registry_entries);
 
+        // Emit canonical Layer 2 `Project -[:CONTAINS]-> File` edges for every owned file.
+        for df in &discovery.files {
+            if let Some(fidx) = graph.get_file(&df.rel_path)
+                && graph.is_alive(fidx)
+                && let Some((_, proj)) = l2.ownership.owner_of(&df.rel_path)
+                && let Some(pidx) = proj.graph_node
+            {
+                graph.add_edge(
+                    pidx,
+                    fidx,
+                    ce_ontology::RelationshipKind::Contains,
+                    ce_ontology::EdgeData::None,
+                );
+            }
+        }
+
         // Phase 3 (+ Phase 4 when `max_layer >= L4`): Streaming file extraction & snapshot merge.
-        if options.max_layer >= OntologyLayer::L3 {
-            options.emit(
+        if effective_opts.max_layer >= OntologyLayer::L3 {
+            effective_opts.emit(
                 crate::options::log_tags::L3,
                 format_args!("Starting tree-sitter AST syntactic parsing pass..."),
             );
-            if options.max_layer >= OntologyLayer::L4 {
-                options.emit(
+            if effective_opts.max_layer >= OntologyLayer::L4 {
+                effective_opts.emit(
                     crate::options::log_tags::L4,
                     format_args!("Starting semantic enrichment pass..."),
                 );
             }
             let l3_t = Instant::now();
             let file_entries = layer3_4::run_layers_3_and_4(
-                options,
+                &effective_opts,
                 &discovery,
                 parsers,
                 semantics,
@@ -128,7 +182,7 @@ pub fn execute_pipeline(
                 &mut scratch,
                 &mut stats,
             );
-            options.emit(
+            effective_opts.emit(
                 crate::options::log_tags::L3,
                 format_args!(
                     "Syntactic parsing pass complete in {}ms. Parsed {} files.",
@@ -154,23 +208,27 @@ pub fn execute_pipeline(
             }
         }
 
+        if let Some(links) = hydrated_links {
+            attach_hydrated_structural_edges(l1.workspace, &links, &mut graph);
+        }
+
         // Phase 5 (Layer 5): Explicit `GraphPass` DAG over indexed `WorkGraph` + `AnalysisScratch`.
-        if options.max_layer >= OntologyLayer::L5 {
+        if effective_opts.max_layer >= OntologyLayer::L5 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
-            options.emit(
+            effective_opts.emit(
                 crate::options::log_tags::L5,
                 format_args!(
                     "Starting Layer 5 (Late Binding, Cross-References & Post-Indexing Analysis)..."
                 ),
             );
-            options.emit(
+            effective_opts.emit(
                 crate::options::log_tags::L5,
                 format_args!(
                     "Uploading {} local project dependency relationships...",
                     l2.local_dep_edges
                 ),
             );
-            options.emit(
+            effective_opts.emit(
                 crate::options::log_tags::L5,
                 format_args!(
                     "Resolving {} global cross-references...",
@@ -178,8 +236,9 @@ pub fn execute_pipeline(
                 ),
             );
             let l5_t = Instant::now();
-            run_layer5_passes(options, parsers, semantics, &mut graph, &mut scratch, &mut stats);
-            options.emit(
+            run_layer5_passes(&effective_opts, parsers, semantics, &mut graph, &mut scratch, &mut stats);
+            link_shared_sibling_imported_files(&mut graph);
+            effective_opts.emit(
                 crate::options::log_tags::L5,
                 format_args!(
                     "Late binding and post-indexing analysis pass complete in {}ms.",
@@ -202,7 +261,7 @@ pub fn execute_pipeline(
     // Record lightweight metadata for any discovered files pruned during Layer 2 (e.g. `outDir` /
     // `assets.directory`) so `file_registry` stays aligned with Phase 0 discovery for instant
     // no-op checks on subsequent scans.
-    if all_registry_entries.len() < discovery.files.len() {
+    {
         let recorded: rustc_hash::FxHashSet<String> = all_registry_entries
             .iter()
             .map(|e| e.relative_path.clone())
@@ -227,8 +286,15 @@ pub fn execute_pipeline(
 
     // Phase 6: Drop `AnalysisScratch`, project `ScanProfile`, compact `NodeIdx -> nid`, atomic write.
     let db_t = Instant::now();
-    persist_graph(options, &graph, scratch, &all_registry_entries, &mut stats)?;
-    options.emit(
+    persist_graph(
+        &effective_opts,
+        &graph,
+        scratch,
+        &all_registry_entries,
+        &discovery.config_fingerprint,
+        &mut stats,
+    )?;
+    effective_opts.emit(
         crate::options::log_tags::DB,
         format_args!(
             "Bulk-flushed {} nodes and {} relationships in {}ms.",
@@ -238,7 +304,7 @@ pub fn execute_pipeline(
         ),
     );
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
-    options.emit(
+    effective_opts.emit(
         crate::options::log_tags::CE,
         format_args!(
             "Indexing process completed successfully in {}ms ({:.2}s)! Total Nodes: {}, Total Relationships: {}.",
@@ -256,7 +322,7 @@ fn can_skip_unchanged_workspace(
     discovery: &DiscoveryResult,
     prev: &StoredFileRegistry,
 ) -> bool {
-    if !discovery.deleted_paths.is_empty() {
+    if !discovery.custom_detectors.is_empty() || !discovery.deleted_paths.is_empty() {
         return false;
     }
     let meta = &prev.metadata;
@@ -267,10 +333,456 @@ fn can_skip_unchanged_workspace(
             == Some(META_ONTOLOGY_SCHEMA_VALUE)
         && meta.get(META_SEMANTICS_VERSION_KEY).map(String::as_str) == Some(SEMANTICS_VERSION)
         && meta.get(META_SCAN_PROFILE_KEY).map(String::as_str) == Some(options.profile.as_str())
-        && meta.get(META_MAX_LAYER_KEY).map(String::as_str) == Some(max_layer_s.as_str());
+        && meta.get(META_MAX_LAYER_KEY).map(String::as_str) == Some(max_layer_s.as_str())
+        && meta.get(META_CONFIG_FINGERPRINT_KEY).map(String::as_str)
+            == Some(discovery.config_fingerprint.as_str());
     if !meta_matches {
         return false;
     }
     discovery.files.len() == prev.files.len()
         && discovery.files.iter().all(|f| f.cached_hash.is_some())
+}
+
+#[derive(Default)]
+struct HydratedSubtreeLinks {
+    root_folders: Vec<NodeIdx>,
+    root_files: Vec<NodeIdx>,
+    projects: Vec<NodeIdx>,
+    project_syntaxes: Vec<NodeIdx>,
+    semantic_children: Vec<NodeIdx>,
+}
+
+fn resolve_effective_scan_scope(
+    options: &IndexOptions,
+    prev: Option<&StoredFileRegistry>,
+    parsers: &ParserRegistry,
+) -> (IndexOptions, Option<PathBuf>, Option<String>) {
+    let mut eff = options.clone();
+    if let Some(ref sub) = options.subtree_root {
+        let sub_rel = sub
+            .strip_prefix(&options.workspace_root)
+            .ok()
+            .map(|p| normalize_rel_path(&p.to_string_lossy()))
+            .filter(|s| !s.is_empty());
+        return (eff, None, sub_rel);
+    }
+    if let Some(reg) = prev
+        && let Some(pr_str) = reg.metadata.get("workspace_root")
+    {
+        let pr = PathBuf::from(pr_str);
+        if pr != options.workspace_root {
+            if let Ok(rel) = options.workspace_root.strip_prefix(&pr) {
+                let rel_s = normalize_rel_path(&rel.to_string_lossy());
+                if !rel_s.is_empty() {
+                    eff.workspace_root = pr;
+                    eff.subtree_root = Some(options.workspace_root.clone());
+                    return (eff, None, Some(rel_s));
+                }
+            } else if let Some(common) = common_workspace_ancestor(&pr, &options.workspace_root)
+                && let Ok(rel) = options.workspace_root.strip_prefix(&common)
+            {
+                let rel_s = normalize_rel_path(&rel.to_string_lossy());
+                if !rel_s.is_empty() {
+                    eff.workspace_root = common;
+                    eff.subtree_root = Some(options.workspace_root.clone());
+                    return (eff, Some(pr), Some(rel_s));
+                }
+            }
+        }
+    }
+    if let Some(enclosing) =
+        resolve_enclosing_workspace_dir(&options.workspace_root, parsers, !options.clear)
+        && let Ok(rel) = options.workspace_root.strip_prefix(&enclosing)
+    {
+        let rel_s = normalize_rel_path(&rel.to_string_lossy());
+        if !rel_s.is_empty() {
+            eff.workspace_root = enclosing;
+            eff.subtree_root = Some(options.workspace_root.clone());
+            return (eff, None, Some(rel_s));
+        }
+    }
+    (eff, None, None)
+}
+
+fn link_shared_sibling_imported_files(graph: &mut WorkGraph) {
+    let mut proj_parent: rustc_hash::FxHashMap<NodeIdx, NodeIdx> = rustc_hash::FxHashMap::default();
+    let mut file_owners: rustc_hash::FxHashMap<NodeIdx, Vec<NodeIdx>> =
+        rustc_hash::FxHashMap::default();
+    let mut is_js_proj: rustc_hash::FxHashSet<NodeIdx> = rustc_hash::FxHashSet::default();
+    for pidx in graph.nodes_of_kind(NodeKind::Project) {
+        let eco_js = matches!(
+            graph.data(pidx),
+            NodeData::Project(pp) if pp.ecosystem.eq_ignore_ascii_case("js")
+        );
+        if eco_js {
+            is_js_proj.insert(pidx);
+        }
+        for e in graph.out_edges(pidx) {
+            if e.kind != RelationshipKind::Contains || !graph.is_alive(e.to) {
+                continue;
+            }
+            match graph.node(e.to).kind() {
+                NodeKind::Project => {
+                    proj_parent.insert(e.to, pidx);
+                }
+                NodeKind::File => {
+                    file_owners.entry(e.to).or_default().push(pidx);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut new_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    for fidx in graph.nodes_of_kind(NodeKind::File) {
+        let Some(src_projs) = file_owners.get(&fidx) else {
+            continue;
+        };
+        for e in graph.out_edges(fidx) {
+            if e.kind != RelationshipKind::DependsOn
+                || !graph.is_alive(e.to)
+                || graph.node(e.to).kind() != NodeKind::File
+            {
+                continue;
+            }
+            let Some(dst_projs) = file_owners.get(&e.to) else {
+                continue;
+            };
+            for &sp in src_projs {
+                if !is_js_proj.contains(&sp) {
+                    continue;
+                }
+                let Some(&par_s) = proj_parent.get(&sp) else {
+                    continue;
+                };
+                for &dp in dst_projs {
+                    if dp != sp
+                        && is_js_proj.contains(&dp)
+                        && proj_parent.get(&dp) == Some(&par_s)
+                    {
+                        new_edges.push((sp, e.to));
+                    }
+                }
+            }
+        }
+    }
+    for (pidx, fidx) in new_edges {
+        graph.add_edge(pidx, fidx, RelationshipKind::Contains, EdgeData::None);
+    }
+}
+
+#[inline]
+fn path_in_subtree(rel: &str, subtree_rel: &str) -> bool {
+    if subtree_rel.is_empty() {
+        return true;
+    }
+    rel == subtree_rel
+        || rel
+            .strip_prefix(subtree_rel)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn rebase_rel(raw: &str, prefix: &str) -> String {
+    let norm = normalize_rel_path(raw);
+    if prefix.is_empty() {
+        return norm;
+    }
+    if norm.is_empty() {
+        return prefix.to_owned();
+    }
+    format!("{prefix}/{norm}")
+}
+
+fn hydrate_non_subtree_graph(
+    store: &GraphStore,
+    effective_root: &Path,
+    prev_root_for_rebase: Option<&Path>,
+    subtree_rel: &str,
+    parsers: &ParserRegistry,
+    graph: &mut WorkGraph,
+) -> HydratedSubtreeLinks {
+    let mut links = HydratedSubtreeLinks::default();
+    let rebase_prefix = prev_root_for_rebase
+        .and_then(|pr| pr.strip_prefix(effective_root).ok())
+        .map(|p| normalize_rel_path(&p.to_string_lossy()))
+        .unwrap_or_default();
+
+    let empty = BTreeMap::new();
+    let Ok(nres) = store.execute_sql(
+        "SELECT nid, id, kind, coalesce(name, ''), coalesce(path, ''), coalesce(file_path, ''), json(properties) FROM nodes",
+        &empty,
+    ) else {
+        return links;
+    };
+
+    let mut nid_to_idx: rustc_hash::FxHashMap<i64, NodeIdx> =
+        rustc_hash::FxHashMap::default();
+    let mut structural_nids: rustc_hash::FxHashMap<i64, NodeKind> =
+        rustc_hash::FxHashMap::default();
+
+    for row in &nres.rows {
+        let Some(nid) = row[0].as_i64() else { continue };
+        let id = row[1].as_str().unwrap_or("");
+        let kind_id = row[2].as_i64().unwrap_or(0) as i32;
+        let name = row[3].as_str().unwrap_or("");
+        let raw_path = row[4].as_str().unwrap_or("");
+        let raw_fp = row[5].as_str().unwrap_or("");
+        let props_val = &row[6];
+
+        let Some(kind) = NodeKind::from_id(kind_id) else {
+            continue;
+        };
+        if matches!(
+            kind,
+            NodeKind::Workspace
+                | NodeKind::FilesStructure
+                | NodeKind::ProjectsStructure
+                | NodeKind::SyntaxStructure
+                | NodeKind::SemanticStructure
+                | NodeKind::LogicalStructure
+        ) {
+            structural_nids.insert(nid, kind);
+            continue;
+        }
+
+        let is_proj = kind == NodeKind::Project || is_project_role_kind(kind);
+        let path_rebased = if raw_path.is_empty() && !is_proj && kind != NodeKind::Folder {
+            String::new()
+        } else {
+            rebase_rel(raw_path, &rebase_prefix)
+        };
+        let fp_rebased = if raw_fp.is_empty() {
+            String::new()
+        } else {
+            rebase_rel(raw_fp, &rebase_prefix)
+        };
+
+        if (!fp_rebased.is_empty() && path_in_subtree(&fp_rebased, subtree_rel))
+            || (!path_rebased.is_empty() && path_in_subtree(&path_rebased, subtree_rel))
+        {
+            continue;
+        }
+
+        let Some(data) = deserialize_node_data(kind, props_val) else {
+            continue;
+        };
+        let mut gnode = GraphNode::new(id, name, data);
+        if !path_rebased.is_empty() {
+            gnode = gnode.with_path(path_rebased.clone());
+        } else if !rebase_prefix.is_empty() && is_proj {
+            gnode = gnode.with_path(rebase_prefix.clone());
+        }
+        if !fp_rebased.is_empty() {
+            gnode = gnode.with_file_path(fp_rebased);
+        }
+        let (idx, _) = graph.add_node_or_get(gnode);
+        nid_to_idx.insert(nid, idx);
+    }
+
+    let Ok(eres) = store.execute_sql(
+        "SELECT from_id, to_id, kind, properties FROM edges",
+        &empty,
+    ) else {
+        return links;
+    };
+
+    let mut file_to_proj: rustc_hash::FxHashMap<NodeIdx, NodeIdx> =
+        rustc_hash::FxHashMap::default();
+    for row in &eres.rows {
+        let Some(from_nid) = row[0].as_i64() else { continue };
+        let Some(to_nid) = row[1].as_i64() else { continue };
+        let kind_id = row[2].as_i64().unwrap_or(0) as i32;
+        let props_val = row.get(3);
+        let Some(ekind) = RelationshipKind::from_id(kind_id) else {
+            continue;
+        };
+        if ekind == RelationshipKind::TransitivelyCalls {
+            continue;
+        }
+        if let Some(&struct_kind) = structural_nids.get(&from_nid)
+            && ekind == RelationshipKind::Contains
+            && let Some(&to_idx) = nid_to_idx.get(&to_nid)
+        {
+            let tk = graph.node(to_idx).kind();
+            match struct_kind {
+                NodeKind::FilesStructure if tk == NodeKind::Folder => links.root_folders.push(to_idx),
+                NodeKind::FilesStructure if tk == NodeKind::File => links.root_files.push(to_idx),
+                NodeKind::ProjectsStructure if tk == NodeKind::Project || is_project_role_kind(tk) => {
+                    links.projects.push(to_idx)
+                }
+                NodeKind::SyntaxStructure if tk == NodeKind::ProjectSyntax => links.project_syntaxes.push(to_idx),
+                NodeKind::SemanticStructure => links.semantic_children.push(to_idx),
+                _ => {}
+            }
+            continue;
+        }
+        if let (Some(&from_idx), Some(&to_idx)) = (nid_to_idx.get(&from_nid), nid_to_idx.get(&to_nid)) {
+            let fk = graph.node(from_idx).kind();
+            if ekind == RelationshipKind::Contains
+                && (fk == NodeKind::Project || is_project_role_kind(fk))
+                && graph.node(to_idx).kind() == NodeKind::File
+            {
+                file_to_proj.insert(to_idx, from_idx);
+            }
+            let edata = props_val
+                .map(|v| deserialize_edge_data(ekind, v))
+                .unwrap_or(EdgeData::None);
+            graph.add_edge(from_idx, to_idx, ekind, edata);
+        }
+    }
+
+    for &idx in nid_to_idx.values() {
+        let fp_opt = graph.node(idx).file_path.as_deref().map(str::to_owned);
+        let fidx = fp_opt.as_deref().and_then(|fp| graph.get_file(fp));
+        let pidx = fidx.and_then(|fi| file_to_proj.get(&fi).copied());
+        let family = fp_opt
+            .as_deref()
+            .and_then(|fp| parsers.get_for_path(fp))
+            .map(|p| p.runtime_family())
+            .unwrap_or(0);
+        if fidx.is_some() || pidx.is_some() || family != 0 {
+            graph.set_owner(idx, fidx, pidx, family);
+        }
+    }
+    links
+}
+
+fn attach_hydrated_structural_edges(
+    ws_idx: NodeIdx,
+    links: &HydratedSubtreeLinks,
+    graph: &mut WorkGraph,
+) {
+    if let Some(fs_idx) = graph.get_by_id(crate::ids::FILES_STRUCT_ID) {
+        for &f in &links.root_folders {
+            graph.add_edge(fs_idx, f, RelationshipKind::Contains, EdgeData::None);
+        }
+        for &f in &links.root_files {
+            graph.add_edge(fs_idx, f, RelationshipKind::Contains, EdgeData::None);
+        }
+    }
+    if let Some(ps_struct) = graph.get_by_id(crate::ids::PROJECTS_STRUCT_ID) {
+        for &p in &links.projects {
+            graph.add_edge(ps_struct, p, RelationshipKind::Contains, EdgeData::None);
+            graph.add_edge(p, ws_idx, RelationshipKind::LocatedIn, EdgeData::None);
+        }
+    }
+    if let Some(syn_idx) = graph.get_by_id(crate::ids::SYNTAX_STRUCT_ID) {
+        for &ps in &links.project_syntaxes {
+            graph.add_edge(syn_idx, ps, RelationshipKind::Contains, EdgeData::None);
+        }
+    }
+    if let Some(sem_idx) = graph.get_by_id(crate::ids::SEMANTIC_STRUCT_ID) {
+        for &sc in &links.semantic_children {
+            graph.add_edge(sem_idx, sc, RelationshipKind::Contains, EdgeData::None);
+        }
+    }
+}
+
+fn is_project_role_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Service
+            | NodeKind::App
+            | NodeKind::Worker
+            | NodeKind::CliTool
+            | NodeKind::Library
+            | NodeKind::SharedLibrary
+            | NodeKind::TestSuite
+    )
+}
+
+fn deserialize_props<T: serde::de::DeserializeOwned>(val: &serde_json::Value) -> Option<T> {
+    if let Some(s) = val.as_str() {
+        serde_json::from_str::<T>(s).ok()
+    } else if val.is_object() {
+        serde_json::from_value::<T>(val.clone()).ok()
+    } else {
+        serde_json::from_str::<T>("{}").ok()
+    }
+}
+
+fn deserialize_edge_data(kind: RelationshipKind, val: &serde_json::Value) -> EdgeData {
+    use ce_ontology::*;
+    let is_empty = match val {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(s) => s.trim().is_empty() || s.trim() == "{}",
+        serde_json::Value::Object(m) => m.is_empty(),
+        _ => true,
+    };
+    if is_empty {
+        return EdgeData::None;
+    }
+    match kind {
+        RelationshipKind::Calls | RelationshipKind::Instantiates => {
+            deserialize_props::<CallEdgeProps>(val)
+                .map(EdgeData::Call)
+                .unwrap_or(EdgeData::None)
+        }
+        RelationshipKind::ServiceCall => deserialize_props::<ServiceCallEdgeProps>(val)
+            .map(EdgeData::ServiceCall)
+            .unwrap_or(EdgeData::None),
+        RelationshipKind::UsesDb => deserialize_props::<UsesDbEdgeProps>(val)
+            .map(EdgeData::UsesDb)
+            .unwrap_or(EdgeData::None),
+        RelationshipKind::DependsOn => deserialize_props::<DependencyEdgeProps>(val)
+            .map(EdgeData::Dependency)
+            .unwrap_or(EdgeData::None),
+        RelationshipKind::PassesLiteral => deserialize_props::<LiteralArgEdgeProps>(val)
+            .map(EdgeData::LiteralArg)
+            .unwrap_or(EdgeData::None),
+        _ => EdgeData::None,
+    }
+}
+
+fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> Option<NodeData> {
+    use ce_ontology::*;
+    match kind {
+        NodeKind::Folder => deserialize_props::<FolderProps>(val).map(NodeData::Folder),
+        NodeKind::File => deserialize_props::<FileProps>(val).map(NodeData::File),
+        NodeKind::GitSettings => deserialize_props::<GitSettingsProps>(val).map(NodeData::GitSettings),
+        NodeKind::ScanIssue => deserialize_props::<ScanIssueProps>(val).map(NodeData::ScanIssue),
+        NodeKind::Project => deserialize_props::<ProjectProps>(val).map(NodeData::Project),
+        NodeKind::Service
+        | NodeKind::App
+        | NodeKind::Worker
+        | NodeKind::CliTool
+        | NodeKind::Library
+        | NodeKind::SharedLibrary
+        | NodeKind::TestSuite => deserialize_props::<ProjectProps>(val)
+            .map(|props| NodeData::ProjectRole { role_kind: kind, props }),
+        NodeKind::Package => deserialize_props::<PackageProps>(val).map(NodeData::Package),
+        NodeKind::ProjectSyntax => deserialize_props::<ProjectSyntaxProps>(val).map(NodeData::ProjectSyntax),
+        NodeKind::ProjectSemantic => deserialize_props::<ProjectSyntaxProps>(val).map(NodeData::ProjectSemantic),
+        NodeKind::Type => deserialize_props::<TypeProps>(val).map(NodeData::Type),
+        NodeKind::Function => deserialize_props::<FunctionProps>(val).map(NodeData::Function),
+        NodeKind::Test => deserialize_props::<FunctionProps>(val).map(NodeData::Test),
+        NodeKind::Procedure => deserialize_props::<FunctionProps>(val).map(NodeData::Procedure),
+        NodeKind::Member => deserialize_props::<MemberProps>(val).map(NodeData::Member),
+        NodeKind::Parameter => deserialize_props::<ParameterProps>(val).map(NodeData::Parameter),
+        NodeKind::Scope => deserialize_props::<ScopeProps>(val).map(NodeData::Scope),
+        NodeKind::CallLiteral => deserialize_props::<CallLiteralProps>(val).map(NodeData::CallLiteral),
+        NodeKind::CallArgument => deserialize_props::<CallArgumentProps>(val).map(NodeData::CallArgument),
+        NodeKind::Endpoint => deserialize_props::<EndpointProps>(val).map(NodeData::Endpoint),
+        NodeKind::EntryPoint => deserialize_props::<EntryPointProps>(val).map(NodeData::EntryPoint),
+        NodeKind::Ingress => deserialize_props::<EndpointProps>(val).map(NodeData::Ingress),
+        NodeKind::ExternalService => deserialize_props::<ExternalServiceProps>(val).map(NodeData::ExternalService),
+        NodeKind::ApiInUse => deserialize_props::<ExternalServiceProps>(val).map(NodeData::ApiInUse),
+        NodeKind::Database => deserialize_props::<DatabaseProps>(val).map(NodeData::Database),
+        NodeKind::Table => deserialize_props::<TableProps>(val).map(NodeData::Table),
+        NodeKind::DataSet => deserialize_props::<TableProps>(val).map(NodeData::DataSet),
+        NodeKind::Query => deserialize_props::<QueryProps>(val).map(NodeData::Query),
+        NodeKind::Topic => deserialize_props::<TopicProps>(val).map(NodeData::Topic),
+        NodeKind::Cloud => deserialize_props::<CloudProps>(val).map(NodeData::Cloud),
+        NodeKind::CloudService => deserialize_props::<CloudProps>(val).map(NodeData::CloudService),
+        NodeKind::CloudResource => deserialize_props::<CloudProps>(val).map(NodeData::CloudResource),
+        NodeKind::Container => deserialize_props::<ContainerProps>(val).map(NodeData::Container),
+        NodeKind::Pipeline => deserialize_props::<PipelineProps>(val).map(NodeData::Pipeline),
+        NodeKind::Document => deserialize_props::<DocumentProps>(val).map(NodeData::Document),
+        NodeKind::DbSchema => deserialize_props::<DbSchemaProps>(val).map(NodeData::DbSchema),
+        NodeKind::Message => deserialize_props::<MessageProps>(val).map(NodeData::Message),
+        NodeKind::Cache => deserialize_props::<CacheProps>(val).map(NodeData::Cache),
+        NodeKind::Transaction => deserialize_props::<TransactionProps>(val).map(NodeData::Transaction),
+        NodeKind::Policy => deserialize_props::<PolicyProps>(val).map(NodeData::Policy),
+        NodeKind::Job => deserialize_props::<JobProps>(val).map(NodeData::Job),
+        _ => None,
+    }
 }
