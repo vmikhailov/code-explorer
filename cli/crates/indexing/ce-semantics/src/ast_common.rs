@@ -410,16 +410,34 @@ pub fn classify_call_literal_role(callee: &str, value: &str, is_numeric: bool) -
     classify_call_literal_role_generic(callee, value, is_numeric).as_str()
 }
 
-/// Normalizes and joins an optional route prefix and path segment into a canonical HTTP route.
+/// Normalizes and joins an optional route prefix and path segment into a canonical HTTP route,
+/// collapsing any duplicate internal slashes.
 pub fn normalize_http_route(prefix: &str, route: &str) -> String {
     let p = prefix.trim().trim_matches('/');
     let r = route.trim().trim_matches('/');
-    match (p.is_empty(), r.is_empty()) {
-        (true, true) => "/".to_owned(),
+    let combined = match (p.is_empty(), r.is_empty()) {
+        (true, true) => return "/".to_owned(),
         (true, false) => format!("/{r}"),
         (false, true) => format!("/{p}"),
         (false, false) => format!("/{p}/{r}"),
+    };
+    if !combined.contains("//") {
+        return combined;
     }
+    let mut out = String::with_capacity(combined.len());
+    let mut prev_slash = false;
+    for ch in combined.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                out.push('/');
+                prev_slash = true;
+            }
+        } else {
+            out.push(ch);
+            prev_slash = false;
+        }
+    }
+    out
 }
 
 /// Emits a standardized `Scope` node linked via `CONTAINS` (or `DECLARES` for top-level function scopes)

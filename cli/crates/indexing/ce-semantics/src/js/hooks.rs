@@ -3220,7 +3220,34 @@ fn walk_ts_calls_uast<'a>(
                 }
             }
 
-            // J. Drizzle ORM (`db.select().from(usersTable)`, `db.insert(ordersTable)`, `update`, `delete`)
+            // J. Drizzle ORM schema declarations (`pgTable('shipments', ...)`, `mysqlTable`, `sqliteTable`)
+            //    and queries (`db.select().from(usersTable)`, `db.insert(ordersTable)`, `update`, `delete`).
+            if has_drizzle
+                && matches!(
+                    meth_str,
+                    "pgTable" | "mysqlTable" | "sqliteTable" | "singlestoreTable"
+                )
+                && let Some(&arg0) = args.first()
+                && let Some(tbl_name) = extract_uast_string_arg(arena, arg0, src)
+                && !tbl_name.is_empty()
+            {
+                let tid = ids::table_id(&tbl_name);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Table, &tbl_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(line, line)
+                            .with_prop("orm", json!("drizzle")),
+                    );
+                }
+                out.parsed.add_edge(ExtractedEdge::new(
+                    enclosing_fn_id,
+                    &tid,
+                    RelationshipKind::Defines,
+                ));
+            }
+
             if has_drizzle
                 && let Some(&arg0) = args.first()
                 && let Some(tbl_ident) = extract_ident_name(arena, unwrap_arg_expr(arena, arg0), src)

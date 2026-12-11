@@ -1278,77 +1278,26 @@ fn extract_rust_uast_special_constructs<'a>(
         true
     });
 
-    // Actix-web `web::get().to(handler)` paired with enclosing `.route("/path", ...)` or `web::resource("/path")`
-    let mut actix_route_paths: Vec<(u32, String)> = Vec::new();
-    for call in &out.semantics.calls {
-        if matches!(call.method, "route" | "resource")
-            && let Some(path) = call
-                .args
-                .first()
-                .and_then(|a| a.string_value.as_deref())
-                .map(str::trim)
-                .filter(|s| s.starts_with('/'))
-        {
-            actix_route_paths.push((call.line, normalize_http_route("", path)));
-        }
-    }
+    // Actix-web `.route("/path", web::get().to(handler))` and `web::resource("/path").route(web::get().to(handler))`
+    // Matched structurally over UAST subtrees so chained `.route(...).route(...)` calls sharing a
+    // single outer call line never cross-contaminate routes and standalone `web::get().to(...)` never
+    // collapses onto "/".
     let mut actix_nodes = Vec::new();
     let mut actix_edges = Vec::new();
     let mut actix_refs = Vec::new();
-    for call in &out.semantics.calls {
-        if call.method == "to" && call.receiver.to_ascii_lowercase().contains("web::") {
-            let rl = call.receiver.to_ascii_lowercase();
-            let http_method = if rl.contains("post") {
-                "POST"
-            } else if rl.contains("put") {
-                "PUT"
-            } else if rl.contains("delete") {
-                "DELETE"
-            } else if rl.contains("patch") {
-                "PATCH"
-            } else if rl.contains("head") {
-                "HEAD"
-            } else {
-                "GET"
-            };
-            // Resolve the route path from the nearest enclosing `.route("/...", ...)` or `web::resource("/...")`.
-            // Skip standalone `web::get().to(handler)` with no known path instead of collapsing every route to "/".
-            let Some((_, route)) = actix_route_paths
-                .iter()
-                .filter(|(rline, _)| *rline <= call.line && call.line.saturating_sub(*rline) <= 3)
-                .max_by_key(|(rline, _)| *rline)
-            else {
-                continue;
-            };
-            let ep_id = ids::endpoint_id(project_key, http_method, route);
-            actix_nodes.push(
-                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method} {route}"))
-                    .with_path(ctx.file_path)
-                    .with_file_path(ctx.file_path)
-                    .with_language("rust")
-                    .with_line_range(call.line, call.line)
-                    .with_prop("protocol", "REST")
-                    .with_prop("http_method", http_method)
-                    .with_prop("route", route.as_str())
-                    .with_prop("framework", "actix-web"),
-            );
-            actix_edges.push(ExtractedEdge::new(
-                &call.enclosing_id,
-                &ep_id,
-                RelationshipKind::Exposes,
-            ));
-            if let Some(harg) = call.args.first() {
-                let h = harg.raw.trim();
-                let short = h.rsplit("::").next().unwrap_or(h).trim();
-                if !short.is_empty() {
-                    actix_refs.push(
-                        UnresolvedRef::new(&ep_id, short, RelationshipKind::ImplementedBy)
-                            .with_line(call.line),
-                    );
-                }
-            }
-        }
-    }
+    collect_actix_routes_uast(
+        arena,
+        root,
+        src,
+        ctx.file_path,
+        project_key,
+        &file_id,
+        test_mod_ranges,
+        fn_id_by_name_line,
+        &mut actix_nodes,
+        &mut actix_edges,
+        &mut actix_refs,
+    );
     for n in actix_nodes {
         out.parsed.add_node(n);
     }
@@ -1358,4 +1307,228 @@ fn extract_rust_uast_special_constructs<'a>(
     for r in actix_refs {
         out.parsed.add_unresolved(r);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_actix_routes_uast(
+    arena: &UastArena,
+    node_id: NodeId,
+    src: &str,
+    file_path: &str,
+    project_key: &str,
+    enclosing_id: &str,
+    test_mod_ranges: &[(u32, u32)],
+    fn_id_by_name_line: &FxHashMap<(String, u32), String>,
+    nodes_out: &mut Vec<ExtractedNode>,
+    edges_out: &mut Vec<ExtractedEdge>,
+    refs_out: &mut Vec<UnresolvedRef>,
+) {
+    let Some(node) = arena.get(node_id) else {
+        return;
+    };
+    let (sl, _) = node.span.line_range_1based();
+    if test_mod_ranges.iter().any(|&(ms, me)| sl >= ms && sl <= me) {
+        return;
+    }
+
+    let mut next_enclosing = enclosing_id;
+    match &node.payload {
+        NodePayload::FunctionDeclaration { name, .. } => {
+            let fname = name.as_trimmed(src);
+            if let Some(fid) = fn_id_by_name_line.get(&(fname.to_owned(), sl)) {
+                next_enclosing = fid.as_str();
+            }
+        }
+        NodePayload::CallExpression {
+            callee,
+            method,
+            arguments,
+            ..
+        } if method.as_trimmed(src) == "route" => {
+            let args = arena.children_of(*arguments);
+            if args.len() >= 2
+                && let Some(path) = extract_rust_string_arg(arena, args[0], src)
+                    .filter(|s| s.starts_with('/'))
+            {
+                let route = normalize_http_route("", &path);
+                emit_actix_web_to_in_subtree(
+                    arena,
+                    args[1],
+                    src,
+                    file_path,
+                    project_key,
+                    next_enclosing,
+                    &route,
+                    nodes_out,
+                    edges_out,
+                    refs_out,
+                );
+            } else if args.len() == 1
+                && let Some(path) = callee.and_then(|cid| find_enclosing_resource_path(arena, cid, src))
+            {
+                let route = normalize_http_route("", &path);
+                emit_actix_web_to_in_subtree(
+                    arena,
+                    args[0],
+                    src,
+                    file_path,
+                    project_key,
+                    next_enclosing,
+                    &route,
+                    nodes_out,
+                    edges_out,
+                    refs_out,
+                );
+            }
+        }
+        _ => {}
+    }
+
+    let mut kids = Vec::new();
+    arena.visit_direct_children(node_id, |c| kids.push(c));
+    for c in kids {
+        collect_actix_routes_uast(
+            arena,
+            c,
+            src,
+            file_path,
+            project_key,
+            next_enclosing,
+            test_mod_ranges,
+            fn_id_by_name_line,
+            nodes_out,
+            edges_out,
+            refs_out,
+        );
+    }
+}
+
+fn extract_rust_string_arg(arena: &UastArena, arg_id: NodeId, src: &str) -> Option<String> {
+    let mut cur = arg_id;
+    if let Some(n) = arena.get(cur)
+        && let NodePayload::Argument {
+            expression: Some(e),
+            ..
+        } = &n.payload
+    {
+        cur = *e;
+    }
+    let node = arena.get(cur)?;
+    if let NodePayload::LiteralExpression {
+        kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+        value,
+    } = &node.payload
+    {
+        let raw = value.as_trimmed(src);
+        let unquoted = raw
+            .strip_prefix("r#\"")
+            .and_then(|s| s.strip_suffix("\"#"))
+            .or_else(|| raw.strip_prefix("r\"").and_then(|s| s.strip_suffix('"')))
+            .unwrap_or_else(|| raw.trim_matches('"'));
+        let trimmed = unquoted.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+fn find_enclosing_resource_path(arena: &UastArena, node_id: NodeId, src: &str) -> Option<String> {
+    let mut found = None;
+    arena.walk_preorder_pruning(node_id, |id| {
+        if found.is_some() {
+            return false;
+        }
+        if let Some(n) = arena.get(id)
+            && let NodePayload::CallExpression {
+                method, arguments, ..
+            } = &n.payload
+            && method.as_trimmed(src) == "resource"
+            && let Some(&arg0) = arena.children_of(*arguments).first()
+            && let Some(path) = extract_rust_string_arg(arena, arg0, src)
+            && path.starts_with('/')
+        {
+            found = Some(path);
+            return false;
+        }
+        true
+    });
+    found
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_actix_web_to_in_subtree(
+    arena: &UastArena,
+    subtree_id: NodeId,
+    src: &str,
+    file_path: &str,
+    project_key: &str,
+    enclosing_id: &str,
+    route: &str,
+    nodes_out: &mut Vec<ExtractedNode>,
+    edges_out: &mut Vec<ExtractedEdge>,
+    refs_out: &mut Vec<UnresolvedRef>,
+) {
+    arena.walk_preorder_pruning(subtree_id, |id| {
+        let Some(n) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::CallExpression {
+            receiver,
+            method,
+            arguments,
+            ..
+        } = &n.payload
+            && method.as_trimmed(src) == "to"
+        {
+            let recv_text = receiver.as_trimmed(src);
+            let rl = recv_text.to_ascii_lowercase();
+            if rl.contains("web::") {
+                let http_method = if rl.contains("post") {
+                    "POST"
+                } else if rl.contains("put") {
+                    "PUT"
+                } else if rl.contains("delete") {
+                    "DELETE"
+                } else if rl.contains("patch") {
+                    "PATCH"
+                } else if rl.contains("head") {
+                    "HEAD"
+                } else {
+                    "GET"
+                };
+                let (call_line, _) = n.span.start_pos_1based();
+                let ep_id = ids::endpoint_id(project_key, http_method, route);
+                nodes_out.push(
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{http_method} {route}"))
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("rust")
+                        .with_line_range(call_line, call_line)
+                        .with_prop("protocol", "REST")
+                        .with_prop("http_method", http_method)
+                        .with_prop("route", route)
+                        .with_prop("framework", "actix-web"),
+                );
+                edges_out.push(ExtractedEdge::new(
+                    enclosing_id,
+                    &ep_id,
+                    RelationshipKind::Exposes,
+                ));
+                if let Some(&harg_id) = arena.children_of(*arguments).first()
+                    && let Some(hnode) = arena.get(harg_id)
+                {
+                    let h = hnode.span.slice().as_trimmed(src);
+                    let short = h.rsplit("::").next().unwrap_or(h).trim();
+                    if !short.is_empty() {
+                        refs_out.push(
+                            UnresolvedRef::new(&ep_id, short, RelationshipKind::ImplementedBy)
+                                .with_line(call_line),
+                        );
+                    }
+                }
+            }
+        }
+        true
+    });
 }

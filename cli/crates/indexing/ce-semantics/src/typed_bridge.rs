@@ -214,6 +214,7 @@ pub fn apply_uast_hook_typed<'a>(
         file_namespace: None,
         first_top_level_stmt_line: None,
     };
+    seed_uast_structural_stubs(arena, root, ctx, lang, &mut out);
     let base_nodes = out.parsed.nodes.len();
     let base_edges = out.parsed.edges.len();
     let base_urefs = out.parsed.unresolved_refs.len();
@@ -227,6 +228,193 @@ pub fn apply_uast_hook_typed<'a>(
         delta.file_directive = file_directive;
     }
     delta
+}
+
+/// Pre-seeds lightweight read-only L3 `Type`/`Function` header stubs and `file_namespace`
+/// into `out.parsed.nodes` before `base_nodes` is recorded so language UAST hooks
+/// (e.g. `func main()`, `fn main()`, COBOL `PROGRAM-ID`, Rego `package`, ColdFusion methods)
+/// behave identically under both `parse_file_via_uast` and `apply_uast_hook_typed`.
+///
+/// Because `base_nodes = out.parsed.nodes.len()` is captured right after this function returns,
+/// none of these stubs are emitted into `TypedLayer4Delta`.
+fn seed_uast_structural_stubs<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    lang: &str,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let mut method_ids_by_name_line: FxHashMap<(&str, u32), (&str, bool, bool)> =
+        FxHashMap::default();
+    let mut type_ids_by_name: FxHashMap<&str, &str> = FxHashMap::default();
+    for m in &out.semantics.methods {
+        if !m.method_name.is_empty() && !m.method_id.is_empty() {
+            method_ids_by_name_line
+                .entry((m.method_name, m.line))
+                .or_insert((m.method_id.as_str(), !m.owner_type_name.is_empty(), m.is_test));
+        }
+        if !m.owner_type_name.is_empty() && !m.owner_id.is_empty() {
+            type_ids_by_name
+                .entry(m.owner_type_name.as_str())
+                .or_insert(m.owner_id.as_str());
+        }
+    }
+    for bt in &out.semantics.base_types {
+        if !bt.type_name.is_empty() && !bt.type_id.is_empty() {
+            type_ids_by_name
+                .entry(bt.type_name)
+                .or_insert(bt.type_id.as_str());
+        }
+    }
+
+    let seen_stub_ids: FxHashSet<String> =
+        out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    struct StubSeedState<'b> {
+        arena: &'b UastArena,
+        src: &'b str,
+        file_path: &'b str,
+        lang: &'b str,
+        file_is_test: bool,
+        method_ids_by_name_line: FxHashMap<(&'b str, u32), (&'b str, bool, bool)>,
+        type_ids_by_name: FxHashMap<&'b str, &'b str>,
+        seen_stub_ids: FxHashSet<String>,
+        name_counts: FxHashMap<(NodeKind, String), u32>,
+        new_stubs: Vec<ExtractedNode>,
+        first_ns: Option<String>,
+    }
+
+    impl StubSeedState<'_> {
+        fn walk(&mut self, node_id: NodeId, in_type: bool) {
+            let Some(node) = self.arena.get(node_id) else {
+                return;
+            };
+            let (sl, el) = node.span.line_range_1based();
+            let mut next_in_type = in_type;
+            match &node.payload {
+                NodePayload::NamespaceDeclaration { name, .. } => {
+                    let ns = name.as_trimmed(self.src);
+                    if self.first_ns.is_none() && !ns.is_empty() {
+                        self.first_ns = Some(ns.to_owned());
+                    }
+                }
+                NodePayload::TypeDeclaration {
+                    name, modifiers, ..
+                } => {
+                    let tname = name.as_trimmed(self.src);
+                    if !tname.is_empty() {
+                        let count = self
+                            .name_counts
+                            .entry((NodeKind::Type, tname.to_owned()))
+                            .or_insert(0);
+                        *count += 1;
+                        let tid = if let Some(&existing) = self.type_ids_by_name.get(tname) {
+                            existing.to_owned()
+                        } else {
+                            let base = crate::ids::type_id(self.file_path, tname);
+                            if *count == 1 {
+                                base
+                            } else {
+                                format!("{base}#{count}")
+                            }
+                        };
+                        if self.seen_stub_ids.insert(tid.clone()) {
+                            self.new_stubs.push(
+                                ExtractedNode::new(&tid, NodeKind::Type, tname)
+                                    .with_path(self.file_path)
+                                    .with_file_path(self.file_path)
+                                    .with_language(self.lang)
+                                    .with_line_range(sl, el)
+                                    .with_prop("is_test", self.file_is_test)
+                                    .with_prop(
+                                        "is_static",
+                                        modifiers.contains(ce_uast::SyntaxModifiers::STATIC),
+                                    ),
+                            );
+                        }
+                        next_in_type = true;
+                    }
+                }
+                NodePayload::ImplDeclaration { .. } => {
+                    next_in_type = true;
+                }
+                NodePayload::FunctionDeclaration {
+                    name,
+                    receiver_type,
+                    modifiers,
+                    ..
+                } => {
+                    let fname = name.as_trimmed(self.src);
+                    if !fname.is_empty() {
+                        let has_recv = !receiver_type.as_trimmed(self.src).is_empty();
+                        let count = self
+                            .name_counts
+                            .entry((NodeKind::Function, fname.to_owned()))
+                            .or_insert(0);
+                        *count += 1;
+                        let (fid, is_method, is_test_fn) =
+                            if let Some(&(existing, m_flag, t_flag)) =
+                                self.method_ids_by_name_line.get(&(fname, sl))
+                            {
+                                (existing.to_owned(), m_flag || in_type || has_recv, t_flag)
+                            } else {
+                                let base = crate::ids::function_id(self.file_path, fname);
+                                let id = if *count == 1 {
+                                    base
+                                } else {
+                                    format!("{base}#{count}")
+                                };
+                                (id, in_type || has_recv, self.file_is_test)
+                            };
+                        if self.seen_stub_ids.insert(fid.clone()) {
+                            self.new_stubs.push(
+                                ExtractedNode::new(&fid, NodeKind::Function, fname)
+                                    .with_path(self.file_path)
+                                    .with_file_path(self.file_path)
+                                    .with_language(self.lang)
+                                    .with_line_range(sl, el)
+                                    .with_prop("is_method", is_method)
+                                    .with_prop("is_test", is_test_fn)
+                                    .with_prop(
+                                        "is_static",
+                                        modifiers.contains(ce_uast::SyntaxModifiers::STATIC),
+                                    ),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            let mut kids = Vec::new();
+            self.arena.visit_direct_children(node_id, |c| kids.push(c));
+            for c in kids {
+                self.walk(c, next_in_type);
+            }
+        }
+    }
+
+    let mut state = StubSeedState {
+        arena,
+        src,
+        file_path: ctx.file_path,
+        lang,
+        file_is_test: out.is_test,
+        method_ids_by_name_line,
+        type_ids_by_name,
+        seen_stub_ids,
+        name_counts: FxHashMap::default(),
+        new_stubs: Vec::new(),
+        first_ns: None,
+    };
+    state.walk(root, false);
+
+    if out.file_namespace.is_none() {
+        out.file_namespace = state.first_ns;
+    }
+    for stub in state.new_stubs {
+        out.parsed.add_node(stub);
+    }
 }
 
 fn strip_uast_wrapper_type(raw: &str) -> Option<String> {
@@ -334,24 +522,15 @@ fn strip_uast_wrapper_type(raw: &str) -> Option<String> {
     Some(clean.to_owned())
 }
 
-fn enrich_endpoint_payload_types(
-    arena: &UastArena,
-    root: NodeId,
-    src: &str,
-    pf: &mut ParsedFile,
-) {
-    struct FnPayloadInfo {
-        name: String,
-        start_line: u32,
-        min_ann_line: u32,
-        request_type: Option<String>,
-        response_type: Option<String>,
-    }
+struct FnPayloadInfo {
+    name: String,
+    start_line: u32,
+    min_ann_line: u32,
+    request_type: Option<String>,
+    response_type: Option<String>,
+}
 
-    if !pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint) {
-        return;
-    }
-
+fn collect_uast_fn_payloads(arena: &UastArena, root: NodeId, src: &str) -> Vec<FnPayloadInfo> {
     let mut fns: Vec<FnPayloadInfo> = Vec::new();
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
@@ -387,7 +566,8 @@ fn enrich_endpoint_payload_types(
                             ..
                         } = &pn.payload
                         && let Some(tr_node) = arena.get(*tr)
-                        && let Some(ty) = strip_uast_wrapper_type(tr_node.span.slice().as_trimmed(src))
+                        && let Some(ty) =
+                            strip_uast_wrapper_type(tr_node.span.slice().as_trimmed(src))
                     {
                         let is_body = arena.children_of(*p_anns).iter().any(|&aid| {
                             arena.get(aid).is_some_and(|an| {
@@ -418,7 +598,41 @@ fn enrich_endpoint_payload_types(
         }
         true
     });
+    fns
+}
 
+fn match_fn_payload<'a>(
+    fns: &'a [FnPayloadInfo],
+    handler: Option<&str>,
+    ep_line: Option<u32>,
+) -> Option<&'a FnPayloadInfo> {
+    handler
+        .and_then(|h| fns.iter().find(|f| f.name == h))
+        .or_else(|| {
+            ep_line.and_then(|el| {
+                fns.iter()
+                    .filter(|f| el >= f.min_ann_line && el <= f.start_line.saturating_add(1))
+                    .min_by_key(|f| f.start_line.abs_diff(el))
+                    .or_else(|| {
+                        fns.iter()
+                            .filter(|f| f.start_line >= el && f.start_line <= el.saturating_add(4))
+                            .min_by_key(|f| f.start_line - el)
+                    })
+            })
+        })
+}
+
+pub(crate) fn enrich_endpoint_payload_types(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    pf: &mut ParsedFile,
+) {
+    if !pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint) {
+        return;
+    }
+
+    let fns = collect_uast_fn_payloads(arena, root, src);
     if fns.is_empty() {
         return;
     }
@@ -438,27 +652,83 @@ fn enrich_endpoint_payload_types(
             .or_else(|| node.prop("line"))
             .and_then(|v| v.as_u64())
             .map(|n| n as u32);
-        let matched = handler
-            .as_deref()
-            .and_then(|h| fns.iter().find(|f| f.name == h))
-            .or_else(|| {
-                ep_line.and_then(|el| {
-                    fns.iter()
-                        .filter(|f| el >= f.min_ann_line && el <= f.start_line.saturating_add(1))
-                        .min_by_key(|f| f.start_line.abs_diff(el))
-                        .or_else(|| {
-                            fns.iter()
-                                .filter(|f| f.start_line >= el && f.start_line <= el.saturating_add(4))
-                                .min_by_key(|f| f.start_line - el)
-                        })
-                })
-            });
-        if let Some(info) = matched {
+        if let Some(info) = match_fn_payload(&fns, handler.as_deref(), ep_line) {
             if needs_req && let Some(ref rq) = info.request_type {
                 node.set_prop("request_type", rq.as_str());
             }
             if needs_resp && let Some(ref rs) = info.response_type {
                 node.set_prop("response_type", rs.as_str());
+            }
+        }
+    }
+}
+
+/// Enriches `request_type` and `response_type` on all `Endpoint` nodes in a merged
+/// [`TypedLayer4Delta`] (covering both `ExtensionRegistry` and UAST hook endpoints).
+pub fn enrich_delta_endpoint_payload_types(
+    arena: &UastArena,
+    root: NodeId,
+    src: &str,
+    delta: &mut TypedLayer4Delta,
+) {
+    let has_unenriched = delta.nodes.iter().any(|n| {
+        matches!(
+            &n.data,
+            NodeData::Endpoint(ep) if ep.request_type.is_none() || ep.response_type.is_none()
+        )
+    });
+    if !has_unenriched {
+        return;
+    }
+
+    let fns = collect_uast_fn_payloads(arena, root, src);
+    if fns.is_empty() {
+        return;
+    }
+
+    // Derive optional handler short names from `fn -[:Exposes]-> ep` or `ep -[:ImplementedBy]-> fn` edges.
+    let mut handler_by_ep: FxHashMap<String, String> = FxHashMap::default();
+    for edge in &delta.edges {
+        let candidate = match edge.kind {
+            RelationshipKind::Exposes => Some((&edge.to_id, &edge.from_id)),
+            RelationshipKind::ImplementedBy => Some((&edge.from_id, &edge.to_id)),
+            _ => None,
+        };
+        if let Some((ep_id, fn_id)) = candidate
+            && let Some((_, tail)) = fn_id.rsplit_once(":Function:")
+        {
+            let clean = tail
+                .split('#')
+                .next()
+                .unwrap_or(tail)
+                .rsplit('.')
+                .next()
+                .unwrap_or(tail);
+            if !clean.is_empty() {
+                handler_by_ep
+                    .entry(ep_id.clone())
+                    .or_insert_with(|| clean.to_owned());
+            }
+        }
+    }
+
+    for node in &mut delta.nodes {
+        let NodeData::Endpoint(ep) = &mut node.data else {
+            continue;
+        };
+        let needs_req = ep.request_type.is_none();
+        let needs_resp = ep.response_type.is_none();
+        if !needs_req && !needs_resp {
+            continue;
+        }
+        let handler = handler_by_ep.get(&node.id).map(String::as_str);
+        let ep_line = (ep.line > 0).then_some(ep.line);
+        if let Some(info) = match_fn_payload(&fns, handler, ep_line) {
+            if needs_req && let Some(ref rq) = info.request_type {
+                ep.request_type = Some(rq.clone());
+            }
+            if needs_resp && let Some(ref rs) = info.response_type {
+                ep.response_type = Some(rs.clone());
             }
         }
     }
@@ -2127,6 +2397,11 @@ pub fn infer_db_engine_from_package(pkg: &str) -> Option<DatabaseEngineKind> {
     {
         return Some(DatabaseEngineKind::Sqlite);
     }
+    if matches!(low.as_str(), "redis" | "ioredis" | "node-redis" | "go-redis")
+        || low.contains("redis")
+    {
+        return Some(DatabaseEngineKind::Redis);
+    }
     None
 }
 
@@ -2406,10 +2681,12 @@ pub fn infer_cloud_provider_for_database(
 ) -> Option<&'static str> {
     if let Some(eng) = engine {
         match eng {
-            ce_ontology::DatabaseEngineKind::BigQuery => return Some("GCP"),
+            ce_ontology::DatabaseEngineKind::BigQuery
+            | ce_ontology::DatabaseEngineKind::Firestore => return Some("GCP"),
             ce_ontology::DatabaseEngineKind::DynamoDb
             | ce_ontology::DatabaseEngineKind::Redshift
             | ce_ontology::DatabaseEngineKind::Athena => return Some("AWS"),
+            ce_ontology::DatabaseEngineKind::CosmosDb => return Some("Azure"),
             ce_ontology::DatabaseEngineKind::D1 => return Some("Cloudflare"),
             _ => {}
         }

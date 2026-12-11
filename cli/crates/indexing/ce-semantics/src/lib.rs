@@ -258,6 +258,8 @@ pub fn parse_file_via_uast(
         registry.apply(&out.semantics, &sem_ctx, &mut out.parsed);
     }
 
+    typed_bridge::enrich_endpoint_payload_types(&arena, root, sem_file_ctx.source, &mut out.parsed);
+
     Ok(out.parsed)
 }
 

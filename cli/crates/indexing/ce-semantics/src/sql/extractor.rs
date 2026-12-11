@@ -759,8 +759,8 @@ fn normalize_interpolations_and_backticks(src: &str) -> String {
 
 /// Formats a canonical SQL `Query` display name matching C# (`"{OP} Query: {clean}"`).
 pub fn format_sql_query_name(sql: &str) -> String {
-    let prefix = classify_sql_query_name(sql);
     let clean = clean_nested_sql_query_text(sql);
+    let prefix = classify_sql_query_name(&clean);
     if clean.is_empty() {
         prefix.to_owned()
     } else {
@@ -1037,22 +1037,26 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
 
     let mut i = 0usize;
     let mut in_delete_stmt = false;
+    let mut allow_using_source = false;
 
     while i < len {
         let kind = tokens[i].kind;
         match kind {
             SqlTokenKind::Semicolon => {
                 in_delete_stmt = false;
+                allow_using_source = false;
                 i += 1;
             }
             // Skip privilege statements (`GRANT/REVOKE/DENY ...`) until semicolon
             SqlTokenKind::Grant | SqlTokenKind::Revoke | SqlTokenKind::Deny => {
+                allow_using_source = false;
                 while i < len && tokens[i].kind != SqlTokenKind::Semicolon {
                     i += 1;
                 }
             }
             SqlTokenKind::Select => {
                 in_delete_stmt = false;
+                allow_using_source = false;
                 i += 1;
             }
             SqlTokenKind::Delete => {
@@ -1095,6 +1099,7 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 }
                 if has_from {
                     in_delete_stmt = true;
+                    allow_using_source = true;
                 }
                 i += 1;
             }
@@ -1193,6 +1198,7 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
             }
             SqlTokenKind::Merge => {
                 in_delete_stmt = false;
+                allow_using_source = true;
                 i += 1;
                 if i < len && tokens[i].kind == SqlTokenKind::Into {
                     i += 1;
@@ -1201,6 +1207,18 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     read_table_name_quoted(&tokens, i, false)
                 {
                     push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
+                    i = next;
+                }
+            }
+            SqlTokenKind::Using if allow_using_source => {
+                allow_using_source = false;
+                i += 1;
+                if i < len
+                    && tokens[i].kind != SqlTokenKind::LParen
+                    && let Some((db, sch, tbl, next, quoted)) =
+                        read_table_name_quoted(&tokens, i, true)
+                {
+                    push_op(db, sch, tbl, RelationshipKind::ReadsFrom, quoted);
                     i = next;
                 }
             }

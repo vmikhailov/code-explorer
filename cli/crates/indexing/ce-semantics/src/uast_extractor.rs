@@ -217,6 +217,26 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 ..
             } => {
                 let ns = name.as_trimmed(src);
+                let is_test_ns = ns == "tests"
+                    || self.arena.children_of(*children).iter().any(|&cid| {
+                        self.arena.get(cid).is_some_and(|cn| {
+                            if let NodePayload::Annotation {
+                                name: aname,
+                                arguments,
+                            } = &cn.payload
+                            {
+                                aname.as_trimmed(src) == "cfg"
+                                    && self.arena.children_of(*arguments).iter().any(|&aid| {
+                                        self.arena.get(aid).is_some_and(|an| {
+                                            an.span.slice().as_trimmed(src).contains("test")
+                                        })
+                                    })
+                            } else {
+                                false
+                            }
+                        })
+                    });
+                let child_in_test = in_test || is_test_ns;
                 if !ns.is_empty() {
                     self.namespace_stack.push(ns.to_owned());
                     if self.file_namespace.is_none() {
@@ -224,7 +244,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     }
                 }
                 for &c in self.arena.children_of(*children) {
-                    self.visit_container(c, parent_id, enclosing_type, in_test);
+                    self.visit_container(c, parent_id, enclosing_type, child_in_test);
                 }
                 if !ns.is_empty() && !*is_file_scoped {
                     self.namespace_stack.pop();
@@ -452,8 +472,12 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
         };
         let type_id = self.unique_id(ids::type_id(self.ctx.file_path, name));
         let type_kind_str = kind.as_type_kind_str();
-        let attrs = self.collect_annotations(annotations, &type_id, &type_id, name, true);
+        let dec_mark = self.semantics.decorators.len();
+        let attrs = self.collect_annotations(annotations, &type_id, &type_id, name, true, in_test);
         let type_is_test = in_test || self.has_test_annotation(&attrs);
+        if type_is_test {
+            self.semantics.decorators.truncate(dec_mark);
+        }
         let visibility = modifiers.visibility_str("internal");
 
         let mut extracted = ExtractedNode::new(&type_id, NodeKind::Type, name)
@@ -680,8 +704,12 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             None => qualified.clone(),
         };
         let fn_id = self.unique_id(ids::function_id(self.ctx.file_path, name));
-        let attrs = self.collect_annotations(annotations, parent_id, &fn_id, name, false);
+        let dec_mark = self.semantics.decorators.len();
+        let attrs = self.collect_annotations(annotations, parent_id, &fn_id, name, false, in_test);
         let fn_is_test = in_test || self.has_test_annotation(&attrs);
+        if fn_is_test {
+            self.semantics.decorators.truncate(dec_mark);
+        }
 
         let scope_res = body.map(|b| {
             analyze_function_body_scopes_with_profile(
@@ -1056,6 +1084,13 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     self.try_emit_sql_query(cleaned, line, caller_id, enclosing_type);
                 }
             }
+            NodePayload::SqlStatement { raw_sql, .. } => {
+                if !in_test {
+                    let sql = raw_sql.as_trimmed(src);
+                    let (line, _) = node.span.start_pos_1based();
+                    self.try_emit_sql_query(sql, line, caller_id, enclosing_type);
+                }
+            }
             NodePayload::CallExpression {
                 kind,
                 callee,
@@ -1422,6 +1457,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
         target_id: &str,
         target_name: &'a str,
         is_type_level: bool,
+        in_test: bool,
     ) -> Vec<String> {
         let src = self.ctx.source;
         let mut out = Vec::new();
@@ -1435,18 +1471,20 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     continue;
                 }
                 out.push(aname.to_owned());
-                let (line, _) = anode.span.start_pos_1based();
-                let args = self.extract_uast_call_args(*arguments, self.env);
-                self.semantics.decorators.push(DecoratorSite {
-                    name: aname,
-                    args,
-                    line,
-                    owner_id: owner_id.to_owned(),
-                    target_id: target_id.to_owned(),
-                    target_name: target_name.to_owned(),
-                    class_route_prefix: String::new(),
-                    is_type_level,
-                });
+                if !in_test {
+                    let (line, _) = anode.span.start_pos_1based();
+                    let args = self.extract_uast_call_args(*arguments, self.env);
+                    self.semantics.decorators.push(DecoratorSite {
+                        name: aname,
+                        args,
+                        line,
+                        owner_id: owner_id.to_owned(),
+                        target_id: target_id.to_owned(),
+                        target_name: target_name.to_owned(),
+                        class_route_prefix: String::new(),
+                        is_type_level,
+                    });
+                }
             }
         }
         out

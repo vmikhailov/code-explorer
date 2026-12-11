@@ -545,7 +545,7 @@ impl ExtensionRegistry {
             for &ext_idx in ext_indices {
                 let ext = &self.extensions[ext_idx];
                 if file_active[ext_idx] {
-                    apply_messaging_rules(ext, call, &recv_lower, pf);
+                    apply_messaging_rules(ext, call, &recv_lower, ctx.file_path, pf);
                     apply_outbound_http_rules(ext, call, &recv_lower, ctx, pf);
                     apply_http_route_rules(ext, call, &recv_lower, ctx, pf);
                 }
@@ -1160,6 +1160,7 @@ fn apply_messaging_rules(
     ext: &DeclarativeExtension,
     call: &CallSite<'_>,
     recv_lower: &str,
+    file_path: &str,
     pf: &mut ParsedFile,
 ) {
     for rule in ext.messaging_rules {
@@ -1266,8 +1267,10 @@ fn apply_messaging_rules(
             continue;
         };
         let tid = ids::topic_id(rule.broker, &topic);
-        let mut tnode =
-            ExtractedNode::new(&tid, NodeKind::Topic, &topic).with_prop("broker", json!(rule.broker));
+        let mut tnode = ExtractedNode::new(&tid, NodeKind::Topic, &topic)
+            .with_path(file_path)
+            .with_file_path(file_path)
+            .with_prop("broker", json!(rule.broker));
         if !target_kind.is_concrete() {
             tnode = tnode.with_prop("target_kind", json!(target_kind.as_str()));
         }

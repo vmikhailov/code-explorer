@@ -41,7 +41,9 @@ fn extract_wrangler_uast(
     pf: &mut ParsedFile,
 ) {
     let mut worker_name = "worker";
+    let mut seen_ids: FxHashSet<String> = pf.nodes.iter().map(|n| n.id.clone()).collect();
 
+    // 1. Inspect manifest UAST (`ProjectDeclaration` + `BuildProperty`) produced by `WranglerParser`.
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
             return false;
@@ -61,22 +63,15 @@ fn extract_wrangler_uast(
                     return true;
                 }
                 if let Some(binding) = k.strip_prefix("wrangler:d1:") {
-                    let db_id = ids::database_id("D1", v);
-                    pf.add_node(
-                        ExtractedNode::new(&db_id, NodeKind::Database, v)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_prop("engine", "D1")
-                            .with_prop("binding", binding),
-                    );
-                    pf.add_edge(ExtractedEdge::new(file_id, &db_id, RelationshipKind::UsesDb));
+                    emit_wrangler_d1(pf, &mut seen_ids, file_path, file_id, v, binding);
                 } else if let Some(binding) = k.strip_prefix("wrangler:kv:") {
-                    emit_cf_resource(pf, file_path, file_id, "kv_namespace", v, binding, line_no);
+                    emit_cf_resource(pf, &mut seen_ids, file_path, file_id, "kv_namespace", v, binding, line_no);
                 } else if let Some(binding) = k.strip_prefix("wrangler:r2:") {
-                    emit_cf_resource(pf, file_path, file_id, "r2_bucket", v, binding, line_no);
+                    emit_cf_resource(pf, &mut seen_ids, file_path, file_id, "r2_bucket", v, binding, line_no);
                 } else if let Some(binding) = k.strip_prefix("wrangler:do:") {
                     emit_cf_resource(
                         pf,
+                        &mut seen_ids,
                         file_path,
                         file_id,
                         "durable_object",
@@ -85,45 +80,11 @@ fn extract_wrangler_uast(
                         line_no,
                     );
                 } else if k.starts_with("wrangler:queue_producer:") {
-                    let top_id = ids::topic_id("cloudflare-queues", v);
-                    pf.add_node(
-                        ExtractedNode::new(&top_id, NodeKind::Topic, v)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_prop("broker", "cloudflare-queues"),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        file_id,
-                        &top_id,
-                        RelationshipKind::Publishes,
-                    ));
+                    emit_wrangler_queue(pf, &mut seen_ids, file_path, file_id, v, true);
                 } else if k == "wrangler:queue_consumer" {
-                    let top_id = ids::topic_id("cloudflare-queues", v);
-                    pf.add_node(
-                        ExtractedNode::new(&top_id, NodeKind::Topic, v)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_prop("broker", "cloudflare-queues"),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        file_id,
-                        &top_id,
-                        RelationshipKind::Consumes,
-                    ));
+                    emit_wrangler_queue(pf, &mut seen_ids, file_path, file_id, v, false);
                 } else if k == "wrangler:cron" {
-                    let job_id = format!("ws:job:{worker_name}:cron:{v}");
-                    pf.add_node(
-                        ExtractedNode::new(&job_id, NodeKind::Job, v)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_prop("provider", json!("cloudflare-cron"))
-                            .with_prop("schedule", json!(v)),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &job_id,
-                        file_id,
-                        RelationshipKind::Triggers,
-                    ));
+                    emit_wrangler_cron(pf, &mut seen_ids, file_path, file_id, worker_name, v);
                 } else if k.starts_with("wrangler:service:") {
                     crate::emit_external_service_call(
                         pf,
@@ -172,10 +133,258 @@ fn extract_wrangler_uast(
         }
         true
     });
+
+    // 2. Inspect generic TOML/JSON UAST (`Document -> CollectionExpression(Object) -> KeyValueExpression`)
+    //    produced by `ce_parser_common::toml` / `ce_parser_common::json` during Layer 3/4 indexing.
+    let Some(root_obj_id) = find_root_json_object(arena, root) else {
+        return;
+    };
+    if let Some(n) = object_str_prop(arena, root_obj_id, source, "name") {
+        worker_name = n;
+    }
+    let Some(root_node) = arena.get(root_obj_id) else {
+        return;
+    };
+    let NodePayload::CollectionExpression { elements, .. } = &root_node.payload else {
+        return;
+    };
+    for &entry_id in arena.children_of(*elements) {
+        let Some(entry) = arena.get(entry_id) else {
+            continue;
+        };
+        let NodePayload::KeyValueExpression {
+            key,
+            value: Some(val_id),
+        } = &entry.payload
+        else {
+            continue;
+        };
+        let k = arena.slice_trimmed(*key, source);
+        let line_no = entry.span.start_pos_1based().0.max(1);
+        match k {
+            "d1_databases" => {
+                for &item_id in array_elements(arena, *val_id) {
+                    let binding = object_str_prop(arena, item_id, source, "binding").unwrap_or("DB");
+                    if let Some(name) = object_str_prop(arena, item_id, source, "database_name")
+                        .or_else(|| object_str_prop(arena, item_id, source, "database_id"))
+                        .or_else(|| object_str_prop(arena, item_id, source, "binding"))
+                    {
+                        emit_wrangler_d1(pf, &mut seen_ids, file_path, file_id, name, binding);
+                    }
+                }
+            }
+            "kv_namespaces" => {
+                for &item_id in array_elements(arena, *val_id) {
+                    let binding = object_str_prop(arena, item_id, source, "binding").unwrap_or("KV");
+                    let name = object_str_prop(arena, item_id, source, "id").unwrap_or(binding);
+                    emit_cf_resource(
+                        pf,
+                        &mut seen_ids,
+                        file_path,
+                        file_id,
+                        "kv_namespace",
+                        name,
+                        binding,
+                        line_no,
+                    );
+                }
+            }
+            "r2_buckets" => {
+                for &item_id in array_elements(arena, *val_id) {
+                    let binding = object_str_prop(arena, item_id, source, "binding").unwrap_or("R2");
+                    if let Some(name) = object_str_prop(arena, item_id, source, "bucket_name")
+                        .or_else(|| object_str_prop(arena, item_id, source, "binding"))
+                    {
+                        emit_cf_resource(
+                            pf,
+                            &mut seen_ids,
+                            file_path,
+                            file_id,
+                            "r2_bucket",
+                            name,
+                            binding,
+                            line_no,
+                        );
+                    }
+                }
+            }
+            "durable_objects" => {
+                if let Some(bindings_id) = object_child_prop(arena, *val_id, source, "bindings") {
+                    for &item_id in array_elements(arena, bindings_id) {
+                        let binding = object_str_prop(arena, item_id, source, "name").unwrap_or("DO");
+                        let name =
+                            object_str_prop(arena, item_id, source, "class_name").unwrap_or(binding);
+                        emit_cf_resource(
+                            pf,
+                            &mut seen_ids,
+                            file_path,
+                            file_id,
+                            "durable_object",
+                            name,
+                            binding,
+                            line_no,
+                        );
+                    }
+                }
+            }
+            "queues" => {
+                if let Some(prod_id) = object_child_prop(arena, *val_id, source, "producers") {
+                    for &item_id in array_elements(arena, prod_id) {
+                        if let Some(qname) = object_str_prop(arena, item_id, source, "queue") {
+                            emit_wrangler_queue(pf, &mut seen_ids, file_path, file_id, qname, true);
+                        }
+                    }
+                }
+                if let Some(cons_id) = object_child_prop(arena, *val_id, source, "consumers") {
+                    for &item_id in array_elements(arena, cons_id) {
+                        if let Some(qname) = object_str_prop(arena, item_id, source, "queue") {
+                            emit_wrangler_queue(pf, &mut seen_ids, file_path, file_id, qname, false);
+                        }
+                    }
+                }
+            }
+            "triggers" => {
+                if let Some(crons_id) = object_child_prop(arena, *val_id, source, "crons") {
+                    for &item_id in array_elements(arena, crons_id) {
+                        if let Some(cron) = json_string_value(arena, item_id, source) {
+                            emit_wrangler_cron(pf, &mut seen_ids, file_path, file_id, worker_name, cron);
+                        }
+                    }
+                }
+            }
+            "services" => {
+                for &item_id in array_elements(arena, *val_id) {
+                    if let Some(svc) = object_str_prop(arena, item_id, source, "service") {
+                        crate::emit_external_service_call(
+                            pf,
+                            file_path,
+                            file_id,
+                            svc,
+                            "cloudflare-service-binding",
+                            svc,
+                            line_no,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
+fn emit_wrangler_d1(
+    pf: &mut ParsedFile,
+    seen_ids: &mut FxHashSet<String>,
+    file_path: &str,
+    file_id: &str,
+    name: &str,
+    binding: &str,
+) {
+    let db_id = ids::database_id("D1", name);
+    if seen_ids.insert(db_id.clone()) {
+        pf.add_node(
+            ExtractedNode::new(&db_id, NodeKind::Database, name)
+                .with_path(file_path)
+                .with_file_path(file_path)
+                .with_prop("engine", "D1")
+                .with_prop("binding", binding),
+        );
+        pf.add_edge(ExtractedEdge::new(file_id, &db_id, RelationshipKind::UsesDb));
+    }
+}
+
+fn emit_wrangler_queue(
+    pf: &mut ParsedFile,
+    seen_ids: &mut FxHashSet<String>,
+    file_path: &str,
+    file_id: &str,
+    queue_name: &str,
+    is_producer: bool,
+) {
+    let top_id = ids::topic_id("cloudflare-queues", queue_name);
+    if seen_ids.insert(top_id.clone()) {
+        pf.add_node(
+            ExtractedNode::new(&top_id, NodeKind::Topic, queue_name)
+                .with_path(file_path)
+                .with_file_path(file_path)
+                .with_prop("broker", "cloudflare-queues"),
+        );
+    }
+    let rel = if is_producer {
+        RelationshipKind::Publishes
+    } else {
+        RelationshipKind::Consumes
+    };
+    pf.add_edge(ExtractedEdge::new(file_id, &top_id, rel));
+}
+
+fn emit_wrangler_cron(
+    pf: &mut ParsedFile,
+    seen_ids: &mut FxHashSet<String>,
+    file_path: &str,
+    file_id: &str,
+    worker_name: &str,
+    cron: &str,
+) {
+    let job_id = format!("ws:job:{worker_name}:cron:{cron}");
+    if seen_ids.insert(job_id.clone()) {
+        pf.add_node(
+            ExtractedNode::new(&job_id, NodeKind::Job, cron)
+                .with_path(file_path)
+                .with_file_path(file_path)
+                .with_prop("provider", json!("cloudflare-cron"))
+                .with_prop("schedule", json!(cron)),
+        );
+        pf.add_edge(ExtractedEdge::new(&job_id, file_id, RelationshipKind::Triggers));
+    }
+}
+
+fn array_elements(arena: &UastArena, id: NodeId) -> &[NodeId] {
+    match arena.get(id).map(|n| &n.payload) {
+        Some(NodePayload::CollectionExpression {
+            kind: CollectionSyntaxKind::Array,
+            elements,
+        }) => arena.children_of(*elements),
+        _ => &[],
+    }
+}
+
+fn object_child_prop(arena: &UastArena, obj_id: NodeId, source: &str, wanted: &str) -> Option<NodeId> {
+    let NodePayload::CollectionExpression {
+        kind: CollectionSyntaxKind::Object,
+        elements,
+    } = &arena.get(obj_id)?.payload
+    else {
+        return None;
+    };
+    for &eid in arena.children_of(*elements) {
+        if let Some(en) = arena.get(eid)
+            && let NodePayload::KeyValueExpression {
+                key,
+                value: Some(vid),
+            } = &en.payload
+            && arena.slice_trimmed(*key, source) == wanted
+        {
+            return Some(*vid);
+        }
+    }
+    None
+}
+
+fn object_str_prop<'a>(
+    arena: &'a UastArena,
+    obj_id: NodeId,
+    source: &'a str,
+    wanted: &str,
+) -> Option<&'a str> {
+    let vid = object_child_prop(arena, obj_id, source, wanted)?;
+    json_string_value(arena, vid, source)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_cf_resource(
     pf: &mut ParsedFile,
+    seen_ids: &mut FxHashSet<String>,
     file_path: &str,
     file_id: &str,
     resource_type: &str,
@@ -184,20 +393,22 @@ fn emit_cf_resource(
     line_no: u32,
 ) {
     let res_id = ids::symbol_id(file_path, NodeKind::CloudResource, name);
-    pf.add_node(
-        ExtractedNode::new(&res_id, NodeKind::CloudResource, name)
-            .with_path(file_path)
-            .with_file_path(file_path)
-            .with_line_range(line_no, line_no)
-            .with_prop("provider", "cloudflare")
-            .with_prop("resource_type", resource_type)
-            .with_prop("binding", binding),
-    );
-    pf.add_edge(ExtractedEdge::new(
-        file_id,
-        &res_id,
-        RelationshipKind::DependsOn,
-    ));
+    if seen_ids.insert(res_id.clone()) {
+        pf.add_node(
+            ExtractedNode::new(&res_id, NodeKind::CloudResource, name)
+                .with_path(file_path)
+                .with_file_path(file_path)
+                .with_line_range(line_no, line_no)
+                .with_prop("provider", "cloudflare")
+                .with_prop("resource_type", resource_type)
+                .with_prop("binding", binding),
+        );
+        pf.add_edge(ExtractedEdge::new(
+            file_id,
+            &res_id,
+            RelationshipKind::DependsOn,
+        ));
+    }
 }
 
 const NPM_INSTALL_HOOKS: &[&str] = &[

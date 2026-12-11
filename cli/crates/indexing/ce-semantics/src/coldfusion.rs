@@ -487,6 +487,8 @@ fn emit_cf_query(
         if seen_nodes.insert(db_id.clone()) {
             out.parsed.add_node(
                 ExtractedNode::new(&db_id, NodeKind::Database, ds)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
                     .with_prop("engine", json!("cfml")),
             );
         }
