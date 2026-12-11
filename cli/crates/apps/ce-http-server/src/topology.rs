@@ -268,15 +268,6 @@ const INGRESS_FRAMEWORKS: &[&str] = &[
 ];
 
 const SERVICE_PREFIXES: &[&str] = &[
-    "internal-service-",
-    "integration-service-",
-    "external-service-",
-    "internal--",
-    "integration--",
-    "external--",
-    "internal-",
-    "integration-",
-    "external-",
     "service-",
     "srv-",
 ];
@@ -698,7 +689,13 @@ pub fn build_domain_architecture(
                 "CliTool" | "ScriptProject" => resolved_kind = "CliTool".into(),
                 "FrontendApp" | "App" => resolved_kind = "App".into(),
                 "Worker" => resolved_kind = "Worker".into(),
-                "SharedLibrary" | "Library" => resolved_kind = "Library".into(),
+                "SharedLibrary" | "Library" => {
+                    resolved_kind = if is_architectural_subsystem(node) {
+                        "Service".into()
+                    } else {
+                        "Library".into()
+                    };
+                }
                 _ => {}
             }
         }
@@ -1475,6 +1472,8 @@ pub fn build_base_architecture_topology(
     };
 
     lift_transitive_semantic_relations(&mut graph);
+    consolidate_databases(&mut graph);
+    refine_tiers_layers(&mut graph);
 
     // Remove `is_build_orchestrator == "true"`
     let orch_ids: HashSet<String> = graph
@@ -1815,21 +1814,48 @@ fn extract_base_node_properties(row: &RawNodeRow) -> BTreeMap<String, String> {
         props.insert("path".into(), path);
     }
 
-    let layer = props.get("layer").cloned().unwrap_or_default();
-    if !layer.is_empty() {
-        let layer_id = props
-            .get("layerId")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| layer.clone());
-        props.insert("layer".into(), layer);
-        props.insert("layerId".into(), layer_id);
-        for &lkey in LAYER_NODE_PROP_KEYS {
-            let lval = props.get(lkey).cloned().unwrap_or_default();
-            props.insert(lkey.into(), lval);
+    let raw_layer = props.get("layer").cloned().unwrap_or_default();
+    if !raw_layer.is_empty() {
+        if let Some(spec) = match_tiers_layer_spec(&raw_layer) {
+            props.insert("layer".into(), spec.id.into());
+            props.insert("layer_explicit".into(), "true".into());
+            if props.get("layerId").is_none_or(String::is_empty) {
+                props.insert("layerId".into(), spec.id.into());
+            }
+            if props.get("layerName").is_none_or(String::is_empty) {
+                props.insert("layerName".into(), spec.name.into());
+            }
+            if props.get("layerOrder").is_none_or(String::is_empty) {
+                props.insert("layerOrder".into(), spec.order.into());
+            }
+            if props.get("layerColor").is_none_or(String::is_empty) {
+                props.insert("layerColor".into(), spec.color.into());
+            }
+            if props.get("layerIcon").is_none_or(String::is_empty) {
+                props.insert("layerIcon".into(), spec.icon.into());
+            }
+        } else {
+            props.insert("semantic_layer".into(), raw_layer);
+            props.remove("layer");
+            props.remove("layerId");
+            for &lkey in LAYER_NODE_PROP_KEYS {
+                if props.get(lkey).is_some_and(String::is_empty) {
+                    props.remove(lkey);
+                }
+            }
         }
     }
     props
+}
+
+fn match_tiers_layer_spec(raw: &str) -> Option<&'static LayerSpec> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "layer_ingress" | "ingress" => Some(&LAYER_INGRESS),
+        "layer_components" | "components" => Some(&LAYER_COMPONENTS),
+        "layer_egress" | "egress" => Some(&LAYER_EGRESS),
+        "layer_foundation" | "foundation" | "storage & foundation" => Some(&LAYER_FOUNDATION),
+        _ => None,
+    }
 }
 
 fn apply_default_layer(props: &mut BTreeMap<String, String>, spec: &LayerSpec, include_order_and_icon: bool) {
@@ -1859,6 +1885,9 @@ fn process_database_node(
     let engine_prop = props.get("engine").cloned().unwrap_or_default();
     let schema_prop = props.get("schema").cloned().unwrap_or_default();
     let name = if row.name.is_empty() { &row.id } else { &row.name };
+    if !is_likely_database_name(name) {
+        return;
+    }
 
     let (c_name, c_type, c_key) = canonicalize_database(
         name,
@@ -1870,7 +1899,10 @@ fn process_database_node(
 
     let id_low = row.id.to_ascii_lowercase();
     let is_explicit_res = id_low.contains(":res:db:") || id_low.starts_with("urn:");
-    let is_standalone_db = id_low.starts_with("db:");
+    let is_standalone_db = id_low.starts_with("db:")
+        && engine_prop.is_empty()
+        && schema_prop.is_empty()
+        && !c_name.contains('.');
     let canonical_id = if is_explicit_res || is_standalone_db {
         row.id.clone()
     } else {
@@ -2312,9 +2344,39 @@ fn process_project_or_workload_node(
         if let Some(wid) = workload_id {
             if let Some(&w_idx) = node_idx_by_id.get(&wid.to_ascii_lowercase()) {
                 let existing_w = &mut nodes[w_idx];
+                if existing_w.name.eq_ignore_ascii_case(&name)
+                    && existing_w.name != name
+                    && name.chars().any(|c| c.is_ascii_uppercase())
+                {
+                    let old_name = existing_w.name.clone();
+                    existing_w.name = name.clone();
+                    if let Some(ref disp) = existing_w.display_name {
+                        if disp == &old_name {
+                            existing_w.display_name = Some(name.clone());
+                        } else if let Some(rest) = disp.strip_prefix(&old_name) {
+                            existing_w.display_name = Some(format!("{name}{rest}"));
+                        }
+                    }
+                }
                 for &k in MERGE_PROJ_KEYS {
                     if !existing_w.props.contains_key(k)
                         && let Some(val) = props.get(k)
+                    {
+                        existing_w.props.insert(k.into(), val.clone());
+                    }
+                }
+                for k in [
+                    "project_type",
+                    "language",
+                    "framework",
+                    "role",
+                    "is_library",
+                    "is_packable",
+                    "package_name",
+                ] {
+                    if existing_w.props.get(k).is_none_or(String::is_empty)
+                        && let Some(val) = props.get(k)
+                        && !val.is_empty()
                     {
                         existing_w.props.insert(k.into(), val.clone());
                     }
@@ -2323,6 +2385,14 @@ fn process_project_or_workload_node(
                     && let Some(pval) = non_empty_opt(props.get("path").map(String::as_str))
                 {
                     existing_w.file_path = Some(pval);
+                }
+                if !existing_w
+                    .props
+                    .get("layer_explicit")
+                    .is_some_and(|v| v == "true")
+                {
+                    let spec = classify_project_tiers_layer(existing_w, false);
+                    set_tiers_layer_props(&mut existing_w.props, spec, true);
                 }
             }
             return;
@@ -2420,18 +2490,7 @@ fn process_project_or_workload_node(
     );
 
     if !proj_node.props.contains_key("layer") {
-        let is_app_or_fe = matches!(kind, "App" | "FrontendApp")
-            || is_cli
-            || role.eq_ignore_ascii_case("FrontendApp")
-            || role.eq_ignore_ascii_case("App")
-            || name.to_ascii_lowercase().contains("gateway");
-        let def_layer = if is_lib_proj && !is_arch_sub {
-            &LAYER_FOUNDATION
-        } else if is_app_or_fe || is_cli {
-            &LAYER_INGRESS
-        } else {
-            &LAYER_COMPONENTS
-        };
+        let def_layer = classify_project_tiers_layer(&proj_node, false);
         apply_default_layer(&mut proj_node.props, def_layer, true);
     }
 
@@ -2745,7 +2804,21 @@ fn populate_system_context_edges(
         let mut tgt_node = &nodes[t_idx];
 
         let mut edge_props = parse_string_props_map(r.get(3));
-        let is_target_lib = tgt_node.kind == "Package" || is_library_project(tgt_node);
+        let is_csharp_proj_ref = r_kind.eq_ignore_ascii_case("DEPENDS_ON")
+            && !edge_props.contains_key("dependency_type")
+            && !edge_props.contains_key("category")
+            && src_node
+                .props
+                .get("project_type")
+                .is_some_and(|p| p.eq_ignore_ascii_case("csharp") || p.eq_ignore_ascii_case("dotnet") || p.eq_ignore_ascii_case("aspnet"))
+            && tgt_node
+                .props
+                .get("project_type")
+                .is_some_and(|p| p.eq_ignore_ascii_case("csharp") || p.eq_ignore_ascii_case("dotnet") || p.eq_ignore_ascii_case("aspnet"))
+            && tgt_node.kind == "Project"
+            && tgt_node.props.get("role").is_none_or(String::is_empty);
+        let is_target_lib =
+            tgt_node.kind == "Package" || is_library_project(tgt_node) || is_csharp_proj_ref;
 
         let (mut cat_str, mut dep_type, norm_kind) = normalize_edge_category(
             r_kind,
@@ -2822,7 +2895,12 @@ fn populate_system_context_edges(
                 }
                 "database" => "USES_DB",
                 "messaging" => {
-                    if matches!(r_kind, "PUBLISHES" | "PUBLISHES_TO" | "PUBLISHED_BY") {
+                    if matches!(
+                        effective_norm_kind,
+                        "PUBLISHES_TO" | "PUBLISHED_BY" | "SUBSCRIBED_BY" | "SUBSCRIBES_TO"
+                    ) {
+                        effective_norm_kind
+                    } else if matches!(r_kind, "PUBLISHES" | "PUBLISHES_TO" | "PUBLISHED_BY") {
                         "PUBLISHES_TO"
                     } else {
                         "SUBSCRIBES_TO"
@@ -3004,7 +3082,10 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                         continue;
                     };
                     if src_node.kind == "Topic"
-                        || matches!(in_edge.kind.as_str(), "TRIGGERS" | "SUBSCRIBES_TO")
+                        || matches!(
+                            in_edge.kind.as_str(),
+                            "TRIGGERS" | "SUBSCRIBES_TO" | "SUBSCRIBED_BY"
+                        )
                     {
                         if is_internal_topic_node(src_node)
                             || in_edge
@@ -3014,11 +3095,12 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                         {
                             continue;
                         }
-                        if existing_sub_pairs.insert((src_node.id.clone(), svc_id.clone())) {
-                            existing_pairs.insert((src_node.id.clone(), svc_id.clone()));
+                        if existing_sub_pairs.insert((svc_id.clone(), src_node.id.clone())) {
+                            existing_sub_pairs.insert((src_node.id.clone(), svc_id.clone()));
+                            existing_pairs.insert((svc_id.clone(), src_node.id.clone()));
                             lifted.push(make_lifted_edge(
-                                &src_node.id,
                                 &svc_id,
+                                &src_node.id,
                                 "SUBSCRIBES_TO",
                                 "messaging",
                                 true,
@@ -3091,7 +3173,23 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                         {
                             continue;
                         }
-                        if existing_pub_pairs.insert((svc_id.clone(), tgt_node.id.clone())) {
+                        if matches!(
+                            edge.kind.as_str(),
+                            "SUBSCRIBES_TO" | "SUBSCRIBES" | "SUBSCRIBED_BY"
+                        ) {
+                            if existing_sub_pairs.insert((svc_id.clone(), tgt_node.id.clone())) {
+                                existing_sub_pairs.insert((tgt_node.id.clone(), svc_id.clone()));
+                                existing_pairs.insert((svc_id.clone(), tgt_node.id.clone()));
+                                lifted.push(make_lifted_edge(
+                                    &svc_id,
+                                    &tgt_node.id,
+                                    "SUBSCRIBES_TO",
+                                    "messaging",
+                                    true,
+                                    &via_lib,
+                                ));
+                            }
+                        } else if existing_pub_pairs.insert((svc_id.clone(), tgt_node.id.clone())) {
                             existing_pairs.insert((svc_id.clone(), tgt_node.id.clone()));
                             lifted.push(make_lifted_edge(
                                 &svc_id,
@@ -3572,6 +3670,39 @@ fn strip_database_suffix(s: &str) -> String {
             return s[..s.len() - suf.len()].to_owned();
         }
     }
+    let low = s.to_ascii_lowercase();
+    let is_engine_with_db_suffix = matches!(
+        low.as_str(),
+        "mongodb"
+            | "cosmosdb"
+            | "oracledb"
+            | "dynamodb"
+            | "couchdb"
+            | "duckdb"
+            | "rocksdb"
+            | "leveldb"
+            | "influxdb"
+            | "cockroachdb"
+            | "timescaledb"
+            | "ravendb"
+            | "rethinkdb"
+            | "yugabytedb"
+            | "surrealdb"
+            | "questdb"
+            | "tidb"
+            | "edgedb"
+            | "mariadb"
+            | "keydb"
+            | "fdb"
+    );
+    if !is_engine_with_db_suffix {
+        if s.len() > 8 && low.ends_with("database") {
+            return s[..s.len() - 8].to_owned();
+        }
+        if s.len() > 2 && low.ends_with("db") {
+            return s[..s.len() - 2].to_owned();
+        }
+    }
     s.to_owned()
 }
 
@@ -3666,48 +3797,168 @@ fn is_relational_engine(engine: &str) -> bool {
 }
 
 fn is_known_db_engine_word(low: &str) -> bool {
-    matches!(
-        low,
-        "postgres"
-            | "postgresql"
-            | "npgsql"
-            | "pg"
-            | "mysql"
-            | "mysql2"
-            | "mariadb"
-            | "sqlite"
-            | "sqlite3"
-            | "redis"
-            | "ioredis"
-            | "mongodb"
-            | "mongo"
-            | "clickhouse"
-            | "bigquery"
-            | "snowflake"
-            | "mssql"
-            | "sqlserver"
-            | "oracle"
-            | "cassandra"
-            | "elasticsearch"
-            | "neo4j"
-            | "typeorm"
-            | "sequelize"
-            | "prisma"
-            | "drizzle"
-            | "dapper"
-            | "efcore"
-    )
+    low.starts_with("redis_")
+        || matches!(
+            low,
+            "postgres"
+                | "postgresql"
+                | "npgsql"
+                | "pg"
+                | "mysql"
+                | "mysql2"
+                | "mariadb"
+                | "sqlite"
+                | "sqlite3"
+                | "h2"
+                | "redis"
+                | "ioredis"
+                | "mongodb"
+                | "mongo"
+                | "clickhouse"
+                | "bigquery"
+                | "snowflake"
+                | "mssql"
+                | "sqlserver"
+                | "oracle"
+                | "oracledb"
+                | "cosmosdb"
+                | "dynamodb"
+                | "cassandra"
+                | "elasticsearch"
+                | "neo4j"
+                | "database"
+                | "defaultconnection"
+                | "typeorm"
+                | "sequelize"
+                | "prisma"
+                | "drizzle"
+                | "dapper"
+                | "efcore"
+        )
 }
 
 fn is_valid_schema_id(s: &str) -> bool {
-    let mut chars = s.chars();
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    let mut chars = trimmed.chars();
     let Some(first) = chars.next() else {
         return false;
     };
     if !(first.is_ascii_alphabetic() || first == '_') {
         return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "schema" | "schemaname" | "defaultschemaname" | "schema_name"
+    ) {
+        return false;
+    }
+    if matches!(
+        low.as_str(),
+        "table"
+            | "select"
+            | "from"
+            | "where"
+            | "insert"
+            | "update"
+            | "delete"
+            | "create"
+            | "drop"
+            | "alter"
+            | "index"
+            | "view"
+            | "database"
+            | "column"
+            | "primary"
+            | "key"
+            | "null"
+            | "true"
+            | "false"
+            | "constraint"
+            | "references"
+            | "trigger"
+            | "procedure"
+            | "function"
+            | "default"
+            | "self"
+            | "url"
+            | "uri"
+            | "src"
+            | "string"
+            | "driver-class-name"
+            | "templateconnectionurl"
+            | "template-connection-url"
+            | "undefined"
+            | "unknown"
+            | "none"
+            | "nil"
+            | "nan"
+            | "localhost"
+            | "host"
+            | "port"
+            | "user"
+            | "username"
+            | "password"
+            | "pass"
+            | "token"
+            | "secret"
+            | "endpoint"
+            | "connection"
+            | "connectionstring"
+            | "connection_string"
+            | "connection-string"
+            | "dsn"
+            | "path"
+            | "file"
+            | "dir"
+            | "folder"
+            | "test"
+            | "tests"
+    ) {
+        return false;
+    }
+    true
+}
+
+fn is_likely_database_name(raw_name: &str) -> bool {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('.') {
+        let parts: Vec<&str> = trimmed.split('.').map(str::trim).collect();
+        if parts.len() >= 2 && !parts[0].is_empty() {
+            let engine_prefixed = is_known_db_engine_word(&parts[0].to_ascii_lowercase());
+            return parts[1..].iter().all(|seg| {
+                !seg.is_empty()
+                    && (is_valid_schema_id(seg)
+                        || (engine_prefixed && seg.eq_ignore_ascii_case("default")))
+            });
+        }
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if is_known_db_engine_word(&low)
+        || matches!(
+            low.as_str(),
+            "db"
+                | "sql server"
+                | "entity framework core"
+                | "ef core"
+                | "ef-core"
+                | "drizzle orm"
+                | "microsoft.entityframeworkcore"
+        )
+    {
+        return true;
+    }
+    is_valid_schema_id(trimmed)
 }
 
 fn sanitize_schema_key(s: &str) -> String {
@@ -3728,11 +3979,15 @@ pub fn load_explicit_domain_overrides(workspace_root: &Path) -> HashMap<String, 
     if let Some(domains) = cfg.get("domains").and_then(Value::as_array) {
         for d in domains {
             if let Some(dname) = d.get("name").and_then(Value::as_str)
-                && let Some(projs) = d.get("projects").and_then(Value::as_array)
+                && !dname.trim().is_empty()
             {
-                for p in projs.iter().filter_map(Value::as_str) {
-                    if !p.trim().is_empty() && !dname.trim().is_empty() {
-                        out.insert(p.trim().to_ascii_lowercase(), dname.trim().to_owned());
+                for key in ["projects", "services"] {
+                    if let Some(items) = d.get(key).and_then(Value::as_array) {
+                        for p in items.iter().filter_map(Value::as_str) {
+                            if !p.trim().is_empty() {
+                                out.insert(p.trim().to_ascii_lowercase(), dname.trim().to_owned());
+                            }
+                        }
                     }
                 }
             }
@@ -4252,11 +4507,61 @@ fn is_garbage_external_service(domain: &str) -> bool {
         || lower.contains("}}")
         || lower.contains("global_env")
         || lower.contains("process.env")
+        || lower.contains("._")
+        || lower.starts_with("self.")
+        || lower.starts_with("this.")
+        || lower.starts_with("cls.")
+        || lower.starts_with("args.")
+        || lower.starts_with("kwargs.")
+        || lower.starts_with("req.")
+        || lower.starts_with("res.")
+        || lower.starts_with("ctx.")
+        || lower.starts_with("cfg.")
+        || lower.starts_with("config.")
+        || lower.starts_with("env.")
+        || lower.starts_with("opts.")
+        || lower.starts_with("options.")
+        || lower.starts_with("params.")
+        || lower.starts_with("props.")
+        || lower.starts_with("state.")
+        || lower.starts_with("your-org.")
+        || lower.starts_with("your_org.")
+        || lower.starts_with("your-company.")
+        || lower.starts_with("your-domain.")
+        || lower.starts_with("my-org.")
+        || lower.starts_with("placeholder.")
         || lower.chars().all(|c| c.is_ascii_digit())
     {
         return true;
     }
-    if !lower.contains('.')
+    if lower.contains('.') {
+        let segs: Vec<&str> = lower.split('.').collect();
+        if segs.iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+            && (segs.len() != 4 || lower.starts_with("0.0."))
+        {
+            return true;
+        }
+        if let Some(after_v) = lower.strip_prefix('v') {
+            let v_segs: Vec<&str> = after_v.split('.').collect();
+            if v_segs.len() >= 2
+                && v_segs
+                    .iter()
+                    .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+            {
+                return true;
+            }
+        }
+        if let Some(last_seg) = segs.last()
+            && (matches!(
+                *last_seg,
+                "url" | "uri" | "host" | "hostname" | "endpoint" | "base_url" | "baseurl"
+                    | "token_url" | "mcp_url" | "doc_url"
+            ) || (segs.len() >= 2 && segs[1..].iter().any(|s| s.contains('_'))))
+        {
+            return true;
+        }
+    }
+    !lower.contains('.')
         && ((lower.len() > 4 && (lower.ends_with("url") || lower.ends_with("uri")))
             || lower.ends_with("-url")
             || lower.ends_with("_url")
@@ -4270,10 +4575,6 @@ fn is_garbage_external_service(domain: &str) -> bool {
             || lower.ends_with("-endpoint")
             || lower.ends_with("issuerprefix")
             || lower.ends_with("tokenissuer"))
-    {
-        return true;
-    }
-    false
 }
 
 fn normalize_alphanumeric(s: &str) -> String {
@@ -4603,4 +4904,366 @@ fn extract_comparable_path(source_id: &str) -> Option<(String, bool)> {
             .to_owned(),
         is_known,
     ))
+}
+
+fn set_tiers_layer_props(
+    props: &mut BTreeMap<String, String>,
+    spec: &LayerSpec,
+    include_order_and_icon: bool,
+) {
+    props.insert("layer".into(), spec.id.into());
+    props.insert("layerId".into(), spec.id.into());
+    props.insert("layerName".into(), spec.name.into());
+    if include_order_and_icon {
+        props.insert("layerOrder".into(), spec.order.into());
+    }
+    props.insert("layerColor".into(), spec.color.into());
+    if include_order_and_icon {
+        props.insert("layerIcon".into(), spec.icon.into());
+    }
+}
+
+fn is_csharp_internal_module_lib(node: &TopoNode) -> bool {
+    let pt = node
+        .props
+        .get("project_type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let lang = node
+        .props
+        .get("language")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let eco = node
+        .props
+        .get("ecosystem")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_dotnet = matches!(pt.as_str(), "csharp" | "dotnet" | "aspnet" | "razor")
+        || matches!(lang.as_str(), "csharp" | "c#" | "fsharp" | "f#" | "vbnet")
+        || eco == "dotnet";
+    if !is_dotnet {
+        return false;
+    }
+    if node
+        .props
+        .get("role")
+        .is_some_and(|r| r.eq_ignore_ascii_case("SharedLibrary"))
+        || node
+            .props
+            .get("is_packable")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    let name_low = node.name.to_ascii_lowercase();
+    let fp_low = node
+        .file_path
+        .as_deref()
+        .unwrap_or("")
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let has_lib_marker = [
+        "lib",
+        "libs",
+        "library",
+        "contract",
+        "contracts",
+        "shared",
+        "common",
+        "model",
+        "models",
+        "dto",
+        "abstraction",
+        "abstractions",
+        "sdk",
+        "domain",
+        "foundation",
+        "interface",
+        "interfaces",
+        "packages",
+    ]
+    .iter()
+    .any(|kw| {
+        name_low.split(['.', '-', '_']).any(|seg| seg == *kw)
+            || fp_low.split('/').any(|seg| seg == *kw)
+    });
+    !has_lib_marker
+}
+
+fn classify_project_tiers_layer(node: &TopoNode, calls_external_only: bool) -> &'static LayerSpec {
+    let role = node.props.get("role").map(String::as_str).unwrap_or("");
+    let ek = node
+        .props
+        .get("entity_kind")
+        .map(String::as_str)
+        .unwrap_or("");
+    if node.kind == "TestSuite"
+        || role.eq_ignore_ascii_case("Test")
+        || role.eq_ignore_ascii_case("TestSuite")
+        || ek.eq_ignore_ascii_case("Test")
+    {
+        return &LAYER_COMPONENTS;
+    }
+
+    let is_lib_proj = is_library_project(node);
+    let is_arch_sub = is_architectural_subsystem(node);
+    if is_lib_proj && !is_arch_sub {
+        if is_csharp_internal_module_lib(node) {
+            return &LAYER_COMPONENTS;
+        }
+        return &LAYER_FOUNDATION;
+    }
+
+    let is_worker = node.kind == "Worker"
+        || role.eq_ignore_ascii_case("Worker")
+        || ek.eq_ignore_ascii_case("Worker");
+    if is_worker {
+        return &LAYER_COMPONENTS;
+    }
+
+    let name_low = node.name.to_ascii_lowercase();
+    let fp_low = node
+        .file_path
+        .as_deref()
+        .unwrap_or("")
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let fw = node
+        .props
+        .get("framework")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let is_egress_kw = name_low.starts_with("egress-")
+        || name_low.ends_with("-adapter")
+        || name_low.ends_with("_adapter")
+        || name_low.ends_with("adapter")
+        || name_low.contains("egress")
+        || fp_low.contains("/adapters/")
+        || fp_low.starts_with("adapters/")
+        || fp_low.contains("/egress/");
+
+    let is_cli = node.kind == "CliTool"
+        || role.eq_ignore_ascii_case("CliTool")
+        || role.eq_ignore_ascii_case("ScriptProject")
+        || ek.eq_ignore_ascii_case("CliTool")
+        || ek.eq_ignore_ascii_case("ScriptProject");
+    let is_app = matches!(node.kind.as_str(), "App" | "Ingress")
+        || role.eq_ignore_ascii_case("FrontendApp")
+        || role.eq_ignore_ascii_case("App")
+        || ek.eq_ignore_ascii_case("App")
+        || ek.eq_ignore_ascii_case("FrontendApp");
+    let has_ui_fw = [
+        "angular", "react", "vue", "svelte", "next", "nuxt", "vite", "blazor", "astro", "remix",
+        "solid", "gatsby",
+    ]
+    .iter()
+    .any(|k| fw.contains(k));
+    let is_ingress_kw = !is_egress_kw
+        && (name_low == "bff"
+            || name_low.ends_with("-bff")
+            || name_low.ends_with("_bff")
+            || name_low.contains("gateway")
+            || name_low.contains("ingress")
+            || name_low.contains("portal")
+            || name_low.contains("frontend")
+            || name_low == "ui"
+            || name_low.ends_with("-ui")
+            || name_low.starts_with("ui-")
+            || fp_low.contains("/ui/")
+            || fp_low.starts_with("ui/")
+            || fp_low.contains("/frontend/")
+            || fp_low.starts_with("frontend/"));
+
+    if is_app || is_cli || has_ui_fw || is_ingress_kw {
+        return &LAYER_INGRESS;
+    }
+
+    if is_egress_kw || calls_external_only {
+        return &LAYER_EGRESS;
+    }
+
+    &LAYER_COMPONENTS
+}
+
+fn refine_tiers_layers(graph: &mut TopoGraph) {
+    let mut node_kinds: HashMap<String, String> = HashMap::new();
+    for n in &graph.nodes {
+        node_kinds.insert(n.id.to_ascii_lowercase(), n.kind.clone());
+    }
+    let mut calls_ext: HashSet<String> = HashSet::new();
+    let mut uses_db: HashSet<String> = HashSet::new();
+    for e in &graph.edges {
+        let s_low = e.source.to_ascii_lowercase();
+        let t_low = e.target.to_ascii_lowercase();
+        let tgt_kind = node_kinds.get(&t_low).map(String::as_str).unwrap_or("");
+        if matches!(tgt_kind, "ExternalService" | "CloudService" | "Cloud")
+            || e.kind == "USES_CLOUD"
+        {
+            calls_ext.insert(s_low.clone());
+        }
+        if tgt_kind == "Database" || e.kind == "USES_DB" || e.category == "database" {
+            uses_db.insert(s_low);
+        }
+    }
+
+    for n in &mut graph.nodes {
+        if !is_project_node_kind(&n.kind) {
+            continue;
+        }
+        if n.props
+            .remove("layer_explicit")
+            .is_some_and(|v| v == "true")
+        {
+            continue;
+        }
+        let low = n.id.to_ascii_lowercase();
+        let calls_external_only = calls_ext.contains(&low) && !uses_db.contains(&low);
+        let spec = classify_project_tiers_layer(n, calls_external_only);
+        set_tiers_layer_props(&mut n.props, spec, true);
+    }
+}
+
+fn consolidate_databases(graph: &mut TopoGraph) {
+    // 1. Merge singular `<Engine>.<stem>` into plural `<Engine>.<stem>s` (or `es`) when both exist.
+    let mut concrete_by_eng_schema: HashMap<(String, String), String> = HashMap::new();
+    for n in &graph.nodes {
+        if n.kind == "Database"
+            && let Some((eng, sch)) = n.name.split_once('.')
+        {
+            concrete_by_eng_schema
+                .entry((eng.to_ascii_lowercase(), sch.to_ascii_lowercase()))
+                .or_insert_with(|| n.id.clone());
+        }
+    }
+
+    let mut singular_redirect: HashMap<String, String> = HashMap::new();
+    for n in &graph.nodes {
+        if n.kind == "Database"
+            && let Some((eng, sch)) = n.name.split_once('.')
+        {
+            let eng_low = eng.to_ascii_lowercase();
+            let sch_low = sch.to_ascii_lowercase();
+            if sch_low.len() >= 3
+                && !sch_low.ends_with('s')
+                && let Some(plural_id) = concrete_by_eng_schema
+                    .get(&(eng_low.clone(), format!("{sch_low}s")))
+                    .or_else(|| concrete_by_eng_schema.get(&(eng_low, format!("{sch_low}es"))))
+                && !plural_id.eq_ignore_ascii_case(&n.id)
+            {
+                singular_redirect.insert(n.id.to_ascii_lowercase(), plural_id.clone());
+            }
+        }
+    }
+
+    if !singular_redirect.is_empty() {
+        for e in &mut graph.edges {
+            if let Some(new_tgt) = singular_redirect.get(&e.target.to_ascii_lowercase()) {
+                e.target = new_tgt.clone();
+                e.id = format!("{}->{}:{}", e.source, e.target, e.kind);
+            }
+            if let Some(new_src) = singular_redirect.get(&e.source.to_ascii_lowercase()) {
+                e.source = new_src.clone();
+                e.id = format!("{}->{}:{}", e.source, e.target, e.kind);
+            }
+        }
+        graph
+            .nodes
+            .retain(|n| !singular_redirect.contains_key(&n.id.to_ascii_lowercase()));
+    }
+
+    // 2. Merge generic tech-only Database nodes (e.g. `MongoDB`, `PostgreSQL`) into concrete `<Engine>.<schema>` nodes.
+    let mut concrete_by_engine: HashMap<String, Vec<String>> = HashMap::new();
+    let mut concrete_ids_by_engine: HashMap<String, HashSet<String>> = HashMap::new();
+    for n in &graph.nodes {
+        if n.kind == "Database"
+            && let Some((eng, _)) = n.name.split_once('.')
+        {
+            let eng_low = eng.to_ascii_lowercase();
+            concrete_by_engine
+                .entry(eng_low.clone())
+                .or_default()
+                .push(n.id.clone());
+            concrete_ids_by_engine
+                .entry(eng_low)
+                .or_default()
+                .insert(n.id.to_ascii_lowercase());
+        }
+    }
+
+    let mut generic_to_engine: HashMap<String, String> = HashMap::new();
+    for n in &graph.nodes {
+        if n.kind == "Database" && !n.name.contains('.') {
+            let eng_low = n.name.to_ascii_lowercase();
+            if concrete_by_engine.contains_key(&eng_low) {
+                generic_to_engine.insert(n.id.to_ascii_lowercase(), eng_low);
+            }
+        }
+    }
+
+    if !generic_to_engine.is_empty() {
+        let mut src_has_concrete: HashMap<String, HashSet<String>> = HashMap::new();
+        for e in &graph.edges {
+            let t_low = e.target.to_ascii_lowercase();
+            for (eng_low, cid_set) in &concrete_ids_by_engine {
+                if cid_set.contains(&t_low) {
+                    src_has_concrete
+                        .entry(e.source.to_ascii_lowercase())
+                        .or_default()
+                        .insert(eng_low.clone());
+                }
+            }
+        }
+
+        let mut new_edges: Vec<TopoEdge> = Vec::with_capacity(graph.edges.len());
+        let mut still_referenced_generics: HashSet<String> = HashSet::new();
+        for mut e in std::mem::take(&mut graph.edges) {
+            let s_low = e.source.to_ascii_lowercase();
+            let t_low = e.target.to_ascii_lowercase();
+            if let Some(eng_low) = generic_to_engine.get(&t_low) {
+                if src_has_concrete
+                    .get(&s_low)
+                    .is_some_and(|set| set.contains(eng_low))
+                {
+                    continue;
+                }
+                if let Some(concretes) = concrete_by_engine.get(eng_low)
+                    && concretes.len() == 1
+                {
+                    e.target = concretes[0].clone();
+                    e.id = format!("{}->{}:{}", e.source, e.target, e.kind);
+                } else {
+                    still_referenced_generics.insert(t_low);
+                }
+            }
+            let s_low_after = e.source.to_ascii_lowercase();
+            if let Some(eng_low) = generic_to_engine.get(&s_low_after) {
+                if let Some(concretes) = concrete_by_engine.get(eng_low)
+                    && concretes.len() == 1
+                {
+                    e.source = concretes[0].clone();
+                    e.id = format!("{}->{}:{}", e.source, e.target, e.kind);
+                } else {
+                    still_referenced_generics.insert(s_low_after);
+                }
+            }
+            new_edges.push(e);
+        }
+        graph.edges = new_edges;
+        graph.nodes.retain(|n| {
+            let low = n.id.to_ascii_lowercase();
+            !generic_to_engine.contains_key(&low) || still_referenced_generics.contains(&low)
+        });
+    }
+
+    // Deduplicate edges after redirects.
+    let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
+    graph.edges.retain(|e| {
+        seen_edges.insert((
+            e.source.to_ascii_lowercase(),
+            e.target.to_ascii_lowercase(),
+            e.kind.clone(),
+        ))
+    });
 }

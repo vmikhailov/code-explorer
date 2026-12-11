@@ -1,6 +1,7 @@
 //! Test impact analysis (`get_affected_tests`): reverse reachability from modified files/symbols to tests.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use ce_ontology::{CHANGED_SYMBOL_KINDS, NodeKind, RelationshipKind, TestRunnerKind};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,8 +12,8 @@ use crate::helpers::{
     is_test_location, normalize_slashes, path_matches_changed,
 };
 use crate::models::{
-    AffectedTestEntry, AffectedTestsReport, ChangedSymbolEntry, StaticCoverageMethodEntry,
-    StaticCoverageReport,
+    AffectedTestEntry, AffectedTestGroup, AffectedTestsReport, ChangedHunk, ChangedSymbolEntry,
+    CoveredClassEntry, StaticCoverageMethodEntry, StaticCoverageReport, UncoveredClassEntry,
 };
 use crate::service::{AnalysisService, val_bool, val_i64, val_str};
 
@@ -330,6 +331,8 @@ impl<'a> AnalysisService<'a> {
                 .then_with(|| a.test_name.cmp(&b.test_name))
         });
 
+        let groups = self.build_affected_test_groups(&mut affected_tests);
+
         let mut test_classes: BTreeSet<String> = BTreeSet::new();
         for t in &affected_tests {
             if let Some(cls) = &t.class_name {
@@ -344,7 +347,7 @@ impl<'a> AnalysisService<'a> {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let runner_commands = build_runner_commands(&affected_tests);
+        let runner_commands = build_runner_commands_from_groups(&affected_tests, &groups);
 
         Ok(AffectedTestsReport {
             changed_symbols_count: changed_symbols.len(),
@@ -352,8 +355,134 @@ impl<'a> AnalysisService<'a> {
             changed_symbols,
             affected_tests,
             affected_test_classes: test_classes.into_iter().collect(),
+            groups,
             runner_commands,
         })
+    }
+
+    fn build_affected_test_groups(
+        &self,
+        affected_tests: &mut [AffectedTestEntry],
+    ) -> Vec<AffectedTestGroup> {
+        if affected_tests.is_empty() {
+            return Vec::new();
+        }
+
+        let mut class_total_counts: FxHashMap<(String, String), usize> = FxHashMap::default();
+        let mut class_total_by_name: FxHashMap<String, usize> = FxHashMap::default();
+        let mut file_total_counts: FxHashMap<String, usize> = FxHashMap::default();
+        let mut method_to_class: FxHashMap<(String, String), String> = FxHashMap::default();
+
+        let cypher = "MATCH (f:Function) \
+             WHERE coalesce(f.is_test, false) = true \
+                OR toLower(coalesce(f.is_test, '')) = 'true' \
+             OPTIONAL MATCH (t:Type)-[:HAS_METHOD]->(f) \
+             RETURN coalesce(f.name, ''), coalesce(f.symbol, ''), \
+                    coalesce(f.file_path, f.path, ''), coalesce(t.name, '')";
+        if let Ok(res) = self.store.execute_cypher(cypher, &BTreeMap::new()) {
+            for row in &res.rows {
+                let name = val_str(&row[0]);
+                if is_lifecycle_or_helper_name(name) {
+                    continue;
+                }
+                let symbol = val_str(&row[1]);
+                let norm_file = normalize_slashes(val_str(&row[2]))
+                    .trim_start_matches('/')
+                    .to_owned();
+                let mut cls = val_str(&row[3]).to_owned();
+                if cls.is_empty() {
+                    cls = extract_class_name_from_symbol(symbol)
+                        .or_else(|| derive_class_name_from_file(&norm_file))
+                        .unwrap_or_default();
+                }
+                if !cls.is_empty() {
+                    *class_total_counts
+                        .entry((norm_file.clone(), cls.clone()))
+                        .or_insert(0) += 1;
+                    *class_total_by_name
+                        .entry(cls.to_ascii_lowercase())
+                        .or_insert(0) += 1;
+                    method_to_class.insert((norm_file.clone(), name.to_owned()), cls);
+                }
+                *file_total_counts.entry(norm_file).or_insert(0) += 1;
+            }
+        }
+
+        for entry in affected_tests.iter_mut() {
+            let norm_file = normalize_slashes(&entry.file_path)
+                .trim_start_matches('/')
+                .to_owned();
+            if entry
+                .class_name
+                .as_deref()
+                .is_none_or(|c| c.trim().is_empty())
+            {
+                let resolved = method_to_class
+                    .get(&(norm_file.clone(), entry.test_name.clone()))
+                    .cloned()
+                    .or_else(|| extract_class_name_from_symbol(&entry.test_symbol))
+                    .or_else(|| derive_class_name_from_file(&entry.file_path));
+                entry.class_name = resolved;
+            }
+        }
+
+        let mut grouped: BTreeMap<(String, String), Vec<AffectedTestEntry>> = BTreeMap::new();
+        for entry in affected_tests.iter() {
+            let norm_file = normalize_slashes(&entry.file_path)
+                .trim_start_matches('/')
+                .to_owned();
+            let cls_key = entry.class_name.clone().unwrap_or_default();
+            grouped
+                .entry((norm_file, cls_key))
+                .or_default()
+                .push(entry.clone());
+        }
+
+        let mut groups = Vec::with_capacity(grouped.len());
+        for ((norm_file, cls_key), methods) in grouped {
+            let affected_count = methods.len();
+            let first = &methods[0];
+            let class_name = if cls_key.is_empty() {
+                None
+            } else {
+                Some(cls_key.clone())
+            };
+            let mut total_count = if let Some(ref c) = class_name {
+                class_total_counts
+                    .get(&(norm_file.clone(), c.clone()))
+                    .copied()
+                    .or_else(|| class_total_by_name.get(&c.to_ascii_lowercase()).copied())
+                    .unwrap_or(affected_count)
+            } else {
+                file_total_counts
+                    .get(&norm_file)
+                    .copied()
+                    .unwrap_or(affected_count)
+            };
+            if total_count < affected_count {
+                total_count = affected_count;
+            }
+            let all_tests_affected = total_count > 0 && affected_count >= total_count;
+            let group_name = class_name.clone().unwrap_or_else(|| {
+                first
+                    .file_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&first.file_path)
+                    .to_owned()
+            });
+            groups.push(AffectedTestGroup {
+                group_name,
+                class_name,
+                file_path: first.file_path.clone(),
+                test_framework: first.framework.clone(),
+                affected_test_count: affected_count,
+                total_test_count: total_count,
+                all_tests_affected,
+                methods,
+            });
+        }
+        groups
     }
 
     /// Computes static call-graph test coverage (`covered` vs `uncovered` production `Function`s)
@@ -383,6 +512,8 @@ impl<'a> AnalysisService<'a> {
             start_line: i64,
         }
 
+        let fn_proj_map = self.load_function_project_map();
+
         let mut test_nids: Vec<i64> = Vec::new();
         let mut prod_methods: Vec<ProdMethod> = Vec::new();
         let pref_norm = path_prefix
@@ -405,8 +536,9 @@ impl<'a> AnalysisService<'a> {
             let norm_path = normalize_slashes(val_str(&row[6])).into_owned();
             let start_line = val_i64(&row[7]);
             let is_test_flag = val_bool(&row[8]);
+            let fn_proj = fn_proj_map.get(&nid).map(String::as_str).unwrap_or("");
 
-            if is_test_flag || is_test_location(&norm_path, "") {
+            if is_test_flag || is_test_location(&norm_path, fn_proj) {
                 if !is_lifecycle_or_helper_name(name) {
                     test_nids.push(nid);
                 }
@@ -419,6 +551,7 @@ impl<'a> AnalysisService<'a> {
                 continue;
             }
             if let Some(ref pf) = proj_lower
+                && !fn_proj.eq_ignore_ascii_case(pf)
                 && !norm_path.to_ascii_lowercase().contains(pf.as_str())
                 && !symbol.to_ascii_lowercase().contains(pf.as_str())
             {
@@ -440,6 +573,7 @@ impl<'a> AnalysisService<'a> {
 
         // Reverse-check which production methods can reach a test within 6 hops.
         let mut covering_count_by_prod: FxHashMap<i64, usize> = FxHashMap::default();
+        let mut covering_tests_by_prod: FxHashMap<i64, FxHashSet<i64>> = FxHashMap::default();
         let test_set: FxHashSet<i64> = test_nids.into_iter().collect();
 
         if !test_set.is_empty() && !prod_methods.is_empty() {
@@ -467,6 +601,10 @@ impl<'a> AnalysisService<'a> {
                     if test_set.contains(&caller_nid) {
                         for orig in &origins {
                             *covering_count_by_prod.entry(*orig).or_insert(0) += 1;
+                            covering_tests_by_prod
+                                .entry(*orig)
+                                .or_default()
+                                .insert(caller_nid);
                         }
                     } else {
                         let entry = origins_by_nid.entry(caller_nid).or_default();
@@ -482,6 +620,21 @@ impl<'a> AnalysisService<'a> {
                 frontier = next_frontier;
             }
         }
+
+        let (mut covered_classes, mut uncovered_classes) = self.compute_class_coverage(
+            pref_norm.as_deref(),
+            proj_lower.as_deref(),
+            &covering_count_by_prod,
+            &covering_tests_by_prod,
+        );
+        let total_classes = covered_classes.len() + uncovered_classes.len();
+        let covered_classes_count = covered_classes.len();
+        let uncovered_classes_count = uncovered_classes.len();
+        let class_coverage_percentage = if total_classes == 0 {
+            0.0
+        } else {
+            ((covered_classes_count as f64) * 1000.0 / (total_classes as f64)).round() / 10.0
+        };
 
         let total_methods = prod_methods.len();
         let covered_methods_count = prod_methods
@@ -521,50 +674,318 @@ impl<'a> AnalysisService<'a> {
                 .then_with(|| a.file_path.cmp(&b.file_path))
                 .then_with(|| a.start_line.cmp(&b.start_line))
         });
-        methods.truncate(limit.clamp(1, 1000));
+        let eff_limit = limit.clamp(1, 1000);
+        methods.truncate(eff_limit);
+        if status == "covered" {
+            uncovered_classes.clear();
+        } else if status == "uncovered" {
+            covered_classes.clear();
+        }
+        covered_classes.truncate(eff_limit);
+        uncovered_classes.truncate(eff_limit);
 
         Ok(StaticCoverageReport {
             mode: "coverage".to_owned(),
             coverage_status: status,
+            total_classes,
+            covered_classes_count,
+            uncovered_classes_count,
+            class_coverage_percentage,
             total_methods,
             covered_methods_count,
             uncovered_methods_count,
             method_coverage_percentage: pct,
+            covered_classes,
+            uncovered_classes,
             methods,
         })
     }
+
+    fn load_function_project_map(&self) -> FxHashMap<i64, String> {
+        let mut out = FxHashMap::default();
+        let q = "MATCH (f:Function) RETURN f.nid, coalesce(f.project_name, f.project, '')";
+        if let Ok(res) = self.store.execute_cypher(q, &BTreeMap::new()) {
+            for row in &res.rows {
+                let nid = val_i64(&row[0]);
+                let proj = val_str(&row[1]);
+                if !proj.is_empty() {
+                    out.insert(nid, proj.to_owned());
+                }
+            }
+        }
+        out
+    }
+
+    fn compute_class_coverage(
+        &self,
+        pref_norm: Option<&str>,
+        proj_lower: Option<&str>,
+        covering_count_by_prod: &FxHashMap<i64, usize>,
+        covering_tests_by_prod: &FxHashMap<i64, FxHashSet<i64>>,
+    ) -> (Vec<CoveredClassEntry>, Vec<UncoveredClassEntry>) {
+        let mut type_methods: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
+        let hm_q = "MATCH (t:Type)-[:HAS_METHOD]->(f:Function) RETURN t.nid, f.nid";
+        if let Ok(res) = self.store.execute_cypher(hm_q, &BTreeMap::new()) {
+            for row in &res.rows {
+                let tnid = val_i64(&row[0]);
+                let fnid = val_i64(&row[1]);
+                type_methods.entry(tnid).or_default().push(fnid);
+            }
+        }
+
+        let mut covered = Vec::new();
+        let mut uncovered = Vec::new();
+        let t_q = "MATCH (t:Type) RETURN t.nid, coalesce(t.name, ''), coalesce(t.kind, 'Class'), \
+                   coalesce(t.file_path, t.path, ''), coalesce(t.project_name, t.project, ''), \
+                   coalesce(t.is_test, false)";
+        let Ok(t_res) = self.store.execute_cypher(t_q, &BTreeMap::new()) else {
+            return (covered, uncovered);
+        };
+
+        for row in &t_res.rows {
+            let tnid = val_i64(&row[0]);
+            let name = val_str(&row[1]);
+            let sub_kind = val_str(&row[2]);
+            let norm_path = normalize_slashes(val_str(&row[3])).into_owned();
+            let project = val_str(&row[4]);
+            let is_test_flag = val_bool(&row[5]);
+
+            if name.is_empty()
+                || sub_kind.eq_ignore_ascii_case("interface")
+                || is_test_flag
+                || is_test_location(&norm_path, project)
+            {
+                continue;
+            }
+            if let Some(pp) = pref_norm
+                && !norm_path.starts_with(pp)
+            {
+                continue;
+            }
+            if let Some(pf) = proj_lower
+                && !project.eq_ignore_ascii_case(pf)
+                && !norm_path.to_ascii_lowercase().contains(pf)
+            {
+                continue;
+            }
+
+            let methods = type_methods.get(&tnid).map(Vec::as_slice).unwrap_or(&[]);
+            let total_methods_count = methods.len();
+            let mut covered_methods_count = 0usize;
+            let mut covering_tests = FxHashSet::default();
+            for &fnid in methods {
+                if covering_count_by_prod.get(&fnid).copied().unwrap_or(0) > 0 {
+                    covered_methods_count += 1;
+                    if let Some(tests) = covering_tests_by_prod.get(&fnid) {
+                        covering_tests.extend(tests.iter().copied());
+                    }
+                }
+            }
+            let type_direct_cov = covering_count_by_prod.get(&tnid).copied().unwrap_or(0) > 0;
+            if type_direct_cov
+                && let Some(tests) = covering_tests_by_prod.get(&tnid)
+            {
+                covering_tests.extend(tests.iter().copied());
+            }
+            let is_covered = covered_methods_count > 0 || type_direct_cov;
+            if is_covered {
+                let pct = if total_methods_count > 0 {
+                    ((covered_methods_count as f64) * 1000.0 / (total_methods_count as f64))
+                        .round()
+                        / 10.0
+                } else {
+                    100.0
+                };
+                covered.push(CoveredClassEntry {
+                    name: name.to_owned(),
+                    file_path: norm_path,
+                    project: project.to_owned(),
+                    covered_methods_count,
+                    total_methods_count,
+                    method_coverage_percentage: pct,
+                    total_covering_tests: covering_tests.len(),
+                });
+            } else {
+                uncovered.push(UncoveredClassEntry {
+                    name: name.to_owned(),
+                    file_path: norm_path,
+                    project: project.to_owned(),
+                    method_count: total_methods_count,
+                });
+            }
+        }
+        covered.sort_by(|a, b| a.name.cmp(&b.name));
+        uncovered.sort_by(|a, b| a.name.cmp(&b.name));
+        (covered, uncovered)
+    }
 }
 
-type RunnerTargets = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
-
-fn build_runner_commands(affected: &[AffectedTestEntry]) -> BTreeMap<String, String> {
-    let mut by_runner: FxHashMap<TestRunnerKind, RunnerTargets> = FxHashMap::default();
-    for entry in affected {
-        let runner = resolve_entry_runner(&entry.framework, &entry.file_path);
-        let (classes, methods, files) = by_runner.entry(runner).or_default();
-        if let Some(ref cls) = entry.class_name
-            && !cls.is_empty()
+/// Parses unified git diff output into modified file hunk line ranges (`ChangedHunk`).
+pub fn parse_diff_hunks(diff_content: &str) -> Vec<ChangedHunk> {
+    let mut out = Vec::new();
+    let mut current_file: Option<String> = None;
+    for raw_line in diff_content.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with("diff --git ") {
+            current_file = None;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let trimmed = rest.trim();
+            if trimmed == "/dev/null" || trimmed.is_empty() {
+                current_file = None;
+            } else {
+                let path = trimmed.strip_prefix("b/").unwrap_or(trimmed).trim();
+                current_file = (!path.is_empty()).then(|| normalize_slashes(path).into_owned());
+            }
+            continue;
+        }
+        if let Some(ref file) = current_file
+            && let Some(after_at) = line.strip_prefix("@@ ")
+            && let Some((range_part, _)) = after_at.split_once(" @@")
         {
-            classes.insert(cls.clone());
+            for tok in range_part.split_whitespace() {
+                if let Some(plus_spec) = tok.strip_prefix('+') {
+                    let (start_s, count_s) = plus_spec
+                        .split_once(',')
+                        .map_or((plus_spec, None), |(a, b)| (a, Some(b)));
+                    if let Ok(start) = start_s.parse::<i64>() {
+                        let count = count_s
+                            .and_then(|c| c.parse::<i64>().ok())
+                            .unwrap_or(1);
+                        let end = if count > 0 { start + count - 1 } else { start };
+                        out.push(ChangedHunk {
+                            file: file.clone(),
+                            start_line: start,
+                            end_line: end,
+                        });
+                    }
+                }
+            }
         }
-        if !entry.test_name.is_empty() {
-            methods.insert(entry.test_name.clone());
+    }
+    out
+}
+
+/// Renders a human-readable Markdown summary for an [`AffectedTestsReport`].
+pub fn format_impact_markdown(report: &AffectedTestsReport) -> String {
+    let mut sb = String::from("# Test Impact Analysis (TIA)\n\n");
+    let _ = writeln!(sb, "Impacted Tests: {}", report.affected_tests_count);
+    for g in &report.groups {
+        let label = g.class_name.as_deref().unwrap_or(&g.group_name);
+        if g.all_tests_affected {
+            let _ = writeln!(
+                sb,
+                "- `{label}` (`{}`): All tests affected ({}/{})",
+                g.file_path, g.affected_test_count, g.total_test_count
+            );
+        } else {
+            let _ = writeln!(
+                sb,
+                "- `{label}` (`{}`): {}/{} tests affected",
+                g.file_path, g.affected_test_count, g.total_test_count
+            );
         }
-        if !entry.file_path.is_empty() {
-            files.insert(entry.file_path.clone());
+    }
+    for t in &report.affected_tests {
+        let _ = writeln!(sb, "- `{}` ({}, depth {})", t.test_name, t.file_path, t.depth);
+    }
+    for (fw, cmd) in &report.runner_commands {
+        let _ = writeln!(sb, "\n**{fw}**:\n```bash\n{cmd}\n```");
+    }
+    sb
+}
+
+/// Renders a human-readable Markdown summary for a [`StaticCoverageReport`].
+pub fn format_coverage_markdown(report: &StaticCoverageReport) -> String {
+    let mut sb = String::from("# Test Coverage Report\n\n");
+    let _ = writeln!(
+        sb,
+        "Classes: {}/{} ({:.1}%) | Methods: {}/{} ({:.1}%)",
+        report.covered_classes_count,
+        report.total_classes,
+        report.class_coverage_percentage,
+        report.covered_methods_count,
+        report.total_methods,
+        report.method_coverage_percentage
+    );
+    sb
+}
+
+fn derive_class_name_from_file(file_path: &str) -> Option<String> {
+    let norm = normalize_slashes(file_path);
+    let fname = norm.rsplit('/').next().unwrap_or(norm.as_ref());
+    let stem = fname.split('.').next().unwrap_or(fname);
+    if stem.is_empty() {
+        return None;
+    }
+    let low = stem.to_ascii_lowercase();
+    if low.ends_with("test") || low.ends_with("tests") || low.starts_with("test") {
+        Some(stem.to_owned())
+    } else {
+        None
+    }
+}
+
+type RunnerTargets = (Vec<String>, Vec<String>, Vec<String>);
+
+fn push_unique_ordered(vec: &mut Vec<String>, val: &str) {
+    if !val.is_empty() && !vec.iter().any(|existing| existing == val) {
+        vec.push(val.to_owned());
+    }
+}
+
+/// Builds per-ecosystem CLI test runner commands from affected test entries and class groups.
+pub fn build_runner_commands_from_groups(
+    affected: &[AffectedTestEntry],
+    groups: &[AffectedTestGroup],
+) -> BTreeMap<String, String> {
+    if affected.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut by_runner: FxHashMap<TestRunnerKind, RunnerTargets> = FxHashMap::default();
+    if !groups.is_empty() {
+        for g in groups {
+            let runner = resolve_entry_runner(&g.test_framework, &g.file_path);
+            let (dotnet_targets, methods, files) = by_runner.entry(runner).or_default();
+            push_unique_ordered(files, &g.file_path);
+            if g.all_tests_affected
+                && let Some(ref cls) = g.class_name
+                && !cls.is_empty()
+            {
+                push_unique_ordered(dotnet_targets, cls);
+            } else {
+                for m in &g.methods {
+                    push_unique_ordered(dotnet_targets, &m.test_name);
+                }
+            }
+            for m in &g.methods {
+                push_unique_ordered(methods, &m.test_name);
+            }
+        }
+    } else {
+        for entry in affected {
+            let runner = resolve_entry_runner(&entry.framework, &entry.file_path);
+            let (dotnet_targets, methods, files) = by_runner.entry(runner).or_default();
+            push_unique_ordered(files, &entry.file_path);
+            if let Some(ref cls) = entry.class_name
+                && !cls.is_empty()
+            {
+                push_unique_ordered(dotnet_targets, cls);
+            } else {
+                push_unique_ordered(dotnet_targets, &entry.test_name);
+            }
+            push_unique_ordered(methods, &entry.test_name);
         }
     }
 
     let mut out = BTreeMap::new();
-    for (runner, (classes, methods, files)) in by_runner {
+    for (runner, (targets, methods, files)) in by_runner {
         let key = runner.label();
         if key.is_empty() {
             continue;
         }
-        let cls_vec: Vec<String> = classes.into_iter().collect();
-        let m_vec: Vec<String> = methods.into_iter().collect();
-        let f_vec: Vec<String> = files.into_iter().collect();
-        if let Some(cmd) = format_runner_command(runner, &cls_vec, &m_vec, &f_vec) {
+        if let Some(cmd) = format_runner_command(runner, &targets, &methods, &files) {
             out.insert(key.to_owned(), cmd);
         }
     }
@@ -580,31 +1001,23 @@ fn resolve_entry_runner(framework: &str, file_path: &str) -> TestRunnerKind {
     crate::helpers::resolve_test_runner(ext)
 }
 
-fn format_dotnet_command(classes: &[String], methods: &[String]) -> Option<String> {
-    let targets = if !classes.is_empty() {
-        classes
-            .iter()
-            .take(40)
-            .map(|c| format!("FullyQualifiedName~{c}"))
-            .collect::<Vec<_>>()
-    } else {
-        methods
-            .iter()
-            .take(40)
-            .map(|m| format!("FullyQualifiedName~{m}"))
-            .collect::<Vec<_>>()
-    };
-    (!targets.is_empty()).then(|| format!("dotnet test --filter \"{}\"", targets.join("|")))
+fn format_dotnet_command(targets: &[String]) -> Option<String> {
+    let filters: Vec<String> = targets
+        .iter()
+        .take(40)
+        .map(|t| format!("FullyQualifiedName~{t}"))
+        .collect();
+    (!filters.is_empty()).then(|| format!("dotnet test --filter \"{}\"", filters.join("|")))
 }
 
 fn format_runner_command(
     runner: TestRunnerKind,
-    classes: &[String],
+    targets: &[String],
     methods: &[String],
     files: &[String],
 ) -> Option<String> {
     match runner {
-        TestRunnerKind::Dotnet => format_dotnet_command(classes, methods),
+        TestRunnerKind::Dotnet => format_dotnet_command(targets),
         TestRunnerKind::CargoTest => {
             let names: Vec<&str> = methods.iter().take(25).map(String::as_str).collect();
             (!names.is_empty()).then(|| format!("cargo test {}", names.join(" ")))
@@ -615,15 +1028,22 @@ fn format_runner_command(
         }
         TestRunnerKind::Pytest => {
             let paths: Vec<&str> = files.iter().take(25).map(String::as_str).collect();
-            (!paths.is_empty()).then(|| format!("pytest {}", paths.join(" ")))
+            let k_names: Vec<&str> = methods.iter().take(25).map(String::as_str).collect();
+            if paths.is_empty() {
+                None
+            } else if k_names.is_empty() {
+                Some(format!("pytest {}", paths.join(" ")))
+            } else {
+                Some(format!("pytest {} -k \"{}\"", paths.join(" "), k_names.join(" or ")))
+            }
         }
         TestRunnerKind::GoTesting => {
             let names: Vec<&str> = methods.iter().take(30).map(String::as_str).collect();
             (!names.is_empty()).then(|| format!("go test ./... -run \"^({})$\"", names.join("|")))
         }
         TestRunnerKind::Junit => {
-            let names: Vec<&str> = if !classes.is_empty() {
-                classes.iter().take(25).map(String::as_str).collect()
+            let names: Vec<&str> = if !targets.is_empty() {
+                targets.iter().take(25).map(String::as_str).collect()
             } else {
                 methods.iter().take(25).map(String::as_str).collect()
             };

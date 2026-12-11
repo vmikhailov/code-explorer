@@ -9,7 +9,7 @@ use ce_gates::{
 };
 use ce_indexing::{IndexOptions, IndexStats, IndexerV2, SemanticsRegistry};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const STARTER_EXAMPLE_GATE_YAML: &str = r#"# Example Semantic Invariant Gate
 # Rename this file to `.yaml` (removing `.example`) to activate it in `ce gate check` and VS Code.
@@ -118,23 +118,50 @@ pub fn save_gate_yaml(ctx: &ServerContext, body: &Value) -> Result<Value, String
                 .get("ratchetEnabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            baseline: gate_obj
+            baseline: match gate_obj
                 .get("baselinePath")
                 .and_then(Value::as_str)
-                .map(str::to_owned),
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(bp) => {
+                    validate_safe_relative_ce_path(bp, "baselinePath")?;
+                    Some(bp.to_owned())
+                }
+                None => None,
+            },
         },
         parameters: Default::default(),
-        source: gate_obj
+        source: match gate_obj
             .get("source")
             .and_then(Value::as_str)
-            .unwrap_or("Workspace")
-            .to_owned(),
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(src) if src.eq_ignore_ascii_case("BuiltIn") || src.eq_ignore_ascii_case("Workspace") => {
+                src.to_owned()
+            }
+            Some(src) => {
+                validate_gate_target_path(&ctx.workspace_root, Path::new(src))?;
+                src.to_owned()
+            }
+            None => "Workspace".to_owned(),
+        },
     };
 
-    let target_path = body
+    let target_path = match body
         .get("targetPath")
         .and_then(Value::as_str)
-        .map(Path::new);
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(tp) => {
+            let p = Path::new(tp);
+            validate_gate_target_path(&ctx.workspace_root, p)?;
+            Some(p)
+        }
+        None => None,
+    };
     let repo = FileGateRepository::new(&ctx.workspace_root);
     let rel_path = repo
         .save_gate(&gate, target_path)
@@ -287,6 +314,66 @@ pub fn load_domains_config(workspace_root: &Path) -> Value {
         "domains": [],
         "overrides": {}
     })
+}
+
+fn validate_safe_relative_ce_path(raw: &str, field: &str) -> Result<(), String> {
+    let p = Path::new(raw);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+    {
+        return Err(format!(
+            "Refusing unsafe '{field}' path escaping workspace data directory: '{raw}'"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_gate_target_path(workspace_root: &Path, candidate: &Path) -> Result<(), String> {
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "Refusing gate path containing parent traversal '..': {}",
+            candidate.display()
+        ));
+    }
+    let gates_dir = ce_storage::resolve_ce_data_dir(workspace_root).join("gates");
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        workspace_root.join(candidate)
+    };
+    let is_yaml = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"));
+    let within_gates = {
+        #[cfg(windows)]
+        {
+            let mut r_it = resolved.components();
+            gates_dir.components().all(|g_c| {
+                r_it.next().is_some_and(|r_c| match (g_c, r_c) {
+                    (Component::Normal(a), Component::Normal(b)) => a
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&b.to_string_lossy()),
+                    (a, b) => a == b,
+                })
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            resolved.starts_with(&gates_dir)
+        }
+    };
+    if !is_yaml || !within_gates {
+        return Err(format!(
+            "Refusing to write gate outside workspace gates directory: {}",
+            candidate.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Mutates `.ce/domains.json`, returning `DomainMutationResponseDto` (`{ success, message }`).

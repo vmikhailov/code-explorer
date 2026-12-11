@@ -374,48 +374,10 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Gate { action } => match action.map(|a| *a) {
             None => print_subcommand_help(Some("gate")),
             Some(GateCommand::Check(g_args)) => {
-                let cli::GateCheckArgs {
-                    workspace,
-                    db,
-                    gates_dir,
-                    gate,
-                    category,
-                    platform,
-                    scope,
-                    dimension,
-                    include_tolerated,
-                    limit,
-                    offset,
-                    file_filter,
-                    symbol_filter,
-                    target_filter,
-                    group_by,
-                    strict,
-                    fail_on_warning,
-                    max_warnings,
-                    format,
-                } = *g_args;
-                cmd_gate_check(
-                    workspace.as_deref(),
-                    db.as_deref(),
-                    gates_dir.as_deref(),
-                    gate.as_deref(),
-                    category.as_deref(),
-                    platform.as_deref(),
-                    scope.as_deref(),
-                    dimension.as_deref(),
-                    include_tolerated,
-                    limit,
-                    offset,
-                    file_filter.as_deref(),
-                    symbol_filter.as_deref(),
-                    target_filter.as_deref(),
-                    group_by.as_deref(),
-                    strict,
-                    fail_on_warning,
-                    max_warnings,
-                    format,
-                )
+                run_gate_check_args(*g_args, false)
+            }
+            Some(GateCommand::Details(g_args)) => {
+                run_gate_check_args(*g_args, true)
             }
             Some(GateCommand::Init {
                 workspace,
@@ -511,12 +473,17 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             db,
             quiet: _,
         } => {
-            let eff_ws = workspace.or_else(|| {
+            let clean_ws = workspace.filter(|p| {
+                let s = p.to_string_lossy();
+                let t = s.trim();
+                !t.is_empty() && !t.contains("${")
+            });
+            let eff_ws = clean_ws.or_else(|| {
                 std::env::var("WORKSPACE_ROOT")
                     .or_else(|_| std::env::var("CE_WORKSPACE"))
                     .ok()
                     .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !s.contains("${"))
                     .map(std::path::PathBuf::from)
             });
             cmd_serve(eff_ws, db)
@@ -830,11 +797,66 @@ fn cmd_find(
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_gate_check_args(g_args: cli::GateCheckArgs, details_mode: bool) -> Result<ExitCode, String> {
+    let cli::GateCheckArgs {
+        workspace,
+        db,
+        gates_dir,
+        init,
+        scan,
+        clear,
+        gate,
+        category,
+        platform,
+        scope,
+        dimension,
+        include_tolerated,
+        limit,
+        offset,
+        file_filter,
+        symbol_filter,
+        target_filter,
+        group_by,
+        strict,
+        fail_on_warning,
+        max_warnings,
+        format,
+    } = g_args;
+    cmd_gate_check(
+        workspace.as_deref(),
+        db.as_deref(),
+        gates_dir.as_deref(),
+        init,
+        scan,
+        clear,
+        gate.as_deref(),
+        category.as_deref(),
+        platform.as_deref(),
+        scope.as_deref(),
+        dimension.as_deref(),
+        include_tolerated,
+        limit,
+        offset,
+        file_filter.as_deref(),
+        symbol_filter.as_deref(),
+        target_filter.as_deref(),
+        group_by.as_deref(),
+        strict,
+        fail_on_warning,
+        max_warnings,
+        format,
+        details_mode,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_gate_check(
     workspace: Option<&Path>,
     db: Option<&Path>,
     gates_dir: Option<&Path>,
+    init: bool,
+    scan: bool,
+    clear: bool,
     gate_id: Option<&str>,
     category: Option<&str>,
     platform: Option<&str>,
@@ -851,6 +873,7 @@ fn cmd_gate_check(
     fail_on_warning: bool,
     max_warnings: Option<usize>,
     format: GateOutputFormat,
+    details_mode: bool,
 ) -> Result<ExitCode, String> {
     let inferred_ws = gates_dir.and_then(|dir| {
         let parent = dir.parent()?;
@@ -864,6 +887,19 @@ fn cmd_gate_check(
         }
     });
     let effective_ws = workspace.or(inferred_ws);
+    if init || scan || clear {
+        let quiet_logs = format != GateOutputFormat::Table;
+        commands_extended::prepare_gate_workspace(
+            effective_ws,
+            db,
+            gates_dir,
+            platform,
+            init,
+            scan,
+            clear,
+            quiet_logs,
+        )?;
+    }
     let (paths, store) = open_store(db, effective_ws)?;
     let gate_root = effective_ws.unwrap_or(&paths.root);
 
@@ -923,21 +959,53 @@ fn cmd_gate_check(
                 .skip(offset)
                 .collect();
         }
-        let failed = res.status.is_failed();
+        let duration = std::time::Duration::from_millis(res.duration_ms);
+        let single_report = ce_gates::GateCheckReport::from_results(vec![res], duration);
+        let res_ref = &single_report.results[0];
         match format {
             GateOutputFormat::Table => {
-                commands_extended::print_single_gate_table(&res, include_tolerated, limit);
+                if details_mode {
+                    commands_extended::print_single_gate_details(res_ref, include_tolerated, limit);
+                } else {
+                    commands_extended::print_single_gate_summary(res_ref);
+                }
+            }
+            GateOutputFormat::Markdown => {
+                commands_extended::print_gate_report_markdown(&single_report);
+            }
+            GateOutputFormat::Github => {
+                commands_extended::print_gate_report_github(&single_report);
+            }
+            GateOutputFormat::Sarif => {
+                commands_extended::print_gate_report_sarif(&single_report)?;
             }
             GateOutputFormat::Json => {
-                let payload = summarize_gate_result(&res, include_tolerated, limit);
+                let payload = summarize_gate_result(res_ref, include_tolerated, limit, details_mode);
                 print_formatted(&payload, OutputFormat::Json)?;
             }
-            _ => {
-                let payload = summarize_gate_result(&res, include_tolerated, limit);
+            GateOutputFormat::Yaml => {
+                let payload = summarize_gate_result(res_ref, include_tolerated, limit, details_mode);
                 print_formatted(&payload, OutputFormat::Yaml)?;
             }
         }
-        return Ok(if failed {
+        if let Some(gb) = group_by {
+            let grouped = ce_gates::group_report_violations(
+                &single_report,
+                gb,
+                include_tolerated || strict,
+            );
+            println!("\nGrouped violations by '{gb}':");
+            for (k, cnt) in &grouped {
+                println!("  {cnt:>5}  {k}");
+            }
+        }
+        let failed_policy = !single_report.is_success
+            || (strict
+                && (single_report.warning_count > 0
+                    || single_report.tolerated_violations_count > 0))
+            || (fail_on_warning && single_report.warning_count > 0)
+            || max_warnings.is_some_and(|mw| single_report.warning_count > mw);
+        return Ok(if failed_policy {
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
@@ -968,7 +1036,13 @@ fn cmd_gate_check(
     }
 
     match format {
-        GateOutputFormat::Table => commands_extended::print_gate_report_table(&report),
+        GateOutputFormat::Table => {
+            if details_mode {
+                commands_extended::print_gate_report_details(&report, include_tolerated, limit);
+            } else {
+                commands_extended::print_gate_report_table(&report);
+            }
+        }
         GateOutputFormat::Markdown => commands_extended::print_gate_report_markdown(&report),
         GateOutputFormat::Github => commands_extended::print_gate_report_github(&report),
         GateOutputFormat::Sarif => commands_extended::print_gate_report_sarif(&report)?,
@@ -976,7 +1050,7 @@ fn cmd_gate_check(
             let gates: Vec<Value> = report
                 .results
                 .iter()
-                .map(|r| summarize_gate_result(r, include_tolerated, limit))
+                .map(|r| summarize_gate_result(r, include_tolerated, limit, details_mode))
                 .collect();
             let payload = json!({
                 "is_success": report.is_success,
@@ -1023,6 +1097,7 @@ fn summarize_gate_result(
     res: &ce_gates::GateCheckResult,
     include_tolerated: bool,
     limit: usize,
+    details_mode: bool,
 ) -> Value {
     let mut obj = json!({
         "id": res.gate.id,
@@ -1033,6 +1108,14 @@ fn summarize_gate_result(
         "new_violations_count": res.new_violations.len(),
         "tolerated_violations_count": res.tolerated_violations.len(),
     });
+    if details_mode {
+        if let Some(ref desc) = res.gate.description {
+            obj["description"] = Value::String(desc.clone());
+        }
+        if let Some(ref rem) = res.gate.remediation {
+            obj["remediation"] = Value::String(rem.clone());
+        }
+    }
     if let Some(ref err) = res.error_message {
         obj["error"] = Value::String(err.clone());
     }
@@ -1045,6 +1128,7 @@ fn summarize_gate_result(
                     json!({
                         "location": v.location(),
                         "symbol": v.symbol,
+                        "target": v.target,
                         "message": v.message,
                     })
                 })
@@ -1060,6 +1144,7 @@ fn summarize_gate_result(
                     json!({
                         "location": v.location(),
                         "symbol": v.symbol,
+                        "target": v.target,
                         "message": v.message,
                     })
                 })
@@ -1135,7 +1220,14 @@ fn cmd_scan(
     };
 
     if clear && db_path.exists() {
-        let _ = std::fs::remove_file(&db_path);
+        if let Err(e) = std::fs::remove_file(&db_path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "Failed to remove existing database '{}': {e}",
+                db_path.display()
+            ));
+        }
         let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
     }
@@ -1145,6 +1237,29 @@ fn cmd_scan(
         workspace_root.display(),
         db_path.display()
     ));
+    let (custom_detectors, detector_issues) = detectors::load_workspace_detectors(&target_dir);
+    for issue in &detector_issues {
+        log_line(&format!(
+            "warn: custom YAML detector '{}' ignored: {}",
+            issue.file_path, issue.message
+        ));
+    }
+    if !custom_detectors.is_empty() {
+        log_line(&format!(
+            "Loaded {} custom workspace YAML detector(s) from .ce/detectors/",
+            custom_detectors.len()
+        ));
+    } else if target_dir != workspace_root {
+        let (ws_detectors, _) = detectors::load_workspace_detectors(&workspace_root);
+        if !ws_detectors.is_empty() {
+            log_line(&format!(
+                "warn: scanning subpath '{}' without local .ce/detectors/; {} workspace-root detector(s) in '{}' are not applied to subpath scans",
+                target_dir.display(),
+                ws_detectors.len(),
+                workspace_root.display()
+            ));
+        }
+    }
     log_line(&format!("Scanning:  {}...", target_dir.display()));
 
     let v2_profile = match profile {

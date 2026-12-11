@@ -70,6 +70,9 @@ const GENERATED_FOLDERS: &[&str] = &[
 ];
 
 const BUILD_TOOL_SCRIPTS: &[&str] = &[
+    "Makefile",
+    "GNUmakefile",
+    "CMakeLists.txt",
     "gulpfile.js",
     "gulpfile.ts",
     "gulpHtmlcompressor.js",
@@ -567,7 +570,7 @@ fn load_project_map_projects(store: &GraphStore) -> Vec<ProjectInfo> {
                 json_extract(p.properties, '$.is_test'), \
                 json_extract(p.properties, '$.is_build_orchestrator'), \
                 coalesce(json_extract(p.properties, '$.excluded_subpaths'), ''), \
-                coalesce(json_extract(p.properties, '$.kind'), 'Project'), \
+                coalesce(json_extract(p.properties, '$.kind'), json_extract(p.properties, '$.primary_role'), json_extract(p.properties, '$.role'), 'Project'), \
                 COUNT(f.nid) \
          FROM nodes p \
          LEFT JOIN edges r ON r.from_id = p.nid AND r.kind = {contains_r} \
@@ -626,7 +629,7 @@ fn load_project_map_projects(store: &GraphStore) -> Vec<ProjectInfo> {
                 json_extract(p.properties, '$.is_test'), \
                 json_extract(p.properties, '$.is_build_orchestrator'), \
                 coalesce(json_extract(p.properties, '$.excluded_subpaths'), ''), \
-                coalesce(json_extract(p.properties, '$.kind'), 'Project'), \
+                coalesce(json_extract(p.properties, '$.kind'), json_extract(p.properties, '$.primary_role'), json_extract(p.properties, '$.role'), 'Project'), \
                 COUNT(sub.nid) \
          FROM nodes p \
          JOIN edges r ON r.from_id = p.nid AND r.kind = {contains_r} \
@@ -737,7 +740,8 @@ fn load_project_map_files(
     let mut p1 = BTreeMap::new();
     p1.insert("pid".into(), json!(project_id));
     let sql1 = format!(
-        "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), json_extract(f.properties, '$.line_count') \
+        "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
+                coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
          FROM nodes p \
          JOIN edges r ON r.from_id = p.nid AND r.kind = {contains_r} \
          JOIN nodes f ON f.nid = r.to_id AND f.kind = {file_k} \
@@ -754,7 +758,8 @@ fn load_project_map_files(
         let mut p2 = BTreeMap::new();
         p2.insert("pname".into(), json!(project_name));
         let sql2 = format!(
-            "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), json_extract(f.properties, '$.line_count') \
+            "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
+                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
              FROM nodes f \
              WHERE f.kind = {file_k} AND json_extract(f.properties, '$.project_name') = @pname;"
         );
@@ -772,7 +777,8 @@ fn load_project_map_files(
         let mut p3 = BTreeMap::new();
         p3.insert("prefix".into(), json!(format!("{norm}/")));
         let sql3 = format!(
-            "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), json_extract(f.properties, '$.line_count') \
+            "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
+                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
              FROM nodes f \
              WHERE f.kind = {file_k} AND f.path IS NOT NULL AND substr(f.path, 1, length(@prefix)) = @prefix;"
         );
@@ -857,6 +863,7 @@ fn load_types_and_functions(
     let func_k = NodeKind::Function.id();
     let method_rels = rel_kinds_in_sql(&[
         RelationshipKind::HasMethod,
+        RelationshipKind::Defines,
         RelationshipKind::Contains,
         RelationshipKind::HasMember,
     ]);
@@ -904,7 +911,7 @@ fn load_types_and_functions(
 
     let sql_types = format!(
         "SELECT t.id, coalesce(t.name, ''), \
-                coalesce(json_extract(t.properties, '$.sub_kind'), json_extract(t.properties, '$.kind'), 'Type'), \
+                coalesce(json_extract(t.properties, '$.sub_kind'), json_extract(t.properties, '$.kind'), json_extract(t.properties, '$.type_kind'), 'Type'), \
                 coalesce(t.file_path, t.path, ''), coalesce(t.path, ''), \
                 json_extract(t.properties, '$.start_line'), \
                 coalesce(json_extract(t.properties, '$.line_count'), json_extract(t.properties, '$.loc')), \
@@ -1695,7 +1702,7 @@ fn build_project_map_result(
 
     let is_pure_orch =
         sel.is_build_orchestrator && !sub_projects.is_empty() && source_files.is_empty();
-    if !is_pure_orch && (!types.is_empty() || !functions.is_empty() || !ep_nodes.is_empty())
+    if !is_pure_orch && (!types.is_empty() || !functions.is_empty())
         && let Some(class_res) = try_build_class_map(
             sel,
             files,
@@ -1713,20 +1720,544 @@ fn build_project_map_result(
         return class_res;
     }
 
-    // Folder/file fallback when no classes/functions exist
     let test_excluded = files.len() - files.iter().filter(|f| !f.is_test).count();
-    PmResult {
+    build_folder_or_file_project_map(
+        sel,
+        sub_projects,
+        &source_files,
+        symbol_edges,
+        resource_links,
+        ep_by_file,
+        ep_nodes,
+        test_excluded,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_folder_or_file_project_map(
+    sel: &ProjectInfo,
+    sub_projects: &[PmSubProject],
+    source_files: &[PmFile],
+    symbol_edges: &[PmSymbolEdge],
+    resource_links: &[PmResourceLink],
+    ep_by_file: &HashMap<String, usize>,
+    ep_nodes: &[PmEntryPointNode],
+    test_excluded: usize,
+) -> PmResult {
+    let mut proj_root = sel.path.replace('\\', "/").trim_matches('/').to_owned();
+    if proj_root == "." {
+        proj_root.clear();
+    }
+
+    let is_pure_orch =
+        sel.is_build_orchestrator && !sub_projects.is_empty() && source_files.is_empty();
+
+    struct ModBucket {
+        id: String,
+        name: String,
+        path: String,
+        node_kind_override: Option<String>,
+        pm_type: Option<String>,
+        is_root_files: bool,
+        is_sub_project: bool,
+        sub_project_id: Option<String>,
+        sub_project_kind: Option<String>,
+        files: Vec<String>,
+        files_low: HashSet<String>,
+        line_count: i64,
+        entry_point_count: usize,
+        resource_links_count: usize,
+        touches_data_res: bool,
+        data_file_set: HashSet<String>,
+    }
+
+    let strip_proj_root = |fp: &str| -> String {
+        let norm = fp.replace('\\', "/").trim_start_matches('/').to_owned();
+        if proj_root.is_empty() {
+            return norm;
+        }
+        let pref = format!("{}/", proj_root.to_ascii_lowercase());
+        if norm.to_ascii_lowercase().starts_with(&pref) {
+            norm[pref.len()..].to_owned()
+        } else {
+            norm
+        }
+    };
+
+    let mut source_root = proj_root.clone();
+    let granularity: &'static str;
+    let mut buckets_order: Vec<String> = Vec::new();
+    let mut buckets: HashMap<String, ModBucket> = HashMap::new();
+    let mut file_to_mod: HashMap<String, String> = HashMap::new();
+
+    if is_pure_orch {
+        granularity = "module";
+        for sp in sub_projects {
+            let mod_id = format!("pm:sp:{}", sp.name);
+            let low_id = mod_id.to_ascii_lowercase();
+            let mut b = ModBucket {
+                id: mod_id.clone(),
+                name: sp.name.clone(),
+                path: sp.name.clone(),
+                node_kind_override: Some("Project".into()),
+                pm_type: Some("subproject".into()),
+                is_root_files: false,
+                is_sub_project: true,
+                sub_project_id: Some(format!("workspace:p:{}", sp.name)),
+                sub_project_kind: Some("Project".into()),
+                files: Vec::new(),
+                files_low: HashSet::new(),
+                line_count: 0,
+                entry_point_count: 0,
+                resource_links_count: 0,
+                touches_data_res: false,
+                data_file_set: HashSet::new(),
+            };
+            for f in &sp.files {
+                let flow = f.path.replace('\\', "/").to_ascii_lowercase();
+                if b.files_low.insert(flow.clone()) {
+                    b.files.push(f.path.clone());
+                    b.line_count += f.line_count.unwrap_or(0);
+                    file_to_mod.insert(flow, mod_id.clone());
+                }
+            }
+            buckets_order.push(low_id.clone());
+            buckets.insert(low_id, b);
+        }
+    } else {
+        // Compute relative paths under proj_root and auto-drill common single container (`src/`, `app/`, `lib/`).
+        let mut rels: Vec<(String, &PmFile)> = source_files
+            .iter()
+            .map(|f| (strip_proj_root(&f.path), f))
+            .collect();
+
+        loop {
+            let mut first_dirs: HashSet<String> = HashSet::new();
+            let mut has_root_file = false;
+            for (rel, _) in &rels {
+                if let Some((dir, _)) = rel.split_once('/') {
+                    first_dirs.insert(dir.to_ascii_lowercase());
+                } else {
+                    has_root_file = true;
+                }
+            }
+            if !has_root_file && first_dirs.len() == 1 {
+                let only_dir = rels
+                    .first()
+                    .and_then(|(r, _)| r.split_once('/').map(|(d, _)| d.to_owned()))
+                    .unwrap_or_default();
+                let has_nested = rels
+                    .iter()
+                    .any(|(r, _)| r.split_once('/').is_some_and(|(_, rest)| rest.contains('/')));
+                if !only_dir.is_empty() && has_nested {
+                    source_root = if source_root.is_empty() {
+                        only_dir.clone()
+                    } else {
+                        format!("{source_root}/{only_dir}")
+                    };
+                    let drop_len = only_dir.len() + 1;
+                    for (r, _) in &mut rels {
+                        if r.len() > drop_len {
+                            *r = r[drop_len..].to_owned();
+                        }
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+
+        let all_flat = !rels.is_empty() && rels.iter().all(|(r, _)| !r.contains('/'));
+        if all_flat {
+            granularity = "file";
+            for (rel, f) in &rels {
+                let mod_id = format!("pm:file:{rel}");
+                let low_id = mod_id.to_ascii_lowercase();
+                let flow = f.path.replace('\\', "/").to_ascii_lowercase();
+                file_to_mod.insert(flow.clone(), mod_id.clone());
+                let mut files_low = HashSet::new();
+                files_low.insert(flow);
+                buckets.entry(low_id.clone()).or_insert_with(|| {
+                    buckets_order.push(low_id);
+                    ModBucket {
+                        id: mod_id,
+                        name: rel.clone(),
+                        path: f.path.clone(),
+                        node_kind_override: Some("File".into()),
+                        pm_type: Some("file".into()),
+                        is_root_files: true,
+                        is_sub_project: false,
+                        sub_project_id: None,
+                        sub_project_kind: None,
+                        files: vec![f.path.clone()],
+                        files_low,
+                        line_count: f.line_count.unwrap_or(1),
+                        entry_point_count: 0,
+                        resource_links_count: 0,
+                        touches_data_res: false,
+                        data_file_set: HashSet::new(),
+                    }
+                });
+            }
+        } else {
+            granularity = "module";
+            for (rel, f) in &rels {
+                let (folder_key, is_root) = match rel.split_once('/') {
+                    Some((dir, _)) if !dir.is_empty() => (dir.to_owned(), false),
+                    _ => ("(root)".to_owned(), true),
+                };
+                let mod_id = format!("pm:mod:{folder_key}");
+                let low_id = mod_id.to_ascii_lowercase();
+                let mod_path = if is_root {
+                    source_root.clone()
+                } else if source_root.is_empty() {
+                    folder_key.clone()
+                } else {
+                    format!("{source_root}/{folder_key}")
+                };
+                let b = buckets.entry(low_id.clone()).or_insert_with(|| {
+                    buckets_order.push(low_id.clone());
+                    ModBucket {
+                        id: mod_id.clone(),
+                        name: folder_key.clone(),
+                        path: mod_path,
+                        node_kind_override: None,
+                        pm_type: Some("module".into()),
+                        is_root_files: is_root,
+                        is_sub_project: false,
+                        sub_project_id: None,
+                        sub_project_kind: None,
+                        files: Vec::new(),
+                        files_low: HashSet::new(),
+                        line_count: 0,
+                        entry_point_count: 0,
+                        resource_links_count: 0,
+                        touches_data_res: false,
+                        data_file_set: HashSet::new(),
+                    }
+                });
+                let flow = f.path.replace('\\', "/").to_ascii_lowercase();
+                if b.files_low.insert(flow.clone()) {
+                    b.files.push(f.path.clone());
+                    b.line_count += f.line_count.unwrap_or(0);
+                    file_to_mod.insert(flow, mod_id.clone());
+                }
+            }
+        }
+    }
+
+    // Pre-index all slash-delimited suffixes of known module files so lookups stay O(path_depth)
+    // instead of scanning every file in `file_to_mod` per edge.
+    let mut suffix_to_mod: HashMap<&str, &str> = HashMap::new();
+    for (k, m) in &file_to_mod {
+        let mut rest = k.as_str();
+        while let Some((_, tail)) = rest.split_once('/') {
+            if !tail.is_empty() {
+                suffix_to_mod.entry(tail).or_insert(m.as_str());
+            }
+            rest = tail;
+        }
+    }
+
+    let resolve_file_to_mod = |raw_fp: &str| -> Option<String> {
+        let low = raw_fp
+            .replace('\\', "/")
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+        if low.is_empty() {
+            return None;
+        }
+        if let Some(m) = file_to_mod.get(&low) {
+            return Some(m.clone());
+        }
+        if let Some(&m) = suffix_to_mod.get(low.as_str()) {
+            return Some(m.to_owned());
+        }
+        let mut rest = low.as_str();
+        while let Some((_, tail)) = rest.split_once('/') {
+            if let Some(m) = file_to_mod.get(tail) {
+                return Some(m.clone());
+            }
+            rest = tail;
+        }
+        None
+    };
+
+    // Apply entry points
+    for (fp_low, cnt) in ep_by_file {
+        if let Some(mod_id) = resolve_file_to_mod(fp_low)
+            && let Some(b) = buckets.get_mut(&mod_id.to_ascii_lowercase())
+        {
+            b.entry_point_count += *cnt;
+        }
+    }
+    for ep in ep_nodes {
+        let mut applied = false;
+        if !ep.file_path.is_empty()
+            && let Some(mod_id) = resolve_file_to_mod(&ep.file_path)
+            && let Some(b) = buckets.get_mut(&mod_id.to_ascii_lowercase())
+        {
+            if b.entry_point_count == 0 {
+                b.entry_point_count = 1;
+            }
+            applied = true;
+        }
+        if !applied {
+            for tf in &ep.target_files {
+                if let Some(mod_id) = resolve_file_to_mod(tf)
+                    && let Some(b) = buckets.get_mut(&mod_id.to_ascii_lowercase())
+                    && b.entry_point_count == 0
+                {
+                    b.entry_point_count = 1;
+                }
+            }
+        }
+    }
+
+    // Lift symbol edges between modules
+    let mut edge_order: Vec<(String, String)> = Vec::new();
+    let mut edge_map: HashMap<(String, String), PmEdge> = HashMap::new();
+    let mut fan_in_sets: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut fan_out_sets: HashMap<String, HashSet<String>> = HashMap::new();
+
+    for se in symbol_edges {
+        let Some(src_mod) = resolve_file_to_mod(&se.from_file) else {
+            continue;
+        };
+        let Some(dst_mod) = resolve_file_to_mod(&se.to_file) else {
+            continue;
+        };
+        let src_low = src_mod.to_ascii_lowercase();
+        let dst_low = dst_mod.to_ascii_lowercase();
+        if src_low == dst_low {
+            continue;
+        }
+        fan_out_sets
+            .entry(src_low.clone())
+            .or_default()
+            .insert(dst_low.clone());
+        fan_in_sets
+            .entry(dst_low.clone())
+            .or_default()
+            .insert(src_low.clone());
+
+        let key = (src_low, dst_low);
+        let edge = edge_map.entry(key.clone()).or_insert_with(|| {
+            edge_order.push(key);
+            PmEdge::new(src_mod.clone(), dst_mod.clone(), false)
+        });
+        edge.accumulate(&se.kind, &se.from_file, Some(&se.to_file));
+        if edge.samples.len() < 5 {
+            edge.samples.push(PmSample {
+                from_sym: se.from_symbol.clone(),
+                to_sym: se.to_symbol.clone(),
+                file: se.from_file.clone(),
+                line: se.from_line,
+                kind: se.kind.clone(),
+            });
+        }
+    }
+
+    // Lift resource links
+    let mut res_order: Vec<String> = Vec::new();
+    let mut res_map: HashMap<String, PmResource> = HashMap::new();
+    for rl in resource_links {
+        let Some(src_mod) = resolve_file_to_mod(&rl.file) else {
+            continue;
+        };
+        let res_low = rl.resource_id.to_ascii_lowercase();
+        if !res_map.contains_key(&res_low) {
+            res_order.push(res_low.clone());
+            res_map.insert(
+                res_low.clone(),
+                PmResource {
+                    id: rl.resource_id.clone(),
+                    kind: rl.resource_kind.clone(),
+                    name: rl.resource_name.clone(),
+                    tier: 4,
+                },
+            );
+        }
+        let src_low = src_mod.to_ascii_lowercase();
+        if let Some(b) = buckets.get_mut(&src_low) {
+            b.resource_links_count += 1;
+            if matches!(
+                rl.resource_kind.as_str(),
+                "Database" | "Table" | "Procedure" | "Cache" | "Topic"
+            ) {
+                b.touches_data_res = true;
+                b.data_file_set
+                    .insert(rl.file.replace('\\', "/").to_ascii_lowercase());
+            }
+        }
+        let key = (src_low, res_low);
+        let edge = edge_map.entry(key.clone()).or_insert_with(|| {
+            edge_order.push(key);
+            PmEdge::new(src_mod.clone(), rl.resource_id.clone(), true)
+        });
+        edge.accumulate(&rl.kind, &rl.file, None);
+    }
+
+    // Classify modules into architectural tiers (1=Entry, 2=Core, 3=Data, 4=Foundation)
+    let mut modules: Vec<PmModule> = Vec::with_capacity(buckets_order.len());
+    for low_id in &buckets_order {
+        let Some(b) = buckets.remove(low_id) else {
+            continue;
+        };
+        let fan_in = fan_in_sets.get(low_id).map_or(0, HashSet::len);
+        let fan_out = fan_out_sets.get(low_id).map_or(0, HashSet::len);
+        let instability = if fan_in + fan_out == 0 {
+            0.0
+        } else {
+            fan_out as f64 / (fan_in + fan_out) as f64
+        };
+
+        let nm_low = b.name.to_ascii_lowercase();
+        let path_data = nm_low.contains("repo")
+            || nm_low.contains("data")
+            || nm_low.contains("db")
+            || nm_low.contains("persist")
+            || nm_low.contains("storage")
+            || nm_low == "dal"
+            || nm_low == "dao"
+            || nm_low.contains("migration")
+            || nm_low.contains("prisma");
+        let touches_data = b.touches_data_res || path_data;
+        let data_file_count = if !b.data_file_set.is_empty() {
+            b.data_file_set.len()
+        } else if path_data {
+            b.files.len()
+        } else {
+            0
+        };
+
+        let is_entry_name = matches!(
+            nm_low.as_str(),
+            "controllers" | "endpoints" | "routes" | "api" | "handlers" | "pages" | "views"
+        );
+        let is_foundation_name = matches!(
+            nm_low.as_str(),
+            "models"
+                | "entities"
+                | "dto"
+                | "dtos"
+                | "contracts"
+                | "types"
+                | "interfaces"
+                | "shared"
+                | "common"
+                | "utils"
+                | "helpers"
+                | "exceptions"
+                | "errors"
+                | "constants"
+                | "config"
+        );
+
+        let (tier, tier_reason) = if b.entry_point_count > 0
+            || is_entry_name
+            || (fan_in == 0 && fan_out > 0 && !touches_data && !is_foundation_name)
+        {
+            (
+                1,
+                if b.entry_point_count > 0 {
+                    format!(
+                        "Contains {} entry point(s) / HTTP handler(s)",
+                        b.entry_point_count
+                    )
+                } else {
+                    "Top-level entry/controller module (fan-in 0)".to_owned()
+                },
+            )
+        } else if touches_data
+            || matches!(
+                nm_low.as_str(),
+                "infrastructure" | "infra" | "adapters" | "clients" | "gateways" | "messaging"
+            )
+        {
+            (
+                3,
+                if b.touches_data_res {
+                    format!(
+                        "Links to external/data resources ({} link(s))",
+                        b.resource_links_count
+                    )
+                } else {
+                    "Data access / persistence / infrastructure module".to_owned()
+                },
+            )
+        } else if (fan_in > 0 && fan_out == 0)
+            || is_foundation_name
+            || (fan_in == 0 && fan_out == 0 && b.entry_point_count == 0)
+        {
+            (
+                4,
+                if fan_in > 0 && fan_out == 0 {
+                    format!("Foundation leaf depended on by {fan_in} module(s)")
+                } else {
+                    "Shared model / utility / foundation module".to_owned()
+                },
+            )
+        } else {
+            (2, "Core business / domain orchestration module".to_owned())
+        };
+
+        modules.push(PmModule {
+            id: b.id,
+            name: b.name,
+            path: b.path,
+            node_kind_override: b.node_kind_override,
+            pm_type: b.pm_type,
+            sub_kind: None,
+            entry_sub_kind: None,
+            start_line: None,
+            bfs_depth: None,
+            methods: Vec::new(),
+            implemented_interfaces: Vec::new(),
+            is_root_files: b.is_root_files,
+            is_merged: false,
+            is_sub_project: b.is_sub_project,
+            sub_project_id: b.sub_project_id,
+            sub_project_kind: b.sub_project_kind,
+            files: b.files,
+            line_count: b.line_count,
+            entry_point_count: b.entry_point_count,
+            fan_in,
+            fan_out,
+            instability,
+            touches_data,
+            data_file_count,
+            tier,
+            tier_reason,
+            cycle_group: None,
+        });
+    }
+
+    modules.sort_by(|a, b| a.tier.cmp(&b.tier).then_with(|| a.name.cmp(&b.name)));
+    let mut resources: Vec<PmResource> = res_order
+        .into_iter()
+        .filter_map(|k| res_map.remove(&k))
+        .collect();
+    resources.sort_by(|a, b| a.name.cmp(&b.name));
+    let edges: Vec<PmEdge> = edge_order
+        .into_iter()
+        .filter_map(|k| edge_map.remove(&k))
+        .collect();
+
+    let mut res = PmResult {
         project_id: sel.id.clone(),
         project_name: sel.name.clone(),
         project_path: sel.path.clone(),
-        source_root: sel.path.replace('\\', "/").trim_end_matches('/').to_owned(),
-        granularity: "module",
-        modules: Vec::new(),
-        resources: Vec::new(),
-        edges: Vec::new(),
+        source_root,
+        granularity,
+        modules,
+        resources,
+        edges,
         cycles: Vec::new(),
         test_files_excluded: test_excluded,
-    }
+    };
+    detect_cycles(&mut res);
+    res
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2920,6 +3451,7 @@ fn assign_bfs_depths(
                     .unwrap_or(0);
                 ia.cmp(&ib)
                     .then_with(|| b.external_callers_count.cmp(&a.external_callers_count))
+                    .then_with(|| a.name.cmp(&b.name))
             });
             ext_any.truncate((behavioral.len() / 3).max(1));
             ext_roots = ext_any;
@@ -2936,12 +3468,14 @@ fn assign_bfs_depths(
         }
         if ext_roots.is_empty() {
             let mut top: Vec<&ClassCandidate> = behavioral.iter().collect();
-            top.sort_by_key(|c| {
-                std::cmp::Reverse(
-                    class_adj
-                        .get(&c.id.to_ascii_lowercase())
-                        .map_or(0, Vec::len),
-                )
+            top.sort_by(|a, b| {
+                let oa = class_adj
+                    .get(&a.id.to_ascii_lowercase())
+                    .map_or(0, Vec::len);
+                let ob = class_adj
+                    .get(&b.id.to_ascii_lowercase())
+                    .map_or(0, Vec::len);
+                ob.cmp(&oa).then_with(|| a.name.cmp(&b.name))
             });
             top.truncate(4usize.min(behavioral.len()).max(1));
             ext_roots = top;

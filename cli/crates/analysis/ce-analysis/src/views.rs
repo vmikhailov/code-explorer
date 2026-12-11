@@ -226,9 +226,8 @@ impl<'a> AnalysisService<'a> {
             DiagramType::DataLineage => self.export_lineage_mermaid(project_filter),
             DiagramType::ErSchema => self.export_er_mermaid(),
             DiagramType::CqrsPipeline => self.export_cqrs_mermaid(),
-            DiagramType::BoundedContexts | DiagramType::DomainServices => {
-                self.export_clusters_mermaid(include_libraries)
-            }
+            DiagramType::BoundedContexts => self.export_clusters_mermaid(include_libraries),
+            DiagramType::DomainServices => self.export_domain_mermaid(include_libraries),
             DiagramType::Architecture => match format {
                 DiagramFormat::Mermaid => {
                     self.export_architecture_mermaid(project_filter, include_libraries)
@@ -685,7 +684,12 @@ impl<'a> AnalysisService<'a> {
              RETURN e.id, e.name, t.id, t.name LIMIT 1500",
             &BTreeMap::new(),
         )?;
-        for row in &orm_res.rows {
+        let impl_res = self.store.execute_cypher(
+            "MATCH (t:Table)-[:IMPLEMENTED_BY]->(e:Type) \
+             RETURN e.id, e.name, t.id, t.name LIMIT 1500",
+            &BTreeMap::new(),
+        )?;
+        for row in orm_res.rows.iter().chain(impl_res.rows.iter()) {
             let eid = row_str(row, 0);
             let ename = row_str(row, 1);
             let tid = row_str(row, 2);
@@ -757,15 +761,124 @@ impl<'a> AnalysisService<'a> {
 
     fn export_er_mermaid(&self) -> Result<String> {
         let mut sb = String::from("erDiagram\n");
-        let fk_res = self.store.execute_cypher(
-            "MATCH (a:Table)-[r:REFERENCES]->(b:Table) RETURN a.name, b.name, coalesce(r.operation, 'fk') LIMIT 300",
+        let mut columns_by_table: BTreeMap<String, Vec<ErColumn>> = BTreeMap::new();
+
+        // 1. Explicit `t.columns` metadata on `Table` nodes (if populated).
+        let tbl_res = self.store.execute_cypher(
+            "MATCH (t:Table) RETURN t.name, t.columns LIMIT 300",
             &BTreeMap::new(),
         )?;
+        for row in &tbl_res.rows {
+            let tname = row_str(row, 0);
+            if tname.is_empty() {
+                continue;
+            }
+            let tid = sanitize_id(tname);
+            if let Some(Value::Array(arr)) = row.get(1) {
+                let entry = columns_by_table.entry(tid).or_default();
+                for item in arr {
+                    if let Some(col) = parse_er_column_json(item)
+                        && !entry.iter().any(|c| c.name == col.name)
+                    {
+                        entry.push(col);
+                    }
+                }
+            }
+        }
+
+        // 2. ORM entity fallback: derive columns from `(Type)-[:PERSISTED_IN]->(Table)` /
+        //    `(Table)-[:IMPLEMENTED_BY]->(Type)` and `(Type)-[:HAS_MEMBER]->(Member)`.
+        let mut entity_rows = Vec::new();
+        let persisted_res = self.store.execute_cypher(
+            "MATCH (e:Type)-[:PERSISTED_IN]->(t:Table) \
+             OPTIONAL MATCH (e)-[:HAS_MEMBER]->(m:Member) \
+             RETURN t.name, e.name, m.name, coalesce(m.data_type, ''), m.attributes LIMIT 2000",
+            &BTreeMap::new(),
+        )?;
+        entity_rows.extend(persisted_res.rows);
+        let impl_res = self.store.execute_cypher(
+            "MATCH (t:Table)-[:IMPLEMENTED_BY]->(e:Type) \
+             OPTIONAL MATCH (e)-[:HAS_MEMBER]->(m:Member) \
+             RETURN t.name, e.name, m.name, coalesce(m.data_type, ''), m.attributes LIMIT 2000",
+            &BTreeMap::new(),
+        )?;
+        entity_rows.extend(impl_res.rows);
+
+        let entity_names: BTreeSet<String> = entity_rows
+            .iter()
+            .filter_map(|r| {
+                let en = row_str(r, 1).trim();
+                (!en.is_empty()).then(|| en.to_ascii_lowercase())
+            })
+            .collect();
+
+        for row in &entity_rows {
+            let tname = row_str(row, 0);
+            let ename = row_str(row, 1);
+            let mname = row_str(row, 2);
+            if tname.is_empty() || mname.is_empty() {
+                continue;
+            }
+            let raw_ty = row_str(row, 3);
+            if is_entity_navigation_type(raw_ty, &entity_names) {
+                continue;
+            }
+            let attrs = extract_string_array(row.get(4));
+            let is_pk = is_pk_member(mname, ename, &attrs);
+            let is_fk = !is_pk && is_fk_member(mname, &attrs);
+            let tid = sanitize_id(tname);
+            let entry = columns_by_table.entry(tid).or_default();
+            let col_name = sanitize_id(mname);
+            if !entry.iter().any(|c| c.name == col_name) {
+                entry.push(ErColumn {
+                    data_type: sanitize_er_type(raw_ty),
+                    name: col_name,
+                    is_pk,
+                    is_fk,
+                });
+            }
+        }
+
+        for (table_id, cols) in &columns_by_table {
+            if cols.is_empty() {
+                continue;
+            }
+            let _ = writeln!(sb, "  {table_id} {{");
+            for col in cols {
+                let tag = match (col.is_pk, col.is_fk) {
+                    (true, true) => " PK,FK",
+                    (true, false) => " PK",
+                    (false, true) => " FK",
+                    (false, false) => "",
+                };
+                let _ = writeln!(sb, "    {} {}{}", col.data_type, col.name, tag);
+            }
+            sb.push_str("  }\n");
+        }
+
+        // 3. Foreign-key `REFERENCES` relationships.
+        let fk_res = self.store.execute_cypher(
+            "MATCH (a:Table)-[r:REFERENCES]->(b:Table) \
+             RETURN a.name, b.name, coalesce(r.operation, 'references') LIMIT 300",
+            &BTreeMap::new(),
+        )?;
+        let mut fk_lines = BTreeSet::new();
         for row in &fk_res.rows {
             let a = sanitize_id(row_str_or(row, 0, "T1"));
             let b = sanitize_id(row_str_or(row, 1, "T2"));
-            let op = row_str_or(row, 2, "fk");
-            let _ = writeln!(sb, "  {b} ||--o{{ {a} : \"{op}\"");
+            let op = row_str_or(row, 2, "references");
+            let label = if op
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                op.to_owned()
+            } else {
+                format!("\"{}\"", escape_mermaid(op))
+            };
+            fk_lines.insert(format!("{b} ||--o{{ {a} : {label}"));
+        }
+        for line in fk_lines {
+            let _ = writeln!(sb, "  {line}");
         }
         Ok(sb)
     }
@@ -897,6 +1010,65 @@ impl<'a> AnalysisService<'a> {
             sb.push_str("  end\n");
         }
         append_cluster_mermaid_edges(&mut sb, &report.boundary_edges, &known);
+        Ok(sb)
+    }
+
+    fn export_domain_mermaid(&self, include_libraries: bool) -> Result<String> {
+        let base = self.architecture_map(None)?;
+        let projs: Vec<&ProjectArchitectureEntry> = base
+            .projects
+            .iter()
+            .filter(|p| include_libraries || !is_library_layer_or_path(p))
+            .collect();
+        let mut sb = String::from("flowchart TD\n");
+        let mut known_ids = BTreeSet::new();
+        let services: Vec<&ProjectArchitectureEntry> = projs
+            .iter()
+            .copied()
+            .filter(|p| !is_library_layer_or_path(p))
+            .collect();
+        let libs: Vec<&ProjectArchitectureEntry> = projs
+            .iter()
+            .copied()
+            .filter(|p| is_library_layer_or_path(p))
+            .collect();
+        if !services.is_empty() {
+            sb.push_str("  subgraph Services [\"Core Services\"]\n");
+            for p in &services {
+                let id = prefixed_id("proj_", &p.name);
+                known_ids.insert(id.clone());
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(&p.name));
+            }
+            sb.push_str("  end\n");
+        }
+        if !base.databases.is_empty() {
+            sb.push_str("  subgraph Databases [\"Databases\"]\n");
+            for db in &base.databases {
+                let id = prefixed_id("db_", db);
+                known_ids.insert(id.clone());
+                let _ = writeln!(sb, "    {id}[(\"{}\")]", escape_mermaid(db));
+            }
+            sb.push_str("  end\n");
+        }
+        if !base.external_services.is_empty() {
+            sb.push_str("  subgraph External [\"External Systems\"]\n");
+            for ext in &base.external_services {
+                let id = prefixed_id("ext_", ext);
+                known_ids.insert(id.clone());
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(ext));
+            }
+            sb.push_str("  end\n");
+        }
+        if include_libraries && !libs.is_empty() {
+            sb.push_str("  subgraph Libraries [\"Shared Libraries\"]\n");
+            for p in &libs {
+                let id = prefixed_id("proj_", &p.name);
+                known_ids.insert(id.clone());
+                let _ = writeln!(sb, "    {id}[\"{}\"]", escape_mermaid(&p.name));
+            }
+            sb.push_str("  end\n");
+        }
+        append_mermaid_edges(&mut sb, &known_ids, &projs);
         Ok(sb)
     }
 }
@@ -1082,9 +1254,29 @@ fn append_mermaid_nodes(
     projs: &[&ProjectArchitectureEntry],
     base: &ArchitectureMapReport,
 ) {
-    if !projs.is_empty() {
+    let services: Vec<&ProjectArchitectureEntry> = projs
+        .iter()
+        .copied()
+        .filter(|p| !is_library_layer_or_path(p))
+        .collect();
+    let libs: Vec<&ProjectArchitectureEntry> = projs
+        .iter()
+        .copied()
+        .filter(|p| is_library_layer_or_path(p))
+        .collect();
+
+    if !services.is_empty() {
         sb.push_str("  subgraph Projects [\"Applications & Services\"]\n");
-        for p in projs {
+        for p in services {
+            let id = prefixed_id("proj_", &p.name);
+            known_ids.insert(id.clone());
+            let _ = writeln!(sb, "    {id}[\"{} ({})\"]", p.name, p.language);
+        }
+        sb.push_str("  end\n");
+    }
+    if !libs.is_empty() {
+        sb.push_str("  subgraph Libraries [Shared Libraries & SDKs]\n");
+        for p in libs {
             let id = prefixed_id("proj_", &p.name);
             known_ids.insert(id.clone());
             let _ = writeln!(sb, "    {id}[\"{} ({})\"]", p.name, p.language);
@@ -1157,10 +1349,15 @@ fn append_c4_containers(
     for p in projs {
         let id = prefixed_id("proj_", &p.name);
         known_ids.insert(id.clone());
+        let desc = if is_library_layer_or_path(p) {
+            "Shared Library"
+        } else {
+            p.layer.as_str()
+        };
         let _ = writeln!(
             sb,
             "  Container({id}, \"{}\", \"{}\", \"{}\")",
-            p.name, p.language, p.layer
+            p.name, p.language, desc
         );
     }
     for db in &base.databases {
@@ -1291,7 +1488,8 @@ fn prefixed_id(prefix: &str, raw: &str) -> String {
 }
 
 fn is_library_layer_or_path(p: &ProjectArchitectureEntry) -> bool {
-    p.layer == ce_ontology::ProjectLayer::CoreDomain.label()
+    p.is_library
+        || p.layer == ce_ontology::ProjectLayer::CoreDomain.label()
         || p.path.starts_with("libs/")
         || p.path.starts_with("packages/")
         || p.name.to_ascii_lowercase().ends_with(".common")
@@ -1303,4 +1501,168 @@ fn sanitize_id(raw: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     if s.is_empty() { "node".to_owned() } else { s }
+}
+
+struct ErColumn {
+    data_type: String,
+    name: String,
+    is_pk: bool,
+    is_fk: bool,
+}
+
+fn parse_er_column_json(val: &Value) -> Option<ErColumn> {
+    let obj = val.as_object()?;
+    let raw_name = obj.get("name").and_then(Value::as_str)?.trim();
+    if raw_name.is_empty() {
+        return None;
+    }
+    let raw_ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    let is_pk = obj.get("is_pk").and_then(Value::as_bool).unwrap_or(false);
+    let is_fk = obj.get("is_fk").and_then(Value::as_bool).unwrap_or(false);
+    Some(ErColumn {
+        data_type: sanitize_er_type(raw_ty),
+        name: sanitize_id(raw_name),
+        is_pk,
+        is_fk,
+    })
+}
+
+fn sanitize_er_type(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('?').trim();
+    if trimmed.is_empty() {
+        return "string".to_owned();
+    }
+    let base = trimmed
+        .split('<')
+        .next()
+        .unwrap_or(trimmed)
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed_clean = cleaned.trim_matches('_');
+    if trimmed_clean.is_empty() {
+        "string".to_owned()
+    } else {
+        trimmed_clean.to_owned()
+    }
+}
+
+fn extract_string_array(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_entity_navigation_type(raw_ty: &str, entity_names: &BTreeSet<String>) -> bool {
+    if raw_ty.trim().is_empty() || entity_names.is_empty() {
+        return false;
+    }
+    let stripped = raw_ty.trim().trim_end_matches('?').trim_end_matches("[]").trim();
+    let candidate = if let Some((_, inner)) = stripped.split_once('<') {
+        inner.trim_end_matches('>').trim()
+    } else {
+        stripped
+    };
+    let simple = candidate
+        .trim_end_matches('?')
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(candidate)
+        .trim();
+    !simple.is_empty() && entity_names.contains(&simple.to_ascii_lowercase())
+}
+
+fn is_pk_member(member_name: &str, entity_name: &str, attrs: &[String]) -> bool {
+    if member_name.eq_ignore_ascii_case("id")
+        || (!entity_name.is_empty()
+            && member_name.eq_ignore_ascii_case(&format!("{entity_name}id")))
+    {
+        return true;
+    }
+    attrs.iter().any(|a| {
+        let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
+        matches!(
+            short.to_ascii_lowercase().as_str(),
+            "key" | "keyattribute" | "primarykey" | "primarygeneratedcolumn" | "primarycolumn" | "id"
+        )
+    })
+}
+
+fn is_fk_member(member_name: &str, attrs: &[String]) -> bool {
+    if attrs.iter().any(|a| {
+        let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
+        matches!(
+            short.to_ascii_lowercase().as_str(),
+            "foreignkey" | "foreignkeyattribute" | "joincolumn"
+        )
+    }) {
+        return true;
+    }
+    member_name.len() > 2 && (member_name.ends_with("Id") || member_name.ends_with("_id"))
+}
+
+#[cfg(test)]
+mod er_tests {
+    use super::*;
+    use ce_ontology::{NodeKind, RelationshipKind};
+    use ce_storage::GraphStore;
+
+    #[test]
+    fn export_er_mermaid_emits_orm_entity_columns_and_unquoted_references() {
+        let store = GraphStore::open_in_memory().expect("in-memory store");
+        let typ = NodeKind::Type.id();
+        let mem = NodeKind::Member.id();
+        let tbl = NodeKind::Table.id();
+        let persisted_in = RelationshipKind::PersistedIn.id();
+        let has_member = RelationshipKind::HasMember.id();
+        let references = RelationshipKind::References.id();
+
+        store
+            .seed_test_sql(&format!(
+                "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
+                   (1, 't:cust', {typ}, 'Customer', 'Models.cs', 'Models.cs', jsonb('{{}}')),
+                   (2, 't:ord', {typ}, 'Order', 'Models.cs', 'Models.cs', jsonb('{{}}')),
+                   (3, 'tbl:cust', {tbl}, 'customers', 'Models.cs', 'Models.cs', jsonb('{{}}')),
+                   (4, 'tbl:ord', {tbl}, 'orders', 'Models.cs', 'Models.cs', jsonb('{{}}')),
+                   (5, 'm:c:id', {mem}, 'Id', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"int\",\"attributes\":[\"Key\"]}}')),
+                   (6, 'm:c:email', {mem}, 'Email', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"string\",\"attributes\":[\"Required\"]}}')),
+                   (7, 'm:o:id', {mem}, 'Id', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"int\",\"attributes\":[\"Key\"]}}')),
+                   (8, 'm:o:cid', {mem}, 'CustomerId', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"int\"}}')),
+                   (9, 'm:o:cust', {mem}, 'Customer', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"Customer?\"}}')),
+                   (10, 'm:o:tot', {mem}, 'Total', 'Models.cs', 'Models.cs', jsonb('{{\"data_type\":\"decimal\"}}'));
+                 INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+                   (1, 3, {persisted_in}, jsonb('{{}}')),
+                   (2, 4, {persisted_in}, jsonb('{{}}')),
+                   (1, 5, {has_member}, jsonb('{{}}')),
+                   (1, 6, {has_member}, jsonb('{{}}')),
+                   (2, 7, {has_member}, jsonb('{{}}')),
+                   (2, 8, {has_member}, jsonb('{{}}')),
+                   (2, 9, {has_member}, jsonb('{{}}')),
+                   (2, 10, {has_member}, jsonb('{{}}')),
+                   (4, 3, {references}, jsonb('{{\"operation\":\"references\"}}'));"
+            ))
+            .expect("seed er store");
+
+        let er = AnalysisService::new(&store)
+            .export_diagram(DiagramFormat::Mermaid, DiagramType::ErSchema, None, true)
+            .expect("export erDiagram");
+
+        assert!(er.starts_with("erDiagram"), "got:\n{er}");
+        assert!(er.contains("customers ||--o{ orders : references"), "got:\n{er}");
+        assert!(er.contains("int Id PK"), "got:\n{er}");
+        assert!(er.contains("int CustomerId FK"), "got:\n{er}");
+        assert!(er.contains("string Email"), "got:\n{er}");
+        assert!(er.contains("decimal Total"), "got:\n{er}");
+        assert!(!er.contains("Customer?"), "navigation prop leaked:\n{er}");
+    }
 }

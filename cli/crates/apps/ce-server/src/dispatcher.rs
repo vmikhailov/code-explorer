@@ -3,7 +3,9 @@
 use crate::handlers_extended;
 use crate::protocol::CallToolResult;
 use crate::server::ToolDispatcher;
-use crate::workspace::{WorkspacePaths, resolve_workspace};
+use crate::workspace::{
+    WorkspacePaths, convert_file_uri_to_path, find_workspace_in_dir, resolve_workspace,
+};
 use ce_analysis::{AnalysisService, DependencyScope, OutputFormat, format_report};
 use ce_blueprint::{
     ExtractOptions, RearchitectSpec, blueprint_status, dump_blueprint_structure, extract_blueprint,
@@ -21,9 +23,9 @@ use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// Production MCP tool dispatcher for CodeExplorer.
 #[derive(Clone)]
@@ -31,6 +33,8 @@ pub struct CodeExplorerDispatcher {
     default_workspace: Option<PathBuf>,
     default_db: Option<PathBuf>,
     registry: Arc<ParserRegistry>,
+    client_roots: Arc<RwLock<Vec<String>>>,
+    sticky_workspace: Arc<RwLock<Option<PathBuf>>>,
 }
 
 impl Default for CodeExplorerDispatcher {
@@ -39,8 +43,30 @@ impl Default for CodeExplorerDispatcher {
             default_workspace: None,
             default_db: None,
             registry: Arc::new(ParserRegistry::new()),
+            client_roots: Arc::new(RwLock::new(Vec::new())),
+            sticky_workspace: Arc::new(RwLock::new(None)),
         }
     }
+}
+
+macro_rules! require_store {
+    ($self:expr, $args:expr) => {
+        match $self.open_store_or_standby($args) {
+            Ok(Some(v)) => v,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err_res) => return err_res,
+        }
+    };
+}
+
+macro_rules! require_paths {
+    ($self:expr, $args:expr) => {
+        match $self.resolve_or_standby($args) {
+            Ok(Some(p)) => p,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err_res) => return err_res,
+        }
+    };
 }
 
 impl CodeExplorerDispatcher {
@@ -53,25 +79,162 @@ impl CodeExplorerDispatcher {
             default_workspace,
             default_db,
             registry,
+            client_roots: Arc::new(RwLock::new(Vec::new())),
+            sticky_workspace: Arc::new(RwLock::new(None)),
         }
     }
 
-    fn resolve(&self, args: &Value) -> Result<WorkspacePaths, String> {
-        let explicit_ws = str_arg(args, "workspacePath").map(PathBuf::from);
-        let ws = explicit_ws.as_deref().or(self.default_workspace.as_deref());
-        let db = if explicit_ws.is_some() {
-            None
-        } else {
-            self.default_db.as_deref()
-        };
-        resolve_workspace(db, ws)
+    /// Updates MCP client root URIs (e.g. from `initialize` or `roots/list`).
+    pub fn set_client_roots(&self, roots: Vec<String>) {
+        if let Ok(mut guard) = self.client_roots.write() {
+            *guard = roots;
+        }
     }
 
-    fn open_store(&self, args: &Value) -> Result<(WorkspacePaths, GraphStore), String> {
-        let paths = self.resolve(args)?;
+    fn resolve_or_standby(&self, args: &Value) -> Result<Option<WorkspacePaths>, CallToolResult> {
+        if let Some(ws_raw) = str_arg(args, "workspacePath") {
+            if ws_raw.contains("${") {
+                return Err(CallToolResult::error(format!(
+                    "Unexpanded placeholder '{ws_raw}' cannot be used as 'workspacePath'."
+                )));
+            }
+            let ws_path = PathBuf::from(ws_raw);
+            let resolved = if self.default_workspace.is_none() && self.default_db.is_none() {
+                find_workspace_in_dir(&ws_path).ok_or_else(|| {
+                    format!("No indexed CodeExplorer workspace found at '{ws_raw}'.")
+                })
+            } else {
+                resolve_workspace(None, Some(&ws_path))
+            };
+            return match resolved {
+                Ok(paths) => {
+                    if let Ok(mut guard) = self.sticky_workspace.write() {
+                        *guard = Some(paths.root.clone());
+                    }
+                    Ok(Some(paths))
+                }
+                Err(msg) => Err(CallToolResult::error(msg)),
+            };
+        }
+
+        if self.default_workspace.is_some() || self.default_db.is_some() {
+            return resolve_workspace(self.default_db.as_deref(), self.default_workspace.as_deref())
+                .map(Some)
+                .map_err(CallToolResult::error);
+        }
+
+        // Standby mode: check live MCP client roots first.
+        let roots_snapshot = self
+            .client_roots
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if !roots_snapshot.is_empty() {
+            let mut indexed: Vec<WorkspacePaths> = Vec::new();
+            let mut seen_roots: HashSet<String> = HashSet::new();
+            for raw_uri in &roots_snapshot {
+                let Some(local) = convert_file_uri_to_path(raw_uri) else {
+                    continue;
+                };
+                if !local.is_dir() {
+                    continue;
+                }
+                if let Some(ws) = find_workspace_in_dir(&local) {
+                    let norm = std::fs::canonicalize(&ws.root)
+                        .unwrap_or_else(|_| ws.root.clone())
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    if seen_roots.insert(norm) {
+                        indexed.push(ws);
+                    }
+                }
+            }
+            if indexed.len() == 1 {
+                return Ok(indexed.into_iter().next());
+            }
+            if indexed.len() > 1 {
+                let names: Vec<String> = indexed
+                    .iter()
+                    .map(|w| w.root.display().to_string())
+                    .collect();
+                return Err(CallToolResult::error(format!(
+                    "Multiple indexed CodeExplorer workspaces are open in client roots ({}). Specify 'workspacePath' on the tool call to select one.",
+                    names.join(", ")
+                )));
+            }
+        }
+
+        // Fall back to sticky workspace bound earlier in this session.
+        let sticky_opt = self
+            .sticky_workspace
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(sticky) = sticky_opt
+            && sticky.is_dir()
+            && let Some(ws) = find_workspace_in_dir(&sticky)
+        {
+            return Ok(Some(ws));
+        }
+
+        Ok(None)
+    }
+
+    fn open_store_or_standby(
+        &self,
+        args: &Value,
+    ) -> Result<Option<(WorkspacePaths, GraphStore)>, CallToolResult> {
+        let Some(paths) = self.resolve_or_standby(args)? else {
+            return Ok(None);
+        };
         let store = GraphStore::open_read_only(&paths.db_path)
-            .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
-        Ok((paths, store))
+            .map_err(|e| CallToolResult::error(format!("Failed to open {}: {e}", paths.db_path.display())))?;
+        Ok(Some((paths, store)))
+    }
+
+    fn resolve_scan_root(&self, args: &Value) -> Result<Option<PathBuf>, CallToolResult> {
+        if let Some(ws_raw) = str_arg(args, "workspacePath") {
+            if ws_raw.contains("${") {
+                return Err(CallToolResult::error(format!(
+                    "Unexpanded placeholder '{ws_raw}' cannot be used as 'workspacePath'."
+                )));
+            }
+            return Ok(Some(PathBuf::from(ws_raw)));
+        }
+        if let Some(ref ws) = self.default_workspace {
+            return Ok(Some(ws.clone()));
+        }
+        let roots_snapshot = self
+            .client_roots
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let valid_roots: Vec<PathBuf> = roots_snapshot
+            .iter()
+            .filter_map(|raw_uri| convert_file_uri_to_path(raw_uri))
+            .filter(|p| p.is_dir())
+            .collect();
+        if valid_roots.len() == 1 {
+            return Ok(valid_roots.into_iter().next());
+        }
+        if valid_roots.len() > 1 {
+            let names: Vec<String> = valid_roots.iter().map(|p| p.display().to_string()).collect();
+            return Err(CallToolResult::error(format!(
+                "Multiple client roots are open ({}). Specify 'workspacePath' to choose which workspace to scan.",
+                names.join(", ")
+            )));
+        }
+        let sticky_opt = self
+            .sticky_workspace
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        if let Some(sticky) = sticky_opt
+            && sticky.is_dir()
+        {
+            return Ok(Some(sticky));
+        }
+        Ok(None)
     }
 
     fn handle_get_architecture_map(&self, args: &Value) -> CallToolResult {
@@ -86,10 +249,7 @@ impl CodeExplorerDispatcher {
         let view_kind = resolve_architecture_view_kind(norm_view.as_deref());
         let include_libraries = bool_arg(args, "includeLibraries", false);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         if let Some(diag_fmt) = DiagramFormat::from_opt(raw_format) {
@@ -160,10 +320,7 @@ impl CodeExplorerDispatcher {
         let scope = DependencyScope::parse(str_arg(args, "type").unwrap_or("all"));
         let limit = usize_arg(args, "limit", 50, 1, 500);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.project_dependencies(project_filter, scope, limit) {
@@ -181,10 +338,7 @@ impl CodeExplorerDispatcher {
         let mode = str_arg(args, "matchMode").or_else(|| str_arg(args, "mode"));
         let limit = usize_arg(args, "limit", 50, 1, 500);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.find_symbol_with_mode(name, kind_filter, project_filter, mode, limit) {
@@ -202,10 +356,7 @@ impl CodeExplorerDispatcher {
         };
         let max_depth = usize_arg(args, "maxDepth", 5, 1, 10);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.call_chain(start, end, max_depth) {
@@ -225,10 +376,7 @@ impl CodeExplorerDispatcher {
         let include_tests = bool_arg(args, "includeTests", false);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.callers(&effective_target, include_tests, limit) {
@@ -244,10 +392,7 @@ impl CodeExplorerDispatcher {
         let max_depth = usize_arg(args, "maxDepth", 5, 1, 10);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.analyze_code_impact(symbol, max_depth, limit) {
@@ -261,10 +406,7 @@ impl CodeExplorerDispatcher {
             return CallToolResult::error("Missing 'tableName' argument.");
         };
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
         match svc.inspect_data_lineage(table_name) {
@@ -293,10 +435,7 @@ impl CodeExplorerDispatcher {
             symbols.push(sym);
         }
 
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
 
         // Static coverage mode when projectName / pathPrefix / coverageStatus is provided without change selectors.
         if owned_files.is_empty() && symbols.is_empty() {
@@ -339,10 +478,7 @@ impl CodeExplorerDispatcher {
 
         let status_only = bool_arg(args, "statusOnly", false);
 
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
 
         if status_only {
             let db_bytes = std::fs::metadata(&paths.db_path)
@@ -433,17 +569,11 @@ impl CodeExplorerDispatcher {
 
     fn handle_execute_cypher(&self, args: &Value) -> CallToolResult {
         if bool_arg(args, "listSaved", false) {
-            let paths = match self.resolve(args) {
-                Ok(p) => p,
-                Err(e) => return CallToolResult::error(e),
-            };
+            let paths = require_paths!(self, args);
             return handlers_extended::list_saved_queries(&paths);
         }
 
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
 
         let query_owned = if let Some(saved) = str_arg(args, "savedQuery") {
             match handlers_extended::load_saved_query(&paths, saved) {
@@ -465,28 +595,7 @@ impl CodeExplorerDispatcher {
         }
 
         match store.execute_cypher(&query_owned, &params) {
-            Ok(res) => {
-                if res.rows.len() <= 3 {
-                    let rows: Vec<Map<String, Value>> = res
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            let mut m = Map::with_capacity(res.columns.len());
-                            for (col, val) in res.columns.iter().zip(row.iter()) {
-                                m.insert(col.clone(), val.clone());
-                            }
-                            m
-                        })
-                        .collect();
-                    format_yaml(&rows)
-                } else {
-                    let payload = json!({
-                        "columns": res.columns,
-                        "rows": res.rows,
-                    });
-                    format_yaml(&payload)
-                }
-            }
+            Ok(res) => CallToolResult::text(crate::toon_yaml::serialize_cypher_result_yaml(&res)),
             Err(e) => CallToolResult::error(e.to_string()),
         }
     }
@@ -499,10 +608,7 @@ impl CodeExplorerDispatcher {
         let file_filter = str_arg(args, "fileFilter");
 
         if let Some(anomalies_mode) = str_arg(args, "anomalies") {
-            let (_, store) = match self.open_store(args) {
-                Ok(v) => v,
-                Err(e) => return CallToolResult::error(e),
-            };
+            let (_, store) = require_store!(self, args);
             return handlers_extended::check_structural_anomalies(
                 &store,
                 anomalies_mode,
@@ -519,10 +625,7 @@ impl CodeExplorerDispatcher {
         };
 
         if list_only {
-            let paths = match self.resolve(args) {
-                Ok(p) => p,
-                Err(e) => return CallToolResult::error(e),
-            };
+            let paths = require_paths!(self, args);
             let repo = FileGateRepository::new(&paths.root);
             return match repo.get_all_gates() {
                 Ok(gates) => {
@@ -558,10 +661,7 @@ impl CodeExplorerDispatcher {
             };
         }
 
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
 
         if let Some(id) = gate_id {
             let engine = GateExecutionEngine::new(&store, &paths.root);
@@ -592,14 +692,12 @@ impl CodeExplorerDispatcher {
     }
 
     fn handle_scan_workspace(&self, args: &Value) -> CallToolResult {
-        let root = str_arg(args, "workspacePath")
-            .map(PathBuf::from)
-            .or_else(|| self.default_workspace.clone())
-            .or_else(|| std::env::current_dir().ok());
-
-        let Some(mut root) = root else {
-            return CallToolResult::error("Could not determine workspace root directory.");
+        let base_root = match self.resolve_scan_root(args) {
+            Ok(Some(p)) => p,
+            Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+            Err(err) => return err,
         };
+        let mut root = base_root.clone();
 
         if let Some(sub) = str_arg(args, "path") {
             let sub_path = PathBuf::from(sub);
@@ -619,7 +717,12 @@ impl CodeExplorerDispatcher {
         let semantics = SemanticsRegistry::with_all_platforms();
         let indexer = IndexerV2::new(self.registry.as_ref(), &semantics);
         match indexer.scan(&opts) {
-            Ok(stats) => format_yaml(&stats),
+            Ok(stats) => {
+                if let Ok(mut guard) = self.sticky_workspace.write() {
+                    *guard = Some(base_root);
+                }
+                format_yaml(&stats)
+            }
             Err(e) => CallToolResult::error(format!("Scan failed: {e}")),
         }
     }
@@ -629,10 +732,7 @@ impl CodeExplorerDispatcher {
             return CallToolResult::error("Missing 'query' argument.");
         };
 
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
 
         let mut req = TaskContextRequest::new(query);
         req.workspace_root = Some(paths.root.clone());
@@ -656,10 +756,7 @@ impl CodeExplorerDispatcher {
         let Some(nodes_yaml) = str_arg(args, "nodes") else {
             return CallToolResult::error("Missing 'nodes' argument.");
         };
-        let paths = match self.resolve(args) {
-            Ok(p) => p,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let paths = require_paths!(self, args);
         handlers_extended::fetch_code_snippets(&paths, nodes_yaml)
     }
 
@@ -667,10 +764,7 @@ impl CodeExplorerDispatcher {
         let Some(file_path) = str_arg(args, "filePath") else {
             return CallToolResult::error("Missing 'filePath' argument.");
         };
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
         handlers_extended::get_file_outline(&store, &paths, file_path)
     }
 
@@ -681,10 +775,7 @@ impl CodeExplorerDispatcher {
         let direction = str_arg(args, "direction").unwrap_or("all");
         let entry_point = str_arg(args, "entryPoint");
         let max_depth = usize_arg(args, "maxDepth", 3, 1, 10);
-        let (_, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (_, store) = require_store!(self, args);
         handlers_extended::get_service_contracts(&store, service_name, direction, entry_point, max_depth)
     }
 
@@ -713,10 +804,7 @@ impl CodeExplorerDispatcher {
             .unwrap_or(0.15)
             .clamp(0.0, 1.0);
         let max_units = usize_arg(args, "maxUnits", 10, 1, 100);
-        let (paths, store) = match self.open_store(args) {
-            Ok(v) => v,
-            Err(e) => return CallToolResult::error(e),
-        };
+        let (paths, store) = require_store!(self, args);
         handlers_extended::get_workspace_clusters(
             &store,
             Some(&paths.root),
@@ -728,34 +816,39 @@ impl CodeExplorerDispatcher {
         )
     }
 
-    fn resolve_blueprint_file(&self, args: &Value) -> Result<PathBuf, String> {
+    fn resolve_blueprint_file(&self, args: &Value) -> Result<Option<PathBuf>, CallToolResult> {
         if let Some(bp_arg) = str_arg(args, "blueprintPath") {
             let p = PathBuf::from(bp_arg);
             if p.is_file() {
-                return Ok(p);
+                return Ok(Some(p));
             }
             let cand = ce_storage::resolve_ce_data_dir(&p).join("blueprint.yaml");
             if cand.is_file() {
-                return Ok(cand);
+                return Ok(Some(cand));
             }
-            return Err(format!("Blueprint file not found at '{}'", p.display()));
+            return Err(CallToolResult::error(format!(
+                "Blueprint file not found at '{}'",
+                p.display()
+            )));
         }
         if let Some(tgt) = str_arg(args, "targetWorkspacePath") {
             let cand =
                 ce_storage::resolve_ce_data_dir(std::path::Path::new(tgt)).join("blueprint.yaml");
             if cand.is_file() {
-                return Ok(cand);
+                return Ok(Some(cand));
             }
         }
-        let paths = self.resolve(args)?;
+        let Some(paths) = self.resolve_or_standby(args)? else {
+            return Ok(None);
+        };
         let cand = ce_storage::resolve_ce_data_dir(&paths.root).join("blueprint.yaml");
         if cand.is_file() {
-            Ok(cand)
+            Ok(Some(cand))
         } else {
-            Err(format!(
+            Err(CallToolResult::error(format!(
                 "No blueprint.yaml found at '{}'. Run action='extract' first.",
                 cand.display()
-            ))
+            )))
         }
     }
 
@@ -766,10 +859,7 @@ impl CodeExplorerDispatcher {
 
         match action {
             "extract" => {
-                let (paths, store) = match self.open_store(args) {
-                    Ok(v) => v,
-                    Err(e) => return CallToolResult::error(e),
-                };
+                let (paths, store) = require_store!(self, args);
                 let opts = ExtractOptions {
                     target_language: str_arg(args, "targetLanguage").map(str::to_owned),
                     ..ExtractOptions::default()
@@ -799,8 +889,9 @@ impl CodeExplorerDispatcher {
             }
             "rearchitect" => {
                 let bp_path = match self.resolve_blueprint_file(args) {
-                    Ok(p) => p,
-                    Err(e) => return CallToolResult::error(e),
+                    Ok(Some(p)) => p,
+                    Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+                    Err(e) => return e,
                 };
                 let mut bp = match load_blueprint_file(&bp_path) {
                     Ok(b) => b,
@@ -840,8 +931,9 @@ impl CodeExplorerDispatcher {
                     );
                 };
                 let bp_path = match self.resolve_blueprint_file(args) {
-                    Ok(p) => p,
-                    Err(e) => return CallToolResult::error(e),
+                    Ok(Some(p)) => p,
+                    Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+                    Err(e) => return e,
                 };
                 let mut bp = match load_blueprint_file(&bp_path) {
                     Ok(b) => b,
@@ -855,8 +947,9 @@ impl CodeExplorerDispatcher {
             }
             "status" => {
                 let bp_path = match self.resolve_blueprint_file(args) {
-                    Ok(p) => p,
-                    Err(e) => return CallToolResult::error(e),
+                    Ok(Some(p)) => p,
+                    Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+                    Err(e) => return e,
                 };
                 match load_blueprint_file(&bp_path) {
                     Ok(bp) => format_yaml(&blueprint_status(&bp)),
@@ -865,8 +958,9 @@ impl CodeExplorerDispatcher {
             }
             "next" => {
                 let bp_path = match self.resolve_blueprint_file(args) {
-                    Ok(p) => p,
-                    Err(e) => return CallToolResult::error(e),
+                    Ok(Some(p)) => p,
+                    Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+                    Err(e) => return e,
                 };
                 match load_blueprint_file(&bp_path) {
                     Ok(bp) => {
@@ -884,8 +978,9 @@ impl CodeExplorerDispatcher {
             }
             "verify" => {
                 let bp_path = match self.resolve_blueprint_file(args) {
-                    Ok(p) => p,
-                    Err(e) => return CallToolResult::error(e),
+                    Ok(Some(p)) => p,
+                    Ok(None) => return CallToolResult::text(crate::toon_yaml::STANDBY_MESSAGE_YAML),
+                    Err(e) => return e,
                 };
                 let mut bp = match load_blueprint_file(&bp_path) {
                     Ok(b) => b,
@@ -945,6 +1040,10 @@ impl CodeExplorerDispatcher {
 }
 
 impl ToolDispatcher for CodeExplorerDispatcher {
+    fn set_client_roots(&self, roots: Vec<String>) {
+        CodeExplorerDispatcher::set_client_roots(self, roots);
+    }
+
     fn call_tool(&self, name: &str, args: &Value) -> CallToolResult {
         match name {
             "get_architecture_map" => self.handle_get_architecture_map(args),

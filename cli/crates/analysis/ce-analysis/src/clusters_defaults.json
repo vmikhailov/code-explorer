@@ -1,0 +1,48 @@
+{
+  "monorepo_bucket_folders": [
+    "src",
+    "app",
+    "apps",
+    "lib",
+    "libs",
+    "pkg",
+    "packages",
+    "crates",
+    "services",
+    "modules",
+    "tests",
+    "test"
+  ],
+  "connector_stem_keywords": [
+    "integration",
+    "connector",
+    "adapter",
+    "webhook",
+    "sync",
+    "bridge",
+    "proxy",
+    "gateway",
+    "exporter",
+    "importer"
+  ],
+  "stop_domain_tokens": [
+    "service",
+    "services",
+    "api",
+    "web",
+    "app",
+    "core",
+    "common",
+    "shared",
+    "internal",
+    "external",
+    "platform",
+    "client",
+    "server",
+    "worker",
+    "job",
+    "jobs",
+    "cli",
+    "tool"
+  ]
+}

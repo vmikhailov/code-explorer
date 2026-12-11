@@ -16,7 +16,7 @@ use crate::leiden::{
     compute_hop_distances, detect_leiden_communities, find_weakly_connected_components,
     run_personalized_pagerank,
 };
-use crate::service::{AnalysisService, val_i64, val_str};
+use crate::service::{AnalysisService, val_bool, val_i64, val_str};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClusterUnitDto {
@@ -108,7 +108,8 @@ impl<'a> AnalysisService<'a> {
         manual_overrides: Option<&Value>,
     ) -> Result<WorkspaceClustersReport> {
         let started = Instant::now();
-        let (raw_project_count, units, edges) = self.load_unit_graph()?;
+        let (raw_project_count, units, edges, unit_member_names) =
+            self.load_unit_graph_with_members()?;
         let n = units.len();
         if n == 0 {
             return Ok(WorkspaceClustersReport {
@@ -125,7 +126,8 @@ impl<'a> AnalysisService<'a> {
             });
         }
 
-        let manual_map = parse_manual_cluster_overrides(&units, manual_overrides);
+        let manual_map =
+            parse_manual_cluster_overrides(&units, &unit_member_names, manual_overrides);
 
         // 1. Identify high-fan-in platform hubs (`inbound >= max(3, ceil(hub_threshold * n))`).
         let mut inbound_by_unit: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
@@ -268,6 +270,55 @@ impl<'a> AnalysisService<'a> {
             clusters.push(build_cluster_dto(&cid, &label, "domain", &members, &units, &edges));
         }
 
+        // Group fan-out standalone twin units (e.g. integration-service-*) into FanOutPool clusters.
+        let mut stem_order: Vec<String> = Vec::new();
+        let mut stem_buckets: FxHashMap<String, (String, bool, Vec<usize>)> = FxHashMap::default();
+        let mut ungrouped_standalones: Vec<usize> = Vec::new();
+        for idx in kept_standalones {
+            let (stem, is_conn) = extract_unit_stem(&units[idx].name);
+            if !stem.is_empty() {
+                let key = stem.to_ascii_lowercase();
+                let entry = stem_buckets.entry(key.clone()).or_insert_with(|| {
+                    stem_order.push(key);
+                    (stem, is_conn, Vec::new())
+                });
+                if is_conn {
+                    entry.1 = true;
+                }
+                entry.2.push(idx);
+            } else {
+                ungrouped_standalones.push(idx);
+            }
+        }
+
+        let mut fan_out_pools: Vec<(String, Vec<usize>)> = Vec::new();
+        for key in stem_order {
+            if let Some((stem, is_conn, members)) = stem_buckets.remove(&key) {
+                let min_req = if is_conn { 2 } else { 3 };
+                if members.len() >= min_req {
+                    fan_out_pools.push((stem, members));
+                } else {
+                    ungrouped_standalones.extend(members);
+                }
+            }
+        }
+        fan_out_pools.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        for (stem, mut members) in fan_out_pools {
+            members.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
+            let cid = ensure_unique_slug(&stem, &mut used_ids);
+            for &m in &members {
+                unit_to_cluster.insert(m, cid.clone());
+            }
+            clusters.push(build_cluster_dto(
+                &cid,
+                &stem,
+                "fanout-pool",
+                &members,
+                &units,
+                &edges,
+            ));
+        }
+
         let shared_libraries = if !shared_lib_indices.is_empty() {
             shared_lib_indices.sort_by(|&a, &b| units[a].name.cmp(&units[b].name));
             for &m in &shared_lib_indices {
@@ -325,7 +376,7 @@ impl<'a> AnalysisService<'a> {
             });
         }
 
-        let mut standalone_units: Vec<String> = kept_standalones
+        let mut standalone_units: Vec<String> = ungrouped_standalones
             .into_iter()
             .map(|i| units[i].name.clone())
             .collect();
@@ -353,7 +404,7 @@ impl<'a> AnalysisService<'a> {
         alpha: f64,
     ) -> Result<WorkspaceSliceReport> {
         let started = Instant::now();
-        let (_, units, edges) = self.load_unit_graph()?;
+        let (_, units, edges, _) = self.load_unit_graph_with_members()?;
         let n = units.len();
         let clamped_max = max_units.max(1);
         let clamped_alpha = alpha.clamp(0.1, 0.99);
@@ -459,55 +510,250 @@ impl<'a> AnalysisService<'a> {
         })
     }
 
-    fn load_unit_graph(&self) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
-        let role_res = self.store.query_projects_by_kinds(PROJECT_ROLE_KINDS)?;
-        let mut library_names: FxHashSet<String> = FxHashSet::default();
-        for row in &role_res.rows {
-            let id = val_str(&row[1]);
-            let name = val_str(&row[2]);
-            if id.contains(":lib:") && !name.is_empty() {
-                library_names.insert(name.to_ascii_lowercase());
+    #[allow(clippy::type_complexity)]
+    fn load_unit_graph_with_members(
+        &self,
+    ) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>, Vec<Vec<String>>)> {
+        struct RawClusterProj {
+            nid: i64,
+            id: String,
+            name: String,
+            language: String,
+            path: String,
+            is_library: bool,
+        }
+
+        // Load Project nodes + ProjectRole BELONGS_TO mappings when available so we get
+        // accurate repo paths, non-test/non-aggregator filtering, and library role labels.
+        let role_map_q = "MATCH (r)-[:BELONGS_TO]->(p:Project) \
+                          WHERE r:Service OR r:App OR r:Library OR r:SharedLibrary \
+                             OR r:Worker OR r:CliTool OR r:TestSuite OR r:Test \
+                          RETURN r.nid, r.id, p.nid, labels(r)[0]";
+        let mut role_nid_to_proj_nid: FxHashMap<i64, i64> = FxHashMap::default();
+        let mut proj_nid_to_role: FxHashMap<i64, (String, String)> = FxHashMap::default();
+        if let Ok(rm) = self.store.execute_cypher(role_map_q, &BTreeMap::new()) {
+            for row in &rm.rows {
+                let rnid = val_i64(&row[0]);
+                let rid = val_str(&row[1]).to_owned();
+                let pnid = val_i64(&row[2]);
+                let rlbl = val_str(&row[3]).to_owned();
+                if rnid > 0 && pnid > 0 {
+                    role_nid_to_proj_nid.insert(rnid, pnid);
+                    proj_nid_to_role.entry(pnid).or_insert((rid, rlbl));
+                }
             }
         }
 
-        let (role_raw, role_units, role_edges) =
-            self.build_units_and_edges(PROJECT_ROLE_KINDS, &role_res, &library_names)?;
-        if !role_units.is_empty() && !role_edges.is_empty() {
-            return Ok((role_raw, role_units, role_edges));
-        }
+        let proj_q = "MATCH (p:Project) \
+                      RETURN p.nid, p.id, coalesce(p.name, ''), \
+                             coalesce(p.project_type, p.language, ''), \
+                             coalesce(p.path, p.file_path, ''), \
+                             coalesce(p.is_test, false), \
+                             coalesce(p.is_aggregator, false), \
+                             coalesce(p.role, ''), \
+                             coalesce(p.is_library, false)";
+        let proj_res = self.store.execute_cypher(proj_q, &BTreeMap::new())?;
 
-        let proj_res = self.store.query_projects_by_kinds(&[NodeKind::Project])?;
-        let (proj_raw, proj_units, proj_edges) =
-            self.build_units_and_edges(&[NodeKind::Project], &proj_res, &library_names)?;
-        if !proj_edges.is_empty() || role_units.is_empty() {
-            Ok((proj_raw, proj_units, proj_edges))
-        } else {
-            Ok((role_raw, role_units, role_edges))
-        }
-    }
-
-    fn build_units_and_edges(
-        &self,
-        active_kinds: &[NodeKind],
-        proj_res: &ce_storage::QueryResult,
-        library_names: &FxHashSet<String>,
-    ) -> Result<(usize, Vec<ClusterUnitDto>, Vec<WeightedPair>)> {
-        let raw_project_count = proj_res.len();
-        let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(raw_project_count);
-        let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
-        for row in &proj_res.rows {
-            if let Some((nid, mut unit)) = parse_cluster_unit_row(row) {
-                if !unit.is_library && library_names.contains(&unit.name.to_ascii_lowercase()) {
-                    unit.is_library = true;
+        if !proj_res.is_empty() {
+            let mut raw_projects: Vec<RawClusterProj> = Vec::with_capacity(proj_res.len());
+            for row in &proj_res.rows {
+                let nid = val_i64(&row[0]);
+                let id = val_str(&row[1]);
+                let name = val_str(&row[2]);
+                let language = val_str(&row[3]);
+                let path = normalize_slashes(val_str(&row[4])).trim_matches('/').to_owned();
+                let is_test_flag = val_bool(&row[5]);
+                let is_aggregator = val_bool(&row[6]);
+                let prop_role = val_str(&row[7]);
+                let prop_is_lib = val_bool(&row[8]);
+                if name.is_empty() || is_aggregator {
+                    continue;
                 }
+                let lower_name = name.to_ascii_lowercase();
+                let (role_id, role_lbl) = proj_nid_to_role
+                    .get(&nid)
+                    .map(|(a, b)| (a.as_str(), b.as_str()))
+                    .unwrap_or(("", ""));
+                let has_test_token = lower_name
+                    .split(['-', '_', '.', '/'])
+                    .any(|tok| matches!(tok, "test" | "tests" | "spec" | "specs"));
+                if is_test_flag
+                    || has_test_token
+                    || role_lbl.eq_ignore_ascii_case("TestSuite")
+                    || role_lbl.eq_ignore_ascii_case("Test")
+                    || prop_role.eq_ignore_ascii_case("TestSuite")
+                    || prop_role.eq_ignore_ascii_case("Test")
+                {
+                    continue;
+                }
+                let is_library = prop_is_lib
+                    || role_id.contains(":lib:")
+                    || role_lbl.eq_ignore_ascii_case("Library")
+                    || role_lbl.eq_ignore_ascii_case("SharedLibrary")
+                    || prop_role.eq_ignore_ascii_case("Library")
+                    || prop_role.eq_ignore_ascii_case("SharedLibrary")
+                    || is_library_unit_candidate(id, &lower_name, &path);
+                raw_projects.push(RawClusterProj {
+                    nid,
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    language: language.to_owned(),
+                    path,
+                    is_library,
+                });
+            }
+
+            let raw_project_count = raw_projects.len();
+            let git_repo_count: usize = self
+                .store
+                .execute_cypher("MATCH (g:GitSettings) RETURN count(g)", &BTreeMap::new())
+                .ok()
+                .and_then(|r| r.rows.first().map(|row| val_i64(&row[0]).max(0) as usize))
+                .unwrap_or(0);
+            let distinct_non_bucket_top: usize = raw_projects
+                .iter()
+                .map(|p| extract_first_segment(&p.path))
+                .filter(|seg| !seg.is_empty() && !is_monorepo_bucket_folder(seg))
+                .map(str::to_ascii_lowercase)
+                .collect::<FxHashSet<_>>()
+                .len();
+            let group_by_repo = git_repo_count >= 2
+                || (git_repo_count == 0
+                    && distinct_non_bucket_top >= 3
+                    && distinct_non_bucket_top.saturating_mul(2) >= raw_project_count);
+
+            let mut unit_order: Vec<String> = Vec::new();
+            let mut grouped: FxHashMap<String, (String, Vec<RawClusterProj>)> =
+                FxHashMap::default();
+            for p in raw_projects {
+                let top = extract_first_segment(&p.path);
+                let unit_key = if group_by_repo && !top.is_empty() && !is_monorepo_bucket_folder(top)
+                {
+                    format!("repo:{}", top.to_ascii_lowercase())
+                } else {
+                    format!("proj:{}", p.id.to_ascii_lowercase())
+                };
+                let entry = grouped.entry(unit_key.clone()).or_insert_with(|| {
+                    unit_order.push(unit_key);
+                    let display = if group_by_repo
+                        && !top.is_empty()
+                        && !is_monorepo_bucket_folder(top)
+                    {
+                        top.to_owned()
+                    } else {
+                        p.name.clone()
+                    };
+                    (display, Vec::new())
+                });
+                entry.1.push(p);
+            }
+
+            let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(unit_order.len());
+            let mut unit_members: Vec<Vec<String>> = Vec::with_capacity(unit_order.len());
+            let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
+
+            for ukey in unit_order {
+                if let Some((unit_name, members)) = grouped.remove(&ukey) {
+                    let idx = units.len();
+                    let is_library = !members.is_empty() && members.iter().all(|m| m.is_library);
+                    let unit_path = if ukey.starts_with("repo:") {
+                        unit_name.clone()
+                    } else {
+                        members
+                            .iter()
+                            .min_by_key(|m| m.path.len())
+                            .map(|m| m.path.clone())
+                            .unwrap_or_default()
+                    };
+                    let language = members
+                        .iter()
+                        .map(|m| m.language.as_str())
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("")
+                        .to_owned();
+                    let mut aliases: Vec<String> = Vec::with_capacity(members.len() * 2 + 1);
+                    aliases.push(unit_name.clone());
+                    for m in &members {
+                        nid_to_idx.insert(m.nid, idx);
+                        aliases.push(m.name.clone());
+                        aliases.push(m.id.clone());
+                    }
+                    units.push(ClusterUnitDto {
+                        id: ukey,
+                        name: unit_name,
+                        path: unit_path,
+                        language,
+                        is_library,
+                    });
+                    unit_members.push(aliases);
+                }
+            }
+
+            for (rnid, pnid) in role_nid_to_proj_nid {
+                if let Some(&idx) = nid_to_idx.get(&pnid) {
+                    nid_to_idx.entry(rnid).or_insert(idx);
+                }
+            }
+
+            let edges = self.load_weighted_unit_edges_combined(&units, &nid_to_idx)?;
+            return Ok((raw_project_count, units, edges, unit_members));
+        }
+
+        // Fallback when only ProjectRole nodes exist in the database.
+        let role_res = self.store.query_projects_by_kinds(PROJECT_ROLE_KINDS)?;
+        let raw_project_count = role_res.len();
+        let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(raw_project_count);
+        let mut unit_members: Vec<Vec<String>> = Vec::with_capacity(raw_project_count);
+        let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
+        for row in &role_res.rows {
+            if let Some((nid, unit)) = parse_cluster_unit_row(row) {
                 let idx = units.len();
                 nid_to_idx.insert(nid, idx);
+                unit_members.push(vec![unit.name.clone(), unit.id.clone()]);
                 units.push(unit);
             }
         }
+        let edges = self.load_weighted_unit_edges(PROJECT_ROLE_KINDS, &units, &nid_to_idx)?;
+        Ok((raw_project_count, units, edges, unit_members))
+    }
 
-        let edges = self.load_weighted_unit_edges(active_kinds, &units, &nid_to_idx)?;
-        Ok((raw_project_count, units, edges))
+    fn load_weighted_unit_edges_combined(
+        &self,
+        units: &[ClusterUnitDto],
+        nid_to_idx: &FxHashMap<i64, usize>,
+    ) -> Result<Vec<WeightedPair>> {
+        let mut pair_weights: BTreeMap<(usize, usize), (f64, String)> = BTreeMap::new();
+        for (rel, weight, tag) in [
+            (RelationshipKind::DependsOn, 1.0, "depends_on"),
+            (RelationshipKind::ServiceCall, 2.5, "service_call"),
+        ] {
+            let mut seen_unit_pairs: FxHashSet<(usize, usize)> = FxHashSet::default();
+            for kinds in [&[NodeKind::Project][..], PROJECT_ROLE_KINDS] {
+                let dep_res = self.store.query_edges_between_kinds(rel, kinds)?;
+                for row in &dep_res.rows {
+                    let fnid = val_i64(&row[0]);
+                    let tnid = val_i64(&row[1]);
+                    if let (Some(&u), Some(&v)) = (nid_to_idx.get(&fnid), nid_to_idx.get(&tnid))
+                        && u != v
+                        && seen_unit_pairs.insert((u, v))
+                    {
+                        let reason = format!("{} -> {} ({tag})", units[u].name, units[v].name);
+                        let entry = pair_weights.entry((u, v)).or_insert((0.0, reason));
+                        entry.0 += weight;
+                    }
+                }
+            }
+        }
+
+        Ok(pair_weights
+            .into_iter()
+            .map(|((from_idx, to_idx), (weight, reason))| WeightedPair {
+                from_idx,
+                to_idx,
+                weight,
+                reason,
+            })
+            .collect())
     }
 
     fn load_weighted_unit_edges(
@@ -669,8 +915,78 @@ fn ensure_unique_slug(raw: &str, used: &mut FxHashSet<String>) -> String {
     stem
 }
 
+#[derive(serde::Deserialize)]
+struct ClusterVocabulary {
+    monorepo_bucket_folders: Vec<String>,
+    connector_stem_keywords: Vec<String>,
+    stop_domain_tokens: Vec<String>,
+}
+
+fn cluster_vocabulary() -> &'static ClusterVocabulary {
+    static VOCAB: std::sync::OnceLock<ClusterVocabulary> = std::sync::OnceLock::new();
+    VOCAB.get_or_init(|| {
+        serde_json::from_str(include_str!("clusters_defaults.json")).unwrap_or(ClusterVocabulary {
+            monorepo_bucket_folders: Vec::new(),
+            connector_stem_keywords: Vec::new(),
+            stop_domain_tokens: Vec::new(),
+        })
+    })
+}
+
+fn extract_first_segment(path: &str) -> &str {
+    path.trim_matches('/')
+        .split('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+}
+
+fn is_monorepo_bucket_folder(seg: &str) -> bool {
+    cluster_vocabulary()
+        .monorepo_bucket_folders
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(seg))
+}
+
+fn extract_unit_stem(unit_name: &str) -> (String, bool) {
+    if unit_name.trim().is_empty() {
+        return (String::new(), false);
+    }
+    let vocab = cluster_vocabulary();
+    let parts: Vec<&str> = unit_name
+        .split(['-', '_', '.'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_conn = parts.iter().any(|p| {
+        vocab
+            .connector_stem_keywords
+            .iter()
+            .any(|kw| kw.eq_ignore_ascii_case(p))
+    });
+    if parts.len() >= 3 {
+        let p0 = parts[0].to_ascii_lowercase();
+        let p1 = parts[1].to_ascii_lowercase();
+        let p0_conn = vocab.connector_stem_keywords.iter().any(|k| k == &p0);
+        let p1_conn = vocab.connector_stem_keywords.iter().any(|k| k == &p1);
+        let p1_stop = vocab.stop_domain_tokens.iter().any(|k| k == &p1);
+        if p0_conn || p1_conn || !p1_stop {
+            return (format!("{p0}-{p1}"), is_conn);
+        }
+    }
+    if parts.len() >= 2 {
+        let p0 = parts[0].to_ascii_lowercase();
+        if vocab.connector_stem_keywords.iter().any(|k| k == &p0) {
+            return (p0, is_conn);
+        }
+        if !vocab.stop_domain_tokens.iter().any(|k| k == &p0) && p0.len() >= 3 && parts.len() >= 3 {
+            return (p0, is_conn);
+        }
+    }
+    (String::new(), is_conn)
+}
+
 fn parse_manual_cluster_overrides(
     units: &[ClusterUnitDto],
+    unit_members: &[Vec<String>],
     cfg_opt: Option<&Value>,
 ) -> FxHashMap<usize, String> {
     let mut map = FxHashMap::default();
@@ -678,7 +994,10 @@ fn parse_manual_cluster_overrides(
         return map;
     };
     let mut by_name: FxHashMap<String, String> = FxHashMap::default();
-    if let Some(arr) = cfg.get("clusters").and_then(Value::as_array) {
+    let arr_opt = cfg
+        .as_array()
+        .or_else(|| cfg.get("clusters").and_then(Value::as_array));
+    if let Some(arr) = arr_opt {
         for item in arr {
             if let (Some(cname), Some(members)) = (
                 item.get("name").and_then(Value::as_str),
@@ -702,10 +1021,16 @@ fn parse_manual_cluster_overrides(
         }
     }
     for (idx, u) in units.iter().enumerate() {
-        if let Some(c) = by_name
+        let matched = by_name
             .get(&u.name.to_ascii_lowercase())
             .or_else(|| by_name.get(&u.id.to_ascii_lowercase()))
-        {
+            .or_else(|| by_name.get(&u.path.to_ascii_lowercase()))
+            .or_else(|| {
+                unit_members
+                    .get(idx)
+                    .and_then(|ms| ms.iter().find_map(|m| by_name.get(&m.to_ascii_lowercase())))
+            });
+        if let Some(c) = matched {
             map.insert(idx, c.clone());
         }
     }

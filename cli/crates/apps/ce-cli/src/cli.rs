@@ -369,7 +369,7 @@ pub struct GateCheckArgs {
     #[arg(long = "group-by", help_heading = "Output Options")]
     pub group_by: Option<String>,
     /// Path to workspace root (auto-discovered if omitted)
-    #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
+    #[arg(short = 'd', long, alias = "dir", help_heading = "Workspace & Configuration")]
     pub workspace: Option<PathBuf>,
     /// Path to .ce/graph.db (auto-discovered if omitted)
     #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
@@ -377,6 +377,15 @@ pub struct GateCheckArgs {
     /// Explicit path to a `.ce/gates` directory (overrides workspace gate discovery)
     #[arg(long, help_heading = "Workspace & Configuration")]
     pub gates_dir: Option<PathBuf>,
+    /// Automatically initialize workspace (.ce) and starter gates if not found
+    #[arg(long, alias = "auto-init", default_value_t = false, help_heading = "Workspace & Configuration")]
+    pub init: bool,
+    /// Scan and index the workspace before evaluating gates
+    #[arg(long, alias = "auto-scan", default_value_t = false, help_heading = "Workspace & Configuration")]
+    pub scan: bool,
+    /// Clear previous database before scanning (implies --scan)
+    #[arg(long, alias = "clean", default_value_t = false, help_heading = "Workspace & Configuration")]
+    pub clear: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -849,7 +858,7 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<DetectorAction>,
         /// Path to workspace directory
-        #[arg(long, short = 'd')]
+        #[arg(long, short = 'd', alias = "workspace", global = true)]
         dir: Option<PathBuf>,
     },
 
@@ -991,14 +1000,17 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum GateCommand {
-    /// Evaluate Semantic Invariant Gates against the workspace ratchet baseline
-    #[command(visible_alias = "details", visible_alias = "violations")]
+    /// Evaluate Semantic Invariant Gates against the workspace ratchet baseline (summary view)
     Check(Box<GateCheckArgs>),
+
+    /// Show detailed Semantic Invariant Gate violations, rule descriptions, and remediation steps
+    #[command(visible_alias = "violations")]
+    Details(Box<GateCheckArgs>),
 
     /// Scaffold starter Semantic Invariant Gate YAML definitions in .ce/gates/
     Init {
         /// Path to workspace root
-        #[arg(long, alias = "dir")]
+        #[arg(short = 'd', long, alias = "dir")]
         workspace: Option<PathBuf>,
         /// Optional platform filter (e.g. rust, dotnet, typescript)
         #[arg(short = 'p', long)]
@@ -1017,7 +1029,7 @@ pub enum GateCommand {
         #[arg(short = 'g', long)]
         gate: Option<String>,
         /// Path to workspace root
-        #[arg(long, alias = "dir")]
+        #[arg(short = 'd', long, alias = "dir")]
         workspace: Option<PathBuf>,
         /// Path to graph.db
         #[arg(long, alias = "db-path")]
@@ -1027,7 +1039,7 @@ pub enum GateCommand {
     /// List configured Semantic Invariant Gate definitions
     List {
         /// Path to workspace root
-        #[arg(long, alias = "dir")]
+        #[arg(short = 'd', long, alias = "dir")]
         workspace: Option<PathBuf>,
         /// Optional category filter
         #[arg(short = 'c', long)]
@@ -1049,7 +1061,7 @@ pub enum GateCommand {
         #[arg(short = 'l', long, default_value_t = 50)]
         limit: usize,
         /// Path to workspace root
-        #[arg(long, alias = "dir")]
+        #[arg(short = 'd', long, alias = "dir")]
         workspace: Option<PathBuf>,
         /// Path to graph.db
         #[arg(long, alias = "db-path")]

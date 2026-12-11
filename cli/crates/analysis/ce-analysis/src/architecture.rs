@@ -1,6 +1,6 @@
 //! Architecture map (`overview`) and project dependency analysis.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ce_ontology::{NodeKind, RelationshipKind, PROJECT_ROLE_KINDS};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -10,8 +10,9 @@ use crate::helpers::{
     classify_project_layer, contains_ascii_ignore_case, is_build_dependency, normalize_slashes,
 };
 use crate::models::{
-    ArchitectureMapReport, DependencyScope, ProjectArchitectureEntry, ProjectDependenciesReport,
-    ProjectDependencyEdge, ProjectDependencySummary, WorkspaceStats,
+    ArchitectureMapReport, DependencyScope, GraphMetadataReport, NodeUsageEntry, NodeUsagesReport,
+    ProjectArchitectureEntry, ProjectDependenciesReport, ProjectDependencyEdge,
+    ProjectDependencySummary, WorkspaceStats,
 };
 use crate::service::{val_i64, val_str, AnalysisService};
 
@@ -157,7 +158,11 @@ impl<'a> AnalysisService<'a> {
         }
 
         let egress_res = self.store.query_project_edge_targets(
-            &[RelationshipKind::Contains, RelationshipKind::ServiceCall],
+            &[
+                RelationshipKind::Contains,
+                RelationshipKind::ServiceCall,
+                RelationshipKind::UsesApi,
+            ],
             active_proj_kinds,
             &[NodeKind::ExternalService],
         )?;
@@ -192,6 +197,27 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
+        // Detect explicit library projects via NodeKind or `is_library` / `role` properties.
+        let lib_ids: FxHashSet<String> = self
+            .store
+            .execute_cypher(
+                "MATCH (p) WHERE (p:Project OR p:Library OR p:SharedLibrary) \
+                 AND (p:Library OR p:SharedLibrary OR coalesce(p.is_library, false) = true \
+                      OR toLower(coalesce(p.is_library, '')) = 'true' \
+                      OR toLower(coalesce(p.role, '')) = 'sharedlibrary' \
+                      OR toLower(coalesce(p.role, '')) = 'library') \
+                 RETURN p.id",
+                &BTreeMap::new(),
+            )
+            .map(|r| {
+                r.rows
+                    .iter()
+                    .map(|row| val_str(&row[0]).to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
         // Assemble sorted project entries
         let mut projects: Vec<ProjectArchitectureEntry> = Vec::with_capacity(selected_nids.len());
         for &nid in &selected_nids {
@@ -203,11 +229,17 @@ impl<'a> AnalysisService<'a> {
                     }
                 }
                 let layer = classify_project_layer(&meta.name, &meta.path).to_string();
+                let is_library = lib_ids.contains(&meta.id)
+                    || layer == ce_ontology::ProjectLayer::CoreDomain.label()
+                    || meta.path.starts_with("libs/")
+                    || meta.path.starts_with("packages/")
+                    || meta.name.to_ascii_lowercase().ends_with(".common");
                 projects.push(ProjectArchitectureEntry {
                     name: meta.name.clone(),
                     language: meta.language.clone(),
                     path: meta.path.clone(),
                     layer,
+                    is_library,
                     dependencies: deps_by_nid
                         .remove(&nid)
                         .map(|s| s.into_iter().collect())
@@ -287,22 +319,39 @@ impl<'a> AnalysisService<'a> {
             let mut outgoing_by_proj: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
             let mut incoming_by_proj: FxHashMap<String, BTreeSet<String>> = FxHashMap::default();
             let mut matched_projects: BTreeSet<String> = BTreeSet::new();
+            let mut matched_edges: Vec<ProjectDependencyEdge> = Vec::new();
+            let mut seen_edges: FxHashSet<(String, String, String)> = FxHashSet::default();
 
             for row in &res.rows {
                 let proj = val_str(&row[0]);
                 let dep = val_str(&row[1]);
                 let dep_type = val_str(&row[2]);
+                let version = val_str(&row[3]);
                 let dep_scope = val_str(&row[4]);
                 let pkg = val_str(&row[5]);
                 let raw = val_str(&row[6]);
 
-                if matches_proj(proj, pkg, raw) {
+                let out_hit = matches_proj(proj, pkg, raw);
+                if out_hit {
                     matched_projects.insert(proj.to_string());
                     if matches_scope(dep, dep_type, dep_scope, scope) {
                         outgoing_by_proj
                             .entry(proj.to_string())
                             .or_default()
                             .insert(dep.to_string());
+                        if seen_edges.insert((
+                            proj.to_string(),
+                            dep.to_string(),
+                            dep_type.to_string(),
+                        )) {
+                            matched_edges.push(ProjectDependencyEdge {
+                                project: proj.to_string(),
+                                dependency: dep.to_string(),
+                                dependency_type: dep_type.to_string(),
+                                version: version.to_string(),
+                                scope: dep_scope.to_string(),
+                            });
+                        }
                     }
                 }
 
@@ -313,8 +362,32 @@ impl<'a> AnalysisService<'a> {
                         .entry(dep.to_string())
                         .or_default()
                         .insert(proj.to_string());
+                    if !out_hit
+                        && matches_scope(dep, dep_type, dep_scope, scope)
+                        && seen_edges.insert((
+                            proj.to_string(),
+                            dep.to_string(),
+                            dep_type.to_string(),
+                        ))
+                    {
+                        matched_edges.push(ProjectDependencyEdge {
+                            project: proj.to_string(),
+                            dependency: dep.to_string(),
+                            dependency_type: dep_type.to_string(),
+                            version: version.to_string(),
+                            scope: dep_scope.to_string(),
+                        });
+                    }
                 }
             }
+
+            matched_edges.sort_by(|a, b| {
+                a.project
+                    .cmp(&b.project)
+                    .then_with(|| a.dependency.cmp(&b.dependency))
+            });
+            let edges_truncated = matched_edges.len() > effective_limit;
+            matched_edges.truncate(effective_limit);
 
             let mut ordered_names: Vec<String> = matched_projects.into_iter().collect();
             ordered_names.sort_by(|a, b| {
@@ -349,8 +422,8 @@ impl<'a> AnalysisService<'a> {
 
             return Ok(ProjectDependenciesReport {
                 total_edges,
-                truncated: projects.iter().any(|p| p.more_outgoing > 0),
-                edges: Vec::new(),
+                truncated: edges_truncated || projects.iter().any(|p| p.more_outgoing > 0),
+                edges: matched_edges,
                 projects,
             });
         }
@@ -394,6 +467,93 @@ impl<'a> AnalysisService<'a> {
             truncated,
             edges: all_edges,
             projects: Vec::new(),
+        })
+    }
+
+    /// Returns sorted distinct project/workload names present in the graph.
+    pub fn all_projects(&self) -> Result<Vec<String>> {
+        let map = self.architecture_map(None)?;
+        Ok(map.projects.into_iter().map(|p| p.name).collect())
+    }
+
+    /// Returns aggregate node/edge counts for the graph (`get_metadata`).
+    pub fn graph_metadata(&self) -> Result<GraphMetadataReport> {
+        let (total_nodes, total_edges) = self.store.get_graph_counts()?;
+        Ok(GraphMetadataReport {
+            total_nodes,
+            total_edges,
+        })
+    }
+
+    /// Lists all inbound/outbound usages targeting `node_id` (`get_node_usages`).
+    pub fn node_usages(&self, node_id: &str) -> Result<NodeUsagesReport> {
+        let trimmed = node_id.trim();
+        if trimmed.is_empty() {
+            return Ok(NodeUsagesReport::default());
+        }
+        let mut params = BTreeMap::new();
+        params.insert(
+            "raw".to_string(),
+            serde_json::Value::String(trimmed.to_ascii_lowercase()),
+        );
+        let t_res = self.store.execute_cypher(
+            "MATCH (t) WHERE toLower(t.id) = $raw OR toLower(coalesce(t.name, '')) = $raw \
+             RETURN t.id, coalesce(t.name, t.id), labels(t)[0] LIMIT 1",
+            &params,
+        )?;
+        let Some(trow) = t_res.rows.first() else {
+            return Ok(NodeUsagesReport {
+                target_id: trimmed.to_string(),
+                target_name: trimmed.to_string(),
+                target_kind: "Node".to_string(),
+                total: 0,
+                usages: Vec::new(),
+            });
+        };
+        let target_id = val_str(&trow[0]).to_string();
+        let target_name = val_str(&trow[1]).to_string();
+        let target_kind = val_str(&trow[2]).to_string();
+
+        let mut eparams = BTreeMap::new();
+        eparams.insert("tid".to_string(), serde_json::Value::String(target_id.clone()));
+        let in_res = self.store.execute_cypher(
+            "MATCH (src)-[r]->(t) WHERE t.id = $tid AND src.id <> $tid \
+             RETURN src.id, coalesce(src.name, src.id), labels(src)[0], type(r), \
+                    coalesce(src.file_path, src.path, '') LIMIT 150",
+            &eparams,
+        )?;
+        let out_res = self.store.execute_cypher(
+            "MATCH (t)-[r]->(dst) WHERE t.id = $tid AND dst.id <> $tid \
+             RETURN dst.id, coalesce(dst.name, dst.id), labels(dst)[0], type(r), \
+                    coalesce(dst.file_path, dst.path, '') LIMIT 150",
+            &eparams,
+        )?;
+
+        let mut usages = Vec::new();
+        let mut seen = FxHashSet::default();
+        for row in in_res.rows.iter().chain(out_res.rows.iter()) {
+            let sid = val_str(&row[0]).to_string();
+            let sname = val_str(&row[1]).to_string();
+            let skind = val_str(&row[2]).to_string();
+            let rel = val_str(&row[3]).to_string();
+            let fp = normalize_slashes(val_str(&row[4])).into_owned();
+            if seen.insert((sid.clone(), rel.clone())) {
+                usages.push(NodeUsageEntry {
+                    source_id: sid,
+                    source_name: sname,
+                    source_kind: skind,
+                    relationship: rel,
+                    file_path: fp,
+                });
+            }
+        }
+        let total = usages.len();
+        Ok(NodeUsagesReport {
+            target_id,
+            target_name,
+            target_kind,
+            total,
+            usages,
         })
     }
 }

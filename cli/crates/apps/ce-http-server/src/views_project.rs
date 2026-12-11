@@ -641,6 +641,1248 @@ pub fn build_service_flow_dto(ctx: &ServerContext, scope: Option<&str>) -> Resul
     crate::topology::build_service_flow_json(ctx, scope)
 }
 
+/// Builds C3 `Component` view (`GET /api/view?view=c3-components&scope=...`).
+pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let empty = BTreeMap::new();
+    let scope_trim = scope.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+
+    let proj_sql = format!(
+        "SELECT nid, id, kind, coalesce(name, id), coalesce(path, file_path, '') \
+         FROM nodes WHERE kind IN ({}) ORDER BY CASE WHEN kind = {} THEN 1 ELSE 0 END, lower(coalesce(name, id));",
+        node_kinds_in_sql(&[
+            NodeKind::Service,
+            NodeKind::App,
+            NodeKind::Worker,
+            NodeKind::CliTool,
+            NodeKind::Project,
+            NodeKind::Library,
+        ]),
+        NodeKind::Project.id()
+    );
+    let proj_rows = store
+        .execute_sql(&proj_sql, &empty)
+        .map_err(|e| e.to_string())?
+        .rows;
+
+    let selected_proj = if !scope_trim.is_empty() {
+        let sl = scope_trim.to_ascii_lowercase();
+        let row_matches_exact = |r: &&Vec<Value>| {
+            let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let nm = r.get(3).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
+            id == sl || nm == sl || fp == sl
+        };
+        let has_non_empty_path = |r: &&Vec<Value>| {
+            !r.get(4).and_then(Value::as_str).unwrap_or("").trim().is_empty()
+        };
+        let is_test_row = |r: &&Vec<Value>| {
+            let nm = r.get(3).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
+            nm.ends_with(".tests")
+                || nm.ends_with(".test")
+                || nm.ends_with("-tests")
+                || nm.ends_with("-test")
+                || fp.contains("/tests/")
+                || fp.contains("/test/")
+                || fp.starts_with("tests/")
+                || fp.starts_with("test/")
+        };
+        proj_rows
+            .iter()
+            .find(|r| row_matches_exact(r) && has_non_empty_path(r))
+            .or_else(|| proj_rows.iter().find(|r| row_matches_exact(r)))
+            .or_else(|| {
+                proj_rows.iter().find(|r| {
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
+                    !is_test_row(r) && fp.split('/').any(|seg| seg == sl)
+                })
+            })
+            .or_else(|| {
+                proj_rows.iter().find(|r| {
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
+                    fp.contains(&sl)
+                })
+            })
+    } else {
+        proj_rows.first()
+    };
+
+    let mut scope_label = scope_trim.to_owned();
+    let mut dir_prefix = String::new();
+    let mut root_nid: Option<i64> = None;
+    let mut selected_is_test = false;
+    if let Some(pr) = selected_proj {
+        root_nid = pr.first().and_then(Value::as_i64);
+        let sel_name = pr.get(3).and_then(Value::as_str).unwrap_or("");
+        if scope_label.is_empty() {
+            scope_label = sel_name.to_owned();
+        }
+        let mut raw_p = pr.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+        if raw_p.trim().is_empty()
+            && !sel_name.is_empty()
+            && let Some(alt) = proj_rows.iter().find(|r| {
+                let nm = r.get(3).and_then(Value::as_str).unwrap_or("");
+                let fp = r.get(4).and_then(Value::as_str).unwrap_or("");
+                nm.eq_ignore_ascii_case(sel_name) && !fp.trim().is_empty()
+            })
+        {
+            raw_p = alt.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+        }
+        let trimmed = raw_p.trim_matches('/');
+        dir_prefix = if let Some((par, last)) = trimmed.rsplit_once('/')
+            && last.contains('.')
+            && !par.is_empty()
+        {
+            par.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        let sel_low = sel_name.to_ascii_lowercase();
+        let pref_chk = dir_prefix.to_ascii_lowercase();
+        selected_is_test = sel_low.ends_with(".tests")
+            || sel_low.ends_with(".test")
+            || sel_low.ends_with("-tests")
+            || sel_low.ends_with("-test")
+            || pref_chk.contains("/tests/")
+            || pref_chk.contains("/test/")
+            || pref_chk.starts_with("tests/")
+            || pref_chk.starts_with("test/");
+    }
+
+    const MAX_COMPONENT_NODES: usize = 2000;
+    const MAX_COMPONENT_EDGES: usize = 5000;
+    let comp_kinds = node_kinds_in_sql(&[
+        NodeKind::Type,
+        NodeKind::Function,
+        NodeKind::Endpoint,
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::Topic,
+        NodeKind::ExternalService,
+    ]);
+    let pref_low = dir_prefix.to_ascii_lowercase();
+    let all_comp_rows = if !pref_low.is_empty() {
+        let pref_bs = pref_low.replace('/', "\\");
+        let mut qparams = BTreeMap::new();
+        qparams.insert("pref".into(), json!(format!("{pref_low}/%")));
+        qparams.insert("pref_bs".into(), json!(format!("{pref_bs}\\%")));
+        qparams.insert("eq_pref".into(), json!(&pref_low));
+        qparams.insert("eq_pref_bs".into(), json!(&pref_bs));
+        store
+            .execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE kind IN ({comp_kinds}) \
+                       AND (lower(coalesce(file_path, path, '')) LIKE @pref \
+                            OR lower(coalesce(file_path, path, '')) LIKE @pref_bs \
+                            OR lower(coalesce(file_path, path, '')) = @eq_pref \
+                            OR lower(coalesce(file_path, path, '')) = @eq_pref_bs) \
+                     ORDER BY lower(coalesce(name, id)) LIMIT {MAX_COMPONENT_NODES};"
+                ),
+                &qparams,
+            )
+            .map_err(|e| e.to_string())?
+            .rows
+    } else if !scope_trim.is_empty() {
+        let sl = scope_trim.to_ascii_lowercase();
+        let mut qparams = BTreeMap::new();
+        qparams.insert("sl".into(), json!(&sl));
+        qparams.insert("sl_like".into(), json!(format!("%{sl}%")));
+        store
+            .execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE kind IN ({comp_kinds}) \
+                       AND (lower(id) = @sl OR lower(coalesce(name, '')) = @sl \
+                            OR lower(coalesce(file_path, path, '')) LIKE @sl_like) \
+                     ORDER BY lower(coalesce(name, id)) LIMIT {MAX_COMPONENT_NODES};"
+                ),
+                &qparams,
+            )
+            .map_err(|e| e.to_string())?
+            .rows
+    } else {
+        store
+            .execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE kind IN ({comp_kinds}) \
+                     ORDER BY lower(coalesce(name, id)) LIMIT 1000;"
+                ),
+                &empty,
+            )
+            .map_err(|e| e.to_string())?
+            .rows
+    };
+
+    let mut nodes_by_nid: HashMap<i64, Value> = HashMap::new();
+    let mut nid_to_id: HashMap<i64, String> = HashMap::new();
+    let mut included_nids: HashSet<i64> = HashSet::new();
+
+    for r in &all_comp_rows {
+        let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+        let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Type");
+        let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+        let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+        let props = parse_props_obj(r.get(5));
+        let fp_low = fp.trim_matches('/').to_ascii_lowercase();
+        let prop_is_test = props
+            .get("is_test")
+            .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
+            .unwrap_or(false);
+        let is_test_comp = !selected_is_test
+            && (prop_is_test
+                || fp_low.starts_with("tests/")
+                || fp_low.starts_with("test/")
+                || fp_low.contains("/tests/")
+                || fp_low.contains("/test/")
+                || fp_low.contains("/__tests__/")
+                || fp_low.ends_with(".tests.cs")
+                || fp_low.ends_with(".test.ts")
+                || fp_low.ends_with(".spec.ts")
+                || fp_low.ends_with("_test.go"));
+        let in_scope = if is_test_comp {
+            false
+        } else if !pref_low.is_empty() {
+            fp_low == pref_low || fp_low.starts_with(&format!("{pref_low}/"))
+        } else if scope_trim.is_empty() {
+            true
+        } else {
+            let sl = scope_trim.to_ascii_lowercase();
+            id.eq_ignore_ascii_case(&sl)
+                || name.eq_ignore_ascii_case(&sl)
+                || fp_low.split('/').any(|seg| seg == sl)
+        };
+        if in_scope {
+            included_nids.insert(nid);
+            nid_to_id.insert(nid, id.clone());
+            nodes_by_nid.insert(
+                nid,
+                json!({
+                    "id": id,
+                    "kind": kstr,
+                    "name": name,
+                    "displayName": name,
+                    "filePath": fp,
+                    "properties": props
+                }),
+            );
+        }
+    }
+
+    if let Some(rnid) = root_nid {
+        // Also pull direct CONTAINS / DEFINES / HAS_TYPE / OWNS children into scope.
+        let contain_sql = rel_kinds_in_sql(&[
+            RelationshipKind::Contains,
+            RelationshipKind::Defines,
+            RelationshipKind::DeclaresType,
+            RelationshipKind::ExposesEndpoint,
+        ]);
+        let mut params = BTreeMap::new();
+        params.insert("rnid".into(), json!(rnid));
+        if let Ok(res) = store.execute_sql(
+            &format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), coalesce(n.file_path, n.path, ''), json(n.properties) \
+                 FROM edges e JOIN nodes n ON n.nid = e.to_id \
+                 WHERE e.from_id = @rnid AND e.kind IN ({contain_sql}) AND n.kind IN ({comp_kinds}) \
+                 LIMIT 500;"
+            ),
+            &params,
+        ) {
+            for r in res.rows {
+                let tid = r.first().and_then(Value::as_i64).unwrap_or(0);
+                if tid > 0 && included_nids.len() < MAX_COMPONENT_NODES {
+                    let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                    let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Type");
+                    let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+                    let props = parse_props_obj(r.get(5));
+                    included_nids.insert(tid);
+                    nid_to_id.insert(tid, id.clone());
+                    nodes_by_nid.entry(tid).or_insert_with(|| {
+                        json!({
+                            "id": id,
+                            "kind": kstr,
+                            "name": name,
+                            "displayName": name,
+                            "filePath": fp,
+                            "properties": props
+                        })
+                    });
+                }
+            }
+        }
+    }
+
+    let edge_kinds = rel_kinds_in_sql(&[
+        RelationshipKind::Calls,
+        RelationshipKind::DependsOn,
+        RelationshipKind::Inherits,
+        RelationshipKind::Implements,
+        RelationshipKind::UsesDb,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::PersistedIn,
+        RelationshipKind::PublishesTo,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::CallsEndpoint,
+        RelationshipKind::ExposedBy,
+        RelationshipKind::Handles,
+        RelationshipKind::Contains,
+    ]);
+    let mut edges_json = Vec::new();
+    let mut seen_edges = HashSet::new();
+    let mut extra_nids = HashSet::new();
+    let mut pending_edges: Vec<(i64, i64, i32)> = Vec::new();
+    if !included_nids.is_empty() {
+        let mut inc_vec: Vec<i64> = included_nids.iter().copied().collect();
+        inc_vec.sort_unstable();
+        for chunk in inc_vec.chunks(400) {
+            if pending_edges.len() >= MAX_COMPONENT_EDGES {
+                break;
+            }
+            let in_sql = chunk
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let rem = MAX_COMPONENT_EDGES - pending_edges.len();
+            if let Ok(res) = store.execute_sql(
+                &format!(
+                    "SELECT from_id, to_id, kind FROM edges \
+                     WHERE kind IN ({edge_kinds}) AND from_id IN ({in_sql}) LIMIT {rem};"
+                ),
+                &empty,
+            ) {
+                for r in res.rows {
+                    let fid = r.first().and_then(Value::as_i64).unwrap_or(0);
+                    let tid = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                    let ek = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                    if fid != tid {
+                        if !nodes_by_nid.contains_key(&tid) {
+                            extra_nids.insert(tid);
+                        }
+                        pending_edges.push((fid, tid, ek));
+                    }
+                }
+            }
+        }
+    }
+    if !extra_nids.is_empty() {
+        let mut ext_vec: Vec<i64> = extra_nids.iter().copied().collect();
+        ext_vec.sort_unstable();
+        ext_vec.truncate(500);
+        for chunk in ext_vec.chunks(400) {
+            let in_sql = chunk
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(res) = store.execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE nid IN ({in_sql}) AND kind IN ({comp_kinds});"
+                ),
+                &empty,
+            ) {
+                for r in res.rows {
+                    let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+                    let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                    let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Type");
+                    let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+                    let props = parse_props_obj(r.get(5));
+                    nid_to_id.insert(nid, id.clone());
+                    nodes_by_nid.insert(
+                        nid,
+                        json!({
+                            "id": id,
+                            "kind": kstr,
+                            "name": name,
+                            "displayName": name,
+                            "filePath": fp,
+                            "properties": props
+                        }),
+                    );
+                }
+            }
+        }
+    }
+    for (fid, tid, ek) in pending_edges {
+        if included_nids.contains(&fid)
+            && let (Some(src), Some(dst)) = (nid_to_id.get(&fid), nid_to_id.get(&tid))
+            && seen_edges.insert((src.clone(), dst.clone(), ek))
+        {
+            included_nids.insert(tid);
+            let kstr = decode_rel_kind(ek).unwrap_or("DEPENDS_ON");
+            edges_json.push(json!({
+                "id": format!("{src}->{dst}:{kstr}"),
+                "source": src,
+                "target": dst,
+                "kind": kstr,
+                "properties": {}
+            }));
+        }
+    }
+
+    let mut nodes_json: Vec<Value> = included_nids
+        .into_iter()
+        .filter_map(|nid| nodes_by_nid.remove(&nid))
+        .collect();
+    nodes_json.sort_by(|a, b| {
+        let ka = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let kb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        ka.cmp(kb)
+    });
+
+    Ok(json!({
+        "nodes": nodes_json,
+        "edges": edges_json,
+        "metadata": {
+            "view": "Component",
+            "scope": scope_label
+        }
+    }))
+}
+
+/// Builds `CallFlow` (`GET /api/view?view=call-flow&scope=...`, WS `view=callflow`).
+pub fn build_call_flow_dto(ctx: &ServerContext, scope: Option<&str>) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let empty = BTreeMap::new();
+    let scope_trim = scope.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+    let sl = scope_trim.to_ascii_lowercase();
+
+    let node_kinds = node_kinds_in_sql(&[
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Function,
+        NodeKind::Type,
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::Topic,
+        NodeKind::ExternalService,
+    ]);
+
+    let seed_rows = if !sl.is_empty() {
+        let mut params = BTreeMap::new();
+        params.insert("sl".into(), json!(&sl));
+        params.insert("sl_like".into(), json!(format!("%{sl}%")));
+        store
+            .execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE kind IN ({node_kinds}) \
+                       AND (lower(id) = @sl OR lower(coalesce(name, '')) = @sl \
+                            OR lower(id) LIKE @sl_like OR lower(coalesce(name, '')) LIKE @sl_like) \
+                     ORDER BY CASE WHEN lower(id) = @sl OR lower(coalesce(name, '')) = @sl THEN 0 ELSE 1 END, \
+                              lower(coalesce(name, id)) \
+                     LIMIT 50;"
+                ),
+                &params,
+            )
+            .map_err(|e| e.to_string())?
+            .rows
+    } else {
+        let entry_kinds = node_kinds_in_sql(&[NodeKind::Endpoint, NodeKind::EntryPoint]);
+        let primary = store
+            .execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE kind IN ({entry_kinds}) \
+                     ORDER BY lower(coalesce(name, id)) LIMIT 50;"
+                ),
+                &empty,
+            )
+            .map_err(|e| e.to_string())?
+            .rows;
+        if primary.is_empty() {
+            store
+                .execute_sql(
+                    &format!(
+                        "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                         FROM nodes WHERE kind = {} ORDER BY lower(coalesce(name, id)) LIMIT 20;",
+                        NodeKind::Function.id()
+                    ),
+                    &empty,
+                )
+                .map_err(|e| e.to_string())?
+                .rows
+        } else {
+            primary
+        }
+    };
+
+    let mut nodes_by_nid: HashMap<i64, Value> = HashMap::new();
+    let mut nid_to_id: HashMap<i64, String> = HashMap::new();
+    let mut visited: HashSet<i64> = HashSet::new();
+    let mut frontier: Vec<i64> = Vec::new();
+
+    for r in seed_rows {
+        let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+        if nid <= 0 || !visited.insert(nid) {
+            continue;
+        }
+        let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Function");
+        let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+        let fp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+        let props = parse_props_obj(r.get(5));
+        nid_to_id.insert(nid, id.clone());
+        nodes_by_nid.insert(
+            nid,
+            json!({
+                "id": id,
+                "kind": kstr,
+                "name": name,
+                "displayName": name,
+                "filePath": fp,
+                "properties": props
+            }),
+        );
+        frontier.push(nid);
+    }
+
+    let flow_rels = rel_kinds_in_sql(&[
+        RelationshipKind::Triggers,
+        RelationshipKind::Calls,
+        RelationshipKind::ExposedBy,
+        RelationshipKind::Handles,
+        RelationshipKind::CallsEndpoint,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::UsesDb,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::PublishesTo,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::DependsOn,
+    ]);
+
+    let mut edges_json = Vec::new();
+    let mut seen_edges = HashSet::new();
+    const MAX_CALL_FLOW_NODES: usize = 250;
+    const MAX_CALL_FLOW_DEPTH: usize = 6;
+
+    for _depth in 0..MAX_CALL_FLOW_DEPTH {
+        if frontier.is_empty() || visited.len() >= MAX_CALL_FLOW_NODES {
+            break;
+        }
+        frontier.sort_unstable();
+        let in_sql = frontier
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let hop_rows = store
+            .execute_sql(
+                &format!(
+                    "SELECT e.from_id, e.to_id, e.kind, n.id, n.kind, coalesce(n.name, n.id), \
+                            coalesce(n.file_path, n.path, ''), json(n.properties) \
+                     FROM edges e \
+                     JOIN nodes n ON n.nid = e.to_id \
+                     WHERE e.from_id IN ({in_sql}) AND e.kind IN ({flow_rels}) \
+                       AND n.kind IN ({node_kinds}) \
+                     LIMIT 1000;"
+                ),
+                &empty,
+            )
+            .map(|r| r.rows)
+            .unwrap_or_default();
+
+        let mut next_frontier = Vec::new();
+        for r in hop_rows {
+            let cur = r.first().and_then(Value::as_i64).unwrap_or(0);
+            let nxt = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+            let ek = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+            let nxt_id = r.get(3).and_then(Value::as_str).unwrap_or("").to_owned();
+            if cur <= 0 || nxt <= 0 || nxt_id.is_empty() {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = nodes_by_nid.entry(nxt) {
+                if visited.len() >= MAX_CALL_FLOW_NODES {
+                    continue;
+                }
+                let kid = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
+                let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Function");
+                let name = r.get(5).and_then(Value::as_str).unwrap_or(&nxt_id).to_owned();
+                let fp = r.get(6).and_then(Value::as_str).unwrap_or("").to_owned();
+                let props = parse_props_obj(r.get(7));
+                nid_to_id.insert(nxt, nxt_id.clone());
+                entry.insert(json!({
+                    "id": nxt_id,
+                    "kind": kstr,
+                    "name": name,
+                    "displayName": name,
+                    "filePath": fp,
+                    "properties": props
+                }));
+            }
+            if let (Some(src), Some(dst)) = (nid_to_id.get(&cur), nid_to_id.get(&nxt))
+                && seen_edges.insert((src.clone(), dst.clone(), ek))
+            {
+                let kstr = decode_rel_kind(ek).unwrap_or("CALLS");
+                edges_json.push(json!({
+                    "id": format!("{src}->{dst}:{kstr}"),
+                    "source": src,
+                    "target": dst,
+                    "kind": kstr,
+                    "properties": {}
+                }));
+            }
+            if visited.len() < MAX_CALL_FLOW_NODES && visited.insert(nxt) {
+                next_frontier.push(nxt);
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    let mut nodes_json: Vec<Value> = visited
+        .into_iter()
+        .filter_map(|nid| nodes_by_nid.remove(&nid))
+        .collect();
+    nodes_json.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+
+    Ok(json!({
+        "nodes": nodes_json,
+        "edges": edges_json,
+        "metadata": {
+            "view": "CallFlow",
+            "scope": scope_trim
+        }
+    }))
+}
+
+/// Builds `DatabaseMap` (`GET /api/view?view=database-map&scope=...&sharedOnly=...`).
+pub fn build_database_map_dto(
+    ctx: &ServerContext,
+    scope: Option<&str>,
+    shared_only: bool,
+) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let empty = BTreeMap::new();
+    let scope_trim = scope.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+    let sl = scope_trim.to_ascii_lowercase();
+
+    let db_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::Procedure,
+        NodeKind::DbSchema,
+    ]);
+    let owner_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::Project,
+    ]);
+    let accessor_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::Project,
+        NodeKind::Type,
+        NodeKind::Function,
+    ]);
+
+    let db_node_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                 FROM nodes WHERE kind IN ({db_kinds_sql}) LIMIT 2000;"
+            ),
+            &empty,
+        )
+        .map_err(|e| e.to_string())?
+        .rows;
+
+    // Load project/service prefixes once so `shared_only` counts distinct owning services, not functions.
+    let owner_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid, id, coalesce(name, id), coalesce(path, file_path, '') \
+                 FROM nodes WHERE kind IN ({owner_kinds_sql}) \
+                 ORDER BY CASE WHEN kind = {} THEN 1 ELSE 0 END, length(coalesce(path, file_path, '')) DESC \
+                 LIMIT 500;",
+                NodeKind::Project.id()
+            ),
+            &empty,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    let mut owner_prefixes: Vec<(String, String)> = Vec::new();
+    for r in &owner_rows {
+        let oname = r.get(2).and_then(Value::as_str).unwrap_or("").trim();
+        let raw_p = r.get(3).and_then(Value::as_str).unwrap_or("").replace('\\', "/");
+        let trimmed = raw_p.trim_matches('/');
+        let dir_p = if let Some((par, last)) = trimmed.rsplit_once('/')
+            && last.contains('.')
+            && !par.is_empty()
+        {
+            par
+        } else {
+            trimmed
+        };
+        if !dir_p.is_empty() && !oname.is_empty() {
+            owner_prefixes.push((dir_p.to_ascii_lowercase(), oname.to_ascii_lowercase()));
+        }
+    }
+    owner_prefixes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+    let mut nodes_by_nid: HashMap<i64, (i32, Value)> = HashMap::new();
+    let mut nid_to_id: HashMap<i64, String> = HashMap::new();
+    let mut db_nids: Vec<i64> = Vec::new();
+    let is_db_node = |k: i32| {
+        k == NodeKind::Database.id()
+            || k == NodeKind::Table.id()
+            || k == NodeKind::Procedure.id()
+            || k == NodeKind::DbSchema.id()
+    };
+    let is_service_kind = |k: i32| {
+        k == NodeKind::Service.id()
+            || k == NodeKind::App.id()
+            || k == NodeKind::Worker.id()
+            || k == NodeKind::Project.id()
+    };
+
+    for r in db_node_rows {
+        let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+        let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Database");
+        let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+        let fp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+        let props = parse_props_obj(r.get(5));
+        db_nids.push(nid);
+        nid_to_id.insert(nid, id.clone());
+        nodes_by_nid.insert(
+            nid,
+            (
+                kid,
+                json!({
+                    "id": id,
+                    "kind": kstr,
+                    "name": name,
+                    "displayName": name,
+                    "filePath": fp,
+                    "properties": props
+                }),
+            ),
+        );
+    }
+
+    let db_rels = rel_kinds_in_sql(&[
+        RelationshipKind::UsesDb,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::PersistedIn,
+        RelationshipKind::DependsOn,
+        RelationshipKind::Calls,
+        RelationshipKind::Contains,
+        RelationshipKind::Defines,
+    ]);
+    let mut raw_edges: Vec<(i64, i64, i32)> = Vec::new();
+    let mut needed_accessor_nids: HashSet<i64> = HashSet::new();
+    const MAX_DB_MAP_EDGES: usize = 5000;
+    db_nids.sort_unstable();
+    for chunk in db_nids.chunks(400) {
+        if raw_edges.len() >= MAX_DB_MAP_EDGES {
+            break;
+        }
+        let in_sql = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let rem = MAX_DB_MAP_EDGES - raw_edges.len();
+        if let Ok(res) = store.execute_sql(
+            &format!(
+                "SELECT from_id, to_id, kind FROM edges \
+                 WHERE kind IN ({db_rels}) AND (to_id IN ({in_sql}) OR from_id IN ({in_sql})) \
+                 LIMIT {rem};"
+            ),
+            &empty,
+        ) {
+            for r in res.rows {
+                let f = r.first().and_then(Value::as_i64).unwrap_or(0);
+                let t = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                let ek = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                if f > 0 && t > 0 {
+                    if !nodes_by_nid.contains_key(&f) {
+                        needed_accessor_nids.insert(f);
+                    }
+                    if !nodes_by_nid.contains_key(&t) {
+                        needed_accessor_nids.insert(t);
+                    }
+                    raw_edges.push((f, t, ek));
+                }
+            }
+        }
+    }
+
+    if !needed_accessor_nids.is_empty() {
+        let mut acc_vec: Vec<i64> = needed_accessor_nids.into_iter().collect();
+        acc_vec.sort_unstable();
+        acc_vec.truncate(2000);
+        for chunk in acc_vec.chunks(400) {
+            let in_sql = chunk
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(res) = store.execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE nid IN ({in_sql}) AND kind IN ({accessor_kinds_sql});"
+                ),
+                &empty,
+            ) {
+                for r in res.rows {
+                    let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+                    let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                    let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Node");
+                    let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let props = parse_props_obj(r.get(5));
+                    nid_to_id.insert(nid, id.clone());
+                    nodes_by_nid.insert(
+                        nid,
+                        (
+                            kid,
+                            json!({
+                                "id": id,
+                                "kind": kstr,
+                                "name": name,
+                                "displayName": name,
+                                "filePath": fp,
+                                "properties": props
+                            }),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    let resolve_service_owner_key = |nid: i64| -> String {
+        let Some((kid, val)) = nodes_by_nid.get(&nid) else {
+            return format!("nid:{nid}");
+        };
+        if is_service_kind(*kid) {
+            return val
+                .get("name")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+        }
+        let fp_low = val
+            .get("filePath")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+        if !fp_low.is_empty() {
+            if let Some((_, owner_name)) = owner_prefixes.iter().find(|(pref, _)| {
+                fp_low == *pref
+                    || (fp_low.starts_with(pref.as_str())
+                        && fp_low.as_bytes().get(pref.len()) == Some(&b'/'))
+            }) {
+                return owner_name.clone();
+            }
+            if let Some(first_seg) = fp_low.split('/').next()
+                && !first_seg.is_empty()
+            {
+                return format!("dir:{first_seg}");
+            }
+        }
+        val.get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+
+    let mut db_service_accessors: HashMap<i64, HashSet<String>> = HashMap::new();
+    let mut valid_edges: Vec<(i64, i64, i32)> = Vec::new();
+    let mut active_nids: HashSet<i64> = HashSet::new();
+
+    for (&nid, &(kid, _)) in &nodes_by_nid {
+        if kid == NodeKind::Database.id() || kid == NodeKind::Table.id() {
+            active_nids.insert(nid);
+        }
+    }
+
+    for (f, t, ek) in raw_edges {
+        let Some(&(fk, _)) = nodes_by_nid.get(&f) else {
+            continue;
+        };
+        let Some(&(tk, _)) = nodes_by_nid.get(&t) else {
+            continue;
+        };
+        if is_db_node(tk) && !is_db_node(fk) {
+            db_service_accessors
+                .entry(t)
+                .or_default()
+                .insert(resolve_service_owner_key(f));
+            valid_edges.push((f, t, ek));
+            active_nids.insert(f);
+            active_nids.insert(t);
+        } else if is_db_node(fk) && is_db_node(tk) {
+            valid_edges.push((f, t, ek));
+            active_nids.insert(f);
+            active_nids.insert(t);
+        }
+    }
+
+    if shared_only {
+        let shared_dbs: HashSet<i64> = db_service_accessors
+            .iter()
+            .filter(|(_, services)| services.len() >= 2)
+            .map(|(&db_nid, _)| db_nid)
+            .collect();
+        valid_edges.retain(|(f, t, _)| shared_dbs.contains(t) || shared_dbs.contains(f));
+        active_nids.clear();
+        for &(f, t, _) in &valid_edges {
+            active_nids.insert(f);
+            active_nids.insert(t);
+        }
+    }
+
+    if !sl.is_empty() {
+        let scope_matches: HashSet<i64> = active_nids
+            .iter()
+            .copied()
+            .filter(|nid| {
+                nodes_by_nid.get(nid).is_some_and(|(_, v)| {
+                    let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                    let nm = v.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                    id == sl || nm == sl || id.contains(&sl) || nm.contains(&sl)
+                })
+            })
+            .collect();
+        if scope_matches.is_empty() {
+            valid_edges.clear();
+            active_nids.clear();
+        } else {
+            let mut keep = scope_matches.clone();
+            for &(f, t, _) in &valid_edges {
+                if scope_matches.contains(&f) || scope_matches.contains(&t) {
+                    keep.insert(f);
+                    keep.insert(t);
+                }
+            }
+            valid_edges.retain(|(f, t, _)| keep.contains(f) && keep.contains(t));
+            active_nids = keep;
+        }
+    }
+
+    let mut edges_json = Vec::new();
+    let mut seen_edges = HashSet::new();
+    for (f, t, ek) in valid_edges {
+        if let (Some(src), Some(dst)) = (nid_to_id.get(&f), nid_to_id.get(&t))
+            && seen_edges.insert((src.clone(), dst.clone(), ek))
+        {
+            let kstr = decode_rel_kind(ek).unwrap_or("USES_DB");
+            edges_json.push(json!({
+                "id": format!("{src}->{dst}:{kstr}"),
+                "source": src,
+                "target": dst,
+                "kind": kstr,
+                "properties": {}
+            }));
+        }
+    }
+
+    let mut nodes_json: Vec<Value> = active_nids
+        .into_iter()
+        .filter_map(|nid| nodes_by_nid.remove(&nid).map(|(_, v)| v))
+        .collect();
+    nodes_json.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+
+    Ok(json!({
+        "nodes": nodes_json,
+        "edges": edges_json,
+        "metadata": {
+            "view": "DatabaseMap",
+            "scope": scope_trim,
+            "sharedOnly": shared_only
+        }
+    }))
+}
+
+/// Builds `DataFlow` (`GET /api/view?view=data-flow&scope=...`).
+pub fn build_data_flow_dto(ctx: &ServerContext, scope: Option<&str>) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let empty = BTreeMap::new();
+    let scope_trim = scope.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
+    let sl = scope_trim.to_ascii_lowercase();
+
+    let arch_kinds = node_kinds_in_sql(&[
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::Topic,
+        NodeKind::Message,
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::ExternalService,
+    ]);
+    let all_flow_kinds = node_kinds_in_sql(&[
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::Topic,
+        NodeKind::Message,
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::ExternalService,
+        NodeKind::Function,
+        NodeKind::Type,
+    ]);
+    let node_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                 FROM nodes WHERE kind IN ({arch_kinds}) LIMIT 1000;"
+            ),
+            &empty,
+        )
+        .map_err(|e| e.to_string())?
+        .rows;
+
+    let mut nodes_by_nid: HashMap<i64, Value> = HashMap::new();
+    let mut nid_to_id: HashMap<i64, String> = HashMap::new();
+    let mut structural_seeds: HashSet<i64> = HashSet::new();
+    let mut arch_nids: Vec<i64> = Vec::new();
+
+    for r in node_rows {
+        let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+        let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Node");
+        let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+        let fp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+        let props = parse_props_obj(r.get(5));
+
+        let is_arch_point = matches!(
+            kid,
+            k if k == NodeKind::Endpoint.id()
+                || k == NodeKind::Topic.id()
+                || k == NodeKind::Message.id()
+                || k == NodeKind::Database.id()
+                || k == NodeKind::Table.id()
+                || k == NodeKind::ExternalService.id()
+        );
+        if is_arch_point {
+            structural_seeds.insert(nid);
+        }
+        arch_nids.push(nid);
+        nid_to_id.insert(nid, id.clone());
+        nodes_by_nid.insert(
+            nid,
+            json!({
+                "id": id,
+                "kind": kstr,
+                "name": name,
+                "displayName": name,
+                "filePath": fp,
+                "properties": props
+            }),
+        );
+    }
+
+    let data_rels = rel_kinds_in_sql(&[
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::UsesDb,
+        RelationshipKind::PersistedIn,
+        RelationshipKind::PublishesTo,
+        RelationshipKind::PublishedBy,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::SubscribedBy,
+        RelationshipKind::CallsEndpoint,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::ExposedBy,
+        RelationshipKind::Handles,
+        RelationshipKind::Triggers,
+    ]);
+    const MAX_DATA_FLOW_EDGES: usize = 2000;
+    let mut raw_edges: Vec<(i64, i64, i32)> = Vec::new();
+    let mut extra_nids: HashSet<i64> = HashSet::new();
+    arch_nids.sort_unstable();
+    for chunk in arch_nids.chunks(400) {
+        if raw_edges.len() >= MAX_DATA_FLOW_EDGES {
+            break;
+        }
+        let in_sql = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let rem = MAX_DATA_FLOW_EDGES - raw_edges.len();
+        if let Ok(res) = store.execute_sql(
+            &format!(
+                "SELECT from_id, to_id, kind FROM edges \
+                 WHERE kind IN ({data_rels}) AND (from_id IN ({in_sql}) OR to_id IN ({in_sql})) \
+                 LIMIT {rem};"
+            ),
+            &empty,
+        ) {
+            for r in res.rows {
+                let f = r.first().and_then(Value::as_i64).unwrap_or(0);
+                let t = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                let ek = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                if f > 0 && t > 0 {
+                    if !nodes_by_nid.contains_key(&f) {
+                        extra_nids.insert(f);
+                    }
+                    if !nodes_by_nid.contains_key(&t) {
+                        extra_nids.insert(t);
+                    }
+                    raw_edges.push((f, t, ek));
+                }
+            }
+        }
+    }
+
+    if !extra_nids.is_empty() {
+        let mut ext_vec: Vec<i64> = extra_nids.into_iter().collect();
+        ext_vec.sort_unstable();
+        ext_vec.truncate(500);
+        for chunk in ext_vec.chunks(400) {
+            let in_sql = chunk
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(res) = store.execute_sql(
+                &format!(
+                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                     FROM nodes WHERE nid IN ({in_sql}) AND kind IN ({all_flow_kinds});"
+                ),
+                &empty,
+            ) {
+                for r in res.rows {
+                    let nid = r.first().and_then(Value::as_i64).unwrap_or(0);
+                    let id = r.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+                    let kstr = ce_ontology::decode_node_kind(kid).unwrap_or("Node");
+                    let name = r.get(3).and_then(Value::as_str).unwrap_or(&id).to_owned();
+                    let fp = r.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let props = parse_props_obj(r.get(5));
+                    nid_to_id.insert(nid, id.clone());
+                    nodes_by_nid.insert(
+                        nid,
+                        json!({
+                            "id": id,
+                            "kind": kstr,
+                            "name": name,
+                            "displayName": name,
+                            "filePath": fp,
+                            "properties": props
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut active_nids: HashSet<i64> = structural_seeds;
+    let mut kept_edges: Vec<(i64, i64, i32)> = Vec::new();
+    for (f, t, ek) in raw_edges {
+        if nodes_by_nid.contains_key(&f) && nodes_by_nid.contains_key(&t) {
+            kept_edges.push((f, t, ek));
+            active_nids.insert(f);
+            active_nids.insert(t);
+        }
+    }
+
+    if !sl.is_empty() {
+        let matched: HashSet<i64> = active_nids
+            .iter()
+            .copied()
+            .filter(|nid| {
+                nodes_by_nid.get(nid).is_some_and(|v| {
+                    let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                    let nm = v.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                    id == sl || nm == sl || id.contains(&sl) || nm.contains(&sl)
+                })
+            })
+            .collect();
+        if matched.is_empty() {
+            kept_edges.clear();
+            active_nids.clear();
+        } else {
+            let mut keep = matched.clone();
+            for &(f, t, _) in &kept_edges {
+                if matched.contains(&f) || matched.contains(&t) {
+                    keep.insert(f);
+                    keep.insert(t);
+                }
+            }
+            kept_edges.retain(|(f, t, _)| keep.contains(f) && keep.contains(t));
+            active_nids = keep;
+        }
+    }
+
+    let mut edges_json = Vec::new();
+    let mut seen_edges = HashSet::new();
+    for (f, t, ek) in kept_edges {
+        if let (Some(src), Some(dst)) = (nid_to_id.get(&f), nid_to_id.get(&t))
+            && seen_edges.insert((src.clone(), dst.clone(), ek))
+        {
+            let kstr = decode_rel_kind(ek).unwrap_or("DATA_FLOW");
+            edges_json.push(json!({
+                "id": format!("{src}->{dst}:{kstr}"),
+                "source": src,
+                "target": dst,
+                "kind": kstr,
+                "properties": {}
+            }));
+        }
+    }
+
+    let mut nodes_json: Vec<Value> = active_nids
+        .into_iter()
+        .filter_map(|nid| nodes_by_nid.remove(&nid))
+        .collect();
+    nodes_json.sort_by(|a, b| {
+        let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+        na.cmp(nb)
+    });
+
+    Ok(json!({
+        "nodes": nodes_json,
+        "edges": edges_json,
+        "metadata": {
+            "view": "DataFlow",
+            "scope": scope_trim
+        }
+    }))
+}
+
 /// Renders plain-text Mermaid (`flowchart TD` / `flowchart LR`) for `GET /api/diagram`.
 pub fn export_mermaid_diagram(
     ctx: &ServerContext,
@@ -651,6 +1893,14 @@ pub fn export_mermaid_diagram(
     let store = ctx.open_store()?;
     let empty = BTreeMap::new();
     let dt = diagram_type.to_ascii_lowercase();
+
+    if matches!(
+        dt.as_str(),
+        "boundedcontexts" | "bounded-contexts" | "contexts" | "contextmap" | "context-map"
+    ) {
+        let dto = crate::ontology_api::build_bounded_contexts_dto(ctx)?;
+        return Ok(crate::ontology_api::serialize_bounded_context_map_mermaid(&dto));
+    }
 
     if dt == "cqrs" {
         let topics = store

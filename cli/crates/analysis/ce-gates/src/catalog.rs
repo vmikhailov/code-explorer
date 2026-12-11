@@ -23,6 +23,16 @@ pub fn init_starter_gates(
     overwrite: bool,
 ) -> GateResult<(Vec<String>, usize)> {
     let repo = FileGateRepository::new(workspace_root);
+    std::fs::create_dir_all(repo.gates_dir()).map_err(|source| crate::error::GateError::Io {
+        path: repo.gates_dir().to_path_buf(),
+        source,
+    })?;
+    std::fs::create_dir_all(repo.baselines_dir()).map_err(|source| {
+        crate::error::GateError::Io {
+            path: repo.baselines_dir().to_path_buf(),
+            source,
+        }
+    })?;
     let existing = repo.get_all_gates().unwrap_or_default();
     let existing_ids: Vec<String> = existing.into_iter().map(|g| g.id.to_ascii_lowercase()).collect();
 

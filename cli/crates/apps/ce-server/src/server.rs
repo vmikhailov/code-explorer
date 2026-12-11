@@ -12,6 +12,9 @@ use std::io::{self, BufRead, Write};
 /// Backend dispatcher for MCP tool invocations.
 pub trait ToolDispatcher {
     fn call_tool(&self, name: &str, args: &Value) -> CallToolResult;
+
+    /// Optional hook to deliver MCP client root URIs reported during `initialize` or `roots/list`.
+    fn set_client_roots(&self, _roots: Vec<String>) {}
 }
 
 /// Line-delimited JSON-RPC 2.0 MCP server over stdio.
@@ -51,6 +54,33 @@ impl<D: ToolDispatcher> McpServer<D> {
 
         let response = match req.method.as_str() {
             "initialize" => {
+                if let Some(params) = req.params.as_ref() {
+                    let mut roots = Vec::new();
+                    if let Some(arr) = params.get("workspaceFolders").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(u) = item.get("uri").and_then(Value::as_str) {
+                                roots.push(u.to_owned());
+                            }
+                        }
+                    }
+                    if let Some(arr) = params.get("roots").and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(u) = item.get("uri").and_then(Value::as_str) {
+                                roots.push(u.to_owned());
+                            } else if let Some(u) = item.as_str() {
+                                roots.push(u.to_owned());
+                            }
+                        }
+                    }
+                    if roots.is_empty()
+                        && let Some(u) = params.get("rootUri").and_then(Value::as_str)
+                    {
+                        roots.push(u.to_owned());
+                    }
+                    if !roots.is_empty() {
+                        self.dispatcher.set_client_roots(roots);
+                    }
+                }
                 let init = InitializeResult {
                     protocol_version: MCP_PROTOCOL_VERSION,
                     capabilities: ServerCapabilities {

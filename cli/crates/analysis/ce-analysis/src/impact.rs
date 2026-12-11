@@ -1,6 +1,7 @@
 //! Multi-hop transitive blast radius analysis (`analyze_code_impact`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use ce_ontology::{NodeKind, RelationshipKind};
 use rustc_hash::FxHashSet;
@@ -53,7 +54,7 @@ impl<'a> AnalysisService<'a> {
 
         let depth_cap = max_depth.clamp(1, 5);
         let effective_limit = limit.clamp(1, 500);
-        let target_nids = self.resolve_target_nids(trimmed)?;
+        let mut target_nids = self.resolve_target_nids(trimmed)?;
         if target_nids.is_empty() {
             return Ok(CodeImpactReport {
                 symbol: trimmed.to_string(),
@@ -65,6 +66,23 @@ impl<'a> AnalysisService<'a> {
                 impacted_files: Vec::new(),
                 impacted_projects: Vec::new(),
             });
+        }
+
+        // Expand Endpoint targets via TRIGGERS -> handler Function (e.g. GraphQL `*.resolve`)
+        // so callers/consumers targeting the endpoint's triggered handler are included in blast radius.
+        let ep_nid_csv = join_nid_csv(&target_nids);
+        let ep_q = format!(
+            "MATCH (ep:Endpoint)-[:TRIGGERS]->(fn:Function) \
+             WHERE ep.nid IN [{ep_nid_csv}] \
+             RETURN fn.nid"
+        );
+        if let Ok(ep_res) = self.store.execute_cypher(&ep_q, &BTreeMap::new()) {
+            for row in &ep_res.rows {
+                let fn_nid = val_i64(&row[0]);
+                if fn_nid > 0 && !target_nids.contains(&fn_nid) {
+                    target_nids.push(fn_nid);
+                }
+            }
         }
 
         let target_set: FxHashSet<i64> = target_nids.iter().copied().collect();
@@ -300,4 +318,15 @@ fn format_dependent(
     };
 
     (dep_type, dep_name, raw_rel.to_string())
+}
+
+fn join_nid_csv(nids: &[i64]) -> String {
+    let mut s = String::with_capacity(nids.len() * 8);
+    for (idx, nid) in nids.iter().enumerate() {
+        if idx > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{nid}");
+    }
+    s
 }

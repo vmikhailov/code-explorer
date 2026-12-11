@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustc_hash::FxHashMap;
 
@@ -188,24 +188,99 @@ impl FileGateRepository {
                 .join(format!("{safe_id}.yaml"))
         };
 
-        if let Some(parent) = full_path.parent() {
+        // Strictly confine gate writes inside `<workspace_root>/.ce/gates/` to prevent path traversal.
+        let normalized_gates_dir = normalize_lexical_path(&self.gates_dir);
+        let normalized_target = normalize_lexical_path(&full_path);
+        let is_yaml = normalized_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"));
+        if !is_yaml
+            || !path_is_within_dir(&normalized_target, &normalized_gates_dir)
+            || normalized_target == normalized_gates_dir
+        {
+            return Err(GateError::Validation(format!(
+                "Refusing to write gate outside workspace gates directory: {}",
+                full_path.display()
+            )));
+        }
+
+        if let Some(parent) = normalized_target.parent() {
             fs::create_dir_all(parent).map_err(|source| GateError::Io {
                 path: parent.to_path_buf(),
                 source,
             })?;
+            // Re-verify canonicalized directory containment to defend against symlink escapes.
+            if let (Ok(canon_gates), Ok(canon_parent)) =
+                (fs::canonicalize(&self.gates_dir), fs::canonicalize(parent))
+                && !canon_parent.starts_with(&canon_gates)
+            {
+                return Err(GateError::Validation(format!(
+                    "Refusing to write gate through symlink escaping gates directory: {}",
+                    full_path.display()
+                )));
+            }
+        }
+
+        if normalized_target.exists()
+            && let (Ok(canon_gates), Ok(canon_target)) = (
+                fs::canonicalize(&self.gates_dir),
+                fs::canonicalize(&normalized_target),
+            )
+            && !canon_target.starts_with(&canon_gates)
+        {
+            return Err(GateError::Validation(format!(
+                "Refusing to overwrite symlink escaping gates directory: {}",
+                full_path.display()
+            )));
         }
 
         let yaml = GateSerializer::serialize_gate(gate)?;
-        fs::write(&full_path, yaml).map_err(|source| GateError::Io {
-            path: full_path.clone(),
+        fs::write(&normalized_target, yaml).map_err(|source| GateError::Io {
+            path: normalized_target.clone(),
             source,
         })?;
 
-        Ok(full_path
+        Ok(normalized_target
             .strip_prefix(&self.workspace_root)
-            .unwrap_or(&full_path)
+            .unwrap_or(&normalized_target)
             .to_string_lossy()
             .replace('\\', "/"))
+    }
+
+    /// Deletes the workspace gate YAML file matching `gate_id` (case-insensitive).
+    pub fn delete_gate(&self, gate_id: &str) -> GateResult<bool> {
+        let needle = gate_id.trim();
+        if needle.is_empty() || !self.gates_dir.is_dir() {
+            return Ok(false);
+        }
+
+        let mut yaml_files = Vec::new();
+        collect_yaml_files(&self.gates_dir, &mut yaml_files)?;
+        yaml_files.sort();
+
+        for file in yaml_files {
+            let Ok(content) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let rel_path = file
+                .strip_prefix(&self.workspace_root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Ok(gates) = GateSerializer::deserialize_gates(&content, &rel_path)
+                && gates.len() == 1
+                && gates[0].id.eq_ignore_ascii_case(needle)
+            {
+                fs::remove_file(&file).map_err(|source| GateError::Io {
+                    path: file.clone(),
+                    source,
+                })?;
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
     }
 }
 
@@ -229,4 +304,56 @@ fn collect_yaml_files(dir: &Path, out: &mut Vec<PathBuf>) -> GateResult<()> {
             }
     }
     Ok(())
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
+fn path_is_within_dir(target: &Path, dir: &Path) -> bool {
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut t_comps = target.components();
+        for d_comp in dir.components() {
+            let Some(t_comp) = t_comps.next() else {
+                return false;
+            };
+            let matches = match (d_comp, t_comp) {
+                (Component::Normal(a), Component::Normal(b)) => a
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&b.to_string_lossy()),
+                (a, b) => a == b,
+            };
+            if !matches {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        target.starts_with(dir)
+    }
 }

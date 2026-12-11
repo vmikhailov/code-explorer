@@ -451,15 +451,40 @@ pub fn cmd_status(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, Str
 }
 
 pub fn cmd_clear(dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
-    let paths = resolve_workspace(db, dir)?;
-    if paths.db_path.exists() {
-        std::fs::remove_file(&paths.db_path)
-            .map_err(|e| format!("Failed to remove {}: {e}", paths.db_path.display()))?;
-        println!("Cleared graph database: {}", paths.db_path.display());
-    } else {
-        println!("No graph database found at {}", paths.db_path.display());
+    match resolve_workspace(db, dir) {
+        Ok(paths) => {
+            if paths.db_path.exists() {
+                std::fs::remove_file(&paths.db_path)
+                    .map_err(|e| format!("Failed to remove {}: {e}", paths.db_path.display()))?;
+                for suffix in ["-wal", "-shm"] {
+                    let sidecar =
+                        std::path::PathBuf::from(format!("{}{suffix}", paths.db_path.display()));
+                    if sidecar.exists() {
+                        let _ = std::fs::remove_file(sidecar);
+                    }
+                }
+                println!("Cleared graph database: {}", paths.db_path.display());
+            } else {
+                println!("No graph database found at {}", paths.db_path.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(_) => {
+            let target = if let Some(p) = db {
+                p.to_path_buf()
+            } else {
+                let root = match dir {
+                    Some(d) => d.to_path_buf(),
+                    None => {
+                        std::env::current_dir().map_err(|e| format!("Failed to read cwd: {e}"))?
+                    }
+                };
+                ce_storage::resolve_ce_data_dir(&root).join(ce_storage::GRAPH_DB_FILE)
+            };
+            println!("No graph database found at {}", target.display());
+            Ok(ExitCode::SUCCESS)
+        }
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 pub fn cmd_gate_list(
@@ -513,6 +538,121 @@ pub fn cmd_gate_ratchet(
     let count = res.get("updatedCount").and_then(Value::as_u64).unwrap_or(0);
     println!("Successfully ratcheted down and updated baselines for {count} gate(s).");
     Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_gate_workspace(
+    workspace: Option<&Path>,
+    db: Option<&Path>,
+    gates_dir: Option<&Path>,
+    platform: Option<&str>,
+    init: bool,
+    scan: bool,
+    clear: bool,
+    quiet_logs: bool,
+) -> Result<(), String> {
+    if !init && !scan && !clear {
+        return Ok(());
+    }
+
+    let raw_target = match workspace {
+        Some(w) => w.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| format!("Failed to read cwd: {e}"))?,
+    };
+    let target_dir = crate::workspace_init::clean_abs_path(&raw_target);
+
+    let (ws_root, db_path) = if let Some(explicit_db) = db {
+        let root = crate::workspace_init::find_nearest_workspace(&target_dir)
+            .unwrap_or_else(|| target_dir.clone());
+        (root, explicit_db.to_path_buf())
+    } else if ce_storage::custom_ce_data_dir_override().is_some() {
+        let ce_dir = ce_storage::resolve_ce_data_dir(&target_dir);
+        std::fs::create_dir_all(&ce_dir).map_err(|e| {
+            format!("Failed to create custom data directory '{}': {e}", ce_dir.display())
+        })?;
+        (target_dir.clone(), ce_dir.join(ce_storage::GRAPH_DB_FILE))
+    } else if let Some(found) = crate::workspace_init::find_nearest_workspace(&target_dir) {
+        let db_p = ce_storage::resolve_ce_data_dir(&found).join(ce_storage::GRAPH_DB_FILE);
+        (found, db_p)
+    } else if init {
+        let ws_name = target_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace")
+            .to_owned();
+        let ws = crate::workspace_init::initialize_workspace(&target_dir, &ws_name)?;
+        if !quiet_logs {
+            eprintln!("Initialized new CodeExplorer workspace at '{}'", ws.root.display());
+        }
+        (ws.root, ws.db_path)
+    } else {
+        return Err(format!(
+            "No CodeExplorer workspace (.ce) found in '{}'. Run 'ce init' first or pass '--init'.",
+            target_dir.display()
+        ));
+    };
+
+    if init {
+        if !db_path.exists() {
+            let ws_name = ws_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace");
+            ce_indexing::init_empty_workspace_db(&db_path, &ws_root, ws_name).map_err(|e| {
+                format!("Failed to initialize database '{}': {e}", db_path.display())
+            })?;
+        }
+        if gates_dir.is_none() {
+            let gates_root = ce_storage::resolve_ce_data_dir(&ws_root).join("gates");
+            let has_gate_files = gates_root.is_dir()
+                && std::fs::read_dir(&gates_root)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| {
+                        e.path()
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| {
+                                x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml")
+                            })
+                    });
+            if !has_gate_files {
+                ce_gates::init_starter_gates(&ws_root, platform, false)
+                    .map_err(|e| format!("Failed to initialize starter gates: {e}"))?;
+            }
+        }
+    }
+
+    if clear && db_path.exists() {
+        if let Err(e) = std::fs::remove_file(&db_path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "Failed to remove existing database '{}': {e}",
+                db_path.display()
+            ));
+        }
+        let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    if scan || clear {
+        let mut v2_opts = ce_indexing::IndexOptions::new(&ws_root, &db_path).with_clear(clear);
+        if !quiet_logs {
+            v2_opts = v2_opts.with_progress(std::sync::Arc::new(|msg| {
+                eprintln!("[{}] info: {msg}", crate::workspace_init::format_local_hms());
+            }));
+        }
+        let sdk_registry = crate::platform_wiring::build_sdk_registry();
+        let v2_semantics = ce_indexing::SemanticsRegistry::with_all_platforms();
+        ce_indexing::IndexerV2::new(&sdk_registry, &v2_semantics)
+            .scan(&v2_opts)
+            .map_err(|e| format!("Gate pre-scan failed: {e}"))?;
+    }
+
+    Ok(())
 }
 
 #[derive(Copy, Clone)]
@@ -725,6 +865,131 @@ pub fn print_gate_report_table(report: &ce_gates::GateCheckReport) {
             StatusColor::Green,
             color,
         );
+    } else {
+        println!("Tip: Run 'ce gate details' to view failure details and remediation.");
+    }
+}
+
+pub fn print_gate_report_details(
+    report: &ce_gates::GateCheckReport,
+    include_tolerated: bool,
+    limit: usize,
+) {
+    println!("\n--- Semantic Invariant Gate Details ---\n");
+    let mut printed_any = false;
+    for r in &report.results {
+        let has_new = !r.new_violations.is_empty();
+        let has_tol = include_tolerated && !r.tolerated_violations.is_empty();
+        if !r.status.is_failed() && !has_new && !has_tol && r.error_message.is_none() {
+            continue;
+        }
+        printed_any = true;
+        print_single_gate_details_inner(r, include_tolerated, limit);
+    }
+    if !printed_any {
+        println!("No gate violations found.");
+    }
+}
+
+pub fn print_single_gate_summary(res: &ce_gates::GateCheckResult) {
+    let color = use_ansi_colors();
+    let (badge, status_color) = if res.status.is_failed() {
+        ("[FAIL]", StatusColor::Red)
+    } else if !res.tolerated_violations.is_empty() {
+        ("[TOLERATED]", StatusColor::Yellow)
+    } else {
+        ("[PASS]", StatusColor::Green)
+    };
+    print_colored_status(badge, status_color, color);
+    println!(
+        " {} [{}/{}] - {} ({}ms)",
+        res.gate.id,
+        res.gate.category.as_str(),
+        res.gate.platform,
+        res.gate.name,
+        res.duration_ms
+    );
+    println!(
+        "  Violations: {} new | {} tolerated | baseline: {}",
+        res.new_violations.len(),
+        res.tolerated_violations.len(),
+        res.baseline_count
+    );
+    if !res.new_violations.is_empty() || res.status.is_failed() {
+        println!(
+            "Tip: Run 'ce gate details -g {}' to view violation details and remediation.",
+            res.gate.id
+        );
+    }
+}
+
+pub fn print_single_gate_details(
+    res: &ce_gates::GateCheckResult,
+    include_tolerated: bool,
+    limit: usize,
+) {
+    println!("\n--- Semantic Invariant Gate Details ---\n");
+    print_single_gate_details_inner(res, include_tolerated, limit);
+}
+
+fn print_single_gate_details_inner(
+    res: &ce_gates::GateCheckResult,
+    include_tolerated: bool,
+    limit: usize,
+) {
+    let color = use_ansi_colors();
+    let (badge, status_color) = if res.status.is_failed() {
+        ("[FAIL]", StatusColor::Red)
+    } else if !res.tolerated_violations.is_empty() {
+        ("[TOLERATED]", StatusColor::Yellow)
+    } else {
+        ("[PASS]", StatusColor::Green)
+    };
+    print_colored_status(badge, status_color, color);
+    println!(
+        " {} [{}/{}] - {} ({}ms)",
+        res.gate.id,
+        res.gate.category.as_str(),
+        res.gate.platform,
+        res.gate.name,
+        res.duration_ms
+    );
+    if let Some(ref desc) = res.gate.description {
+        println!("  Rule: {desc}");
+    }
+    if let Some(ref rem) = res.gate.remediation {
+        println!("  Remediation: {rem}");
+    }
+    if let Some(ref err) = res.error_message {
+        println!("  Error: {err}");
+    }
+    println!(
+        "  Violations ({} new, {} tolerated, baseline: {})",
+        res.new_violations.len(),
+        res.tolerated_violations.len(),
+        res.baseline_count
+    );
+    for v in res.new_violations.iter().take(limit) {
+        let sym = v.symbol.as_deref().unwrap_or("");
+        let tgt = v.target.as_deref().unwrap_or("");
+        let msg = v.message.as_deref().unwrap_or("");
+        if tgt.is_empty() {
+            println!("  - {} ({sym}): {msg}", v.location());
+        } else {
+            println!("  - {} ({sym} -> {tgt}): {msg}", v.location());
+        }
+    }
+    if include_tolerated {
+        for v in res.tolerated_violations.iter().take(limit) {
+            let sym = v.symbol.as_deref().unwrap_or("");
+            let tgt = v.target.as_deref().unwrap_or("");
+            let msg = v.message.as_deref().unwrap_or("");
+            if tgt.is_empty() {
+                println!("  ~ [tol] {} ({sym}): {msg}", v.location());
+            } else {
+                println!("  ~ [tol] {} ({sym} -> {tgt}): {msg}", v.location());
+            }
+        }
     }
 }
 
@@ -756,29 +1021,50 @@ pub fn print_gate_report_github(report: &ce_gates::GateCheckReport) {
     for r in &report.results {
         let level = if r.status.is_failed() { "error" } else { "warning" };
         for v in &r.new_violations {
+            let msg = v.message.as_deref().unwrap_or("");
+            let full_msg = match v.symbol.as_deref().filter(|s| !s.is_empty()) {
+                Some(sym) => format!("{sym}: {msg}"),
+                None => msg.to_owned(),
+            };
             println!(
-                "::{level} file={},line={},title={}::{}",
+                "::{level} file={},line={},col={},title={}::{full_msg}",
                 v.file.as_deref().unwrap_or(""),
                 v.line.max(1),
+                v.column.max(1),
                 r.gate.id,
-                v.message.as_deref().unwrap_or("")
             );
         }
     }
 }
 
 pub fn print_gate_report_sarif(report: &ce_gates::GateCheckReport) -> Result<(), String> {
+    let mut rules = Vec::new();
     let mut results = Vec::new();
     for r in &report.results {
+        rules.push(json!({
+            "id": r.gate.id,
+            "name": r.gate.name,
+            "shortDescription": { "text": r.gate.name },
+            "fullDescription": { "text": r.gate.description.as_deref().unwrap_or(&r.gate.name) },
+            "defaultConfiguration": {
+                "level": if r.status.is_failed() { "error" } else { "warning" }
+            }
+        }));
         for v in &r.new_violations {
             results.push(json!({
                 "ruleId": r.gate.id,
                 "level": if r.status.is_failed() { "error" } else { "warning" },
                 "message": { "text": v.message },
+                "partialFingerprints": {
+                    "codeExplorerViolationHash/v1": v.fingerprint
+                },
                 "locations": [{
                     "physicalLocation": {
                         "artifactLocation": { "uri": v.file.as_deref().unwrap_or("") },
-                        "region": { "startLine": v.line.max(1) }
+                        "region": {
+                            "startLine": v.line.max(1),
+                            "startColumn": v.column.max(1)
+                        }
                     }
                 }]
             }));
@@ -788,57 +1074,19 @@ pub fn print_gate_report_sarif(report: &ce_gates::GateCheckReport) -> Result<(),
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "runs": [{
-            "tool": { "driver": { "name": "CodeExplorer", "version": env!("CARGO_PKG_VERSION") } },
+            "tool": {
+                "driver": {
+                    "name": "CodeExplorer",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "rules": rules
+                }
+            },
             "results": results
         }]
     });
     let text = serde_json::to_string_pretty(&sarif).map_err(|e| e.to_string())?;
     println!("{text}");
     Ok(())
-}
-
-pub fn print_single_gate_table(res: &ce_gates::GateCheckResult, include_tolerated: bool, limit: usize) {
-    let color = use_ansi_colors();
-    let (badge, status_color) = if res.status.is_failed() {
-        ("[FAIL]", StatusColor::Red)
-    } else if !res.tolerated_violations.is_empty() {
-        ("[TOLERATED]", StatusColor::Yellow)
-    } else {
-        ("[PASS]", StatusColor::Green)
-    };
-    print_colored_status(badge, status_color, color);
-    println!(
-        " {} [{}/{}] - {} ({}ms)",
-        res.gate.id,
-        res.gate.category.as_str(),
-        res.gate.platform,
-        res.gate.name,
-        res.duration_ms
-    );
-    println!(
-        "  Violations: {} new | {} tolerated | baseline: {}",
-        res.new_violations.len(),
-        res.tolerated_violations.len(),
-        res.baseline_count
-    );
-    for v in res.new_violations.iter().take(limit) {
-        println!(
-            "  - {} ({}): {}",
-            v.location(),
-            v.symbol.as_deref().unwrap_or(""),
-            v.message.as_deref().unwrap_or("")
-        );
-    }
-    if include_tolerated {
-        for v in res.tolerated_violations.iter().take(limit) {
-            println!(
-                "  ~ [tol] {} ({}): {}",
-                v.location(),
-                v.symbol.as_deref().unwrap_or(""),
-                v.message.as_deref().unwrap_or("")
-            );
-        }
-    }
 }
 
 fn parse_range_spec(spec: &str) -> Result<(String, usize, usize), String> {

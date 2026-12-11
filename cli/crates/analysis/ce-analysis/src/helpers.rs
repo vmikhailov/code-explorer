@@ -135,10 +135,21 @@ pub fn normalize_slashes(path: &str) -> Cow<'_, str> {
     }
 }
 
-/// Escape single quotes for Cypher string literals with a zero-alloc fast path.
+/// Escape backslashes and single quotes for Cypher string literals with a zero-alloc fast path.
+///
+/// The `cypher-sql` lexer uses backslash escapes (`\\`, `\'`), not SQL quote doubling (`''`).
 pub fn escape_cypher_literal(s: &str) -> Cow<'_, str> {
-    if s.contains('\'') {
-        Cow::Owned(s.replace('\'', "''"))
+    if s.contains('\\') || s.contains('\'') || s.contains('\0') {
+        let mut out = String::with_capacity(s.len() + 4);
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                '\0' => {}
+                _ => out.push(ch),
+            }
+        }
+        Cow::Owned(out)
     } else {
         Cow::Borrowed(s)
     }

@@ -197,7 +197,7 @@ impl<'a> AnalysisService<'a> {
     ) -> Result<()> {
         let per_tok_limit = (limit * 6).clamp(30, 120);
         let mut ranked_tokens: Vec<&String> = tokens.iter().filter(|t| t.len() >= 3).collect();
-        ranked_tokens.sort_by(|a, b| b.len().cmp(&a.len()));
+        ranked_tokens.sort_by_key(|a| std::cmp::Reverse(a.len()));
         for tok in ranked_tokens.into_iter().take(4) {
             let hits = self
                 .store

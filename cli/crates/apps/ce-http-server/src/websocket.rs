@@ -298,6 +298,11 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
     let payload = env.get("payload").cloned().unwrap_or(Value::Null);
 
     match msg_type.as_str() {
+        "" => envelope(
+            "ERROR_RESPONSE",
+            req_id,
+            json!({ "code": "INVALID_MESSAGE", "message": "Message 'type' is required" }),
+        ),
         "HANDSHAKE_REQUEST" | "HANDSHAKE" => {
             let (nodes, edges) = ctx
                 .open_store()
@@ -569,7 +574,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 Err(e) => envelope(
                     "ERROR_RESPONSE",
                     req_id,
-                    json!({ "code": "CYPHER_ERROR", "message": e }),
+                    json!({ "code": "EXECUTION_ERROR", "message": e }),
                 ),
             }
         }

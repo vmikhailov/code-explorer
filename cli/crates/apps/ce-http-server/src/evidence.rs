@@ -5,7 +5,7 @@ use crate::http::HttpRequest;
 use crate::routes::ServerContext;
 use ce_ontology::{
     NodeKind, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind, build_single_label_filter_sql,
-    decode_node_kind, decode_rel_kind, node_kinds_in_sql,
+    decode_node_kind, decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql,
 };
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
@@ -261,6 +261,8 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
             "Topic".to_owned(),
             format!("(n.kind = {} AND {topic_non_internal})", NodeKind::Topic.id()),
         )
+    } else if NodeKind::from_label(raw_kind).is_some_and(NodeKind::is_system_node) {
+        (raw_kind.to_owned(), "1 = 0".to_owned())
     } else {
         match build_single_label_filter_sql("n.kind", raw_kind) {
             Ok(sql) => (raw_kind.to_owned(), sql),
@@ -402,24 +404,28 @@ pub fn build_node_usages_response(req: &HttpRequest, ctx: &ServerContext) -> Res
         .unwrap_or("Node");
     let target_name = trow.get(3).and_then(Value::as_str).unwrap_or(&norm);
 
+    let mut warnings: Vec<String> = Vec::new();
     let mut qparams = BTreeMap::new();
     qparams.insert("nid".into(), json!(target_nid));
-    let edge_rows = store
-        .execute_sql(
-            "SELECT peer.id, peer.kind, coalesce(peer.name, peer.id), e.kind, \
-                    coalesce(peer.file_path, peer.path, ''), json(peer.properties) \
-             FROM ( \
-                 SELECT from_id AS peer_nid, kind FROM edges WHERE to_id = @nid \
-                 UNION ALL \
-                 SELECT to_id AS peer_nid, kind FROM edges WHERE from_id = @nid \
-             ) e \
-             JOIN nodes peer ON peer.nid = e.peer_nid \
-             WHERE peer.nid != @nid \
-             LIMIT 150;",
-            &qparams,
-        )
-        .map(|r| r.rows)
-        .unwrap_or_default();
+    let edge_rows = match store.execute_sql(
+        "SELECT peer.id, peer.kind, coalesce(peer.name, peer.id), e.kind, \
+                coalesce(peer.file_path, peer.path, ''), json(peer.properties) \
+         FROM ( \
+             SELECT from_id AS peer_nid, kind FROM edges WHERE to_id = @nid \
+             UNION ALL \
+             SELECT to_id AS peer_nid, kind FROM edges WHERE from_id = @nid \
+         ) e \
+         JOIN nodes peer ON peer.nid = e.peer_nid \
+         WHERE peer.nid != @nid \
+         LIMIT 150;",
+        &qparams,
+    ) {
+        Ok(r) => r.rows,
+        Err(e) => {
+            warnings.push(format!("Usage lookup failed: {e}"));
+            Vec::new()
+        }
+    };
 
     let mut usages = Vec::with_capacity(edge_rows.len());
     for r in edge_rows {
@@ -455,7 +461,8 @@ pub fn build_node_usages_response(req: &HttpRequest, ctx: &ServerContext) -> Res
         "targetName": target_name,
         "targetKind": target_kind,
         "usages": usages,
-        "total": total
+        "total": total,
+        "warnings": warnings
     }))
 }
 
@@ -605,6 +612,48 @@ fn build_edge_evidence(
     }))
 }
 
+fn nested_child_prefixes(store: &GraphStore, parent_prefix_lower: &str) -> Vec<String> {
+    let parent = parent_prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    if parent.is_empty() {
+        return Vec::new();
+    }
+    let parent_slash = format!("{parent}/");
+    let wk_sql = node_kinds_in_sql(PROJECT_AND_WORKLOAD_KINDS);
+    let rows = store
+        .execute_sql(
+            &format!(
+                "SELECT coalesce(path, file_path, '') FROM nodes WHERE kind IN ({wk_sql});"
+            ),
+            &BTreeMap::new(),
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    let mut children = Vec::new();
+    for r in rows {
+        let raw = r.first().and_then(Value::as_str).unwrap_or("");
+        let dir = normalize_manifest_dir(raw).to_ascii_lowercase();
+        if dir.starts_with(&parent_slash) && dir.len() > parent_slash.len() {
+            children.push(format!("{dir}/"));
+        }
+    }
+    children
+}
+
+fn path_in_unit_scope(fp: &str, prefix_lower: &str, child_prefixes: &[String]) -> bool {
+    let p = fp.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+    let pref = prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    if p.is_empty() || pref.is_empty() {
+        return false;
+    }
+    let in_pref = p == pref || p.starts_with(&format!("{pref}/"));
+    if !in_pref {
+        return false;
+    }
+    !child_prefixes
+        .iter()
+        .any(|cp| p == cp.trim_end_matches('/') || p.starts_with(cp))
+}
+
 fn collect_direct_pair_evidence(
     store: &GraphStore,
     src: &ResolvedEndpointRef,
@@ -613,20 +662,84 @@ fn collect_direct_pair_evidence(
     items: &mut Vec<Value>,
     cap: usize,
 ) {
+    let src_pref = src.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    let tgt_pref = tgt.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    let src_children = if src_pref.is_empty() {
+        Vec::new()
+    } else {
+        nested_child_prefixes(store, &src_pref)
+    };
+    let tgt_children = if tgt_pref.is_empty() {
+        Vec::new()
+    } else {
+        nested_child_prefixes(store, &tgt_pref)
+    };
+
+    let (sp_like, sp_bs_like, eq_sp, eq_sp_bs) = if src_pref.is_empty() {
+        (
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+        )
+    } else {
+        let bs = src_pref.replace('/', "\\");
+        (
+            format!("{src_pref}/%"),
+            format!("{bs}\\%"),
+            src_pref.clone(),
+            bs,
+        )
+    };
+    let (tp_like, tp_bs_like, eq_tp, eq_tp_bs) = if tgt_pref.is_empty() {
+        (
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+        )
+    } else {
+        let bs = tgt_pref.replace('/', "\\");
+        (
+            format!("{tgt_pref}/%"),
+            format!("{bs}\\%"),
+            tgt_pref.clone(),
+            bs,
+        )
+    };
+
     let mut params = BTreeMap::new();
-    params.insert("sp".into(), json!(format!("{}%", src.prefix_lower)));
-    params.insert("tp".into(), json!(format!("{}%", tgt.prefix_lower)));
-    params.insert("tn".into(), json!(format!("%{}%", tgt.clean_lower)));
+    params.insert("sp".into(), json!(sp_like));
+    params.insert("sp_bs".into(), json!(sp_bs_like));
+    params.insert("eq_sp".into(), json!(eq_sp));
+    params.insert("eq_sp_bs".into(), json!(eq_sp_bs));
+    params.insert("sn".into(), json!(&src.clean_lower));
+    params.insert("raw_s".into(), json!(&src.raw_lower));
+    params.insert("tp".into(), json!(tp_like));
+    params.insert("tp_bs".into(), json!(tp_bs_like));
+    params.insert("eq_tp".into(), json!(eq_tp));
+    params.insert("eq_tp_bs".into(), json!(eq_tp_bs));
+    params.insert("tn".into(), json!(&tgt.clean_lower));
+    params.insert("raw_t".into(), json!(&tgt.raw_lower));
 
     let sql = "SELECT a.id, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
-                      e.kind, coalesce(b.name, b.id), b.kind \
+                      e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties), \
+                      coalesce(b.file_path, b.path, '') \
                FROM edges e \
                JOIN nodes a ON a.nid = e.from_id \
                JOIN nodes b ON b.nid = e.to_id \
-               WHERE (lower(coalesce(a.file_path, a.path, a.name, '')) LIKE @sp) \
+               WHERE (lower(coalesce(a.file_path, a.path, '')) LIKE @sp \
+                      OR lower(coalesce(a.file_path, a.path, '')) LIKE @sp_bs \
+                      OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp \
+                      OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp_bs \
+                      OR lower(coalesce(a.name, '')) = @sn \
+                      OR lower(a.id) = @raw_s) \
                  AND (lower(coalesce(b.file_path, b.path, '')) LIKE @tp \
-                      OR lower(coalesce(b.name, '')) LIKE @tn \
-                      OR lower(b.id) LIKE @tn) \
+                      OR lower(coalesce(b.file_path, b.path, '')) LIKE @tp_bs \
+                      OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp \
+                      OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp_bs \
+                      OR lower(coalesce(b.name, '')) = @tn \
+                      OR lower(b.id) = @raw_t) \
                  AND a.nid != b.nid \
                ORDER BY a.file_path IS NULL ASC, a.kind DESC \
                LIMIT 100;";
@@ -639,18 +752,67 @@ fn collect_direct_pair_evidence(
         let aid = r.first().and_then(Value::as_str).unwrap_or("");
         let aname = r.get(1).and_then(Value::as_str).unwrap_or(&src.clean_lower);
         let fp = r.get(2).and_then(Value::as_str).unwrap_or(&src.prefix);
+        if !fp.is_empty()
+            && (fp.contains('/') || fp.contains('\\'))
+            && !src_children.is_empty()
+            && !path_in_unit_scope(fp, &src_pref, &src_children)
+        {
+            continue;
+        }
+        if !tgt_children.is_empty() {
+            let b_fp = r.get(9).and_then(Value::as_str).unwrap_or("");
+            if !b_fp.is_empty()
+                && (b_fp.contains('/') || b_fp.contains('\\'))
+                && !path_in_unit_scope(b_fp, &tgt_pref, &tgt_children)
+            {
+                continue;
+            }
+        }
         let aprops = parse_props_obj(r.get(3));
         let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
         let rel_str = decode_rel_kind(rel_id).unwrap_or("CALLS");
         let bname = r.get(5).and_then(Value::as_str).unwrap_or(&tgt.clean_lower);
         let bkind = decode_node_kind(r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32)
             .unwrap_or("Symbol");
+        let bprops = parse_props_obj(r.get(7));
+        let eprops = parse_props_obj(r.get(8));
 
-        let ls = extract_i64(&aprops, "start_line").unwrap_or(1).max(1);
+        let ls = extract_i64(&aprops, "start_line")
+            .or_else(|| extract_i64(&eprops, "line"))
+            .unwrap_or(1)
+            .max(1);
         let le = extract_i64(&aprops, "end_line").unwrap_or(ls).max(ls);
+        let op = if bkind == "Endpoint" {
+            bprops
+                .get("http_method")
+                .or_else(|| bprops.get("method"))
+                .or_else(|| eprops.get("method"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(rel_str)
+        } else if bkind == "Topic"
+            || matches!(
+                rel_str,
+                "PUBLISHES_TO" | "PUBLISHED_BY" | "PUBLISHES" | "SUBSCRIBES_TO" | "SUBSCRIBED_BY" | "SUBSCRIBES"
+            )
+        {
+            if rel_str.starts_with("PUBLISH") || rel_str == "PRODUCES" {
+                "PUBLISH"
+            } else if rel_str.starts_with("SUBSCRIB") || rel_str == "CONSUMES" {
+                "SUBSCRIBE"
+            } else {
+                rel_str
+            }
+        } else {
+            eprops
+                .get("operation")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(rel_str)
+        };
         if !seen.insert((
             aid.to_owned(),
-            rel_str.to_owned(),
+            op.to_owned(),
             bname.to_owned(),
             fp.to_owned(),
             ls,
@@ -662,7 +824,7 @@ fn collect_direct_pair_evidence(
             "id": aid,
             "kind": ev_kind,
             "title": format!("{aname} → {bname}"),
-            "operation": rel_str,
+            "operation": op,
             "filePath": fp,
             "lineStart": ls,
             "lineEnd": le,
@@ -683,28 +845,70 @@ fn collect_topic_reverse_evidence(
     items: &mut Vec<Value>,
     cap: usize,
 ) {
+    let src_pref = src.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    let tgt_pref = tgt.prefix_lower.replace('\\', "/").trim_matches('/').to_owned();
+    let (sp_like, sp_bs_like, eq_sp, eq_sp_bs) = if src_pref.is_empty() {
+        (
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+        )
+    } else {
+        let bs = src_pref.replace('/', "\\");
+        (format!("{src_pref}/%"), format!("{bs}\\%"), src_pref, bs)
+    };
+    let (tp_like, tp_bs_like, eq_tp, eq_tp_bs) = if tgt_pref.is_empty() {
+        (
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+            "\u{ffff}".to_owned(),
+        )
+    } else {
+        let bs = tgt_pref.replace('/', "\\");
+        (format!("{tgt_pref}/%"), format!("{bs}\\%"), tgt_pref, bs)
+    };
     let mut params = BTreeMap::new();
-    params.insert("sp".into(), json!(format!("{}%", src.prefix_lower)));
-    params.insert("sn".into(), json!(format!("%{}%", src.clean_lower)));
-    params.insert("tp".into(), json!(format!("{}%", tgt.prefix_lower)));
-    params.insert("tn".into(), json!(format!("%{}%", tgt.clean_lower)));
+    params.insert("sp".into(), json!(sp_like));
+    params.insert("sp_bs".into(), json!(sp_bs_like));
+    params.insert("eq_sp".into(), json!(eq_sp));
+    params.insert("eq_sp_bs".into(), json!(eq_sp_bs));
+    params.insert("sn".into(), json!(&src.clean_lower));
+    params.insert("raw_s".into(), json!(&src.raw_lower));
+    params.insert("tp".into(), json!(tp_like));
+    params.insert("tp_bs".into(), json!(tp_bs_like));
+    params.insert("eq_tp".into(), json!(eq_tp));
+    params.insert("eq_tp_bs".into(), json!(eq_tp_bs));
+    params.insert("tn".into(), json!(&tgt.clean_lower));
+    params.insert("raw_t".into(), json!(&tgt.raw_lower));
 
     let topic_kind = NodeKind::Topic.id();
     let pub_by = RelationshipKind::PublishedBy.id();
     let sub_by = RelationshipKind::SubscribedBy.id();
+    let pub_to = RelationshipKind::PublishesTo.id();
+    let sub_to = RelationshipKind::SubscribesTo.id();
     let sql = format!(
         "SELECT sym.id, coalesce(sym.name, sym.id), coalesce(sym.file_path, sym.path, ''), \
                 json(sym.properties), e.kind, coalesce(t.name, t.id) \
          FROM edges e \
-         JOIN nodes t ON t.nid = e.from_id \
-         JOIN nodes sym ON sym.nid = e.to_id \
-         WHERE t.kind = {topic_kind} AND e.kind IN ({pub_by}, {sub_by}) \
+         JOIN nodes t ON t.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.from_id ELSE e.to_id END \
+         JOIN nodes sym ON sym.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.to_id ELSE e.from_id END \
+         WHERE t.kind = {topic_kind} AND e.kind IN ({pub_by}, {sub_by}, {pub_to}, {sub_to}) \
            AND ( \
-             ((lower(coalesce(sym.file_path, sym.path, sym.name, '')) LIKE @sp OR lower(sym.id) LIKE @sn) \
-               AND (lower(coalesce(t.name, '')) LIKE @tn OR lower(t.id) LIKE @tn)) \
+             ((lower(coalesce(sym.file_path, sym.path, '')) LIKE @sp \
+               OR lower(coalesce(sym.file_path, sym.path, '')) LIKE @sp_bs \
+               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_sp \
+               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_sp_bs \
+               OR lower(coalesce(sym.name, '')) = @sn OR lower(sym.id) = @raw_s) \
+               AND (lower(coalesce(t.name, '')) = @tn OR lower(t.id) = @raw_t)) \
              OR \
-             ((lower(coalesce(sym.file_path, sym.path, sym.name, '')) LIKE @tp OR lower(sym.id) LIKE @tn) \
-               AND (lower(coalesce(t.name, '')) LIKE @sn OR lower(t.id) LIKE @sn)) \
+             ((lower(coalesce(sym.file_path, sym.path, '')) LIKE @tp \
+               OR lower(coalesce(sym.file_path, sym.path, '')) LIKE @tp_bs \
+               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_tp \
+               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_tp_bs \
+               OR lower(coalesce(sym.name, '')) = @tn OR lower(sym.id) = @raw_t) \
+               AND (lower(coalesce(t.name, '')) = @sn OR lower(t.id) = @raw_s)) \
            ) \
            AND sym.nid != t.nid \
          LIMIT 100;"
@@ -721,7 +925,7 @@ fn collect_topic_reverse_evidence(
         let props = parse_props_obj(r.get(3));
         let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
         let tname = r.get(5).and_then(Value::as_str).unwrap_or("");
-        let is_publish = rel_id == pub_by;
+        let is_publish = rel_id == pub_by || rel_id == pub_to;
         let op = if is_publish { "PUBLISH" } else { "SUBSCRIBE" };
         let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
         let le = extract_i64(&props, "end_line").unwrap_or(ls).max(ls);
@@ -956,6 +1160,56 @@ fn build_node_evidence(
             }));
         }
 
+        // ORM entity persistence evidence (`Type -[:PERSISTED_IN]-> Table`) under node scope
+        let persisted_id = RelationshipKind::PersistedIn.id();
+        let orm_rows = store
+            .execute_sql(
+                &format!(
+                    "SELECT t.id, coalesce(t.name, t.id), coalesce(t.file_path, t.path, ''), json(t.properties), \
+                            coalesce(tbl.name, tbl.id) \
+                     FROM edges e \
+                     JOIN nodes t ON t.nid = e.from_id \
+                     JOIN nodes tbl ON tbl.nid = e.to_id \
+                     WHERE e.kind = {persisted_id} AND t.kind = {} AND tbl.kind = {} \
+                       AND (lower(coalesce(t.file_path, t.path, '')) LIKE @pref \
+                            OR lower(coalesce(t.file_path, t.path, '')) = @exact_pref) \
+                     LIMIT 100;",
+                    NodeKind::Type.id(),
+                    NodeKind::Table.id()
+                ),
+                &params,
+            )
+            .map(|r| r.rows)
+            .unwrap_or_default();
+        for r in orm_rows {
+            if items.len() >= MAX_NODE_EVIDENCE {
+                break;
+            }
+            let tid = r.first().and_then(Value::as_str).unwrap_or("");
+            let tname = r.get(1).and_then(Value::as_str).unwrap_or(tid);
+            let fp = r.get(2).and_then(Value::as_str).unwrap_or(&manifest_path);
+            let props = parse_props_obj(r.get(3));
+            let tbl_name = r.get(4).and_then(Value::as_str).unwrap_or("");
+            let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
+            if !seen.insert((tid.to_owned(), "ORM".to_owned(), fp.to_owned(), ls)) {
+                continue;
+            }
+            items.push(json!({
+                "id": tid,
+                "kind": "orm",
+                "title": format!("{tname} → {tbl_name}"),
+                "operation": "PERSISTED_IN",
+                "filePath": fp,
+                "lineStart": ls,
+                "lineEnd": ls,
+                "confidence": "recorded",
+                "callerSymbol": tname,
+                "targetSymbol": tbl_name,
+                "serviceName": node_name,
+                "reason": format!("ORM entity '{tname}' mapped to table '{tbl_name}'")
+            }));
+        }
+
         if items.len() < MAX_NODE_EVIDENCE
             && seen.insert((
                 resolved_id.clone(),
@@ -1010,58 +1264,138 @@ fn build_database_evidence(
         .map(|s| resolve_unit_path_prefix(&store, s).to_ascii_lowercase());
 
     let mut params = BTreeMap::new();
-    params.insert("q".into(), json!(format!("%{}%", clean.to_ascii_lowercase())));
+    let clean_low = clean.to_ascii_lowercase();
+    let db_short = clean_low
+        .rsplit_once('.')
+        .map(|(_, s)| s.to_owned())
+        .unwrap_or_else(|| clean_low.clone());
+    params.insert("raw".into(), json!(db_id.trim().to_ascii_lowercase()));
+    params.insert("exact".into(), json!(&clean_low));
+    params.insert("short".into(), json!(&db_short));
+    params.insert("dot_short".into(), json!(format!("%.{db_short}")));
     let q_kinds = node_kinds_in_sql(&[NodeKind::Query, NodeKind::Table]);
+    let tgt_kinds = node_kinds_in_sql(&[
+        NodeKind::Database,
+        NodeKind::Table,
+        NodeKind::Procedure,
+        NodeKind::Query,
+    ]);
+    let db_filter = "(lower(tgt.id) = @raw OR lower(tgt.id) = @exact OR lower(coalesce(tgt.name, '')) = @exact OR lower(coalesce(tgt.name, '')) = @short OR lower(coalesce(tgt.name, '')) LIKE @dot_short)";
+
+    // 1-hop accesses to Database/Table/Procedure/Query (excluding internal Database<->Table/Procedure hierarchy edges)
+    let hier_rels = rel_kinds_in_sql(&[
+        RelationshipKind::Contains,
+        RelationshipKind::DependsOn,
+        RelationshipKind::BelongsTo,
+    ]);
     let sql = format!(
         "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
-                coalesce(src.file_path, src.path, ''), json(src.properties), coalesce(tgt.name, tgt.id) \
+                coalesce(src.file_path, src.path, ''), json(src.properties), \
+                coalesce(tgt.name, tgt.id), e.kind, json(e.properties) \
          FROM nodes tgt \
-         LEFT JOIN edges e ON (e.to_id = tgt.nid OR e.from_id = tgt.nid) \
-         LEFT JOIN nodes src ON (src.nid = CASE WHEN e.to_id = tgt.nid THEN e.from_id ELSE e.to_id END) \
-         WHERE tgt.kind IN ({}) \
-           AND (lower(tgt.id) LIKE @q OR lower(coalesce(tgt.name, '')) LIKE @q) \
+         JOIN edges e ON (e.to_id = tgt.nid OR e.from_id = tgt.nid) \
+         JOIN nodes src ON (src.nid = CASE WHEN e.to_id = tgt.nid THEN e.from_id ELSE e.to_id END) \
+         WHERE tgt.kind IN ({tgt_kinds}) AND {db_filter} \
+           AND NOT (tgt.kind = {} AND src.kind IN ({}) AND e.kind IN ({hier_rels})) \
          LIMIT 100;",
-        node_kinds_in_sql(&[NodeKind::Database, NodeKind::Table, NodeKind::Query])
+        NodeKind::Database.id(),
+        node_kinds_in_sql(&[NodeKind::Table, NodeKind::Procedure])
     );
-    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+    let mut rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
+
+    // 2-hop accesses: Type/Function -> Table/Procedure -> Database (via CONTAINS/DEPENDS_ON/BELONGS_TO)
+    let hop_sql = format!(
+        "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
+                coalesce(src.file_path, src.path, ''), json(src.properties), \
+                coalesce(mid.name, mid.id), e1.kind, json(e1.properties) \
+         FROM nodes tgt \
+         JOIN edges e2 ON ((e2.from_id = tgt.nid AND e2.kind = {}) OR (e2.to_id = tgt.nid AND e2.kind IN ({}))) \
+         JOIN nodes mid ON mid.nid = CASE WHEN e2.from_id = tgt.nid THEN e2.to_id ELSE e2.from_id END \
+         JOIN edges e1 ON e1.to_id = mid.nid \
+         JOIN nodes src ON src.nid = e1.from_id \
+         WHERE tgt.kind = {} AND mid.kind IN ({}) AND {db_filter} AND src.nid != tgt.nid AND src.nid != mid.nid \
+         LIMIT 100;",
+        RelationshipKind::Contains.id(),
+        rel_kinds_in_sql(&[RelationshipKind::DependsOn, RelationshipKind::BelongsTo]),
+        NodeKind::Database.id(),
+        node_kinds_in_sql(&[NodeKind::Table, NodeKind::Procedure])
+    );
+    if let Ok(hres) = store.execute_sql(&hop_sql, &params) {
+        rows.extend(hres.rows);
+    }
 
     let mut items: Vec<Value> = Vec::new();
+    let mut seen_db: HashSet<(String, String, String)> = HashSet::new();
     for r in rows {
         let Some(sid) = r.first().and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             continue;
         };
         let skid = decode_node_kind(r.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
             .unwrap_or("Function");
-        if matches!(skid, "Workspace" | "Folder" | "File" | "DbSchema") {
+        if matches!(skid, "Workspace" | "Folder" | "File" | "DbSchema" | "Database") {
             continue;
         }
         let sname = r.get(2).and_then(Value::as_str).unwrap_or(sid);
         let fp = r.get(3).and_then(Value::as_str).unwrap_or("");
         if let Some(ref sp) = svc_pref
-            && !fp.to_ascii_lowercase().starts_with(sp)
+            && !sp.is_empty()
         {
-            continue;
+            let fp_low = fp.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+            let sp_low = sp.replace('\\', "/").trim_matches('/').to_ascii_lowercase();
+            let matches_pref = fp_low == sp_low
+                || (fp_low.starts_with(&sp_low)
+                    && fp_low.as_bytes().get(sp_low.len()) == Some(&b'/'));
+            if !matches_pref {
+                continue;
+            }
         }
         let props = parse_props_obj(r.get(4));
         let tname = r.get(5).and_then(Value::as_str).unwrap_or(&clean);
+        let ek = r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let ek_str = decode_rel_kind(ek).unwrap_or("");
+        let eprops = parse_props_obj(r.get(7));
         let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
         let le = extract_i64(&props, "end_line").unwrap_or(ls).max(ls);
-        let op = if sname.to_ascii_uppercase().contains("INSERT") {
-            "INSERT"
+        let verb_upper = props
+            .get("verb")
+            .or_else(|| eprops.get("operation"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let op = if !verb_upper.is_empty() {
+            verb_upper
+        } else if sname.to_ascii_uppercase().contains("INSERT") {
+            "INSERT".to_owned()
         } else if sname.to_ascii_uppercase().contains("UPDATE") {
-            "UPDATE"
+            "UPDATE".to_owned()
         } else if sname.to_ascii_uppercase().contains("DELETE") {
-            "DELETE"
+            "DELETE".to_owned()
+        } else if ek_str == "PERSISTED_IN" {
+            "ORM".to_owned()
+        } else if ek_str == "WRITES_TO" {
+            "WRITE".to_owned()
         } else {
-            "SELECT"
+            "SELECT".to_owned()
         };
+        if !seen_db.insert((sid.to_owned(), tname.to_owned(), op.clone())) {
+            continue;
+        }
         let svc_name = fp
             .split_once('/')
             .map(|(s, _)| s.to_ascii_lowercase())
             .unwrap_or_default();
+        let ev_kind = if ek_str == "PERSISTED_IN" || skid == "Type" {
+            "orm"
+        } else if skid == "Query" {
+            "query"
+        } else if skid == "Procedure" {
+            "procedure"
+        } else {
+            "table"
+        };
         let mut item = json!({
             "id": sid,
-            "kind": if skid == "Query" { "query" } else { "table" },
+            "kind": ev_kind,
             "title": format!("{sname} ({op})"),
             "operation": op,
             "filePath": fp,
@@ -1084,7 +1418,9 @@ fn build_database_evidence(
             .execute_sql(
                 &format!(
                     "SELECT id, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes WHERE kind IN ({q_kinds}) AND lower(coalesce(name, id)) LIKE @q LIMIT 50;"
+                     FROM nodes WHERE kind IN ({q_kinds}) \
+                       AND (lower(id) = @raw OR lower(id) = @exact OR lower(coalesce(name, '')) = @exact OR lower(coalesce(name, '')) = @short) \
+                     LIMIT 50;"
                 ),
                 &params,
             )
@@ -1206,6 +1542,18 @@ pub(crate) fn strip_ui_prefix(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+fn normalize_manifest_dir(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let trimmed = norm.trim_matches('/');
+    if let Some((parent, last)) = trimmed.rsplit_once('/')
+        && last.contains('.')
+        && !parent.is_empty()
+    {
+        return parent.to_owned();
+    }
+    trimmed.to_owned()
+}
+
 pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> String {
     let clean = strip_ui_prefix(raw_unit);
     if clean.is_empty() {
@@ -1229,7 +1577,7 @@ pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> St
         .and_then(|r| r.first())
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_end_matches('/').to_owned())
+        .map(normalize_manifest_dir)
         .unwrap_or(clean)
 }
 

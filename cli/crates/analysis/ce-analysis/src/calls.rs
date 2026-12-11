@@ -1,6 +1,7 @@
 //! Multi-hop call chain traversal (`get_call_chain`) and 1-hop inbound callers (`get_callers`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 
 use ce_ontology::RelationshipKind;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -225,6 +226,35 @@ impl<'a> AnalysisService<'a> {
             .store
             .query_reverse_callers(&target_nids, CALLER_REVERSE_RELS)?;
 
+        // 4. Interface/base method implementations:
+        //    (impl_type:Type)-[:IMPLEMENTS]->(iface:Type)-[:HAS_METHOD]->(iface_fn:Function)
+        //    where impl_type also defines impl_fn with matching name.
+        let impl_method_res = self.query_interface_method_impls(&target_nids)?;
+        let impl_fn_nids: Vec<i64> = impl_method_res
+            .rows
+            .iter()
+            .filter_map(|r| r.get(10).map(val_i64).filter(|&n| n > 0))
+            .collect();
+        let impl_direct_res = if !impl_fn_nids.is_empty() {
+            self.store
+                .query_direct_callers(&impl_fn_nids, CALLER_INBOUND_RELS)?
+        } else {
+            ce_storage::QueryResult::default()
+        };
+
+        let has_module_init = direct_res
+            .rows
+            .iter()
+            .chain(type_method_res.rows.iter())
+            .chain(reverse_res.rows.iter())
+            .chain(impl_direct_res.rows.iter())
+            .any(|r| val_str(&r[3]) == "<module_init>");
+        let module_init_scope = if has_module_init {
+            Some(self.load_module_init_scope(&target_nids, &impl_fn_nids)?)
+        } else {
+            None
+        };
+
         let mut seen: FxHashSet<(String, String, String, String)> = FxHashSet::default();
         let mut callers: Vec<CallerEntry> = Vec::new();
 
@@ -233,6 +263,8 @@ impl<'a> AnalysisService<'a> {
             .iter()
             .chain(type_method_res.rows.iter())
             .chain(reverse_res.rows.iter())
+            .chain(impl_method_res.rows.iter())
+            .chain(impl_direct_res.rows.iter())
         {
             let target_name = val_str(&row[0]);
             let target_kind = val_str(&row[1]);
@@ -249,6 +281,12 @@ impl<'a> AnalysisService<'a> {
                 continue;
             }
             if !include_tests && (is_test_flag || is_test_location(file_path, project_name)) {
+                continue;
+            }
+            if raw_caller == "<module_init>"
+                && let Some(ref scope) = module_init_scope
+                && scope.should_exclude_module_init(rel_kind, target_kind, target_name, file_path)
+            {
                 continue;
             }
 
@@ -333,4 +371,174 @@ impl<'a> AnalysisService<'a> {
         }
         Ok(map)
     }
+
+    fn query_interface_method_impls(&self, target_nids: &[i64]) -> Result<ce_storage::QueryResult> {
+        if target_nids.is_empty() {
+            return Ok(ce_storage::QueryResult::default());
+        }
+        let nid_csv = join_nid_csv(target_nids);
+        let q = format!(
+            "MATCH (impl_fn:Function)<-[:HAS_METHOD]-(impl_type:Type)-[:IMPLEMENTS]->(iface:Type)-[:HAS_METHOD]->(iface_fn:Function) \
+             WHERE iface_fn.nid IN [{nid_csv}] \
+               AND toLower(impl_fn.name) = toLower(iface_fn.name) \
+               AND impl_fn.nid <> iface_fn.nid \
+             RETURN coalesce(iface_fn.name, ''), 'Function', coalesce(impl_type.name, ''), \
+                    coalesce(impl_fn.name, ''), 'Function', 'IMPLEMENTS', \
+                    coalesce(impl_fn.project_name, impl_fn.project, ''), \
+                    coalesce(impl_fn.file_path, impl_type.file_path, ''), \
+                    coalesce(impl_fn.start_line, 0), \
+                    coalesce(impl_fn.is_test, false), \
+                    impl_fn.nid"
+        );
+        Ok(self.store.execute_cypher(&q, &BTreeMap::new())?)
+    }
+
+    fn load_module_init_scope(
+        &self,
+        target_nids: &[i64],
+        impl_fn_nids: &[i64],
+    ) -> Result<ModuleInitScope> {
+        let mut combined: Vec<i64> = Vec::with_capacity(target_nids.len() + impl_fn_nids.len());
+        combined.extend_from_slice(target_nids);
+        combined.extend_from_slice(impl_fn_nids);
+        let nid_csv = join_nid_csv(&combined);
+
+        let mut typed_method_names: FxHashSet<String> = FxHashSet::default();
+        let mut owner_type_nids: FxHashSet<i64> = FxHashSet::default();
+        let mut scoped_files: FxHashSet<String> = FxHashSet::default();
+
+        // Direct Type targets
+        let t_q = format!(
+            "MATCH (t:Type) WHERE t.nid IN [{nid_csv}] \
+             RETURN t.nid, coalesce(t.file_path, t.path, '')"
+        );
+        if let Ok(res) = self.store.execute_cypher(&t_q, &BTreeMap::new()) {
+            for row in &res.rows {
+                owner_type_nids.insert(val_i64(&row[0]));
+                let fp = normalize_slashes(val_str(&row[1])).to_ascii_lowercase();
+                if !fp.is_empty() {
+                    scoped_files.insert(fp);
+                }
+            }
+        }
+
+        // Function targets owned by a Type via HAS_METHOD
+        let fn_q = format!(
+            "MATCH (owner:Type)-[:HAS_METHOD]->(fn:Function) \
+             WHERE fn.nid IN [{nid_csv}] \
+             RETURN owner.nid, coalesce(fn.name, ''), coalesce(owner.file_path, owner.path, '')"
+        );
+        if let Ok(res) = self.store.execute_cypher(&fn_q, &BTreeMap::new()) {
+            for row in &res.rows {
+                owner_type_nids.insert(val_i64(&row[0]));
+                let mname = val_str(&row[1]);
+                if !mname.is_empty() {
+                    typed_method_names.insert(mname.to_ascii_lowercase());
+                }
+                let fp = normalize_slashes(val_str(&row[2])).to_ascii_lowercase();
+                if !fp.is_empty() {
+                    scoped_files.insert(fp);
+                }
+            }
+        }
+
+        if !owner_type_nids.is_empty() {
+            let type_vec: Vec<i64> = owner_type_nids.into_iter().collect();
+            let type_csv = join_nid_csv(&type_vec);
+
+            // Files whose <module_init> directly references/instantiates/calls the owning Type
+            let ref_q = format!(
+                "MATCH (m:Function)-[:INSTANTIATES|USES_TYPE|CALLS]->(t:Type) \
+                 WHERE t.nid IN [{type_csv}] AND m.name = '<module_init>' \
+                 RETURN coalesce(m.file_path, m.path, '')"
+            );
+            if let Ok(res) = self.store.execute_cypher(&ref_q, &BTreeMap::new()) {
+                for row in &res.rows {
+                    let fp = normalize_slashes(val_str(&row[0])).to_ascii_lowercase();
+                    if !fp.is_empty() {
+                        scoped_files.insert(fp);
+                    }
+                }
+            }
+
+            // Files that depend on / import the owning Type or its declaring File
+            let imp_type_q = format!(
+                "MATCH (f:File)-[:DEPENDS_ON]->(t:Type) WHERE t.nid IN [{type_csv}] \
+                 RETURN coalesce(f.file_path, f.path, '')"
+            );
+            if let Ok(res) = self.store.execute_cypher(&imp_type_q, &BTreeMap::new()) {
+                for row in &res.rows {
+                    let fp = normalize_slashes(val_str(&row[0])).to_ascii_lowercase();
+                    if !fp.is_empty() {
+                        scoped_files.insert(fp);
+                    }
+                }
+            }
+
+            for imp_file_q in [
+                format!(
+                    "MATCH (f:File)-[:DEPENDS_ON]->(tf:File)-[:CONTAINS]->(t:Type) \
+                     WHERE t.nid IN [{type_csv}] \
+                     RETURN coalesce(f.file_path, f.path, '')"
+                ),
+                format!(
+                    "MATCH (f:File)-[:DEPENDS_ON]->(tf:File)<-[:DECLARED_IN]-(t:Type) \
+                     WHERE t.nid IN [{type_csv}] \
+                     RETURN coalesce(f.file_path, f.path, '')"
+                ),
+            ] {
+                if let Ok(res) = self.store.execute_cypher(&imp_file_q, &BTreeMap::new()) {
+                    for row in &res.rows {
+                        let fp = normalize_slashes(val_str(&row[0])).to_ascii_lowercase();
+                        if !fp.is_empty() {
+                            scoped_files.insert(fp);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(ModuleInitScope {
+            typed_method_names,
+            scoped_files,
+        })
+    }
+}
+
+struct ModuleInitScope {
+    typed_method_names: FxHashSet<String>,
+    scoped_files: FxHashSet<String>,
+}
+
+impl ModuleInitScope {
+    fn should_exclude_module_init(
+        &self,
+        rel_kind: &str,
+        target_kind: &str,
+        target_name: &str,
+        caller_file_path: &str,
+    ) -> bool {
+        let is_typed_method_call = rel_kind == "CALLS_METHOD"
+            || (rel_kind == "CALLS"
+                && target_kind == "Function"
+                && self
+                    .typed_method_names
+                    .contains(&target_name.to_ascii_lowercase()));
+        if !is_typed_method_call {
+            return false;
+        }
+        let norm = normalize_slashes(caller_file_path).to_ascii_lowercase();
+        norm.is_empty() || !self.scoped_files.contains(&norm)
+    }
+}
+
+fn join_nid_csv(nids: &[i64]) -> String {
+    let mut s = String::with_capacity(nids.len() * 8);
+    for (idx, nid) in nids.iter().enumerate() {
+        if idx > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{nid}");
+    }
+    s
 }

@@ -204,7 +204,7 @@ fn handle_metadata(ctx: &ServerContext) -> HttpResponse {
         Ok(s) => s,
         Err(e) => return HttpResponse::server_error(e),
     };
-    let (nodes, edges) = store.get_graph_counts().unwrap_or((0, 0));
+    let (_nodes, edges) = store.get_graph_counts().unwrap_or((0, 0));
     let tax = store.get_taxonomy().ok();
     let mut node_counts = Map::new();
     let mut rel_counts = Map::new();
@@ -214,6 +214,9 @@ fn handle_metadata(ctx: &ServerContext) -> HttpResponse {
     let mut l4 = 0u64;
     if let Some(t) = tax {
         for nk in t.node_kinds {
+            if NodeKind::from_label(&nk.kind).is_some_and(NodeKind::is_system_node) {
+                continue;
+            }
             match nk.kind.as_str() {
                 "Workspace" | "Folder" | "File" | "GitSettings" | "ScanIssue" => l1 += nk.count,
                 "Project" | "Package" | "Module" | "EntryPoint" => l2 += nk.count,
@@ -238,7 +241,7 @@ fn handle_metadata(ctx: &ServerContext) -> HttpResponse {
             "4": l4,
             "5": edges
         },
-        "totalNodes": nodes,
+        "totalNodes": l1 + l2 + l3 + l4,
         "totalEdges": edges,
         "isSchemaOutdated": false,
         "schemaVersion": 7,

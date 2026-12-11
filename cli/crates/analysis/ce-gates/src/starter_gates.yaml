@@ -244,7 +244,7 @@ remediation: >
   Mount the route router using app.use('/api/<resource>', router) or prepend the canonical
   resource path to the route declaration.
 target: "{e.id}"
-message: "Unmounted parameter root route detected: {e.http_method} {e.name}"
+message: "Unmounted parameter root route detected: {e.http_method} {e.route}"
 query: |
   MATCH (e:Endpoint)
   WHERE coalesce(e.route_template, e.route, '') IN ['/:id', '/:uuid', '/:key']
@@ -397,11 +397,12 @@ message: "Pipeline stage violation: {src.name} calls {tgt.name} declared in a hi
 query: |
   MATCH (src:Function)-[r:CALLS]->(tgt:Function)
   WHERE NOT coalesce(src.is_test, false)
+    AND NOT tgt.name IN ['Push', 'Pop', 'Match', 'Select', 'Stop', 'Start', 'Clear', 'Add', 'Remove', 'Contains', 'Dispose', 'Close', 'Flush', 'Reset']
     AND (
-      (coalesce(src.file_path, '') CONTAINS 'Layer1_Physical' AND (coalesce(tgt.file_path, '') CONTAINS 'Layer2_Boundaries' OR coalesce(tgt.file_path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, '') CONTAINS 'Layer2_Boundaries' AND (coalesce(tgt.file_path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, '') CONTAINS 'Layer3_Syntactic' AND (coalesce(tgt.file_path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, '') CONTAINS 'Layer5_Global'))
-      OR (coalesce(src.file_path, '') CONTAINS 'Layer4_Semantic' AND coalesce(tgt.file_path, '') CONTAINS 'Layer5_Global')
+      (coalesce(src.file_path, src.path, '') CONTAINS 'Layer1_Physical' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer2_Boundaries' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
+      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer2_Boundaries' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer3_Syntactic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
+      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer3_Syntactic' AND (coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer4_Semantic' OR coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global'))
+      OR (coalesce(src.file_path, src.path, '') CONTAINS 'Layer4_Semantic' AND coalesce(tgt.file_path, tgt.path, '') CONTAINS 'Layer5_Global')
     )
   RETURN src, r, tgt
 ratchet:
@@ -492,10 +493,10 @@ query: |
   MATCH (src:Type)-[r:CALLS|USES_TYPE]->(tgt:Type)
   WHERE NOT coalesce(src.is_test, false)
     AND (
-      (coalesce(src.path, '') CONTAINS 'Common/Nodes/Layer1_' AND (coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer2_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, '') CONTAINS 'Common/Nodes/Layer2_' AND (coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, '') CONTAINS 'Common/Nodes/Layer3_' AND (coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer5_'))
-      OR (coalesce(src.path, '') CONTAINS 'Common/Nodes/Layer4_' AND coalesce(tgt.path, '') CONTAINS 'Common/Nodes/Layer5_')
+      (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer1_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer2_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
+      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer2_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer3_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
+      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer3_' AND (coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer4_' OR coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_'))
+      OR (coalesce(src.path, src.file_path, '') CONTAINS 'Common/Nodes/Layer4_' AND coalesce(tgt.path, tgt.file_path, '') CONTAINS 'Common/Nodes/Layer5_')
     )
   RETURN src, r, tgt
 ratchet:
@@ -750,8 +751,8 @@ description: >
 remediation: >
   Update the HTTP call to a valid endpoint or register the missing endpoint handler in the target
   service.
-target: "{es.path}"
-message: "Internal HTTP call to non-existent endpoint {es.name}"
+target: "{es.target}"
+message: "Internal HTTP call to non-existent endpoint {es.target}"
 query: |
   MATCH (es:ExternalService)-[:CALLED_BY]->(caller:Function), (target:Project)
   WHERE coalesce(es.is_internal, false) = true

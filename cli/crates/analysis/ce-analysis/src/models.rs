@@ -63,6 +63,8 @@ pub struct ProjectArchitectureEntry {
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub path: String,
     pub layer: String,
+    #[serde(skip_serializing_if = "is_false", default)]
+    pub is_library: bool,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub dependencies: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -331,7 +333,7 @@ pub struct ChangedSymbolEntry {
 }
 
 /// A test method transitively reaching one or more modified symbols.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AffectedTestEntry {
     pub test_name: String,
     #[serde(skip_serializing_if = "String::is_empty", default)]
@@ -348,6 +350,28 @@ pub struct AffectedTestEntry {
     pub affected_target: String,
 }
 
+/// A unified git-diff hunk line range for a modified file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedHunk {
+    pub file: String,
+    pub start_line: i64,
+    pub end_line: i64,
+}
+
+/// A group of affected tests belonging to a single test class or test file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AffectedTestGroup {
+    pub group_name: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub class_name: Option<String>,
+    pub file_path: String,
+    pub test_framework: String,
+    pub affected_test_count: usize,
+    pub total_test_count: usize,
+    pub all_tests_affected: bool,
+    pub methods: Vec<AffectedTestEntry>,
+}
+
 /// Output of `get_affected_tests`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AffectedTestsReport {
@@ -357,6 +381,8 @@ pub struct AffectedTestsReport {
     pub affected_tests: Vec<AffectedTestEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub affected_test_classes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub groups: Vec<AffectedTestGroup>,
     #[serde(
         rename = "runnerCommands",
         alias = "runner_commands",
@@ -371,11 +397,38 @@ pub struct AffectedTestsReport {
 pub struct StaticCoverageReport {
     pub mode: String,
     pub coverage_status: String,
+    pub total_classes: usize,
+    pub covered_classes_count: usize,
+    pub uncovered_classes_count: usize,
+    pub class_coverage_percentage: f64,
     pub total_methods: usize,
     pub covered_methods_count: usize,
     pub uncovered_methods_count: usize,
     pub method_coverage_percentage: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub covered_classes: Vec<CoveredClassEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub uncovered_classes: Vec<UncoveredClassEntry>,
     pub methods: Vec<StaticCoverageMethodEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoveredClassEntry {
+    pub name: String,
+    pub file_path: String,
+    pub project: String,
+    pub covered_methods_count: usize,
+    pub total_methods_count: usize,
+    pub method_coverage_percentage: f64,
+    pub total_covering_tests: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UncoveredClassEntry {
+    pub name: String,
+    pub file_path: String,
+    pub project: String,
+    pub method_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,6 +441,38 @@ pub struct StaticCoverageMethodEntry {
     pub covering_tests_count: usize,
 }
 
+/// Summary metadata for the indexed graph (`get_metadata`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GraphMetadataReport {
+    pub total_nodes: u64,
+    pub total_edges: u64,
+}
+
+/// Single inbound/outbound usage edge for a graph node (`get_node_usages`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeUsageEntry {
+    pub source_id: String,
+    pub source_name: String,
+    pub source_kind: String,
+    pub relationship: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub file_path: String,
+}
+
+/// All usages targeting a graph node (`get_node_usages`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodeUsagesReport {
+    pub target_id: String,
+    pub target_name: String,
+    pub target_kind: String,
+    pub total: usize,
+    pub usages: Vec<NodeUsageEntry>,
+}
+
 fn is_zero_i64(v: &i64) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }

@@ -52,8 +52,12 @@ pub fn build_view_graph_with_opts(
 ) -> Result<Value, String> {
     let v = opts.view.trim().to_ascii_lowercase();
     match v.as_str() {
-        "serviceflow" | "service-flow" | "flow" | "c2" | "callflow" | "call-flow" => {
+        "serviceflow" | "service-flow" | "flow" | "c2" => {
             crate::views_project::build_service_flow_dto(ctx, opts.scope)
+        }
+        "callflow" | "call-flow" => crate::views_project::build_call_flow_dto(ctx, opts.scope),
+        "c3-components" | "components" => {
+            crate::views_project::build_component_view_dto(ctx, opts.scope)
         }
         "projectmap" | "project-map" | "module-map" | "modulemap" | "project" | "modules"
         | "component" | "class-map" | "classmap" | "c3" => {
@@ -85,14 +89,12 @@ pub fn build_view_graph_with_opts(
             opts.shared_databases_only,
             false,
         ),
-        "databasemap" | "database-map" | "dataflow" | "data-flow" => {
-            crate::topology::build_system_context_or_tiers_json_with_opts(
-                ctx,
-                true,
-                opts.shared_databases_only,
-                true,
-            )
-        }
+        "databasemap" | "database-map" => crate::views_project::build_database_map_dto(
+            ctx,
+            opts.scope,
+            opts.shared_databases_only,
+        ),
+        "dataflow" | "data-flow" => crate::views_project::build_data_flow_dto(ctx, opts.scope),
         _ => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,

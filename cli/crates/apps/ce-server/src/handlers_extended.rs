@@ -578,49 +578,52 @@ pub fn check_structural_anomalies(
             "Parameter 'projectName' is required when 'anomalies' is specified.",
         );
     };
-    let empty_params = BTreeMap::new();
-    let escaped = proj.replace('\'', "''").to_ascii_lowercase();
+    let mut params = BTreeMap::new();
+    params.insert("proj".to_owned(), Value::String(proj.to_ascii_lowercase()));
     let mut out = Map::new();
     out.insert("project".into(), Value::String(proj.to_owned()));
     out.insert("mode".into(), Value::String(mode.to_owned()));
 
     if matches!(mode, "all" | "god_objects") {
         let q = format!(
-            "MATCH (p:Project)-[:CONTAINS*1..3]->(n) \
-             WHERE toLower(p.name) CONTAINS '{escaped}' AND (n:Type OR n:Function) \
+            "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(n) \
+             WHERE toLower(p.name) CONTAINS $proj AND (n:Type OR n:Function) \
                AND NOT coalesce(n.is_test, false) \
                AND (coalesce(n.end_line, 0) - coalesce(n.start_line, 0)) >= 300 \
-             RETURN labels(n) AS kind, n.file_path AS file, n.start_line AS line, n.name AS symbol, \
+             RETURN labels(n) AS kind, coalesce(n.file_path, file.file_path) AS file, \
+                    n.start_line AS line, n.name AS symbol, \
                     (coalesce(n.end_line, 0) - coalesce(n.start_line, 0)) AS loc \
              ORDER BY loc DESC LIMIT {limit}"
         );
-        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+        if let Ok(r) = store.execute_cypher(&q, &params) {
             out.insert("god_objects".into(), rows_to_json(&r.columns, &r.rows));
         }
     }
 
     if matches!(mode, "all" | "empty_catches") {
         let q = format!(
-            "MATCH (p:Project)-[:CONTAINS*1..4]->(s:Scope) \
-             WHERE toLower(p.name) CONTAINS '{escaped}' \
+            "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope) \
+             WHERE toLower(p.name) CONTAINS $proj \
                AND s.scope_kind = 'catch' AND coalesce(s.is_empty, false) = true \
                AND NOT coalesce(s.is_test, false) \
-             RETURN s.file_path AS file, s.line AS line, s.name AS symbol LIMIT {limit}"
+             RETURN coalesce(s.file_path, file.file_path) AS file, \
+                    coalesce(s.start_line, s.line) AS line, s.name AS symbol LIMIT {limit}"
         );
-        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+        if let Ok(r) = store.execute_cypher(&q, &params) {
             out.insert("empty_catches".into(), rows_to_json(&r.columns, &r.rows));
         }
     }
 
     if matches!(mode, "all" | "dead_code") {
         let q = format!(
-            "MATCH (p:Project)-[:CONTAINS*1..3]->(f:Function) \
-             WHERE toLower(p.name) CONTAINS '{escaped}' \
+            "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(f:Function) \
+             WHERE toLower(p.name) CONTAINS $proj \
                AND NOT coalesce(f.is_test, false) \
                AND NOT ()-[:CALLS]->(f) \
-             RETURN f.file_path AS file, f.start_line AS line, f.name AS symbol LIMIT {limit}"
+             RETURN coalesce(f.file_path, file.file_path) AS file, \
+                    f.start_line AS line, f.name AS symbol LIMIT {limit}"
         );
-        if let Ok(r) = store.execute_cypher(&q, &empty_params) {
+        if let Ok(r) = store.execute_cypher(&q, &params) {
             out.insert("dead_code".into(), rows_to_json(&r.columns, &r.rows));
         }
     }
