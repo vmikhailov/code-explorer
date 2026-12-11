@@ -804,6 +804,9 @@ impl ConstLookup {
                 }
             } else {
                 let val = self.resolve_ident(owner_file, p, true)?;
+                if split_top_level_plus(&val).len() >= 2 {
+                    return None;
+                }
                 out.push_str(&val);
                 any_const = true;
             }

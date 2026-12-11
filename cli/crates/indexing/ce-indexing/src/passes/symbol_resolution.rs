@@ -60,7 +60,10 @@ impl GraphPass for SymbolResolutionPass {
                 {
                     stats.edges_added += 1;
                 }
-                if let Some(src_file) = ctx.graph.owner_file(uref.source)
+                let src_file = ctx.graph.owner_file(uref.source).or_else(|| {
+                    (ctx.graph.node(uref.source).kind() == NodeKind::File).then_some(uref.source)
+                });
+                if let Some(src_file) = src_file
                     && ctx.graph.node(target_idx).kind() == NodeKind::File
                 {
                     table.record_file_import(src_file, target_idx);
@@ -890,7 +893,9 @@ impl SymbolIndex {
         kind: RelationshipKind,
         src_family: u8,
     ) -> Option<NodeIdx> {
-        let src_file = graph.owner_file(source);
+        let src_file = graph
+            .owner_file(source)
+            .or_else(|| (graph.node(source).kind() == NodeKind::File).then_some(source));
         let src_proj = graph.owner_project(source);
 
         match kind {

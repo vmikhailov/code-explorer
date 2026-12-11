@@ -89,16 +89,28 @@ impl GraphPass for RoutePrefixesPass {
             let update = match ctx.graph.data(ep_idx) {
                 NodeData::Endpoint(ep) if ep.protocol.is_rest() && !ep.is_spec_contract => {
                     let mut route = ep.route.clone();
-                    if let Some(ref mp) = mount_prefix
-                        && !route.starts_with(mp.as_str())
-                    {
-                        route = normalize_route(mp, &route);
-                    }
-                    if let Some(ref gp) = global_prefix {
+                    let gp_norm = global_prefix.as_deref().map(|gp| {
                         let resolved_gp = resolve_prefix_placeholders(ctx, owner_file, gp);
-                        let gp_norm = normalize_route("", &resolved_gp);
-                        if !route.starts_with(gp_norm.as_str()) {
-                            route = normalize_route(&gp_norm, &route);
+                        normalize_route("", &resolved_gp)
+                    });
+                    let mp_norm = mount_prefix.as_deref().map(|mp| normalize_route("", mp));
+                    let combined_norm = match (gp_norm.as_deref(), mp_norm.as_deref()) {
+                        (Some(g), Some(m)) => Some(normalize_route(g, m)),
+                        _ => None,
+                    };
+                    let already_has_combined = combined_norm
+                        .as_deref()
+                        .is_some_and(|c| route.starts_with(c));
+                    if !already_has_combined {
+                        if let Some(ref mp) = mp_norm
+                            && !route.starts_with(mp.as_str())
+                        {
+                            route = normalize_route(mp, &route);
+                        }
+                        if let Some(ref gp) = gp_norm
+                            && !route.starts_with(gp.as_str())
+                        {
+                            route = normalize_route(gp, &route);
                         }
                     }
                     if route != ep.route {

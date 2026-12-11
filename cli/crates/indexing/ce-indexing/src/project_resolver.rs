@@ -478,8 +478,9 @@ fn extract_tsconfig_path_refs(
     let mut out = Vec::new();
     for (k, v) in merged_props {
         if k.starts_with("path:") {
-            let target_dir = v
-                .trim()
+            let raw_v = v.trim();
+            let is_parent_rel = raw_v.starts_with("../");
+            let target_dir = raw_v
                 .trim_start_matches("./")
                 .trim_end_matches("/*")
                 .trim_end_matches('*')
@@ -490,8 +491,13 @@ fn extract_tsconfig_path_refs(
                 .map(|(d, _)| d)
                 .unwrap_or(target_dir);
             if !clean_dir.is_empty() && clean_dir != rel_dir {
+                let target_path = if is_parent_rel {
+                    clean_dir.to_owned()
+                } else {
+                    format!("/{clean_dir}")
+                };
                 out.push(ManifestProjectRef {
-                    target_path: format!("/{clean_dir}"),
+                    target_path,
                     alias: None,
                     is_workspace_member: false,
                 });

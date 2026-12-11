@@ -119,7 +119,12 @@ impl GraphPass for DatabasesPass {
             let in_edges: Vec<(NodeIdx, RelationshipKind, Option<NodeIdx>)> = ctx
                 .graph
                 .in_edges(db_idx)
-                .map(|e| (e.from, e.kind, ctx.graph.owner_project(e.from)))
+                .map(|e| {
+                    let owner = ctx.graph.owner_project(e.from).or_else(|| {
+                        (ctx.graph.node(e.from).kind() == NodeKind::Project).then_some(e.from)
+                    });
+                    (e.from, e.kind, owner)
+                })
                 .collect();
             let mut consolidated_any = false;
             for (from_idx, rkind, owner_proj) in in_edges {
@@ -1224,7 +1229,7 @@ fn materialize_dbcontext_databases(ctx: &mut PassContext<'_>, stats: &mut PassSt
         .type_hints
         .iter()
         .filter_map(|(&tidx, h)| {
-            if !ctx.graph.is_alive(tidx) || h.base_types.is_empty() {
+            if !ctx.graph.is_alive(tidx) || (!h.is_db_context && h.base_types.is_empty()) {
                 return None;
             }
             if let Some(owner) = ctx.graph.owner_project(tidx)
@@ -1237,17 +1242,20 @@ fn materialize_dbcontext_databases(ctx: &mut PassContext<'_>, stats: &mut PassSt
                 _ => return None,
             };
             let prof = ctx.semantics.profile_for_language(lang);
-            let is_db_ctx = h.base_types.iter().any(|b| {
-                let short = b
-                    .split('<')
-                    .next()
-                    .unwrap_or(b)
-                    .rsplit(['.', ':'])
-                    .next()
-                    .unwrap_or(b)
-                    .trim();
-                prof.db_context_bases.iter().any(|k| k.eq_ignore_ascii_case(short))
-            });
+            let is_db_ctx = h.is_db_context
+                || h.base_types.iter().any(|b| {
+                    let short = b
+                        .split('<')
+                        .next()
+                        .unwrap_or(b)
+                        .rsplit(['.', ':'])
+                        .next()
+                        .unwrap_or(b)
+                        .trim();
+                    prof.db_context_bases
+                        .iter()
+                        .any(|k| k.eq_ignore_ascii_case(short))
+                });
             if !is_db_ctx {
                 return None;
             }

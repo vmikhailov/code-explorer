@@ -579,7 +579,7 @@ fn hydrate_non_subtree_graph(
     }
 
     let Ok(eres) = store.execute_sql(
-        "SELECT from_id, to_id, kind, properties FROM edges",
+        "SELECT from_id, to_id, kind, json(properties) FROM edges",
         &empty,
     ) else {
         return links;

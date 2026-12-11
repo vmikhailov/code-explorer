@@ -1102,9 +1102,9 @@ impl<'a> Extractor<'a> {
                         self.record_const_binding(&qualified, &val, true, is_exp);
                     }
                 } else {
-                    self.record_object_consts(name, init_id, is_exp, 0);
+                    self.record_object_consts(name, init_id, true, is_exp, 0);
                     if enclosing_type.is_some() {
-                        self.record_object_consts(&qualified, init_id, is_exp, 0);
+                        self.record_object_consts(&qualified, init_id, true, is_exp, 0);
                     }
                 }
             }
@@ -1361,7 +1361,7 @@ impl<'a> Extractor<'a> {
                 }
             } else {
                 if track_global {
-                    self.record_object_consts(name, init_id, is_exp, 0);
+                    self.record_object_consts(name, init_id, true, is_exp, 0);
                 }
                 self.record_destructured_consts(name, init_id, track_global, is_exp);
             }
@@ -1995,11 +1995,23 @@ impl<'a> Extractor<'a> {
                 .get(&uref.source)
                 .and_then(|o| self.out.nodes.get(o.index().saturating_sub(1)))
                 .map(|on| on.name.as_str());
+            let is_private_other_class = |ow: &Option<String>, loc: LocalNodeIdx| -> bool {
+                if ow.is_none() || (caller_owner.is_some() && ow.as_deref() == caller_owner) {
+                    return false;
+                }
+                self.out
+                    .nodes
+                    .get(loc.index().saturating_sub(1))
+                    .is_some_and(|n| {
+                        matches!(
+                            n.data,
+                            NodeData::Function(ref fp) if fp.visibility == Visibility::Private
+                        )
+                    })
+            };
             let target_local = match uref.receiver.as_deref() {
-                None | Some("this") | Some("self") => {
-                    if cands.len() == 1 {
-                        Some(cands[0].1)
-                    } else if let Some(co) = caller_owner {
+                Some("this") | Some("self") => {
+                    if let Some(co) = caller_owner {
                         let matching: Vec<LocalNodeIdx> = cands
                             .iter()
                             .filter_map(|(ow, loc)| (ow.as_deref() == Some(co)).then_some(*loc))
@@ -2009,6 +2021,17 @@ impl<'a> Extractor<'a> {
                         None
                     }
                 }
+                None => {
+                    let matching: Vec<LocalNodeIdx> = cands
+                        .iter()
+                        .filter_map(|(ow, loc)| {
+                            let same_owner =
+                                caller_owner.is_some() && ow.as_deref() == caller_owner;
+                            (ow.is_none() || same_owner).then_some(*loc)
+                        })
+                        .collect();
+                    (matching.len() == 1).then(|| matching[0])
+                }
                 Some(recv) => {
                     let eff_ty = var_types
                         .get(&(uref.source, recv.to_owned()))
@@ -2016,7 +2039,10 @@ impl<'a> Extractor<'a> {
                         .unwrap_or(recv);
                     let matching: Vec<LocalNodeIdx> = cands
                         .iter()
-                        .filter_map(|(ow, loc)| (ow.as_deref() == Some(eff_ty)).then_some(*loc))
+                        .filter_map(|(ow, loc)| {
+                            (ow.as_deref() == Some(eff_ty) && !is_private_other_class(ow, *loc))
+                                .then_some(*loc)
+                        })
                         .collect();
                     (matching.len() == 1).then(|| matching[0])
                 }
@@ -2816,7 +2842,34 @@ impl<'a> Extractor<'a> {
         nid
     }
 
-    fn record_object_consts(&mut self, prefix: &str, init_id: NodeId, is_exported: bool, depth: u8) {
+    fn emit_object_const(&mut self, name: String, val: String, emit_to_out: bool, is_exported: bool) {
+        self.consts_env
+            .entry(name.clone())
+            .or_insert_with(|| val.clone());
+        if !emit_to_out {
+            return;
+        }
+        if let Some(existing) = self.out.consts.iter_mut().find(|c| c.name == name) {
+            if is_exported {
+                existing.is_exported = true;
+            }
+            return;
+        }
+        self.out.consts.push(ConstEntry {
+            name,
+            value: val,
+            is_exported,
+        });
+    }
+
+    fn record_object_consts(
+        &mut self,
+        prefix: &str,
+        init_id: NodeId,
+        emit_to_out: bool,
+        is_exported: bool,
+        depth: u8,
+    ) {
         if depth > 4 {
             return;
         }
@@ -2840,19 +2893,9 @@ impl<'a> Extractor<'a> {
                     }
                     let qualified = format!("{prefix}.{k}");
                     if let Some(val) = self.eval_string_literal(*vid) {
-                        let inserted = !self.consts_env.contains_key(qualified.as_str());
-                        self.consts_env
-                            .entry(qualified.clone())
-                            .or_insert_with(|| val.clone());
-                        if inserted {
-                            self.out.consts.push(ConstEntry {
-                                name: qualified,
-                                value: val,
-                                is_exported,
-                            });
-                        }
+                        self.emit_object_const(qualified, val, emit_to_out, is_exported);
                     } else {
-                        self.record_object_consts(&qualified, *vid, is_exported, depth + 1);
+                        self.record_object_consts(&qualified, *vid, emit_to_out, is_exported, depth + 1);
                     }
                 }
             }
@@ -2890,17 +2933,7 @@ impl<'a> Extractor<'a> {
                     }
                     if let (Some(rk), Some(rp)) = (route_key, route_path) {
                         let qual = format!("{prefix}.{rk}");
-                        let inserted = !self.consts_env.contains_key(qual.as_str());
-                        self.consts_env
-                            .entry(qual.clone())
-                            .or_insert_with(|| rp.clone());
-                        if inserted {
-                            self.out.consts.push(ConstEntry {
-                                name: qual,
-                                value: rp,
-                                is_exported,
-                            });
-                        }
+                        self.emit_object_const(qual, rp, emit_to_out, is_exported);
                     }
                 }
             }
@@ -2967,9 +3000,9 @@ impl<'a> Extractor<'a> {
                         changed = true;
                     }
                 } else {
-                    self.record_object_consts(name, *init_id, false, 0);
+                    self.record_object_consts(name, *init_id, false, false, 0);
                     if let Some(q) = qual {
-                        self.record_object_consts(q, *init_id, false, 0);
+                        self.record_object_consts(q, *init_id, false, false, 0);
                     }
                 }
             }

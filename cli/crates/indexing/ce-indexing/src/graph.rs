@@ -219,7 +219,7 @@ impl WorkGraph {
             if e.alive {
                 let (to, kind, data) = (e.to, e.kind, e.data.clone());
                 self.tombstone_edge(eidx);
-                if to != duplicate {
+                if to != duplicate && to != canonical {
                     self.add_edge(canonical, to, kind, data);
                 }
             }
@@ -230,7 +230,7 @@ impl WorkGraph {
             if e.alive {
                 let (from, kind, data) = (e.from, e.kind, e.data.clone());
                 self.tombstone_edge(eidx);
-                if from != duplicate {
+                if from != duplicate && from != canonical {
                     self.add_edge(from, canonical, kind, data);
                 }
             }
