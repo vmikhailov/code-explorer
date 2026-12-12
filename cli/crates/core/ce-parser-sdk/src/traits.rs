@@ -263,6 +263,8 @@ pub fn is_test_file_path(rel_path: &str) -> bool {
     fname.contains(".test.")
         || fname.contains(".spec.")
         || fname.starts_with("test_")
+        || stem == "test"
+        || stem == "tests"
         || stem.ends_with("_test")
         || stem.ends_with("_tests")
 }
@@ -315,5 +317,20 @@ mod tests {
         let plain = "hello";
         assert_eq!(strip_utf8_bom(plain), ("hello", 0));
         assert_eq!(strip_utf8_bom(""), ("", 0));
+    }
+
+    #[test]
+    fn is_test_file_path_detects_rust_and_common_test_stems() {
+        assert!(is_test_file_path("crates/ce-uast/src/tests.rs"));
+        assert!(is_test_file_path("crates/ce-uast/src/test.rs"));
+        assert!(is_test_file_path("crates/ce-analysis/src/unit_tests.rs"));
+        assert!(is_test_file_path("crates/ce-cli/tests/integration.rs"));
+        assert!(is_test_file_path("pkg/service_test.go"));
+        assert!(is_test_file_path("src/app.spec.ts"));
+
+        assert!(!is_test_file_path("crates/ce-storage/src/store.rs"));
+        assert!(!is_test_file_path("crates/ce-analysis/src/attestation.rs"));
+        assert!(!is_test_file_path("crates/ce-analysis/src/contest.rs"));
+        assert!(!is_test_file_path("crates/ce-analysis/src/latest.rs"));
     }
 }

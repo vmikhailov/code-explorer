@@ -57,10 +57,12 @@ impl GraphPass for DatabasesPass {
             .filter(|&pidx| !is_infra_project(ctx.graph, pidx))
             .collect();
         for &pidx in &non_infra_projects {
+            let proj_is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test);
             let mut engines: Vec<ce_ontology::DatabaseEngineKind> = Vec::new();
             for e in ctx.graph.out_edges(pidx) {
                 if e.kind == RelationshipKind::DependsOn
                     && ctx.graph.node(e.to).kind() == NodeKind::Package
+                    && (proj_is_test || !is_dev_or_test_dep(&e.data))
                     && let Some(eng) =
                         ce_semantics::typed_bridge::infer_db_engine_from_package(&ctx.graph.node(e.to).name)
                     && !engines.contains(&eng)
@@ -72,6 +74,11 @@ impl GraphPass for DatabasesPass {
                 proj_inferred_engines.insert(pidx, engines);
             }
         }
+        // Keep direct package-level DB drivers separate from transitively propagated engines:
+        // transitive engines resolve generic ORM placeholders (`TypeORM`/`EF Core`), while
+        // package-only `{Engine}.{project}` materialization applies strictly to projects that
+        // directly depend on a DB driver package.
+        let direct_proj_inferred_engines = proj_inferred_engines.clone();
         // Propagate inferred DB engines transitively across Project -[:DependsOn]-> Project.
         for _ in 0..8 {
             let mut additions: Vec<(NodeIdx, ce_ontology::DatabaseEngineKind)> = Vec::new();
@@ -189,26 +196,39 @@ impl GraphPass for DatabasesPass {
             }
         }
 
-        // Also materialize per-project `{Engine}.{project}` databases for projects that depend on
-        // concrete DB drivers and own tables/queries but had no explicit `Database` node yet.
+        // Also materialize per-project `{Engine}.{project}` databases for projects that directly
+        // depend on concrete DB drivers and had no explicit `Database` node yet.
         let mut projects_with_concrete_db: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut concrete_dbs_by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
             if let Some(p) = ctx.graph.owner_project(db_idx) {
                 projects_with_concrete_db.insert(p);
+                let entry = concrete_dbs_by_proj.entry(p).or_default();
+                if !entry.contains(&db_idx) {
+                    entry.push(db_idx);
+                }
             }
             for e in ctx.graph.in_edges(db_idx) {
                 if let Some(p) = ctx.graph.owner_project(e.from) {
                     projects_with_concrete_db.insert(p);
+                    let entry = concrete_dbs_by_proj.entry(p).or_default();
+                    if !entry.contains(&db_idx) {
+                        entry.push(db_idx);
+                    }
                 }
                 if ctx.graph.node(e.from).kind() == NodeKind::Project {
                     projects_with_concrete_db.insert(e.from);
+                    let entry = concrete_dbs_by_proj.entry(e.from).or_default();
+                    if !entry.contains(&db_idx) {
+                        entry.push(db_idx);
+                    }
                 }
             }
         }
-        let mut inferred_proj_ids: Vec<NodeIdx> = proj_inferred_engines.keys().copied().collect();
+        let mut inferred_proj_ids: Vec<NodeIdx> = direct_proj_inferred_engines.keys().copied().collect();
         inferred_proj_ids.sort_by_key(|n| n.0);
         for pidx in inferred_proj_ids {
-            let Some(engines) = proj_inferred_engines.get(&pidx) else {
+            let Some(engines) = direct_proj_inferred_engines.get(&pidx) else {
                 continue;
             };
             let proj_name = ctx.graph.node(pidx).name.clone();
@@ -251,31 +271,73 @@ impl GraphPass for DatabasesPass {
                     stats.edges_added += 1;
                 }
                 projects_with_concrete_db.insert(pidx);
+                let entry = concrete_dbs_by_proj.entry(pidx).or_default();
+                if !entry.contains(&scoped_idx) {
+                    entry.push(scoped_idx);
+                }
             }
         }
 
-        // Materialize a default `Database.{project}` node for any project that owns SQL `Query` or
-        // `Table` nodes (e.g. `sqlx`, `sea-orm`, `diesel`, raw DBI/SQL) but has no concrete DB yet.
+        // Materialize a default `Database.{project}` node for any non-test project that owns
+        // non-test SQL `Query` or `Table` nodes (e.g. `sqlx`, `sea-orm`, `diesel`, raw DBI/SQL)
+        // when neither the project nor its transitive project dependencies own a concrete DB.
         let mut projects_with_sql_activity: FxHashSet<NodeIdx> = FxHashSet::default();
         for qidx in ctx.graph.collect_kind(NodeKind::Query) {
+            if is_test_sql_node(ctx.graph, qidx) {
+                continue;
+            }
             if let Some(p) = ctx.graph.owner_project(qidx) {
                 projects_with_sql_activity.insert(p);
             }
         }
         for tidx in ctx.graph.collect_kind(NodeKind::Table) {
+            if is_test_sql_node(ctx.graph, tidx) {
+                continue;
+            }
             if let Some(p) = ctx.graph.owner_project(tidx) {
                 projects_with_sql_activity.insert(p);
             }
             for e in ctx.graph.in_edges(tidx) {
                 if matches!(e.kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+                    && !is_test_sql_node(ctx.graph, e.from)
                     && let Some(p) = ctx.graph.owner_project(e.from)
                 {
                     projects_with_sql_activity.insert(p);
                 }
             }
         }
-        for pidx in projects_with_sql_activity {
-            if projects_with_concrete_db.contains(&pidx) || is_infra_project(ctx.graph, pidx) {
+        let mut sql_proj_ids: Vec<NodeIdx> = projects_with_sql_activity.into_iter().collect();
+        sql_proj_ids.sort_by_key(|n| n.0);
+        for pidx in sql_proj_ids {
+            if projects_with_concrete_db.contains(&pidx)
+                || is_infra_project(ctx.graph, pidx)
+                || matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
+            {
+                continue;
+            }
+            // If this project depends on workspace storage/data crate(s) that already own concrete
+            // databases (e.g. an HTTP server or indexer querying through a shared storage crate),
+            // bind to those databases instead of synthesizing a duplicate `Database.{project}`.
+            let dep_dbs = collect_dependency_concrete_dbs(ctx.graph, pidx, &concrete_dbs_by_proj);
+            if !dep_dbs.is_empty() {
+                for db_idx in dep_dbs {
+                    let provider = db_provider_str(ctx.graph, db_idx);
+                    if ctx
+                        .graph
+                        .add_edge(
+                            pidx,
+                            db_idx,
+                            RelationshipKind::UsesDb,
+                            EdgeData::UsesDb(UsesDbEdgeProps {
+                                via: Some("sql".to_owned()),
+                                provider,
+                            }),
+                        )
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                }
                 continue;
             }
             let proj_name = ctx.graph.node(pidx).name.clone();
@@ -755,6 +817,101 @@ fn propagate_query_table_lineage(ctx: &mut PassContext<'_>, stats: &mut PassStat
 /// using typed generic member/constructor-parameter declarations (`Repository<Entity>`,
 /// `JpaRepository<Entity, ID>`, etc.), `Member -[:ACCESSES_TABLE]-> Table`,
 /// `Query -[:USES_TYPE]-> Type`, and `Type -[:PERSISTED_IN]-> Table` mappings.
+fn is_dev_or_test_dep(data: &EdgeData) -> bool {
+    matches!(
+        data,
+        EdgeData::Dependency(d)
+            if d.scope.as_deref().is_some_and(|s| {
+                s.eq_ignore_ascii_case("dev") || s.eq_ignore_ascii_case("test")
+            })
+    )
+}
+
+fn is_test_sql_node(graph: &crate::graph::WorkGraph, nidx: NodeIdx) -> bool {
+    if matches!(graph.data(nidx), NodeData::Function(fp) if fp.is_test)
+        || matches!(graph.data(nidx), NodeData::Type(tp) if tp.is_test)
+        || matches!(graph.data(nidx), NodeData::File(fp) if fp.is_test)
+        || matches!(graph.data(nidx), NodeData::Project(pp) if pp.is_test)
+    {
+        return true;
+    }
+    if let Some(fidx) = graph.owner_file(nidx)
+        && matches!(graph.data(fidx), NodeData::File(fp) if fp.is_test)
+    {
+        return true;
+    }
+    if let Some(pidx) = graph.owner_project(nidx)
+        && matches!(graph.data(pidx), NodeData::Project(pp) if pp.is_test)
+    {
+        return true;
+    }
+    let mut saw_caller = false;
+    let mut saw_non_test_caller = false;
+    for e in graph.in_edges(nidx) {
+        if matches!(
+            e.kind,
+            RelationshipKind::QueriesDb
+                | RelationshipKind::ReadsFrom
+                | RelationshipKind::WritesTo
+        ) {
+            match graph.data(e.from) {
+                NodeData::Function(fp) => {
+                    saw_caller = true;
+                    if !fp.is_test {
+                        saw_non_test_caller = true;
+                    }
+                }
+                NodeData::Type(tp) => {
+                    saw_caller = true;
+                    if !tp.is_test {
+                        saw_non_test_caller = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    saw_caller && !saw_non_test_caller
+}
+
+fn collect_dependency_concrete_dbs(
+    graph: &crate::graph::WorkGraph,
+    root_proj: NodeIdx,
+    concrete_dbs_by_proj: &FxHashMap<NodeIdx, Vec<NodeIdx>>,
+) -> Vec<NodeIdx> {
+    let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+    let mut frontier: Vec<(NodeIdx, u8)> = vec![(root_proj, 0)];
+    visited.insert(root_proj);
+    let mut result: Vec<NodeIdx> = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < frontier.len() {
+        let (pidx, depth) = frontier[cursor];
+        cursor += 1;
+        if depth > 0
+            && let Some(dbs) = concrete_dbs_by_proj.get(&pidx)
+        {
+            for &db_idx in dbs {
+                if !result.contains(&db_idx) {
+                    result.push(db_idx);
+                }
+            }
+        }
+        if depth >= 4 {
+            continue;
+        }
+        for e in graph.out_edges(pidx) {
+            if e.kind == RelationshipKind::DependsOn
+                && graph.node(e.to).kind() == NodeKind::Project
+                && visited.insert(e.to)
+            {
+                frontier.push((e.to, depth + 1));
+            }
+        }
+    }
+    result.sort_by_key(|n| n.0);
+    result
+}
+
 fn is_infra_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
     matches!(
         graph.data(pidx),
@@ -1835,5 +1992,224 @@ mod tests {
                 .any(|e| e.kind == RelationshipKind::HostedIn && g.node(e.to).name == "Azure"),
             "config_kv cloud endpoint should link to owning project, not dbs[0]"
         );
+    }
+
+    #[test]
+    fn dev_dependencies_test_sql_and_shared_storage_crate_do_not_multiply_databases() {
+        use ce_ontology::{DependencyEdgeProps, FunctionProps, PackageProps, QueryProps};
+
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (storage, _) = g.add_node_or_get(GraphNode::new(
+            "proj:storage",
+            "ce-storage",
+            NodeData::Project(ProjectProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (http, _) = g.add_node_or_get(GraphNode::new(
+            "proj:http",
+            "ce-http-server",
+            NodeData::Project(ProjectProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (compiler, _) = g.add_node_or_get(GraphNode::new(
+            "proj:compiler",
+            "cypher-sql",
+            NodeData::Project(ProjectProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (uast, _) = g.add_node_or_get(GraphNode::new(
+            "proj:uast",
+            "ce-uast",
+            NodeData::Project(ProjectProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (parser, _) = g.add_node_or_get(GraphNode::new(
+            "proj:parser",
+            "ce-parser-common",
+            NodeData::Project(ProjectProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+
+        let (sqlite_pkg, _) = g.add_node_or_get(GraphNode::new(
+            "pkg:rust:sqlite3",
+            "sqlite3",
+            NodeData::Package(PackageProps {
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        // storage uses sqlite3 driver at runtime and owns concrete `sqlite` DB.
+        g.add_edge(
+            storage,
+            sqlite_pkg,
+            RelationshipKind::DependsOn,
+            EdgeData::Dependency(DependencyEdgeProps {
+                scope: Some("runtime".to_owned()),
+                ..Default::default()
+            }),
+        );
+        let (sqlite_db, _) = g.add_node_or_get(GraphNode::new(
+            ids::database_id("sqlite"),
+            "sqlite",
+            NodeData::Database(DatabaseProps {
+                engine: Some(DatabaseEngineKind::Sqlite),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(sqlite_db, None, Some(storage), 0);
+        g.add_edge(
+            storage,
+            sqlite_db,
+            RelationshipKind::UsesDb,
+            EdgeData::UsesDb(UsesDbEdgeProps::default()),
+        );
+
+        // http-server depends on storage and runs prod SQL against storage's DB.
+        g.add_edge(http, storage, RelationshipKind::DependsOn, EdgeData::None);
+        let (http_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:http/src/routes.rs",
+                "routes.rs",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("http/src/routes.rs"),
+        );
+        g.set_owner(http_file, None, Some(http), 0);
+        let (http_q, _) = g.add_node_or_get(
+            GraphNode::new(
+                "query:http:nodes",
+                "SELECT Query",
+                NodeData::Query(QueryProps {
+                    operation: "SELECT".to_owned(),
+                    sql_hash: "http_nodes".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_file_path("http/src/routes.rs"),
+        );
+        g.set_owner(http_q, Some(http_file), Some(http), 0);
+
+        // compiler only has sqlite3 driver in [dev-dependencies] — must not get SQLite.cypher-sql.
+        g.add_edge(
+            compiler,
+            sqlite_pkg,
+            RelationshipKind::DependsOn,
+            EdgeData::Dependency(DependencyEdgeProps {
+                scope: Some("dev".to_owned()),
+                ..Default::default()
+            }),
+        );
+
+        // uast only has SQL in a test file (`is_test = true`).
+        let (uast_test_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:uast/src/tests.rs",
+                "tests.rs",
+                NodeData::File(FileProps {
+                    is_test: true,
+                    ..Default::default()
+                }),
+            )
+            .with_file_path("uast/src/tests.rs"),
+        );
+        g.set_owner(uast_test_file, None, Some(uast), 0);
+        let (uast_q, _) = g.add_node_or_get(
+            GraphNode::new(
+                "query:uast:test",
+                "SELECT Query",
+                NodeData::Query(QueryProps {
+                    operation: "SELECT".to_owned(),
+                    sql_hash: "uast_test".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_file_path("uast/src/tests.rs"),
+        );
+        g.set_owner(uast_q, Some(uast_test_file), Some(uast), 0);
+
+        // parser has a non-test file with an inline #[test] function executing SQL.
+        let (parser_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:parser/src/sql.rs",
+                "sql.rs",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("parser/src/sql.rs"),
+        );
+        g.set_owner(parser_file, None, Some(parser), 0);
+        let (parser_test_fn, _) = g.add_node_or_get(
+            GraphNode::new(
+                "fn:parser:test_sql",
+                "test_sql",
+                NodeData::Function(FunctionProps {
+                    is_test: true,
+                    ..Default::default()
+                }),
+            )
+            .with_file_path("parser/src/sql.rs"),
+        );
+        g.set_owner(parser_test_fn, Some(parser_file), Some(parser), 0);
+        let (parser_q, _) = g.add_node_or_get(
+            GraphNode::new(
+                "query:parser:test",
+                "CREATE Query",
+                NodeData::Query(QueryProps {
+                    operation: "CREATE".to_owned(),
+                    sql_hash: "parser_test".to_owned(),
+                    ..Default::default()
+                }),
+            )
+            .with_file_path("parser/src/sql.rs"),
+        );
+        g.set_owner(parser_q, Some(parser_file), Some(parser), 0);
+        g.add_edge(parser_test_fn, parser_q, RelationshipKind::QueriesDb, EdgeData::None);
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let opts = crate::IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &opts,
+        };
+        DatabasesPass.run(&mut ctx);
+
+        let db_names: Vec<String> = g
+            .collect_kind(NodeKind::Database)
+            .into_iter()
+            .map(|id| g.node(id).name.clone())
+            .collect();
+        assert_eq!(
+            db_names,
+            vec!["sqlite".to_owned()],
+            "dev deps, test SQL, and crates sharing storage DB must not spawn duplicate databases"
+        );
+        assert!(
+            g.out_edges(http)
+                .any(|e| e.kind == RelationshipKind::UsesDb && e.to == sqlite_db),
+            "http-server must bind to storage's concrete sqlite DB"
+        );
+        for non_db_proj in [compiler, uast, parser] {
+            assert!(
+                !g.out_edges(non_db_proj)
+                    .any(|e| e.kind == RelationshipKind::UsesDb),
+                "{} must not have USES_DB edges",
+                g.node(non_db_proj).name
+            );
+        }
     }
 }

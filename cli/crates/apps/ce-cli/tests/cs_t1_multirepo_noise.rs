@@ -19,6 +19,7 @@ use ce_parser_infra::InfraPlatform;
 use ce_parser_js::JsPlatform;
 use ce_parser_jvm::JvmPlatform;
 use ce_parser_python::PythonPlatform;
+use ce_parser_rust::RustPlatform;
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 
@@ -35,6 +36,7 @@ static ENV: LazyLock<SharedEnv> = LazyLock::new(|| {
     parsers.register_platform(&JsPlatform);
     parsers.register_platform(&PythonPlatform);
     parsers.register_platform(&JvmPlatform);
+    parsers.register_platform(&RustPlatform);
     let semantics = SemanticsRegistry::with_all_platforms();
     SharedEnv { parsers, semantics }
 });
@@ -481,4 +483,290 @@ dependencies {
     assert_eq!(roles.get("database").map(String::as_str), Some("Library"), "got: {roles:?}");
     assert_eq!(roles.get("rest-service").map(String::as_str), Some("Library"), "got: {roles:?}");
     assert_eq!(roles.get("unit-test").map(String::as_str), Some("Test"), "got: {roles:?}");
+}
+
+#[test]
+fn rust_workspace_test_sql_dev_deps_and_excluded_fixtures_do_not_pollute_architecture_map() {
+    let ws = TempWorkspace::new("rust_db_topic_noise");
+    ws.write(
+        ".ce/settings.json",
+        r#"{ "exclude": ["tests/SampleProjects/"] }"#,
+    );
+    ws.write(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/storage", "crates/http", "crates/compiler", "crates/uast", "crates/cli"]
+resolver = "2"
+"#,
+    );
+    ws.write(
+        "crates/storage/Cargo.toml",
+        r#"[package]
+name = "demo-storage"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rusqlite = "0.32"
+"#,
+    );
+    ws.write(
+        "crates/storage/src/lib.rs",
+        r#"
+use rusqlite::Connection;
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &str) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS nodes (nid INTEGER PRIMARY KEY, name TEXT)")?;
+        Ok(Self { conn })
+    }
+
+    pub fn query_sql(&self, sql: &str) -> rusqlite::Result<usize> {
+        let mut stmt = self.conn.prepare(sql)?;
+        stmt.query_row([], |r| r.get(0))
+    }
+}
+"#,
+    );
+    ws.write(
+        "crates/http/Cargo.toml",
+        r#"[package]
+name = "demo-http"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+demo-storage = { path = "../storage" }
+"#,
+    );
+    ws.write(
+        "crates/http/src/lib.rs",
+        r#"
+use demo_storage::Store;
+
+pub fn count_nodes(store: &Store) -> usize {
+    store.query_sql("SELECT COUNT(*) FROM nodes").unwrap_or(0)
+}
+"#,
+    );
+    ws.write(
+        "crates/compiler/Cargo.toml",
+        r#"[package]
+name = "demo-compiler"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+rusqlite = "0.32"
+"#,
+    );
+    ws.write(
+        "crates/compiler/src/lib.rs",
+        r#"
+pub const COUNT_PREFIX: &str = "SELECT COUNT(";
+pub const TOOL_TITLE: &str = "Execute Read-Only OpenCypher Query";
+
+pub fn render_title() -> &'static str {
+    TOOL_TITLE
+}
+
+pub fn execute_text(sql: &str) -> usize {
+    sql.len()
+}
+
+pub fn analyze_sql(sql: &str) -> usize {
+    execute_text(sql)
+}
+"#,
+    );
+    ws.write(
+        "crates/uast/Cargo.toml",
+        r#"[package]
+name = "demo-uast"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+demo-compiler = { path = "../compiler" }
+"#,
+    );
+    ws.write(
+        "crates/uast/src/lib.rs",
+        r#"
+pub fn parse_ident(src: &str) -> &str {
+    src.trim()
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod inline_tests {
+    fn seed_fixture() -> &'static str {
+        "DELETE FROM ephemeral_sessions WHERE id = 1"
+    }
+
+    #[test]
+    fn verifies_inline_fixture() {
+        let _ = seed_fixture();
+        let _ = "INSERT INTO inline_orders (id) VALUES (1)";
+    }
+}
+"#,
+    );
+    ws.write(
+        "crates/uast/src/tests.rs",
+        r#"
+#[test]
+fn parses_select_statement() {
+    let _ = "SELECT id FROM fake_users WHERE active = 1";
+}
+"#,
+    );
+    ws.write(
+        "crates/uast/tests/integration.rs",
+        r#"
+const sql: &str = "SELECT * FROM leaked_test_networks";
+
+#[test]
+fn integration_fixture() {
+    let raw_sql = "ALTER TABLE leaked_test_networks ADD COLUMN c INT";
+    let _ = demo_compiler::analyze_sql(raw_sql);
+    let _ = sql;
+    let _ = "UPDATE fake_accounts SET balance = 0 WHERE id = 1";
+}
+"#,
+    );
+    ws.write(
+        "crates/cli/Cargo.toml",
+        r#"[package]
+name = "demo-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+demo-storage = { path = "../storage" }
+demo-http = { path = "../http" }
+demo-compiler = { path = "../compiler" }
+demo-uast = { path = "../uast" }
+"#,
+    );
+    ws.write(
+        "crates/cli/src/main.rs",
+        r#"
+fn main() {
+    let _ = demo_compiler::render_title();
+    let _ = demo_uast::parse_ident("x");
+}
+"#,
+    );
+    // Non-DB TypeScript extension calling config.get('serverPort') and Map.get(...) —
+    // must NOT synthesize bogus Table or Database nodes from receiver-agnostic `.get()`.
+    ws.write(
+        "ext/package.json",
+        r#"{"name": "demo-vscode-ext", "version": "0.1.0", "dependencies": {}}"#,
+    );
+    ws.write(
+        "ext/src/processManager.ts",
+        r#"
+export function readSettings(config: { get<T>(key: string): T }, labels: Map<string, string>, edge: { dataset: { label: string } }) {
+    const port = config.get<number>('serverPort');
+    const provider = config.get<string>('ai.provider');
+    const lbl = labels.get(edge.dataset.label);
+    return { port, provider, lbl };
+}
+"#,
+    );
+    // Excluded sample fixture containing a Kafka topic — must not leak into graph or topology.
+    ws.write(
+        "tests/SampleProjects/kafka/KafkaOrderService.java",
+        r#"
+import org.springframework.kafka.annotation.KafkaListener;
+public class KafkaOrderService {
+    @KafkaListener(topics = "orders-topic")
+    public void onOrder(String payload) {}
+}
+"#,
+    );
+
+    let store = ws.scan();
+    let empty = BTreeMap::new();
+
+    let topics: Vec<String> = store
+        .execute_cypher("MATCH (t:Topic) RETURN t.name", &empty)
+        .expect("query topics")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        topics.is_empty(),
+        "excluded SampleProjects fixtures must not emit Topic nodes; got: {topics:?}"
+    );
+
+    let db_names: Vec<String> = store
+        .execute_cypher("MATCH (d:Database) RETURN d.name ORDER BY d.name", &empty)
+        .expect("query databases")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert_eq!(
+        db_names.len(),
+        1,
+        "workspace with 1 storage crate must have exactly 1 Database node (no per-crate SQLite.* / Database.* noise); got: {db_names:?}"
+    );
+
+    let leaked_tables: Vec<String> = store
+        .execute_cypher(
+            "MATCH (t:Table) WHERE t.name IN ['fake_users', 'fake_accounts', 'inline_orders', 'ephemeral_sessions', 'serverPort', 'ai.provider', 'edge.dataset.label', 'leaked_test_networks'] RETURN t.name",
+            &empty,
+        )
+        .expect("query leaked tables")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        leaked_tables.is_empty(),
+        "test files and #[cfg(test)] modules must not emit Table nodes; got: {leaked_tables:?}"
+    );
+
+    let compiler_queries: Vec<String> = store
+        .execute_cypher(
+            "MATCH (q:Query) WHERE q.file_path CONTAINS 'crates/compiler/' RETURN q.name",
+            &empty,
+        )
+        .expect("query compiler queries")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        compiler_queries.is_empty(),
+        "natural-language Execute title and truncated 'SELECT COUNT(' must not emit Query nodes; got: {compiler_queries:?}"
+    );
+
+    let arch = build_base_architecture_topology(&store, &ws.root, true, true, false)
+        .expect("build_base_architecture_topology");
+    let arch_dbs: Vec<&str> = arch
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "Database")
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(
+        arch_dbs.len(),
+        1,
+        "C1 architecture topology must render exactly 1 SQLite database, got: {arch_dbs:?}"
+    );
+    assert!(
+        arch.nodes.iter().all(|n| n.kind != "Topic"),
+        "C1 architecture topology must have zero Topic nodes"
+    );
 }

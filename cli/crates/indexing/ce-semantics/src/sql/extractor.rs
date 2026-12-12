@@ -357,6 +357,47 @@ fn is_scalar_select_head(tok: Option<&SqlToken<'_>>) -> bool {
     "COUNT|NOW|TRUE|FALSE|NULL".split('|').any(|k| k == up) || up.starts_with("CURRENT_")
 }
 
+fn has_balanced_parens(tokens: &[SqlToken<'_>]) -> bool {
+    let mut depth = 0i32;
+    for t in tokens {
+        match t.kind {
+            SqlTokenKind::LParen => depth += 1,
+            SqlTokenKind::RParen => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn is_valid_proc_call_tail(trimmed: &str, tokens: &[SqlToken<'_>], next: usize) -> bool {
+    if next >= tokens.len() {
+        return true;
+    }
+    let tail = &tokens[next..];
+    // Reject hyphenated English phrases like "Execute Read-Only OpenCypher Query".
+    if trimmed.contains('-') && !trimmed.contains(['(', ';', '@', '\'']) {
+        return false;
+    }
+    // Accept standard SQL call syntax: parens `proc(...)`, semicolon terminator, named/positional
+    // params (`@p`, `:p`, `$1`, `?`), assignments (`=`), comma lists, or literal arguments.
+    tail.iter().any(|t| {
+        matches!(
+            t.kind,
+            SqlTokenKind::LParen
+                | SqlTokenKind::Semicolon
+                | SqlTokenKind::Comma
+                | SqlTokenKind::StringLiteral
+        ) || t.text.starts_with(['@', ':', '$', '?'])
+            || t.text == "="
+            || t.text.bytes().next().is_some_and(|b| b.is_ascii_digit())
+    })
+}
+
 pub fn looks_like_sql(raw: &str) -> bool {
     let trimmed = raw.trim();
     let starts_with_select =
@@ -412,7 +453,7 @@ pub fn looks_like_sql(raw: &str) -> bool {
                 .iter()
                 .enumerate()
                 .any(|(idx, t)| t.kind == SqlTokenKind::From && read_table_name(&tokens, idx + 1, true).is_some());
-            has_from_tbl || is_scalar_select_head(tokens.get(1))
+            has_from_tbl || (is_scalar_select_head(tokens.get(1)) && has_balanced_parens(&tokens))
         }
         SqlTokenKind::Insert | SqlTokenKind::Replace => {
             tokens
@@ -458,7 +499,10 @@ pub fn looks_like_sql(raw: &str) -> bool {
                 && read_table_name(&tokens, 2, false).is_some()
         }
         SqlTokenKind::Call | SqlTokenKind::Exec | SqlTokenKind::Execute => {
-            read_table_name(&tokens, 1, false).is_some()
+            let Some((_, _, _, next)) = read_table_name(&tokens, 1, false) else {
+                return false;
+            };
+            is_valid_proc_call_tail(trimmed, &tokens, next)
         }
         SqlTokenKind::Create | SqlTokenKind::Alter | SqlTokenKind::Drop => {
             let mut idx = 1usize;

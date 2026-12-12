@@ -100,8 +100,20 @@ impl CeSemanticsAdapter {
         if let Some(reg) = ext_reg {
             for ext in reg.extensions() {
                 for r in ext.sql_sink_rules {
+                    // Skip receiver-scoped or SQL-text-gated methods (e.g. `sqlite.get/all/run`)
+                    // and generic collection verbs (`any`/`one`/`none`) so receiver-agnostic
+                    // argument propagation never misclassifies `config.get("port")` or `map.get(k)`
+                    // as SQL query sinks.
+                    if !r.receiver_hints.is_empty() || r.require_sql_text {
+                        continue;
+                    }
                     for &m in r.methods {
-                        if !sql_sink_methods.contains(&m) {
+                        let low = m.to_ascii_lowercase();
+                        let is_unambiguous_sql = low.contains("query")
+                            || low.contains("sql")
+                            || low.contains("exec")
+                            || low.contains("prepare");
+                        if is_unambiguous_sql && !sql_sink_methods.contains(&m) {
                             sql_sink_methods.push(m);
                         }
                     }

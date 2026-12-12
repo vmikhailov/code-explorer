@@ -517,3 +517,17 @@ fn tokenizer_handles_unterminated_strings_comments_and_unicode_without_panicking
         let _ = extract_sql_ddl_relations(input);
     }
 }
+
+#[test]
+fn looks_like_sql_rejects_natural_language_exec_and_truncated_scalar_fragments() {
+    assert!(!looks_like_sql("Execute Read-Only OpenCypher Query"));
+    assert!(!looks_like_sql("Call customer support team today"));
+    assert!(!looks_like_sql("SELECT COUNT("));
+    assert!(!looks_like_sql("SELECT (1 + 2"));
+
+    assert!(looks_like_sql("EXEC dbo.sp_recalc_totals @orderId = 42"));
+    assert!(looks_like_sql("CALL billing.recompute_tax(42)"));
+    assert!(looks_like_sql("CALL notify_finance()"));
+    assert!(looks_like_sql("SELECT COUNT(1)"));
+    assert!(looks_like_sql("SELECT NOW()"));
+}

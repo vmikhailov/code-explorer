@@ -327,18 +327,27 @@ impl ConstLookup {
         let mut global: FxHashMap<String, Option<String>> = FxHashMap::default();
 
         for (&fidx, entries) in &ctx.scratch.const_tables {
+            let file_is_test = matches!(ctx.graph.data(fidx), NodeData::File(fp) if fp.is_test);
             for e in entries {
                 let tv = e.value.trim();
+                let export_global = e.is_exported && !file_is_test;
                 if ingest_destructured_binding(&mut local, fidx, &e.name, tv) {
                     continue;
                 }
                 if tv.starts_with('{')
-                    && ingest_object_preview(&mut local, &mut global, Some(fidx), &e.name, tv)
+                    && ingest_object_preview(
+                        &mut local,
+                        &mut global,
+                        Some(fidx),
+                        &e.name,
+                        tv,
+                        !file_is_test,
+                    )
                 {
                     continue;
                 }
                 local.insert((fidx, e.name.clone()), e.value.clone());
-                if e.is_exported {
+                if export_global {
                     Self::record_global(&mut global, &e.name, &e.value);
                 }
                 if let Some((_, rest)) = e.name.split_once('.') {
@@ -348,7 +357,7 @@ impl ConstLookup {
                         Some(fidx),
                         rest,
                         &e.value,
-                        e.is_exported,
+                        export_global,
                     );
                 }
             }
@@ -392,13 +401,14 @@ impl ConstLookup {
 
         // Ingest enum members & constant/readonly fields from Member nodes (`initializer_preview`).
         for midx in ctx.graph.collect_kind(NodeKind::Member) {
-            let (m_kind, is_const_like, preview) = match ctx.graph.data(midx) {
+            let (m_kind, is_const_like, is_test_member, preview) = match ctx.graph.data(midx) {
                 NodeData::Member(mp) => (
                     mp.kind,
                     mp.is_constant
                         || mp.is_readonly
                         || mp.is_static
                         || matches!(mp.kind, MemberKind::Constant | MemberKind::EnumMember),
+                    mp.is_test,
                     mp.initializer_preview.clone(),
                 ),
                 _ => continue,
@@ -418,6 +428,10 @@ impl ConstLookup {
                 continue;
             }
             let owner_file = ctx.graph.owner_file(midx);
+            let export_global = !is_test_member
+                && !owner_file.is_some_and(|f| {
+                    matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                });
             let m_name = ctx.graph.node(midx).name.clone();
             let type_name = ctx
                 .graph
@@ -434,6 +448,7 @@ impl ConstLookup {
                     owner_file,
                     &m_name,
                     trimmed_init,
+                    export_global,
                 )
             {
                 continue;
@@ -450,9 +465,23 @@ impl ConstLookup {
             }
             if let Some(ref tname) = type_name {
                 let qual = format!("{tname}.{m_name}");
-                Self::record_with_dot_suffixes(&mut local, &mut global, owner_file, &qual, &val, true);
+                Self::record_with_dot_suffixes(
+                    &mut local,
+                    &mut global,
+                    owner_file,
+                    &qual,
+                    &val,
+                    export_global,
+                );
             } else {
-                Self::record_with_dot_suffixes(&mut local, &mut global, owner_file, &m_name, &val, true);
+                Self::record_with_dot_suffixes(
+                    &mut local,
+                    &mut global,
+                    owner_file,
+                    &m_name,
+                    &val,
+                    export_global,
+                );
             }
         }
 
@@ -1048,6 +1077,7 @@ fn ingest_object_preview(
     fidx: Option<NodeIdx>,
     root_name: &str,
     raw: &str,
+    export_global: bool,
 ) -> bool {
     let trimmed = raw
         .trim()
@@ -1111,7 +1141,7 @@ fn ingest_object_preview(
                 i += 1;
             }
             let full_key = format!("{}.{key}", stack.join("."));
-            ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, val, true);
+            ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, val, export_global);
             added = true;
         } else {
             let v_start = i;
@@ -1147,7 +1177,7 @@ fn ingest_object_preview(
                 && (raw_expr.contains('+') || is_ident_expr(raw_expr))
             {
                 let full_key = format!("{}.{key}", stack.join("."));
-                ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, raw_expr, true);
+                ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, raw_expr, export_global);
                 added = true;
             }
         }

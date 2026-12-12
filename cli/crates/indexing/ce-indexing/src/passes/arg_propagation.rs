@@ -110,6 +110,13 @@ impl GraphPass for ArgPropagationPass {
                         continue;
                     };
                     for &callee in callees {
+                        // Never propagate synthetic test-fixture arguments from test callers
+                        // into production callee parameters.
+                        if is_test_caller(ctx.graph, cs.caller)
+                            && !is_test_caller(ctx.graph, callee)
+                        {
+                            continue;
+                        }
                         let Some(pname) = param_names.get(&(callee, cs.arg_index)) else {
                             continue;
                         };
@@ -616,6 +623,7 @@ impl GraphPass for ArgPropagationPass {
                 }
 
                 if final_nature == Some(ParameterNature::SqlQuery)
+                    && !is_test_caller(ctx.graph, fn_idx)
                     && let Some(ref rv) = resolved_val
                 {
                     if ce_semantics::looks_like_sql(rv) {
@@ -623,7 +631,14 @@ impl GraphPass for ArgPropagationPass {
                             new_table_links.push((op.table_name, arg_idx_node));
                         }
                     } else if is_simple_sql_table_ident(rv) {
-                        new_table_links.push((rv.clone(), arg_idx_node));
+                        if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
+                            targeted.push((existing_tbl, arg_idx_node));
+                        } else if callee_param_nature == Some(ParameterNature::SqlQuery)
+                            && !rv.starts_with("this.")
+                            && !rv.starts_with("self.")
+                        {
+                            new_table_links.push((rv.clone(), arg_idx_node));
+                        }
                     }
                 }
 
@@ -909,6 +924,7 @@ impl GraphPass for ArgPropagationPass {
                 }
             }
             if final_nat == Some(ParameterNature::SqlQuery)
+                && !is_test_caller(ctx.graph, cs.caller)
                 && let Some(ref rv) = resolved_val
             {
                 if ce_semantics::looks_like_sql(rv) {
@@ -916,7 +932,14 @@ impl GraphPass for ArgPropagationPass {
                         new_table_links.push((op.table_name, arg_idx));
                     }
                 } else if is_simple_sql_table_ident(rv) {
-                    new_table_links.push((rv.clone(), arg_idx));
+                    if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
+                        targeted.push((existing_tbl, arg_idx));
+                    } else if callee_param_nat == Some(ParameterNature::SqlQuery)
+                        && !rv.starts_with("this.")
+                        && !rv.starts_with("self.")
+                    {
+                        new_table_links.push((rv.clone(), arg_idx));
+                    }
                 }
             }
         }
@@ -1462,6 +1485,25 @@ fn extract_env_key(expr: &str) -> Option<String> {
 
 fn is_simple_ident(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_test_caller(graph: &crate::graph::WorkGraph, caller: NodeIdx) -> bool {
+    if matches!(graph.data(caller), NodeData::Function(fp) if fp.is_test)
+        || matches!(graph.data(caller), NodeData::File(fp) if fp.is_test)
+    {
+        return true;
+    }
+    if let Some(fidx) = graph.owner_file(caller)
+        && matches!(graph.data(fidx), NodeData::File(fp) if fp.is_test)
+    {
+        return true;
+    }
+    if let Some(pidx) = graph.owner_project(caller)
+        && matches!(graph.data(pidx), NodeData::Project(pp) if pp.is_test)
+    {
+        return true;
+    }
+    false
 }
 
 fn is_simple_sql_table_ident(s: &str) -> bool {

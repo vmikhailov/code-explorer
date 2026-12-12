@@ -232,8 +232,9 @@ impl<'a> Extractor<'a> {
                 } else {
                     false
                 };
+                let ns_is_test = enclosing_is_test || self.namespace_has_test_annotation(*children);
                 for &c in self.arena.children_of(*children) {
-                    self.visit_top(c, parent, enclosing_type, enclosing_is_test, depth + 1);
+                    self.visit_top(c, parent, enclosing_type, ns_is_test, depth + 1);
                 }
                 if pushed {
                     self.namespace_stack.pop();
@@ -1367,7 +1368,7 @@ impl<'a> Extractor<'a> {
             let track_global = is_const || enclosing == FILE_LOCAL;
             if let Some(val) = self.eval_string_literal(init_id) {
                 self.record_const_binding(name, &val, track_global, is_exp);
-                if looks_like_sql(&val) {
+                if !enclosing_is_test && looks_like_sql(&val) {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing,
                         operation: sql_op_verb(&val).to_owned(),
@@ -1890,7 +1891,7 @@ impl<'a> Extractor<'a> {
                         }),
                     );
                 }
-                if is_sql_lit {
+                if !enclosing_is_test && is_sql_lit {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing: call_source,
                         operation: sql_op_verb(&lit_val).to_owned(),
@@ -1937,7 +1938,8 @@ impl<'a> Extractor<'a> {
                         EdgeData::None,
                     );
                 }
-                if let Some(ref sv) = string_val
+                if !enclosing_is_test
+                    && let Some(ref sv) = string_val
                     && looks_like_sql(sv)
                 {
                     let l_line = self
@@ -2395,6 +2397,39 @@ impl<'a> Extractor<'a> {
             let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
             test_attrs.iter().any(|t| t.eq_ignore_ascii_case(short))
         })
+    }
+
+    fn namespace_has_test_annotation(&self, children: NodeRange) -> bool {
+        let test_attrs = self.semantics.semantic_profile().test_annotations;
+        if test_attrs.is_empty() {
+            return false;
+        }
+        for &cid in self.arena.children_of(children) {
+            let Some(cn) = self.arena.get(cid) else {
+                continue;
+            };
+            let NodePayload::Annotation { name, arguments } = &cn.payload else {
+                continue;
+            };
+            let aname = self.arena.slice_trimmed(*name, self.source);
+            let short = aname.rsplit(['.', ':']).next().unwrap_or(aname).trim();
+            if test_attrs.iter().any(|t| t.eq_ignore_ascii_case(short)) {
+                return true;
+            }
+            for &aid in self.arena.children_of(*arguments) {
+                let expr_id = match self.arena.get(aid).map(|n| &n.payload) {
+                    Some(NodePayload::Argument { expression: Some(e), .. }) => *e,
+                    _ => aid,
+                };
+                if let Some(en) = self.arena.get(expr_id) {
+                    let arg_txt = self.arena.slice_trimmed(en.span.slice(), self.source).trim();
+                    if test_attrs.iter().any(|t| t.eq_ignore_ascii_case(arg_txt)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn type_ref_text(&self, nid: NodeId) -> String {
