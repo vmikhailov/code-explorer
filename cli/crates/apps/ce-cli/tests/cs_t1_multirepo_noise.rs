@@ -930,3 +930,90 @@ fn runs() {
         "local mod/use harness must not resolve to another crate's test file, got: {cross_test_deps:?}"
     );
 }
+
+#[test]
+fn crate_and_module_qualified_calls_without_use_resolve_across_crates() {
+    let ws = TempWorkspace::new("rust_qualified_calls");
+    ws.write(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/app", "crates/http-srv"]
+resolver = "2"
+"#,
+    );
+    ws.write(
+        "crates/http-srv/Cargo.toml",
+        r#"[package]
+name = "http-srv"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    ws.write(
+        "crates/http-srv/src/lib.rs",
+        r#"pub mod mutations;
+
+pub fn run_http_server(port: u16) -> u16 {
+    port
+}
+"#,
+    );
+    ws.write(
+        "crates/http-srv/src/mutations.rs",
+        r#"pub fn load_domains_config(root: &str) -> usize {
+    root.len()
+}
+"#,
+    );
+    ws.write(
+        "crates/app/Cargo.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+http-srv = { path = "../http-srv" }
+"#,
+    );
+    ws.write(
+        "crates/app/src/main.rs",
+        r#"fn main() {
+    let _ = http_srv::run_http_server(8080);
+    let _ = http_srv::mutations::load_domains_config(".");
+}
+
+fn unrelated_external() {
+    let _ = external_lib::run_http_server(9000);
+}
+"#,
+    );
+
+    ws.scan();
+    let store = GraphStore::open_read_only(&ws.db).expect("open graph.db");
+    let empty = BTreeMap::new();
+
+    let calls: Vec<(String, String)> = store
+        .execute_cypher(
+            "MATCH (a:Function)-[:CALLS]->(b:Function) WHERE a.project_name = 'app' AND b.project_name = 'http-srv' RETURN a.name, b.name ORDER BY a.name, b.name",
+            &empty,
+        )
+        .expect("query app->http-srv calls")
+        .rows
+        .iter()
+        .map(|r| (str_cell(&r[0]), str_cell(&r[1])))
+        .collect();
+
+    assert!(
+        calls.contains(&("main".to_owned(), "run_http_server".to_owned())),
+        "crate-qualified http_srv::run_http_server() without `use` must resolve, got: {calls:?}"
+    );
+    assert!(
+        calls.contains(&("main".to_owned(), "load_domains_config".to_owned())),
+        "module-qualified http_srv::mutations::load_domains_config() without `use` must resolve, got: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|(caller, _)| caller == "unrelated_external"),
+        "external_lib::run_http_server() must NOT falsely match http-srv, got: {calls:?}"
+    );
+}

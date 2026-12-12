@@ -1203,10 +1203,17 @@ impl SymbolIndex {
                         recv.starts_with("this.") || recv.starts_with("self.") || bound_opt.is_some();
                     if !is_explicit_field_or_bound
                         && let Some(cands) = self.fns_by_name.get(target_name)
-                        && let Some(hit) =
-                            self.pick_imported_only(graph, source, cands, src_file, src_proj, src_family)
                     {
-                        return Some(hit);
+                        if let Some(hit) = self.resolve_module_or_crate_call(
+                            graph, source, recv, cands, src_file, src_proj, src_family,
+                        ) {
+                            return Some(hit);
+                        }
+                        if let Some(hit) = self.pick_imported_only(
+                            graph, source, cands, src_file, src_proj, src_family,
+                        ) {
+                            return Some(hit);
+                        }
                     }
                     return None;
                 } else if let Some(&owner_ty) = self.fn_owner_type.get(&source) {
@@ -1663,6 +1670,109 @@ impl SymbolIndex {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn resolve_module_or_crate_call(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        recv: &str,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let trimmed = recv.trim().trim_start_matches("::");
+        if trimmed.is_empty()
+            || trimmed.contains('(')
+            || trimmed.contains('[')
+            || trimmed.contains(' ')
+        {
+            return None;
+        }
+        let segments: Vec<&str> = if trimmed.contains("::") {
+            trimmed.split("::").filter(|s| !s.is_empty()).collect()
+        } else {
+            trimmed.split('.').filter(|s| !s.is_empty()).collect()
+        };
+        let root_norm = segments.first()?.to_ascii_lowercase().replace('-', "_");
+        if matches!(
+            root_norm.as_str(),
+            "std" | "core" | "alloc" | "proc_macro" | "test"
+        ) {
+            return None;
+        }
+        let sub_tail_norm = (segments.len() >= 2)
+            .then(|| segments.last().map(|s| s.to_ascii_lowercase().replace('-', "_")))
+            .flatten();
+
+        // Intra-project module path (`crate::mod::fn`, `self::mod::fn`, `super::mod::fn`).
+        if matches!(root_norm.as_str(), "crate" | "self" | "super") {
+            let sp = src_proj?;
+            let proj_fns: Vec<NodeIdx> = candidates
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    graph.is_alive(c)
+                        && !self.fn_owner_type.contains_key(&c)
+                        && graph.owner_project(c) == Some(sp)
+                })
+                .collect();
+            if proj_fns.is_empty() {
+                return None;
+            }
+            if let Some(ref tail) = sub_tail_norm {
+                let mod_fns: Vec<NodeIdx> = proj_fns
+                    .iter()
+                    .copied()
+                    .filter(|&c| candidate_file_matches_module(graph, c, tail))
+                    .collect();
+                if !mod_fns.is_empty()
+                    && let Some(hit) = self.pick_best(
+                        graph, source, &mod_fns, src_file, src_proj, src_family, false,
+                    )
+                {
+                    return Some(hit);
+                }
+            }
+            return self.pick_best(
+                graph, source, &proj_fns, src_file, src_proj, src_family, false,
+            );
+        }
+
+        // Workspace project/crate-qualified call (`dep_crate::fn`, `dep_crate::mod::fn`).
+        let proj_fns: Vec<NodeIdx> = candidates
+            .iter()
+            .copied()
+            .filter(|&c| {
+                graph.is_alive(c)
+                    && !self.fn_owner_type.contains_key(&c)
+                    && graph
+                        .owner_project(c)
+                        .is_some_and(|cp| project_matches_identifier(graph, cp, &root_norm))
+            })
+            .collect();
+        if proj_fns.is_empty() {
+            return None;
+        }
+        if let Some(ref tail) = sub_tail_norm {
+            let mod_fns: Vec<NodeIdx> = proj_fns
+                .iter()
+                .copied()
+                .filter(|&c| candidate_file_matches_module(graph, c, tail))
+                .collect();
+            if !mod_fns.is_empty()
+                && let Some(hit) = self.pick_best(
+                    graph, source, &mod_fns, src_file, src_proj, src_family, false,
+                )
+            {
+                return Some(hit);
+            }
+        }
+        self.pick_best(
+            graph, source, &proj_fns, src_file, src_proj, src_family, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn pick_imported_only(
         &self,
         graph: &WorkGraph,
@@ -1852,28 +1962,57 @@ fn resolve_relative_import_path(importer_path: &str, spec: &str) -> Option<Strin
     }
 }
 
+fn project_matches_identifier(graph: &WorkGraph, proj_idx: NodeIdx, norm: &str) -> bool {
+    if graph
+        .node(proj_idx)
+        .name
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        == norm
+    {
+        return true;
+    }
+    if let NodeData::Project(p) = graph.data(proj_idx)
+        && let Some(ref pkg) = p.package_name
+        && pkg.to_ascii_lowercase().replace('-', "_") == norm
+    {
+        return true;
+    }
+    false
+}
+
+fn candidate_file_matches_module(graph: &WorkGraph, cand: NodeIdx, mod_norm: &str) -> bool {
+    let Some(fidx) = graph.owner_file(cand) else {
+        return false;
+    };
+    let Some(path) = graph.node(fidx).path.as_deref() else {
+        return false;
+    };
+    let norm = path.replace('\\', "/");
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    let stem = fname.split('.').next().unwrap_or(fname);
+    if stem.to_ascii_lowercase().replace('-', "_") == mod_norm {
+        return true;
+    }
+    if let Some((dir, _)) = norm.rsplit_once('/') {
+        let parent = dir.rsplit('/').next().unwrap_or(dir);
+        if parent.to_ascii_lowercase().replace('-', "_") == mod_norm {
+            return true;
+        }
+    }
+    false
+}
+
 fn candidate_matches_colon_root(
     graph: &WorkGraph,
     cand: NodeIdx,
     cand_proj: Option<NodeIdx>,
     root_norm: &str,
 ) -> bool {
-    if let Some(proj_idx) = cand_proj {
-        if graph
-            .node(proj_idx)
-            .name
-            .to_ascii_lowercase()
-            .replace('-', "_")
-            == root_norm
-        {
-            return true;
-        }
-        if let NodeData::Project(p) = graph.data(proj_idx)
-            && let Some(ref pkg) = p.package_name
-            && pkg.to_ascii_lowercase().replace('-', "_") == root_norm
-        {
-            return true;
-        }
+    if let Some(proj_idx) = cand_proj
+        && project_matches_identifier(graph, proj_idx, root_norm)
+    {
+        return true;
     }
     // Also allow namespace directory segments (e.g. `App::Services::Order` -> `.../App/Services/...`),
     // checking parent directory components only so the leaf filename stem itself cannot spoof a crate root.
