@@ -5899,8 +5899,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     const guideFontSize = Math.min(14, Math.max(9, 11 * zoomFactor));
                     const shortLabel = g.shortLabel || (g.label.includes(':') ? g.label.split(':')[0] : g.label);
                     const labelText = `${shortLabel} (${g.count})`;
-                    const textWidth = labelText.length * guideFontSize * 0.58;
-                    const hPad = Math.max(10, Math.min(18, 14 * zoomFactor));
+                    const textWidth = labelText.length * guideFontSize * 0.48;
+                    const hPad = Math.max(6, Math.min(11, 8 * zoomFactor));
                     const badgeWidth = textWidth + hPad * 2;
                     const badgeHeight = Math.max(18, Math.min(28, 22 * zoomFactor));
                     const badgeY = -g.radius - badgeHeight - Math.min(10, 6 * zoomFactor);
@@ -5930,12 +5930,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                           x={0}
                           y={badgeY + badgeHeight / 2}
                           fill="#38bdf8"
+                          fontFamily="'Bahnschrift Condensed', 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif"
+                          fontStretch="condensed"
                           fontSize={`${guideFontSize.toFixed(1)}px`}
-                          fontWeight="700"
+                          fontWeight="600"
+                          letterSpacing="-0.02em"
                           textAnchor="middle"
                           dominantBaseline="central"
-                          textLength={badgeWidth - 8}
-                          lengthAdjust="spacingAndGlyphs"
                         >
                           <title>{labelText}</title>
                           {labelText}

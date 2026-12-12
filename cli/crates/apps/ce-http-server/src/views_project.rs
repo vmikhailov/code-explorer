@@ -6,6 +6,7 @@ use crate::routes::ServerContext;
 use ce_ontology::{
     NodeKind, RelationshipKind, decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql,
 };
+use ce_storage::GraphStore;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -53,6 +54,7 @@ pub fn build_project_dependencies_dto(
 
     let mut nodes_by_id: BTreeMap<String, ProjDepNode> = BTreeMap::new();
     let mut nid_to_id: HashMap<i64, String> = HashMap::new();
+    let mut name_low_to_id: HashMap<String, String> = HashMap::new();
     let mut adjacency: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let project_count = proj_rows.len();
 
@@ -130,6 +132,7 @@ pub fn build_project_dependencies_dto(
         out_props.insert("is_test".to_owned(), json!(if is_test { "true" } else { "false" }));
 
         nid_to_id.insert(nid, id.clone());
+        name_low_to_id.entry(name.to_ascii_lowercase()).or_insert_with(|| id.clone());
         adjacency.insert(id.clone(), BTreeSet::new());
         nodes_by_id.insert(
             id.clone(),
@@ -168,6 +171,8 @@ pub fn build_project_dependencies_dto(
     let mut seen_edges: HashSet<(String, String, i64)> = HashSet::new();
     let svc_call_id = i64::from(RelationshipKind::ServiceCall.id());
 
+    let cross_call_counts = load_project_cross_call_counts(&store, &name_low_to_id);
+
     for r in edge_rows {
         let f = r.first().and_then(Value::as_i64).unwrap_or(0);
         let t = r.get(1).and_then(Value::as_i64).unwrap_or(0);
@@ -186,13 +191,20 @@ pub fn build_project_dependencies_dto(
         } else {
             ("DependsOn", "DEPENDS_ON", "library")
         };
+        let mut eprops = serde_json::Map::new();
+        let (dc, tr) = cross_call_counts
+            .get(&(src.clone(), tgt.clone()))
+            .copied()
+            .unwrap_or((0, 0));
+        eprops.insert("direct_call_count".to_owned(), json!(dc.to_string()));
+        eprops.insert("type_ref_count".to_owned(), json!(tr.to_string()));
         edges.push(ProjDepEdge {
             id: format!("{src}->{tgt}:{rel_pascal}"),
             source: src.clone(),
             target: tgt.clone(),
             kind: rel_cypher,
             category,
-            props: serde_json::Map::new(),
+            props: eprops,
         });
     }
 
@@ -280,11 +292,18 @@ pub fn build_project_dependencies_dto(
         .iter()
         .filter(|id| {
             nodes_by_id.get(*id).is_some_and(|n| {
-                n.kind == "App"
+                let is_app = n.kind == "App"
+                    || n.kind == "Ingress"
                     || n.props
                         .get("entity_kind")
                         .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("App"))
+                        .is_some_and(|s| s.eq_ignore_ascii_case("App"));
+                let in_c = prod_in.get(*id).copied().unwrap_or(0);
+                let out_c = prod_out.get(*id).copied().unwrap_or(0);
+                let is_root_cli = n.kind == "CliTool" && in_c == 0;
+                let is_root_workload =
+                    matches!(n.kind, "Service" | "Worker") && in_c == 0 && out_c > 0;
+                is_app || is_root_cli || is_root_workload
             })
         })
         .cloned()
@@ -441,6 +460,14 @@ pub fn build_project_dependencies_dto(
                     keep.insert(e.source.clone());
                 }
             }
+            for (src, tgt) in cross_call_counts.keys() {
+                if matched.contains(src) {
+                    keep.insert(tgt.clone());
+                }
+                if matched.contains(tgt) {
+                    keep.insert(src.clone());
+                }
+            }
             nodes_by_id.retain(|id, _| keep.contains(id));
             edges.retain(|e| keep.contains(&e.source) && keep.contains(&e.target));
         }
@@ -514,6 +541,34 @@ pub fn build_project_dependencies_dto(
         }
     }
 
+    let call_edges_list: Vec<Value> = cross_call_counts
+        .iter()
+        .filter(|((src, tgt), (cc, tr))| {
+            (*cc > 0 || *tr > 0) && nodes_by_id.contains_key(src) && nodes_by_id.contains_key(tgt)
+        })
+        .map(|((src, tgt), &(cc, tr))| {
+            json!({
+                "source": src,
+                "target": tgt,
+                "callCount": cc,
+                "typeRefCount": tr
+            })
+        })
+        .collect();
+    let total_call_edges = cross_call_counts
+        .iter()
+        .filter(|((src, tgt), (cc, _))| {
+            *cc > 0 && nodes_by_id.contains_key(src) && nodes_by_id.contains_key(tgt)
+        })
+        .count();
+    let max_call_count = cross_call_counts
+        .iter()
+        .filter(|((src, tgt), _)| nodes_by_id.contains_key(src) && nodes_by_id.contains_key(tgt))
+        .map(|(_, &(cc, _))| cc)
+        .max()
+        .unwrap_or(0);
+    let call_edges_json = serde_json::to_string(&call_edges_list).unwrap_or_else(|_| "[]".into());
+
     let mut sorted_nodes: Vec<ProjDepNode> = nodes_by_id.into_values().collect();
     sorted_nodes.sort_by(|a, b| {
         a.name
@@ -557,9 +612,71 @@ pub fn build_project_dependencies_dto(
             "view": "project-dependencies",
             "scope": scope.unwrap_or(""),
             "cycle_count": cycles.len().to_string(),
-            "project_count": project_count.to_string()
+            "project_count": project_count.to_string(),
+            "total_call_edges": total_call_edges.to_string(),
+            "max_call_count": max_call_count.to_string(),
+            "call_edges_json": call_edges_json
         }
     }))
+}
+
+fn load_project_cross_call_counts(
+    store: &GraphStore,
+    name_low_to_id: &HashMap<String, String>,
+) -> BTreeMap<(String, String), (usize, usize)> {
+    let mut out: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+    let calls_id = RelationshipKind::Calls.id();
+    let type_rel_ids = rel_kinds_in_sql(&[
+        RelationshipKind::UsesType,
+        RelationshipKind::Implements,
+        RelationshipKind::InheritsFrom,
+        RelationshipKind::Inherits,
+    ]);
+    let test_kind = NodeKind::Test.id();
+    let empty = BTreeMap::new();
+    let sql = format!(
+        "SELECT lower(coalesce(json_extract(a.properties, '$.project_name'), '')), \
+                lower(coalesce(json_extract(b.properties, '$.project_name'), '')), \
+                e.kind, count(*) \
+         FROM edges e \
+         JOIN nodes a ON a.nid = e.from_id \
+         JOIN nodes b ON b.nid = e.to_id \
+         WHERE (e.kind = {calls_id} OR e.kind IN ({type_rel_ids})) \
+           AND coalesce(json_extract(a.properties, '$.project_name'), '') <> '' \
+           AND coalesce(json_extract(b.properties, '$.project_name'), '') <> '' \
+           AND lower(json_extract(a.properties, '$.project_name')) <> lower(json_extract(b.properties, '$.project_name')) \
+           AND a.kind <> {test_kind} AND b.kind <> {test_kind} \
+           AND coalesce(CAST(json_extract(a.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true') \
+           AND coalesce(CAST(json_extract(b.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true') \
+         GROUP BY 1, 2, 3;"
+    );
+    let rows = store
+        .execute_sql(&sql, &empty)
+        .map(|r| r.rows)
+        .unwrap_or_default();
+    let calls_i64 = i64::from(calls_id);
+    for r in rows {
+        let src_name = r.first().and_then(Value::as_str).unwrap_or("");
+        let tgt_name = r.get(1).and_then(Value::as_str).unwrap_or("");
+        let rkind = r.get(2).and_then(Value::as_i64).unwrap_or(0);
+        let cnt = r.get(3).and_then(Value::as_i64).unwrap_or(0).max(0) as usize;
+        if cnt == 0 {
+            continue;
+        }
+        let (Some(src_id), Some(tgt_id)) = (name_low_to_id.get(src_name), name_low_to_id.get(tgt_name)) else {
+            continue;
+        };
+        if src_id == tgt_id {
+            continue;
+        }
+        let entry = out.entry((src_id.clone(), tgt_id.clone())).or_insert((0, 0));
+        if rkind == calls_i64 {
+            entry.0 += cnt;
+        } else {
+            entry.1 += cnt;
+        }
+    }
+    out
 }
 
 fn find_tarjan_sccs(adjacency: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {

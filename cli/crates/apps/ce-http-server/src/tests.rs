@@ -198,3 +198,168 @@ fn project_map_outbound_libraries_exclude_test_only_calls() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn project_dependencies_places_cli_tool_on_orbit_zero_and_aggregates_production_calls() {
+    use ce_ontology::{NodeKind, RelationshipKind};
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("ce_pdeps_calls_{nanos}"));
+    let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
+
+    let nodes = vec![
+        IndexedNodeRecord {
+            nid: 1,
+            id: "proj:vscode",
+            kind: NodeKind::Project,
+            name: "code-explorer-vscode",
+            path: Some("vscode-extension/package.json"),
+            file_path: Some("vscode-extension/package.json"),
+            properties_json: r#"{"role":"App"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 2,
+            id: "proj:ce-cli",
+            kind: NodeKind::Project,
+            name: "ce-cli",
+            path: Some("cli/crates/apps/ce-cli/Cargo.toml"),
+            file_path: Some("cli/crates/apps/ce-cli/Cargo.toml"),
+            properties_json: r#"{"role":"CliTool"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 3,
+            id: "proj:ce-server",
+            kind: NodeKind::Project,
+            name: "ce-server",
+            path: Some("cli/crates/apps/ce-server/Cargo.toml"),
+            file_path: Some("cli/crates/apps/ce-server/Cargo.toml"),
+            properties_json: r#"{"role":"Library"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 4,
+            id: "proj:ce-parser-rust",
+            kind: NodeKind::Project,
+            name: "ce-parser-rust",
+            path: Some("cli/crates/parsers/rust/Cargo.toml"),
+            file_path: Some("cli/crates/parsers/rust/Cargo.toml"),
+            properties_json: r#"{"role":"Library"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 5,
+            id: "fn:cli_run",
+            kind: NodeKind::Function,
+            name: "run",
+            path: None,
+            file_path: Some("cli/crates/apps/ce-cli/src/main.rs"),
+            properties_json: r#"{"project_name":"ce-cli"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 6,
+            id: "fn:srv_dispatch",
+            kind: NodeKind::Function,
+            name: "dispatch",
+            path: None,
+            file_path: Some("cli/crates/apps/ce-server/src/server.rs"),
+            properties_json: r#"{"project_name":"ce-server"}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 7,
+            id: "fn:cli_test",
+            kind: NodeKind::Function,
+            name: "test_rust_parser",
+            path: None,
+            file_path: Some("cli/crates/apps/ce-cli/tests/cs_t2_rust.rs"),
+            properties_json: r#"{"project_name":"ce-cli","is_test":true}"#.to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 8,
+            id: "fn:rust_parse",
+            kind: NodeKind::Function,
+            name: "parse_manifest_to_uast",
+            path: None,
+            file_path: Some("cli/crates/parsers/rust/src/cargo.rs"),
+            properties_json: r#"{"project_name":"ce-parser-rust"}"#.to_owned(),
+        },
+    ];
+    let edges = vec![
+        IndexedEdgeRecord {
+            from_nid: 2,
+            to_nid: 3,
+            kind: RelationshipKind::DependsOn,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 2,
+            to_nid: 4,
+            kind: RelationshipKind::DependsOn,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 5,
+            to_nid: 6,
+            kind: RelationshipKind::Calls,
+            properties_json: None,
+        },
+        IndexedEdgeRecord {
+            from_nid: 7,
+            to_nid: 8,
+            kind: RelationshipKind::Calls,
+            properties_json: None,
+        },
+    ];
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write test graph");
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path),
+        version: "2.0.0".to_owned(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
+    };
+
+    let dto = crate::views_project::build_project_dependencies_dto(&ctx, None, false)
+        .expect("build_project_dependencies_dto");
+    let nodes_arr = dto["nodes"].as_array().expect("nodes array");
+    let ce_cli = nodes_arr
+        .iter()
+        .find(|n| n["name"] == "ce-cli")
+        .expect("ce-cli node");
+    assert_eq!(
+        ce_cli["properties"]["tier"], "0",
+        "CliTool root must land on Orbit 0 even when an App project exists: {ce_cli}"
+    );
+    let ce_server = nodes_arr
+        .iter()
+        .find(|n| n["name"] == "ce-server")
+        .expect("ce-server node");
+    assert_eq!(
+        ce_server["properties"]["tier"], "1",
+        "Direct dependency of Orbit 0 CliTool must land on Orbit 1: {ce_server}"
+    );
+
+    let call_edges: Vec<serde_json::Value> = serde_json::from_str(
+        dto["metadata"]["call_edges_json"]
+            .as_str()
+            .expect("call_edges_json"),
+    )
+    .expect("valid call_edges_json");
+    assert!(
+        call_edges
+            .iter()
+            .any(|e| e["source"] == "proj:ce-cli" && e["target"] == "proj:ce-server" && e["callCount"] == 1),
+        "production CALLS must be aggregated into call_edges_json: {call_edges:?}"
+    );
+    assert!(
+        !call_edges
+            .iter()
+            .any(|e| e["source"] == "proj:ce-cli" && e["target"] == "proj:ce-parser-rust"),
+        "test-only CALLS must NOT enter production call_edges_json: {call_edges:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

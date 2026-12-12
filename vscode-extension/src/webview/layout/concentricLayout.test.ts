@@ -361,3 +361,20 @@ test('computeConcentricLayout: respects customOrbitOrder for inner tiers while p
   assert.deepEqual(resultWithDb.populatedOrbits.map((o) => o.levelIndex), [4, 2, 0, 1], 'Explicitly reordered tier 4 is respected');
 });
 
+test('computeEchelonTiers places CliTool on Orbit 0 alongside App entry points', () => {
+  const nodes = [
+    { id: 'app:vscode', kind: 'App' },
+    { id: 'cli:ce-cli', kind: 'CliTool' },
+    { id: 'svc:server', kind: 'Service' },
+    { id: 'worker:bg', kind: 'Worker' },
+  ];
+  const edges = [{ source: 'cli:ce-cli', target: 'svc:server', category: 'service_call' }];
+
+  const tiers = computeEchelonTiers(nodes, edges);
+  assert.equal(tiers.get('app:vscode'), 0, 'App must be Orbit 0');
+  assert.equal(tiers.get('cli:ce-cli'), 0, 'CliTool must be Orbit 0');
+  assert.equal(tiers.get('svc:server'), 1, 'Service called directly by CliTool must be Orbit 1');
+  assert.equal(tiers.get('worker:bg'), 3, 'Background Worker remains on Orbit 3');
+});
+
+

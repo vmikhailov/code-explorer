@@ -310,6 +310,23 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     },
   },
   {
+    selector: 'edge[wiringOnly = "true"]',
+    style: {
+      'line-style': 'dashed',
+      'line-dash-pattern': [5, 5],
+      'opacity': 0.42,
+    },
+  },
+  {
+    selector: 'edge[hasCallWeight = "true"]',
+    style: {
+      'width': 'data(weight)',
+      'line-color': '#38bdf8',
+      'target-arrow-color': '#38bdf8',
+      'source-arrow-color': '#38bdf8',
+    },
+  },
+  {
     selector: 'edge[isBidirectional = "true"]',
     style: {
       'source-arrow-shape': 'triangle',
@@ -490,9 +507,11 @@ export function parseUniversalGraph(
       source: e.source,
       target: e.target,
       category,
-      label: e.kind || 'CALLS',
+      label: e.properties?.label || e.kind || 'CALLS',
       count,
       kind: e.kind,
+      wiringOnly: e.properties?.wiring_only === 'true',
+      callWeightScaled: e.properties?.call_weight_scaled === 'true',
     });
 
     if (e.source !== e.target) {
@@ -807,6 +826,8 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     label: string;
     count: number;
     kind?: string;
+    wiringOnly?: boolean;
+    callWeightScaled?: boolean;
   }
 
   // Bundle parallel edges per effective pair {effU, effV} and record intra-group connections
@@ -853,6 +874,8 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         label: e.label,
         count: e.count,
         kind: e.kind,
+        wiringOnly: e.wiringOnly,
+        callWeightScaled: e.callWeightScaled,
       });
 
       effRawEdges.push({
@@ -863,6 +886,8 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         label: e.label,
         count: e.count,
         kind: e.kind,
+        wiringOnly: e.wiringOnly,
+        callWeightScaled: e.callWeightScaled,
       });
     }
   }
@@ -895,6 +920,12 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
       ? `${totalCount} calls`
       : items[0].label || 'CALLS';
 
+    const isWiringOnly = items.every((i) => i.wiringOnly);
+    const hasCallWeight = items.some((i) => i.callWeightScaled);
+    const scaledWeight = hasCallWeight
+      ? Number(Math.min(5.5, Math.max(1.8, 1.5 + Math.log2(totalCount + 1) * 0.72)).toFixed(2))
+      : 2;
+
     const edgeId = `edge:${pairKey}`;
     vEdges.push({
       group: 'edges',
@@ -905,6 +936,9 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         category: items[0].category,
         label: edgeLabel,
         count: totalCount,
+        weight: scaledWeight,
+        hasCallWeight: hasCallWeight ? 'true' : 'false',
+        wiringOnly: isWiringOnly ? 'true' : 'false',
         isBidirectional: isBidirectional ? 'true' : 'false',
       },
     });
@@ -3112,8 +3146,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                       const guideFontSize = Math.min(14, Math.max(9, 11 * zoomFactor));
                       const shortLabel = g.shortLabel || (g.label.includes(':') ? g.label.split(':')[0] : g.label);
                       const labelText = `${shortLabel}: ${g.title} (${g.count})`;
-                      const textWidth = labelText.length * guideFontSize * 0.58;
-                      const hPad = Math.max(10, Math.min(18, 14 * zoomFactor));
+                      const textWidth = labelText.length * guideFontSize * 0.47;
+                      const hPad = Math.max(6, Math.min(11, 8 * zoomFactor));
                       const badgeWidth = textWidth + hPad * 2;
                       const badgeHeight = Math.max(18, Math.min(28, 22 * zoomFactor));
                       const badgeY = -g.radius - badgeHeight - Math.min(10, 6 * zoomFactor);
@@ -3143,12 +3177,13 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                             x={0}
                             y={badgeY + badgeHeight / 2}
                             fill="#38bdf8"
-                            fontSize={`${guideFontSize}px`}
-                            fontWeight="700"
+                            fontFamily="'Bahnschrift Condensed', 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif"
+                            fontStretch="condensed"
+                            fontSize={`${guideFontSize.toFixed(1)}px`}
+                            fontWeight="600"
+                            letterSpacing="-0.02em"
                             textAnchor="middle"
                             dominantBaseline="central"
-                            textLength={badgeWidth - 8}
-                            lengthAdjust="spacingAndGlyphs"
                           >
                             <title>{labelText}</title>
                             {labelText}

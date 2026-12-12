@@ -9,6 +9,8 @@ export interface RawEdgeInfo {
   label: string;
   count: number;
   kind?: string;
+  wiringOnly?: boolean;
+  callWeightScaled?: boolean;
 }
 
 export interface InspectorConnectionItem {

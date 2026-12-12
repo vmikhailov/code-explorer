@@ -152,9 +152,9 @@ export function computeEchelonTiers(
   const serviceTiers = new Map<string, number>();
   const queue: Array<{ id: string; tier: number }> = [];
 
-  // 1. Applications and Ingress nodes (Tier 0)
+  // 1. Applications, Ingress, and CLI entry points (Tier 0)
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress') {
+    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
       serviceTiers.set(n.id, 0);
       queue.push({ id: n.id, tier: 0 });
     }
@@ -192,7 +192,7 @@ export function computeEchelonTiers(
 
   const echelonMap = new Map<string, number>();
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress') {
+    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
       echelonMap.set(n.id, 0);
     } else if (n.kind === 'Topic' || n.kind === 'Queue' || n.kind === 'Broker' || n.kind === 'EventBus') {
       // Message Topics & Queues placed between First and Second Echelon of services
@@ -202,8 +202,8 @@ export function computeEchelonTiers(
       // First echelon services (Gateway-facing): Orbit 1
       // Second echelon services (Internal Domain): Orbit 3 (after Topics)
       echelonMap.set(n.id, t <= 1 ? 1 : 3);
-    } else if (n.kind === 'Worker' || n.kind === 'CliTool' || n.kind === 'TestSuite') {
-      // Workers, CLI, TestSuites merged into Second Echelon (Orbit 3) alongside internal domain services
+    } else if (n.kind === 'Worker' || n.kind === 'TestSuite') {
+      // Workers and TestSuites merged into Second Echelon (Orbit 3) alongside internal domain services
       echelonMap.set(n.id, 3);
     } else if (n.kind === 'Database' || n.kind === 'ExternalService') {
       echelonMap.set(n.id, 4);
@@ -248,7 +248,7 @@ export function computeEchelonTierReasons(
   const queue: Array<{ id: string; tier: number }> = [];
 
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress') {
+    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
       serviceTiers.set(n.id, 0);
       queue.push({ id: n.id, tier: 0 });
     }
@@ -284,8 +284,13 @@ export function computeEchelonTierReasons(
 
   const reasons = new Map<string, string>();
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress') {
-      reasons.set(n.id, 'Client application or API ingress entrypoint (Orbit 0)');
+    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
+      reasons.set(
+        n.id,
+        n.kind === 'CliTool'
+          ? 'CLI application entrypoint (Orbit 0)'
+          : 'Client application or API ingress entrypoint (Orbit 0)'
+      );
     } else if (n.kind === 'Topic' || n.kind === 'Queue' || n.kind === 'Broker' || n.kind === 'EventBus') {
       reasons.set(n.id, 'Asynchronous message broker topic/queue bridging echelons (Orbit 2)');
     } else if (n.kind === 'Service') {
@@ -308,8 +313,8 @@ export function computeEchelonTierReasons(
       }
     } else if (n.kind === 'Worker') {
       reasons.set(n.id, 'Background worker / consumer placed in internal domain echelon (Orbit 3)');
-    } else if (n.kind === 'CliTool' || n.kind === 'TestSuite') {
-      reasons.set(n.id, `${n.kind === 'CliTool' ? 'CLI utility' : 'Test suite'} placed in internal execution echelon (Orbit 3)`);
+    } else if (n.kind === 'TestSuite') {
+      reasons.set(n.id, 'Test suite placed in internal execution echelon (Orbit 3)');
     } else if (n.kind === 'Database' || n.kind === 'Table' || n.kind === 'Procedure') {
       reasons.set(n.id, 'Persistence data store / schema resource on outer infrastructure ring (Orbit 4)');
     } else if (n.kind === 'ExternalService' || n.kind === 'CloudService') {

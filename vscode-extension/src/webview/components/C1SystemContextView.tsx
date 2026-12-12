@@ -1714,9 +1714,9 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                     const fontSize = Math.max(9, 11 / cyTransform.zoom);
                     const shortLabel = g.shortLabel || (g.label.includes(':') ? g.label.split(':')[0] : g.label);
                     const labelText = `${shortLabel} (${g.count})`;
-                    const textWidth = labelText.length * fontSize * 0.65;
-                    const hPad = Math.max(14, 18 / cyTransform.zoom);
-                    const badgeWidth = Math.max(textWidth + hPad, 75 / cyTransform.zoom);
+                    const textWidth = labelText.length * fontSize * 0.48;
+                    const hPad = Math.max(8, 12 / cyTransform.zoom);
+                    const badgeWidth = Math.max(textWidth + hPad, 60 / cyTransform.zoom);
                     const badgeHeight = Math.max(18, 22 / cyTransform.zoom);
                     const badgeY = -g.radius - badgeHeight - 6 / cyTransform.zoom;
 
@@ -1745,8 +1745,11 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                           x={0}
                           y={badgeY + badgeHeight / 2}
                           fill="#38bdf8"
+                          fontFamily="'Bahnschrift Condensed', 'Roboto Condensed', 'Arial Narrow', 'Segoe UI', system-ui, sans-serif"
+                          fontStretch="condensed"
                           fontSize={`${fontSize}px`}
-                          fontWeight="700"
+                          fontWeight="600"
+                          letterSpacing="-0.02em"
                           textAnchor="middle"
                           dominantBaseline="central"
                         >

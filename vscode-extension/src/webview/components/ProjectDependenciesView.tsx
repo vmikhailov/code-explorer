@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { GraphData, GraphNode } from '../../../../proto/types';
-import { TierDefinition } from '../layout/swimlanesLayout';
+import { GraphData } from '../../../../proto/types';
 import { OrbitConfig } from '../layout/orbitConfig';
 import { useServerTransport } from '../services/webviewTransport';
 import {
@@ -8,6 +7,12 @@ import {
   InspectorPresetDefinition,
   InspectorOverviewModel,
 } from './UniversalGraphMap';
+import {
+  PROJECT_DEP_TIERS,
+  PROJECT_CALLS_TIERS,
+  ProjectDependenciesEdgeMode,
+  buildProjectDependenciesDisplayGraph,
+} from './projectDependenciesModel';
 
 export interface ProjectDependenciesViewProps {
   serverHttpUrl?: string;
@@ -17,143 +22,35 @@ export interface ProjectDependenciesViewProps {
   onOpenFile: (filePath: string, lineStart?: number) => void;
 }
 
-const PROJECT_DEP_TIERS: TierDefinition[] = [
-  { tier: 0, title: 'Entry Points & Applications', color: '#38bdf8' },
-  { tier: 1, title: 'First-Layer Dependencies', color: '#a78bfa' },
-  { tier: 2, title: 'Second-Layer Services & Modules', color: '#34d399' },
-  { tier: 3, title: 'Core, Foundation & Internal Projects', color: '#fbbf24' },
-  { tier: 4, title: 'Test & Verification Suites', color: '#059669' },
-  { tier: 5, title: 'External Packages', color: '#94a3b8' },
-];
-
 const PROJECT_DEP_ORBIT_CONFIG: OrbitConfig = {
   version: 1,
   orbits: [[0], [1], [2], [3], [4], [5]],
   kindTiers: {},
 };
 
+const STORAGE_KEY_EDGE_MODE = 'ce_pdeps_v1_edge_mode';
+const STORAGE_KEY_MIN_CALLS = 'ce_pdeps_v1_min_calls';
+
+function readStoredString(key: string, fallback: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredString(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota / sandbox restrictions
+  }
+}
+
 function resolveBaseUrl(serverHttpUrl?: string): string | undefined {
   if (serverHttpUrl) return serverHttpUrl;
   const wsUrl = typeof window !== 'undefined' ? (window as any).__CE_CONFIG__?.wsUrl : undefined;
   return wsUrl?.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://').replace(/\/ws$/, '');
-}
-
-function assignFallbackProjectTiers(data: GraphData | null): GraphData | null {
-  if (!data || !data.nodes) return data;
-
-  const fanIn = new Map<string, number>();
-  const fanOut = new Map<string, number>();
-  const prodIn = new Map<string, number>();
-  const prodOut = new Map<string, number>();
-  const prodAdj = new Map<string, string[]>();
-  const nodeById = new Map<string, GraphNode>();
-
-  const isPkgNode = (n: GraphNode) =>
-    String(n.kind) === 'Package' || n.properties?.entity_kind === 'Package';
-  const isTestNode = (n: GraphNode) =>
-    n.properties?.is_test === 'true' || String(n.kind) === 'TestSuite' || n.properties?.entity_kind === 'Test';
-
-  for (const n of data.nodes) {
-    nodeById.set(n.id, n);
-    fanIn.set(n.id, 0);
-    fanOut.set(n.id, 0);
-    prodIn.set(n.id, 0);
-    prodOut.set(n.id, 0);
-    prodAdj.set(n.id, []);
-  }
-  for (const e of data.edges ?? []) {
-    if (e.source === e.target) continue;
-    fanOut.set(e.source, (fanOut.get(e.source) ?? 0) + 1);
-    fanIn.set(e.target, (fanIn.get(e.target) ?? 0) + 1);
-    const sNode = nodeById.get(e.source);
-    const tNode = nodeById.get(e.target);
-    if (sNode && tNode && !isTestNode(sNode) && !isTestNode(tNode) && !isPkgNode(sNode) && !isPkgNode(tNode)) {
-      prodOut.set(e.source, (prodOut.get(e.source) ?? 0) + 1);
-      prodIn.set(e.target, (prodIn.get(e.target) ?? 0) + 1);
-      prodAdj.get(e.source)!.push(e.target);
-    }
-  }
-
-  const nonTestProdNodes = data.nodes.filter((n) => !isTestNode(n) && !isPkgNode(n));
-  let entryRoots = nonTestProdNodes
-    .filter((n) => String(n.kind) === 'App' || String(n.kind) === 'Ingress' || n.properties?.entity_kind === 'App')
-    .map((n) => n.id);
-
-  if (entryRoots.length === 0) {
-    const workloads = nonTestProdNodes.filter(
-      (n) => String(n.kind) === 'Service' || String(n.kind) === 'CliTool' || String(n.kind) === 'Worker'
-    );
-    entryRoots = workloads
-      .filter((n) => (prodIn.get(n.id) ?? 0) === 0 && (prodOut.get(n.id) ?? 0) > 0)
-      .map((n) => n.id);
-    if (entryRoots.length === 0) {
-      entryRoots = workloads.filter((n) => (prodIn.get(n.id) ?? 0) === 0).map((n) => n.id);
-    }
-    if (entryRoots.length === 0 && workloads.length > 0) {
-      entryRoots = workloads.map((n) => n.id);
-    }
-  }
-
-  if (entryRoots.length === 0 && nonTestProdNodes.length > 0) {
-    entryRoots = nonTestProdNodes
-      .filter((n) => (prodIn.get(n.id) ?? 0) === 0 && (prodOut.get(n.id) ?? 0) > 0)
-      .map((n) => n.id);
-  }
-
-  const bfsDepth = new Map<string, number>();
-  const queue: string[] = [];
-  for (const rId of entryRoots) {
-    bfsDepth.set(rId, 0);
-    queue.push(rId);
-  }
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    const nextDepth = (bfsDepth.get(curr) ?? 0) + 1;
-    for (const nextId of prodAdj.get(curr) ?? []) {
-      if (!bfsDepth.has(nextId)) {
-        bfsDepth.set(nextId, nextDepth);
-        queue.push(nextId);
-      }
-    }
-  }
-
-  const enrichedNodes: GraphNode[] = data.nodes.map((n) => {
-    const p = { ...(n.properties ?? {}) };
-    const inCount = Number(p.fan_in ?? fanIn.get(n.id) ?? 0);
-    const outCount = Number(p.fan_out ?? fanOut.get(n.id) ?? 0);
-    p.fan_in = String(inCount);
-    p.fan_out = String(outCount);
-
-    const rawKind = String(n.kind || 'Project');
-    const isPkg = isPkgNode(n);
-    const isTest = isTestNode(n);
-
-    if (p.tier === undefined || p.tier === '') {
-      let tier = 3;
-      if (isPkg) tier = 5;
-      else if (isTest) tier = 4;
-      else if (bfsDepth.has(n.id)) {
-        const d = bfsDepth.get(n.id)!;
-        tier = d === 0 ? 0 : d === 1 ? 1 : d === 2 ? 2 : 3;
-      }
-
-      const tierDef = PROJECT_DEP_TIERS.find((t) => t.tier === tier);
-      p.tier = String(tier);
-      p.tier_label = tierDef?.title ?? `Orbit ${tier}`;
-    }
-
-    const mappedKind = isPkg || rawKind === 'Project' ? 'Library' : n.kind;
-    return {
-      ...n,
-      kind: mappedKind,
-      properties: p,
-    };
-  });
-
-  return {
-    ...data,
-    nodes: enrichedNodes,
-  };
 }
 
 export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = ({
@@ -168,10 +65,33 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
+  // Edge mode & call tolerance
+  const [edgeMode, setEdgeMode] = useState<ProjectDependenciesEdgeMode>(() =>
+    readStoredString(STORAGE_KEY_EDGE_MODE, 'manifest') === 'calls' ? 'calls' : 'manifest'
+  );
+  const [minCalls, setMinCalls] = useState<number>(() => {
+    const parsed = parseInt(readStoredString(STORAGE_KEY_MIN_CALLS, '1'), 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+  });
+  const [includeTypeRefs, setIncludeTypeRefs] = useState(false);
+  const [hideIsolated, setHideIsolated] = useState(true);
+  const [hideWiringOnly, setHideWiringOnly] = useState(false);
+
   // Filters
   const [hideTests, setHideTests] = useState(false);
   const [includeExternalPackages, setIncludeExternalPackages] = useState(false);
   const [cyclesOnly, setCyclesOnly] = useState(false);
+
+  const handleEdgeModeChange = useCallback((next: ProjectDependenciesEdgeMode) => {
+    setEdgeMode(next);
+    writeStoredString(STORAGE_KEY_EDGE_MODE, next);
+  }, []);
+
+  const handleMinCallsChange = useCallback((next: number) => {
+    const clamped = Math.max(1, Math.min(9999, Math.floor(Number.isFinite(next) ? next : 1)));
+    setMinCalls(clamped);
+    writeStoredString(STORAGE_KEY_MIN_CALLS, String(clamped));
+  }, []);
 
   useEffect(() => {
     const baseUrl = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl);
@@ -195,7 +115,7 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
         })
         .then((data) => {
           if (cancelled) return;
-          setGraph(assignFallbackProjectTiers(data));
+          setGraph(data);
           setError(null);
           setLoading(false);
         })
@@ -225,83 +145,184 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [graph]);
 
-  const cycleNodeIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const n of graph?.nodes ?? []) {
-      if (n.properties?.in_cycle === 'true') {
-        set.add(n.id);
-      }
-    }
-    return set;
-  }, [graph]);
+  const displayResult = useMemo(
+    () =>
+      buildProjectDependenciesDisplayGraph(graph, {
+        edgeMode,
+        minCalls,
+        includeTypeRefs,
+        hideIsolated,
+        hideWiringOnly,
+        hideTests,
+        cyclesOnly,
+      }),
+    [graph, edgeMode, minCalls, includeTypeRefs, hideIsolated, hideWiringOnly, hideTests, cyclesOnly]
+  );
 
-  const cycleCount = useMemo(() => {
-    const raw = Number(graph?.metadata?.cycle_count ?? 0);
-    if (Number.isFinite(raw) && raw > 0) return raw;
-    const groups = new Set<string>();
-    for (const n of graph?.nodes ?? []) {
-      if (n.properties?.cycle_group) groups.add(n.properties.cycle_group);
-    }
-    return groups.size;
-  }, [graph]);
+  const filteredGraph = displayResult.graph;
+  const cycleCount = displayResult.cycleCount;
+  const cycleNodeIds = displayResult.cycleNodeIds;
 
-  const filteredGraph = useMemo<GraphData | null>(() => {
-    if (!graph) return null;
-    if (!hideTests && !cyclesOnly) return graph;
+  const headerControls = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      <select
+        className="project-map-project-dropdown"
+        style={{
+          height: 26,
+          boxSizing: 'border-box',
+          fontSize: 11,
+          maxWidth: 210,
+          background: 'var(--vscode-dropdown-background, #1e293b)',
+          color: 'var(--vscode-dropdown-foreground, #f8fafc)',
+          border: '1px solid var(--vscode-dropdown-border, #334155)',
+          borderRadius: 4,
+          padding: '0 6px',
+          textOverflow: 'ellipsis',
+          overflow: 'hidden',
+          flexShrink: 0,
+        }}
+        value={scope}
+        onChange={(e) => onScopeChange?.(e.target.value)}
+        title="Filter by project neighborhood (1-hop upstream & downstream)"
+      >
+        <option value="">All Projects ({allProjectOptions.length})</option>
+        {allProjectOptions.map((p) => (
+          <option key={p.id} value={p.name}>
+            {p.name} ({p.kind})
+          </option>
+        ))}
+      </select>
 
-    const keptNodes = (graph.nodes ?? []).filter((n) => {
-      const p = n.properties ?? {};
-      if (hideTests && (p.is_test === 'true' || n.kind === 'TestSuite' || p.tier === '4')) {
-        return false;
-      }
-      if (cyclesOnly && p.in_cycle !== 'true') {
-        return false;
-      }
-      return true;
-    });
+      <div
+        role="group"
+        aria-label="Dependency edge mode"
+        style={{
+          display: 'inline-flex',
+          height: 26,
+          boxSizing: 'border-box',
+          borderRadius: 4,
+          overflow: 'hidden',
+          border: '1px solid var(--vscode-dropdown-border, #334155)',
+          background: 'var(--vscode-dropdown-background, #0f172a)',
+          flexShrink: 0,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => handleEdgeModeChange('manifest')}
+          title="Manifest declarations (Cargo.toml / .csproj / package.json DEPENDS_ON)"
+          style={{
+            border: 'none',
+            padding: '0 8px',
+            fontSize: 11,
+            fontWeight: edgeMode === 'manifest' ? 600 : 400,
+            cursor: 'pointer',
+            background: edgeMode === 'manifest' ? 'rgba(52, 211, 153, 0.22)' : 'transparent',
+            color: edgeMode === 'manifest' ? '#34d399' : '#94a3b8',
+          }}
+        >
+          Manifest
+        </button>
+        <button
+          type="button"
+          onClick={() => handleEdgeModeChange('calls')}
+          title="Actual production function calls between projects (excludes test suites)"
+          style={{
+            border: 'none',
+            borderLeft: '1px solid var(--vscode-dropdown-border, #334155)',
+            padding: '0 8px',
+            fontSize: 11,
+            fontWeight: edgeMode === 'calls' ? 600 : 400,
+            cursor: 'pointer',
+            background: edgeMode === 'calls' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+            color: edgeMode === 'calls' ? '#38bdf8' : '#94a3b8',
+          }}
+        >
+          Calls
+        </button>
+      </div>
 
-    const keptIds = new Set(keptNodes.map((n) => n.id));
-    const keptEdges = (graph.edges ?? []).filter((e) => {
-      if (!keptIds.has(e.source) || !keptIds.has(e.target)) return false;
-      if (cyclesOnly && e.properties?.in_cycle !== 'true') return false;
-      return true;
-    });
-
-    return {
-      ...graph,
-      nodes: keptNodes,
-      edges: keptEdges,
-    };
-  }, [graph, hideTests, cyclesOnly]);
-
-  const scopeSelector = (
-    <select
-      className="project-map-project-dropdown"
-      style={{
-        height: 26,
-        boxSizing: 'border-box',
-        fontSize: 11,
-        maxWidth: 240,
-        background: 'var(--vscode-dropdown-background, #1e293b)',
-        color: 'var(--vscode-dropdown-foreground, #f8fafc)',
-        border: '1px solid var(--vscode-dropdown-border, #334155)',
-        borderRadius: 4,
-        padding: '0 6px',
-        textOverflow: 'ellipsis',
-        overflow: 'hidden',
-        flexShrink: 0,
-      }}
-      value={scope}
-      onChange={(e) => onScopeChange?.(e.target.value)}
-      title="Filter by project neighborhood (1-hop upstream & downstream)"
-    >
-      <option value="">All Projects ({allProjectOptions.length})</option>
-      {allProjectOptions.map((p) => (
-        <option key={p.id} value={p.name}>
-          {p.name} ({p.kind})
-        </option>
-      ))}
-    </select>
+      {edgeMode === 'calls' && (
+        <div
+          title={`Hide project call edges with fewer than ${minCalls} production ${includeTypeRefs ? 'calls/type refs' : 'calls'}`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            height: 26,
+            boxSizing: 'border-box',
+            padding: '0 5px',
+            borderRadius: 4,
+            border: '1px solid rgba(56, 189, 248, 0.4)',
+            background: 'rgba(15, 23, 42, 0.78)',
+            color: '#cbd5e1',
+            fontSize: 11,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ color: '#94a3b8', whiteSpace: 'nowrap' }}>Min ≥</span>
+          <button
+            type="button"
+            aria-label="Decrease minimum calls threshold"
+            onClick={() => handleMinCallsChange(minCalls - 1)}
+            disabled={minCalls <= 1}
+            style={{
+              width: 18,
+              height: 18,
+              padding: 0,
+              border: 'none',
+              borderRadius: 3,
+              background: 'rgba(51, 65, 85, 0.7)',
+              color: minCalls <= 1 ? '#475569' : '#f8fafc',
+              cursor: minCalls <= 1 ? 'default' : 'pointer',
+              fontSize: 12,
+              lineHeight: '18px',
+            }}
+          >
+            −
+          </button>
+          <input
+            type="number"
+            min={1}
+            max={9999}
+            value={minCalls}
+            onChange={(e) => handleMinCallsChange(parseInt(e.target.value, 10))}
+            aria-label="Minimum calls threshold"
+            style={{
+              width: 38,
+              height: 18,
+              padding: '0 2px',
+              textAlign: 'center',
+              fontSize: 11,
+              fontWeight: 600,
+              color: '#38bdf8',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+            }}
+          />
+          <button
+            type="button"
+            aria-label="Increase minimum calls threshold"
+            onClick={() => handleMinCallsChange(minCalls + 1)}
+            style={{
+              width: 18,
+              height: 18,
+              padding: 0,
+              border: 'none',
+              borderRadius: 3,
+              background: 'rgba(51, 65, 85, 0.7)',
+              color: '#f8fafc',
+              cursor: 'pointer',
+              fontSize: 12,
+              lineHeight: '18px',
+            }}
+          >
+            +
+          </button>
+        </div>
+      )}
+    </div>
   );
 
   const inspectorOverviewSlot = useMemo<InspectorOverviewModel>(() => {
@@ -317,35 +338,97 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       (n) => n.kind === 'TestSuite' || n.properties?.is_test === 'true'
     ).length;
 
+    const subtitle =
+      edgeMode === 'calls'
+        ? `${nodes.length} projects · ${edges.length} CALLS edges (min ≥ ${minCalls})`
+        : `${nodes.length} projects · ${edges.length} DEPENDS_ON edges${
+            displayResult.wiringOnlyCount > 0 ? ` · ${displayResult.wiringOnlyCount} wiring/0-call` : ''
+          }`;
+
     return {
-      title: scope ? `Scope: ${scope}` : 'Project Dependencies',
-      subtitle: `${nodes.length} projects · ${edges.length} DEPENDS_ON edges`,
-      metrics: [
-        { label: 'Workloads', value: workloads, color: '#fbbf24' },
-        { label: 'Libraries', value: libraries, color: '#38bdf8' },
-        { label: 'Tests', value: tests, color: '#34d399' },
-        { label: 'Cycles', value: cycleCount, color: cycleCount > 0 ? '#fb7185' : '#94a3b8', highlight: cycleCount > 0 },
-      ],
+      title: scope ? `Scope: ${scope}` : edgeMode === 'calls' ? 'Project Calls' : 'Project Dependencies',
+      subtitle,
+      metrics:
+        edgeMode === 'calls'
+          ? [
+              { label: 'Workloads', value: workloads, color: '#fbbf24' },
+              { label: 'Libraries', value: libraries, color: '#38bdf8' },
+              { label: includeTypeRefs ? 'Calls + Types' : 'Calls', value: displayResult.totalCallsSum, color: '#34d399' },
+              { label: 'Cycles', value: cycleCount, color: cycleCount > 0 ? '#fb7185' : '#94a3b8', highlight: cycleCount > 0 },
+            ]
+          : [
+              { label: 'Workloads', value: workloads, color: '#fbbf24' },
+              { label: 'Libraries', value: libraries, color: '#38bdf8' },
+              { label: 'Tests', value: tests, color: '#34d399' },
+              { label: 'Cycles', value: cycleCount, color: cycleCount > 0 ? '#fb7185' : '#94a3b8', highlight: cycleCount > 0 },
+            ],
       actionBanner: cycleCount > 0 ? {
-        text: `⚠️ ${cycleCount} project dependency cycle${cycleCount === 1 ? '' : 's'} (${cycleNodeIds.size} projects)`,
+        text: `⚠️ ${cycleCount} project ${edgeMode === 'calls' ? 'call' : 'dependency'} cycle${cycleCount === 1 ? '' : 's'} (${cycleNodeIds.size} projects)`,
         actionLabel: cyclesOnly ? 'ISOLATING' : 'ISOLATE',
         isActive: cyclesOnly,
         presetId: 'cyclesOnly',
         onAction: () => setCyclesOnly((v) => !v),
       } : undefined,
     };
-  }, [filteredGraph, scope, cycleCount, cycleNodeIds.size, cyclesOnly]);
+  }, [
+    filteredGraph,
+    scope,
+    edgeMode,
+    minCalls,
+    includeTypeRefs,
+    displayResult.totalCallsSum,
+    displayResult.wiringOnlyCount,
+    cycleCount,
+    cycleNodeIds.size,
+    cyclesOnly,
+  ]);
 
   const visibilityPresetsSlot = useMemo<InspectorPresetDefinition[]>(() => [
     ...(cycleCount > 0 ? [{
       id: 'cyclesOnly',
       label: 'Cycles Only',
-      description: `Isolate ${cycleCount} circular project dependency component${cycleCount === 1 ? '' : 's'}`,
+      description: `Isolate ${cycleCount} circular project ${edgeMode === 'calls' ? 'call' : 'dependency'} component${cycleCount === 1 ? '' : 's'}`,
       icon: '⚠️',
       isActive: cyclesOnly,
       onToggle: () => setCyclesOnly((v) => !v),
       badge: cycleCount,
     }] : []),
+    ...(edgeMode === 'calls' ? [
+      {
+        id: 'includeTypeRefs',
+        label: '+ Type References',
+        description: 'Count USES_TYPE / IMPLEMENTS / INHERITS edges alongside CALLS (for model/contract libraries)',
+        icon: '🔷',
+        isActive: includeTypeRefs,
+        onToggle: () => setIncludeTypeRefs((v) => !v),
+      },
+      {
+        id: 'hideIsolated',
+        label: 'Hide Isolated Projects',
+        description: `Hide projects with no call edges at threshold ≥ ${minCalls}`,
+        icon: '🎯',
+        isActive: hideIsolated,
+        onToggle: () => setHideIsolated((v) => !v),
+      },
+    ] : [
+      ...(displayResult.wiringOnlyCount > 0 ? [{
+        id: 'hideWiringOnly',
+        label: 'Hide 0-Call Wiring',
+        description: 'Hide manifest dependencies with 0 production calls/type refs (DI wiring or unused deps)',
+        icon: '🔌',
+        isActive: hideWiringOnly,
+        onToggle: () => setHideWiringOnly((v) => !v),
+        badge: displayResult.wiringOnlyCount,
+      }] : []),
+      {
+        id: 'includeExternalPackages',
+        label: 'External Packages',
+        description: 'Include third-party NuGet / npm / PyPI / Cargo packages (Orbit 5)',
+        icon: '📦',
+        isActive: includeExternalPackages,
+        onToggle: () => setIncludeExternalPackages((v) => !v),
+      },
+    ]),
     {
       id: 'hideTests',
       label: 'Hide Test Projects',
@@ -354,15 +437,18 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       isActive: hideTests,
       onToggle: () => setHideTests((v) => !v),
     },
-    {
-      id: 'includeExternalPackages',
-      label: 'External Packages',
-      description: 'Include third-party NuGet / npm / PyPI / Cargo packages (Orbit 5)',
-      icon: '📦',
-      isActive: includeExternalPackages,
-      onToggle: () => setIncludeExternalPackages((v) => !v),
-    },
-  ], [cycleCount, cyclesOnly, hideTests, includeExternalPackages]);
+  ], [
+    cycleCount,
+    cyclesOnly,
+    edgeMode,
+    includeTypeRefs,
+    hideIsolated,
+    minCalls,
+    hideWiringOnly,
+    displayResult.wiringOnlyCount,
+    hideTests,
+    includeExternalPackages,
+  ]);
 
   const handleRefresh = useCallback(() => {
     setReloadToken((t) => t + 1);
@@ -374,10 +460,10 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       serverHttpUrl={serverHttpUrl}
       loading={loading}
       error={error}
-      hudLabel="C2 Project Dependency Topology"
-      hudTitle={`Project Dependencies${scope ? `: ${scope}` : ''}`}
-      headerControlsSlot={scopeSelector}
-      tierDefinitions={PROJECT_DEP_TIERS}
+      hudLabel={edgeMode === 'calls' ? 'C2 Project Call Topology' : 'C2 Project Dependency Topology'}
+      hudTitle={`${edgeMode === 'calls' ? 'Project Calls' : 'Project Dependencies'}${scope ? `: ${scope}` : ''}`}
+      headerControlsSlot={headerControls}
+      tierDefinitions={edgeMode === 'calls' ? PROJECT_CALLS_TIERS : PROJECT_DEP_TIERS}
       defaultOrbitConfig={PROJECT_DEP_ORBIT_CONFIG}
       defaultLayoutName="concentric-barycentric"
       storagePrefix="ce_pdeps_v1_"
