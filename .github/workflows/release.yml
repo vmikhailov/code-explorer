@@ -122,7 +122,7 @@ jobs:
       - name: Build Native Release Binary (${{ matrix.rust_target }})
         shell: bash
         run: |
-          cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --target ${{ matrix.rust_target }}
+          cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --bin ce --target ${{ matrix.rust_target }}
           mkdir -p ./dist-out/raw/${{ matrix.rid }} ./dist-out/archives
           cp ./cli/target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }} ./dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }}
 

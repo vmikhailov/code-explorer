@@ -45,7 +45,7 @@ jobs:
         run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
       - name: Build Release Native CLI
-        run: cargo build --release --manifest-path cli/Cargo.toml -p ce-cli
+        run: cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --bin ce
 
       - name: Verify Semantic Invariant Gates (Dogfooding)
         run: |
