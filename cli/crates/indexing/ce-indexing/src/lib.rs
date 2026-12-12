@@ -23,6 +23,7 @@ pub mod ownership;
 pub mod passes;
 pub mod persist;
 pub mod pipeline;
+pub mod progress;
 pub mod project_resolver;
 pub mod semantics;
 pub mod snapshot;
@@ -38,6 +39,7 @@ pub use options::{
 pub use ownership::{OwnershipIndex, ResolvedProject};
 pub use passes::{GraphPass, PassContext, PassStats};
 pub use persist::init_empty_workspace_db;
+pub use progress::{ProgressDetail, ProgressEvent, ProgressEventSink, ProgressPhase, ProgressTracker};
 pub use semantics::{
     CallSemanticAction, CallSemanticRule, DecoratorEndpointRule, DefaultLanguageSemantics,
     ExtensionRuleSet, LanguageSemanticProfile, LanguageSemantics, SemanticFileContext,

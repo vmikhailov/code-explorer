@@ -160,9 +160,12 @@ export interface ExecuteCypherRequest {
   parameters?: Record<string, unknown>;
 }
 
+export type ProgressDetailLevel = 'quiet' | 'summary' | 'standard' | 'verbose';
+
 export interface TriggerScanRequest {
   targetPath?: string;
   clear?: boolean;
+  detail?: ProgressDetailLevel;
 }
 
 // ============================================================================
@@ -212,8 +215,12 @@ export interface GraphPatchEvent {
 
 export interface ScanProgressEvent {
   phase: string;
+  stage?: string;
+  tag?: string;
   percentage: number;
   currentFile?: string;
+  message?: string;
+  currentItem?: string;
   totalFiles?: number;
   processedFiles?: number;
 }

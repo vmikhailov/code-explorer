@@ -8,6 +8,8 @@ use std::sync::Arc;
 use ce_ontology::OntologyLayer;
 use serde::{Deserialize, Serialize};
 
+use crate::progress::{ProgressDetail, ProgressEventSink};
+
 /// Real-time progress notification callback.
 pub type ProgressSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -94,7 +96,11 @@ pub struct IndexOptions {
     pub profile: ScanProfile,
     /// Highest ontology layer to execute (`L1..=L5`; default: `L5`).
     pub max_layer: OntologyLayer,
-    /// Optional real-time progress listener.
+    /// Verbosity / detail level for progress reporting (default: `Summary`).
+    pub progress_detail: ProgressDetail,
+    /// Optional structured real-time progress listener.
+    pub progress_events: Option<ProgressEventSink>,
+    /// Optional legacy text-line real-time progress listener.
     pub progress: Option<ProgressSink>,
 }
 
@@ -112,6 +118,8 @@ impl IndexOptions {
             index_unowned_files: true,
             profile: ScanProfile::Full,
             max_layer: OntologyLayer::L5,
+            progress_detail: ProgressDetail::Summary,
+            progress_events: None,
             progress: None,
         }
     }
@@ -153,6 +161,18 @@ impl IndexOptions {
     }
 
     #[inline]
+    pub fn with_progress_events(mut self, sink: ProgressEventSink) -> Self {
+        self.progress_events = Some(sink);
+        self
+    }
+
+    #[inline]
+    pub fn with_progress_detail(mut self, detail: ProgressDetail) -> Self {
+        self.progress_detail = detail;
+        self
+    }
+
+    #[inline]
     pub fn is_ignored_dir(&self, dir_name: &str) -> bool {
         DEFAULT_IGNORE_DIRS
             .iter()
@@ -161,13 +181,6 @@ impl IndexOptions {
                 .extra_ignore_dirs
                 .iter()
                 .any(|d| d.eq_ignore_ascii_case(dir_name))
-    }
-
-    #[inline]
-    pub(crate) fn emit(&self, tag: &str, args: fmt::Arguments<'_>) {
-        if let Some(cb) = &self.progress {
-            cb(&format!("{tag} {args}"));
-        }
     }
 }
 

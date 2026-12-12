@@ -27,6 +27,7 @@ use crate::persist::{
     META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
     META_ONTOLOGY_SCHEMA_VALUE, META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
 };
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::{SemanticsRegistry, SEMANTICS_VERSION};
 
 /// Executes a full indexing run (skipping immediately when zero workspace files changed).
@@ -48,7 +49,15 @@ pub fn execute_pipeline(
     let (effective_opts, prev_root_for_rebase, subtree_rel) =
         resolve_effective_scan_scope(options, prev_registry.as_ref(), parsers);
 
+    let tracker = ProgressTracker::new(
+        effective_opts.max_layer,
+        effective_opts.progress_detail,
+        effective_opts.progress_events.clone(),
+        effective_opts.progress.clone(),
+    );
+
     // Phase 0: Single ignore-aware workspace walk + fast metadata diff.
+    tracker.begin_phase(ProgressPhase::Discovery, "Scanning workspace files...");
     let discovery = discover_workspace(&effective_opts, parsers, prev_registry.as_ref())?;
     stats.files_discovered = discovery.files.len();
 
@@ -59,12 +68,19 @@ pub fn execute_pipeline(
     {
         stats.was_noop_fast_path = true;
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
-        effective_opts.emit(
-            crate::options::log_tags::CE,
-            format_args!("Workspace unchanged — skipped rebuild."),
-        );
+        tracker.complete("Workspace unchanged — skipped rebuild.", 0);
         return Ok(stats);
     }
+    tracker.end_phase(
+        ProgressPhase::Discovery,
+        format!(
+            "Discovered {} files in {} folders.",
+            discovery.files.len(),
+            discovery.folders.len(),
+        ),
+        discovery.files.len(),
+        discovery.files.len(),
+    );
 
     let mut graph = WorkGraph::new();
     let mut scratch = AnalysisScratch::default();
@@ -100,28 +116,30 @@ pub fn execute_pipeline(
     }
 
     // Phase 1 (Layer 1): Physical filesystem topology.
-    effective_opts.emit(
-        crate::options::log_tags::L1,
-        format_args!("Starting physical scan of directory topology..."),
+    tracker.begin_phase(
+        ProgressPhase::Layer1,
+        "Building physical directory topology...",
     );
     let l1_t = Instant::now();
     let l1 = layer1::build_layer1_topology(&effective_opts, &discovery, &mut graph);
-    effective_opts.emit(
-        crate::options::log_tags::L1,
-        format_args!(
-            "Physical topology scan complete in {}ms. Found {} files, {} folders.",
+    tracker.end_phase(
+        ProgressPhase::Layer1,
+        format!(
+            "Physical topology complete in {}ms ({} files, {} folders).",
             l1_t.elapsed().as_millis(),
             discovery.files.len(),
             discovery.folders.len(),
         ),
+        discovery.files.len(),
+        discovery.files.len(),
     );
 
     // Early stop if `--max-layer 1` — zero higher-layer nodes ever created.
     if effective_opts.max_layer >= OntologyLayer::L2 {
         // Phase 2 (Layer 2): Manifest UAST parsing & cross-manifest inheritance resolution.
-        effective_opts.emit(
-            crate::options::log_tags::L2,
-            format_args!("Starting project boundary detection and dependency scan..."),
+        tracker.begin_phase(
+            ProgressPhase::Layer2,
+            "Detecting project boundaries and dependencies...",
         );
         let l2_t = Instant::now();
         let mut l2 = layer2::run_layer2_projects(
@@ -131,14 +149,17 @@ pub fn execute_pipeline(
             l1.workspace,
             &mut graph,
             &mut stats,
+            &tracker,
         );
-        effective_opts.emit(
-            crate::options::log_tags::L2,
-            format_args!(
-                "Project detection scan complete in {}ms. Found {} projects.",
+        tracker.end_phase(
+            ProgressPhase::Layer2,
+            format!(
+                "Project detection complete in {}ms ({} projects).",
                 l2_t.elapsed().as_millis(),
                 l2.ownership.projects().len(),
             ),
+            l2.ownership.projects().len(),
+            l2.ownership.projects().len(),
         );
         all_registry_entries.extend(l2.manifest_registry_entries);
         scratch.unresolved_refs.extend(l2.manifest_unresolved_refs);
@@ -161,16 +182,12 @@ pub fn execute_pipeline(
 
         // Phase 3 (+ Phase 4 when `max_layer >= L4`): Streaming file extraction & snapshot merge.
         if effective_opts.max_layer >= OntologyLayer::L3 {
-            effective_opts.emit(
-                crate::options::log_tags::L3,
-                format_args!("Starting tree-sitter AST syntactic parsing pass..."),
-            );
-            if effective_opts.max_layer >= OntologyLayer::L4 {
-                effective_opts.emit(
-                    crate::options::log_tags::L4,
-                    format_args!("Starting semantic enrichment pass..."),
-                );
-            }
+            let l34_msg = if effective_opts.max_layer >= OntologyLayer::L4 {
+                "Parsing ASTs and semantic enrichment..."
+            } else {
+                "Parsing ASTs (Layers 1-3)..."
+            };
+            tracker.begin_phase(ProgressPhase::Layer3_4, l34_msg);
             let l3_t = Instant::now();
             let file_entries = layer3_4::run_layers_3_and_4(
                 &effective_opts,
@@ -182,14 +199,17 @@ pub fn execute_pipeline(
                 &mut graph,
                 &mut scratch,
                 &mut stats,
+                &tracker,
             );
-            effective_opts.emit(
-                crate::options::log_tags::L3,
-                format_args!(
-                    "Syntactic parsing pass complete in {}ms. Parsed {} files.",
-                    l3_t.elapsed().as_millis(),
+            tracker.end_phase(
+                ProgressPhase::Layer3_4,
+                format!(
+                    "Parsed {} files in {}ms.",
                     stats.files_parsed,
+                    l3_t.elapsed().as_millis(),
                 ),
+                stats.files_parsed,
+                stats.files_discovered,
             );
             all_registry_entries.extend(file_entries);
         } else {
@@ -216,35 +236,34 @@ pub fn execute_pipeline(
         // Phase 5 (Layer 5): Explicit `GraphPass` DAG over indexed `WorkGraph` + `AnalysisScratch`.
         if effective_opts.max_layer >= OntologyLayer::L5 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
-            effective_opts.emit(
-                crate::options::log_tags::L5,
-                format_args!(
-                    "Starting Layer 5 (Late Binding, Cross-References & Post-Indexing Analysis)..."
-                ),
-            );
-            effective_opts.emit(
-                crate::options::log_tags::L5,
-                format_args!(
-                    "Uploading {} local project dependency relationships...",
-                    l2.local_dep_edges
-                ),
-            );
-            effective_opts.emit(
-                crate::options::log_tags::L5,
-                format_args!(
-                    "Resolving {} global cross-references...",
-                    stats.unresolved_refs_total
+            tracker.begin_phase(
+                ProgressPhase::Layer5,
+                format!(
+                    "Running post-indexing analysis ({} cross-references, {} local project deps)...",
+                    stats.unresolved_refs_total, l2.local_dep_edges
                 ),
             );
             let l5_t = Instant::now();
-            run_layer5_passes(&effective_opts, parsers, semantics, &mut graph, &mut scratch, &mut stats);
+            run_layer5_passes(
+                &effective_opts,
+                parsers,
+                semantics,
+                &mut graph,
+                &mut scratch,
+                &mut stats,
+                &tracker,
+            );
             link_shared_sibling_imported_files(&mut graph);
-            effective_opts.emit(
-                crate::options::log_tags::L5,
-                format_args!(
-                    "Late binding and post-indexing analysis pass complete in {}ms.",
-                    l5_t.elapsed().as_millis()
+            tracker.end_phase(
+                ProgressPhase::Layer5,
+                format!(
+                    "Post-indexing analysis complete in {}ms ({}/{} refs resolved).",
+                    l5_t.elapsed().as_millis(),
+                    stats.unresolved_refs_resolved,
+                    stats.unresolved_refs_total,
                 ),
+                stats.unresolved_refs_resolved,
+                stats.unresolved_refs_total,
             );
         }
     } else {
@@ -286,6 +305,10 @@ pub fn execute_pipeline(
     all_registry_entries.dedup_by(|a, b| a.relative_path == b.relative_path);
 
     // Phase 6: Drop `AnalysisScratch`, project `ScanProfile`, compact `NodeIdx -> nid`, atomic write.
+    tracker.begin_phase(
+        ProgressPhase::Persist,
+        "Compacting graph and writing SQLite database...",
+    );
     let db_t = Instant::now();
     persist_graph(
         &effective_opts,
@@ -294,26 +317,29 @@ pub fn execute_pipeline(
         &all_registry_entries,
         &discovery.config_fingerprint,
         &mut stats,
+        &tracker,
     )?;
-    effective_opts.emit(
-        crate::options::log_tags::DB,
-        format_args!(
+    tracker.end_phase(
+        ProgressPhase::Persist,
+        format!(
             "Bulk-flushed {} nodes and {} relationships in {}ms.",
             stats.nodes_written,
             stats.edges_written,
             db_t.elapsed().as_millis()
         ),
+        stats.nodes_written,
+        stats.nodes_written,
     );
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
-    effective_opts.emit(
-        crate::options::log_tags::CE,
-        format_args!(
-            "Indexing process completed successfully in {}ms ({:.2}s)! Total Nodes: {}, Total Relationships: {}.",
+    tracker.complete(
+        format!(
+            "Indexed {} nodes and {} relationships in {}ms ({:.2}s).",
+            stats.nodes_written,
+            stats.edges_written,
             stats.elapsed_ms,
             stats.elapsed_ms as f64 / 1000.0,
-            stats.nodes_written,
-            stats.edges_written
         ),
+        stats.nodes_written,
     );
     Ok(stats)
 }

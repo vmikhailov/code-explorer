@@ -13,6 +13,7 @@ use crate::graph::compact::compact_for_persistence;
 use crate::graph::scratch::AnalysisScratch;
 use crate::graph::WorkGraph;
 use crate::options::{IndexOptions, IndexStats};
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::SEMANTICS_VERSION;
 
 pub const META_INDEXER_ENGINE_KEY: &str = "indexer_engine";
@@ -32,10 +33,19 @@ pub fn persist_graph(
     file_registry: &[FileRegistryEntry],
     config_fingerprint: &str,
     stats: &mut IndexStats,
+    tracker: &ProgressTracker,
 ) -> IndexResult<()> {
     // Law 2: Explicitly drop all ephemeral inter-pass scratch state before persistence.
     drop(scratch);
 
+    tracker.report_step(
+        ProgressPhase::Persist,
+        0.15,
+        None,
+        0,
+        2,
+        "Compacting graph nodes and edges...",
+    );
     let compacted = compact_for_persistence(graph, options.profile)?;
     stats.nodes_by_kind.clear();
     for node in &compacted.nodes {
@@ -44,6 +54,19 @@ pub fn persist_graph(
             .entry(node.kind.label().to_owned())
             .or_insert(0) += 1;
     }
+
+    tracker.report_step(
+        ProgressPhase::Persist,
+        0.45,
+        None,
+        1,
+        2,
+        format!(
+            "Writing {} nodes and {} edges to SQLite...",
+            compacted.nodes.len(),
+            compacted.edges.len()
+        ),
+    );
 
     let max_layer_str = options.max_layer.as_u8().to_string();
     let extra_meta = [

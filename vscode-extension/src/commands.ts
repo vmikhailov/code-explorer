@@ -510,20 +510,45 @@ export function registerWorkspaceLifecycleCommands(
           cancellable: false,
         },
         async (progress) => {
+          const supervisor = EngineSupervisor.getInstance();
+          let lastPct = 0;
           try {
+            supervisor?.setScanning(true, 'Initializing…');
             if (!transport.hasWorkspace(workspaceRoot)) {
               progress.report({ message: 'Initializing .ce workspace...' });
               await processManager.runCliCommand(workspaceRoot, ['init']);
             }
 
-            progress.report({ message: 'Parsing ASTs and semantic graph (ce index)...' });
-            await processManager.runCliCommand(workspaceRoot, ['index'], (line) => {
-              if (/\[(?:L[1-5]|DB|CE)\]/.test(line) || line.includes('Successfully') || line.includes('Parsing project')) {
-                progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
+            progress.report({ message: 'Scanning workspace (ce index)...' });
+            supervisor?.setScanning(true, 'Scanning 0%…');
+            await processManager.runCliCommand(
+              workspaceRoot,
+              ['index', '--progress', 'standard'],
+              (line) => {
+                // Match unified CLI format: "[HH:MM:SS] info: [L3] [ 42%] Parsing files..."
+                const pctMatch = line.match(/\[(?:L[1-5]|DB|CE)\]\s*\[\s*(\d+(?:\.\d+)?)%\]\s*(.*)$/);
+                if (pctMatch) {
+                  const pct = Math.min(100, Math.max(0, Number(pctMatch[1])));
+                  const msg = pctMatch[2].trim();
+                  const increment = Math.max(0, pct - lastPct);
+                  lastPct = Math.max(lastPct, pct);
+                  progress.report({ increment, message: `${Math.round(pct)}% — ${msg}` });
+                  supervisor?.setScanning(true, `Scanning ${Math.round(pct)}%…`);
+                } else if (
+                  /\[(?:L[1-5]|DB|CE)\]/.test(line) ||
+                  line.includes('Successfully') ||
+                  line.includes('Parsing project')
+                ) {
+                  progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
+                }
               }
-            });
+            );
 
-            progress.report({ message: 'Starting graph server...' });
+            if (lastPct < 100) {
+              progress.report({ increment: 100 - lastPct, message: 'Starting graph server...' });
+            } else {
+              progress.report({ message: 'Starting graph server...' });
+            }
             await transport.ensureConnected(workspaceRoot);
             treeDataProvider.refresh();
 
@@ -541,6 +566,8 @@ export function registerWorkspaceLifecycleCommands(
               .then((choice) => {
                 if (choice === 'Show Logs') outputChannel.show(true);
               });
+          } finally {
+            supervisor?.setScanning(false);
           }
         }
       );

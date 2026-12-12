@@ -1026,8 +1026,14 @@ export const App: React.FC = () => {
             setScanProgress(scanEv);
             if (scanEv.phase === 'Starting' || scanEv.phase === 'Indexing') {
               setIsScanning(true);
+              vscodeApi?.postMessage({
+                type: 'SCAN_STATUS_UPDATE',
+                isScanning: true,
+                scanLabel: `Scanning ${Math.round(scanEv.percentage || 0)}%…`,
+              });
             } else if (scanEv.phase === 'Completed') {
               setIsScanning(false);
+              vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: false });
               setActiveError((prev) => (prev?.code === 'SCHEMA_OUTDATED' ? null : prev));
               const countInfo = scanEv.currentFile || `Completed (${scanEv.totalFiles || 0} nodes)`;
               setScanNotification({ type: 'success', text: countInfo });
@@ -1053,6 +1059,7 @@ export const App: React.FC = () => {
               }
             } else if (scanEv.phase === 'Failed') {
               setIsScanning(false);
+              vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: false });
               setScanNotification({ type: 'error', text: scanEv.currentFile || 'Scan failed' });
               setTimeout(() => setScanNotification(null), 7000);
             }
@@ -1266,15 +1273,17 @@ export const App: React.FC = () => {
       return;
     }
     setIsScanning(true);
-    setScanProgress({ phase: 'Starting', percentage: 5, currentFile: clear ? 'Full re-index...' : 'Scanning workspace...' });
+    setScanProgress({ phase: 'Starting', percentage: 0, currentFile: clear ? 'Full re-index...' : 'Scanning workspace...' });
     setScanNotification(null);
+    vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: true, scanLabel: 'Scanning 0%…' });
     sendWsMessage({
       type: 'TRIGGER_SCAN_REQUEST',
       requestId: `req_scan_${Date.now()}`,
       payload: {
         targetPath: workspaceRootRef.current,
         clear,
-      },
+        detail: 'standard',
+      } as TriggerScanRequest,
     });
   }, [connectionStatus, isScanning, sendWsMessage]);
 

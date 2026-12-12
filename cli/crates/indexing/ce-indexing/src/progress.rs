@@ -1,0 +1,577 @@
+//! Unified, smooth, verbosity-aware progress reporting for `ce-indexing`.
+//!
+//! Provides a single structured notification pipeline shared by the CLI,
+//! `ce-http-server` WebSocket streaming, and the VS Code extension:
+//! - Configurable [`ProgressDetail`] (`Quiet`, `Summary`, `Standard`, `Verbose`)
+//! - Dynamic phase-weight normalization based on `max_layer` (`L1..=L5`) so progress
+//!   always spans `0% -> 100%` evenly regardless of scan depth
+//! - Strictly monotonic percentage guarantees and low-overhead throttling for
+//!   parallel `rayon` loops (zero string allocation on skipped ticks)
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ce_ontology::OntologyLayer;
+use serde::{Deserialize, Serialize};
+
+use crate::options::{ProgressSink, log_tags};
+
+/// Structured real-time progress event callback.
+pub type ProgressEventSink = Arc<dyn Fn(&ProgressEvent) + Send + Sync>;
+
+/// Controls the granularity of progress notifications emitted during indexing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressDetail {
+    /// Suppress intermediate progress logs; only terminal `Completed`/`Failed` structured events fire.
+    Quiet,
+    /// Console-friendly default: phase boundaries plus coarse checkpoints on long phases.
+    #[default]
+    Summary,
+    /// UI / WebSocket default: smooth real-time updates throttled by ~1% or ~80ms, plus per-pass L5 updates.
+    Standard,
+    /// Maximum granularity: emits every phase, pass, and fine-grained file update.
+    Verbose,
+}
+
+impl ProgressDetail {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::Summary => "summary",
+            Self::Standard => "standard",
+            Self::Verbose => "verbose",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "quiet" | "none" | "0" => Some(Self::Quiet),
+            "summary" | "minimal" | "cli" | "1" => Some(Self::Summary),
+            "standard" | "normal" | "ui" | "2" => Some(Self::Standard),
+            "verbose" | "debug" | "full" | "3" => Some(Self::Verbose),
+            _ => None,
+        }
+    }
+}
+
+/// Logical execution stage of the indexing pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressPhase {
+    Starting,
+    Discovery,
+    Layer1,
+    Layer2,
+    Layer3_4,
+    Layer5,
+    Persist,
+    Completed,
+    Failed,
+}
+
+impl ProgressPhase {
+    #[inline]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Starting | Self::Discovery | Self::Completed | Self::Failed => log_tags::CE,
+            Self::Layer1 => log_tags::L1,
+            Self::Layer2 => log_tags::L2,
+            Self::Layer3_4 => log_tags::L3,
+            Self::Layer5 => log_tags::L5,
+            Self::Persist => log_tags::DB,
+        }
+    }
+
+    /// Maps internal pipeline phases to the VS Code WebSocket `SCAN_PROGRESS_EVENT.phase` contract.
+    #[inline]
+    pub const fn ws_phase(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting",
+            Self::Discovery
+            | Self::Layer1
+            | Self::Layer2
+            | Self::Layer3_4
+            | Self::Layer5
+            | Self::Persist => "Indexing",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+/// Canonical progress event emitted by [`ProgressTracker`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProgressEvent {
+    pub phase: ProgressPhase,
+    pub tag: &'static str,
+    /// Monotonically non-decreasing completion percentage in `0.0..=100.0`.
+    pub percentage: f32,
+    /// Human-readable status description.
+    pub message: String,
+    /// Optional active item (relative file path, manifest path, or Layer 5 pass name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_item: Option<String>,
+    /// Number of items processed within the current phase (or total nodes on completion).
+    pub processed: usize,
+    /// Total items in the current phase (or total nodes on completion).
+    pub total: usize,
+    /// `true` for phase start/end/terminal milestones; `false` for intra-phase ticks.
+    pub is_phase_boundary: bool,
+}
+
+impl ProgressEvent {
+    /// Formats the event as a single CLI log line with aligned percentage prefix:
+    /// `[L3] [ 42%] Parsing ASTs (420/1000 files) — src/lib.rs`
+    pub fn format_cli_line(&self) -> String {
+        let pct = self.percentage.round().clamp(0.0, 100.0) as u32;
+        format!("{} [{pct:>3}%] {}", self.tag, self.message)
+    }
+
+    /// Concise display label suitable for VS Code WebSocket `currentFile` / progress subtitle.
+    pub fn display_detail(&self) -> String {
+        match &self.current_item {
+            Some(item) if !item.is_empty() && !self.message.contains(item.as_str()) => {
+                format!("{} — {}", self.message, item)
+            }
+            _ => self.message.clone(),
+        }
+    }
+}
+
+/// Normalized `[start, end]` percentage window allocated to a single pipeline phase.
+#[derive(Debug, Clone, Copy)]
+struct PhaseRange {
+    start: f32,
+    end: f32,
+}
+
+impl PhaseRange {
+    #[inline]
+    fn interpolate(self, fraction: f32) -> f32 {
+        let f = fraction.clamp(0.0, 1.0);
+        self.start + (self.end - self.start) * f
+    }
+}
+
+/// Precomputed normalized phase windows covering `0.0..=99.0` for a given `max_layer`.
+#[derive(Debug, Clone, Copy)]
+struct PhaseWeights {
+    discovery: PhaseRange,
+    layer1: PhaseRange,
+    layer2: PhaseRange,
+    layer3_4: PhaseRange,
+    layer5: PhaseRange,
+    persist: PhaseRange,
+}
+
+impl PhaseWeights {
+    fn for_max_layer(max_layer: OntologyLayer) -> Self {
+        let w_disc = 8.0_f32;
+        let w_l1 = 4.0_f32;
+        let w_l2 = if max_layer >= OntologyLayer::L2 { 8.0 } else { 0.0 };
+        let w_l34 = if max_layer >= OntologyLayer::L3 { 48.0 } else { 0.0 };
+        let w_l5 = if max_layer >= OntologyLayer::L5 { 20.0 } else { 0.0 };
+        let w_db = 12.0_f32;
+
+        let total = w_disc + w_l1 + w_l2 + w_l34 + w_l5 + w_db;
+        let scale = 98.0_f32 / total;
+
+        let mut cursor = 1.0_f32;
+        let mut alloc = |w: f32| -> PhaseRange {
+            let start = cursor;
+            cursor += w * scale;
+            PhaseRange { start, end: cursor }
+        };
+
+        Self {
+            discovery: alloc(w_disc),
+            layer1: alloc(w_l1),
+            layer2: alloc(w_l2),
+            layer3_4: alloc(w_l34),
+            layer5: alloc(w_l5),
+            persist: alloc(w_db),
+        }
+    }
+
+    #[inline]
+    fn range(&self, phase: ProgressPhase) -> PhaseRange {
+        match phase {
+            ProgressPhase::Starting => PhaseRange { start: 0.0, end: 0.0 },
+            ProgressPhase::Discovery => self.discovery,
+            ProgressPhase::Layer1 => self.layer1,
+            ProgressPhase::Layer2 => self.layer2,
+            ProgressPhase::Layer3_4 => self.layer3_4,
+            ProgressPhase::Layer5 => self.layer5,
+            ProgressPhase::Persist => self.persist,
+            ProgressPhase::Completed => PhaseRange {
+                start: 100.0,
+                end: 100.0,
+            },
+            ProgressPhase::Failed => PhaseRange { start: 0.0, end: 0.0 },
+        }
+    }
+}
+
+struct EmitGate {
+    last_emit_at: Instant,
+    last_emit_pct: f32,
+}
+
+/// Thread-safe unified progress coordinator for a single [`crate::IndexerV2::scan`] run.
+pub struct ProgressTracker {
+    detail: ProgressDetail,
+    weights: PhaseWeights,
+    event_sink: Option<ProgressEventSink>,
+    legacy_sink: Option<ProgressSink>,
+    /// Strictly monotonic percentage stored as `tenths` (`0..=1000`).
+    last_tenths: AtomicU32,
+    gate: Mutex<EmitGate>,
+}
+
+impl ProgressTracker {
+    pub fn new(
+        max_layer: OntologyLayer,
+        detail: ProgressDetail,
+        event_sink: Option<ProgressEventSink>,
+        legacy_sink: Option<ProgressSink>,
+    ) -> Self {
+        // Initialize `last_emit_at` slightly in the past so the first tick is never throttled.
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+        Self {
+            detail,
+            weights: PhaseWeights::for_max_layer(max_layer),
+            event_sink,
+            legacy_sink,
+            last_tenths: AtomicU32::new(0),
+            gate: Mutex::new(EmitGate {
+                last_emit_at: past,
+                last_emit_pct: -10.0,
+            }),
+        }
+    }
+
+    #[inline]
+    pub fn detail(&self) -> ProgressDetail {
+        self.detail
+    }
+
+    #[inline]
+    pub fn has_listeners(&self) -> bool {
+        self.event_sink.is_some() || self.legacy_sink.is_some()
+    }
+
+    /// Emits a phase start milestone (suppressed in `Quiet` mode).
+    pub fn begin_phase(&self, phase: ProgressPhase, message: impl Into<String>) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let pct = self.advance_monotonic(self.weights.range(phase).start);
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message.into(),
+            current_item: None,
+            processed: 0,
+            total: 0,
+            is_phase_boundary: true,
+        });
+    }
+
+    /// Emits a phase completion milestone (suppressed in `Quiet` mode).
+    pub fn end_phase(
+        &self,
+        phase: ProgressPhase,
+        message: impl Into<String>,
+        processed: usize,
+        total: usize,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let pct = self.advance_monotonic(self.weights.range(phase).end);
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message.into(),
+            current_item: None,
+            processed,
+            total,
+            is_phase_boundary: true,
+        });
+    }
+
+    /// Emits an intra-phase sub-progress update (`fraction` in `0.0..=1.0`).
+    ///
+    /// Uses a lazy `message_fn` so throttled ticks in parallel `rayon` loops
+    /// incur zero heap allocations.
+    pub fn report_subprogress(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        message_fn: impl FnOnce() -> String,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+
+        let target_pct = self.weights.range(phase).interpolate(fraction);
+
+        // Fast throttling check before allocating `message_fn()`.
+        if !self.should_emit_subprogress(target_pct) {
+            return;
+        }
+
+        let pct = self.advance_monotonic(target_pct);
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message_fn(),
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total,
+            is_phase_boundary: false,
+        });
+    }
+
+    /// Emits a sub-step update (e.g. a Layer 5 `GraphPass` or DB persistence sub-stage).
+    /// Always emitted in `Standard` and `Verbose`; skipped in `Summary` and `Quiet`.
+    pub fn report_step(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        message: impl Into<String>,
+    ) {
+        if self.detail < ProgressDetail::Standard || !self.has_listeners() {
+            return;
+        }
+        let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
+        if let Ok(mut gate) = self.gate.lock() {
+            gate.last_emit_at = Instant::now();
+            gate.last_emit_pct = pct;
+        }
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message.into(),
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total,
+            is_phase_boundary: false,
+        });
+    }
+
+    /// Emits the terminal `Completed` event (`100.0%`).
+    /// Structured `event_sink` always receives it (even in `Quiet`); legacy text sink skips `Quiet`.
+    pub fn complete(&self, message: impl Into<String>, nodes_written: usize) {
+        if !self.has_listeners() {
+            return;
+        }
+        self.last_tenths.store(1000, Ordering::Relaxed);
+        let ev = ProgressEvent {
+            phase: ProgressPhase::Completed,
+            tag: log_tags::CE,
+            percentage: 100.0,
+            message: message.into(),
+            current_item: None,
+            processed: nodes_written,
+            total: nodes_written,
+            is_phase_boundary: true,
+        };
+        if let Some(sink) = &self.event_sink {
+            sink(&ev);
+        }
+        if self.detail != ProgressDetail::Quiet
+            && let Some(legacy) = &self.legacy_sink
+        {
+            legacy(&ev.format_cli_line());
+        }
+    }
+
+    /// Emits the terminal `Failed` event (`0.0%`).
+    pub fn fail(&self, message: impl Into<String>) {
+        if !self.has_listeners() {
+            return;
+        }
+        let ev = ProgressEvent {
+            phase: ProgressPhase::Failed,
+            tag: log_tags::CE,
+            percentage: 0.0,
+            message: message.into(),
+            current_item: None,
+            processed: 0,
+            total: 0,
+            is_phase_boundary: true,
+        };
+        if let Some(sink) = &self.event_sink {
+            sink(&ev);
+        }
+        if self.detail != ProgressDetail::Quiet
+            && let Some(legacy) = &self.legacy_sink
+        {
+            legacy(&ev.format_cli_line());
+        }
+    }
+
+    fn should_emit_subprogress(&self, target_pct: f32) -> bool {
+        let Ok(mut gate) = self.gate.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(gate.last_emit_at);
+        let delta = target_pct - gate.last_emit_pct;
+
+        let allow = match self.detail {
+            ProgressDetail::Quiet => false,
+            ProgressDetail::Summary => {
+                // Coarse console checkpoints: >= 12% overall jump and >= 300ms since last line.
+                delta >= 12.0 && elapsed >= Duration::from_millis(300)
+            }
+            ProgressDetail::Standard => {
+                // Smooth UI progress: every >= 1.0% jump or >= 80ms with visible movement.
+                delta >= 1.0 || (elapsed >= Duration::from_millis(80) && delta >= 0.2)
+            }
+            ProgressDetail::Verbose => true,
+        };
+
+        if allow {
+            gate.last_emit_at = now;
+            gate.last_emit_pct = target_pct;
+        }
+        allow
+    }
+
+    fn advance_monotonic(&self, pct: f32) -> f32 {
+        let clamped = (pct.clamp(0.0, 99.9) * 10.0).round() as u32;
+        let prev = self.last_tenths.fetch_max(clamped, Ordering::Relaxed);
+        let actual = prev.max(clamped);
+        actual as f32 / 10.0
+    }
+
+    fn dispatch(&self, ev: ProgressEvent) {
+        if let Ok(mut gate) = self.gate.lock()
+            && ev.is_phase_boundary
+        {
+            gate.last_emit_at = Instant::now();
+            gate.last_emit_pct = ev.percentage;
+        }
+        if let Some(sink) = &self.event_sink {
+            sink(&ev);
+        }
+        if let Some(legacy) = &self.legacy_sink {
+            legacy(&ev.format_cli_line());
+        }
+    }
+}
+
+/// Relative weights for the 14 Layer 5 `GraphPass` stages so progress moves
+/// smoothly even though symbol resolution and late binding do more work.
+pub fn layer5_pass_weight(pass_name: &str) -> f32 {
+    match pass_name {
+        "5.3_symbol_resolution" => 4.0,
+        "5.5_late_binding" => 3.0,
+        "5.4_arg_propagation" => 2.0,
+        "5.14_derived_edges" => 2.0,
+        _ => 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_weights_normalize_to_99_for_every_max_layer() {
+        for layer in [
+            OntologyLayer::L1,
+            OntologyLayer::L2,
+            OntologyLayer::L3,
+            OntologyLayer::L4,
+            OntologyLayer::L5,
+        ] {
+            let w = PhaseWeights::for_max_layer(layer);
+            assert!(
+                (w.persist.end - 99.0).abs() < 0.05,
+                "layer={layer:?} persist.end={}",
+                w.persist.end
+            );
+            assert!((w.discovery.start - 1.0).abs() < 0.01);
+            assert!(w.layer1.start >= w.discovery.end - 0.001);
+            assert!(w.persist.start <= w.persist.end);
+        }
+    }
+
+    #[test]
+    fn tracker_is_strictly_monotonic_and_respects_detail_levels() {
+        let collect = |detail: ProgressDetail| -> Vec<ProgressEvent> {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink_events = Arc::clone(&events);
+            let tracker = ProgressTracker::new(
+                OntologyLayer::L5,
+                detail,
+                Some(Arc::new(move |ev| {
+                    if let Ok(mut g) = sink_events.lock() {
+                        g.push(ev.clone());
+                    }
+                })),
+                None,
+            );
+            tracker.begin_phase(ProgressPhase::Discovery, "Discovering");
+            tracker.end_phase(ProgressPhase::Discovery, "Discovered", 100, 100);
+            tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing");
+            for i in 1..=100 {
+                tracker.report_subprogress(
+                    ProgressPhase::Layer3_4,
+                    i as f32 / 100.0,
+                    Some("src/file.rs"),
+                    i,
+                    100,
+                    || format!("Parsed {i}/100"),
+                );
+            }
+            tracker.end_phase(ProgressPhase::Layer3_4, "Parsed all", 100, 100);
+            tracker.report_step(ProgressPhase::Layer5, 0.5, Some("5.3_symbol_resolution"), 3, 14, "Resolving");
+            tracker.complete("Done", 500);
+            let out = events.lock().map(|g| g.clone()).unwrap_or_default();
+            out
+        };
+
+        let quiet = collect(ProgressDetail::Quiet);
+        let summary = collect(ProgressDetail::Summary);
+        let standard = collect(ProgressDetail::Standard);
+        let verbose = collect(ProgressDetail::Verbose);
+
+        assert_eq!(quiet.len(), 1);
+        assert_eq!(quiet[0].phase, ProgressPhase::Completed);
+        assert!(summary.len() < standard.len());
+        assert!(standard.len() < verbose.len());
+
+        for series in [&summary, &standard, &verbose] {
+            let mut prev = -1.0_f32;
+            for ev in series {
+                assert!(
+                    ev.percentage >= prev,
+                    "percentage went backwards: {} -> {}",
+                    prev,
+                    ev.percentage
+                );
+                prev = ev.percentage;
+            }
+            assert_eq!(series.last().map(|e| e.percentage), Some(100.0));
+        }
+    }
+}

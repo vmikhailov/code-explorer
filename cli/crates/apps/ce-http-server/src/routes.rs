@@ -193,7 +193,8 @@ fn handle_status(ctx: &ServerContext) -> HttpResponse {
             "version": ctx.version,
             "workspace": ctx.workspace_root_str(),
             "nodes": format!("[{{\"cnt\":{nodes}}}]"),
-            "edges": format!("[{{\"cnt\":{edges}}}]")
+            "edges": format!("[{{\"cnt\":{edges}}}]"),
+            "isScanning": crate::mutations::current_workspace_scan_progress(&ctx.workspace_root).is_some()
         })),
         Err(e) => HttpResponse::server_error(e),
     }

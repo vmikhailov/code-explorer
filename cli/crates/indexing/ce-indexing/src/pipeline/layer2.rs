@@ -1,6 +1,8 @@
 //! Phase 2 (Layer 2): Parallel manifest UAST parsing and cross-manifest inheritance
 //! resolution into `WorkGraph`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ce_ontology::{
     EdgeData, GraphNode, IssueSeverity, NodeData, NodeKind, OntologyLayer, RelationshipKind,
     ScanIssueProps,
@@ -17,6 +19,7 @@ use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::project_resolver::{
     extract_manifest_snapshot, resolve_projects_into_graph, ManifestExtractInput,
 };
@@ -43,6 +46,7 @@ enum ManifestWorkResult {
 
 /// Parses manifests in parallel via `ProjectParser::parse_manifest_to_uast` and runs
 /// deterministic Layer 2 resolution.
+#[allow(clippy::too_many_arguments)]
 pub fn run_layer2_projects(
     options: &IndexOptions,
     discovery: &DiscoveryResult,
@@ -50,6 +54,7 @@ pub fn run_layer2_projects(
     ws_idx: NodeIdx,
     graph: &mut WorkGraph,
     stats: &mut IndexStats,
+    tracker: &ProgressTracker,
 ) -> Layer2Output {
     let manifests: Vec<&DiscoveredFile> = discovery
         .files
@@ -58,9 +63,27 @@ pub fn run_layer2_projects(
         .filter(|f| f.is_manifest && !f.is_oversized)
         .collect();
 
+    let total_manifests = manifests.len();
+    let processed_manifests = AtomicUsize::new(0);
+
     let results: Vec<ManifestWorkResult> = manifests
         .par_iter()
-        .filter_map(|df| process_one_manifest(options, df, parsers))
+        .filter_map(|df| {
+            let res = process_one_manifest(options, df, parsers);
+            let done = processed_manifests.fetch_add(1, Ordering::Relaxed) + 1;
+            if total_manifests > 0 {
+                let frac = (done as f32 / total_manifests as f32) * 0.80;
+                tracker.report_subprogress(
+                    ProgressPhase::Layer2,
+                    frac,
+                    Some(&df.rel_path),
+                    done,
+                    total_manifests,
+                    || format!("Parsing manifests ({done}/{total_manifests}) — {}", df.rel_path),
+                );
+            }
+            res
+        })
         .collect();
 
     let mut snapshots: Vec<ManifestSnapshot> = Vec::with_capacity(results.len());

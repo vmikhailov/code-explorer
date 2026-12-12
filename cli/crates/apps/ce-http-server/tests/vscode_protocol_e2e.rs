@@ -388,7 +388,8 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
             }
             "SCAN_PROGRESS_EVENT" => match frame["payload"]["phase"].as_str().unwrap_or("") {
                 "Starting" => {
-                    assert_eq!(frame["payload"]["percentage"], 5);
+                    let pct = frame["payload"]["percentage"].as_u64().unwrap_or(999);
+                    assert!(pct <= 5, "expected Starting percentage <= 5, got {pct}");
                     saw_started = true;
                 }
                 "Indexing" => {

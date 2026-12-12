@@ -221,6 +221,29 @@ pub enum ScanProfileArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProgressDetailArg {
+    /// Suppress intermediate progress output
+    Quiet,
+    /// Console-friendly phase boundaries and coarse checkpoints (default)
+    Summary,
+    /// Smooth real-time progress updates (~1% / 80ms) and per-pass L5 updates
+    Standard,
+    /// Maximum granularity (every phase, pass, and file update)
+    Verbose,
+}
+
+impl From<ProgressDetailArg> for ce_indexing::ProgressDetail {
+    fn from(arg: ProgressDetailArg) -> Self {
+        match arg {
+            ProgressDetailArg::Quiet => Self::Quiet,
+            ProgressDetailArg::Summary => Self::Summary,
+            ProgressDetailArg::Standard => Self::Standard,
+            ProgressDetailArg::Verbose => Self::Verbose,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GateOutputFormat {
     Table,
     Yaml,
@@ -827,6 +850,9 @@ pub enum Command {
         /// Output format for scan summary (text prints human-readable breakdown)
         #[arg(long, value_enum, default_value_t = ScanOutputFormat::Text, help_heading = "Output Options")]
         format: ScanOutputFormat,
+        /// Progress notification detail level (summary by default for console)
+        #[arg(long, value_enum, default_value_t = ProgressDetailArg::Summary, help_heading = "Output Options")]
+        progress: ProgressDetailArg,
         /// Path to workspace root (alias for positional path)
         #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
         workspace: Option<PathBuf>,

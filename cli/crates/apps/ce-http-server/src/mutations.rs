@@ -518,11 +518,81 @@ pub fn mutate_domains_config(
     }))
 }
 
-/// Runs a workspace scan via `ce-indexing` while capturing phase progress messages in order.
-pub fn run_workspace_scan_with_logs(
+/// Tracks active in-flight workspace scans so `HANDSHAKE_RESPONSE` and `/api/status`
+/// can report live `isScanning` and latest `scanProgress` accurately.
+fn active_scans() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Value>> {
+    static ACTIVE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Value>>> =
+        std::sync::OnceLock::new();
+    ACTIVE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+struct ActiveScanGuard {
+    key: PathBuf,
+}
+
+impl ActiveScanGuard {
+    fn acquire(workspace_root: &Path, initial: Value) -> Self {
+        let key = workspace_root.to_path_buf();
+        if let Ok(mut map) = active_scans().lock() {
+            map.insert(key.clone(), initial);
+        }
+        Self { key }
+    }
+
+    fn update(&self, payload: Value) {
+        if let Ok(mut map) = active_scans().lock() {
+            map.insert(self.key.clone(), payload);
+        }
+    }
+}
+
+impl Drop for ActiveScanGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = active_scans().lock() {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Returns the latest `SCAN_PROGRESS_EVENT` payload if a scan is currently running
+/// for `workspace_root`, or `None` when idle.
+pub fn current_workspace_scan_progress(workspace_root: &Path) -> Option<Value> {
+    active_scans()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(workspace_root).cloned())
+}
+
+/// Converts a structured [`ce_indexing::ProgressEvent`] into the VS Code WebSocket
+/// `SCAN_PROGRESS_EVENT` JSON payload.
+pub fn progress_event_to_ws_payload(ev: &ce_indexing::ProgressEvent) -> Value {
+    let pct_int = ev.percentage.round().clamp(0.0, 100.0) as u32;
+    let mut obj = json!({
+        "phase": ev.phase.ws_phase(),
+        "stage": ev.phase,
+        "tag": ev.tag,
+        "percentage": pct_int,
+        "currentFile": ev.display_detail(),
+        "message": ev.message,
+        "totalFiles": ev.total,
+        "processedFiles": ev.processed
+    });
+    if let Some(item) = &ev.current_item
+        && let Some(map) = obj.as_object_mut()
+    {
+        map.insert("currentItem".to_owned(), json!(item));
+    }
+    obj
+}
+
+/// Runs a workspace scan via `ce-indexing`, streaming structured [`ce_indexing::ProgressEvent`]s
+/// in real time to `on_event` at the requested [`ce_indexing::ProgressDetail`] granularity.
+pub fn run_workspace_scan_streaming(
     ctx: &ServerContext,
     clear: bool,
-) -> Result<(IndexStats, Vec<String>), String> {
+    detail: ce_indexing::ProgressDetail,
+    on_event: ce_indexing::ProgressEventSink,
+) -> Result<IndexStats, String> {
     let db_path = ctx.db_path.clone().unwrap_or_else(|| {
         ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join(ce_storage::GRAPH_DB_FILE)
     });
@@ -530,22 +600,48 @@ pub fn run_workspace_scan_with_logs(
         let _ = std::fs::remove_file(&db_path);
     }
 
-    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let logs_cb = std::sync::Arc::clone(&logs);
+    let guard = std::sync::Arc::new(ActiveScanGuard::acquire(
+        &ctx.workspace_root,
+        json!({
+            "phase": "Starting",
+            "percentage": 0,
+            "currentFile": ctx.workspace_root_str(),
+            "totalFiles": 0,
+            "processedFiles": 0
+        }),
+    ));
+    let guard_cb = std::sync::Arc::clone(&guard);
+
     let opts = IndexOptions::new(&ctx.workspace_root, db_path)
         .with_clear(clear)
-        .with_progress(std::sync::Arc::new(move |msg: &str| {
-            if let Ok(mut guard) = logs_cb.lock() {
-                guard.push(msg.to_owned());
-            }
+        .with_progress_detail(detail)
+        .with_progress_events(std::sync::Arc::new(move |ev| {
+            guard_cb.update(progress_event_to_ws_payload(ev));
+            on_event(ev);
         }));
 
     let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(ctx.parsers.as_ref(), &semantics);
-    let stats = indexer
-        .scan(&opts)
-        .map_err(|e| format!("Scan failed: {e}"))?;
+    indexer.scan(&opts).map_err(|e| format!("Scan failed: {e}"))
+}
 
+/// Runs a workspace scan via `ce-indexing` while capturing phase progress messages in order.
+pub fn run_workspace_scan_with_logs(
+    ctx: &ServerContext,
+    clear: bool,
+) -> Result<(IndexStats, Vec<String>), String> {
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logs_cb = std::sync::Arc::clone(&logs);
+    let stats = run_workspace_scan_streaming(
+        ctx,
+        clear,
+        ce_indexing::ProgressDetail::Standard,
+        std::sync::Arc::new(move |ev| {
+            if let Ok(mut guard) = logs_cb.lock() {
+                guard.push(ev.format_cli_line());
+            }
+        }),
+    )?;
     let captured = logs.lock().map(|g| g.clone()).unwrap_or_default();
     Ok((stats, captured))
 }

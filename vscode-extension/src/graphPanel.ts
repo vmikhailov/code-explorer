@@ -411,6 +411,13 @@ export class GraphPanel {
             this.outputChannel?.appendLine(`[Webview:${this.viewMode} ${message.level || 'INFO'}] ${message.message}`);
             break;
 
+          case 'SCAN_STATUS_UPDATE':
+            EngineSupervisor.getInstance()?.setScanning(
+              Boolean(message.isScanning),
+              typeof message.scanLabel === 'string' ? message.scanLabel : undefined
+            );
+            break;
+
           case 'OPEN_VIEW':
             this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] OPEN_VIEW requested: ${message.viewMode} (project=${message.project}, gateId=${message.gateId})`);
             if (message.viewMode === 'gate-editor') {

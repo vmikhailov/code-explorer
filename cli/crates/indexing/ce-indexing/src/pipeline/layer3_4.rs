@@ -1,6 +1,8 @@
 //! Phases 3 & 4 (Layers 3 & 4): Parallel streaming UAST file parsing, semantic enrichment,
 //! and deterministic merge into `WorkGraph` + `AnalysisScratch`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ce_ontology::{
     EdgeData, GraphNode, IssueSeverity, NodeData, NodeKind, OntologyLayer, ProjectSyntaxProps,
     RelationshipKind, ScanIssueProps,
@@ -18,6 +20,7 @@ use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::{enrich_file_layer4, SemanticFileContext, SemanticsRegistry};
 use crate::snapshot::{FileSnapshot, LocalNodeIdx, SnapshotNodeRef};
 
@@ -53,6 +56,7 @@ pub fn run_layers_3_and_4(
     graph: &mut WorkGraph,
     scratch: &mut AnalysisScratch,
     stats: &mut IndexStats,
+    tracker: &ProgressTracker,
 ) -> Vec<FileRegistryEntry> {
     let run_l4 = options.max_layer >= OntologyLayer::L4;
     let has_projects = !ownership.projects().is_empty();
@@ -104,29 +108,60 @@ pub fn run_layers_3_and_4(
         })
         .collect();
 
+    let total_files = source_files.len();
+    let parsed_counter = AtomicUsize::new(0);
+
     let mut outcomes: Vec<FileWorkOutcome> = source_files
         .par_iter()
         .map(|df| {
-        process_one_file(
-            options,
-            discovery,
-            df,
-            parsers,
-            semantics,
-            ownership,
-            has_projects,
-            run_l4,
-        )
+            let outcome = process_one_file(
+                options,
+                discovery,
+                df,
+                parsers,
+                semantics,
+                ownership,
+                has_projects,
+                run_l4,
+            );
+            let done = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            if total_files > 0 {
+                // Parallel parsing occupies 0%..80% of the Layer 3/4 window.
+                let frac = (done as f32 / total_files as f32) * 0.80;
+                tracker.report_subprogress(
+                    ProgressPhase::Layer3_4,
+                    frac,
+                    Some(&df.rel_path),
+                    done,
+                    total_files,
+                    || format!("Parsing files ({done}/{total_files}) — {}", df.rel_path),
+                );
+            }
+            outcome
         })
         .collect();
 
     // Sort deterministically by `rel_path` before merging into `WorkGraph` & `AnalysisScratch`.
     outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
 
-    let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(outcomes.len());
+    let total_outcomes = outcomes.len();
+    let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(total_outcomes);
     let mut issue_seq: u32 = 0;
 
-    for outcome in outcomes {
+    for (idx, outcome) in outcomes.into_iter().enumerate() {
+        if total_outcomes > 0 {
+            let merged = idx + 1;
+            let frac = 0.80 + (merged as f32 / total_outcomes as f32) * 0.20;
+            let item_path = outcome_path(&outcome);
+            tracker.report_subprogress(
+                ProgressPhase::Layer3_4,
+                frac,
+                Some(item_path),
+                merged,
+                total_outcomes,
+                || format!("Merging AST snapshots ({merged}/{total_outcomes})"),
+            );
+        }
         match outcome {
             FileWorkOutcome::Ready {
                 rel_path,

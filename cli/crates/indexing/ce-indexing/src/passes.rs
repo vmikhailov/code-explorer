@@ -22,6 +22,7 @@ use ce_parser_sdk::ParserRegistry;
 use crate::graph::scratch::AnalysisScratch;
 use crate::graph::WorkGraph;
 use crate::options::{IndexOptions, IndexStats, PassTelemetry};
+use crate::progress::{ProgressPhase, ProgressTracker, layer5_pass_weight};
 use crate::semantics::SemanticsRegistry;
 
 /// Mutable execution context handed to each Layer 5 [`GraphPass`].
@@ -57,6 +58,7 @@ pub fn run_layer5_passes(
     graph: &mut WorkGraph,
     scratch: &mut AnalysisScratch,
     stats: &mut IndexStats,
+    tracker: &ProgressTracker,
 ) {
     let pipeline: [&dyn GraphPass; 14] = [
         &route_prefixes::RoutePrefixesPass,
@@ -75,6 +77,13 @@ pub fn run_layer5_passes(
         &derived_edges::DerivedEdgesPass,
     ];
 
+    let total_passes = pipeline.len();
+    let total_weight: f32 = pipeline
+        .iter()
+        .map(|p| layer5_pass_weight(p.name()))
+        .sum();
+    let mut completed_weight = 0.0_f32;
+
     let mut ctx = PassContext {
         graph,
         scratch,
@@ -83,25 +92,52 @@ pub fn run_layer5_passes(
         options,
     };
 
-    for pass in pipeline {
+    for (idx, pass) in pipeline.into_iter().enumerate() {
+        let pass_name = pass.name();
         let t0 = Instant::now();
         let delta = pass.run(&mut ctx);
         let elapsed_ms = t0.elapsed().as_millis() as u64;
-        if pass.name() == "5.3_symbol_resolution" {
+        completed_weight += layer5_pass_weight(pass_name);
+        let frac = if total_weight > 0.0 {
+            completed_weight / total_weight
+        } else {
+            (idx + 1) as f32 / total_passes as f32
+        };
+
+        if pass_name == "5.3_symbol_resolution" {
             stats.unresolved_refs_resolved = delta.refs_resolved;
-            options.emit(
-                crate::options::log_tags::L5,
-                format_args!(
-                    "Resolved {}/{} global cross-references ({} edges) in {}ms.",
+            tracker.report_step(
+                ProgressPhase::Layer5,
+                frac,
+                Some(pass_name),
+                idx + 1,
+                total_passes,
+                format!(
+                    "Resolved {}/{} global cross-references ({} edges) in {}ms",
                     stats.unresolved_refs_resolved,
                     stats.unresolved_refs_total,
                     delta.edges_added,
                     elapsed_ms
                 ),
             );
+        } else {
+            tracker.report_step(
+                ProgressPhase::Layer5,
+                frac,
+                Some(pass_name),
+                idx + 1,
+                total_passes,
+                format!(
+                    "Pass {}/{}: {} ({}ms)",
+                    idx + 1,
+                    total_passes,
+                    pass_name,
+                    elapsed_ms
+                ),
+            );
         }
         stats.pass_telemetry.push(PassTelemetry {
-            name: pass.name(),
+            name: pass_name,
             elapsed_ms,
             nodes_added: delta.nodes_added,
             nodes_pruned: delta.nodes_pruned,

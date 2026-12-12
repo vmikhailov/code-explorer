@@ -7,11 +7,12 @@ use crate::routes::{
 };
 use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
 use ce_analysis::AnalysisService;
-use ce_indexing::log_tags;
+use ce_indexing::ProgressDetail;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -50,6 +51,9 @@ pub fn handle_websocket_connection(
         match opcode {
             0x1 => {
                 let text = String::from_utf8_lossy(&payload);
+                if try_handle_streaming_ws_message(&text, ctx, &mut stream)? {
+                    continue;
+                }
                 for reply in dispatch_ws_messages(&text, ctx) {
                     write_ws_frame(&mut stream, 0x1, reply.as_bytes())?;
                 }
@@ -65,6 +69,128 @@ pub fn handle_websocket_connection(
         }
     }
     Ok(())
+}
+
+/// Parses optional `detail` / `verbosity` from a `TRIGGER_SCAN_REQUEST` payload.
+fn parse_ws_progress_detail(payload: &Value) -> ProgressDetail {
+    payload
+        .get("detail")
+        .or_else(|| payload.get("verbosity"))
+        .or_else(|| payload.get("progressDetail"))
+        .and_then(Value::as_str)
+        .and_then(ProgressDetail::parse_str)
+        .unwrap_or(ProgressDetail::Standard)
+}
+
+/// Streams real-time WebSocket frames for long-running commands (`TRIGGER_SCAN_REQUEST`),
+/// flushing each `SCAN_PROGRESS_EVENT` to the socket as `IndexerV2` advances.
+fn try_handle_streaming_ws_message(
+    raw_json: &str,
+    ctx: &ServerContext,
+    stream: &mut TcpStream,
+) -> std::io::Result<bool> {
+    let Ok(env) = serde_json::from_str::<Value>(raw_json) else {
+        return Ok(false);
+    };
+    let msg_type = env
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if msg_type != "TRIGGER_SCAN_REQUEST" && msg_type != "TRIGGER_SCAN" {
+        return Ok(false);
+    }
+
+    let req_id = env
+        .get("requestId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let payload = env.get("payload").cloned().unwrap_or(Value::Null);
+    let clear = payload
+        .get("clear")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let detail = parse_ws_progress_detail(&payload);
+
+    // Immediately acknowledge scan start and emit initial 0% frame before indexing begins.
+    let ack = envelope(
+        "QUERY_RESPONSE",
+        &req_id,
+        json!({ "success": true, "rawJson": "{\"status\":\"scanning_started\"}" }),
+    );
+    write_ws_frame(stream, 0x1, ack.as_bytes())?;
+    let start_frame = envelope(
+        "SCAN_PROGRESS_EVENT",
+        &req_id,
+        json!({
+            "phase": "Starting",
+            "percentage": 0,
+            "currentFile": ctx.workspace_root_str(),
+            "totalFiles": 0,
+            "processedFiles": 0
+        }),
+    );
+    write_ws_frame(stream, 0x1, start_frame.as_bytes())?;
+
+    let writer = stream.try_clone().map(|s| Arc::new(Mutex::new(s))).ok();
+    let req_id_cb = req_id.clone();
+    let writer_cb = writer.clone();
+
+    let scan_res = crate::mutations::run_workspace_scan_streaming(
+        ctx,
+        clear,
+        detail,
+        Arc::new(move |ev| {
+            if let Some(ref w) = writer_cb {
+                let frame = envelope(
+                    "SCAN_PROGRESS_EVENT",
+                    &req_id_cb,
+                    crate::mutations::progress_event_to_ws_payload(ev),
+                );
+                if let Ok(mut sock) = w.lock() {
+                    let _ = write_ws_frame(&mut sock, 0x1, frame.as_bytes());
+                }
+            }
+        }),
+    );
+
+    match scan_res {
+        Ok(_stats) => {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let patch = envelope(
+                "GRAPH_PATCH_EVENT",
+                &req_id,
+                json!({
+                    "timestamp": now_ms,
+                    "reason": "scan_completed",
+                    "addedNodes": [],
+                    "updatedNodes": [],
+                    "removedNodeIds": [],
+                    "addedEdges": [],
+                    "removedEdgeIds": []
+                }),
+            );
+            write_ws_frame(stream, 0x1, patch.as_bytes())?;
+        }
+        Err(e) => {
+            let fail = envelope(
+                "SCAN_PROGRESS_EVENT",
+                &req_id,
+                json!({
+                    "phase": "Failed",
+                    "percentage": 0,
+                    "currentFile": e
+                }),
+            );
+            write_ws_frame(stream, 0x1, fail.as_bytes())?;
+        }
+    }
+
+    Ok(true)
 }
 
 fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
@@ -93,7 +219,8 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                 .get("clear")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let mut frames = vec![
+            let detail = parse_ws_progress_detail(&payload);
+            let frames = Arc::new(Mutex::new(vec![
                 envelope(
                     "QUERY_RESPONSE",
                     req_id,
@@ -104,57 +231,37 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                     req_id,
                     json!({
                         "phase": "Starting",
-                        "percentage": 5,
-                        "currentFile": ctx.workspace_root_str()
+                        "percentage": 0,
+                        "currentFile": ctx.workspace_root_str(),
+                        "totalFiles": 0,
+                        "processedFiles": 0
                     }),
                 ),
-            ];
-            match crate::mutations::run_workspace_scan_with_logs(ctx, clear) {
-                Ok((stats, logs)) => {
-                    for msg in logs {
-                        let pct = if msg.contains(log_tags::L1) {
-                            15
-                        } else if msg.contains(log_tags::L2) {
-                            30
-                        } else if msg.contains(log_tags::L3) {
-                            55
-                        } else if msg.contains(log_tags::L4) {
-                            75
-                        } else if msg.contains(log_tags::L5) {
-                            88
-                        } else if msg.contains(log_tags::DB) {
-                            95
-                        } else {
-                            50
-                        };
-                        frames.push(envelope(
+            ]));
+            let frames_cb = Arc::clone(&frames);
+            let req_id_owned = req_id.to_owned();
+            let scan_res = crate::mutations::run_workspace_scan_streaming(
+                ctx,
+                clear,
+                detail,
+                Arc::new(move |ev| {
+                    if let Ok(mut list) = frames_cb.lock() {
+                        list.push(envelope(
                             "SCAN_PROGRESS_EVENT",
-                            req_id,
-                            json!({
-                                "phase": "Indexing",
-                                "percentage": pct,
-                                "currentFile": msg,
-                                "totalFiles": stats.files_discovered,
-                                "processedFiles": stats.files_parsed
-                            }),
+                            &req_id_owned,
+                            crate::mutations::progress_event_to_ws_payload(ev),
                         ));
                     }
-                    frames.push(envelope(
-                        "SCAN_PROGRESS_EVENT",
-                        req_id,
-                        json!({
-                            "phase": "Completed",
-                            "percentage": 100,
-                            "totalFiles": stats.nodes_written,
-                            "processedFiles": stats.nodes_written,
-                            "currentFile": format!("Indexed {} nodes, {} relationships.", stats.nodes_written, stats.edges_written)
-                        }),
-                    ));
+                }),
+            );
+            let mut out = frames.lock().map(|g| g.clone()).unwrap_or_default();
+            match scan_res {
+                Ok(_stats) => {
                     let now_ms = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_millis() as u64)
                         .unwrap_or(0);
-                    frames.push(envelope(
+                    out.push(envelope(
                         "GRAPH_PATCH_EVENT",
                         req_id,
                         json!({
@@ -168,7 +275,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                         }),
                     ));
                 }
-                Err(e) => frames.push(envelope(
+                Err(e) => out.push(envelope(
                     "SCAN_PROGRESS_EVENT",
                     req_id,
                     json!({
@@ -178,7 +285,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                     }),
                 )),
             }
-            frames
+            out
         }
         "GET_DOMAINS_REQUEST" | "GET_DOMAINS" => vec![envelope(
             "GET_DOMAINS_RESPONSE",
@@ -308,31 +415,35 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 .open_store()
                 .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
                 .unwrap_or((0, 0));
-            envelope(
-                "HANDSHAKE_RESPONSE",
-                req_id,
-                json!({
-                    "serverVersion": ctx.version,
-                    "workspaceRoot": ctx.workspace_root_native_str(),
-                    "dbPath": ctx.resolved_db_path_native_str(),
-                    "totalNodes": nodes,
-                    "totalEdges": edges,
-                    "capabilities": [
-                        "architecture",
-                        "dependencies",
-                        "call_chain",
-                        "impact",
-                        "cypher",
-                        "scan",
-                        "graph_patch",
-                        "gates"
-                    ],
-                    "isSchemaOutdated": false,
-                    "schemaVersion": 7,
-                    "currentSchemaVersion": 7,
-                    "isScanning": false
-                }),
-            )
+            let active_scan =
+                crate::mutations::current_workspace_scan_progress(&ctx.workspace_root);
+            let mut body = json!({
+                "serverVersion": ctx.version,
+                "workspaceRoot": ctx.workspace_root_native_str(),
+                "dbPath": ctx.resolved_db_path_native_str(),
+                "totalNodes": nodes,
+                "totalEdges": edges,
+                "capabilities": [
+                    "architecture",
+                    "dependencies",
+                    "call_chain",
+                    "impact",
+                    "cypher",
+                    "scan",
+                    "graph_patch",
+                    "gates"
+                ],
+                "isSchemaOutdated": false,
+                "schemaVersion": 7,
+                "currentSchemaVersion": 7,
+                "isScanning": active_scan.is_some()
+            });
+            if let Some(progress) = active_scan
+                && let Some(map) = body.as_object_mut()
+            {
+                map.insert("scanProgress".to_owned(), progress);
+            }
+            envelope("HANDSHAKE_RESPONSE", req_id, body)
         }
         "PING_REQUEST" | "PING" => {
             let client_ts = payload

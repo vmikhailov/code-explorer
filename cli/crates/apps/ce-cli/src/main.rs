@@ -428,6 +428,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             max_layer,
             watch,
             format,
+            progress,
         } => cmd_scan(
             path.as_deref().or(workspace.as_deref()),
             output.as_deref(),
@@ -437,6 +438,7 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             max_layer,
             watch,
             format,
+            progress,
         ),
         Command::Doctor {
             issues,
@@ -1164,6 +1166,7 @@ fn cmd_scan(
     max_layer: u8,
     watch: bool,
     format: ScanOutputFormat,
+    progress: cli::ProgressDetailArg,
 ) -> Result<ExitCode, String> {
     let raw_target = match target {
         Some(p) => p.to_path_buf(),
@@ -1266,10 +1269,12 @@ fn cmd_scan(
         cli::ScanProfileArg::Full => ce_indexing::ScanProfile::Full,
         cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
     };
+    let progress_detail: ce_indexing::ProgressDetail = progress.into();
     let v2_opts = ce_indexing::IndexOptions::new(&target_dir, &db_path)
         .with_clear(clear)
         .with_profile(v2_profile)
         .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
+        .with_progress_detail(progress_detail)
         .with_progress(std::sync::Arc::new(log_line));
     let sdk_registry = platform_wiring::build_sdk_registry();
     let v2_semantics = ce_indexing::SemanticsRegistry::with_all_platforms();
