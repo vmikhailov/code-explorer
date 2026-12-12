@@ -5,16 +5,38 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - 2026-12-07
+## [2.0.0] - 2026-12-12
+
+### Breaking Changes
+- **Workspace Data Directory Moved from `.codeexplorer/` to `.ce/`**:
+  - Graph storage and workspace configuration now live under `.ce/` (`.ce/graph.db`, `.ce/gates/`, `.ce/queries/`, `.ce/settings.json`, `.ce/domains.json`, `.ce/detectors/`, `.ce/baselines/`), overridable via `CE_DATA_DIR`.
+  - **Upgrading from v1 (`v1.x`)**: copy any custom gates, queries, settings, or detectors from `.codeexplorer/` into `.ce/` and run `ce scan --clear` to rebuild `.ce/graph.db` (existing `.codeexplorer/` folders are ignored by the scanner and can be deleted once migrated).
+- **Standalone Native Binary Replaces `.NET` Tooling**:
+  - Dropped the `.NET 10` runtime requirement, `dotnet tool` shim discovery, and runtime GitHub binary downloads in the VS Code extension. VS Code Extension `2.0.0` bundles the native `ce` binary directly inside each platform-specific VSIX (`>= 2.0.0` engine required).
 
 ### Changed
 - **Complete Native Rust Engine Rewrite (`cli/crates/*`)**:
-  - Replaced the v1 C#/.NET indexing, query, MCP, and HTTP/WebSocket daemon engine with a ground-up native Rust workspace (`ce-ontology`, `ce-uast`, `ce-storage`, `ce-gates`, `ce-analysis`, `ce-parsers-shared`, `ce-parsers-oop`, `ce-parsers-procedural`, `ce-parsers-functional`, `ce-parsers-infra`, `ce-indexing`, `ce-intent`, `ce-server`, `ce-http-server`, `ce-cli`, and embedded `cypher-sql`) with zero external runtime dependencies (`1.8s` cold workspace index and `<50ms` 11-gate evaluation on the monorepo). The final C# v1 release (`v1.110.0`) is archived on the `legacy/v1` branch.
-  - Maintained 100% SQLite Graph Schema v7, MCP tool, CLI command, REST endpoint, and WebSocket protocol compatibility with the VS Code Architecture Cockpit and existing `.codeexplorer/` workspaces.
-- **54 Registered Language & Infrastructure Parsers**:
-  - Expanded first-class syntactic and semantic graph extraction to **54 parsers** across OOP (`ABAP`, `C#`, `Razor/Blazor/WebForms`, `XAML/Avalonia`, `C++`, `Dart`, `Groovy/Gradle`, `TypeScript/JS`, `Vue/Svelte/Astro SFC`, `Python`, `Java`, `JSF/JSP`, `Kotlin`, `Objective-C`, `PHP`, `Ruby`, `Swift`, `VB.NET`), procedural/systems (`C`, `COBOL`, `Go`, `Rust`, `Zig`, `Lua`, `Perl`, `ColdFusion`), functional (`Clojure`, `Elixir`, `Erlang`, `F#`, `Haskell`, `OCaml`, `Scala`), and infrastructure/contracts/build formats (`Terraform/HCL`, `Bicep`, `CloudFormation/SAM`, `Ansible`, `Kubernetes/Helm/Kustomize`, `Docker/Compose`, `CI/CD`, `Protobuf`, `Thrift`, `GraphQL`, `OpenAPI/AsyncAPI`, `Prisma`, `SQL`, `Nix`, `CMake`, `Make`, `Bazel`, `OPA Rego`, `Shell/PowerShell`, `Android XML`, `Markdown`), backed by pre-resolved `u16` Tree-sitter CST kind tables and verified across 912 open-source repositories.
-- **Platform-Bundled VS Code Extension VSIX Packages (Zero Runtime Binary Downloads)**:
-  - Bundled the stripped native `ce` binary (`~12 MB` compressed) directly inside 6 platform-specific VSIX packages (`win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`) and removed all runtime GitHub release downloading, lockfiles, and `.NET` global tool probing from the extension.
+  - Replaced the v1 C#/.NET indexing, query, MCP, and HTTP/WebSocket daemon engine with a ground-up native Rust workspace organized across `core` (`ce-ontology`, `ce-uast`, `ce-parser-sdk`, `ce-storage`, embedded `cypher-sql`), `parsers/*` (22 isolated pure-UAST crates), `indexing` (`ce-indexing`, `ce-semantics`), `analysis` (`ce-analysis`, `ce-gates`, `ce-blueprint`, `ce-intent`), and `apps` (`ce-server`, `ce-http-server`, `ce-cli`) with zero external runtime dependencies. The final C# v1 release (`v1.110.0`) is archived on the `legacy/v1` branch.
+  - Preserved SQLite Graph Schema v7, all 18 MCP tools, 34 CLI commands (+ aliases), 31 REST endpoints, 22 WebSocket commands, and 58 built-in Semantic Invariant Gates (`55/55` portable v1 gates + 3 new Rust gates).
+- **Platform-Bundled VS Code Extension VSIX Packages (Zero Runtime Downloads)**:
+  - Bundled the stripped native `ce` binary directly inside 6 platform-specific VSIX packages (`win32-x64`, `win32-arm64`, `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`) with automatic SQLite Online Backup fallback on Windows file locks.
+
+### Added
+- **22 Pure-UAST Parser Crates (45+ Languages & Infrastructure Formats)**:
+  - All language and manifest parsers emit typed UAST arenas in-memory with zero filesystem I/O and zero stringly-typed Tree-sitter CST matching, backed by 21 declarative `ce-semantics` framework bundles, nested SQL parsing, and config/IaC hooks across OOP, procedural, functional, SQL, and IaC/config ecosystems.
+- **Service Blueprint Migration Workflow (`ce blueprint` & `manage_service_blueprint`)**:
+  - Added 4-stage `extract -> rearchitect -> dump -> follow` architectural migration blueprints across CLI and MCP.
+- **Project Dependencies `Calls` Mode, Tolerance (`Min >= X`) & Refined Orbital Layout**:
+  - Added a `Manifest | Calls` toggle and real-time `Min >= X` call-count tolerance filter in the VS Code Project Dependencies view (with optional `+ Type References`, `Hide Isolated Projects`, and dashed `0-call` wiring highlighting in `Manifest` mode).
+  - Anchored `CliTool` entry points on Orbit 0 alongside `App`/`Ingress`, split Orbit 4 (`Databases & Storage`) and Orbit 5 (`External Services & Libraries`) into distinct default rings, and switched orbit guide badges to a compact condensed font.
+- **Live Monotonic Scan Progress Streaming**:
+  - Added monotonic percentage and phase progress telemetry (`L1`–`L5` and SQLite flush) across `ce scan`, WebSocket `SCAN_PROGRESS_EVENT`, and the VS Code progress UI.
+
+### Fixed
+- **Cross-Crate Qualified Call Resolution & Import Isolation (`symbol_resolution.rs`)**:
+  - Resolved crate- and module-qualified free-function calls without explicit `use` imports (`dep_crate::[mod::]fn()`, `crate::mod::fn()`), prioritized declared external packages over fuzzy file-stem collisions, and blocked cross-project resolution into unrelated test fixtures.
+- **Production-Pure Edge Evidence, Project Maps & Database Consolidation**:
+  - Filtered `is_test` calls out of production edge evidence and Project Map library links (preserving them for explicit `TESTS` edges and `TestSuite` projects), and prevented dev-dependencies, test SQL fixtures, and generic `.get()` calls from spawning synthetic `Database` or `Topic` nodes.
 
 ## [1.110.0] - 2026-12-07
 

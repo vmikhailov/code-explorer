@@ -66,7 +66,7 @@ Prebuilt standalone native archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux
 ## Quick Start
 
 ```bash
-# 1. Index workspace into .codeexplorer/graph.db (initializes automatically on first run)
+# 1. Index workspace into .ce/graph.db (initializes automatically on first run)
 ce scan
 
 # 2. Explore architecture, blast radius, and SQL table lineage
@@ -89,7 +89,7 @@ ce configure all
 
 ## CLI & MCP Surface
 
-CodeExplorer exposes the same 17 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
+CodeExplorer exposes the same 18 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
 
 ```json
 {
@@ -104,7 +104,7 @@ CodeExplorer exposes the same 17 tools across the terminal CLI (`ce <command> [-
 
 | CLI Command | MCP Tool | Purpose |
 | :--- | :--- | :--- |
-| `ce scan [path]` | `scan_workspace` | Initialize (if needed) and incrementally index workspace into `.codeexplorer/graph.db`. |
+| `ce scan [path]` | `scan_workspace` | Initialize (if needed) and incrementally index workspace into `.ce/graph.db`. |
 | `ce context "<task>"` | `get_task_context` | One-shot task subgraph with focal symbols, call chains, SQL table owners, active gates, and file read plan. |
 | `ce taxonomy` | `get_taxonomy` | Active graph ontology schema, node/edge specs (`--kind`), or index status (`--status`). |
 | `ce map [project]` | `get_architecture_map` | Workspace overview, zoomed C1 to C3 / tier topologies, and Mermaid or C4 export. |
@@ -120,15 +120,16 @@ CodeExplorer exposes the same 17 tools across the terminal CLI (`ce <command> [-
 | `ce lineage <table>` | `inspect_data_lineage` | SQL queries, ORM entities, functions, and services reading or writing a table. |
 | `ce test [impact\|coverage]` | `get_affected_tests` | Test Impact Analysis from diffs/symbols and static test reachability coverage. |
 | `ce gate [check\|anomalies]` | `check_semantic_gates` | Evaluate Semantic Invariant Gates (`SIG-*`), baselines, or dead-code/god-object checks. |
-| `ce query "<cypher>"` | `execute_custom_read_cypher` | Execute read-only Cypher queries or saved `.codeexplorer/queries/` templates. |
+| `ce query "<cypher>"` | `execute_custom_read_cypher` | Execute read-only Cypher queries or saved `.ce/queries/` templates. |
+| `ce blueprint <cmd>` | `manage_service_blueprint` | Extract, rearchitect, dump, and track service migration blueprints. |
 
-*Additional workspace helpers*: `ce doctor` (`--issues`, `--gaps`, `--report`, `--anonymize` for index health, parse errors, and framework/XML coverage gaps), `ce detector [list|validate|schema]` (pluggable `.codeexplorer/detectors/*.yaml` Layer-4 detectors), `ce status` (node/edge summary), `ce export` (standalone Mermaid/C4 diagrams), `ce serve` (WebSocket/HTTP server for VS Code), and `ce clear` (reset index).
+*Additional workspace helpers*: `ce doctor` (`--issues`, `--gaps`, `--report`, `--anonymize` for index health, parse errors, and framework/XML coverage gaps), `ce detector [list|validate|schema]` (pluggable `.ce/detectors/*.yaml` Layer-4 detectors), `ce status` (node/edge summary), `ce export` (standalone Mermaid/C4 diagrams), `ce serve` (WebSocket/HTTP server for VS Code), and `ce clear` (reset index).
 
 ---
 
 ## Semantic Invariant Gates
 
-Linters check syntax and style within single files. Semantic Invariant Gates (SIG) verify structural and cross-service invariants across the full graph using declarative YAML rules (`.codeexplorer/gates/*.yaml`) and a **Zero-Match Contract** (`0` rows = pass; `≥1` rows = violation with `file:line:column` coordinates).
+Linters check syntax and style within single files. Semantic Invariant Gates (SIG) verify structural and cross-service invariants across the full graph using declarative YAML rules (`.ce/gates/*.yaml`) and a **Zero-Match Contract** (`0` rows = pass; `≥1` rows = violation with `file:line:column` coordinates).
 
 ```yaml
 id: SIG-P-B-001
@@ -149,7 +150,7 @@ ratchet:
   baseline: baselines/SIG-P-B-001.json
 ```
 
-To adopt strict rules in brownfield repositories without fixing legacy violations upfront, gates support **SHA-256 ratchet baselines** (`.codeexplorer/baselines/*.json`):
+To adopt strict rules in brownfield repositories without fixing legacy violations upfront, gates support **SHA-256 ratchet baselines** (`.ce/baselines/*.json`):
 
 ```bash
 # 1. Freeze existing violations as tolerated baseline debt
@@ -175,7 +176,7 @@ The VS Code webview renders concentric service orbits, architectural tiers, upst
 
 ## Graph Ontology & Languages
 
-Every entity in `.codeexplorer/graph.db` belongs to a 5-layer schema (interactive reference at [code-explorer.app/ontology](https://code-explorer.app/ontology) and [`docs/ontology.md`](./docs/ontology.md)):
+Every entity in `.ce/graph.db` belongs to a 5-layer schema (interactive reference at [code-explorer.app/ontology](https://code-explorer.app/ontology) and [`docs/ontology.md`](./docs/ontology.md)):
 
 1. Layer 1 (Physical): `Workspace`, `Folder`, `File`, `GitSettings`.
 2. Layer 2 (Project): `Project`, `Package`, `EntryPoint`, `DEPENDS_ON`.
@@ -209,9 +210,9 @@ Pre-resolved `u16` Tree-sitter CST grammars, SQL/HCL/YAML parsers, and framework
 
 ### Pluggable YAML Detectors & Coverage Diagnostics (`ce doctor` & `ce detector`)
 
-When onboarding legacy or internal stacks, `ce doctor --gaps` audits `.codeexplorer/graph.db` and the file tree to surface unhandled file extensions, unrecognized XML dialects, unmatched framework packages, and modules missing expected endpoints or database lineage (use `--report --anonymize` for NDA-safe sharing).
+When onboarding legacy or internal stacks, `ce doctor --gaps` audits `.ce/graph.db` and the file tree to surface unhandled file extensions, unrecognized XML dialects, unmatched framework packages, and modules missing expected endpoints or database lineage (use `--report --anonymize` for NDA-safe sharing).
 
-Teams and AI agents can close Layer-4 framework gaps without recompiling `ce` by dropping declarative YAML detectors into `.codeexplorer/detectors/*.yaml` (or `~/.codeexplorer/detectors/*.yaml`):
+Teams and AI agents can close Layer-4 framework gaps without recompiling `ce` by dropping declarative YAML detectors into `.ce/detectors/*.yaml` (or `~/.ce/detectors/*.yaml`):
 
 ```yaml
 schema_version: 1
@@ -264,6 +265,6 @@ cargo build --release --manifest-path cli/Cargo.toml -p ce-cli
 ```
 
 ### Privacy & License
-All parsing, indexing, Cypher execution, gate checks, and MCP requests run locally against `.codeexplorer/graph.db` with zero telemetry. Every platform VSIX ships with the native `ce` binary bundled inside and makes zero runtime download requests.
+All parsing, indexing, Cypher execution, gate checks, and MCP requests run locally against `.ce/graph.db` with zero telemetry. Every platform VSIX ships with the native `ce` binary bundled inside and makes zero runtime download requests.
 
 Released under the [MIT License](LICENSE).
