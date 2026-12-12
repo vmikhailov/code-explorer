@@ -770,3 +770,163 @@ public class KafkaOrderService {
         "C1 architecture topology must have zero Topic nodes"
     );
 }
+
+#[test]
+fn rust_external_crate_and_cross_crate_test_imports_do_not_collide_with_unrelated_files() {
+    let ws = TempWorkspace::new("rust_import_collision");
+    ws.write(
+        "Cargo.toml",
+        r#"[workspace]
+members = ["crates/app", "crates/parser-common", "crates/engine"]
+resolver = "2"
+"#,
+    );
+    ws.write(
+        "crates/parser-common/Cargo.toml",
+        r#"[package]
+name = "parser-common"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    ws.write(
+        "crates/parser-common/src/lib.rs",
+        "pub mod json;\n",
+    );
+    ws.write(
+        "crates/parser-common/src/json.rs",
+        "pub fn parse_json(_s: &str) -> bool { true }\n",
+    );
+    ws.write(
+        "crates/engine/Cargo.toml",
+        r#"[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+"#,
+    );
+    ws.write("crates/engine/src/lib.rs", "pub fn run() {}\n");
+    ws.write(
+        "crates/engine/tests/fixtures/harness.rs",
+        "pub fn helper() -> usize { 1 }\n",
+    );
+    ws.write(
+        "crates/app/Cargo.toml",
+        r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+parser-common = { path = "../parser-common" }
+engine = { path = "../engine" }
+serde_json = "1"
+"#,
+    );
+    ws.write(
+        "crates/app/src/main.rs",
+        r#"use serde_json::json;
+use std::fs;
+
+fn main() {
+    let _ = json!({"ok": true});
+    let _ = fs::metadata(".");
+}
+"#,
+    );
+    ws.write(
+        "crates/app/src/real_ref.rs",
+        r#"use parser_common::json;
+
+pub fn check(s: &str) -> bool {
+    json::parse_json(s)
+}
+"#,
+    );
+    ws.write(
+        "crates/app/tests/e2e.rs",
+        r#"#[path = "helpers/local_harness.rs"]
+mod harness;
+use harness::local_helper;
+
+#[test]
+fn runs() {
+    assert_eq!(local_helper(), 42);
+}
+"#,
+    );
+    ws.write(
+        "crates/app/tests/helpers/local_harness.rs",
+        "pub fn local_helper() -> usize { 42 }\n",
+    );
+
+    ws.scan();
+    let store = GraphStore::open_read_only(&ws.db).expect("open graph.db");
+    let empty = BTreeMap::new();
+
+    // 1. `use serde_json::json;` must NOT link app/src/main.rs -> parser-common/src/json.rs
+    let false_json_deps: Vec<String> = store
+        .execute_cypher(
+            "MATCH (a:File)-[:DEPENDS_ON]->(b:File) WHERE a.file_path ENDS WITH 'crates/app/src/main.rs' RETURN b.file_path",
+            &empty,
+        )
+        .expect("query main.rs file deps")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        false_json_deps.is_empty(),
+        "use serde_json::json must not resolve to unrelated parser-common/src/json.rs, got: {false_json_deps:?}"
+    );
+
+    // 2. `use serde_json::json;` SHOULD resolve to Package("serde_json")
+    let pkg_deps: Vec<String> = store
+        .execute_cypher(
+            "MATCH (a:File)-[:DEPENDS_ON]->(p:Package) WHERE a.file_path ENDS WITH 'crates/app/src/main.rs' RETURN p.name",
+            &empty,
+        )
+        .expect("query main.rs pkg deps")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        pkg_deps.iter().any(|p| p == "serde_json"),
+        "use serde_json::json should resolve to Package('serde_json'), got: {pkg_deps:?}"
+    );
+
+    // 3. Real cross-crate `use parser_common::json;` MUST still resolve to parser-common/src/json.rs
+    let real_json_deps: Vec<String> = store
+        .execute_cypher(
+            "MATCH (a:File)-[:DEPENDS_ON]->(b:File) WHERE a.file_path ENDS WITH 'crates/app/src/real_ref.rs' RETURN b.file_path",
+            &empty,
+        )
+        .expect("query real_ref.rs file deps")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        real_json_deps
+            .iter()
+            .any(|p| p.ends_with("crates/parser-common/src/json.rs")),
+        "genuine use parser_common::json must resolve to parser-common/src/json.rs, got: {real_json_deps:?}"
+    );
+
+    // 4. `mod harness; use harness::local_helper;` must NOT link to another crate's tests/fixtures/harness.rs
+    let cross_test_deps: Vec<String> = store
+        .execute_cypher(
+            "MATCH (a:File)-[:DEPENDS_ON]->(b:File) WHERE a.file_path ENDS WITH 'crates/app/tests/e2e.rs' AND b.file_path CONTAINS 'crates/engine/' RETURN b.file_path",
+            &empty,
+        )
+        .expect("query e2e.rs cross-crate test deps")
+        .rows
+        .iter()
+        .map(|r| str_cell(&r[0]))
+        .collect();
+    assert!(
+        cross_test_deps.is_empty(),
+        "local mod/use harness must not resolve to another crate's test file, got: {cross_test_deps:?}"
+    );
+}

@@ -524,17 +524,19 @@ struct ResolvedEndpointRef {
     clean_lower: String,
     prefix: String,
     prefix_lower: String,
+    is_test_unit: bool,
 }
 
 fn resolve_endpoint_ref(store: &GraphStore, raw: &str) -> ResolvedEndpointRef {
     let clean_lower = strip_ui_prefix(raw).to_ascii_lowercase();
-    let prefix = resolve_unit_path_prefix(store, raw);
+    let (prefix, is_test_unit) = resolve_unit_prefix_and_test(store, raw);
     let prefix_lower = prefix.to_ascii_lowercase();
     ResolvedEndpointRef {
         raw_lower: raw.trim().to_ascii_lowercase(),
         clean_lower,
         prefix,
         prefix_lower,
+        is_test_unit,
     }
 }
 
@@ -578,7 +580,18 @@ fn build_edge_evidence(
                 break;
             }
             let before_pair = items.len();
-            collect_direct_pair_evidence(&store, src, tgt, &mut seen, &mut items, MAX_EVIDENCE_ITEMS);
+            let include_tests = edge_kind.is_some_and(|k| k.eq_ignore_ascii_case("TESTS"))
+                || src.is_test_unit
+                || tgt.is_test_unit;
+            collect_direct_pair_evidence(
+                &store,
+                src,
+                tgt,
+                include_tests,
+                &mut seen,
+                &mut items,
+                MAX_EVIDENCE_ITEMS,
+            );
             if items.len() < MAX_EVIDENCE_ITEMS {
                 collect_topic_reverse_evidence(
                     &store,
@@ -658,6 +671,7 @@ fn collect_direct_pair_evidence(
     store: &GraphStore,
     src: &ResolvedEndpointRef,
     tgt: &ResolvedEndpointRef,
+    include_tests: bool,
     seen: &mut HashSet<(String, String, String, String, i64)>,
     items: &mut Vec<Value>,
     cap: usize,
@@ -722,28 +736,40 @@ fn collect_direct_pair_evidence(
     params.insert("tn".into(), json!(&tgt.clean_lower));
     params.insert("raw_t".into(), json!(&tgt.raw_lower));
 
-    let sql = "SELECT a.id, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
-                      e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties), \
-                      coalesce(b.file_path, b.path, '') \
-               FROM edges e \
-               JOIN nodes a ON a.nid = e.from_id \
-               JOIN nodes b ON b.nid = e.to_id \
-               WHERE (lower(coalesce(a.file_path, a.path, '')) LIKE @sp \
-                      OR lower(coalesce(a.file_path, a.path, '')) LIKE @sp_bs \
-                      OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp \
-                      OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp_bs \
-                      OR lower(coalesce(a.name, '')) = @sn \
-                      OR lower(a.id) = @raw_s) \
-                 AND (lower(coalesce(b.file_path, b.path, '')) LIKE @tp \
-                      OR lower(coalesce(b.file_path, b.path, '')) LIKE @tp_bs \
-                      OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp \
-                      OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp_bs \
-                      OR lower(coalesce(b.name, '')) = @tn \
-                      OR lower(b.id) = @raw_t) \
-                 AND a.nid != b.nid \
-               ORDER BY a.file_path IS NULL ASC, a.kind DESC \
-               LIMIT 100;";
-    let rows = store.execute_sql(sql, &params).map(|r| r.rows).unwrap_or_default();
+    let test_filter_sql = if include_tests {
+        String::new()
+    } else {
+        let test_kind = NodeKind::Test.id();
+        format!(
+            " AND a.kind <> {test_kind} AND b.kind <> {test_kind} \
+              AND coalesce(CAST(json_extract(a.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true') \
+              AND coalesce(CAST(json_extract(b.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true')"
+        )
+    };
+    let sql = format!(
+        "SELECT a.id, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
+                e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties), \
+                coalesce(b.file_path, b.path, '') \
+         FROM edges e \
+         JOIN nodes a ON a.nid = e.from_id \
+         JOIN nodes b ON b.nid = e.to_id \
+         WHERE (lower(coalesce(a.file_path, a.path, '')) LIKE @sp \
+                OR lower(coalesce(a.file_path, a.path, '')) LIKE @sp_bs \
+                OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp \
+                OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp_bs \
+                OR lower(coalesce(a.name, '')) = @sn \
+                OR lower(a.id) = @raw_s) \
+           AND (lower(coalesce(b.file_path, b.path, '')) LIKE @tp \
+                OR lower(coalesce(b.file_path, b.path, '')) LIKE @tp_bs \
+                OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp \
+                OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp_bs \
+                OR lower(coalesce(b.name, '')) = @tn \
+                OR lower(b.id) = @raw_t) \
+           AND a.nid != b.nid{test_filter_sql} \
+         ORDER BY a.file_path IS NULL ASC, a.kind DESC \
+         LIMIT 100;"
+    );
+    let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
 
     for r in rows {
         if items.len() >= cap {
@@ -1554,10 +1580,10 @@ fn normalize_manifest_dir(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> String {
+fn resolve_unit_prefix_and_test(store: &GraphStore, raw_unit: &str) -> (String, bool) {
     let clean = strip_ui_prefix(raw_unit);
     if clean.is_empty() {
-        return String::new();
+        return (String::new(), false);
     }
     let mut params = BTreeMap::new();
     params.insert("q".into(), json!(clean.to_ascii_lowercase()));
@@ -1565,7 +1591,7 @@ pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> St
     let rows = store
         .execute_sql(
             &format!(
-                "SELECT coalesce(path, file_path, name, '') FROM nodes \
+                "SELECT coalesce(path, file_path, name, ''), kind, json_extract(properties, '$.is_test') FROM nodes \
                  WHERE kind IN ({wk_sql}) AND (lower(name) = @q OR lower(id) LIKE '%' || @q || '%') \
                  ORDER BY length(coalesce(path, file_path, '')) DESC LIMIT 1;"
             ),
@@ -1573,12 +1599,27 @@ pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> St
         )
         .map(|r| r.rows)
         .unwrap_or_default();
-    rows.first()
-        .and_then(|r| r.first())
+    let Some(row) = rows.first() else {
+        return (clean, false);
+    };
+    let prefix = row
+        .first()
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(normalize_manifest_dir)
-        .unwrap_or(clean)
+        .unwrap_or(clean);
+    let kind_is_test = row.get(1).and_then(Value::as_i64) == Some(i64::from(NodeKind::TestSuite.id()));
+    let prop_is_test = match row.get(2) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64() == Some(1),
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
+        _ => false,
+    };
+    (prefix, kind_is_test || prop_is_test)
+}
+
+pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> String {
+    resolve_unit_prefix_and_test(store, raw_unit).0
 }
 
 pub(crate) fn parse_props_obj(val: Option<&Value>) -> Map<String, Value> {
@@ -1865,6 +1906,99 @@ mod tests {
         assert_eq!(res["engine"], "PostgreSQL");
         assert_eq!(res["schema"], "orders_schema");
         assert_eq!(res["totalCount"], 1);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edge_evidence_excludes_test_calls_for_production_components_but_keeps_tests_edge() {
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "proj:ce-cli",
+                kind: NodeKind::Project,
+                name: "ce-cli",
+                path: Some("cli/crates/apps/ce-cli/Cargo.toml"),
+                file_path: Some("cli/crates/apps/ce-cli/Cargo.toml"),
+                properties_json: r#"{"role":"CliTool"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "proj:ce-parser-rust",
+                kind: NodeKind::Project,
+                name: "ce-parser-rust",
+                path: Some("cli/crates/parsers/rust/Cargo.toml"),
+                file_path: Some("cli/crates/parsers/rust/Cargo.toml"),
+                properties_json: r#"{"role":"Library"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 3,
+                id: "fn:test_cargo_manifest",
+                kind: NodeKind::Function,
+                name: "test_cargo_manifest",
+                path: None,
+                file_path: Some("cli/crates/apps/ce-cli/tests/cs_t2_rust.rs"),
+                properties_json: r#"{"start_line":42,"is_test":true}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 4,
+                id: "fn:parse_manifest_to_uast",
+                kind: NodeKind::Function,
+                name: "parse_manifest_to_uast",
+                path: None,
+                file_path: Some("cli/crates/parsers/rust/src/projects/cargo.rs"),
+                properties_json: r#"{"start_line":10}"#.to_owned(),
+            },
+        ];
+        let edges = vec![
+            IndexedEdgeRecord {
+                from_nid: 1,
+                to_nid: 2,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            },
+            IndexedEdgeRecord {
+                from_nid: 3,
+                to_nid: 4,
+                kind: RelationshipKind::Calls,
+                properties_json: None,
+            },
+        ];
+        let (ctx, dir) = create_test_ctx("exclude_test_calls", &nodes, &edges);
+
+        let prod_res = build_edge_evidence(
+            &ctx,
+            &["ce-cli".to_owned()],
+            &["ce-parser-rust".to_owned()],
+            Some("DEPENDS_ON"),
+        )
+        .expect("prod edge evidence");
+        let prod_items = prod_res["items"].as_array().expect("prod items");
+        assert!(
+            prod_items.iter().all(|i| i["callerSymbol"] != "test_cargo_manifest"),
+            "production component edge evidence must exclude is_test CALLS, got: {prod_res}"
+        );
+        assert!(
+            prod_items
+                .iter()
+                .any(|i| i["operation"] == "DEPENDS_ON" && i["targetSymbol"] == "ce-parser-rust"),
+            "production edge evidence must preserve project DEPENDS_ON, got: {prod_res}"
+        );
+
+        let tests_res = build_edge_evidence(
+            &ctx,
+            &["ce-cli".to_owned()],
+            &["ce-parser-rust".to_owned()],
+            Some("TESTS"),
+        )
+        .expect("tests edge evidence");
+        let tests_items = tests_res["items"].as_array().expect("tests items");
+        assert!(
+            tests_items
+                .iter()
+                .any(|i| i["callerSymbol"] == "test_cargo_manifest" && i["targetSymbol"] == "parse_manifest_to_uast"),
+            "explicit TESTS edge evidence must keep test CALLS, got: {tests_res}"
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

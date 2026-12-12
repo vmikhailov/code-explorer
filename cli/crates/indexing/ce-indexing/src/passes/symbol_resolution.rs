@@ -1574,28 +1574,57 @@ impl SymbolIndex {
             }
         }
 
-        // 3. Stem / directory-index match for language module paths (`foo::bar`, `pkg.mod`).
+        // 3. External package dependency resolution (`File -[:DEPENDS_ON]-> Package`) BEFORE
+        // fuzzy stem/tail fallback so `use serde_json::json;` resolves to external `serde_json`
+        // rather than colliding with an unrelated crate's `json.rs`.
+        if let Some(proj) = src_proj
+            && let Some(hit) = self.resolve_external_package(proj, clean)
+        {
+            return Some(hit);
+        }
+
+        // 4. Stem / directory-index match for language module paths (`foo::bar`, `pkg.mod`).
         let trimmed = clean.trim_start_matches("../");
+        let colon_root = if trimmed.contains("::") {
+            let root = trimmed.split("::").next().unwrap_or("");
+            let norm = root.to_ascii_lowercase().replace('-', "_");
+            if matches!(
+                norm.as_str(),
+                "std" | "core" | "alloc" | "proc_macro" | "test"
+            ) {
+                return None;
+            }
+            (!norm.is_empty()).then_some(norm)
+        } else {
+            None
+        };
+
+        let pick_filtered = |cands: &[NodeIdx]| -> Option<NodeIdx> {
+            let filtered = filter_import_candidates(
+                graph,
+                cands,
+                src_proj,
+                colon_root.as_deref(),
+            );
+            if filtered.is_empty() {
+                return None;
+            }
+            self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+        };
+
         if let Some(cands) = self.files_by_stem.get(trimmed)
-            && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+            && let Some(hit) = pick_filtered(cands)
         {
             return Some(hit);
         }
         if let Some(cands) = self.files_by_dir_index.get(&clean_low)
-            && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+            && let Some(hit) = pick_filtered(cands)
         {
             return Some(hit);
         }
         let tail = trimmed.rsplit(['.', '/', ':']).next().unwrap_or(trimmed);
         if let Some(cands) = self.files_by_stem.get(tail)
-            && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
-        {
-            return Some(hit);
-        }
-
-        // 4. External package dependency resolution (`File -[:DEPENDS_ON]-> Package`).
-        if let Some(proj) = src_proj
-            && let Some(hit) = self.resolve_external_package(proj, clean)
+            && let Some(hit) = pick_filtered(cands)
         {
             return Some(hit);
         }
@@ -1821,6 +1850,72 @@ fn resolve_relative_import_path(importer_path: &str, spec: &str) -> Option<Strin
     } else {
         Some(stack.join("/"))
     }
+}
+
+fn candidate_matches_colon_root(
+    graph: &WorkGraph,
+    cand: NodeIdx,
+    cand_proj: Option<NodeIdx>,
+    root_norm: &str,
+) -> bool {
+    if let Some(proj_idx) = cand_proj {
+        if graph
+            .node(proj_idx)
+            .name
+            .to_ascii_lowercase()
+            .replace('-', "_")
+            == root_norm
+        {
+            return true;
+        }
+        if let NodeData::Project(p) = graph.data(proj_idx)
+            && let Some(ref pkg) = p.package_name
+            && pkg.to_ascii_lowercase().replace('-', "_") == root_norm
+        {
+            return true;
+        }
+    }
+    // Also allow namespace directory segments (e.g. `App::Services::Order` -> `.../App/Services/...`),
+    // checking parent directory components only so the leaf filename stem itself cannot spoof a crate root.
+    if let Some(path) = graph.node(cand).path.as_deref() {
+        let norm_path = path.replace('\\', "/");
+        if let Some((dir, _)) = norm_path.rsplit_once('/') {
+            return dir
+                .split('/')
+                .any(|seg| seg.to_ascii_lowercase().replace('-', "_") == root_norm);
+        }
+    }
+    false
+}
+
+/// Filters fuzzy module/stem import candidates so external packages, `::`-qualified
+/// crate/namespace roots, and cross-project test files cannot collide with unrelated workspace files.
+fn filter_import_candidates(
+    graph: &WorkGraph,
+    candidates: &[NodeIdx],
+    src_proj: Option<NodeIdx>,
+    colon_root: Option<&str>,
+) -> Vec<NodeIdx> {
+    candidates
+        .iter()
+        .copied()
+        .filter(|&cand| {
+            let cand_proj = graph.owner_project(cand);
+            let same_proj = src_proj.is_some() && cand_proj == src_proj;
+            if !same_proj && node_is_test(graph, cand) {
+                return false;
+            }
+            if let Some(root) = colon_root {
+                if matches!(root, "crate" | "self" | "super") {
+                    return same_proj;
+                }
+                if !same_proj {
+                    return candidate_matches_colon_root(graph, cand, cand_proj, root);
+                }
+            }
+            true
+        })
+        .collect()
 }
 
 fn common_path_prefix_len(a: &str, b: &str) -> usize {

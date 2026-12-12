@@ -472,7 +472,7 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
     let (symbol_edges, type_edges, lib_res_links) = load_symbol_and_type_edges(
         &store,
         &prefix,
-        &sel.name,
+        sel,
         &projects,
         &sub_projects,
         &relevant_files,
@@ -1005,7 +1005,7 @@ fn load_types_and_functions(
 fn load_symbol_and_type_edges(
     store: &GraphStore,
     prefix: &str,
-    project_name: &str,
+    sel: &ProjectInfo,
     all_projects: &[ProjectInfo],
     sub_projects: &[PmSubProject],
     proj_files: &[String],
@@ -1211,8 +1211,13 @@ fn load_symbol_and_type_edges(
         }
     }
 
-    if !project_name.is_empty() {
-        let extra = [("projName", json!(project_name))];
+    if !sel.name.is_empty() {
+        let extra = [("projName", json!(&sel.name))];
+        let src_test_filter = if sel.is_test {
+            ""
+        } else {
+            " AND coalesce(CAST(json_extract(a.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true')"
+        };
         let sql_cross_out = format!(
             "SELECT a.id, coalesce(a.name, ''), coalesce(a.file_path, a.path, ''), coalesce(a.path, ''), \
                     json_extract(a.properties, '$.start_line'), r.kind, \
@@ -1222,7 +1227,8 @@ fn load_symbol_and_type_edges(
              JOIN nodes b ON b.nid = r.to_id \
              WHERE r.kind IN ({lifted_sql}) AND {match_a} \
                AND coalesce(json_extract(b.properties, '$.project_name'), '') <> '' \
-               AND json_extract(b.properties, '$.project_name') <> @projName \
+               AND json_extract(b.properties, '$.project_name') <> @projName{src_test_filter} \
+               AND coalesce(CAST(json_extract(b.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true') \
              LIMIT 50000;"
         );
         for cr in query_pm_sql_rows(
