@@ -242,11 +242,11 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
   {
     selector: 'edge',
     style: {
-      'width': 2,
+      'width': 1.5,
       'line-color': '#64748b',
       'target-arrow-color': '#64748b',
       'target-arrow-shape': 'triangle',
-      'arrow-scale': 2.0,
+      'arrow-scale': 1.5,
       'curve-style': 'bezier',
       'label': 'data(label)',
       'font-size': '8.5px',
@@ -321,6 +321,7 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     selector: 'edge[hasCallWeight = "true"]',
     style: {
       'width': 'data(weight)',
+      'arrow-scale': (ele: cytoscape.EdgeSingular) => Number(ele.data('arrowScale') ?? 1.2),
       'line-color': '#38bdf8',
       'target-arrow-color': '#38bdf8',
       'source-arrow-color': '#38bdf8',
@@ -338,10 +339,10 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
   {
     selector: 'edge.highlighted, edge:selected, edge.hovered',
     style: {
-      'width': 3.5,
+      'width': 2.6,
       'opacity': 1,
       'z-index': 999,
-      'arrow-scale': 2.3,
+      'arrow-scale': 1.6,
     },
   },
   {
@@ -923,8 +924,11 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     const isWiringOnly = items.every((i) => i.wiringOnly);
     const hasCallWeight = items.some((i) => i.callWeightScaled);
     const scaledWeight = hasCallWeight
-      ? Number(Math.min(5.5, Math.max(1.8, 1.5 + Math.log2(totalCount + 1) * 0.72)).toFixed(2))
-      : 2;
+      ? Number(Math.min(2.8, Math.max(1.2, 1.0 + Math.log2(totalCount + 1) * 0.24)).toFixed(2))
+      : 1.5;
+    const scaledArrow = hasCallWeight
+      ? Number(Math.max(0.95, Math.min(1.45, 2.2 / scaledWeight)).toFixed(2))
+      : 1.5;
 
     const edgeId = `edge:${pairKey}`;
     vEdges.push({
@@ -937,6 +941,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         label: edgeLabel,
         count: totalCount,
         weight: scaledWeight,
+        arrowScale: scaledArrow,
         hasCallWeight: hasCallWeight ? 'true' : 'false',
         wiringOnly: isWiringOnly ? 'true' : 'false',
         isBidirectional: isBidirectional ? 'true' : 'false',
