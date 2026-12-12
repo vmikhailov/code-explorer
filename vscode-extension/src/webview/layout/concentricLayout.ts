@@ -64,8 +64,8 @@ export const ORBIT_TITLES: Record<number, string> = {
   1: 'First Echelon (Gateway Facing Services)',
   2: 'Message Topics & Queues (Pub/Sub & RabbitMQ)',
   3: 'Second Echelon (Internal Domain Services & Workers)',
-  4: 'Databases & External Infrastructure',
-  5: 'Databases & External Infrastructure',
+  4: 'Databases & Storage',
+  5: 'External Services & Libraries',
   6: 'Databases & Storage',
 };
 
@@ -74,8 +74,8 @@ export const ORBIT_NAMES: Record<number, string> = {
   1: 'Orbit 1: First Echelon (Gateway Facing Services)',
   2: 'Orbit 2: Message Topics & Queues (Pub/Sub & RabbitMQ)',
   3: 'Orbit 3: Second Echelon (Internal Domain Services & Workers)',
-  4: 'Orbit 4: Databases & External Infrastructure',
-  5: 'Orbit 5: Databases & External Infrastructure',
+  4: 'Orbit 4: Databases & Storage',
+  5: 'Orbit 5: External Services & Libraries',
   6: 'Orbit 6: Databases & Storage',
 };
 
@@ -154,7 +154,13 @@ export function computeEchelonTiers(
 
   // 1. Applications, Ingress, and CLI entry points (Tier 0)
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
+    if (
+      n.kind === 'App' ||
+      n.kind === 'FrontendApp' ||
+      n.kind === 'Ingress' ||
+      n.kind === 'CliTool' ||
+      n.kind === 'EntryPoint'
+    ) {
       serviceTiers.set(n.id, 0);
       queue.push({ id: n.id, tier: 0 });
     }
@@ -192,7 +198,13 @@ export function computeEchelonTiers(
 
   const echelonMap = new Map<string, number>();
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
+    if (
+      n.kind === 'App' ||
+      n.kind === 'FrontendApp' ||
+      n.kind === 'Ingress' ||
+      n.kind === 'CliTool' ||
+      n.kind === 'EntryPoint'
+    ) {
       echelonMap.set(n.id, 0);
     } else if (n.kind === 'Topic' || n.kind === 'Queue' || n.kind === 'Broker' || n.kind === 'EventBus') {
       // Message Topics & Queues placed between First and Second Echelon of services
@@ -205,12 +217,26 @@ export function computeEchelonTiers(
     } else if (n.kind === 'Worker' || n.kind === 'TestSuite') {
       // Workers and TestSuites merged into Second Echelon (Orbit 3) alongside internal domain services
       echelonMap.set(n.id, 3);
-    } else if (n.kind === 'Database' || n.kind === 'ExternalService') {
+    } else if (
+      n.kind === 'Database' ||
+      n.kind === 'Table' ||
+      n.kind === 'Procedure' ||
+      n.kind === 'DataSet' ||
+      n.kind === 'Cache' ||
+      n.kind === 'Storage'
+    ) {
+      // Databases & storage: Orbit 4
       echelonMap.set(n.id, 4);
-    } else if (n.kind === 'Library' || n.kind === 'SharedLibrary') {
-      echelonMap.set(n.id, 4);
+    } else if (
+      n.kind === 'ExternalService' ||
+      n.kind === 'CloudService' ||
+      n.kind === 'Library' ||
+      n.kind === 'SharedLibrary'
+    ) {
+      // External services & libraries: Orbit 5
+      echelonMap.set(n.id, 5);
     } else {
-      echelonMap.set(n.id, 4);
+      echelonMap.set(n.id, 5);
     }
   }
 
@@ -248,7 +274,13 @@ export function computeEchelonTierReasons(
   const queue: Array<{ id: string; tier: number }> = [];
 
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
+    if (
+      n.kind === 'App' ||
+      n.kind === 'FrontendApp' ||
+      n.kind === 'Ingress' ||
+      n.kind === 'CliTool' ||
+      n.kind === 'EntryPoint'
+    ) {
       serviceTiers.set(n.id, 0);
       queue.push({ id: n.id, tier: 0 });
     }
@@ -284,7 +316,13 @@ export function computeEchelonTierReasons(
 
   const reasons = new Map<string, string>();
   for (const n of allNodes) {
-    if (n.kind === 'App' || n.kind === 'FrontendApp' || n.kind === 'Ingress' || n.kind === 'CliTool') {
+    if (
+      n.kind === 'App' ||
+      n.kind === 'FrontendApp' ||
+      n.kind === 'Ingress' ||
+      n.kind === 'CliTool' ||
+      n.kind === 'EntryPoint'
+    ) {
       reasons.set(
         n.id,
         n.kind === 'CliTool'
@@ -315,14 +353,21 @@ export function computeEchelonTierReasons(
       reasons.set(n.id, 'Background worker / consumer placed in internal domain echelon (Orbit 3)');
     } else if (n.kind === 'TestSuite') {
       reasons.set(n.id, 'Test suite placed in internal execution echelon (Orbit 3)');
-    } else if (n.kind === 'Database' || n.kind === 'Table' || n.kind === 'Procedure') {
-      reasons.set(n.id, 'Persistence data store / schema resource on outer infrastructure ring (Orbit 4)');
+    } else if (
+      n.kind === 'Database' ||
+      n.kind === 'Table' ||
+      n.kind === 'Procedure' ||
+      n.kind === 'DataSet' ||
+      n.kind === 'Cache' ||
+      n.kind === 'Storage'
+    ) {
+      reasons.set(n.id, 'Persistence data store / schema resource (Orbit 4)');
     } else if (n.kind === 'ExternalService' || n.kind === 'CloudService') {
-      reasons.set(n.id, 'External third-party or cloud infrastructure dependency (Orbit 4)');
+      reasons.set(n.id, 'External third-party or cloud service dependency (Orbit 5)');
     } else if (n.kind === 'Library' || n.kind === 'SharedLibrary') {
-      reasons.set(n.id, 'Shared code library referenced across services (Orbit 4)');
+      reasons.set(n.id, 'Shared code library referenced across services (Orbit 5)');
     } else {
-      reasons.set(n.id, `Classified as ${n.kind} in outer orbit`);
+      reasons.set(n.id, `Classified as ${n.kind} on outer orbit (Orbit 5)`);
     }
   }
 

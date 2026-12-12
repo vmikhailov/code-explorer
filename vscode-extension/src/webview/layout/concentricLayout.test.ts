@@ -27,6 +27,9 @@ test('computeEchelonTiers: invariant echelon tiers across service graph', () => 
     { id: 'suite:unit', kind: 'TestSuite' },
     { id: 'topic:events', kind: 'Topic' },
     { id: 'db:postgres', kind: 'Database' },
+    { id: 'ext:stripe', kind: 'ExternalService' },
+    { id: 'lib:common', kind: 'Library' },
+    { id: 'lib:shared', kind: 'SharedLibrary' },
   ];
 
   const edges = [
@@ -44,6 +47,9 @@ test('computeEchelonTiers: invariant echelon tiers across service graph', () => 
   assert.equal(tiers.get('worker:cron'), 3, 'Worker should be Orbit 3 (Second Echelon)');
   assert.equal(tiers.get('suite:unit'), 3, 'TestSuite should be Orbit 3 (Second Echelon)');
   assert.equal(tiers.get('db:postgres'), 4, 'Database should be Orbit 4');
+  assert.equal(tiers.get('ext:stripe'), 5, 'ExternalService should be Orbit 5');
+  assert.equal(tiers.get('lib:common'), 5, 'Library should be Orbit 5');
+  assert.equal(tiers.get('lib:shared'), 5, 'SharedLibrary should be Orbit 5');
 });
 
 test('computeEchelonTiers: when entry point (App/Ingress) exists, Orbit 1 strictly contains only direct 1-hop neighbors of entry point', () => {

@@ -96,6 +96,8 @@ test('computeEchelonTierReasons: produces human-readable explainability strings 
       { id: 'svc:Fulfillment', kind: 'Service', displayName: 'Fulfillment Service' },
       { id: 'top:orders', kind: 'Topic', displayName: 'orders.topic' },
       { id: 'db:pg', kind: 'Database', displayName: 'Postgres' },
+      { id: 'ext:stripe', kind: 'ExternalService', displayName: 'Stripe API' },
+      { id: 'lib:common', kind: 'Library', displayName: 'Common Lib' },
     ],
     [
       { source: 'app:web', target: 'svc:orders', category: 'service_call' },
@@ -108,4 +110,6 @@ test('computeEchelonTierReasons: produces human-readable explainability strings 
   assert.match(reasons.get('svc:Fulfillment') || '', /Orders Service/);
   assert.match(reasons.get('top:orders') || '', /Orbit 2/i);
   assert.match(reasons.get('db:pg') || '', /Orbit 4/i);
+  assert.match(reasons.get('ext:stripe') || '', /Orbit 5/i);
+  assert.match(reasons.get('lib:common') || '', /Orbit 5/i);
 });

@@ -16,10 +16,10 @@ export interface OrbitConfig {
 
 export const ALL_ORBIT_TIERS = [0, 1, 2, 3, 4, 5] as const;
 
-/** App, First echelon, Messaging, Second echelon, then Databases + External as one orbit. */
+/** Entry points, First echelon, Messaging, Second echelon, Databases, External services & libraries. */
 export const DEFAULT_ORBIT_CONFIG: OrbitConfig = {
   version: 1,
-  orbits: [[0], [1], [2], [3], [4, 5]],
+  orbits: [[0], [1], [2], [3], [4], [5]],
   kindTiers: {},
 };
 

@@ -2346,17 +2346,11 @@ fn build_cluster_graph_node(
         "is_library".into(),
         if is_shared_libs { "true" } else { "false" }.into(),
     );
-    props.insert(
-        "tier".into(),
-        if is_shared_libs {
-            "5"
-        } else if all_ingress {
-            "0"
-        } else {
-            "1"
-        }
-        .into(),
-    );
+    if is_shared_libs {
+        props.insert("tier".into(), "5".into());
+    } else if all_ingress {
+        props.insert("tier".into(), "0".into());
+    }
     let tier_reason = if is_shared_libs {
         "Separated Shared Libraries / Platform Hubs cluster".to_owned()
     } else {
@@ -2429,7 +2423,6 @@ fn build_sub_cluster_graph_node(
     props.insert("language".into(), parent.languages.join(", "));
     props.insert("role".into(), "SubCluster".into());
     props.insert("is_library".into(), "false".into());
-    props.insert("tier".into(), "1".into());
     props.insert(
         "tier_reason".into(),
         format!("Sub-cluster of {} ({count} units)", parent.display_name),

@@ -2636,7 +2636,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             ? 'Tier 2 (Message Topics & Queues)'
             : ech === 3
             ? 'Tier 3 (Second Echelon / Internal Domain Services & Workers)'
-            : 'Tier 4 (Databases & External Infrastructure)');
+            : ech === 4
+            ? 'Tier 4 (Databases & Storage)'
+            : 'Tier 5 (External Services & Libraries)');
         detail.tierReason = detail.tierReason || tierReasonMap.get(id);
       }
     }

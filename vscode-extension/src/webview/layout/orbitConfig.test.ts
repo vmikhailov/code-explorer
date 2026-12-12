@@ -14,31 +14,32 @@ import {
 } from './orbitConfig';
 import { computeConcentricLayout } from './concentricLayout';
 
-test('default order is App, First, Messaging, Second, DB+External as one orbit', () => {
-  assert.deepEqual(DEFAULT_ORBIT_CONFIG.orbits, [[0], [1], [2], [3], [4, 5]]);
-  assert.deepEqual(orbitOrder(DEFAULT_ORBIT_CONFIG), [0, 1, 2, 3, 4]);
-  assert.equal(orbitRepresentative(DEFAULT_ORBIT_CONFIG, 5), 4);
+test('default order is Entry points, First, Messaging, Second, Databases, External & Libraries', () => {
+  assert.deepEqual(DEFAULT_ORBIT_CONFIG.orbits, [[0], [1], [2], [3], [4], [5]]);
+  assert.deepEqual(orbitOrder(DEFAULT_ORBIT_CONFIG), [0, 1, 2, 3, 4, 5]);
+  assert.equal(orbitRepresentative(DEFAULT_ORBIT_CONFIG, 4), 4);
+  assert.equal(orbitRepresentative(DEFAULT_ORBIT_CONFIG, 5), 5);
 });
 
 test('merging adjacent orbits produces one entry and one title', () => {
   const merged = mergeOrbits(DEFAULT_ORBIT_CONFIG, 1, 3);
-  assert.deepEqual(merged.orbits, [[0], [1, 2, 3], [4, 5]]);
+  assert.deepEqual(merged.orbits, [[0], [1, 2, 3], [4], [5]]);
   assert.equal(effectiveOrbitTier(merged, 'Topic', 2), 1);
   assert.equal(orbitTitle([1, 2]).includes(' + '), true);
-  assert.equal(orbitTitle([4, 5]), 'Databases & External Infrastructure');
+  assert.equal(orbitTitle([4, 5]), 'Databases & Storage + External Services & Libraries');
 });
 
 test('split restores single orbits and merge does not mutate its input', () => {
   const merged = mergeOrbits(DEFAULT_ORBIT_CONFIG, 1, 2);
-  assert.deepEqual(DEFAULT_ORBIT_CONFIG.orbits, [[0], [1], [2], [3], [4, 5]]);
-  assert.deepEqual(splitOrbit(merged, 1).orbits, [[0], [1], [2], [3], [4, 5]]);
+  assert.deepEqual(DEFAULT_ORBIT_CONFIG.orbits, [[0], [1], [2], [3], [4], [5]]);
+  assert.deepEqual(splitOrbit(merged, 1).orbits, [[0], [1], [2], [3], [4], [5]]);
 });
 
 test('manual reordering moves a merged orbit as a unit', () => {
   const merged = mergeOrbits(DEFAULT_ORBIT_CONFIG, 1, 2);
   const moved = moveOrbit(merged, 1, 3);
-  assert.deepEqual(moved.orbits, [[0], [3], [4, 5], [1, 2]]);
-  assert.deepEqual(orbitOrder(moved), [0, 3, 4, 1]);
+  assert.deepEqual(moved.orbits, [[0], [3], [4], [1, 2], [5]]);
+  assert.deepEqual(orbitOrder(moved), [0, 3, 4, 1, 5]);
 });
 
 test('moving an entity kind overrides its tier and can be removed', () => {
@@ -74,7 +75,7 @@ test('layout places merged tiers on a single shared ring', () => {
   assert.equal(result.nodeRadii.get('svc'), result.nodeRadii.get('topic'));
   assert.deepEqual(
     result.populatedOrbits.map((o) => o.levelIndex),
-    [0, 1, 4]
+    [0, 1, 5]
   );
 });
 
