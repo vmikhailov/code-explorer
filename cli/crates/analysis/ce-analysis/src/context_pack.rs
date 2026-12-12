@@ -748,14 +748,34 @@ impl<'a> AnalysisService<'a> {
                         .position(|c| c.eq_ignore_ascii_case("target"));
                     for row in &res.rows {
                         let first_obj = row.first().and_then(|v| v.as_object());
+                        let first_props = first_obj
+                            .and_then(|o| o.get("properties"))
+                            .and_then(|v| v.as_object());
+                        let node_prop = |keys: &[&str]| -> Option<&str> {
+                            for &k in keys {
+                                if let Some(s) = first_obj
+                                    .and_then(|o| o.get(k))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    return Some(s);
+                                }
+                                if let Some(s) = first_props
+                                    .and_then(|p| p.get(k))
+                                    .and_then(|v| v.as_str())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    return Some(s);
+                                }
+                            }
+                            None
+                        };
                         let file = file_idx
                             .and_then(|i| row.get(i))
                             .map(|v| normalize_slashes(val_str(v)).into_owned())
                             .filter(|s| !s.is_empty())
                             .or_else(|| {
-                                first_obj
-                                    .and_then(|o| o.get("file_path").or_else(|| o.get("path")))
-                                    .and_then(|v| v.as_str())
+                                node_prop(&["file_path", "path"])
                                     .map(|s| normalize_slashes(s).into_owned())
                             })
                             .or_else(|| {
@@ -767,24 +787,14 @@ impl<'a> AnalysisService<'a> {
                             .and_then(|i| row.get(i))
                             .map(|v| val_str(v).to_owned())
                             .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                first_obj
-                                    .and_then(|o| o.get("name").or_else(|| o.get("id")))
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_owned)
-                            })
+                            .or_else(|| node_prop(&["name", "id"]).map(str::to_owned))
                             .or_else(|| row.get(2).map(|v| val_str(v).to_owned()))
                             .unwrap_or_default();
                         let target = tgt_idx
                             .and_then(|i| row.get(i))
                             .map(|v| val_str(v).to_owned())
                             .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                first_obj
-                                    .and_then(|o| o.get("id"))
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_owned)
-                            })
+                            .or_else(|| node_prop(&["id"]).map(str::to_owned))
                             .or_else(|| row.get(3).map(|v| val_str(v).to_owned()))
                             .unwrap_or_default();
                         let key = format!("{file}|{sym}|{target}");

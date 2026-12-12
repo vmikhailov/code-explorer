@@ -573,21 +573,24 @@ pub fn check_structural_anomalies(
     project_name: Option<&str>,
     limit: usize,
 ) -> CallToolResult {
-    let Some(proj) = project_name.filter(|s| !s.trim().is_empty()) else {
-        return CallToolResult::error(
-            "Parameter 'projectName' is required when 'anomalies' is specified.",
-        );
-    };
+    let proj_opt = project_name.map(str::trim).filter(|s| !s.is_empty());
     let mut params = BTreeMap::new();
-    params.insert("proj".to_owned(), Value::String(proj.to_ascii_lowercase()));
+    let proj_where = if let Some(proj) = proj_opt {
+        params.insert("proj".to_owned(), Value::String(proj.to_ascii_lowercase()));
+        "toLower(p.name) CONTAINS $proj AND "
+    } else {
+        ""
+    };
     let mut out = Map::new();
-    out.insert("project".into(), Value::String(proj.to_owned()));
+    if let Some(proj) = proj_opt {
+        out.insert("project".into(), Value::String(proj.to_owned()));
+    }
     out.insert("mode".into(), Value::String(mode.to_owned()));
 
     if matches!(mode, "all" | "god_objects") {
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(n) \
-             WHERE toLower(p.name) CONTAINS $proj AND (n:Type OR n:Function) \
+             WHERE {proj_where}(n:Type OR n:Function) \
                AND NOT coalesce(n.is_test, false) \
                AND (coalesce(n.end_line, 0) - coalesce(n.start_line, 0)) >= 300 \
              RETURN labels(n) AS kind, coalesce(n.file_path, file.file_path) AS file, \
@@ -603,8 +606,7 @@ pub fn check_structural_anomalies(
     if matches!(mode, "all" | "empty_catches") {
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(fn:Function)-[:DECLARES|CONTAINS*1..6]->(s:Scope) \
-             WHERE toLower(p.name) CONTAINS $proj \
-               AND s.scope_kind = 'catch' AND coalesce(s.is_empty, false) = true \
+             WHERE {proj_where}s.scope_kind = 'catch' AND coalesce(s.is_empty, false) = true \
                AND NOT coalesce(s.is_test, false) \
              RETURN coalesce(s.file_path, file.file_path) AS file, \
                     coalesce(s.start_line, s.line) AS line, s.name AS symbol LIMIT {limit}"
@@ -617,8 +619,7 @@ pub fn check_structural_anomalies(
     if matches!(mode, "all" | "dead_code") {
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(f:Function) \
-             WHERE toLower(p.name) CONTAINS $proj \
-               AND NOT coalesce(f.is_test, false) \
+             WHERE {proj_where}NOT coalesce(f.is_test, false) \
                AND NOT ()-[:CALLS]->(f) \
              RETURN coalesce(f.file_path, file.file_path) AS file, \
                     f.start_line AS line, f.name AS symbol LIMIT {limit}"

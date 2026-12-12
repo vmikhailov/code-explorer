@@ -3853,10 +3853,14 @@ fn is_valid_schema_id(s: &str) -> bool {
         return false;
     }
     let low = trimmed.to_ascii_lowercase();
-    if matches!(
-        low.as_str(),
-        "schema" | "schemaname" | "defaultschemaname" | "schema_name"
-    ) {
+    let is_camel_schema_ident =
+        !trimmed.contains('_') && !trimmed.contains('-') && trimmed.ends_with("Schema");
+    if is_camel_schema_ident
+        || matches!(
+            low.as_str(),
+            "schema" | "schemaname" | "defaultschemaname" | "schema_name"
+        )
+    {
         return false;
     }
     if matches!(

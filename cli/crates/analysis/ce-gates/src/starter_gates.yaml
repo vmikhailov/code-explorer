@@ -244,11 +244,11 @@ remediation: >
   Mount the route router using app.use('/api/<resource>', router) or prepend the canonical
   resource path to the route declaration.
 target: "{e.id}"
-message: "Unmounted parameter root route detected: {e.http_method} {e.route}"
+message: "Unmounted parameter root route detected: {e.http_method} {route}"
 query: |
   MATCH (e:Endpoint)
   WHERE coalesce(e.route_template, e.route, '') IN ['/:id', '/:uuid', '/:key']
-  RETURN e
+  RETURN e, coalesce(e.route, e.route_template, '') AS route
 ratchet:
   enabled: true
   baseline: baselines/SIG-M-B-001.json
@@ -751,14 +751,14 @@ description: >
 remediation: >
   Update the HTTP call to a valid endpoint or register the missing endpoint handler in the target
   service.
-target: "{es.target}"
-message: "Internal HTTP call to non-existent endpoint {es.target}"
+target: "{es_target}"
+message: "Internal HTTP call to non-existent endpoint {es_target}"
 query: |
   MATCH (es:ExternalService)-[:CALLED_BY]->(caller:Function), (target:Project)
   WHERE coalesce(es.is_internal, false) = true
     AND (target.name = es.name OR target.name = es.domain)
     AND NOT EXISTS((es)-[:CALLS_ENDPOINT]->(:Endpoint))
-  RETURN caller, es
+  RETURN caller, es, coalesce(es.target, es.url, es.path, es.name) AS es_target
 ratchet:
   enabled: true
   baseline: baselines/SIG-A-C-001.json
