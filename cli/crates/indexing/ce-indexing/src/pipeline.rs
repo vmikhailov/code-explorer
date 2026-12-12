@@ -141,6 +141,7 @@ pub fn execute_pipeline(
             ),
         );
         all_registry_entries.extend(l2.manifest_registry_entries);
+        scratch.unresolved_refs.extend(l2.manifest_unresolved_refs);
 
         // Emit canonical Layer 2 `Project -[:CONTAINS]-> File` edges for every owned file.
         for df in &discovery.files {

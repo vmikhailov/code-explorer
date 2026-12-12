@@ -320,7 +320,9 @@ fn collect_cargo_deps(
             }
         }
 
-        if let Some(path_str) = dep_val.get("path").and_then(|v| v.as_str()) {
+        if scope != DependencyScope::Dev
+            && let Some(path_str) = dep_val.get("path").and_then(|v| v.as_str())
+        {
             let target = arena.intern_str(path_str);
             let alias = arena.intern_str(dep_name);
             proj_refs.push(arena.alloc(

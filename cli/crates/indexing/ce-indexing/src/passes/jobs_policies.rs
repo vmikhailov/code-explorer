@@ -397,6 +397,7 @@ impl GraphPass for JobsPoliciesPass {
                 apply_policy_to_endpoint(ctx.graph, ep_idx, is_anon, &roles);
             }
         }
+        link_policies_to_enforcing_guards(ctx.graph, &mut stats);
 
         // 2. Connect projects to owned `CloudService` / `Container` / `CloudResource` hosting nodes.
         for cidx in ctx.graph.collect_kind(NodeKind::CloudService) {
@@ -431,6 +432,58 @@ impl GraphPass for JobsPoliciesPass {
         }
 
         stats
+    }
+}
+
+fn link_policies_to_enforcing_guards(graph: &mut crate::graph::WorkGraph, stats: &mut PassStats) {
+    let mut types_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+    for tidx in graph.collect_kind(NodeKind::Type) {
+        let low = graph.node(tidx).name.trim().to_ascii_lowercase();
+        if !low.is_empty() {
+            types_by_name.entry(low).or_default().push(tidx);
+        }
+    }
+    let mut fns_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+    for fidx in graph.collect_kind(NodeKind::Function) {
+        let low = graph.node(fidx).name.trim().to_ascii_lowercase();
+        if !low.is_empty() {
+            fns_by_name.entry(low).or_default().push(fidx);
+        }
+    }
+
+    let mut edges_to_add: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    for pidx in graph.collect_kind(NodeKind::Policy) {
+        let pname = graph.node(pidx).name.trim().to_ascii_lowercase();
+        if pname.is_empty() || is_anonymous_policy_name(&pname) || pname == "authorize" {
+            continue;
+        }
+        if let Some(type_indices) = types_by_name.get(&pname) {
+            for &tidx in type_indices {
+                for e in graph.out_edges(tidx) {
+                    if matches!(
+                        e.kind,
+                        RelationshipKind::HasMethod
+                            | RelationshipKind::Declares
+                            | RelationshipKind::Contains
+                    ) && graph.node(e.to).kind() == NodeKind::Function
+                    {
+                        edges_to_add.push((pidx, e.to));
+                    }
+                }
+            }
+        } else if let Some(fn_indices) = fns_by_name.get(&pname) {
+            for &fidx in fn_indices {
+                edges_to_add.push((pidx, fidx));
+            }
+        }
+    }
+    for (pidx, fidx) in edges_to_add {
+        if graph
+            .add_edge(pidx, fidx, RelationshipKind::EnforcedBy, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
     }
 }
 

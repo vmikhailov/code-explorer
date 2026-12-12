@@ -155,8 +155,26 @@ pub fn discover_workspace(
 
     // Map non-default ecosystem ignore_dirs -> manifest filename patterns that own them so we prune
     // matching project-local directories during `WalkBuilder::filter_entry` without descending.
+    // Also record manifest patterns for ecosystems where `bin/` is a source directory (e.g. Rust
+    // `Cargo.toml`, Node `package.json`, Ruby `Gemfile`) vs build-output `bin/` (e.g. `.csproj`).
     let mut scoped_rules: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    let mut bin_source_manifests: Vec<&'static str> = Vec::new();
+    let mut bin_ignore_manifests: Vec<&'static str> = Vec::new();
     for pp in parsers.all_project_parsers() {
+        let ignores_bin = pp
+            .ignore_dirs()
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case("bin"));
+        let target_list = if ignores_bin {
+            &mut bin_ignore_manifests
+        } else {
+            &mut bin_source_manifests
+        };
+        for &pat in pp.manifest_patterns() {
+            if !target_list.contains(&pat) {
+                target_list.push(pat);
+            }
+        }
         for &ig in pp.ignore_dirs() {
             if crate::options::DEFAULT_IGNORE_DIRS
                 .iter()
@@ -185,6 +203,8 @@ pub fn discover_workspace(
     let libman_excluded_dirs: std::sync::Arc<Mutex<BTreeSet<PathBuf>>> =
         std::sync::Arc::new(Mutex::new(initial_libman_dirs));
     let scoped_rules = std::sync::Arc::new(scoped_rules);
+    let bin_source_manifests = std::sync::Arc::new(bin_source_manifests);
+    let bin_ignore_manifests = std::sync::Arc::new(bin_ignore_manifests);
 
     let extra_ignores = options.extra_ignore_dirs.clone();
     let exclude_patterns = std::sync::Arc::new(settings_excludes);
@@ -196,6 +216,8 @@ pub fn discover_workspace(
     let parent_cache_for_filter = std::sync::Arc::clone(&parent_entries_cache);
     let libman_for_filter = std::sync::Arc::clone(&libman_excluded_dirs);
     let scoped_rules_for_filter = std::sync::Arc::clone(&scoped_rules);
+    let bin_source_for_filter = std::sync::Arc::clone(&bin_source_manifests);
+    let bin_ignore_for_filter = std::sync::Arc::clone(&bin_ignore_manifests);
     builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
@@ -223,7 +245,26 @@ pub fn discover_workspace(
             .iter()
             .any(|d| d.eq_ignore_ascii_case(name))
         {
-            return false;
+            let keep_source_bin = name.eq_ignore_ascii_case("bin")
+                && entry.path().parent().is_some_and(|parent| {
+                    let check_dir = |dir: &Path| {
+                        dir_contains_any_manifest(dir, &bin_source_for_filter, &parent_cache_for_filter)
+                            && !dir_contains_any_manifest(
+                                dir,
+                                &bin_ignore_for_filter,
+                                &parent_cache_for_filter,
+                            )
+                    };
+                    check_dir(parent)
+                        || (parent
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| s.eq_ignore_ascii_case("src"))
+                            && parent.parent().is_some_and(check_dir))
+                });
+            if !keep_source_bin {
+                return false;
+            }
         }
         if extra_ignores.iter().any(|d| d.eq_ignore_ascii_case(name)) {
             return false;

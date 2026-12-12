@@ -450,6 +450,20 @@ impl<'a> Extractor<'a> {
                     && let Some(val) = self.eval_string_literal(*rhs)
                 {
                     self.record_const_binding(&lhs_text, &val, parent == FILE_LOCAL, false);
+                } else if parent == FILE_LOCAL
+                    && let Some(export_name) = lhs_text
+                        .strip_prefix("exports.")
+                        .or_else(|| lhs_text.strip_prefix("module.exports."))
+                    && !export_name.is_empty()
+                    && !export_name.contains('.')
+                    && let Some(rhs_node) = self.arena.get(*rhs)
+                    && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
+                        &rhs_node.payload
+                {
+                    let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
+                    if !target_ident.is_empty() && target_ident != export_name {
+                        self.record_const_binding(export_name, target_ident, true, true);
+                    }
                 }
                 self.visit_expr(*lhs, parent, enclosing_is_test, depth + 1);
                 self.visit_expr(*rhs, parent, enclosing_is_test, depth + 1);
@@ -655,7 +669,8 @@ impl<'a> Extractor<'a> {
         {
             tp.implements = base_names.clone();
         }
-        if is_db_context || !base_names.is_empty() {
+        let bean_names = self.collect_named_bean_aliases(annotations);
+        if is_db_context || !base_names.is_empty() || !bean_names.is_empty() {
             self.out.type_hints.push((
                 type_local,
                 TypeScratchHints {
@@ -663,6 +678,7 @@ impl<'a> Extractor<'a> {
                     framework: None,
                     selector: None,
                     base_types: base_names,
+                    bean_names,
                 },
             ));
         }
@@ -1500,6 +1516,20 @@ impl<'a> Extractor<'a> {
                     && let Some(val) = self.eval_string_literal(*rhs)
                 {
                     self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
+                } else if enclosing == FILE_LOCAL
+                    && let Some(export_name) = lhs_text
+                        .strip_prefix("exports.")
+                        .or_else(|| lhs_text.strip_prefix("module.exports."))
+                    && !export_name.is_empty()
+                    && !export_name.contains('.')
+                    && let Some(rhs_node) = self.arena.get(*rhs)
+                    && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
+                        &rhs_node.payload
+                {
+                    let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
+                    if !target_ident.is_empty() && target_ident != export_name {
+                        self.record_const_binding(export_name, target_ident, true, true);
+                    }
                 }
                 self.visit_expr(*lhs, enclosing, enclosing_is_test, depth + 1);
                 self.visit_expr(*rhs, enclosing, enclosing_is_test, depth + 1);
@@ -2123,6 +2153,37 @@ impl<'a> Extractor<'a> {
                 let s = self.arena.slice_trimmed(*name, self.source);
                 if !s.is_empty() {
                     out.push(s.to_owned());
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_named_bean_aliases(&self, range: NodeRange) -> Vec<String> {
+        let mut out = Vec::new();
+        for &aid in self.arena.children_of(range) {
+            if let Some(an) = self.arena.get(aid)
+                && let NodePayload::Annotation { name, arguments } = &an.payload
+            {
+                let raw = self.arena.slice_trimmed(*name, self.source);
+                let short = raw.rsplit(['.', ':']).next().unwrap_or(raw).trim();
+                if matches!(short, "Name" | "Named" | "ManagedBean") {
+                    for &arg_id in self.arena.children_of(*arguments) {
+                        let inner_id = match self.arena.get(arg_id).map(|n| &n.payload) {
+                            Some(NodePayload::Argument { expression: Some(inner), .. })
+                            | Some(NodePayload::KeyValueExpression { value: Some(inner), .. }) => {
+                                *inner
+                            }
+                            _ => arg_id,
+                        };
+                        if let Some(val) = self.eval_string_literal(inner_id) {
+                            let clean = val.trim();
+                            if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                                out.push(clean.to_owned());
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -2977,6 +3038,13 @@ impl<'a> Extractor<'a> {
                 {
                     let placeholder = format!("{{{lookup_key}}}");
                     self.record_const_binding(alias, &placeholder, to_global, is_exported);
+                } else if alias != prop
+                    && !prop.is_empty()
+                    && !alias.is_empty()
+                    && prop.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                    && alias.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                {
+                    self.record_const_binding(alias, prop, to_global, false);
                 }
             }
         }

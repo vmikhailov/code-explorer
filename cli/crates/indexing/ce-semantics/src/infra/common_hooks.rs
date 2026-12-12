@@ -206,6 +206,68 @@ pub fn apply_graphql_uast_semantics<'a>(
                     );
                 }
             }
+        } else if let NodePayload::FunctionDeclaration {
+            name,
+            annotations,
+            body: Some(body_id),
+            ..
+        } = &node.payload
+            && let Some(op_verb) = first_ann_arg(arena, *annotations, src, "graphql:operation")
+        {
+            let op_name = arena.slice_trimmed(*name, src);
+            if !op_name.is_empty() && !op_name.starts_with("anonymous_") {
+                let suffix = match op_verb.to_ascii_uppercase().as_str() {
+                    "MUTATION" => "Mutation",
+                    "SUBSCRIPTION" => "Subscription",
+                    _ => "Query",
+                };
+                let hook_name = format!("use{op_name}{suffix}");
+                let hook_id = ids::function_id(ctx.file_path, &hook_name);
+                let (sl, el) = node.span.line_range_1based();
+                if seen_nodes.insert(hook_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&hook_id, NodeKind::Function, &hook_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("graphql")
+                            .with_symbol(&hook_name)
+                            .with_prop("is_exported", json!(true))
+                            .with_line_range(sl, el),
+                    );
+                }
+                let file_id = ctx.file_id();
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &file_id,
+                    &hook_id,
+                    RelationshipKind::Contains,
+                );
+                arena.walk_preorder_pruning(*body_id, |cid| {
+                    if let Some(cn) = arena.get(cid)
+                        && let NodePayload::CallExpression {
+                            receiver, method, ..
+                        } = &cn.payload
+                    {
+                        let recv = arena.slice_trimmed(*receiver, src);
+                        let field = arena.slice_trimmed(*method, src);
+                        if matches!(recv, "Query" | "Mutation" | "Subscription")
+                            && !field.is_empty()
+                        {
+                            let resolver_target = format!("{field}.resolve");
+                            out.parsed.add_unresolved(
+                                crate::UnresolvedRef::new(
+                                    &hook_id,
+                                    resolver_target,
+                                    RelationshipKind::Calls,
+                                )
+                                .with_line(sl),
+                            );
+                        }
+                    }
+                    true
+                });
+            }
         }
         true
     });

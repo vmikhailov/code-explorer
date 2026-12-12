@@ -1700,8 +1700,7 @@ fn build_project_map_result(
         source_files = files.iter().filter(|f| !f.is_test).cloned().collect();
     }
 
-    let is_pure_orch =
-        sel.is_build_orchestrator && !sub_projects.is_empty() && source_files.is_empty();
+    let is_pure_orch = !sub_projects.is_empty() && source_files.is_empty();
     if !is_pure_orch && (!types.is_empty() || !functions.is_empty())
         && let Some(class_res) = try_build_class_map(
             sel,
@@ -1749,8 +1748,7 @@ fn build_folder_or_file_project_map(
         proj_root.clear();
     }
 
-    let is_pure_orch =
-        sel.is_build_orchestrator && !sub_projects.is_empty() && source_files.is_empty();
+    let is_pure_orch = !sub_projects.is_empty() && source_files.is_empty();
 
     struct ModBucket {
         id: String,

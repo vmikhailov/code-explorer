@@ -53,6 +53,7 @@ pub struct UastScopeResult {
     pub scopes: Vec<ExtractedScope>,
     pub metrics: FunctionScopeMetrics,
     total_awaits: u32,
+    local_linear_vars: Vec<String>,
 }
 
 /// Language-specific method-name sets supplied by callers so `ce-uast` remains 100%
@@ -60,6 +61,8 @@ pub struct UastScopeResult {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScopeAnalysisProfile<'a> {
     pub linear_scan_methods: &'a [&'a str],
+    pub conditional_linear_scan_methods: &'a [&'a str],
+    pub linear_collection_types: &'a [&'a str],
     pub functional_loop_methods: &'a [&'a str],
     pub predicate_linear_scan_methods: &'a [&'a str],
     pub bounded_source_suffixes: &'a [&'a str],
@@ -70,6 +73,8 @@ pub struct ScopeAnalysisProfile<'a> {
 impl<'a> ScopeAnalysisProfile<'a> {
     pub const EMPTY: Self = Self {
         linear_scan_methods: &[],
+        conditional_linear_scan_methods: &[],
+        linear_collection_types: &[],
         functional_loop_methods: &[],
         predicate_linear_scan_methods: &[],
         bounded_source_suffixes: &[],
@@ -108,6 +113,7 @@ pub fn analyze_function_body_scopes_with_profile(
             ..Default::default()
         },
         total_awaits: 0,
+        local_linear_vars: Vec::new(),
     };
     walk_scope_node(arena, body_id, source, profile, 0, 0, 0, None, false, true, &mut out);
     out
@@ -143,7 +149,22 @@ fn walk_scope_node(
     }
 
     match &node.payload {
-        NodePayload::VariableDeclaration { modifiers, .. } => {
+        NodePayload::VariableDeclaration {
+            name,
+            modifiers,
+            type_ref,
+            initializer,
+            ..
+        } => {
+            record_local_linear_var(
+                arena,
+                name.as_trimmed(source),
+                *type_ref,
+                *initializer,
+                source,
+                profile,
+                out,
+            );
             let next_const = in_const_decl || modifiers.contains(SyntaxModifiers::CONST);
             let mut kids = Vec::new();
             arena.visit_direct_children(node_id, |c| kids.push(c));
@@ -569,7 +590,9 @@ fn walk_scope_node(
                     .iter()
                     .any(|s| recv_trimmed.ends_with(s))
                 && (profile.predicate_linear_scan_methods.contains(&m)
-                    || profile.linear_scan_methods.contains(&m));
+                    || profile.linear_scan_methods.contains(&m)
+                    || (profile.conditional_linear_scan_methods.contains(&m)
+                        && is_local_linear_receiver(recv_trimmed, &out.local_linear_vars)));
             if is_disguised_linear_scan {
                 if let Some(sc_idx) = current_scope {
                     out.scopes[sc_idx].linear_scan_count =
@@ -646,6 +669,45 @@ fn walk_scope_node(
             out,
         );
     }
+}
+
+fn record_local_linear_var(
+    arena: &UastArena,
+    var_name: &str,
+    type_ref: Option<NodeId>,
+    initializer: Option<NodeId>,
+    source: &str,
+    profile: ScopeAnalysisProfile<'_>,
+    out: &mut UastScopeResult,
+) {
+    if var_name.is_empty() || profile.linear_collection_types.is_empty() {
+        return;
+    }
+    let matches_linear = |nid: NodeId| -> bool {
+        let Some(node) = arena.get(nid) else {
+            return false;
+        };
+        let raw = node.span.slice().as_str(source);
+        raw.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| !tok.is_empty() && profile.linear_collection_types.contains(&tok))
+    };
+    if (type_ref.is_some_and(matches_linear) || initializer.is_some_and(matches_linear))
+        && !out.local_linear_vars.iter().any(|v| v == var_name)
+    {
+        out.local_linear_vars.push(var_name.to_owned());
+    }
+}
+
+fn is_local_linear_receiver(recv: &str, local_linear_vars: &[String]) -> bool {
+    if local_linear_vars.is_empty() || recv.is_empty() {
+        return false;
+    }
+    let leaf = recv
+        .rsplit(['.', '?'])
+        .next()
+        .unwrap_or(recv)
+        .trim();
+    local_linear_vars.iter().any(|v| v == leaf)
 }
 
 fn count_string_literals(arena: &UastArena, node_id: NodeId) -> u32 {

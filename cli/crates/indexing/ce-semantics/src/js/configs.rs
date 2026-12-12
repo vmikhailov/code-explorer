@@ -7,7 +7,7 @@ use ce_uast::{CollectionSyntaxKind, NodeId, NodePayload, UastArena};
 use rustc_hash::FxHashSet;
 use serde_json::json;
 
-use crate::{ExtractedEdge, ExtractedNode, ParsedFile, ids};
+use crate::{ExtractedEdge, ExtractedNode, ParsedFile, UnresolvedRef, ids};
 
 /// Extracts JS/TS manifest & platform config semantics (`wrangler.*` bindings/crons,
 /// `package.json` `scripts`/`bin`/`main` `EntryPoint` nodes) purely over a [`UastArena`].
@@ -585,6 +585,7 @@ fn extract_package_json_uast(
         };
         let ep_id = ids::entrypoint_id(proj_key, entry_kind, &sname);
         if seen_ids.insert(ep_id.clone()) {
+            let script_target = extract_script_file_target(&cmd);
             pf.add_node(
                 ExtractedNode::new(&ep_id, NodeKind::EntryPoint, &sname)
                     .with_path(file_path)
@@ -601,6 +602,20 @@ fn extract_package_json_uast(
                 &ep_id,
                 RelationshipKind::HasEntrypoint,
             ));
+            if let Some(script_path) = script_target {
+                let rel_spec = if script_path.starts_with("./")
+                    || script_path.starts_with("../")
+                    || script_path.starts_with('/')
+                {
+                    script_path
+                } else {
+                    format!("./{script_path}")
+                };
+                pf.add_unresolved(
+                    UnresolvedRef::new(&ep_id, rel_spec, RelationshipKind::DependsOn)
+                        .with_line(line_no),
+                );
+            }
         }
     }
 
@@ -612,6 +627,7 @@ fn extract_package_json_uast(
             .unwrap_or(short_pkg);
         let ep_id = ids::entrypoint_id(proj_key, "cli-bin", bin_name);
         if seen_ids.insert(ep_id.clone()) {
+            let clean_target = target.trim().replace('\\', "/");
             pf.add_node(
                 ExtractedNode::new(&ep_id, NodeKind::EntryPoint, bin_name)
                     .with_path(file_path)
@@ -627,6 +643,12 @@ fn extract_package_json_uast(
                 &ep_id,
                 RelationshipKind::HasEntrypoint,
             ));
+            if !clean_target.is_empty() {
+                pf.add_unresolved(
+                    UnresolvedRef::new(&ep_id, clean_target, RelationshipKind::DependsOn)
+                        .with_line(line_no),
+                );
+            }
         }
     }
 
@@ -656,9 +678,29 @@ fn extract_package_json_uast(
                     &ep_id,
                     RelationshipKind::HasEntrypoint,
                 ));
+                pf.add_unresolved(
+                    UnresolvedRef::new(&ep_id, clean_trimmed, RelationshipKind::DependsOn)
+                        .with_line(line_no),
+                );
             }
         }
     }
+}
+
+fn extract_script_file_target(cmd: &str) -> Option<String> {
+    for raw_tok in cmd.split_whitespace() {
+        let tok = raw_tok
+            .trim_matches(|c| matches!(c, '"' | '\'' | ';' | '&' | '|'))
+            .replace('\\', "/");
+        let low = tok.to_ascii_lowercase();
+        if matches!(
+            low.rsplit_once('.').map(|(_, ext)| ext),
+            Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts")
+        ) {
+            return Some(tok.trim_start_matches("./").to_owned());
+        }
+    }
+    None
 }
 
 fn find_root_json_object(arena: &UastArena, root: NodeId) -> Option<NodeId> {

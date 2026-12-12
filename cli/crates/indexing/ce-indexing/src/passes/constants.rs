@@ -269,6 +269,8 @@ impl GraphPass for ConstantsPass {
 
 struct ConstLookup {
     local: FxHashMap<(NodeIdx, String), String>,
+    file_dirs: FxHashMap<NodeIdx, String>,
+    dir_local: FxHashMap<(String, String), Option<String>>,
     global: FxHashMap<String, Option<String>>,
     config_full: FxHashMap<String, String>,
     config_tail: FxHashMap<String, Option<String>>,
@@ -276,7 +278,10 @@ struct ConstLookup {
 
 impl ConstLookup {
     fn is_empty(&self) -> bool {
-        self.local.is_empty() && self.global.is_empty() && self.config_full.is_empty()
+        self.local.is_empty()
+            && self.dir_local.is_empty()
+            && self.global.is_empty()
+            && self.config_full.is_empty()
     }
 
     fn record_global(global: &mut FxHashMap<String, Option<String>>, key: &str, val: &str) {
@@ -504,14 +509,35 @@ impl ConstLookup {
             }
         }
 
+        let mut file_dirs: FxHashMap<NodeIdx, String> = FxHashMap::default();
+        for fidx in ctx.graph.collect_kind(NodeKind::File) {
+            if let Some(p) = ctx
+                .graph
+                .node(fidx)
+                .path
+                .as_deref()
+                .or(ctx.graph.node(fidx).file_path.as_deref())
+            {
+                let dir = p
+                    .replace('\\', "/")
+                    .rsplit_once('/')
+                    .map(|(d, _)| d.to_ascii_lowercase())
+                    .unwrap_or_default();
+                file_dirs.insert(fidx, dir);
+            }
+        }
+
         let mut lookup = Self {
             local,
+            file_dirs,
+            dir_local: FxHashMap::default(),
             global,
             config_full,
             config_tail,
         };
 
-        // Multi-hop fixed-point folding across local constants, exported constants, and config keys.
+        // Multi-hop fixed-point folding across local constants, same-directory package constants,
+        // exported constants, and config keys.
         for _ in 0..6 {
             let mut changed = false;
 
@@ -527,6 +553,27 @@ impl ConstLookup {
                 .collect();
             for (k, v) in local_updates {
                 lookup.local.insert(k, v);
+                changed = true;
+            }
+
+            let mut next_dir_local: FxHashMap<(String, String), Option<String>> =
+                FxHashMap::default();
+            for ((fidx, name), val) in &lookup.local {
+                if let Some(dir) = lookup.file_dirs.get(fidx) {
+                    let key = (dir.clone(), name.clone());
+                    match next_dir_local.get_mut(&key) {
+                        None => {
+                            next_dir_local.insert(key, Some(val.clone()));
+                        }
+                        Some(slot) if slot.as_deref() != Some(val.as_str()) => {
+                            *slot = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if next_dir_local != lookup.dir_local {
+                lookup.dir_local = next_dir_local;
                 changed = true;
             }
 
@@ -665,6 +712,12 @@ impl ConstLookup {
             {
                 return Some(v.clone());
             }
+            if let Some(f) = owner_file
+                && let Some(dir) = self.file_dirs.get(&f)
+                && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), cur.to_owned()))
+            {
+                return Some(v.clone());
+            }
             if let Some(Some(v)) = self.global.get(cur) {
                 return Some(v.clone());
             }
@@ -675,6 +728,12 @@ impl ConstLookup {
         }
         if let Some(f) = owner_file
             && let Some(v) = self.local.get(&(f, ident.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        if let Some(f) = owner_file
+            && let Some(dir) = self.file_dirs.get(&f)
+            && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), ident.to_owned()))
         {
             return Some(v.clone());
         }
@@ -1055,8 +1114,41 @@ fn ingest_object_preview(
             ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, val, true);
             added = true;
         } else {
-            while i < bytes.len() && bytes[i] != b',' && bytes[i] != b'}' {
+            let v_start = i;
+            let mut in_quote: Option<u8> = None;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if let Some(q) = in_quote {
+                    if b == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if b == q {
+                        in_quote = None;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if matches!(b, b'"' | b'\'' | b'`') {
+                    in_quote = Some(b);
+                    i += 1;
+                    continue;
+                }
+                if b == b',' || b == b'}' {
+                    break;
+                }
                 i += 1;
+            }
+            let raw_expr = inner[v_start..i].trim();
+            if !raw_expr.is_empty()
+                && !matches!(raw_expr, "true" | "false" | "null" | "undefined")
+                && !raw_expr.contains("=>")
+                && !raw_expr.contains('(')
+                && (raw_expr.contains('+') || is_ident_expr(raw_expr))
+            {
+                let full_key = format!("{}.{key}", stack.join("."));
+                ConstLookup::record_with_dot_suffixes(local, global, fidx, &full_key, raw_expr, true);
+                added = true;
             }
         }
     }

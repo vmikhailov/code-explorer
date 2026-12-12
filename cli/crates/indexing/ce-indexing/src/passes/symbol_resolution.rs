@@ -481,6 +481,9 @@ impl SymbolIndex {
                 }
             }
             if let Some(hints) = type_hints.get(&tidx) {
+                for bean in &hints.bean_names {
+                    types_by_name.entry(bean.clone()).or_default().push(tidx);
+                }
                 for raw_base in &hints.base_types {
                     let base = clean_type_name(raw_base);
                     if !base.is_empty() && base != n.name {
@@ -1118,17 +1121,38 @@ impl SymbolIndex {
                     {
                         return Some(hit);
                     }
-                    if graph.node(source).kind() == NodeKind::Type
-                        && let Some(hit) = self.resolve_javabean_getter(
+                    if matches!(graph.node(source).kind(), NodeKind::Type | NodeKind::File) {
+                        let mut chars = target_name.chars();
+                        if let Some(first) = chars.next() {
+                            let cap: String = first.to_uppercase().chain(chars).collect();
+                            for prefix in ["get", "is"] {
+                                let getter = format!("{prefix}{cap}");
+                                if !short_ty.is_empty()
+                                    && let Some(hit) = self.lookup_method_with_hierarchy(
+                                        graph,
+                                        source,
+                                        short_ty,
+                                        &getter,
+                                        false,
+                                        src_file,
+                                        src_proj,
+                                        src_family,
+                                    )
+                                {
+                                    return Some(hit);
+                                }
+                            }
+                        }
+                        if let Some(hit) = self.resolve_javabean_getter(
                             graph,
                             source,
                             target_name,
                             src_file,
                             src_proj,
                             src_family,
-                        )
-                    {
-                        return Some(hit);
+                        ) {
+                            return Some(hit);
+                        }
                     }
 
                     // Fallback for factory/call receivers (`$this->datasource('orders')->markPaidByIds`):
@@ -1204,18 +1228,27 @@ impl SymbolIndex {
 
                 // Unqualified call: check direct name, then CJS/export alias chains, then JavaBean getters
                 // for view templates, then callable `Type` constructor invocation.
-                if let Some(cands) = self.fns_by_name.get(target_name)
-                    && let Some(hit) =
+                if let Some(cands) = self.fns_by_name.get(target_name) {
+                    if let Some(hit) =
                         self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
-                {
-                    return Some(hit);
+                    {
+                        return Some(hit);
+                    }
+                    // Cross-service GraphQL resolver hooks (`publishedItems.resolve`, `auditLogs.resolve`)
+                    // cross project boundaries over HTTP without a manifest package dependency.
+                    if target_name.ends_with(".resolve")
+                        && let Some(hit) =
+                            self.pick_best(graph, source, cands, src_file, None, 0, false)
+                    {
+                        return Some(hit);
+                    }
                 }
                 if let Some(hit) =
                     self.resolve_aliased_fn(graph, source, target_name, src_file, src_proj, src_family)
                 {
                     return Some(hit);
                 }
-                if graph.node(source).kind() == NodeKind::Type
+                if matches!(graph.node(source).kind(), NodeKind::Type | NodeKind::File)
                     && let Some(hit) =
                         self.resolve_javabean_getter(graph, source, target_name, src_file, src_proj, src_family)
                 {

@@ -95,6 +95,8 @@ pub struct TypeScratchHints {
     pub framework: Option<String>,
     pub selector: Option<String>,
     pub base_types: Vec<String>,
+    #[serde(default)]
+    pub bean_names: Vec<String>,
 }
 
 /// Auxiliary function hints kept out of persisted `FunctionProps`.

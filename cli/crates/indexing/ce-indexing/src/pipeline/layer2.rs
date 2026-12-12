@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::discovery::{read_file_and_hash, DiscoveredFile, DiscoveryResult};
+use crate::graph::scratch::ScratchUnresolvedRef;
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
@@ -26,6 +27,7 @@ pub struct Layer2Output {
     pub ownership: OwnershipIndex,
     pub manifest_registry_entries: Vec<FileRegistryEntry>,
     pub local_dep_edges: usize,
+    pub manifest_unresolved_refs: Vec<ScratchUnresolvedRef>,
 }
 
 enum ManifestWorkResult {
@@ -226,14 +228,17 @@ pub fn run_layer2_projects(
     // in parsed project manifests (e.g. Wrangler `site.bucket: "./_dist"`, `tsconfig.json` `outDir`).
     prune_manifest_excluded_files(&snapshots, graph);
 
-    if options.max_layer >= OntologyLayer::L4 {
-        apply_manifest_config_semantics(&snapshots, &ownership, graph);
-    }
+    let manifest_unresolved_refs = if options.max_layer >= OntologyLayer::L4 {
+        apply_manifest_config_semantics(&snapshots, &ownership, graph)
+    } else {
+        Vec::new()
+    };
 
     Layer2Output {
         ownership,
         manifest_registry_entries: entries,
         local_dep_edges,
+        manifest_unresolved_refs,
     }
 }
 
@@ -319,7 +324,8 @@ fn apply_manifest_config_semantics(
     snapshots: &[ManifestSnapshot],
     ownership: &OwnershipIndex,
     graph: &mut WorkGraph,
-) {
+) -> Vec<ScratchUnresolvedRef> {
+    let mut unresolved_refs = Vec::new();
     let mut proj_by_manifest: FxHashMap<&str, NodeIdx> = FxHashMap::default();
     for proj in ownership.projects() {
         if let Some(pidx) = proj.graph_node {
@@ -436,7 +442,25 @@ fn apply_manifest_config_semantics(
                 graph.add_edge(f, t, edge.kind, edge.data);
             }
         }
+        for uref in delta.unresolved_refs {
+            if let Some(source) = id_map
+                .get(&uref.from_id)
+                .copied()
+                .or_else(|| graph.get_by_id(&uref.from_id))
+            {
+                unresolved_refs.push(ScratchUnresolvedRef {
+                    source,
+                    target_name: uref.target_name,
+                    receiver: uref.receiver,
+                    kind: uref.kind,
+                    line: uref.line,
+                    col: None,
+                    runtime_family: 0,
+                });
+            }
+        }
     }
+    unresolved_refs
 }
 
 fn process_one_manifest(

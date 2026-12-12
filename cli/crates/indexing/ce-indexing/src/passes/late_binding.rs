@@ -221,7 +221,7 @@ impl GraphPass for LateBindingPass {
                     {
                         Vec::new()
                     } else {
-                        endpoints
+                        let exact: Vec<&EndpointCand> = endpoints
                             .iter()
                             .filter(|ep| ep.protocol.is_rest())
                             .filter(|ep| {
@@ -230,7 +230,24 @@ impl GraphPass for LateBindingPass {
                                         || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
                                 }) && routes_match(&ep.route, tp)
                             })
-                            .collect()
+                            .collect();
+                        if !exact.is_empty() {
+                            exact
+                        } else {
+                            endpoints
+                                .iter()
+                                .filter(|ep| ep.protocol.is_rest())
+                                .filter(|ep| {
+                                    verb.is_none_or(|v| {
+                                        v == ep.verb
+                                            || matches!(
+                                                ep.verb,
+                                                EndpointVerb::All | EndpointVerb::Any
+                                            )
+                                    }) && routes_match_resource_prefix(&ep.route, tp)
+                                })
+                                .collect()
+                        }
                     };
                     if let Some(target_proj) = explicit_proj {
                         cands.retain(|ep| ep.proj == Some(target_proj));
@@ -656,7 +673,14 @@ fn is_common_tld_or_env(label: &str) -> bool {
 }
 
 fn is_public_third_party_domain(raw_host: &str) -> bool {
-    let h = raw_host.trim().split(':').next().unwrap_or("").to_ascii_lowercase();
+    let host_no_port = raw_host.trim().split(':').next().unwrap_or("");
+    if let Some(tld) = host_no_port.rsplit('.').next()
+        && tld.len() >= 2
+        && tld.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+    {
+        return false;
+    }
+    let h = host_no_port.to_ascii_lowercase();
     h.contains('.') && !h.ends_with(".internal") && !h.ends_with(".local") && !h.ends_with(".svc")
 }
 
@@ -708,16 +732,43 @@ fn rpc_routes_match(
 }
 
 fn strip_api_prefix<'a>(segs: &'a [&'a str]) -> &'a [&'a str] {
-    let rest = if segs.len() >= 2 && segs[0].eq_ignore_ascii_case("api") {
+    if let Some(api_idx) = segs.iter().position(|s| s.eq_ignore_ascii_case("api")) {
+        let after_api = &segs[api_idx + 1..];
+        if after_api.len() >= 2 && is_version_seg(after_api[0]) {
+            return &after_api[1..];
+        }
+        if api_idx == 0 && !after_api.is_empty() {
+            return after_api;
+        }
+    }
+    if segs.len() >= 2 && is_version_seg(segs[0]) {
         &segs[1..]
     } else {
         segs
-    };
-    if rest.len() >= 2 && is_version_seg(rest[0]) {
-        &rest[1..]
-    } else {
-        rest
     }
+}
+
+fn routes_match_resource_prefix(template: &str, candidate: &str) -> bool {
+    let t_segs: Vec<&str> = template
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let c_segs: Vec<&str> = candidate
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if t_segs.is_empty() || c_segs.is_empty() || is_api_prefix_only(&t_segs) || is_api_prefix_only(&c_segs) {
+        return false;
+    }
+    let t_stripped = strip_api_prefix(&t_segs);
+    let c_stripped = strip_api_prefix(&c_segs);
+    t_stripped.len() == 2
+        && c_stripped.len() == 1
+        && !is_param_segment(t_stripped[0])
+        && !is_param_segment(c_stripped[0])
+        && t_stripped[0].eq_ignore_ascii_case(c_stripped[0])
 }
 
 fn is_version_seg(seg: &str) -> bool {

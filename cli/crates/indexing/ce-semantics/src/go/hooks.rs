@@ -1197,7 +1197,8 @@ fn walk_go_router_node(
                 };
 
                 if let Some((verb, route_expr_id, handler_arg_opt)) = parsed_call
-                    && let Some(raw_route) = env.resolve_string(w.arena, route_expr_id, w.src)
+                    && let Some(raw_route) =
+                        resolve_go_route_or_template(w.arena, route_expr_id, env, w.src)
                 {
                     let rr = raw_route.trim();
                     let is_expr = w.arena.get(route_expr_id).is_some_and(|n| {
@@ -1885,6 +1886,78 @@ fn extract_go_http_outbound_calls<'a>(
         }
         true
     });
+}
+
+fn resolve_go_route_or_template(
+    arena: &UastArena,
+    expr_id: NodeId,
+    env: &UastValueEnv,
+    src: &str,
+) -> Option<String> {
+    if let Some(resolved) = env.resolve_string(arena, expr_id, src) {
+        return Some(resolved);
+    }
+    let mut parts = Vec::new();
+    let mut has_route_literal = false;
+    collect_go_concat_route_parts(arena, expr_id, env, src, 0, &mut parts, &mut has_route_literal);
+    if has_route_literal && !parts.is_empty() {
+        Some(parts.concat())
+    } else {
+        None
+    }
+}
+
+fn collect_go_concat_route_parts(
+    arena: &UastArena,
+    node_id: NodeId,
+    env: &UastValueEnv,
+    src: &str,
+    depth: u8,
+    parts: &mut Vec<String>,
+    has_route_literal: &mut bool,
+) {
+    if depth > 8 {
+        return;
+    }
+    if let Some(resolved) = env.resolve_string(arena, node_id, src) {
+        if resolved.contains('/') {
+            *has_route_literal = true;
+        }
+        parts.push(resolved);
+        return;
+    }
+    let Some(n) = arena.get(node_id) else {
+        return;
+    };
+    match &n.payload {
+        NodePayload::BinaryExpression {
+            operator,
+            left: Some(lhs),
+            right: Some(rhs),
+            ..
+        } if operator.as_trimmed(src) == "+" => {
+            collect_go_concat_route_parts(arena, *lhs, env, src, depth + 1, parts, has_route_literal);
+            collect_go_concat_route_parts(arena, *rhs, env, src, depth + 1, parts, has_route_literal);
+        }
+        NodePayload::ParenthesizedExpression {
+            expression: Some(inner),
+        } => {
+            collect_go_concat_route_parts(arena, *inner, env, src, depth + 1, parts, has_route_literal);
+        }
+        NodePayload::IdentifierExpression { name, .. } => {
+            let ident = name.as_trimmed(src);
+            if !ident.is_empty() {
+                parts.push(format!("${{{ident}}}"));
+            }
+        }
+        NodePayload::MemberAccessExpression { .. } => {
+            let raw = n.span.slice().as_str(src).trim();
+            if !raw.is_empty() && !raw.contains([' ', '\n', '(']) {
+                parts.push(format!("${{{raw}}}"));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn extract_leftmost_url_prefix(

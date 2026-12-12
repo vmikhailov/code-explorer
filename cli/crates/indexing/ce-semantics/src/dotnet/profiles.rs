@@ -19,6 +19,18 @@ pub const CSHARP_SCOPE_PROFILE: ScopeAnalysisProfile<'static> = ScopeAnalysisPro
         "IndexOf",
         "LastIndexOf",
     ],
+    conditional_linear_scan_methods: &["Contains"],
+    linear_collection_types: &[
+        "List",
+        "IList",
+        "IReadOnlyList",
+        "IEnumerable",
+        "ICollection",
+        "IReadOnlyCollection",
+        "ArrayList",
+        "LinkedList",
+        "Array",
+    ],
     functional_loop_methods: &["ForEach", "ForEachAsync", "Select", "Where"],
     ..ScopeAnalysisProfile::EMPTY
 };

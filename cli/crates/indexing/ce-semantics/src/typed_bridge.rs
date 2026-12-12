@@ -2239,7 +2239,7 @@ pub fn should_index_discovered_file(
         return true;
     }
 
-    if is_project_config {
+    if is_project_config || matches!(ext, Some("html" | "htm")) {
         return true;
     }
 

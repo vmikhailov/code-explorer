@@ -1148,7 +1148,7 @@ query: |
     AND NOT coalesce(fn.is_test, false)
     AND NOT coalesce(acc.is_test, false)
     AND (NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy))
-      OR EXISTS((ep)-[:GUARDED_BY]->(:Policy {sub_kind: 'anonymous'})))
+      OR EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'anonymous'})))
   RETURN DISTINCT fn, ep, acc, tbl
 ratchet:
   enabled: true
@@ -1176,9 +1176,9 @@ query: |
       OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/billing'
       OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/roles'
       OR toLower(coalesce(ep.route_template, ep.route, '')) CONTAINS '/permissions')
-    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {sub_kind: 'role'}))
-    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {sub_kind: 'permission'}))
-    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {sub_kind: 'custom_guard'}))
+    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'role'}))
+    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'permission'}))
+    AND NOT EXISTS((ep)-[:GUARDED_BY]->(:Policy {kind: 'custom_guard'}))
   RETURN DISTINCT ep
 ratchet:
   enabled: true
@@ -1200,7 +1200,7 @@ remediation: >
 target: "{ep.name} -> {tbl.name}"
 message: "Anonymous endpoint '{ep.name}' writes to table '{tbl.name}' via '{w.name}'"
 query: |
-  MATCH (ep:Endpoint)-[:GUARDED_BY]->(pol:Policy {sub_kind: 'anonymous'}),
+  MATCH (ep:Endpoint)-[:GUARDED_BY]->(pol:Policy {kind: 'anonymous'}),
         (ep)-[:EXPOSED_BY|TRIGGERS|IMPLEMENTED_BY]->(fn:Function)-[:CALLS*0..4]->(w:Function)-[:WRITES_TO]->(tbl:Table)
   WHERE NOT coalesce(fn.is_test, false) AND NOT coalesce(w.is_test, false)
   RETURN DISTINCT fn, ep, pol, w, tbl
@@ -1251,7 +1251,7 @@ message: "Cron job '{job.name}' ({job.framework}) mutates '{target.name}' via '{
 query: |
   MATCH (job:Job)-[:TRIGGERS]->(fn:Function)
         -[:CALLS*0..4]->(w:Function)-[r:WRITES_TO|PUBLISHES]->(target)
-  WHERE job.sub_kind = 'cron'
+  WHERE (coalesce(job.sub_kind, '') = 'cron' OR coalesce(job.schedule, '') <> '')
     AND NOT coalesce(fn.is_test, false)
     AND NOT coalesce(w.is_test, false)
   RETURN DISTINCT fn, job, w, r, target

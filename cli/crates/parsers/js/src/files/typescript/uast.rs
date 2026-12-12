@@ -1569,9 +1569,43 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
 
     if is_kind(nid, k.call_expression) || is_kind(nid, k.new_expression) {
         let is_new = is_kind(nid, k.new_expression);
-        let fn_node = node
+        let raw_fn_node = node
             .child_by_field_name("function")
             .or_else(|| node.child_by_field_name("constructor"));
+        // tree-sitter-typescript parses `await expr<T>(args)` with `await_expression` inside
+        // `call_expression.function` instead of wrapping the call. Normalize to
+        // `UnaryExpression("await", CallExpression(expr, args))` so receiver/method and `is_awaited`
+        // match `await expr(args)`.
+        let mut await_op: Option<SourceSlice> = None;
+        let fn_node = if let Some(func) = raw_fn_node
+            && !is_new
+            && is_kind(func.kind_id(), k.await_expression)
+        {
+            let mut inner = None;
+            let mut op_slice = SourceSlice::EMPTY;
+            let mut cursor = func.walk();
+            if cursor.goto_first_child() {
+                loop {
+                    let c = cursor.node();
+                    if c.is_named() && !is_kind(c.kind_id(), k.comment) && inner.is_none() {
+                        inner = Some(c);
+                    } else if !c.is_named() && node_text_trimmed(c, source) == "await" {
+                        op_slice = ts_node_slice(c);
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            if inner.is_some() {
+                await_op = Some(op_slice);
+                inner
+            } else {
+                raw_fn_node
+            }
+        } else {
+            raw_fn_node
+        };
         let (receiver, method) = if let Some(func) = fn_node {
             if is_kind(func.kind_id(), k.member_expression) {
                 let recv = func
@@ -1608,7 +1642,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
             lower_call_arguments(arena, args_node, source, k, &mut arg_ids);
         }
         let arguments = arena.push_children(&arg_ids);
-        return arena.alloc(
+        let call_id = arena.alloc(
             span,
             NodePayload::CallExpression {
                 kind: call_kind,
@@ -1619,6 +1653,16 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, k: &TsKinds
                 arguments,
             },
         );
+        if let Some(op_slice) = await_op {
+            return arena.alloc(
+                span,
+                NodePayload::UnaryExpression {
+                    operator: op_slice,
+                    operand: Some(call_id),
+                },
+            );
+        }
+        return call_id;
     }
 
     if k.is_function_expr(nid) {

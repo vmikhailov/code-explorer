@@ -134,6 +134,7 @@ impl GraphPass for DerivedEdgesPass {
             }
             if src_kind == NodeKind::EntryPoint {
                 let mut has_fn_trigger = false;
+                let mut target_file: Option<NodeIdx> = None;
                 let mut decl_file: Option<NodeIdx> = None;
                 for e in ctx.graph.out_edges(nidx) {
                     let tk = ctx.graph.node(e.to).kind();
@@ -149,11 +150,13 @@ impl GraphPass for DerivedEdgesPass {
                             to_add.push((e.to, nidx, RelationshipKind::Implements));
                         }
                         has_fn_trigger = true;
+                    } else if e.kind == RelationshipKind::DependsOn && tk == NodeKind::File {
+                        target_file = Some(e.to);
                     } else if e.kind == RelationshipKind::DeclaredIn && tk == NodeKind::File {
                         decl_file = Some(e.to);
                     }
                 }
-                if !has_fn_trigger && let Some(fidx) = decl_file {
+                if !has_fn_trigger && let Some(fidx) = target_file.or(decl_file) {
                     if let Some(&(_, entry_fn)) = file_to_entry_fn.get(&fidx) {
                         to_add.push((nidx, entry_fn, RelationshipKind::Triggers));
                     } else {

@@ -2616,6 +2616,7 @@ fn extract_apollo_typed_documents<'a>(
                             .with_file_path(ctx.file_path)
                             .with_language("typescript")
                             .with_symbol(doc_name)
+                            .with_prop("is_exported", json!(true))
                             .with_line_range(sl, el),
                     );
                     out.parsed.add_edge(ExtractedEdge::new(
@@ -4734,45 +4735,9 @@ fn emit_pothos_field(
     let resolver_name = format!("{field_name}.resolve");
     let resolver_id = ids::function_id(ctx.file_path, &resolver_name);
 
-    if seen_nodes.insert(ep_id.clone()) {
-        out.parsed.add_node(
-            ExtractedNode::new(&ep_id, NodeKind::Endpoint, field_name)
-                .with_path(ctx.file_path)
-                .with_file_path(ctx.file_path)
-                .with_prop("http_method", json!(op))
-                .with_prop("protocol", json!("GraphQL"))
-                .with_prop("route", json!(route))
-                .with_prop("framework", json!("pothos-graphql"))
-                .with_prop("handler", json!(resolver_name))
-                .with_line_range(line, line),
-        );
-    }
-    out.parsed
-        .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
-
-    if seen_nodes.insert(resolver_id.clone()) {
-        out.parsed.add_node(
-            ExtractedNode::new(&resolver_id, NodeKind::Function, &resolver_name)
-                .with_path(ctx.file_path)
-                .with_file_path(ctx.file_path)
-                .with_language("typescript")
-                .with_symbol(&resolver_name)
-                .with_line_range(line, line),
-        );
-        out.parsed.add_edge(ExtractedEdge::new(
-            file_id,
-            &resolver_id,
-            RelationshipKind::Contains,
-        ));
-    }
-    out.parsed.add_edge(ExtractedEdge::new(
-        &ep_id,
-        &resolver_id,
-        RelationshipKind::Triggers,
-    ));
-
-    // Extract `type: [PublishedItemRef]` / `type: AuditLogConnection` and `resolve` body calls
+    // Extract `type: [PublishedItemRef]` / `type: AuditLogConnection` and `resolve` body calls first
     let mut resolve_body: Option<NodeId> = None;
+    let mut response_type: Option<String> = None;
     arena.walk_preorder_pruning(scope_id, |id| {
         let Some(n) = arena.get(id) else {
             return true;
@@ -4791,16 +4756,20 @@ fn emit_pothos_field(
                 let clean = raw.trim_matches(|c| matches!(c, '[' | ']' | ' ' | '\'' | '"'));
                 if !clean.is_empty()
                     && !matches!(clean, "String" | "Int" | "Float" | "Boolean" | "ID")
-                    && seen_refs.insert((
+                {
+                    if response_type.is_none() {
+                        response_type = Some(clean.to_owned());
+                    }
+                    if seen_refs.insert((
                         ep_id.clone(),
                         clean.to_owned(),
                         RelationshipKind::UsesType,
-                    ))
-                {
-                    out.parsed.add_unresolved(
-                        UnresolvedRef::new(&ep_id, clean, RelationshipKind::UsesType)
-                            .with_line(line),
-                    );
+                    )) {
+                        out.parsed.add_unresolved(
+                            UnresolvedRef::new(&ep_id, clean, RelationshipKind::UsesType)
+                                .with_line(line),
+                        );
+                    }
                 }
             } else if k == "resolve" {
                 resolve_body = Some(*val_id);
@@ -4808,6 +4777,46 @@ fn emit_pothos_field(
         }
         true
     });
+
+    if seen_nodes.insert(ep_id.clone()) {
+        let mut ep_node = ExtractedNode::new(&ep_id, NodeKind::Endpoint, field_name)
+            .with_path(ctx.file_path)
+            .with_file_path(ctx.file_path)
+            .with_prop("http_method", json!(op))
+            .with_prop("protocol", json!("GraphQL"))
+            .with_prop("route", json!(route))
+            .with_prop("framework", json!("pothos-graphql"))
+            .with_prop("handler", json!(resolver_name))
+            .with_line_range(line, line);
+        if let Some(ref rt) = response_type {
+            ep_node = ep_node.with_prop("response_type", json!(rt));
+        }
+        out.parsed.add_node(ep_node);
+    }
+    out.parsed
+        .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+
+    if seen_nodes.insert(resolver_id.clone()) {
+        out.parsed.add_node(
+            ExtractedNode::new(&resolver_id, NodeKind::Function, &resolver_name)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_language("typescript")
+                .with_symbol(&resolver_name)
+                .with_prop("is_exported", json!(true))
+                .with_line_range(line, line),
+        );
+        out.parsed.add_edge(ExtractedEdge::new(
+            file_id,
+            &resolver_id,
+            RelationshipKind::Contains,
+        ));
+    }
+    out.parsed.add_edge(ExtractedEdge::new(
+        &ep_id,
+        &resolver_id,
+        RelationshipKind::Triggers,
+    ));
 
     if let Some(res_id) = resolve_body {
         // Track `const repo = ctx.container.resolve<PublishedItemRepo>(...)` and direct chained `.resolve<T>(...).method(...)`

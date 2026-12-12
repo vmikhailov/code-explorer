@@ -780,10 +780,12 @@ fn merge_file_snapshot(
             {
                 graph.add_edge(nidx, pnode, RelationshipKind::DeclaredIn, EdgeData::None);
             }
-            if kind == ce_ontology::NodeKind::Function
+            if matches!(kind, ce_ontology::NodeKind::Function | ce_ontology::NodeKind::Type)
                 && let Some(ps) = project_syntax_node
             {
                 graph.add_edge(ps, nidx, RelationshipKind::Contains, EdgeData::None);
+                graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
+            } else if kind == ce_ontology::NodeKind::Type {
                 graph.add_edge(nidx, file_node_idx, RelationshipKind::DeclaredIn, EdgeData::None);
             }
             if kind == ce_ontology::NodeKind::Member {
