@@ -101,7 +101,10 @@ export function activate(context: vscode.ExtensionContext) {
     serverTransport
   );
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider(VIEW_ID_CODE_EXPLORER, treeDataProvider)
+    vscode.window.registerTreeDataProvider(VIEW_ID_CODE_EXPLORER, treeDataProvider),
+    serverTransport.onDidServerStart(() => {
+      treeDataProvider.refresh();
+    })
   );
 
   // Register Graph Inspector & Controls WebviewViewProvider for VS Code Sidebar / Secondary Sidebar

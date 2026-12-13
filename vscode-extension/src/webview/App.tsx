@@ -28,6 +28,7 @@ import { GateEditorView } from './components/GateEditorView';
 import { ProjectMapView } from './components/ProjectMapView';
 import { ProjectDependenciesView } from './components/ProjectDependenciesView';
 import { OntologyExplorerView } from './components/OntologyExplorerView';
+import { IconLegendView } from './components/IconLegendView';
 import {
   CommandManager,
   CommandProvider,
@@ -1022,14 +1023,28 @@ export const App: React.FC = () => {
 
           case 'SCAN_PROGRESS_EVENT': {
             const scanEv = msg.payload as ScanProgressEvent;
-            logToExtension('INFO', `Scan progress: phase=${scanEv.phase}, percent=${scanEv.percentage}%`);
+            logToExtension('INFO', `Scan progress: phase=${scanEv.phase}, stage=${scanEv.stage || ''}, percent=${scanEv.percentage}%`);
             setScanProgress(scanEv);
             if (scanEv.phase === 'Starting' || scanEv.phase === 'Indexing') {
               setIsScanning(true);
+              const stagePrefix =
+                scanEv.stage === 'discovery'
+                  ? 'Discovering'
+                  : scanEv.stage === 'layer1'
+                    ? 'Topology'
+                    : scanEv.stage === 'layer2'
+                      ? 'Projects'
+                      : scanEv.stage === 'layer3_4'
+                        ? 'Parsing'
+                        : scanEv.stage === 'layer5'
+                          ? 'Linking'
+                          : scanEv.stage === 'persist'
+                            ? 'Saving'
+                            : 'Scanning';
               vscodeApi?.postMessage({
                 type: 'SCAN_STATUS_UPDATE',
                 isScanning: true,
-                scanLabel: `Scanning ${Math.round(scanEv.percentage || 0)}%…`,
+                scanLabel: `${stagePrefix} ${Math.round(scanEv.percentage || 0)}%…`,
               });
             } else if (scanEv.phase === 'Completed') {
               setIsScanning(false);
@@ -1235,13 +1250,15 @@ export const App: React.FC = () => {
       setConnectionStatus(state);
       if (state === 'connected') {
         setActiveError(null);
+      } else if (state === 'reconnecting') {
+        setActiveError((prev) => (prev?.code === 'CONNECTION_FAILED' ? null : prev));
       }
     });
     const unsubError = webviewTransport.onError(() => {
       setActiveError((prev) => prev ?? {
         code: 'CONNECTION_FAILED',
-        message: `Failed to connect to CodeExplorer server at ${webviewTransport.getWsUrl()}`,
-        details: 'Verify that the backend process is running and that port conflicts or firewall rules are not blocking WebSocket connections.',
+        message: `Reconnecting to CodeExplorer server at ${webviewTransport.getWsUrl()}...`,
+        details: 'The backend process was restarted or stopped. CodeExplorer is retrying automatically in the background.',
         timestamp: Date.now(),
       });
     });
@@ -1458,7 +1475,7 @@ export const App: React.FC = () => {
   return (
     <CommandProvider manager={commandManager}>
       <div id="app">
-        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && (
+        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
           <Toolbar
             viewMode={viewMode}
             onSwitchViewMode={(m) => handleViewModeChange(m)}
@@ -1528,6 +1545,13 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {!activeError && connectionStatus === 'reconnecting' && viewMode !== 'icon-legend' && (
+          <div className="scan-toast info" role="status" aria-live="polite">
+            <span className="toast-icon">🔄</span>
+            <span className="toast-text">Reconnecting to CodeExplorer backend…</span>
+          </div>
+        )}
+
         {activeError && (
           <div className="error-banner" role="alert">
             <div className="error-banner-main">
@@ -1582,7 +1606,21 @@ export const App: React.FC = () => {
               <div className="scan-progress-content">
                 <span className="scan-spinner">⚡</span>
                 <span className="scan-phase-label">
-                  {scanProgress?.phase === 'Indexing' ? 'Indexing Workspace...' : 'Scanning...'}
+                  {scanProgress?.stage === 'discovery'
+                    ? 'Discovering files...'
+                    : scanProgress?.stage === 'layer1'
+                      ? 'Building topology...'
+                      : scanProgress?.stage === 'layer2'
+                        ? 'Detecting projects...'
+                        : scanProgress?.stage === 'layer3_4'
+                          ? 'Parsing files...'
+                          : scanProgress?.stage === 'layer5'
+                            ? 'Resolving links...'
+                            : scanProgress?.stage === 'persist'
+                              ? 'Saving graph...'
+                              : scanProgress?.phase === 'Indexing'
+                                ? 'Indexing Workspace...'
+                                : 'Scanning...'}
                 </span>
                 {scanProgress?.currentFile && (
                   <span className="scan-file-label" title={scanProgress.currentFile}>
@@ -1608,7 +1646,7 @@ export const App: React.FC = () => {
             (viewMode === 'layers' && !layersGraph && !fullGraph) ||
             ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
             (viewMode === 'c1' && !c1Graph && !fullGraph) ||
-            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && !fullGraph)) &&
+            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
             connectionStatus !== 'error' &&
             connectionStatus !== 'disconnected' &&
             activeError?.code !== 'SCHEMA_OUTDATED' && (
@@ -1843,11 +1881,15 @@ export const App: React.FC = () => {
             {viewMode === 'ontology' && (
               <OntologyExplorerView serverHttpUrl={serverHttpUrl} onOpenNodeGrid={(kind, layerTitle) => { setGridCategory({ kind, layerTitle }); handleViewModeChange(VIEW_MODE_GRID); }} onRunSampleCypher={setCypherQuery} />
             )}
+
+            {viewMode === 'icon-legend' && (
+              <IconLegendView onOpenOntologyMap={() => handleViewModeChange('ontology')} />
+            )}
           </ErrorBoundary>
         </main>
 
         {/* Slide-out drawer for node inspection across all views (suppressed in semantic domain view, settings, gate editor, ontology map, and project-dependencies) */}
-        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && (
+        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && (
           <aside className="drawer" role="complementary" aria-label="Node Inspector">
             <div className="drawer-header">
               <span className={`badge badge-${(selectedDrawerNode.kind || '').toLowerCase()}`}>

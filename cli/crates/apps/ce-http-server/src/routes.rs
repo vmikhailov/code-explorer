@@ -504,7 +504,14 @@ fn handle_gates_check(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
     let body = req.body_json();
     let gate_id = req
         .query_param("gateId")
-        .or_else(|| body.as_ref().and_then(|v| v.get("gateId").and_then(Value::as_str)));
+        .or_else(|| req.query_param("gate_id"))
+        .or_else(|| {
+            body.as_ref().and_then(|v| {
+                v.get("gateId")
+                    .or_else(|| v.get("gate_id"))
+                    .and_then(Value::as_str)
+            })
+        });
     let include_tol = req
         .query_bool("includeTolerated")
         .or_else(|| {
@@ -765,7 +772,10 @@ fn handle_gate_mutation(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse 
         };
     }
     if req.path.ends_with("/ratchet") {
-        let gate_id = body.get("gateId").and_then(Value::as_str);
+        let gate_id = body
+            .get("gateId")
+            .or_else(|| body.get("gate_id"))
+            .and_then(Value::as_str);
         let update_all = body
             .get("updateAll")
             .and_then(Value::as_bool)

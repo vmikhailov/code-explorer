@@ -23,7 +23,9 @@ struct ProjectMeta {
     idx: NodeIdx,
     name_low: String,
     dir_low: String,
-    compact_stem: String,
+    name_stem: String,
+    dir_stem: String,
+    pkg_stem: String,
     callable: bool,
 }
 
@@ -75,22 +77,44 @@ impl GraphPass for LateBindingPass {
                 }
                 let node = ctx.graph.node(pidx);
                 let name_low = node.name.to_ascii_lowercase();
-                let dir_low = node
+                let raw_dir_low = node
                     .path
                     .as_deref()
                     .and_then(|s| s.replace('\\', "/").rsplit('/').next().map(str::to_owned))
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let compact_stem = normalize_service_token(&name_low);
+                let dir_low = if ce_semantics::typed_bridge::is_generic_project_folder(&raw_dir_low) {
+                    String::new()
+                } else {
+                    raw_dir_low
+                };
+                let name_stem = ce_semantics::typed_bridge::normalize_service_stem(&name_low);
+                let dir_stem = if dir_low.is_empty() {
+                    String::new()
+                } else {
+                    ce_semantics::typed_bridge::normalize_service_stem(&dir_low)
+                };
+                let pkg_stem = p
+                    .package_name
+                    .as_deref()
+                    .map(|pkg| {
+                        let bare = pkg.rsplit('/').next().unwrap_or(pkg);
+                        ce_semantics::typed_bridge::normalize_service_stem(bare)
+                    })
+                    .unwrap_or_default();
                 let has_eps = projs_with_eps.contains(&pidx);
                 let callable = has_eps
-                    || !p.role.eq_ignore_ascii_case("Library")
+                    || (!p.role.eq_ignore_ascii_case("Library")
+                        && !p.role.eq_ignore_ascii_case("App")
+                        && !p.role.eq_ignore_ascii_case("CliTool"))
                     || ce_semantics::typed_bridge::is_worker_project_type(&p.project_type);
                 Some(ProjectMeta {
                     idx: pidx,
                     name_low,
                     dir_low,
-                    compact_stem,
+                    name_stem,
+                    dir_stem,
+                    pkg_stem,
                     callable,
                 })
             })
@@ -145,42 +169,30 @@ impl GraphPass for LateBindingPass {
                 continue;
             }
 
-            // Still-unresolved symbolic/template expressions after Stage 5.2 are pruned unless
-            // a TemplateExpr carries a concrete external host (e.g. `https://api.example.com/${id}/ping`)
-            // or belongs to a pure client SPA health/probe template (`${serviceUrl}/ping`).
-            let spa_proj = ctx.graph.owner_project(ext_idx).or_else(|| {
-                ctx.graph
-                    .in_edges(ext_idx)
-                    .filter(|e| e.kind == RelationshipKind::ServiceCall)
-                    .find_map(|e| ctx.graph.owner_project(e.from))
-            });
-            let keep_spa_template = target_kind == TargetRefKind::TemplateExpr
-                && raw_target.contains('/')
-                && (raw_name.eq_ignore_ascii_case("unknown-service")
-                    || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
-                && has_frontend_pkg_without_server_endpoints(ctx.graph, spa_proj);
-            if target_kind == TargetRefKind::SymbolExpr
-                || (target_kind == TargetRefKind::TemplateExpr
-                    && extract_host_from_url(&raw_target).is_none()
-                    && !keep_spa_template)
-            {
+            if target_kind == TargetRefKind::SymbolExpr {
                 if ctx.graph.tombstone_node(ext_idx) {
                     stats.nodes_pruned += 1;
                 }
                 continue;
             }
 
-            let target_path = match target_kind {
-                TargetRefKind::RelativeRoute | TargetRefKind::Concrete => {
-                    extract_route_path(&raw_target)
-                }
-                TargetRefKind::TemplateExpr => extract_route_path(&raw_target),
-                TargetRefKind::SymbolExpr => None,
-            };
+            let (extracted_host, extracted_route, leading_rel_seg, stripped_rel_route) =
+                extract_target_host_and_route(&raw_target, target_kind);
 
-            let url_host = extract_host_from_url(&raw_target)
+            let url_host = extracted_host
                 .or_else(|| svc_name.clone().filter(|s| !s.is_empty() && !s.contains('/')))
                 .or_else(|| extract_host_from_url(&raw_name));
+
+            let leading_rel_proj = leading_rel_seg
+                .as_deref()
+                .and_then(|seg| match_host_to_project(seg, &projects));
+
+            let explicit_proj = url_host
+                .as_deref()
+                .and_then(|h| match_host_to_project(h, &projects))
+                .or(leading_rel_proj);
+
+            let target_path = extracted_route;
 
             let is_rpc = is_rpc_protocol(es_protocol) || is_rpc_scheme(&raw_target);
             let matched_eps: Vec<NodeIdx> = if endpoints.is_empty() {
@@ -205,60 +217,44 @@ impl GraphPass for LateBindingPass {
                     .map(|ep| ep.idx)
                     .collect()
             } else if let Some(tp) = target_path.as_deref() {
-                let explicit_proj = url_host
-                    .as_deref()
-                    .and_then(|h| match_host_to_project(h, &projects));
                 let third_party_unmatched = url_host.as_deref().is_some_and(|h| {
                     explicit_proj.is_none() && is_public_third_party_domain(h)
                 });
-                if third_party_unmatched
-                    || (explicit_proj.is_none() && is_generic_probe_route(tp))
-                {
+                if third_party_unmatched {
                     Vec::new()
                 } else {
-                    let mut cands: Vec<&EndpointCand> = if target_kind == TargetRefKind::TemplateExpr
-                        && (tp.contains('$') || tp.contains('{'))
+                    let mut route_variants: Vec<&str> = Vec::with_capacity(2);
+                    if let Some(sub) = stripped_rel_route.as_deref()
+                        && (leading_rel_proj.is_some()
+                            || leading_rel_seg
+                                .as_deref()
+                                .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
                     {
-                        Vec::new()
-                    } else {
-                        let exact: Vec<&EndpointCand> = endpoints
-                            .iter()
-                            .filter(|ep| ep.protocol.is_rest())
-                            .filter(|ep| {
-                                verb.is_none_or(|v| {
-                                    v == ep.verb
-                                        || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
-                                }) && routes_match(&ep.route, tp)
-                            })
-                            .collect();
-                        if !exact.is_empty() {
-                            exact
-                        } else {
-                            endpoints
-                                .iter()
-                                .filter(|ep| ep.protocol.is_rest())
-                                .filter(|ep| {
-                                    verb.is_none_or(|v| {
-                                        v == ep.verb
-                                            || matches!(
-                                                ep.verb,
-                                                EndpointVerb::All | EndpointVerb::Any
-                                            )
-                                    }) && routes_match_resource_prefix(&ep.route, tp)
-                                })
-                                .collect()
+                        route_variants.push(sub);
+                    }
+                    route_variants.push(tp);
+
+                    let mut found: Vec<NodeIdx> = Vec::new();
+                    for cand_route in route_variants {
+                        if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
+                            continue;
                         }
-                    };
-                    if let Some(target_proj) = explicit_proj {
-                        cands.retain(|ep| ep.proj == Some(target_proj));
-                    } else {
-                        let distinct_projs: FxHashSet<Option<NodeIdx>> =
-                            cands.iter().map(|ep| ep.proj).collect();
-                        if distinct_projs.len() > 1 {
-                            cands.clear();
+                        let mut cands = match_rest_endpoints(&endpoints, verb, cand_route);
+                        if let Some(target_proj) = explicit_proj {
+                            cands.retain(|ep| ep.proj == Some(target_proj));
+                        } else {
+                            let distinct_projs: FxHashSet<Option<NodeIdx>> =
+                                cands.iter().map(|ep| ep.proj).collect();
+                            if distinct_projs.len() > 1 {
+                                cands.clear();
+                            }
+                        }
+                        if !cands.is_empty() {
+                            found = cands.into_iter().map(|ep| ep.idx).collect();
+                            break;
                         }
                     }
-                    cands.into_iter().map(|ep| ep.idx).collect()
+                    found
                 }
             } else {
                 Vec::new()
@@ -291,8 +287,37 @@ impl GraphPass for LateBindingPass {
             }
 
             if target_kind == TargetRefKind::RelativeRoute {
+                let mut bound_proj = false;
+                if !bound_any_ep
+                    && let Some(target_proj) = leading_rel_proj
+                    && let Some(seg) = leading_rel_seg.as_deref()
+                    && (stripped_rel_route.is_some()
+                        || ce_semantics::typed_bridge::has_explicit_service_affix(seg)
+                        || seg.contains('_'))
+                {
+                    for &caller in &callers {
+                        if let Some(caller_proj) = ctx.graph.owner_project(caller)
+                            && caller_proj != target_proj
+                        {
+                            bound_proj = true;
+                            if ctx
+                                .graph
+                                .add_edge(
+                                    caller_proj,
+                                    target_proj,
+                                    RelationshipKind::ServiceCall,
+                                    EdgeData::None,
+                                )
+                                .is_some()
+                            {
+                                stats.edges_added += 1;
+                            }
+                        }
+                    }
+                }
                 let owner_proj = ctx.graph.owner_project(ext_idx);
                 let keep_spa_relative = !bound_any_ep
+                    && !bound_proj
                     && target_path.is_some()
                     && (is_pure_client_spa_caller(ctx.graph, owner_proj)
                         || has_generated_api_client(ctx.graph, owner_proj));
@@ -304,8 +329,11 @@ impl GraphPass for LateBindingPass {
 
             // Bind internal workspace service references & runtime HTTP/workers.dev hostnames
             // to the matching internal `Project` via `SERVICE_CALL` (never `DependsOn`).
-            let candidate_host = url_host.as_deref().unwrap_or(&raw_name);
-            if let Some(target_proj) = match_host_to_project(candidate_host, &projects) {
+            let matched_target_proj = explicit_proj.or_else(|| {
+                let candidate_host = url_host.as_deref().unwrap_or(&raw_name);
+                match_host_to_project(candidate_host, &projects)
+            });
+            if let Some(target_proj) = matched_target_proj {
                 for &caller in &callers {
                     if let Some(caller_proj) = ctx.graph.owner_project(caller)
                         && caller_proj != target_proj
@@ -324,9 +352,37 @@ impl GraphPass for LateBindingPass {
                 }
                 let is_non_url_binding =
                     !raw_target.contains("://") && !is_rpc_protocol(es_protocol);
-                if is_non_url_binding && ctx.graph.tombstone_node(ext_idx) {
+                if (is_non_url_binding || target_kind == TargetRefKind::TemplateExpr)
+                    && ctx.graph.tombstone_node(ext_idx)
+                {
                     stats.nodes_pruned += 1;
                     continue;
+                }
+            }
+
+            // Prune `TemplateExpr` nodes once late-binding has run:
+            // - Always tombstone if already bound to an internal endpoint (avoid duplicate external noise).
+            // - Tombstone unresolved non-host templates unless it belongs to a pure client SPA health/probe.
+            if target_kind == TargetRefKind::TemplateExpr {
+                if bound_any_ep && extract_host_from_url(&raw_target).is_none() {
+                    if ctx.graph.tombstone_node(ext_idx) {
+                        stats.nodes_pruned += 1;
+                    }
+                    continue;
+                }
+                if extract_host_from_url(&raw_target).is_none() {
+                    let spa_proj = ctx.graph.owner_project(ext_idx).or_else(|| {
+                        callers.iter().find_map(|&c| ctx.graph.owner_project(c))
+                    });
+                    let keep_spa_template = !bound_any_ep
+                        && raw_target.contains('/')
+                        && (raw_name.eq_ignore_ascii_case("unknown-service")
+                            || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
+                        && has_frontend_pkg_without_server_endpoints(ctx.graph, spa_proj);
+                    if !keep_spa_template && ctx.graph.tombstone_node(ext_idx) {
+                        stats.nodes_pruned += 1;
+                        continue;
+                    }
                 }
             }
 
@@ -391,22 +447,37 @@ impl GraphPass for LateBindingPass {
             if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
                 continue;
             }
-            let Some(route_path) = extract_route_path(val) else {
-                continue;
-            };
             if !looks_like_http_call(&cs.callee_name) {
                 continue;
             }
-            let url_host = extract_host_from_url(val);
+            let (url_host, route_opt, leading_seg, stripped_route) =
+                extract_target_host_and_route(val, TargetRefKind::TemplateExpr);
+            let Some(route_path) = route_opt else {
+                continue;
+            };
+            let leading_proj = leading_seg
+                .as_deref()
+                .and_then(|s| match_host_to_project(s, &projects));
             let explicit_proj = url_host
                 .as_deref()
-                .and_then(|h| match_host_to_project(h, &projects));
-            if explicit_proj.is_none() && is_generic_probe_route(&route_path) {
+                .and_then(|h| match_host_to_project(h, &projects))
+                .or(leading_proj);
+            let cand_route = if let Some(ref sub) = stripped_route
+                && (leading_proj.is_some()
+                    || leading_seg
+                        .as_deref()
+                        .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
+            {
+                sub.as_str()
+            } else {
+                route_path.as_str()
+            };
+            if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
                 continue;
             }
             let cands: Vec<&EndpointCand> = endpoints
                 .iter()
-                .filter(|ep| ep.protocol.is_rest() && routes_match(&ep.route, &route_path))
+                .filter(|ep| ep.protocol.is_rest() && routes_match(&ep.route, cand_route))
                 .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
                 .collect();
             let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
@@ -559,8 +630,142 @@ fn is_pure_client_spa_caller(graph: &WorkGraph, proj_opt: Option<NodeIdx>) -> bo
     })
 }
 
+fn match_rest_endpoints<'a>(
+    endpoints: &'a [EndpointCand],
+    verb: Option<EndpointVerb>,
+    cand_route: &str,
+) -> Vec<&'a EndpointCand> {
+    let exact: Vec<&EndpointCand> = endpoints
+        .iter()
+        .filter(|ep| ep.protocol.is_rest())
+        .filter(|ep| {
+            verb.is_none_or(|v| {
+                v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
+            }) && routes_match(&ep.route, cand_route)
+        })
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    endpoints
+        .iter()
+        .filter(|ep| ep.protocol.is_rest())
+        .filter(|ep| {
+            verb.is_none_or(|v| {
+                v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
+            }) && routes_match_resource_prefix(&ep.route, cand_route)
+        })
+        .collect()
+}
+
+fn normalize_template_route(raw_path: &str) -> String {
+    let without_q = raw_path.split(['?', '#']).next().unwrap_or(raw_path);
+    let mut out = String::with_capacity(without_q.len() + 2);
+    for seg in without_q.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        out.push('/');
+        if seg.contains("${") || (seg.starts_with('{') && seg.ends_with('}')) {
+            out.push_str("{param}");
+        } else {
+            out.push_str(seg);
+        }
+    }
+    if out.is_empty() {
+        "/".to_owned()
+    } else {
+        normalize_route("", &out)
+    }
+}
+
+/// Extracts `(host_hint, normalized_route, leading_rel_seg, stripped_rel_route)` from a target
+/// across absolute URLs, `${expr}/path` templates, `/svc/path` relative routes, and `slug/path`
+/// folded service references.
+fn extract_target_host_and_route(
+    raw: &str,
+    target_kind: TargetRefKind,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None, None, None);
+    }
+    if trimmed.starts_with('/') {
+        let route = normalize_template_route(trimmed);
+        let body = route.trim_start_matches('/');
+        let (leading_seg, stripped_route) = match body.split_once('/') {
+            Some((first, rest)) if !first.is_empty() && !first.starts_with('{') => {
+                (Some(first.to_owned()), Some(normalize_template_route(rest)))
+            }
+            None if !body.is_empty() && !body.starts_with('{') => (Some(body.to_owned()), None),
+            _ => (None, None),
+        };
+        return (None, Some(route), leading_seg, stripped_route);
+    }
+    if let Some((scheme, after_scheme)) = trimmed.split_once("://")
+        && !scheme.is_empty()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        let host = extract_host_from_url(trimmed);
+        let route = after_scheme
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(after_scheme)
+            .split_once('/')
+            .map(|(_, path)| normalize_template_route(path));
+        return (host, route, None, None);
+    }
+    // Template expression with a leading interpolation prefix: `${environment.ad_hub}/api/v1/...`
+    // or `{environment.rates_service}/api/...`.
+    if let Some(after_open) = trimmed.strip_prefix("${").or_else(|| trimmed.strip_prefix('{'))
+        && let Some((expr, rest)) = after_open.split_once('}')
+    {
+        let hint = expr
+            .trim()
+            .rsplit(['.', ':', '?'])
+            .next()
+            .unwrap_or(expr.trim())
+            .trim();
+        let host_hint = (!hint.is_empty() && !hint.contains(['(', ')', ' ', '/']))
+            .then(|| hint.to_owned());
+        let route = rest
+            .split(['?', '#'])
+            .next()
+            .filter(|r| r.contains('/'))
+            .map(normalize_template_route);
+        return (host_hint, route, None, None);
+    }
+    // Folded service slug + route: `domain-v2/api/v1/network-domains`
+    if target_kind != TargetRefKind::SymbolExpr
+        && let Some((slug, rest)) = trimmed.split_once('/')
+        && !slug.is_empty()
+        && !slug.contains([' ', '{', '$', '?', '#'])
+    {
+        return (
+            Some(slug.to_owned()),
+            Some(normalize_template_route(rest)),
+            None,
+            None,
+        );
+    }
+    (None, extract_route_path(trimmed), None, None)
+}
+
 fn extract_host_from_url(raw: &str) -> Option<String> {
-    let (_, after_scheme) = raw.trim().split_once("://")?;
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        return None;
+    }
+    let (scheme, after_scheme) = trimmed.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
     let host = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -576,93 +781,216 @@ fn extract_host_from_url(raw: &str) -> Option<String> {
 fn extract_route_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.starts_with('/') {
-        let without_q = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
-        return Some(normalize_route("", without_q));
+        return Some(normalize_template_route(trimmed));
     }
-    let (_, after_scheme) = trimmed.split_once("://")?;
-    let (_, path) = after_scheme.split_once('/')?;
-    let without_q = path.split(['?', '#']).next().unwrap_or(path);
-    Some(normalize_route("", without_q))
-}
-
-fn normalize_service_token(raw: &str) -> String {
-    let low = raw.trim().to_ascii_lowercase();
-    let stripped = low
-        .strip_suffix("-staging")
-        .or_else(|| low.strip_suffix("-dev"))
-        .or_else(|| low.strip_suffix("-prod"))
-        .unwrap_or(&low);
-    stripped.replace(['-', '_'], "")
+    if let Some((scheme, after_scheme)) = trimmed.split_once("://")
+        && !scheme.is_empty()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        let before_q = after_scheme.split(['?', '#']).next().unwrap_or(after_scheme);
+        let (_, path) = before_q.split_once('/')?;
+        return Some(normalize_template_route(path));
+    }
+    if let Some((slug, rest)) = trimmed.split_once('/')
+        && !slug.is_empty()
+        && !slug.contains([' ', '{', '$', '?', '#'])
+    {
+        return Some(normalize_template_route(rest));
+    }
+    None
 }
 
 fn match_host_to_project(raw_host: &str, projects: &[ProjectMeta]) -> Option<NodeIdx> {
-    let host_no_port = raw_host.trim().split(':').next().unwrap_or("").to_ascii_lowercase();
+    let host_no_port = raw_host
+        .trim()
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if is_generic_host_token(&host_no_port) {
         return None;
+    }
+
+    // Kubernetes / internal cluster DNS (`<svc>.<ns>.svc.cluster.local`, `<svc>.<ns>.svc`, `<svc>.cluster.local`).
+    if let Some(k8s_prefix) = host_no_port
+        .strip_suffix(".svc.cluster.local")
+        .or_else(|| host_no_port.strip_suffix(".cluster.local"))
+        .or_else(|| host_no_port.strip_suffix(".svc"))
+    {
+        let mut k8s_candidates: Vec<String> = Vec::new();
+        for seg in k8s_prefix.split('.') {
+            let s = seg.trim();
+            if s.len() < 3 || is_generic_host_token(s) || is_common_tld_or_env(s) {
+                continue;
+            }
+            k8s_candidates.push(s.to_owned());
+            for suffix in ["-sc", "-svc", "-srv", "-service"] {
+                if let Some(stripped) = s.strip_suffix(suffix)
+                    && stripped.len() >= 3
+                {
+                    k8s_candidates.push(stripped.to_owned());
+                }
+            }
+        }
+        let mut best_score = 0u32;
+        let mut best_proj: Option<NodeIdx> = None;
+        let mut ambiguous = false;
+        for label in &k8s_candidates {
+            let stem = ce_semantics::typed_bridge::normalize_service_stem(label);
+            if stem.len() < 3 || ce_semantics::typed_bridge::is_generic_service_stem(&stem) {
+                continue;
+            }
+            let stem_sing = stem.trim_end_matches('s');
+            let allow_prefix = label.contains('-') || label.contains('_');
+            for p in projects {
+                if !p.callable {
+                    continue;
+                }
+                let score = score_project_for_label(label, &stem, stem_sing, allow_prefix, p);
+                if score > best_score {
+                    best_score = score;
+                    best_proj = Some(p.idx);
+                    ambiguous = false;
+                } else if score > 0 && score == best_score && best_proj != Some(p.idx) {
+                    ambiguous = true;
+                }
+            }
+        }
+        if !ambiguous && best_proj.is_some() {
+            return best_proj;
+        }
     }
 
     // Subdomain prefix match for `*.workers.dev`.
     if let Some(sub) = host_no_port.strip_suffix(".workers.dev") {
         let sub_prefix = sub.split('.').next().unwrap_or("");
         if sub_prefix.len() >= 4 {
-            let sub_norm = normalize_service_token(sub_prefix);
-            let mut best: Option<(u32, NodeIdx)> = None;
-            for p in projects {
-                if !p.callable {
-                    continue;
-                }
-                let score = if p.name_low == sub_prefix || p.dir_low == sub_prefix {
+            let sub_stem = ce_semantics::typed_bridge::normalize_service_stem(sub_prefix);
+            return pick_unique_best_project(projects, |p| {
+                if p.name_low == sub_prefix || (!p.dir_low.is_empty() && p.dir_low == sub_prefix) {
                     100
-                } else if p.compact_stem == sub_norm {
+                } else if p.name_stem == sub_stem || p.dir_stem == sub_stem || p.pkg_stem == sub_stem {
                     90
                 } else {
                     0
-                };
-                if score > 0 && best.is_none_or(|(bs, _)| score > bs) {
-                    best = Some((score, p.idx));
                 }
-            }
-            if let Some((_, pidx)) = best {
-                return Some(pidx);
-            }
+            });
         }
         return None;
     }
 
+    // For multi-label domains (e.g. `bff.company.biz` or `api.telegram.org`), only match the
+    // leftmost subdomain label — never match a registrable apex domain (`telegram` in `api.telegram.org`).
+    let is_public_domain = is_public_third_party_domain(&host_no_port);
     let candidate_labels: Vec<&str> = if host_no_port.contains('.') {
-        host_no_port
-            .split('.')
-            .filter(|l| !is_generic_host_token(l) && !is_common_tld_or_env(l))
-            .collect()
+        let parts: Vec<&str> = host_no_port.split('.').collect();
+        if is_public_domain && parts.len() >= 3 {
+            parts
+                .into_iter()
+                .take(1)
+                .filter(|l| !is_generic_host_token(l) && !is_common_tld_or_env(l))
+                .collect()
+        } else if is_public_domain {
+            // Bare 2-label public domain like `telegram.org` or `github.com` is an external third-party apex.
+            Vec::new()
+        } else {
+            parts
+                .into_iter()
+                .filter(|l| !is_generic_host_token(l) && !is_common_tld_or_env(l))
+                .collect()
+        }
     } else {
         vec![host_no_port.as_str()]
     };
 
-    let mut best: Option<(u32, NodeIdx)> = None;
+    let mut best_score = 0u32;
+    let mut best_proj: Option<NodeIdx> = None;
+    let mut ambiguous = false;
+
     for label in candidate_labels {
-        let norm = normalize_service_token(label);
-        if norm.len() < 3 {
+        let stem = ce_semantics::typed_bridge::normalize_service_stem(label);
+        if stem.len() < 3 || ce_semantics::typed_bridge::is_generic_service_stem(&stem) {
             continue;
         }
+        let stem_sing = stem.trim_end_matches('s');
+        let allow_prefix = !is_public_domain && (label.contains('-') || label.contains('_'));
         for p in projects {
             if !p.callable {
                 continue;
             }
-            let score = if p.name_low == label || p.dir_low == label {
-                100
-            } else if p.compact_stem == norm && norm.len() >= 4 {
-                90
-            } else if label.len() >= 3 && p.dir_low == label {
-                85
-            } else {
-                0
-            };
-            if score > 0 && best.is_none_or(|(bs, _)| score > bs) {
-                best = Some((score, p.idx));
+            let score = score_project_for_label(label, &stem, stem_sing, allow_prefix, p);
+            if score > best_score {
+                best_score = score;
+                best_proj = Some(p.idx);
+                ambiguous = false;
+            } else if score > 0 && score == best_score && best_proj != Some(p.idx) {
+                ambiguous = true;
             }
         }
     }
-    best.map(|(_, pidx)| pidx)
+
+    if ambiguous { None } else { best_proj }
+}
+
+fn pick_unique_best_project(
+    projects: &[ProjectMeta],
+    scorer: impl Fn(&ProjectMeta) -> u32,
+) -> Option<NodeIdx> {
+    let mut best_score = 0u32;
+    let mut best_proj: Option<NodeIdx> = None;
+    let mut ambiguous = false;
+    for p in projects {
+        if !p.callable {
+            continue;
+        }
+        let score = scorer(p);
+        if score > best_score {
+            best_score = score;
+            best_proj = Some(p.idx);
+            ambiguous = false;
+        } else if score > 0 && score == best_score && best_proj != Some(p.idx) {
+            ambiguous = true;
+        }
+    }
+    if ambiguous { None } else { best_proj }
+}
+
+fn score_project_for_label(
+    label: &str,
+    stem: &str,
+    stem_sing: &str,
+    allow_prefix: bool,
+    p: &ProjectMeta,
+) -> u32 {
+    if p.name_low == label || (!p.dir_low.is_empty() && p.dir_low == label) {
+        return 100;
+    }
+    let has_exact_stem =
+        (!p.name_stem.is_empty() && p.name_stem == stem)
+            || (!p.dir_stem.is_empty() && p.dir_stem == stem)
+            || (!p.pkg_stem.is_empty() && p.pkg_stem == stem);
+    if has_exact_stem {
+        return 92;
+    }
+    if stem_sing.len() >= 4 {
+        let sing_match = [&p.name_stem, &p.dir_stem, &p.pkg_stem].iter().any(|ps| {
+            !ps.is_empty() && ps.trim_end_matches('s') == stem_sing
+        });
+        if sing_match {
+            return 88;
+        }
+    }
+    if allow_prefix && stem.len() >= 8 {
+        let pref_match = [&p.name_stem, &p.dir_stem, &p.pkg_stem].iter().any(|ps| {
+            ps.len() > stem.len() && ps.starts_with(stem)
+        });
+        if pref_match {
+            return 75;
+        }
+    }
+    0
 }
 
 fn is_common_tld_or_env(label: &str) -> bool {
@@ -681,6 +1009,9 @@ fn is_public_third_party_domain(raw_host: &str) -> bool {
         return false;
     }
     let h = host_no_port.to_ascii_lowercase();
+    if h.starts_with("environment.") || h.starts_with("env.") || h.starts_with("config.") {
+        return false;
+    }
     h.contains('.') && !h.ends_with(".internal") && !h.ends_with(".local") && !h.ends_with(".svc")
 }
 
@@ -856,5 +1187,47 @@ mod tests {
             rpc_routes_match("/OrdersService/Create", "orders", Some("CreateAsync"), None),
             "OrdersService must still match host `orders` with Async suffix stripped"
         );
+    }
+
+    #[test]
+    fn third_party_apex_domain_never_prefix_matches_internal_service() {
+        let projects = vec![
+            ProjectMeta {
+                idx: NodeIdx(1),
+                name_low: "telegram-bot".into(),
+                dir_low: "telegram-bot".into(),
+                name_stem: "telegrambot".into(),
+                dir_stem: "telegrambot".into(),
+                pkg_stem: "telegrambot".into(),
+                callable: true,
+            },
+            ProjectMeta {
+                idx: NodeIdx(2),
+                name_low: "bff".into(),
+                dir_low: "bff".into(),
+                name_stem: "bff".into(),
+                dir_stem: "bff".into(),
+                pkg_stem: "bff".into(),
+                callable: true,
+            },
+        ];
+        assert_eq!(
+            match_host_to_project("api.telegram.org", &projects),
+            None,
+            "public third-party apex `telegram.org` must never match internal `telegram-bot`"
+        );
+        assert_eq!(
+            match_host_to_project("bff.company.biz", &projects),
+            Some(NodeIdx(2)),
+            "explicit subdomain `bff.company.biz` must match internal `bff`"
+        );
+        let (host, route, lead, stripped) = extract_target_host_and_route(
+            "/bff_service/balances?tb=https://google.com/",
+            TargetRefKind::RelativeRoute,
+        );
+        assert_eq!(host, None);
+        assert_eq!(route.as_deref(), Some("/bff_service/balances"));
+        assert_eq!(lead.as_deref(), Some("bff_service"));
+        assert_eq!(stripped.as_deref(), Some("/balances"));
     }
 }

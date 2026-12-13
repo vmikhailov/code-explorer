@@ -2,7 +2,7 @@ import { ICommand } from './types';
 import { GraphNode } from '../../../../proto/types';
 import { EdgeCategory } from '../components/ProjectFlowView';
 
-export type ViewMode = 'c1' | 'semantic' | 'matrix' | 'project' | 'project-dependencies' | 'layers' | 'flow' | 'full' | 'grid' | 'mermaid' | 'contexts' | 'settings' | 'gate-editor' | 'ontology';
+export type ViewMode = 'c1' | 'semantic' | 'matrix' | 'project' | 'project-dependencies' | 'layers' | 'flow' | 'full' | 'grid' | 'mermaid' | 'contexts' | 'settings' | 'gate-editor' | 'ontology' | 'icon-legend';
 
 function getViewModeLabel(mode: ViewMode): string {
   switch (mode) {
@@ -34,6 +34,8 @@ function getViewModeLabel(mode: ViewMode): string {
       return 'Semantic Invariant Gate Editor';
     case 'ontology':
       return 'Ontology Map';
+    case 'icon-legend':
+      return 'Icon & Shape Legend';
     default:
       return mode;
   }

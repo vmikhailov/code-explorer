@@ -368,62 +368,118 @@ fn l3_node_id<'a>(l3: &'a Layer3FilePayload, local: LocalNodeIdx, file_id: &'a s
         .unwrap_or_else(|| file_id.to_owned())
 }
 
-fn resolve_receiver_type<'a>(
-    l3: &'a Layer3FilePayload,
-    enclosing: LocalNodeIdx,
-    recv: &str,
-) -> Option<&'a str> {
-    let head = recv.split('.').next().unwrap_or(recv).trim();
-    if head.is_empty() {
-        return None;
-    }
-    if let Some(p) = l3.fn_params.iter().find(|p| p.function == enclosing && p.name == head)
-        && let Some(ref dt) = p.data_type
-    {
-        let short = dt.split('<').next().unwrap_or(dt).trim();
-        if !short.is_empty() {
-            return Some(short);
+/// Pre-indexed `O(1)` lookup tables for per-file receiver type resolution,
+/// preserving exact first-match order of linear `.iter().find(...)`.
+struct ReceiverTypeIndex<'a> {
+    param_types: FxHashMap<(LocalNodeIdx, &'a str), &'a str>,
+    scoped_vars: FxHashMap<(LocalNodeIdx, &'a str), (usize, &'a str)>,
+    global_vars: FxHashMap<&'a str, (usize, &'a str)>,
+}
+
+impl<'a> ReceiverTypeIndex<'a> {
+    fn build(l3: &'a Layer3FilePayload) -> Self {
+        let mut param_types: FxHashMap<(LocalNodeIdx, &'a str), &'a str> =
+            FxHashMap::with_capacity_and_hasher(l3.fn_params.len(), Default::default());
+        for p in &l3.fn_params {
+            if let Some(ref dt) = p.data_type {
+                let short = dt.split('<').next().unwrap_or(dt).trim();
+                if !short.is_empty() {
+                    param_types
+                        .entry((p.function, p.name.as_str()))
+                        .or_insert(short);
+                }
+            }
+        }
+        let mut scoped_vars: FxHashMap<(LocalNodeIdx, &'a str), (usize, &'a str)> =
+            FxHashMap::with_capacity_and_hasher(l3.var_bindings.len(), Default::default());
+        let mut global_vars: FxHashMap<&'a str, (usize, &'a str)> = FxHashMap::default();
+        for (idx, v) in l3.var_bindings.iter().enumerate() {
+            let short = v
+                .type_name
+                .split('<')
+                .next()
+                .unwrap_or(&v.type_name)
+                .trim();
+            if short.is_empty() {
+                continue;
+            }
+            if v.scope.0 == 0 {
+                global_vars.entry(v.var_name.as_str()).or_insert((idx, short));
+            } else {
+                scoped_vars
+                    .entry((v.scope, v.var_name.as_str()))
+                    .or_insert((idx, short));
+            }
+        }
+        Self {
+            param_types,
+            scoped_vars,
+            global_vars,
         }
     }
-    l3.var_bindings
-        .iter()
-        .find(|v| (v.scope == enclosing || v.scope.0 == 0) && v.var_name == head)
-        .map(|v| v.type_name.split('<').next().unwrap_or(&v.type_name).trim())
-        .filter(|s| !s.is_empty())
+
+    #[inline]
+    fn resolve(&self, enclosing: LocalNodeIdx, recv: &str) -> Option<&'a str> {
+        let head = recv.split('.').next().unwrap_or(recv).trim();
+        if head.is_empty() {
+            return None;
+        }
+        if let Some(&ty) = self.param_types.get(&(enclosing, head)) {
+            return Some(ty);
+        }
+        match (
+            self.scoped_vars.get(&(enclosing, head)),
+            self.global_vars.get(head),
+        ) {
+            (Some(&(i1, t1)), Some(&(i2, t2))) => Some(if i1 <= i2 { t1 } else { t2 }),
+            (Some(&(_, t)), None) | (None, Some(&(_, t))) => Some(t),
+            (None, None) => None,
+        }
+    }
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
 fn messaging_object_hint(
-    reg: &ce_semantics::ExtensionRegistry,
-    sem_ctx: &CeSemanticContext<'_>,
+    active_rules: &[&ce_semantics::MessagingRule],
     method: &str,
-    recv_lower: &str,
+    recv: &str,
     args: &[crate::snapshot::CachedArg],
 ) -> Option<&'static str> {
-    for ext in reg.extensions() {
-        if !ext.is_built_in && !sem_ctx.matches_any_file_or_project_pattern(ext.supported_patterns) {
+    if active_rules.is_empty() || args.is_empty() {
+        return None;
+    }
+    for rule in active_rules {
+        let matches_m = rule
+            .publish_methods
+            .iter()
+            .chain(rule.subscribe_methods.iter())
+            .any(|m| m.eq_ignore_ascii_case(method));
+        if !matches_m || rule.receiver_hints.is_empty() {
             continue;
         }
-        for rule in ext.messaging_rules {
-            let matches_m = rule
-                .publish_methods
-                .iter()
-                .chain(rule.subscribe_methods.iter())
-                .any(|m| m.eq_ignore_ascii_case(method));
-            if !matches_m || rule.receiver_hints.is_empty() {
-                continue;
-            }
-            if rule
-                .receiver_hints
-                .iter()
-                .any(|h| recv_lower.contains(&h.to_ascii_lowercase()))
-            {
-                continue;
-            }
-            if let Some(arg) = args.get(rule.topic_arg_index) {
-                let raw = arg.raw.trim();
-                if raw.starts_with('{') && raw.contains(':') {
-                    return Some(rule.receiver_hints[0]);
-                }
+        if rule
+            .receiver_hints
+            .iter()
+            .any(|h| contains_ascii_case_insensitive(recv, h))
+        {
+            continue;
+        }
+        if let Some(arg) = args.get(rule.topic_arg_index) {
+            let raw = arg.raw.trim();
+            if raw.starts_with('{') && raw.contains(':') {
+                return Some(rule.receiver_hints[0]);
             }
         }
     }
@@ -443,27 +499,51 @@ fn build_ce_file_semantics<'a>(
 
     enriched_recvs.clear();
     full_callees.clear();
+    enriched_recvs.reserve(sem.calls.len());
+    full_callees.reserve(sem.calls.len());
+
+    let recv_index = (!sem.calls.is_empty()).then(|| ReceiverTypeIndex::build(l3));
+    let active_msg_rules: Vec<&ce_semantics::MessagingRule> =
+        if let (false, Some(reg), Some(ctx)) = (sem.calls.is_empty(), ext_reg, sem_ctx) {
+            reg.extensions()
+                .iter()
+                .filter(|ext| {
+                    !ext.messaging_rules.is_empty()
+                        && (ext.is_built_in
+                            || ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
+                })
+                .flat_map(|ext| ext.messaging_rules.iter())
+                .collect()
+        } else {
+            Vec::new()
+        };
+
     for c in &sem.calls {
         let mut recv = c.receiver.clone();
         if !recv.is_empty() {
-            if let Some(ty) = resolve_receiver_type(l3, c.enclosing, &recv)
-                && !recv.to_ascii_lowercase().contains(&ty.to_ascii_lowercase())
+            if let Some(ref idx) = recv_index
+                && let Some(ty) = idx.resolve(c.enclosing, &recv)
+                && !contains_ascii_case_insensitive(&recv, ty)
             {
                 recv.push(':');
                 recv.push_str(ty);
             }
-            if let (Some(reg), Some(ctx)) = (ext_reg, sem_ctx) {
-                let low = recv.to_ascii_lowercase();
-                if let Some(hint) = messaging_object_hint(reg, ctx, &c.method, &low, &c.args) {
-                    recv.push(':');
-                    recv.push_str(hint);
-                }
+            if !active_msg_rules.is_empty()
+                && let Some(hint) =
+                    messaging_object_hint(&active_msg_rules, &c.method, &recv, &c.args)
+            {
+                recv.push(':');
+                recv.push_str(hint);
             }
         }
         if c.receiver.is_empty() {
             full_callees.push(c.method.clone());
         } else {
-            full_callees.push(format!("{}.{}", c.receiver, c.method));
+            let mut full = String::with_capacity(c.receiver.len() + 1 + c.method.len());
+            full.push_str(&c.receiver);
+            full.push('.');
+            full.push_str(&c.method);
+            full_callees.push(full);
         }
         enriched_recvs.push(recv);
     }

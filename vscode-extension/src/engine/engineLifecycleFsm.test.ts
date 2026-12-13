@@ -82,13 +82,17 @@ test('EngineLifecycleFsm: fatal exit code (missing .NET runtime / invalid flag) 
   );
 });
 
-test('EngineLifecycleFsm: transient startup failure (e.g. port busy) retries at most once -> Failed', () => {
-  const fsm = new EngineLifecycleFsm();
+test('EngineLifecycleFsm: transient startup failure retries up to maxRetries before entering recoverable Failed', () => {
+  const fsm = new EngineLifecycleFsm(2);
   fsm.requestStart();
   fsm.onBinaryDiscovered('ce');
   assert.equal(fsm.getState(), 'Starting');
 
-  // 1st transient error -> RetryingOnce
+  // Transient Windows binary-replace / port-busy errors must NOT be treated as fatal
+  assert.equal(isFatalEngineExit(1, 'Access is denied (os error 5)'), false);
+  assert.equal(isFatalEngineExit(1, 'EBUSY: resource busy or locked'), false);
+
+  // 1st transient error -> RetryingOnce (1/2)
   const afterFirst = fsm.onProcessFailure({
     reason: 'Port 52100 already in use (EADDRINUSE)',
     exitCode: 1,
@@ -96,19 +100,34 @@ test('EngineLifecycleFsm: transient startup failure (e.g. port busy) retries at 
   });
   assert.equal(afterFirst, 'RetryingOnce');
   assert.equal(fsm.getSnapshot().retryCount, 1);
+  assert.equal(fsm.getSnapshot().maxRetries, 2);
 
-  // 2nd transient error in RetryingOnce -> Failed (Circuit Open)
+  // 2nd transient error -> RetryingOnce (2/2)
   const afterSecond = fsm.onProcessFailure({
+    reason: 'Binary temporarily locked during update',
+    exitCode: 1,
+    stderr: 'EBUSY: resource busy',
+  });
+  assert.equal(afterSecond, 'RetryingOnce');
+  assert.equal(fsm.getSnapshot().retryCount, 2);
+
+  // 3rd transient error after budget exhausted -> recoverable Failed
+  const afterThird = fsm.onProcessFailure({
     reason: 'Port still occupied on retry',
     exitCode: 1,
     stderr: 'EADDRINUSE',
   });
-  assert.equal(afterSecond, 'Failed');
-  assert.equal(fsm.getSnapshot().retryCount, 1);
+  assert.equal(afterThird, 'Failed');
   assert.equal(fsm.getSnapshot().failure?.kind, 'transient-exhausted');
+  assert.equal(fsm.isRecoverableFailure(), true);
+
+  // Background auto-recovery transitions transient Failed -> Discovering
+  assert.equal(fsm.beginAutoRecovery(), true);
+  assert.equal(fsm.getState(), 'Discovering');
+  assert.equal(fsm.getSnapshot().retryCount, 0);
 });
 
-test('EngineLifecycleFsm: Starting -> RetryingOnce -> Ready succeeds when retry recovers', () => {
+test('EngineLifecycleFsm: Starting -> RetryingOnce -> Ready succeeds and resets retryCount', () => {
   const fsm = new EngineLifecycleFsm();
   fsm.requestStart();
   fsm.onBinaryDiscovered('ce');
@@ -123,44 +142,51 @@ test('EngineLifecycleFsm: Starting -> RetryingOnce -> Ready succeeds when retry 
   assert.equal(fsm.onServerReady(53000), true);
   assert.equal(fsm.getState(), 'Ready');
   assert.equal(fsm.getSnapshot().port, 53000);
+  assert.equal(fsm.getSnapshot().retryCount, 0);
   assert.equal(fsm.getSnapshot().failure, null);
 });
 
-test('EngineLifecycleFsm: Ready -> RetryingOnce -> Ready | Failed on unexpected crash during runtime', () => {
+test('EngineLifecycleFsm: Ready -> RetryingOnce -> Ready recovers cleanly across repeated kills/restarts', () => {
   const fsm = new EngineLifecycleFsm();
   fsm.requestStart();
   fsm.onBinaryDiscovered('ce');
   fsm.onServerReady(54000);
   assert.equal(fsm.getState(), 'Ready');
 
-  // Unexpected transient crash while Ready -> RetryingOnce
-  const stateAfterCrash = fsm.onProcessFailure({
+  // 1st unexpected kill while Ready -> RetryingOnce -> Ready
+  const stateAfterFirstKill = fsm.onProcessFailure({
     reason: 'Process exited unexpectedly with code 1',
     exitCode: 1,
   });
-  assert.equal(stateAfterCrash, 'RetryingOnce');
+  assert.equal(stateAfterFirstKill, 'RetryingOnce');
   assert.equal(fsm.getSnapshot().retryCount, 1);
 
-  // Recovery succeeds -> Ready
   assert.equal(fsm.onServerReady(54000), true);
   assert.equal(fsm.getState(), 'Ready');
+  assert.equal(fsm.getSnapshot().retryCount, 0);
 
-  // Second crash after retry budget was already spent -> Failed immediately (no infinite crash loop)
-  const stateAfterSecondCrash = fsm.onProcessFailure({
-    reason: 'Process crashed again',
+  // 2nd unexpected kill later -> recovers cleanly again instead of locking in Failed
+  const stateAfterSecondKill = fsm.onProcessFailure({
+    reason: 'Process killed again during rebuild',
     exitCode: 1,
   });
-  assert.equal(stateAfterSecondCrash, 'Failed');
+  assert.equal(stateAfterSecondKill, 'RetryingOnce');
+  assert.equal(fsm.getSnapshot().retryCount, 1);
+
+  assert.equal(fsm.onServerReady(54000), true);
+  assert.equal(fsm.getState(), 'Ready');
 });
 
-test('EngineLifecycleFsm: Failed state ignores automatic start/events and ONLY leaves via explicit retry() or setting change', () => {
+test('EngineLifecycleFsm: fatal Failed state blocks beginAutoRecovery() and ONLY leaves via explicit retry() or setting change', () => {
   const fsm = new EngineLifecycleFsm();
   fsm.requestStart();
   fsm.onBinaryNotFound('ce not found');
   assert.equal(fsm.getState(), 'Failed');
+  assert.equal(fsm.isRecoverableFailure(), false);
 
-  // Automatic calls must NOT leave Failed
+  // Automatic calls and background auto-recovery must NOT leave fatal Failed
   assert.equal(fsm.requestStart(), false);
+  assert.equal(fsm.beginAutoRecovery(), false);
   assert.equal(fsm.onBinaryDiscovered('ce'), false);
   assert.equal(fsm.onServerReady(52100), false);
   assert.equal(fsm.getState(), 'Failed');

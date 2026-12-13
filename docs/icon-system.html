@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodeExplorer — Global Icon &amp; Shape Reference (L1–L5)</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --card: #111827;
+      --card-inner: #0d1424;
+      --border: rgba(148, 163, 184, 0.2);
+      --border-strong: rgba(148, 163, 184, 0.36);
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --success: #34d399;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    h1 {
+      margin: 4px 0 0;
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 6px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+      max-width: 680px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .control-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .control-pill select,
+    .control-pill input {
+      background: transparent;
+      border: none;
+      color: var(--fg);
+      font-family: var(--mono);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .control-pill select option {
+      background: #0f172a;
+      color: var(--fg);
+    }
+
+    .control-pill input {
+      width: 170px;
+    }
+
+    .section-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .section-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .grammar-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+    }
+
+    .grammar-item {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .grammar-item.highlight-cluster {
+      border-color: rgba(165, 180, 252, 0.45);
+      background: linear-gradient(135deg, rgba(79, 70, 229, 0.12), rgba(13, 20, 36, 0.92));
+    }
+
+    .grammar-samples {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .grammar-name {
+      font-size: 13px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .shape-tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.14);
+      color: #cbd5e1;
+    }
+
+    .grammar-desc {
+      font-size: 12px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .layer-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .layer-pill {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+
+    .layer-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--fg);
+    }
+
+    .layer-pill.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
+    }
+
+    .matrix-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 10px;
+    }
+
+    .entity-card {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 9px;
+      cursor: pointer;
+      transition: border-color 140ms ease, transform 140ms ease, background 140ms ease;
+    }
+
+    .entity-card:hover {
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(30, 41, 59, 0.55);
+      transform: translateY(-1px);
+    }
+
+    .entity-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--fg);
+      line-height: 1.25;
+    }
+
+    .entity-meta {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .entity-swatch {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .swatch-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .icon-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-sizing: border-box;
+      user-select: none;
+      transition: transform 140ms ease;
+    }
+
+    .entity-card:hover .icon-badge {
+      transform: scale(1.06);
+    }
+
+    .cluster-glow {
+      filter: drop-shadow(0 0 6px rgba(99, 102, 241, 0.45));
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      color: #e0f2fe;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+
+    .toast.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 32px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .footer-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    @media (max-width: 640px) {
+      body { padding: 14px; }
+      .matrix-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <div class="eyebrow">CodeExplorer v2.0 · Visual Design System &amp; Help Legend</div>
+        <h1>Global Icon &amp; Shape Reference (Layers L1–L5)</h1>
+        <p class="subtitle">
+          Single visual language shared across Architecture Map, Project Map, Clustered View, Ontology Explorer, Inspector, and Filters. Every canonical node kind has a distinct color, shape, and vector glyph — zero collisions.
+        </p>
+      </div>
+      <div class="controls">
+        <label class="control-pill">
+          <span>Search</span>
+          <input id="searchInput" type="search" placeholder="Kind, code, or label..." />
+        </label>
+        <label class="control-pill">
+          <span>Size</span>
+          <select id="sizeSelect">
+            <option value="24">24px (Inspector)</option>
+            <option value="36">36px (Compact)</option>
+            <option value="48" selected>48px (Graph)</option>
+            <option value="64">64px (Large)</option>
+          </select>
+        </label>
+        <label class="control-pill">
+          <span>Mode</span>
+          <select id="modeSelect">
+            <option value="icon" selected>Icon Only</option>
+            <option value="icon-code">Icon + Code</option>
+            <option value="group">Cluster (×12)</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <!-- 3-Shape Visual Grammar -->
+    <section class="section-card">
+      <div class="section-head">
+        <h2 class="section-title">1. Three-Shape Visual Grammar</h2>
+        <span class="section-sub">Shape encodes architectural role and cardinality at a glance</span>
+      </div>
+      <div class="grammar-grid" id="grammarGrid"></div>
+    </section>
+
+    <!-- Filter Bar + Full 5-Layer Icon Matrix -->
+    <div class="filter-bar">
+      <div class="layer-pills" id="layerPills"></div>
+      <div class="section-sub" id="countSummary"></div>
+    </div>
+
+    <div id="layersContainer" style="display:flex;flex-direction:column;gap:16px;"></div>
+
+    <footer class="footer-note">
+      <span>Click any card to copy its Cypher label (e.g. <code>:Service</code>, <code>:Type</code>, <code>:Database</code>).</span>
+      <span>Source of truth: <code>vscode-extension/src/webview/domain/iconRegistry.ts</code></span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const HEXAGON_OUTER_PATH =
+      'M 21.5 3 H 42.5 Q 47 3 49 7 L 59 28 Q 61 32 59 36 L 49 57 Q 47 61 42.5 61 H 21.5 Q 17 61 15 57 L 5 36 Q 3 32 5 28 L 15 7 Q 17 3 21.5 3 Z';
+
+    const HEXAGON_INNER_DASHED_PATH =
+      'M 23 7 H 41 Q 44.5 7 46 10.2 L 55.4 28.8 Q 57 32 55.4 35.2 L 46 53.8 Q 44.5 57 41 57 H 23 Q 19.5 57 18 53.8 L 8.6 35.2 Q 7 32 8.6 28.8 L 18 10.2 Q 19.5 7 23 7 Z';
+
+    const LAYERS = [
+      {
+        id: 'L5',
+        short: 'L5 Logical & Clusters',
+        title: 'Layer 5 — Logical Domains & Clusters',
+        subtitle: 'High-level domains, bounded contexts, and collapsed cluster containers',
+        items: [
+          { kind: 'Domain', code: 'DOM', label: 'Domain', shape: 'ellipse', bgColor: '#4338ca', borderColor: '#312e81', svg: '<circle cx="32" cy="24" r="11" /><ellipse cx="32" cy="24" rx="5.2" ry="11" /><line x1="21" y1="24" x2="43" y2="24" />' },
+          { kind: 'BoundedContext', code: 'CTX', label: 'Bounded Context', shape: 'ellipse', bgColor: '#7c3aed', borderColor: '#4c1d95', svg: '<rect x="20" y="14" width="24" height="20" rx="4" stroke-dasharray="4 2.5" /><circle cx="28" cy="24" r="3" /><circle cx="36" cy="24" r="3" />' },
+          { kind: 'Group', code: 'GRP', label: 'Cluster / Group', shape: 'round-hexagon', bgColor: '#4f46e5', borderColor: '#a5b4fc', svg: '<circle cx="32" cy="15.5" r="3.6" /><circle cx="22" cy="30.5" r="3.6" /><circle cx="42" cy="30.5" r="3.6" /><path d="M29.8 18.6 L24.2 27.4 M34.2 18.6 L39.8 27.4 M25.8 30.5 L38.2 30.5" />' },
+        ],
+      },
+      {
+        id: 'L4-workloads',
+        short: 'L4 Workloads & Modules',
+        title: 'Layer 4 — Runtime Workloads, Modules & Contracts',
+        subtitle: 'Circular single entities: runnable services, apps, workers, libraries, modules, and API contracts',
+        items: [
+          { kind: 'Service', code: 'SVC', label: 'Service', shape: 'ellipse', bgColor: '#e53935', borderColor: '#7f1d1d', svg: '<path d="M32 12 L43 18 L43 30 L32 36 L21 30 L21 18 Z" /><path d="M32 24 L32 36 M32 24 L21 18 M32 24 L43 18" />' },
+          { kind: 'Workload', code: 'WKL', label: 'Workload (Abstract)', shape: 'ellipse', bgColor: '#6d28d9', borderColor: '#4c1d95', svg: '<polygon points="32 13 44 19 32 25 20 19" /><path d="M20 24.5 L32 30.5 L44 24.5" /><path d="M20 29.5 L32 35.5 L44 29.5" />' },
+          { kind: 'App', code: 'APP', label: 'App / Frontend', shape: 'ellipse', bgColor: '#0288d1', borderColor: '#01579b', svg: '<rect x="19" y="14" width="26" height="19" rx="2.5" /><line x1="19" y1="20.5" x2="45" y2="20.5" /><circle cx="23.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><circle cx="26.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><circle cx="29.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><rect x="23" y="24" width="6" height="5.5" rx="1" stroke-width="1.8" /><line x1="32.5" y1="24.5" x2="40.5" y2="24.5" stroke-width="1.8" /><line x1="32.5" y1="28.5" x2="37.5" y2="28.5" stroke-width="1.8" />' },
+          { kind: 'Worker', code: 'WRK', label: 'Worker', shape: 'ellipse', bgColor: '#c026d3', borderColor: '#86198f', svg: '<path d="M34 12.5 L23.5 24 L31.5 24 L29 35.5 L40.5 23 L32.5 23 Z" />' },
+          { kind: 'CliTool', code: 'CLI', label: 'CLI Tool', shape: 'ellipse', bgColor: '#d97706', borderColor: '#92400e', svg: '<rect x="19" y="14.5" width="26" height="19" rx="3" /><path d="M24.5 21 L29 24 L24.5 27" /><line x1="32" y1="27" x2="38" y2="27" />' },
+          { kind: 'Module', code: 'MOD', label: 'Module', shape: 'ellipse', bgColor: '#2563eb', borderColor: '#1e40af', svg: '<rect x="21" y="14" width="9" height="9" rx="1.8" /><rect x="34" y="14" width="9" height="9" rx="1.8" /><rect x="21" y="26.5" width="9" height="9" rx="1.8" /><rect x="34" y="26.5" width="9" height="9" rx="1.8" />' },
+          { kind: 'Library', code: 'LIB', label: 'Library', shape: 'ellipse', bgColor: '#4b5563', borderColor: '#1f2937', svg: '<rect x="20.5" y="14.5" width="5.5" height="19.5" rx="1" /><rect x="28.5" y="14.5" width="5.5" height="19.5" rx="1" /><path d="M36.5 15.5 L42 14.5 L44 33 L38.5 34 Z" />' },
+          { kind: 'TestSuite', code: 'TST', label: 'Test Suite', shape: 'ellipse', bgColor: '#059669', borderColor: '#065f46', svg: '<path d="M32 13 L43 17 V24.5 C43 30.5 32 35.5 32 35.5 C32 35.5 21 30.5 21 24.5 V17 Z" /><path d="M27 24 L30.5 27.5 L37 21" stroke-width="2.6" />' },
+          { kind: 'Endpoint', code: 'EPT', label: 'Endpoint', shape: 'ellipse', bgColor: '#0891b2', borderColor: '#155e75', svg: '<circle cx="23.5" cy="24" r="3.8" /><path d="M27.5 24 H42 M37 19 L42 24 L37 29" />' },
+          { kind: 'Job', code: 'JOB', label: 'Scheduled Job', shape: 'ellipse', bgColor: '#ea580c', borderColor: '#9a3412', svg: '<circle cx="32" cy="24" r="10.5" /><path d="M32 18 V24 L36.5 27" />' },
+          { kind: 'Policy', code: 'POL', label: 'Auth Policy', shape: 'ellipse', bgColor: '#0f766e', borderColor: '#134e4a', svg: '<rect x="23" y="22.5" width="18" height="12.5" rx="2.5" /><path d="M26.5 22.5 V18.5 A5.5 5.5 0 0 1 37.5 18.5 V22.5" /><circle cx="32" cy="28.5" r="1.4" fill="#ffffff" stroke="none" />' },
+        ],
+      },
+      {
+        id: 'L4-infra',
+        short: 'L4 Data & Infra',
+        title: 'Layer 4 — Data, Messaging & External Infrastructure',
+        subtitle: 'Rounded squares: databases, schemas, tables, queues, caches, external APIs, and cloud resources',
+        items: [
+          { kind: 'Database', code: 'DB', label: 'Database', shape: 'round-rectangle', bgColor: '#7b1fa2', borderColor: '#4a148c', svg: '<ellipse cx="32" cy="16" rx="11" ry="3.8" /><path d="M21 16 v15 a11 3.8 0 0 0 22 0 v-15" /><path d="M21 23.5 a11 3.8 0 0 0 22 0" />' },
+          { kind: 'DbSchema', code: 'SCH', label: 'DB Schema', shape: 'round-rectangle', bgColor: '#8b5cf6', borderColor: '#5b21b6', svg: '<rect x="23" y="13" width="18" height="6" rx="1.5" /><rect x="19" y="28" width="10" height="6.5" rx="1.5" /><rect x="35" y="28" width="10" height="6.5" rx="1.5" /><path d="M32 19 V23.5 M24 28 V23.5 H40 V28" stroke-width="1.9" />' },
+          { kind: 'Table', code: 'TBL', label: 'Table', shape: 'round-rectangle', bgColor: '#9333ea', borderColor: '#581c87', svg: '<rect x="19" y="14" width="26" height="20" rx="2.5" /><line x1="19" y1="20.5" x2="45" y2="20.5" /><line x1="19" y1="27" x2="45" y2="27" /><line x1="28" y1="20.5" x2="28" y2="34" />' },
+          { kind: 'Procedure', code: 'PRC', label: 'Stored Procedure', shape: 'round-rectangle', bgColor: '#6d28d9', borderColor: '#4c1d95', svg: '<ellipse cx="32" cy="15.5" rx="10" ry="3.2" /><path d="M22 15.5 v14 a10 3.2 0 0 0 20 0 v-14" /><path d="M28 22.5 L31.5 25 L28 27.5 M33 27.5 H36.5" />' },
+          { kind: 'Query', code: 'QRY', label: 'SQL Query', shape: 'round-rectangle', bgColor: '#a855f7', borderColor: '#6b21a8', svg: '<circle cx="29.5" cy="22" r="7.5" /><line x1="35" y1="27.5" x2="42" y2="34.5" stroke-width="2.6" />' },
+          { kind: 'DataSet', code: 'DST', label: 'Data Set', shape: 'round-rectangle', bgColor: '#7e22ce', borderColor: '#581c87', svg: '<line x1="20" y1="34" x2="44" y2="34" /><rect x="22" y="25" width="4.5" height="9" rx="1" /><rect x="29.8" y="19" width="4.5" height="15" rx="1" /><rect x="37.5" y="14" width="4.5" height="20" rx="1" />' },
+          { kind: 'Cache', code: 'CCH', label: 'Cache', shape: 'round-rectangle', bgColor: '#db2777', borderColor: '#831843', svg: '<rect x="21" y="14" width="22" height="20" rx="2.5" /><path d="M33 17.5 L27.5 24.5 H32 L30.5 30.5 L36.5 23.5 H32 Z" stroke-width="1.8" />' },
+          { kind: 'Transaction', code: 'TXN', label: 'Transaction', shape: 'round-rectangle', bgColor: '#be185d', borderColor: '#831843', svg: '<path d="M23 22 A9.5 9.5 0 0 1 40 19" /><polyline points="36.5 19.5 40.5 19.5 40 15.5" /><path d="M41 26 A9.5 9.5 0 0 1 24 29" /><polyline points="27.5 28.5 23.5 28.5 24 32.5" />' },
+          { kind: 'Topic', code: 'MSG', label: 'Topic / Queue', shape: 'round-rectangle', bgColor: '#f59e0b', borderColor: '#b45309', svg: '<rect x="19.5" y="15.5" width="25" height="17" rx="2.5" /><path d="M20.5 17 L32 25 L43.5 17" />' },
+          { kind: 'Message', code: 'EVT', label: 'CQRS Message', shape: 'round-rectangle', bgColor: '#eab308', borderColor: '#854d0e', svg: '<path d="M20 23.5 L43 14.5 L35.5 34 L31.5 26.5 Z" /><line x1="43" y1="14.5" x2="31.5" y2="26.5" stroke-width="1.9" />' },
+          { kind: 'ExternalService', code: 'EXT', label: 'External Service', shape: 'round-rectangle', bgColor: '#0d9488', borderColor: '#115e59', svg: '<circle cx="30" cy="25" r="9.5" /><path d="M21 25 H39 M30 15.5 A5 9.5 0 0 1 30 34.5 M30 15.5 A5 9.5 0 0 0 30 34.5" stroke-width="1.8" /><path d="M36 14 H43 V21 M43 14 L35.5 21.5" stroke-width="2.2" />' },
+          { kind: 'Cloud', code: 'CLD', label: 'Cloud', shape: 'round-rectangle', bgColor: '#0284c7', borderColor: '#075985', svg: '<path d="M23 30 h18 a5.5 5.5 0 0 0 2 -10.5 a7 7 0 0 0 -13 -3 a5.5 5.5 0 0 0 -7 13.5 z" />' },
+          { kind: 'CloudResource', code: 'RES', label: 'Cloud Resource', shape: 'round-rectangle', bgColor: '#0369a1', borderColor: '#0c4a6e', svg: '<path d="M23 26.5 h18 a4.8 4.8 0 0 0 1.7 -9.2 a6.2 6.2 0 0 0 -11.5 -2.6 a4.8 4.8 0 0 0 -8.2 11.8 z" /><rect x="24" y="30.5" width="16" height="4.5" rx="1.2" stroke-width="1.9" />' },
+        ],
+      },
+      {
+        id: 'L3',
+        short: 'L3 Code & Syntax',
+        title: 'Layer 3 — Code & Syntax Symbols',
+        subtitle: 'Cool indigo & blue palette — visually separated from red Service nodes',
+        items: [
+          { kind: 'Type', code: 'CLS', label: 'Class / Type', shape: 'ellipse', bgColor: '#6366f1', borderColor: '#3730a3', svg: '<path d="M26 14 C22.5 14 22 16 22 18.5 V21.5 C22 23 20.5 24 19 24 C20.5 24 22 25 22 26.5 V29.5 C22 32 22.5 34 26 34" /><path d="M38 14 C41.5 14 42 16 42 18.5 V21.5 C42 23 43.5 24 45 24 C43.5 24 42 25 42 26.5 V29.5 C42 32 41.5 34 38 34" /><rect x="29" y="21" width="6" height="6" rx="1.2" transform="rotate(45 32 24)" />' },
+          { kind: 'Interface', code: 'INT', label: 'Interface / Trait', shape: 'ellipse', bgColor: '#818cf8', borderColor: '#4338ca', svg: '<circle cx="24.5" cy="24" r="5" /><line x1="29.5" y1="24" x2="43" y2="24" /><circle cx="41.5" cy="24" r="1.5" fill="#ffffff" stroke="none" />' },
+          { kind: 'Enum', code: 'ENM', label: 'Enum', shape: 'ellipse', bgColor: '#4f46e5', borderColor: '#312e81', svg: '<circle cx="22.5" cy="17" r="1.8" fill="#ffffff" stroke="none" /><circle cx="22.5" cy="24" r="1.8" fill="#ffffff" stroke="none" /><circle cx="22.5" cy="31" r="1.8" fill="#ffffff" stroke="none" /><line x1="28" y1="17" x2="42" y2="17" /><line x1="28" y1="24" x2="42" y2="24" /><line x1="28" y1="31" x2="38" y2="31" />' },
+          { kind: 'Struct', code: 'STR', label: 'Struct / Record', shape: 'ellipse', bgColor: '#4338ca', borderColor: '#312e81', svg: '<rect x="21" y="14.5" width="22" height="19" rx="2.5" /><line x1="21" y1="24" x2="43" y2="24" /><circle cx="26" cy="19.2" r="1.4" fill="#ffffff" stroke="none" /><circle cx="26" cy="28.8" r="1.4" fill="#ffffff" stroke="none" /><line x1="30.5" y1="19.2" x2="38.5" y2="19.2" stroke-width="1.9" /><line x1="30.5" y1="28.8" x2="38.5" y2="28.8" stroke-width="1.9" />' },
+          { kind: 'Function', code: 'FN', label: 'Function / Method', shape: 'ellipse', bgColor: '#3b82f6', borderColor: '#1d4ed8', svg: '<path d="M37 14 C33 14 31.5 16 31 20 L29 31 C28.5 34 27 35.5 24 35.5" /><line x1="25" y1="23.5" x2="36.5" y2="23.5" />' },
+          { kind: 'Member', code: 'MBR', label: 'Field / Member', shape: 'ellipse', bgColor: '#2563eb', borderColor: '#1e3a8a', svg: '<circle cx="23.5" cy="24" r="3" fill="#ffffff" stroke="none" /><line x1="30" y1="20.5" x2="42" y2="20.5" /><line x1="30" y1="27.5" x2="38" y2="27.5" />' },
+          { kind: 'Scope', code: 'SCP', label: 'Control Scope', shape: 'ellipse', bgColor: '#475569', borderColor: '#1e293b', svg: '<rect x="21" y="15" width="22" height="18" rx="3" stroke-dasharray="3.5 2.5" /><path d="M28 21 L25 24 L28 27 M36 21 L39 24 L36 27" stroke-width="1.9" />' },
+          { kind: 'Parameter', code: 'PRM', label: 'Parameter', shape: 'ellipse', bgColor: '#64748b', borderColor: '#334155', svg: '<path d="M26 16 L20 24 L26 32 M38 16 L44 24 L38 32" /><circle cx="32" cy="24" r="2.2" fill="#ffffff" stroke="none" />' },
+          { kind: 'CallArgument', code: 'ARG', label: 'Call Argument', shape: 'ellipse', bgColor: '#64748b', borderColor: '#334155', svg: '<path d="M19 24 H31 M27.5 20.5 L31 24 L27.5 27.5" /><circle cx="39" cy="24" r="4.2" />' },
+          { kind: 'CallLiteral', code: 'LIT', label: 'Call Literal', shape: 'ellipse', bgColor: '#64748b', borderColor: '#334155', svg: '<path d="M23 23 H28 V28 H23 Z M28 23 C28 19 26 17 23.5 16.5" /><path d="M35 23 H40 V28 H35 Z M40 23 C40 19 38 17 35.5 16.5" />' },
+        ],
+      },
+      {
+        id: 'L2-L1',
+        short: 'L2 & L1 Project / Files',
+        title: 'Layer 2 & Layer 1 — Project Boundaries & Physical Filesystem',
+        subtitle: 'Manifests, entry points, packages, folders, source files, and Git metadata',
+        items: [
+          { kind: 'Project', code: 'PRJ', label: 'Project', shape: 'ellipse', bgColor: '#334155', borderColor: '#0f172a', svg: '<rect x="20" y="14" width="24" height="20" rx="2.5" /><line x1="20" y1="20.5" x2="44" y2="20.5" /><path d="M25 26 H33 M25 30 H38" stroke-width="1.9" />' },
+          { kind: 'EntryPoint', code: 'ENT', label: 'EntryPoint', shape: 'ellipse', bgColor: '#0ea5e9', borderColor: '#0369a1', svg: '<polygon points="25 15 41 24 25 33" />' },
+          { kind: 'Package', code: 'PKG', label: 'Package', shape: 'ellipse', bgColor: '#57534e', borderColor: '#292524', svg: '<rect x="21" y="15.5" width="22" height="18" rx="2.5" /><line x1="21" y1="21.5" x2="43" y2="21.5" /><line x1="32" y1="15.5" x2="32" y2="25" />' },
+          { kind: 'Folder', code: 'DIR', label: 'Folder', shape: 'round-rectangle', bgColor: '#475569', borderColor: '#1e293b', svg: '<path d="M20 16.5 H28 L30.5 19.5 H44 V33.5 H20 Z" />' },
+          { kind: 'File', code: 'FIL', label: 'Source File', shape: 'round-rectangle', bgColor: '#64748b', borderColor: '#334155', svg: '<path d="M23 13.5 H35 L41 19.5 V34.5 H23 Z" /><path d="M35 13.5 V19.5 H41" />' },
+          { kind: 'GitSettings', code: 'GIT', label: 'Git Repo', shape: 'round-rectangle', bgColor: '#c2410c', borderColor: '#7c2d12', svg: '<circle cx="25" cy="17.5" r="2.8" /><circle cx="39" cy="17.5" r="2.8" /><circle cx="25" cy="31.5" r="2.8" /><path d="M25 20.5 V28.5 M39 20.5 C39 25 25 25 25 28.5" />' },
+          { kind: 'Unknown', code: 'UNK', label: 'Fallback Entity', shape: 'ellipse', bgColor: '#475569', borderColor: '#1e293b', svg: '<circle cx="32" cy="24" r="10.5" stroke-dasharray="3.5 2.5" /><circle cx="32" cy="24" r="2.2" fill="#ffffff" stroke="none" />' },
+        ],
+      },
+    ];
+
+    const ALL_ITEMS = LAYERS.flatMap(l => l.items);
+    const byKind = Object.fromEntries(ALL_ITEMS.map(item => [item.kind, item]));
+
+    let activeLayer = 'ALL';
+    let toastTimer = null;
+
+    function renderBadgeHtml(spec, size, mode, countOverride) {
+      const isGroup = mode === 'group';
+      const effectiveShape = isGroup ? 'round-hexagon' : spec.shape;
+      const countText = countOverride || '×12';
+      const bottomText = mode === 'icon-code' ? spec.code : (isGroup ? countText : '');
+
+      if (effectiveShape === 'round-hexagon') {
+        const strokeW = size <= 28 ? 3.5 : 3;
+        const borderColor = isGroup ? '#cbd5e1' : spec.borderColor;
+        const fontSize = bottomText.length > 5 ? '8.8' : '10.8';
+        const pillW = Math.min(42, Math.max(25, Math.round(bottomText.length * 6.0 + 10)));
+        const pillX = ((64 - pillW) / 2).toFixed(1);
+        const iconTransform = bottomText
+          ? 'translate(32, 22.5) scale(0.92) translate(-32, -24.5)'
+          : 'translate(32, 32) scale(1.12) translate(-32, -24.5)';
+        const pillMarkup = bottomText
+          ? `<rect x="${pillX}" y="38.5" width="${pillW}" height="13.5" rx="6.75" fill="rgba(9, 13, 22, 0.82)" stroke="rgba(255, 255, 255, 0.52)" stroke-width="1" /><text x="32" y="48.5" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="${fontSize}" font-weight="800" letter-spacing="0.5">${bottomText}</text>`
+          : '';
+        return `
+          <span class="icon-badge ${isGroup ? 'cluster-glow' : ''}" title="${spec.label} (${spec.code})" style="width:${size}px;height:${size}px;">
+            <svg viewBox="0 0 64 64" width="${size}" height="${size}" style="display:block">
+              <path d="${HEXAGON_OUTER_PATH}" fill="${spec.bgColor}" stroke="${borderColor}" stroke-width="${strokeW}" />
+              <path d="${HEXAGON_INNER_DASHED_PATH}" fill="none" stroke="rgba(255,255,255,0.68)" stroke-width="1.65" stroke-dasharray="4 2" />
+              <g transform="${iconTransform}" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.97">${spec.svg}</g>
+              ${pillMarkup}
+            </svg>
+          </span>
+        `;
+      }
+
+      const isRect = effectiveShape === 'round-rectangle';
+      const radius = isRect ? `${Math.max(5, Math.round(size * 0.22))}px` : '50%';
+      const bw = size <= 24 ? 1.5 : 2;
+      const inner = bottomText
+        ? `<g stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.96">${spec.svg}</g><text x="32" y="50" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.7">${bottomText}</text>`
+        : `<g transform="translate(32, 32) scale(1.26) translate(-32, -24.5)" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.97">${spec.svg}</g>`;
+
+      return `
+        <span class="icon-badge" title="${spec.label} (${spec.code})" style="width:${size}px;height:${size}px;border-radius:${radius};background:${spec.bgColor};border:${bw}px solid ${spec.borderColor};">
+          <svg viewBox="0 0 64 64" width="100%" height="100%" style="display:block">${inner}</svg>
+        </span>
+      `;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('visible');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('visible'), 1600);
+    }
+
+    function renderGrammar() {
+      const cards = [
+        {
+          title: 'Circle',
+          shapeTag: 'ellipse',
+          highlight: false,
+          samples: [
+            renderBadgeHtml(byKind.Service, 44, 'icon'),
+            renderBadgeHtml(byKind.App, 44, 'icon'),
+            renderBadgeHtml(byKind.Type, 44, 'icon'),
+            renderBadgeHtml(byKind.Module, 44, 'icon'),
+          ],
+          desc: 'Single executable, code, or logical entities (Service, App, Worker, Class, Function, Module, Library, Domain). Red 3D cube is reserved exclusively for Service; Class uses indigo { ◆ }.',
+        },
+        {
+          title: 'Rounded Square',
+          shapeTag: 'round-rectangle',
+          highlight: false,
+          samples: [
+            renderBadgeHtml(byKind.Database, 44, 'icon'),
+            renderBadgeHtml(byKind.Topic, 44, 'icon'),
+            renderBadgeHtml(byKind.ExternalService, 44, 'icon'),
+            renderBadgeHtml(byKind.Folder, 44, 'icon'),
+          ],
+          desc: 'Single stateful stores, brokers, external boundaries, and physical files (Database, Table, Topic, ExternalService, Cloud, Cache, Folder, Source File).',
+        },
+        {
+          title: 'Rounded Hexagon',
+          shapeTag: 'round-hexagon',
+          highlight: true,
+          samples: [
+            renderBadgeHtml(byKind.Group, 48, 'group', '×21'),
+            renderBadgeHtml(byKind.Topic, 48, 'group', '×13'),
+            renderBadgeHtml(byKind.Library, 48, 'group', '×7'),
+            renderBadgeHtml(byKind.Database, 48, 'group', '×12'),
+          ],
+          desc: 'Collapsed clusters and grouped containers of any kind. Flat-top hexagon silhouette with bright double border, dashed inner contour, soft ambient halo, and high-contrast ×N count pill.',
+        },
+      ];
+
+      document.getElementById('grammarGrid').innerHTML = cards.map(c => `
+        <div class="grammar-item ${c.highlight ? 'highlight-cluster' : ''}">
+          <div class="grammar-name">
+            <span>${c.title}</span>
+            <span class="shape-tag">${c.shapeTag}</span>
+          </div>
+          <div class="grammar-samples">${c.samples.join('')}</div>
+          <p class="grammar-desc">${c.desc}</p>
+        </div>
+      `).join('');
+    }
+
+    function renderPills() {
+      const pills = [{ id: 'ALL', label: `All Layers (${ALL_ITEMS.length})` }].concat(
+        LAYERS.map(l => ({ id: l.id, label: `${l.short} (${l.items.length})` }))
+      );
+      const el = document.getElementById('layerPills');
+      el.innerHTML = pills.map(p => `
+        <button type="button" class="layer-pill ${activeLayer === p.id ? 'active' : ''}" data-layer="${p.id}">${p.label}</button>
+      `).join('');
+      el.querySelectorAll('button[data-layer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          activeLayer = btn.getAttribute('data-layer');
+          renderPills();
+          renderMatrix();
+        });
+      });
+    }
+
+    function renderMatrix() {
+      const size = Number(document.getElementById('sizeSelect').value);
+      const mode = document.getElementById('modeSelect').value;
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+
+      let matchedCount = 0;
+      const sectionsHtml = LAYERS
+        .filter(layer => activeLayer === 'ALL' || layer.id === activeLayer)
+        .map(layer => {
+          const items = layer.items.filter(item => {
+            if (!q) return true;
+            return (
+              item.kind.toLowerCase().includes(q) ||
+              item.code.toLowerCase().includes(q) ||
+              item.label.toLowerCase().includes(q) ||
+              item.shape.toLowerCase().includes(q)
+            );
+          });
+          matchedCount += items.length;
+          if (items.length === 0) return '';
+          return `
+            <section class="section-card">
+              <div class="section-head">
+                <h2 class="section-title">${layer.title}</h2>
+                <span class="section-sub">${layer.subtitle}</span>
+              </div>
+              <div class="matrix-grid">
+                ${items.map(item => `
+                  <div class="entity-card" data-kind="${item.kind}" title="Click to copy :${item.kind}">
+                    ${renderBadgeHtml(item, size, mode)}
+                    <div>
+                      <div class="entity-label">${item.label}</div>
+                      <div class="entity-meta">:${item.kind} · ${item.code}</div>
+                      <div class="entity-swatch">
+                        <span class="swatch-dot" style="background:${item.bgColor}"></span>
+                        <span>${item.bgColor}</span>
+                      </div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            </section>
+          `;
+        })
+        .filter(Boolean)
+        .join('');
+
+      document.getElementById('countSummary').textContent = `Showing ${matchedCount} of ${ALL_ITEMS.length} canonical entity badges`;
+      const container = document.getElementById('layersContainer');
+      container.innerHTML = sectionsHtml || '<div class="section-card empty-state">No entity badges match your filter.</div>';
+
+      container.querySelectorAll('.entity-card[data-kind]').forEach(card => {
+        card.addEventListener('click', () => {
+          const kind = card.getAttribute('data-kind');
+          const text = `:${kind}`;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(() => {});
+          }
+          showToast(`Copied ${text}`);
+        });
+      });
+    }
+
+    document.getElementById('sizeSelect').addEventListener('change', renderMatrix);
+    document.getElementById('modeSelect').addEventListener('change', renderMatrix);
+    document.getElementById('searchInput').addEventListener('input', renderMatrix);
+
+    renderGrammar();
+    renderPills();
+    renderMatrix();
+  </script>
+</body>
+</html>

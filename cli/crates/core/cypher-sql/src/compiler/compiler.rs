@@ -2699,8 +2699,13 @@ impl<'a> Compiler<'a> {
             offset: offset_sql,
         };
         let stage_body = render_query(&stage_model);
+        let mat = if self.schema.dialect.name() == "sqlite" {
+            "MATERIALIZED "
+        } else {
+            ""
+        };
         self.ctes
-            .push(format!("{} AS (\n{}\n)", stage_name, stage_body));
+            .push(format!("{} AS {}(\n{}\n)", stage_name, mat, stage_body));
 
         self.from_table = stage_name;
         self.from_alias.clear();

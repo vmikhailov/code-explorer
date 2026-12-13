@@ -201,14 +201,16 @@ export class StatusBarController implements vscode.Disposable {
         break;
       }
       case 'Discovering':
-      case 'Starting':
-      case 'RetryingOnce': {
+      case 'Starting': {
         this._statusBarItem.backgroundColor = undefined;
         this._statusBarItem.text = '$(sync~spin) CodeExplorer: Starting…';
-        this._statusBarItem.tooltip =
-          status.state === 'RetryingOnce'
-            ? 'CodeExplorer Engine: Retrying start (attempt 2/2)…'
-            : 'CodeExplorer Engine: Starting…';
+        this._statusBarItem.tooltip = 'CodeExplorer Engine: Starting…';
+        break;
+      }
+      case 'RetryingOnce': {
+        this._statusBarItem.backgroundColor = undefined;
+        this._statusBarItem.text = '$(sync~spin) CodeExplorer: Reconnecting…';
+        this._statusBarItem.tooltip = `CodeExplorer Engine: Automatically reconnecting (attempt ${status.retryCount}/${status.maxRetries})…`;
         break;
       }
       case 'Ready': {
@@ -223,10 +225,16 @@ export class StatusBarController implements vscode.Disposable {
         break;
       }
       case 'Failed': {
-        this._statusBarItem.backgroundColor = new vscode.ThemeColor(THEME_ERROR_BG);
-        this._statusBarItem.text = '$(error) CodeExplorer: Failed';
         const reason = status.failure?.reason?.split('\n')[0] || 'Engine failed to start';
-        this._statusBarItem.tooltip = `CodeExplorer Engine Failed: ${reason}. Click for Retry Start or Open Launch Logs.`;
+        if (status.recoverableFailure) {
+          this._statusBarItem.backgroundColor = undefined;
+          this._statusBarItem.text = '$(sync~spin) CodeExplorer: Reconnecting…';
+          this._statusBarItem.tooltip = `CodeExplorer backend disconnected (${reason}). Retrying automatically in background — click to Retry Now or Open Launch Logs.`;
+        } else {
+          this._statusBarItem.backgroundColor = new vscode.ThemeColor(THEME_ERROR_BG);
+          this._statusBarItem.text = '$(error) CodeExplorer: Failed';
+          this._statusBarItem.tooltip = `CodeExplorer Engine Failed: ${reason}. Click for Retry Start or Open Launch Logs.`;
+        }
         break;
       }
     }

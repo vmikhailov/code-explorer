@@ -19,7 +19,12 @@ import { computeConcentricEquispacedLayout } from '../layout/concentricEquispace
 import { computeConcentricBarycentricLayout } from '../layout/projectMapLayout';
 import { computeConcentricPolarForceLayout } from '../layout/concentricPolarForceLayout';
 import { computeSwimlanesLayout, SwimlaneGuide, TierDefinition } from '../layout/swimlanesLayout';
-import { DomainMermaidView } from '../domain/components/DomainMermaidView';
+import {
+  DomainMermaidView,
+  DomainMermaidHandle,
+  MermaidDirection,
+} from '../domain/components/DomainMermaidView';
+import { CopyIcon, CheckIcon } from './Icons';
 import { UniversalGraph3DCanvas } from './UniversalGraph3DCanvas';
 import { getVsCodeApi } from '../vscodeApi';
 import {
@@ -33,7 +38,7 @@ import {
   EdgeCurveMode,
   DomainLayoutName,
 } from '../domain/types';
-import { getNodeBadgeSvgDataUri, getEntityBadgeMeta } from '../domain/entityBadges';
+import { getNodeBadgeSvgDataUri, getEntityBadgeMeta, resolveEntityKind } from '../domain/entityBadges';
 import { matchesSearchTokens } from '../domain/searchUtils';
 import {
   OrbitLegendItem,
@@ -62,7 +67,18 @@ const CATEGORY_PLURAL_LABELS: Record<string, string> = {
   Endpoint: 'Endpoints',
   EntryPoint: 'EntryPoints',
   Type: 'Classes',
+  Interface: 'Interfaces',
+  Enum: 'Enums',
+  Struct: 'Structs',
+  Function: 'Functions',
   Module: 'Modules',
+  Folder: 'Folders',
+  File: 'Files',
+  Cloud: 'Cloud',
+  CloudResource: 'Cloud Resources',
+  DbSchema: 'Schemas',
+  Query: 'Queries',
+  Cache: 'Caches',
 };
 
 try {
@@ -143,7 +159,7 @@ const DEFAULT_ALLOWED_LAYOUTS: Array<{ id: DomainLayoutName; label: string }> = 
 
 const DEFAULT_SEVEN_TIER_ORBIT_CONFIG: OrbitConfig = {
   version: 1,
-  orbits: [[0], [1], [2], [3], [4], [5], [6]],
+  orbits: [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]],
   kindTiers: {},
 };
 
@@ -204,12 +220,27 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     },
   },
   {
+    selector: 'node[shape = "round-hexagon"]',
+    style: {
+      'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 64) * (2 / Math.sqrt(3))),
+      'height': 'data(size)',
+    },
+  },
+  {
     selector: 'node.group-node',
     style: {
-      'width': 'data(size)',
+      'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 68) * (2 / Math.sqrt(3))),
       'height': 'data(size)',
       'border-width': 4.5,
       'border-style': 'double',
+      'border-color': '#cbd5e1',
+      'border-opacity': 0.92,
+      'underlay-color': 'data(bgColor)',
+      'underlay-padding': '6px',
+      'underlay-opacity': 0.24,
+      'font-weight': 700,
+      'text-border-color': 'rgba(165, 180, 252, 0.45)',
+      'text-border-width': 1.2,
     },
   },
   {
@@ -267,9 +298,9 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     selector: 'edge[category = "service_call"]',
     style: {
       'line-style': 'solid',
-      'line-color': '#34d399',
-      'target-arrow-color': '#34d399',
-      'source-arrow-color': '#34d399',
+      'line-color': '#38bdf8',
+      'target-arrow-color': '#38bdf8',
+      'source-arrow-color': '#38bdf8',
     },
   },
   {
@@ -389,7 +420,7 @@ function classifyEdgeCategory(
   if (tk === 'topic' || k.includes('publish') || k.includes('subscribe') || k.includes('consume') || k.includes('topic') || k.includes('event')) {
     return 'messaging';
   }
-  if (tk === 'externalservice' || tk === 'cloudservice') {
+  if (tk === 'externalservice' || tk === 'cloudservice' || tk === 'cloud' || tk === 'cloudresource') {
     return 'external';
   }
   if (tk === 'library') {
@@ -422,10 +453,7 @@ export function parseUniversalGraph(
   for (const n of nodes) {
     const p = n.properties ?? {};
     const rawKind = String(n.kind || 'Type');
-    const kind: EntityKind =
-      rawKind === 'Folder' || rawKind === 'File'
-        ? 'Module'
-        : ((rawKind as EntityKind) || 'Type');
+    const kind: EntityKind = resolveEntityKind(rawKind, p);
     const badgeMeta = getEntityBadgeMeta(kind);
     const tier = Number.isFinite(Number(p.tier))
       ? Number(p.tier)
@@ -668,7 +696,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         kind: groupKind,
         isGroup: 'true',
         groupType: 'custom',
-        shape: badgeMeta.shape,
+        shape: 'round-hexagon',
         size: GROUP_NODE_SIZE,
         bgColor: badgeMeta.bgColor,
         borderColor: badgeMeta.borderColor,
@@ -745,7 +773,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
         kind,
         isGroup: 'true',
         groupType: 'category',
-        shape: badgeMeta.shape,
+        shape: 'round-hexagon',
         size: GROUP_NODE_SIZE,
         bgColor: badgeMeta.bgColor,
         borderColor: badgeMeta.borderColor,
@@ -1714,6 +1742,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     pan: { x: 0, y: 0 },
     zoom: 1,
   });
+  const mermaidRef = useRef<DomainMermaidHandle | null>(null);
+  const [mermaidDirection, setMermaidDirection] = useState<MermaidDirection>('TD');
+  const [mermaidShowCode, setMermaidShowCode] = useState<boolean>(false);
+  const [mermaidCopied, setMermaidCopied] = useState<boolean>(false);
 
   const [concentricGuides, setConcentricGuides] = useState<ConcentricOrbitGuide[]>([]);
   const [concentricPositions, setConcentricPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
@@ -1725,8 +1757,16 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     for (const td of tierDefinitions ?? []) {
       map[td.tier] = td.title;
     }
+    for (const n of graph?.nodes ?? []) {
+      const p = n.properties ?? {};
+      const t = Number(p.tier ?? p.echelon_tier);
+      const lbl = p.tier_label;
+      if (Number.isInteger(t) && t >= 0 && lbl) {
+        map[t] = lbl;
+      }
+    }
     return map;
-  }, [tierDefinitions]);
+  }, [tierDefinitions, graph]);
 
   // Parse raw graph into rich SelectedNodeDetail & RawEdgeInfo models
   const parsedGraph = useMemo(
@@ -2884,6 +2924,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   }, [searchQuery, effectiveDetailMap, visibleNodes]);
 
   const handleZoomIn = () => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.zoomIn();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     cy.zoom({
@@ -2893,6 +2937,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   };
 
   const handleZoomOut = () => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.zoomOut();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     cy.zoom({
@@ -2902,6 +2950,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   };
 
   const handleResetZoom = () => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.resetZoom();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     cy.zoom({
@@ -2911,6 +2963,10 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   };
 
   const handleFitView = () => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.fitView();
+      return;
+    }
     cyRef.current?.fit(undefined, 50);
   };
 
@@ -2977,6 +3033,41 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                 <button type="button" className="domain-hud-btn fit-btn" onClick={handleFitView} title="Fit to Screen">
                   {'⛶\u00A0Fit'}
                 </button>
+                {layoutName === 'mermaid' && (
+                  <>
+                    <button
+                      type="button"
+                      className="domain-hud-btn"
+                      onClick={() => setMermaidDirection((d) => (d === 'TD' ? 'LR' : 'TD'))}
+                      title={`Switch Mermaid flow direction (current: ${mermaidDirection})`}
+                    >
+                      {mermaidDirection === 'TD' ? '↓\u00A0TD' : '→\u00A0LR'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`domain-hud-btn${mermaidShowCode ? ' active' : ''}`}
+                      onClick={() => setMermaidShowCode((v) => !v)}
+                      title="Toggle between Mermaid SVG diagram and Markdown source"
+                    >
+                      {mermaidShowCode ? 'Diagram' : '{ }\u00A0Code'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`domain-hud-btn${mermaidCopied ? ' active' : ''}`}
+                      onClick={() => mermaidRef.current?.copyCode()}
+                      title="Copy Mermaid Markdown source to clipboard"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        ...(mermaidCopied ? { color: '#34d399' } : {}),
+                      }}
+                    >
+                      {mermaidCopied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                      <span>{mermaidCopied ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </>
+                )}
                 {onRefresh && (
                   <button
                     type="button"
@@ -3097,6 +3188,11 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       >
         {layoutName === 'mermaid' ? (
           <DomainMermaidView
+            ref={mermaidRef}
+            direction={mermaidDirection}
+            showRawCode={mermaidShowCode}
+            onZoomChange={(z) => setCyTransform((prev) => ({ ...prev, zoom: z }))}
+            onCopiedChange={setMermaidCopied}
             nodes={visibleNodes.map((n) => effectiveDetailMap.get(n.data.id as string)!).filter(Boolean)}
             edges={visibleEdges.map((e) => ({
               source: (e.data as any).source,

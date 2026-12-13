@@ -18,6 +18,7 @@ import {
 import { getVsCodeApi } from '../vscodeApi';
 import { useServerTransport, webviewTransport } from '../services/webviewTransport';
 import { OntologyForceGraph } from './OntologyForceGraph';
+import { EntityNodeBadge } from '../domain/entityBadges';
 
 export type OntologyDisplayMode = 'graph' | 'layers';
 
@@ -104,7 +105,7 @@ export const OntologyExplorerView: React.FC<OntologyExplorerViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [effectiveHttpUrl]);
+  }, [effectiveHttpUrl, transportState.connectionState === 'connected']);
 
   const toggleCategory = useCallback((catId: string) => {
     setActiveCategories((prev) => {
@@ -431,7 +432,10 @@ export const OntologyExplorerView: React.FC<OntologyExplorerViewProps> = ({
                           onClick={() => handleSelectKind(node.kind)}
                         >
                           <div className="ontology-card-top">
-                            <span className="ontology-card-kind">{node.kind}</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <EntityNodeBadge kind={node.kind} size={20} />
+                              <span className="ontology-card-kind">{node.kind}</span>
+                            </span>
                             {wsCount > 0 ? (
                               <span className="ontology-card-count is-populated" title={`${wsCount.toLocaleString()} instances in workspace`}>
                                 {wsCount.toLocaleString()}

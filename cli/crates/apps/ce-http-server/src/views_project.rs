@@ -287,97 +287,30 @@ pub fn build_project_dependencies_dto(
         .filter(|n| !is_test_node(n))
         .map(|n| n.id.clone())
         .collect();
+    let has_tests = nodes_by_id.values().any(is_test_node);
+    let reserved_tail = usize::from(has_tests) + usize::from(include_packages);
+    let max_code_orbits = MAX_DYNAMIC_ORBITS.saturating_sub(reserved_tail).max(1);
 
-    let mut entry_roots: Vec<String> = non_test_ids
+    let prod_edges: Vec<(String, String)> = prod_adj
         .iter()
-        .filter(|id| {
-            nodes_by_id.get(*id).is_some_and(|n| {
-                let is_app = n.kind == "App"
-                    || n.kind == "Ingress"
-                    || n.props
-                        .get("entity_kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("App"));
-                let in_c = prod_in.get(*id).copied().unwrap_or(0);
-                let out_c = prod_out.get(*id).copied().unwrap_or(0);
-                let is_root_cli = n.kind == "CliTool" && in_c == 0;
-                let is_root_workload =
-                    matches!(n.kind, "Service" | "Worker") && in_c == 0 && out_c > 0;
-                is_app || is_root_cli || is_root_workload
-            })
-        })
-        .cloned()
+        .flat_map(|(src, targets)| targets.iter().map(move |tgt| (src.clone(), tgt.clone())))
         .collect();
 
-    if entry_roots.is_empty() {
-        let wl_ids: Vec<String> = non_test_ids
-            .iter()
-            .filter(|id| {
-                nodes_by_id
-                    .get(*id)
-                    .is_some_and(|n| matches!(n.kind, "Service" | "CliTool" | "Worker"))
-            })
-            .cloned()
-            .collect();
-        entry_roots = wl_ids
-            .iter()
-            .filter(|id| prod_in.get(*id).copied().unwrap_or(0) == 0 && prod_out.get(*id).copied().unwrap_or(0) > 0)
-            .cloned()
-            .collect();
-        if entry_roots.is_empty() {
-            entry_roots = wl_ids
-                .iter()
-                .filter(|id| prod_in.get(*id).copied().unwrap_or(0) == 0)
-                .cloned()
-                .collect();
-        }
-        if entry_roots.is_empty() && !wl_ids.is_empty() {
-            entry_roots = wl_ids;
-        }
-    }
-    if entry_roots.is_empty() && !non_test_ids.is_empty() {
-        entry_roots = non_test_ids
-            .iter()
-            .filter(|id| prod_in.get(*id).copied().unwrap_or(0) == 0 && prod_out.get(*id).copied().unwrap_or(0) > 0)
-            .cloned()
-            .collect();
-        if entry_roots.is_empty() {
-            let min_in = non_test_ids
-                .iter()
-                .map(|id| prod_in.get(id).copied().unwrap_or(0))
-                .min()
-                .unwrap_or(0);
-            entry_roots = non_test_ids
-                .iter()
-                .filter(|id| prod_in.get(*id).copied().unwrap_or(0) == min_in)
-                .cloned()
-                .collect();
-        }
-    }
+    let (code_orbits, raw_depths, max_code_orbit) =
+        compute_topological_orbit_layers(&non_test_ids, &prod_edges, max_code_orbits);
 
-    let mut bfs_depth: HashMap<String, usize> = HashMap::new();
-    let mut via_parent: HashMap<String, String> = HashMap::new();
-    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    for root_id in entry_roots {
-        bfs_depth.insert(root_id.clone(), 0);
-        queue.push_back(root_id);
-    }
-    while let Some(curr) = queue.pop_front() {
-        let next_depth = bfs_depth[&curr] + 1;
-        let parent_name = nodes_by_id
-            .get(&curr)
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| curr.clone());
-        if let Some(neighbors) = prod_adj.get(&curr) {
-            for next_id in neighbors {
-                if !bfs_depth.contains_key(next_id) {
-                    bfs_depth.insert(next_id.clone(), next_depth);
-                    via_parent.insert(next_id.clone(), parent_name.clone());
-                    queue.push_back(next_id.clone());
-                }
-            }
-        }
-    }
+    let test_tier = if non_test_ids.is_empty() {
+        0
+    } else {
+        (max_code_orbit + 1).min(MAX_DYNAMIC_ORBITS - 1)
+    };
+    let pkg_tier = if non_test_ids.is_empty() && !has_tests {
+        0
+    } else if has_tests {
+        (test_tier + 1).min(MAX_DYNAMIC_ORBITS - 1)
+    } else {
+        (max_code_orbit + 1).min(MAX_DYNAMIC_ORBITS - 1)
+    };
 
     for (id, node) in &mut nodes_by_id {
         let in_c = fan_in.get(id).copied().unwrap_or(0);
@@ -387,52 +320,29 @@ pub fn build_project_dependencies_dto(
 
         let (tier, tier_label, tier_reason) = if is_test_node(node) {
             (
-                4usize,
-                "Test & Verification Suites",
+                test_tier,
+                "Test & Verification Suites".to_owned(),
                 "Test or benchmark project".to_owned(),
             )
-        } else if let Some(&depth) = bfs_depth.get(id) {
-            let parent = via_parent
-                .get(id)
-                .map(String::as_str)
-                .unwrap_or("parent layer");
-            match depth {
-                0 => (
-                    0,
-                    "Entry Points & Applications",
-                    format!(
-                        "Topological entry point ({}, depends on {out_c} project(s))",
-                        node.kind
-                    ),
-                ),
-                1 => (
-                    1,
-                    "First-Layer Dependencies",
-                    format!(
-                        "Direct 1-hop dependency of entry point {}",
-                        via_parent.get(id).map(String::as_str).unwrap_or("root")
-                    ),
-                ),
-                2 => (
-                    2,
-                    "Second-Layer Services & Modules",
-                    format!("Topological depth 2 via {parent}"),
-                ),
-                _ => (
-                    3,
-                    "Core, Foundation & Internal Projects",
-                    format!("Topological depth {depth} via {parent}"),
-                ),
-            }
         } else {
-            (
-                3,
-                "Core, Foundation & Internal Projects",
+            let orbit = code_orbits.get(id).copied().unwrap_or(0);
+            let raw_depth = raw_depths.get(id).copied().unwrap_or(0);
+            let label = if orbit == 0 {
+                "Entry Points & Roots".to_owned()
+            } else if max_code_orbit >= 2 && orbit == max_code_orbit {
+                "Core & Foundation".to_owned()
+            } else {
+                format!("Layer {orbit}")
+            };
+            let reason = if raw_depth == 0 {
                 format!(
-                    "Internal {} with no direct path from entry point (fan-in {in_c}, fan-out {out_c})",
+                    "Topological root ({}, in-degree 0, depends on {out_c} project(s))",
                     node.kind
-                ),
-            )
+                )
+            } else {
+                format!("Topological depth {raw_depth} (longest dependency chain from roots)")
+            };
+            (orbit, label, reason)
         };
 
         node.props.insert("tier".to_owned(), json!(tier.to_string()));
@@ -514,7 +424,7 @@ pub fn build_project_dependencies_dto(
                     json!(props.get("ecosystem").and_then(Value::as_str).unwrap_or("")),
                 );
                 pmap.insert("entity_kind".to_owned(), json!("Package"));
-                pmap.insert("tier".to_owned(), json!("5"));
+                pmap.insert("tier".to_owned(), json!(pkg_tier.to_string()));
                 pmap.insert("tier_label".to_owned(), json!("External Packages"));
                 pmap.insert(
                     "tier_reason".to_owned(),
@@ -677,6 +587,194 @@ fn load_project_cross_call_counts(
         }
     }
     out
+}
+
+pub(crate) const MAX_DYNAMIC_ORBITS: usize = 10;
+
+/// Computes deterministic topological orbit layers via Tarjan SCC condensation +
+/// Kahn longest-path layering on the condensed DAG.
+///
+/// Guarantees:
+/// - For every acyclic edge `u -> v`, `raw_depth[u] < raw_depth[v]`.
+/// - Cycles (SCCs with >1 node) share the same topological level.
+/// - Number of orbits is dynamic (`1..=max_orbits`), compressing monotonically only when
+///   `max_depth + 1 > max_orbits`.
+pub(crate) fn compute_topological_orbit_layers(
+    node_ids: &[String],
+    edges: &[(String, String)],
+    max_orbits: usize,
+) -> (HashMap<String, usize>, HashMap<String, usize>, usize) {
+    if node_ids.is_empty() {
+        return (HashMap::new(), HashMap::new(), 0);
+    }
+
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for id in node_ids {
+        adj.entry(id.clone()).or_default();
+    }
+    for (src, tgt) in edges {
+        if src != tgt
+            && adj.contains_key(tgt)
+            && let Some(neighbors) = adj.get_mut(src)
+        {
+            neighbors.insert(tgt.clone());
+        }
+    }
+
+    // 1. Full Tarjan SCC condensation (including singleton components)
+    struct SccState<'a> {
+        adj: &'a BTreeMap<String, BTreeSet<String>>,
+        index: usize,
+        indices: HashMap<String, usize>,
+        low_link: HashMap<String, usize>,
+        on_stack: HashSet<String>,
+        stack: Vec<String>,
+        sccs: Vec<Vec<String>>,
+    }
+
+    fn strong_connect(v: &str, st: &mut SccState<'_>) {
+        let cur_idx = st.index;
+        st.indices.insert(v.to_owned(), cur_idx);
+        st.low_link.insert(v.to_owned(), cur_idx);
+        st.index += 1;
+        st.stack.push(v.to_owned());
+        st.on_stack.insert(v.to_owned());
+
+        if let Some(neighbors) = st.adj.get(v) {
+            for w in neighbors {
+                if !st.indices.contains_key(w) {
+                    strong_connect(w, st);
+                    let low_w = st.low_link[w];
+                    if let Some(low_v) = st.low_link.get_mut(v)
+                        && low_w < *low_v
+                    {
+                        *low_v = low_w;
+                    }
+                } else if st.on_stack.contains(w) {
+                    let idx_w = st.indices[w];
+                    if let Some(low_v) = st.low_link.get_mut(v)
+                        && idx_w < *low_v
+                    {
+                        *low_v = idx_w;
+                    }
+                }
+            }
+        }
+
+        if st.low_link[v] == st.indices[v] {
+            let mut comp = Vec::new();
+            while let Some(w) = st.stack.pop() {
+                st.on_stack.remove(&w);
+                let done = w == v;
+                comp.push(w);
+                if done {
+                    break;
+                }
+            }
+            st.sccs.push(comp);
+        }
+    }
+
+    let mut st = SccState {
+        adj: &adj,
+        index: 0,
+        indices: HashMap::new(),
+        low_link: HashMap::new(),
+        on_stack: HashSet::new(),
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for id in adj.keys() {
+        if !st.indices.contains_key(id) {
+            strong_connect(id, &mut st);
+        }
+    }
+
+    let num_sccs = st.sccs.len();
+    let mut node_to_scc: HashMap<String, usize> = HashMap::with_capacity(adj.len());
+    for (cid, comp) in st.sccs.iter().enumerate() {
+        for nid in comp {
+            node_to_scc.insert(nid.clone(), cid);
+        }
+    }
+
+    // 2. Build condensed DAG and run Kahn's longest-path layering
+    let mut dag_adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); num_sccs];
+    let mut in_deg: Vec<usize> = vec![0; num_sccs];
+    for (src, targets) in &adj {
+        let sc = node_to_scc[src];
+        for tgt in targets {
+            let tc = node_to_scc[tgt];
+            if sc != tc && dag_adj[sc].insert(tc) {
+                in_deg[tc] += 1;
+            }
+        }
+    }
+
+    let orig_in_deg = in_deg.clone();
+    let mut comp_depth: Vec<usize> = vec![0; num_sccs];
+    let mut queue: std::collections::VecDeque<usize> = (0..num_sccs)
+        .filter(|&c| in_deg[c] == 0)
+        .collect();
+    while let Some(c) = queue.pop_front() {
+        let next_d = comp_depth[c] + 1;
+        for &nxt in &dag_adj[c] {
+            if next_d > comp_depth[nxt] {
+                comp_depth[nxt] = next_d;
+            }
+            in_deg[nxt] -= 1;
+            if in_deg[nxt] == 0 {
+                queue.push_back(nxt);
+            }
+        }
+    }
+
+    // Place completely isolated nodes (in_deg == 0 && out_deg == 0) on the outermost code orbit
+    // instead of bloating Orbit 0 at the center.
+    let max_connected_depth = (0..num_sccs)
+        .filter(|&c| !(orig_in_deg[c] == 0 && dag_adj[c].is_empty() && st.sccs[c].len() == 1))
+        .map(|c| comp_depth[c])
+        .max()
+        .unwrap_or(0);
+    if max_connected_depth > 0 {
+        for c in 0..num_sccs {
+            if orig_in_deg[c] == 0 && dag_adj[c].is_empty() && st.sccs[c].len() == 1 {
+                comp_depth[c] = max_connected_depth;
+            }
+        }
+    }
+
+    // 3. Map raw topological depths onto dynamic orbits (capped at `max_orbits`)
+    let max_depth = comp_depth.iter().copied().max().unwrap_or(0);
+    let cap = max_orbits.max(1);
+    let compress = |d: usize| -> usize {
+        if max_depth < cap {
+            d
+        } else if cap <= 1 || d == 0 {
+            0
+        } else if d >= max_depth {
+            cap - 1
+        } else {
+            1 + ((d - 1) * (cap - 2)) / (max_depth - 1)
+        }
+    };
+
+    let mut orbit_by_id: HashMap<String, usize> = HashMap::with_capacity(adj.len());
+    let mut raw_depth_by_id: HashMap<String, usize> = HashMap::with_capacity(adj.len());
+    let mut max_orbit = 0usize;
+    for (cid, comp) in st.sccs.iter().enumerate() {
+        let raw_d = comp_depth[cid];
+        let orb = compress(raw_d);
+        if orb > max_orbit {
+            max_orbit = orb;
+        }
+        for nid in comp {
+            orbit_by_id.insert(nid.clone(), orb);
+            raw_depth_by_id.insert(nid.clone(), raw_d);
+        }
+    }
+
+    (orbit_by_id, raw_depth_by_id, max_orbit)
 }
 
 fn find_tarjan_sccs(adjacency: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {

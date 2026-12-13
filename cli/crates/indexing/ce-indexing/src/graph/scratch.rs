@@ -59,6 +59,11 @@ pub struct ConstEntry {
     pub name: String,
     pub value: String,
     pub is_exported: bool,
+    /// `true` when extracted from a single-string-argument factory/config call
+    /// (e.g. `LINK_GENERATOR('domain-v2')`, `config.get('TOPIC_NAME')`); used only
+    /// for service/endpoint/topic target folding, never for literal route rewriting.
+    #[serde(default)]
+    pub is_call_derived: bool,
 }
 
 /// Key-value configuration entry extracted purely from JSON/YAML/TOML/XML/`.env` UAST.

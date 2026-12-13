@@ -13,7 +13,9 @@ import { EngineSupervisor } from './engine/engineSupervisor';
 
 const EMPTY_WS_URL = '';
 const VIEW_MODE_ONTOLOGY = 'ontology' as const;
+const VIEW_MODE_ICON_LEGEND = 'icon-legend' as const;
 const CMD_OPEN_ONTOLOGY_MAP = 'codeExplorer.openOntologyMap';
+const CMD_OPEN_ICON_LEGEND = 'codeExplorer.openIconLegend';
 const CMD_OPEN_VIEW = 'codeExplorer.openView';
 
 export function registerGraphCommands(
@@ -164,16 +166,16 @@ export function registerGraphCommands(
           : viewModeOrItem?.data?.viewMode || (viewModeOrItem?.itemType === 'layer-group' ? 'layers' : 'layers');
 
       if (!transport.hasWorkspace(workspaceRoot)) {
-        if (viewMode === VIEW_MODE_ONTOLOGY) {
+        if (viewMode === VIEW_MODE_ONTOLOGY || viewMode === VIEW_MODE_ICON_LEGEND) {
           const panel = GraphPanel.createOrShow(
             context.extensionUri,
             transport,
             EMPTY_WS_URL,
             workspaceRoot,
             panelChannel,
-            VIEW_MODE_ONTOLOGY
+            viewMode
           );
-          panel.postMessage({ type: 'SET_VIEW_MODE', viewMode: VIEW_MODE_ONTOLOGY });
+          panel.postMessage({ type: 'SET_VIEW_MODE', viewMode });
           return;
         }
         const choice = await vscode.window.showInformationMessage(
@@ -338,12 +340,29 @@ export function registerGraphCommands(
     }
   );
 
+  const openIconLegendCommand = vscode.commands.registerCommand(
+    CMD_OPEN_ICON_LEGEND,
+    async () => {
+      const workspaceRoot = getWorkspaceRoot() || EMPTY_WS_URL;
+      const panel = GraphPanel.createOrShow(
+        context.extensionUri,
+        transport,
+        EMPTY_WS_URL,
+        workspaceRoot,
+        panelChannel,
+        VIEW_MODE_ICON_LEGEND
+      );
+      panel.postMessage({ type: 'SET_VIEW_MODE', viewMode: VIEW_MODE_ICON_LEGEND });
+    }
+  );
+
   context.subscriptions.push(
     showGraphCommand,
     refreshTreeCommand,
     openNodeGridCommand,
     openViewCommand,
     openOntologyMapCommand,
+    openIconLegendCommand,
     focusBoundedContextCommand,
     focusNodeCommand,
     openSourceCommand
@@ -661,7 +680,11 @@ export function registerGateCommands(
       const gateId: string | undefined =
         typeof itemOrGateId === 'string'
           ? itemOrGateId
-          : itemOrGateId?.data?.gate?.id || itemOrGateId?.data?.gateId;
+          : itemOrGateId?.data?.gate?.id ||
+            itemOrGateId?.data?.gateId ||
+            (typeof itemOrGateId?.id === 'string' && itemOrGateId.id.startsWith('gate:')
+              ? itemOrGateId.id.slice('gate:'.length)
+              : undefined);
 
       await vscode.window.withProgress(
         {
@@ -683,6 +706,19 @@ export function registerGateCommands(
               );
               if (choice === 'Init Starter Gate') {
                 await vscode.commands.executeCommand('codeExplorer.initGates');
+              }
+            } else if (gateId) {
+              const target = suite.gates.find((g) => g.id.toLowerCase() === gateId.toLowerCase());
+              if (!target) {
+                vscode.window.showInformationMessage(`CodeExplorer: Gate '${gateId}' evaluated.`);
+              } else if (target.status === 'FailedNew' || target.status === 'Error') {
+                vscode.window.showWarningMessage(
+                  `CodeExplorer Gate '${target.id}': ${target.status} (${target.newViolationsCount} new violation(s)).`
+                );
+              } else {
+                vscode.window.showInformationMessage(
+                  `CodeExplorer Gate '${target.id}': ${target.status} (${target.toleratedViolationsCount || 0} tolerated).`
+                );
               }
             } else if (suite.isSuccess) {
               vscode.window.showInformationMessage(
@@ -715,7 +751,11 @@ export function registerGateCommands(
       const gateId: string | undefined =
         typeof itemOrGateId === 'string'
           ? itemOrGateId
-          : itemOrGateId?.data?.gate?.id || itemOrGateId?.data?.gateId;
+          : itemOrGateId?.data?.gate?.id ||
+            itemOrGateId?.data?.gateId ||
+            (typeof itemOrGateId?.id === 'string' && itemOrGateId.id.startsWith('gate:')
+              ? itemOrGateId.id.slice('gate:'.length)
+              : undefined);
 
       try {
         const gateStateManager = GateStateManager.getInstance();

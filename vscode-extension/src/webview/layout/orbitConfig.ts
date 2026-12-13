@@ -24,7 +24,7 @@ export const DEFAULT_ORBIT_CONFIG: OrbitConfig = {
 };
 
 const isTier = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 6;
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 9;
 
 export function cloneOrbitConfig(cfg: OrbitConfig): OrbitConfig {
   return {

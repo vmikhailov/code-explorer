@@ -121,23 +121,41 @@ test('WebviewServerTransport: fetchJson throws descriptive error on non-ok statu
   }
 });
 
-test('WebviewServerTransport: wsFactory and max reconnect attempts cap', () => {
+test('WebviewServerTransport: transient socket close transitions to reconnecting without flashing error', () => {
+  let lastSocket: any = null;
   let createdSockets = 0;
+  const states: WebviewConnectionState[] = [];
+  let errorEvents = 0;
+
   const transport = new WebviewServerTransport({
     wsFactory: () => {
       createdSockets++;
       const mockWs: any = {
-        readyState: 0,
+        readyState: 1,
         close: () => {},
         send: () => {},
       };
+      lastSocket = mockWs;
       return mockWs as unknown as WebSocket;
     },
   });
 
   try {
+    transport.onConnectionStateChange((s) => states.push(s));
+    transport.onError(() => {
+      errorEvents++;
+    });
+
     transport.connect('ws://127.0.0.1:55555/ws');
     assert.equal(createdSockets, 1);
+
+    // Simulate backend restart: ws.onerror followed by server close code 1000
+    lastSocket.onerror?.(new Event('error'));
+    lastSocket.onclose?.({ code: 1000 } as CloseEvent);
+
+    assert.equal(transport.getConnectionState(), 'reconnecting');
+    assert.equal(errorEvents, 0, 'Transient socket close must not flash immediate error banner');
+    assert.ok(!states.includes('error'));
   } finally {
     transport.disconnect();
   }

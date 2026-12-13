@@ -818,8 +818,8 @@
   border-radius: 12px;
   padding: 6px 14px 8px 14px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55), 0 0 14px rgba(56, 189, 248, 0.2);
-  min-width: 290px;
-  max-width: 480px;
+  width: min(440px, calc(100% - 32px));
+  box-sizing: border-box;
   pointer-events: auto;
   animation: scan-banner-in 0.2s ease-out;
 }
@@ -847,12 +847,14 @@
   font-size: 13px;
   color: #38bdf8;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .scan-phase-label {
   font-weight: 600;
   color: #38bdf8;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .scan-file-label {
@@ -867,6 +869,11 @@
 }
 
 .scan-percent-badge {
+  margin-left: auto;
+  min-width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
   font-size: 10px;
   font-weight: 700;
   color: #38bdf8;

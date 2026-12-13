@@ -363,3 +363,62 @@ fn project_dependencies_places_cli_tool_on_orbit_zero_and_aggregates_production_
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn topological_orbit_layers_handles_shortcuts_cycles_and_10_orbit_cap() {
+    use crate::views_project::{MAX_DYNAMIC_ORBITS, compute_topological_orbit_layers};
+
+    // Shortcut edge cli -> ontology must NOT pull ontology inward to Orbit 1
+    let nodes: Vec<String> = ["cli", "indexing", "parsers", "uast", "ontology"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let edges: Vec<(String, String)> = vec![
+        ("cli".into(), "indexing".into()),
+        ("indexing".into(), "parsers".into()),
+        ("parsers".into(), "uast".into()),
+        ("uast".into(), "ontology".into()),
+        ("cli".into(), "ontology".into()),
+    ];
+    let (orbits, depths, max_orbit) =
+        compute_topological_orbit_layers(&nodes, &edges, MAX_DYNAMIC_ORBITS);
+    assert_eq!(orbits["cli"], 0);
+    assert_eq!(orbits["indexing"], 1);
+    assert_eq!(orbits["parsers"], 2);
+    assert_eq!(orbits["uast"], 3);
+    assert_eq!(orbits["ontology"], 4);
+    assert_eq!(depths["ontology"], 4);
+    assert_eq!(max_orbit, 4);
+
+    // Cycles collapse into a single SCC orbit, downstream moves outward
+    let cyc_nodes: Vec<String> = ["root", "a", "b", "leaf"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let cyc_edges = vec![
+        ("root".into(), "a".into()),
+        ("a".into(), "b".into()),
+        ("b".into(), "a".into()),
+        ("b".into(), "leaf".into()),
+    ];
+    let (cyc_orbits, _, _) =
+        compute_topological_orbit_layers(&cyc_nodes, &cyc_edges, MAX_DYNAMIC_ORBITS);
+    assert_eq!(cyc_orbits["root"], 0);
+    assert_eq!(cyc_orbits["a"], 1);
+    assert_eq!(cyc_orbits["b"], 1);
+    assert_eq!(cyc_orbits["leaf"], 2);
+
+    // 15-layer chain compresses monotonically into max 10 orbits (0..=9)
+    let deep_nodes: Vec<String> = (0..15).map(|i| format!("n{i}")).collect();
+    let deep_edges: Vec<(String, String)> = (0..14)
+        .map(|i| (format!("n{i}"), format!("n{}", i + 1)))
+        .collect();
+    let (deep_orbits, _, deep_max) =
+        compute_topological_orbit_layers(&deep_nodes, &deep_edges, MAX_DYNAMIC_ORBITS);
+    assert_eq!(deep_orbits["n0"], 0);
+    assert_eq!(deep_orbits["n14"], 9);
+    assert_eq!(deep_max, 9);
+    for i in 0..14 {
+        assert!(deep_orbits[&format!("n{i}")] <= deep_orbits[&format!("n{}", i + 1)]);
+    }
+}

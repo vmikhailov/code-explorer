@@ -38,6 +38,8 @@ export function getViewTitle(viewMode?: string): string {
       return 'CodeExplorer: Gate Editor';
     case 'ontology':
       return 'CodeExplorer: Ontology Map';
+    case 'icon-legend':
+      return 'CodeExplorer: Icon & Shape Legend';
     default:
       return 'CodeExplorer: Architecture';
   }
@@ -59,6 +61,7 @@ export class GraphPanel {
     'settings',
     'gate-editor',
     'ontology',
+    'icon-legend',
   ] as const;
   public static readonly panels = new Map<string, GraphPanel>();
   public static activePanel: GraphPanel | undefined;
@@ -305,7 +308,7 @@ export class GraphPanel {
               initialViewMode: this.initialViewMode,
             });
             const supervisor = EngineSupervisor.getInstance();
-            if (this.workspaceRoot && supervisor && supervisor.getState() !== 'Failed') {
+            if (this.workspaceRoot && supervisor && (supervisor.getState() !== 'Failed' || supervisor.isRecoverableFailure())) {
               supervisor
                 .ensureReady(this.workspaceRoot)
                 .then((info) => {
@@ -368,12 +371,13 @@ export class GraphPanel {
           case 'REQUEST_WS_URL':
           case 'REQUEST_SERVER_RECONNECT': {
             const supervisor = EngineSupervisor.getInstance();
+            const fatalSupervisorFailure =
+              supervisor?.getState() === 'Failed' && !supervisor.isRecoverableFailure();
             if (
-              supervisor?.getState() === 'Failed' ||
-              this.transport.isCircuitOpen() ||
-              this.transport.getState() === 'error'
+              fatalSupervisorFailure ||
+              (!supervisor && (this.transport.isCircuitOpen() || this.transport.getState() === 'error'))
             ) {
-              // Silent in Failed state: zero log spam and zero automatic respawn loops
+              // Silent on fatal configuration/binary errors: zero log spam and zero infinite respawn loops
               break;
             }
             this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] Webview requested server reconnect handshake (${message.type}).`);
@@ -397,12 +401,15 @@ export class GraphPanel {
               GraphPanel.updateAllWsUrls(this.wsUrl);
             } catch (err: any) {
               const errMsg = err?.message || String(err);
-              this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] Reconnect verification error: ${errMsg}`);
-              this.panel.webview.postMessage({
-                type: 'SHOW_ERROR',
-                message: `Failed to reconnect to CodeExplorer server: ${errMsg}`,
-                details: err?.stack || errMsg,
-              });
+              this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] Reconnect verification notice: ${errMsg}`);
+              const isFatal = Boolean(err?.isFatal || (supervisor?.getState() === 'Failed' && !supervisor.isRecoverableFailure()));
+              if (isFatal) {
+                this.panel.webview.postMessage({
+                  type: 'SHOW_ERROR',
+                  message: `Failed to reconnect to CodeExplorer server: ${errMsg}`,
+                  details: err?.stack || errMsg,
+                });
+              }
             }
             break;
           }

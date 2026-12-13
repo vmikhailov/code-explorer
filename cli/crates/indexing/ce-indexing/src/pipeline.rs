@@ -13,7 +13,7 @@ use ce_parser_sdk::ParserRegistry;
 use ce_storage::{FileRegistryEntry, GraphStore, IndexedGraphWriter, StoredFileRegistry};
 
 use crate::discovery::{
-    common_workspace_ancestor, discover_workspace, resolve_enclosing_workspace_dir,
+    common_workspace_ancestor, discover_workspace_with_progress, resolve_enclosing_workspace_dir,
     DiscoveryResult,
 };
 use crate::error::IndexResult;
@@ -39,6 +39,14 @@ pub fn execute_pipeline(
     let started = Instant::now();
     let mut stats = IndexStats::default();
 
+    let tracker = ProgressTracker::new(
+        options.max_layer,
+        options.progress_detail,
+        options.progress_events.clone(),
+        options.progress.clone(),
+    );
+    tracker.begin_phase(ProgressPhase::Discovery, "Scanning workspace directories...");
+
     // Load previous lightweight file registry unless `--clear` was requested.
     let prev_registry = if options.clear {
         None
@@ -49,16 +57,13 @@ pub fn execute_pipeline(
     let (effective_opts, prev_root_for_rebase, subtree_rel) =
         resolve_effective_scan_scope(options, prev_registry.as_ref(), parsers);
 
-    let tracker = ProgressTracker::new(
-        effective_opts.max_layer,
-        effective_opts.progress_detail,
-        effective_opts.progress_events.clone(),
-        effective_opts.progress.clone(),
-    );
-
     // Phase 0: Single ignore-aware workspace walk + fast metadata diff.
-    tracker.begin_phase(ProgressPhase::Discovery, "Scanning workspace files...");
-    let discovery = discover_workspace(&effective_opts, parsers, prev_registry.as_ref())?;
+    let discovery = discover_workspace_with_progress(
+        &effective_opts,
+        parsers,
+        prev_registry.as_ref(),
+        Some(&tracker),
+    )?;
     stats.files_discovered = discovery.files.len();
 
     // Zero-change fast path: return immediately without rewriting `graph.db`.
@@ -201,13 +206,23 @@ pub fn execute_pipeline(
                 &mut stats,
                 &tracker,
             );
-            tracker.end_phase(
-                ProgressPhase::Layer3_4,
+            let l34_end_msg = if !l2.ownership.projects().is_empty() {
+                format!(
+                    "Parsed {} projects ({} files) in {}ms.",
+                    l2.ownership.projects().len(),
+                    stats.files_parsed,
+                    l3_t.elapsed().as_millis(),
+                )
+            } else {
                 format!(
                     "Parsed {} files in {}ms.",
                     stats.files_parsed,
                     l3_t.elapsed().as_millis(),
-                ),
+                )
+            };
+            tracker.end_phase(
+                ProgressPhase::Layer3_4,
+                l34_end_msg,
                 stats.files_parsed,
                 stats.files_discovered,
             );

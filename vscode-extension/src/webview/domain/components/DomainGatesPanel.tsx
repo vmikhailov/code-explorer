@@ -37,12 +37,13 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
 }) => {
   const [suite, setSuite] = useState<GateSuiteSummaryDto | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [evaluatingGateId, setEvaluatingGateId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedGateIds, setExpandedGateIds] = useState<Set<string>>(new Set());
 
-  const { httpUrl: transportHttpUrl } = useServerTransport();
+  const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
   const resolvedHttpUrl = serverHttpUrl || transportHttpUrl;
 
   const applySuite = useCallback(
@@ -61,6 +62,66 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
       });
     },
     [onSuiteLoaded]
+  );
+
+  const applySingleGateResult = useCallback(
+    (incoming: GateSuiteSummaryDto, targetGateId?: string) => {
+      if (!targetGateId || (incoming.gates?.length ?? 0) > 1) {
+        applySuite(incoming);
+        return;
+      }
+      setSuite((prev) => {
+        if (!prev || !Array.isArray(prev.gates)) {
+          onSuiteLoaded?.(incoming);
+          return incoming;
+        }
+        const needle = targetGateId.trim().toLowerCase();
+        const updatedGate =
+          incoming.gates.find((g) => g.id.trim().toLowerCase() === needle) || incoming.gates[0];
+        const nextGates = [...prev.gates];
+        if (updatedGate) {
+          const idx = nextGates.findIndex((g) => g.id.trim().toLowerCase() === needle);
+          if (idx >= 0) nextGates[idx] = updatedGate;
+          else nextGates.push(updatedGate);
+        }
+        let passed = 0;
+        let failed = 0;
+        let warnings = 0;
+        let newViolations = 0;
+        let toleratedViolations = 0;
+        let ratchetOps = 0;
+        for (const g of nextGates) {
+          if (g.status === 'Passed') passed++;
+          else if (g.status === 'PassedTolerated') {
+            passed++;
+            toleratedViolations += g.toleratedViolationsCount;
+          } else if (g.status === 'Warning') {
+            warnings++;
+            newViolations += g.newViolationsCount;
+            toleratedViolations += g.toleratedViolationsCount;
+          } else if (g.status === 'FailedNew' || g.status === 'Error') {
+            failed++;
+            newViolations += g.newViolationsCount;
+          }
+          if (g.canRatchetDown) ratchetOps++;
+        }
+        const merged: GateSuiteSummaryDto = {
+          ...prev,
+          totalGates: nextGates.length,
+          passedCount: passed,
+          failedCount: failed,
+          warningCount: warnings,
+          newViolationsCount: newViolations,
+          toleratedViolationsCount: toleratedViolations,
+          ratchetOpportunities: ratchetOps,
+          isSuccess: failed === 0,
+          gates: nextGates,
+        };
+        onSuiteLoaded?.(merged);
+        return merged;
+      });
+    },
+    [applySuite, onSuiteLoaded]
   );
 
   const fetchGates = useCallback(async () => {
@@ -84,7 +145,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
     } else {
       fetchGates();
     }
-  }, [fetchGates]);
+  }, [fetchGates, connectionState === 'connected']);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -95,6 +156,12 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
         }
         if (typeof msg.isEvaluating === 'boolean') {
           setLoading(msg.isEvaluating);
+          if (!msg.isEvaluating) {
+            setEvaluatingGateId(null);
+          }
+        }
+        if (msg.evaluatingGateId !== undefined) {
+          setEvaluatingGateId(msg.evaluatingGateId || null);
         }
         if (msg.actionStatus !== undefined) {
           setActionStatus(msg.actionStatus);
@@ -113,6 +180,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
       const vscode = getVsCodeApi();
       if (vscode) {
         setLoading(true);
+        setEvaluatingGateId(gateId || null);
         setError(null);
         setActionStatus(gateId ? `Evaluating ${gateId}...` : 'Evaluating all gates...');
         vscode.postMessage({ type: 'EVALUATE_GATES', gateId });
@@ -121,6 +189,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
 
       if (!resolvedHttpUrl) return;
       setLoading(true);
+      setEvaluatingGateId(gateId || null);
       setError(null);
       setActionStatus(gateId ? `Evaluating ${gateId}...` : 'Evaluating all gates...');
       try {
@@ -129,9 +198,14 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(gateId ? { gateId } : {}),
         });
-        applySuite(data);
+        applySingleGateResult(data, gateId);
+        const evaluatedGate = gateId
+          ? data.gates?.find((g) => g.id.toLowerCase() === gateId.toLowerCase()) || data.gates?.[0]
+          : undefined;
         setActionStatus(
-          data.isSuccess
+          evaluatedGate
+            ? `${evaluatedGate.id}: ${evaluatedGate.status}`
+            : data.isSuccess
             ? `Passed (${data.passedCount}/${data.totalGates})`
             : `${data.failedCount} gate(s) failed (${data.newViolationsCount} new)`
         );
@@ -140,9 +214,10 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
         setActionStatus(null);
       } finally {
         setLoading(false);
+        setEvaluatingGateId(null);
       }
     },
-    [resolvedHttpUrl, applySuite]
+    [resolvedHttpUrl, applySingleGateResult]
   );
 
   const handleRatchet = useCallback(
@@ -150,6 +225,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
       const vscode = getVsCodeApi();
       if (vscode) {
         setLoading(true);
+        setEvaluatingGateId(gateId || null);
         setError(null);
         setActionStatus(gateId ? `Ratcheting ${gateId}...` : 'Ratcheting baselines...');
         vscode.postMessage({ type: 'RATCHET_GATES', gateId });
@@ -158,6 +234,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
 
       if (!resolvedHttpUrl) return;
       setLoading(true);
+      setEvaluatingGateId(gateId || null);
       setError(null);
       setActionStatus(gateId ? `Ratcheting ${gateId}...` : 'Ratcheting baselines...');
       try {
@@ -167,7 +244,7 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
           body: JSON.stringify(gateId ? { gateId } : { updateAll: true }),
         });
         if (data.suite) {
-          applySuite(data.suite);
+          applySingleGateResult(data.suite, gateId);
         } else {
           await fetchGates();
         }
@@ -177,9 +254,10 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
         setActionStatus(null);
       } finally {
         setLoading(false);
+        setEvaluatingGateId(null);
       }
     },
-    [resolvedHttpUrl, applySuite, fetchGates]
+    [resolvedHttpUrl, applySingleGateResult, fetchGates]
   );
 
   const handleInitStarterGate = useCallback(async () => {
@@ -516,7 +594,12 @@ export const DomainGatesPanel: React.FC<DomainGatesPanelProps> = ({
         {filteredGates.map((gate: GateItemDto) => {
           const isExpanded = expandedGateIds.has(gate.id);
           const isPending = gate.status === 'Pending';
-          const isGateEvaluating = gate.status === 'Evaluating' || (loading && actionStatus?.includes(gate.id));
+          const isGateEvaluating =
+            gate.status === 'Evaluating' ||
+            (loading &&
+              (evaluatingGateId
+                ? evaluatingGateId.toLowerCase() === gate.id.toLowerCase()
+                : !actionStatus || actionStatus.toLowerCase().includes('all')));
           const isFailed = gate.status === 'FailedNew' || gate.status === 'Error';
           const isWarning = gate.status === 'Warning';
           const isTolerated = gate.status === 'PassedTolerated';

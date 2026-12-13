@@ -1507,3 +1507,55 @@ fn discovery_respects_max_file_size_bytes_and_extra_ignore_dirs() {
     assert_eq!(gen_cnt, 0, "directory in extra_ignore_dirs must be pruned");
 }
 
+#[test]
+fn layer3_summary_emits_scanning_project_lines_in_order() {
+    use std::sync::{Arc, Mutex};
+    use ce_indexing::{ProgressDetail, ProgressPhase};
+
+    let ws = harness::TempWorkspace::new("proj_progress_fmt");
+    harness::seed_sample_workspace(&ws);
+
+    let (parsers, semantics) = harness::build_registries();
+    let indexer = IndexerV2::new(&parsers, &semantics);
+    let db = ws.db_path("progress.db");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let opts = IndexOptions::new(&ws.root, &db)
+        .with_clear(true)
+        .with_gitignore(false)
+        .with_progress_detail(ProgressDetail::Summary)
+        .with_progress_events(Arc::new(move |ev| {
+            if let Ok(mut guard) = sink_events.lock() {
+                guard.push(ev.clone());
+            }
+        }));
+
+    indexer.scan(&opts).expect("scan with summary progress");
+
+    let captured = events.lock().expect("lock events");
+    let l3_lines: Vec<String> = captured
+        .iter()
+        .filter(|e| e.phase == ProgressPhase::Layer3_4 && !e.is_phase_boundary)
+        .map(|e| e.message.clone())
+        .collect();
+
+    assert!(
+        !l3_lines.is_empty(),
+        "Summary mode must emit Scanning project lines for every detected project"
+    );
+    let total = l3_lines.len();
+    for (idx, line) in l3_lines.iter().enumerate() {
+        let prefix = format!("Scanning project {}/{total}: ", idx + 1);
+        assert!(
+            line.starts_with(&prefix),
+            "expected line {idx} to start with {prefix:?}, got {line:?}"
+        );
+        assert!(
+            line.ends_with(")..."),
+            "expected line {idx} to end with ')...', got {line:?}"
+        );
+    }
+}
+
+

@@ -248,6 +248,8 @@ export const OntologyForceGraph: React.FC<OntologyForceGraphProps> = ({
     viewport,
   };
 
+  const assetRepaintQueuedRef = useRef<boolean>(false);
+
   const paintCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -266,6 +268,15 @@ export const OntologyForceGraph: React.FC<OntologyForceGraphProps> = ({
       nodeByKind.set(n.kind, n);
     }
 
+    const scheduleAssetRepaint = () => {
+      if (assetRepaintQueuedRef.current || typeof window === 'undefined') return;
+      assetRepaintQueuedRef.current = true;
+      window.requestAnimationFrame(() => {
+        assetRepaintQueuedRef.current = false;
+        paintCanvas();
+      });
+    };
+
     renderOntologyCanvas(ctx, {
       nodes: currentNodes,
       edges: state.graphEdges,
@@ -279,6 +290,7 @@ export const OntologyForceGraph: React.FC<OntologyForceGraphProps> = ({
       width: state.canvasSize.width,
       height: state.canvasSize.height,
       dpr,
+      onAssetLoaded: scheduleAssetRepaint,
     });
   }, []);
 

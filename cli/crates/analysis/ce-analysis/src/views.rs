@@ -388,11 +388,14 @@ impl<'a> AnalysisService<'a> {
         include_libraries: bool,
     ) -> Result<String> {
         let base = self.architecture_map(project_filter)?;
-        let projs: Vec<&ProjectArchitectureEntry> = base
+        let mut projs: Vec<&ProjectArchitectureEntry> = base
             .projects
             .iter()
             .filter(|p| include_libraries || !is_library_layer_or_path(p))
             .collect();
+        if projs.is_empty() && !base.projects.is_empty() {
+            projs = base.projects.iter().collect();
+        }
         let mut by_layer: BTreeMap<&str, Vec<&ProjectArchitectureEntry>> = BTreeMap::new();
         for p in &projs {
             by_layer.entry(p.layer.as_str()).or_default().push(p);
@@ -636,11 +639,14 @@ impl<'a> AnalysisService<'a> {
         include_libraries: bool,
     ) -> Result<String> {
         let base = self.architecture_map(project_filter)?;
-        let projs: Vec<&ProjectArchitectureEntry> = base
+        let mut projs: Vec<&ProjectArchitectureEntry> = base
             .projects
             .iter()
             .filter(|p| include_libraries || !is_library_layer_or_path(p))
             .collect();
+        if projs.is_empty() && !base.projects.is_empty() {
+            projs = base.projects.iter().collect();
+        }
         let mut sb = String::from("flowchart TD\n");
         let mut known_ids = BTreeSet::new();
         append_mermaid_nodes(&mut sb, &mut known_ids, &projs, &base);
@@ -654,11 +660,14 @@ impl<'a> AnalysisService<'a> {
         include_libraries: bool,
     ) -> Result<String> {
         let base = self.architecture_map(project_filter)?;
-        let projs: Vec<&ProjectArchitectureEntry> = base
+        let mut projs: Vec<&ProjectArchitectureEntry> = base
             .projects
             .iter()
             .filter(|p| include_libraries || !is_library_layer_or_path(p))
             .collect();
+        if projs.is_empty() && !base.projects.is_empty() {
+            projs = base.projects.iter().collect();
+        }
         let mut sb = String::from("C4Container\n");
         let _ = writeln!(sb, "  title Container Diagram for {}", base.workspace);
         let mut known_ids = BTreeSet::new();

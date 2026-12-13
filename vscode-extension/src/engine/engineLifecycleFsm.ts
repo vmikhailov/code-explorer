@@ -32,7 +32,7 @@ export interface EngineFailureInfo {
 export interface EngineFsmSnapshot {
   state: EngineLifecycleState;
   retryCount: number;
-  maxRetries: 1;
+  maxRetries: number;
   failure: EngineFailureInfo | null;
   binaryCommand: string | null;
   port: number | null;
@@ -65,8 +65,17 @@ const FATAL_STDERR_PATTERNS: RegExp[] = [
   /Required argument missing/i,
   /Invalid option/i,
   /ENOENT/i,
-  /EACCES/i,
   /is not recognized as an internal or external command/i,
+];
+
+const TRANSIENT_SPAWN_PATTERNS: RegExp[] = [
+  /EBUSY/i,
+  /ETXTBSY/i,
+  /EPERM/i,
+  /EADDRINUSE/i,
+  /address already in use/i,
+  /Access is denied/i,
+  /being used by another process/i,
 ];
 
 /**
@@ -83,6 +92,9 @@ export function isFatalEngineExit(
   }
   const combined = `${stderr || ''}\n${errorMessage || ''}`;
   if (!combined.trim()) {
+    return false;
+  }
+  if (TRANSIENT_SPAWN_PATTERNS.some((pattern) => pattern.test(combined))) {
     return false;
   }
   return FATAL_STDERR_PATTERNS.some((pattern) => pattern.test(combined));
@@ -106,12 +118,19 @@ export function isFatalEngineExit(
  * - Discovering | Starting | RetryingOnce | Ready -> Stopping -> Idle (stop / onStopped)
  */
 export class EngineLifecycleFsm {
+  public static readonly DEFAULT_MAX_RETRIES = 5;
+
   private _state: EngineLifecycleState = 'Idle';
   private _retryCount = 0;
+  private readonly _maxRetries: number;
   private _failure: EngineFailureInfo | null = null;
   private _binaryCommand: string | null = null;
   private _port: number | null = null;
   private readonly _listeners = new Set<EngineFsmListener>();
+
+  public constructor(maxRetries: number = EngineLifecycleFsm.DEFAULT_MAX_RETRIES) {
+    this._maxRetries = Math.max(1, Math.floor(maxRetries));
+  }
 
   public getState(): EngineLifecycleState {
     return this._state;
@@ -121,11 +140,18 @@ export class EngineLifecycleFsm {
     return {
       state: this._state,
       retryCount: this._retryCount,
-      maxRetries: 1,
+      maxRetries: this._maxRetries,
       failure: this._failure ? { ...this._failure } : null,
       binaryCommand: this._binaryCommand,
       port: this._port,
     };
+  }
+
+  public isRecoverableFailure(): boolean {
+    if (this._state !== 'Failed' || !this._failure) {
+      return false;
+    }
+    return this._failure.kind !== 'binary-not-found' && this._failure.kind !== 'fatal-exit';
   }
 
   public onStateChange(listener: EngineFsmListener): () => void {
@@ -179,12 +205,14 @@ export class EngineLifecycleFsm {
 
   /**
    * Transitions `Starting | RetryingOnce -> Ready` when `/api/status` or ready handshake succeeds.
+   * Resets `_retryCount` so future unexpected exits receive a full recovery budget.
    */
   public onServerReady(port: number): boolean {
     if (this._state !== 'Starting' && this._state !== 'RetryingOnce') {
       return false;
     }
     this._port = port;
+    this._retryCount = 0;
     this._failure = null;
     this.transitionTo(STATE_READY);
     return true;
@@ -192,7 +220,7 @@ export class EngineLifecycleFsm {
 
   /**
    * Handles a startup failure or unexpected runtime exit.
-   * Enforces at most 1 transient retry and 0 retries on fatal errors.
+   * Retries transient failures up to `_maxRetries` times; skips retries on fatal errors.
    */
   public onProcessFailure(options: {
     reason: string;
@@ -227,23 +255,21 @@ export class EngineLifecycleFsm {
       return this._state;
     }
 
-    if (this._state === 'Starting' || this._state === 'Ready') {
-      if (this._retryCount < 1) {
-        this._retryCount += 1;
-        this._port = null;
-        this._failure = {
-          kind: options.isTimeout ? 'startup-timeout' : 'transient-exhausted',
-          reason: options.reason,
-          exitCode: options.exitCode,
-          signal: options.signal,
-          stderr: options.stderr,
-        };
-        this.transitionTo(STATE_RETRYING_ONCE);
-        return this._state;
-      }
+    if (this._retryCount < this._maxRetries) {
+      this._retryCount += 1;
+      this._port = null;
+      this._failure = {
+        kind: options.isTimeout ? 'startup-timeout' : 'transient-exhausted',
+        reason: options.reason,
+        exitCode: options.exitCode,
+        signal: options.signal,
+        stderr: options.stderr,
+      };
+      this.transitionTo(STATE_RETRYING_ONCE, true);
+      return this._state;
     }
 
-    // Already in RetryingOnce or retry budget (1) exhausted -> Failed (Circuit Open)
+    // Retry budget exhausted -> Failed (recoverable via background cooldown or explicit retry)
     this._port = null;
     this._failure = {
       kind: options.isTimeout ? 'startup-timeout' : 'transient-exhausted',
@@ -254,6 +280,20 @@ export class EngineLifecycleFsm {
     };
     this.transitionTo(STATE_FAILED);
     return this._state;
+  }
+
+  /**
+   * Transitions a transient `Failed` state back to `Discovering` for automatic background recovery.
+   * Never leaves `Failed` for fatal configuration errors (`binary-not-found` or `fatal-exit`).
+   */
+  public beginAutoRecovery(): boolean {
+    if (!this.isRecoverableFailure()) {
+      return false;
+    }
+    this._retryCount = 0;
+    this._port = null;
+    this.transitionTo(STATE_DISCOVERING);
+    return true;
   }
 
   /**
@@ -316,9 +356,9 @@ export class EngineLifecycleFsm {
     return true;
   }
 
-  private transitionTo(nextState: EngineLifecycleState): void {
+  private transitionTo(nextState: EngineLifecycleState, forceNotify = false): void {
     const prev = this._state;
-    if (prev === nextState) {
+    if (prev === nextState && !forceNotify) {
       return;
     }
     this._state = nextState;

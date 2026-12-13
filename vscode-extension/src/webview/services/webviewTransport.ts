@@ -38,6 +38,8 @@ export interface WebviewServerTransportOptions {
  */
 export class WebviewServerTransport {
   public static readonly MAX_RECONNECT_ATTEMPTS = 8;
+  private static readonly STEADY_POLL_INTERVAL_MS = 5000;
+  private static readonly HOST_RECONNECT_THROTTLE_MS = 2500;
   private static _instance: WebviewServerTransport | null = null;
 
   private _wsUrl = '';
@@ -48,7 +50,9 @@ export class WebviewServerTransport {
   private _reconnectAttempt = 0;
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private _keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private _lastHostReconnectAt = 0;
   private _isManuallyClosed = false;
+  private _isFatalEngineError = false;
   private _wsFactory?: (url: string) => WebSocket;
 
   private readonly _urlListeners = new Set<(urls: TransportUrls) => void>();
@@ -149,13 +153,41 @@ export class WebviewServerTransport {
       if (!msg || typeof msg !== 'object') return;
 
       const connStateError: WebviewConnectionState = 'error';
-      if (msg.type === 'RPC_EVENT' && msg.topic === 'engine:status' && msg.payload?.state === 'Failed') {
-        this.clearReconnectTimer();
-        this.setConnectionState(connStateError);
-        return;
+      if (msg.type === 'RPC_EVENT' && msg.topic === 'engine:status') {
+        const statusState = msg.payload?.state;
+        const failureKind = msg.payload?.failure?.kind;
+        const isFatal =
+          statusState === 'Failed' &&
+          (failureKind === 'binary-not-found' || failureKind === 'fatal-exit' || msg.payload?.recoverableFailure === false);
+        if (isFatal) {
+          this._isFatalEngineError = true;
+          this.clearReconnectTimer();
+          this.setConnectionState(connStateError);
+          return;
+        }
+        if (statusState === 'Ready') {
+          this._isFatalEngineError = false;
+          const nextWsUrl = msg.payload?.serverInfo?.wsUrl || this._wsUrl;
+          if (nextWsUrl) {
+            this._reconnectAttempt = 0;
+            this.updateUrls(nextWsUrl);
+            if (!this._ws || this._ws.readyState !== WebSocket.OPEN) {
+              this.connect(nextWsUrl);
+            }
+          }
+          return;
+        }
+        if (statusState === 'RetryingOnce' || statusState === 'Starting' || statusState === 'Discovering') {
+          this._isFatalEngineError = false;
+          if (this._connectionState !== 'connected') {
+            this.setConnectionState('reconnecting');
+          }
+          return;
+        }
       }
 
       if (msg.type === 'SHOW_ERROR') {
+        this._isFatalEngineError = true;
         this.clearReconnectTimer();
         this.setConnectionState(connStateError);
         return;
@@ -166,6 +198,7 @@ export class WebviewServerTransport {
           this._workspaceRoot = msg.workspaceRoot;
         }
         if (msg.wsUrl) {
+          this._isFatalEngineError = false;
           const urlChanged = this._wsUrl !== msg.wsUrl;
           this._reconnectAttempt = 0;
           this.updateUrls(msg.wsUrl);
@@ -174,7 +207,8 @@ export class WebviewServerTransport {
             !this._ws ||
             this._ws.readyState !== WebSocket.OPEN ||
             this._connectionState === 'error' ||
-            this._connectionState === 'reconnecting'
+            this._connectionState === 'reconnecting' ||
+            this._connectionState === 'disconnected'
           ) {
             this.connect(msg.wsUrl);
           }
@@ -216,6 +250,7 @@ export class WebviewServerTransport {
       ws.onopen = () => {
         if (this._ws !== ws) return;
         this._reconnectAttempt = 0;
+        this._isFatalEngineError = false;
         this.setConnectionState('connected');
         this.startKeepAlive();
 
@@ -248,50 +283,65 @@ export class WebviewServerTransport {
         }
       };
 
-      ws.onerror = (err) => {
+      ws.onerror = () => {
         if (this._ws !== ws) return;
-        this.setConnectionState('error');
-        for (const listener of Array.from(this._errorListeners)) {
-          try {
-            listener(err);
-          } catch {}
+        // Do not flash a fatal error banner on transient socket errors during server restarts;
+        // `onclose` immediately follows and drives seamless exponential-backoff reconnection.
+        if (this._connectionState !== 'connected') {
+          this.setConnectionState('reconnecting');
         }
         this.requestReconnectFromHost();
       };
 
-      ws.onclose = (ev: CloseEvent) => {
+      ws.onclose = () => {
         if (this._ws !== ws) return;
         this.stopKeepAlive();
         this._ws = null;
 
-        if (this._isManuallyClosed || ev.code === 1000) {
+        if (this._isManuallyClosed) {
           this.setConnectionState('disconnected');
           return;
         }
 
-        const attempt = this._reconnectAttempt + 1;
-        this._reconnectAttempt = attempt;
-        if (this._reconnectAttempt >= WebviewServerTransport.MAX_RECONNECT_ATTEMPTS) {
+        if (this._isFatalEngineError) {
           this.clearReconnectTimer();
           this.setConnectionState('error');
           return;
         }
 
-        const delay = Math.min(1000 * Math.pow(1.5, Math.min(attempt, 8)), 10000);
+        const attempt = this._reconnectAttempt + 1;
+        this._reconnectAttempt = attempt;
+
+        // Notify error listeners once after prolonged disconnection, while keeping
+        // background auto-reconnect polling alive so the view self-heals as soon as ce returns.
+        if (attempt === WebviewServerTransport.MAX_RECONNECT_ATTEMPTS) {
+          for (const listener of Array.from(this._errorListeners)) {
+            try {
+              listener(new Error('CodeExplorer backend is temporarily unreachable; retrying in background.'));
+            } catch {}
+          }
+        }
+
+        const delay =
+          attempt <= 5
+            ? Math.min(400 * Math.pow(1.8, attempt - 1), 4000)
+            : WebviewServerTransport.STEADY_POLL_INTERVAL_MS;
 
         this.setConnectionState('reconnecting');
         this.requestReconnectFromHost();
 
         this._reconnectTimer = setTimeout(() => {
-          if (this._wsUrl) {
+          this._reconnectTimer = null;
+          if (!this._isManuallyClosed && !this._isFatalEngineError && this._wsUrl) {
             this.connect(this._wsUrl);
           }
         }, delay);
         (this._reconnectTimer as any)?.unref?.();
       };
     } catch {
-      this.setConnectionState('error');
+      this.setConnectionState('reconnecting');
       this.requestReconnectFromHost();
+      this.scheduleFallbackReconnect();
     }
   }
 
@@ -305,9 +355,11 @@ export class WebviewServerTransport {
       this._ws = null;
     }
     this._isManuallyClosed = false;
+    this._isFatalEngineError = false;
     this._reconnectAttempt = 0;
+    this._lastHostReconnectAt = 0;
     this.setConnectionState('reconnecting');
-    this.requestReconnectFromHost();
+    this.requestReconnectFromHost(true);
     if (this._wsUrl) {
       this.connect(this._wsUrl);
     }
@@ -421,7 +473,23 @@ export class WebviewServerTransport {
     }
   }
 
-  private requestReconnectFromHost(): void {
+  private scheduleFallbackReconnect(): void {
+    if (this._isManuallyClosed || this._isFatalEngineError || this._reconnectTimer) return;
+    this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
+      if (!this._isManuallyClosed && !this._isFatalEngineError && this._wsUrl) {
+        this.connect(this._wsUrl);
+      }
+    }, WebviewServerTransport.STEADY_POLL_INTERVAL_MS);
+    (this._reconnectTimer as any)?.unref?.();
+  }
+
+  private requestReconnectFromHost(force = false): void {
+    const now = Date.now();
+    if (!force && now - this._lastHostReconnectAt < WebviewServerTransport.HOST_RECONNECT_THROTTLE_MS) {
+      return;
+    }
+    this._lastHostReconnectAt = now;
     const api = getVsCodeApi();
     if (api) {
       try {

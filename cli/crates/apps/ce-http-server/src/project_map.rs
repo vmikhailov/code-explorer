@@ -3193,11 +3193,7 @@ fn try_build_class_map(
         edges.push(edge);
     }
 
-    // 3. BFS depths
-    let (bfs_depth, bfs_reason) =
-        assign_bfs_depths(&behavioral, &active_by_id, &class_adj, &class_in_deg);
-
-    // 4. Link resources to active classes
+    // 3. Link resources to active classes (needed before dynamic orbit sizing)
     let mut resources: Vec<PmResource> = Vec::new();
     let mut resolved_res_links: Vec<(usize, &PmResourceLink)> = Vec::new();
     for link in resource_links {
@@ -3298,25 +3294,93 @@ fn try_build_class_map(
     });
     edges.extend(sorted_res_edges);
 
-    // 5. Materialize behavioral Class modules on Orbits 1..4
+    // 4. Topological longest-path orbit layering on behavioral classes (dynamic, max 10 orbits total)
+    let has_entries = !modules.is_empty();
+    let has_non_data_res = resources.iter().any(|r| r.tier == 5);
+    let has_data_res = resources.iter().any(|r| r.tier == 6);
+    let reserved_orbits =
+        usize::from(has_entries) + usize::from(has_non_data_res) + usize::from(has_data_res);
+    let max_class_orbits = crate::views_project::MAX_DYNAMIC_ORBITS
+        .saturating_sub(reserved_orbits)
+        .max(1);
+
+    let class_ids: Vec<String> = behavioral
+        .iter()
+        .map(|c| c.id.to_ascii_lowercase())
+        .collect();
+    let class_edges: Vec<(String, String)> = class_adj
+        .iter()
+        .flat_map(|(src, tgts)| {
+            tgts.iter()
+                .map(move |tgt| (src.clone(), tgt.to_ascii_lowercase()))
+        })
+        .collect();
+    let (class_orbits, raw_depths, max_class_orbit) =
+        crate::views_project::compute_topological_orbit_layers(
+            &class_ids,
+            &class_edges,
+            max_class_orbits,
+        );
+
+    let class_offset = usize::from(has_entries);
+    let max_code_tier = if behavioral.is_empty() {
+        0
+    } else {
+        class_offset + max_class_orbit
+    };
+    let non_data_tier = if !has_entries && behavioral.is_empty() {
+        0
+    } else {
+        (max_code_tier + 1).min(crate::views_project::MAX_DYNAMIC_ORBITS - 1)
+    };
+    let data_tier = if !has_entries && behavioral.is_empty() && !has_non_data_res {
+        0
+    } else if has_non_data_res {
+        (non_data_tier + 1).min(crate::views_project::MAX_DYNAMIC_ORBITS - 1)
+    } else {
+        (max_code_tier + 1).min(crate::views_project::MAX_DYNAMIC_ORBITS - 1)
+    };
+    for res in &mut resources {
+        let is_data = DATA_RESOURCE_KINDS.contains(&res.kind.as_str());
+        res.tier = if is_data {
+            data_tier as i32
+        } else {
+            non_data_tier as i32
+        };
+    }
+
+    // 5. Materialize behavioral Class modules on dynamic topological orbits
     let mut ordered_indices: Vec<usize> = (0..behavioral.len()).collect();
     ordered_indices.sort_by(|&ia, &ib| {
         let ca = &behavioral[ia];
         let cb = &behavioral[ib];
-        let da = bfs_depth[&ca.id.to_ascii_lowercase()];
-        let db = bfs_depth[&cb.id.to_ascii_lowercase()];
+        let da = raw_depths
+            .get(&ca.id.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
+        let db = raw_depths
+            .get(&cb.id.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0);
         da.cmp(&db).then_with(|| ca.name.cmp(&cb.name))
     });
 
     for idx in ordered_indices {
         let c = &behavioral[idx];
         let id_low = c.id.to_ascii_lowercase();
-        let depth = bfs_depth[&id_low];
-        let tier = match depth {
-            d if d <= 1 => 1,
-            2 => 2,
-            3 => 3,
-            _ => 4,
+        let raw_depth = raw_depths.get(&id_low).copied().unwrap_or(0);
+        let orbit = class_orbits.get(&id_low).copied().unwrap_or(0);
+        let tier = (class_offset + orbit).min(crate::views_project::MAX_DYNAMIC_ORBITS - 1) as i32;
+        let depth = (raw_depth + class_offset) as i32;
+        let tier_reason = if raw_depth == 0 && c.entry_point_count > 0 {
+            format!(
+                "Direct handler for {} entrypoint/endpoint(s) (Topological Layer {tier})",
+                c.entry_point_count
+            )
+        } else if raw_depth == 0 {
+            format!("Topological root class (in-degree 0, Layer {tier})")
+        } else {
+            format!("Topological depth {raw_depth} (longest call chain, Layer {tier})")
         };
         let mut distinct_out: HashSet<String> = HashSet::new();
         if let Some(adj) = class_adj.get(&id_low) {
@@ -3372,7 +3436,7 @@ fn try_build_class_map(
             touches_data: c.touches_data,
             data_file_count: c.data_file_count,
             tier,
-            tier_reason: bfs_reason[&id_low].clone(),
+            tier_reason,
             cycle_group: None,
         });
     }
@@ -3394,6 +3458,7 @@ fn try_build_class_map(
     Some(res)
 }
 
+#[allow(dead_code)]
 fn assign_bfs_depths(
     behavioral: &[ClassCandidate],
     active_by_id: &HashMap<String, ClassCandidate>,

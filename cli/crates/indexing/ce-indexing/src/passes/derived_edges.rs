@@ -360,37 +360,9 @@ impl GraphPass for DerivedEdgesPass {
             }
         }
 
-        // 2. Roll up cross-project pub/sub messaging (`Publisher -> Topic <- Subscriber`) into `ServiceCall`.
-        for tidx in ctx.graph.collect_kind(NodeKind::Topic) {
-            let mut publishers: FxHashSet<NodeIdx> = FxHashSet::default();
-            let mut consumers: FxHashSet<NodeIdx> = FxHashSet::default();
-            for e in ctx.graph.in_edges(tidx) {
-                let owner = if ctx.graph.node(e.from).kind() == NodeKind::Project {
-                    Some(e.from)
-                } else {
-                    ctx.graph.owner_project(e.from)
-                };
-                let Some(pidx) = owner else {
-                    continue;
-                };
-                match e.kind {
-                    RelationshipKind::Publishes | RelationshipKind::PublishesTo => {
-                        publishers.insert(pidx);
-                    }
-                    RelationshipKind::Consumes
-                    | RelationshipKind::Subscribes
-                    | RelationshipKind::SubscribesTo => {
-                        consumers.insert(pidx);
-                    }
-                    _ => {}
-                }
-            }
-            for &pub_p in &publishers {
-                for &sub_p in &consumers {
-                    push_proj_edge(&mut to_add, pub_p, sub_p, RelationshipKind::ServiceCall);
-                }
-            }
-        }
+        // 2. Pub/Sub messaging stays modeled via `Service -[:PUBLISHES_TO]-> Topic <-[:SUBSCRIBES_TO]- Service`
+        //    so Architecture Map preserves Orbit 1 (First Echelon) -> Orbit 2 (Messaging) -> Orbit 3 (Second Echelon)
+        //    instead of flattening async topics into direct synchronous `SERVICE_CALL` spiderwebs.
 
         // 3. Project `Type -[:USES_TYPE]-> Type` from owned `Member -[:OF_TYPE]-> Type` and
         //    `Function -[:USES_TYPE|INSTANTIATES]-> Type` (used by `ProjectMap` / `views.rs`).

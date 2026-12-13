@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 use crate::error::{IndexError, IndexResult};
 use crate::ids::normalize_rel_path;
 use crate::options::IndexOptions;
+use crate::progress::{ProgressPhase, ProgressTracker};
 
 /// Single discovered file classified during Phase 0.
 #[derive(Debug, Clone)]
@@ -123,6 +124,17 @@ pub fn discover_workspace(
     options: &IndexOptions,
     parsers: &ParserRegistry,
     cache: Option<&StoredFileRegistry>,
+) -> IndexResult<DiscoveryResult> {
+    discover_workspace_with_progress(options, parsers, cache, None)
+}
+
+/// Walks `options.workspace_root` once while streaming live directory/file discovery progress
+/// to `tracker` when supplied.
+pub fn discover_workspace_with_progress(
+    options: &IndexOptions,
+    parsers: &ParserRegistry,
+    cache: Option<&StoredFileRegistry>,
+    tracker: Option<&ProgressTracker>,
 ) -> IndexResult<DiscoveryResult> {
     let root = &options.workspace_root;
     if !root.is_dir() {
@@ -300,6 +312,11 @@ pub fn discover_workspace(
     let mut files: Vec<DiscoveredFile> = Vec::new();
     let mut seen_files: BTreeSet<String> = BTreeSet::new();
     let mut ignore_files: Vec<PathBuf> = Vec::new();
+    let mut entries_seen: usize = 0;
+    let mut dirs_seen: usize = 0;
+    let mut manifests_seen: usize = 0;
+    let mut active_project_scope = String::new();
+    let expected_files: Option<usize> = cache.map(|c| c.files.len()).filter(|&n| n >= 20);
 
     for entry_res in builder.build() {
         let Ok(entry) = entry_res else {
@@ -318,10 +335,64 @@ pub fn discover_workspace(
         if rel_path.is_empty() {
             continue;
         }
+        entries_seen += 1;
+        let is_dir = ft.is_dir();
+        if is_dir {
+            dirs_seen += 1;
+        }
+        if let Some(t) = tracker
+            && (entries_seen == 1 || (entries_seen & 0x1F) == 0)
+        {
+            let frac = discovery_progress_fraction(entries_seen, files.len(), expected_files);
+            let scope = if !active_project_scope.is_empty()
+                && (rel_path == active_project_scope
+                    || rel_path
+                        .strip_prefix(active_project_scope.as_str())
+                        .is_some_and(|rest| rest.starts_with('/')))
+            {
+                active_project_scope.as_str()
+            } else {
+                top_level_dir_slice(&rel_path, is_dir)
+            };
+            let current_item = if scope.is_empty() { None } else { Some(scope) };
+            t.report_open_ended(
+                ProgressPhase::Discovery,
+                frac,
+                current_item,
+                files.len(),
+                || {
+                    if manifests_seen > 0 {
+                        if scope.is_empty() {
+                            format!(
+                                "Scanning workspace ({manifests_seen} projects, {} files)...",
+                                files.len()
+                            )
+                        } else {
+                            format!(
+                                "Scanning workspace ({manifests_seen} projects, {} files) — {scope}",
+                                files.len()
+                            )
+                        }
+                    } else if scope.is_empty() {
+                        format!(
+                            "Scanning workspace ({} files, {} folders)...",
+                            files.len(),
+                            dirs_seen
+                        )
+                    } else {
+                        format!(
+                            "Scanning workspace ({} files, {} folders) — {scope}",
+                            files.len(),
+                            dirs_seen
+                        )
+                    }
+                },
+            );
+        }
         if !exclude_patterns.is_empty() && matches_exclude_pattern(&rel_path, &exclude_patterns) {
             continue;
         }
-        if ft.is_dir() {
+        if is_dir {
             // Only materialize folders that contain at least one kept file (matches ce1 `FinalizeNonEmptyFolders`).
             continue;
         }
@@ -343,6 +414,10 @@ pub fn discover_workspace(
             .rsplit_once('.')
             .map(|(_, ext)| ext.to_ascii_lowercase());
         let is_manifest = parsers.match_manifest_parser(&rel_path).is_some();
+        if is_manifest {
+            manifests_seen += 1;
+            active_project_scope = parent_rel_dir(&rel_path);
+        }
         let matched_parser = parsers.resolve_file_parser(&rel_path, None);
         if !is_manifest
             && matched_parser
@@ -407,6 +482,21 @@ pub fn discover_workspace(
     }
 
     if options.respect_gitignore && !ignore_files.is_empty() {
+        if let Some(t) = tracker {
+            t.report_open_ended(
+                ProgressPhase::Discovery,
+                0.96,
+                None,
+                files.len(),
+                || {
+                    format!(
+                        "Checking negated ignore rules ({} files, {} folders)...",
+                        files.len(),
+                        dirs_seen
+                    )
+                },
+            );
+        }
         let libman_snapshot = libman_excluded_dirs
             .lock()
             .map(|g| g.clone())
@@ -919,10 +1009,48 @@ pub fn read_file_and_hash(root: &Path, rel_path: &str) -> IndexResult<(String, S
 
 #[inline]
 pub fn parent_rel_dir(rel_path: &str) -> String {
+    parent_rel_dir_slice(rel_path).to_owned()
+}
+
+#[inline]
+fn parent_rel_dir_slice(rel_path: &str) -> &str {
     match rel_path.rsplit_once('/') {
-        Some((dir, _)) => dir.to_owned(),
-        None => String::new(),
+        Some((dir, _)) => dir,
+        None => "",
     }
+}
+
+/// Returns the top-level workspace directory name for `rel_path` (e.g. `services` for
+/// `services/orders/src/main.rs`), or `""` for root-level files.
+#[inline]
+fn top_level_dir_slice(rel_path: &str, is_dir: bool) -> &str {
+    match rel_path.split_once('/') {
+        Some((first, _)) => first,
+        None => {
+            if is_dir {
+                rel_path
+            } else {
+                ""
+            }
+        }
+    }
+}
+
+/// Computes a smooth, bounded `[0.0, 0.95]` progress fraction during Phase 0 directory
+/// discovery where the final file count is not yet known.
+#[inline]
+fn discovery_progress_fraction(
+    entries_seen: usize,
+    files_kept: usize,
+    expected_files: Option<usize>,
+) -> f32 {
+    let e = entries_seen as f32;
+    let asymptotic = e / (e + 2500.0);
+    let est = match expected_files {
+        Some(exp) if exp > 0 => ((files_kept as f32) / (exp as f32)).min(0.95).max(asymptotic),
+        _ => asymptotic,
+    };
+    est.clamp(0.0, 0.95)
 }
 
 fn insert_ancestor_folders(set: &mut BTreeSet<String>, rel_dir: &str) {

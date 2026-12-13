@@ -1,5 +1,9 @@
 import { GraphData, GraphEdge, GraphNode } from '../../../../proto/types';
 import { TierDefinition } from '../layout/swimlanesLayout';
+import {
+  MAX_DYNAMIC_ORBITS,
+  computeTopologicalOrbitLayers,
+} from '../layout/topologicalOrbits';
 
 export type ProjectDependenciesEdgeMode = 'manifest' | 'calls';
 
@@ -134,9 +138,9 @@ export function findTarjanCycles(nodes: GraphNode[], edges: GraphEdge[]): string
 }
 
 /**
- * Recomputes topological BFS orbital tiers (`0..5`), fan-in, fan-out, and cycle metadata
- * over an active `(nodes, edges)` graph. Always places `App`, `Ingress`, root `CliTool`
- * (`prodIn === 0`), and top-level `Service`/`Worker` (`prodIn === 0 && prodOut > 0`) on Orbit 0.
+ * Recomputes dynamic topological orbital tiers (`0..9`, max 10 orbits) via Tarjan SCC
+ * condensation + Kahn longest-path layering over an active `(nodes, edges)` graph.
+ * Every acyclic dependency edge `u -> v` flows strictly outward (`orbit(u) < orbit(v)`).
  */
 export function assignProjectOrbitTiers(
   nodes: GraphNode[],
@@ -146,18 +150,13 @@ export function assignProjectOrbitTiers(
 ): { nodes: GraphNode[]; edges: GraphEdge[]; cycleCount: number; cycleNodeIds: Set<string> } {
   const fanIn = new Map<string, number>();
   const fanOut = new Map<string, number>();
-  const prodIn = new Map<string, number>();
-  const prodOut = new Map<string, number>();
-  const prodAdj = new Map<string, string[]>();
+  const prodEdges: Array<{ source: string; target: string }> = [];
   const nodeById = new Map<string, GraphNode>();
 
   for (const n of nodes) {
     nodeById.set(n.id, n);
     fanIn.set(n.id, 0);
     fanOut.set(n.id, 0);
-    prodIn.set(n.id, 0);
-    prodOut.set(n.id, 0);
-    prodAdj.set(n.id, []);
   }
 
   for (const e of edges) {
@@ -168,64 +167,27 @@ export function assignProjectOrbitTiers(
     const sNode = nodeById.get(e.source)!;
     const tNode = nodeById.get(e.target)!;
     if (!isTestProjectNode(sNode) && !isTestProjectNode(tNode) && !isPackageNode(sNode) && !isPackageNode(tNode)) {
-      prodOut.set(e.source, (prodOut.get(e.source) ?? 0) + 1);
-      prodIn.set(e.target, (prodIn.get(e.target) ?? 0) + 1);
-      prodAdj.get(e.source)!.push(e.target);
+      prodEdges.push({ source: e.source, target: e.target });
     }
   }
 
   const nonTestProdNodes = nodes.filter((n) => !isTestProjectNode(n) && !isPackageNode(n));
-  let entryRoots = nonTestProdNodes
-    .filter((n) => {
-      const k = String(n.kind);
-      const isApp = k === 'App' || k === 'Ingress' || k === 'FrontendApp' || n.properties?.entity_kind === 'App';
-      const inC = prodIn.get(n.id) ?? 0;
-      const outC = prodOut.get(n.id) ?? 0;
-      const isRootCli = k === 'CliTool' && inC === 0;
-      const isRootWorkload = (k === 'Service' || k === 'Worker') && inC === 0 && outC > 0;
-      return isApp || isRootCli || isRootWorkload;
-    })
-    .map((n) => n.id);
+  const hasTests = nodes.some((n) => isTestProjectNode(n));
+  const hasPackages = nodes.some((n) => isPackageNode(n));
+  const reservedTail = (hasTests ? 1 : 0) + (hasPackages ? 1 : 0);
+  const maxCodeOrbits = Math.max(1, MAX_DYNAMIC_ORBITS - reservedTail);
 
-  if (entryRoots.length === 0) {
-    const workloads = nonTestProdNodes.filter(
-      (n) => String(n.kind) === 'Service' || String(n.kind) === 'CliTool' || String(n.kind) === 'Worker'
-    );
-    entryRoots = workloads
-      .filter((n) => (prodIn.get(n.id) ?? 0) === 0 && (prodOut.get(n.id) ?? 0) > 0)
-      .map((n) => n.id);
-    if (entryRoots.length === 0) {
-      entryRoots = workloads.filter((n) => (prodIn.get(n.id) ?? 0) === 0).map((n) => n.id);
-    }
-    if (entryRoots.length === 0 && workloads.length > 0) {
-      entryRoots = workloads.map((n) => n.id);
-    }
-  }
+  const { orbitById, rawDepthById, maxOrbit } = computeTopologicalOrbitLayers(
+    nonTestProdNodes.map((n) => n.id),
+    prodEdges,
+    maxCodeOrbits
+  );
 
-  if (entryRoots.length === 0 && nonTestProdNodes.length > 0) {
-    entryRoots = nonTestProdNodes
-      .filter((n) => (prodIn.get(n.id) ?? 0) === 0 && (prodOut.get(n.id) ?? 0) > 0)
-      .map((n) => n.id);
-  }
-
-  const bfsDepth = new Map<string, number>();
-  const queue: string[] = [];
-  for (const rId of entryRoots) {
-    if (!bfsDepth.has(rId)) {
-      bfsDepth.set(rId, 0);
-      queue.push(rId);
-    }
-  }
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    const nextDepth = (bfsDepth.get(curr) ?? 0) + 1;
-    for (const nextId of prodAdj.get(curr) ?? []) {
-      if (!bfsDepth.has(nextId)) {
-        bfsDepth.set(nextId, nextDepth);
-        queue.push(nextId);
-      }
-    }
-  }
+  const testTier = nonTestProdNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
+  const pkgTier =
+    nonTestProdNodes.length === 0 && !hasTests
+      ? 0
+      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasTests ? testTier + 1 : maxOrbit + 1);
 
   const cycles = findTarjanCycles(nodes, edges);
   const cycleNodeToGroup = new Map<string, string>();
@@ -253,16 +215,34 @@ export function assignProjectOrbitTiers(
     const isTest = isTestProjectNode(n);
 
     if (forceRecompute || p.tier === undefined || p.tier === '') {
-      let tier = 3;
-      if (isPkg) tier = 5;
-      else if (isTest) tier = 4;
-      else if (bfsDepth.has(n.id)) {
-        const d = bfsDepth.get(n.id)!;
-        tier = d === 0 ? 0 : d === 1 ? 1 : d === 2 ? 2 : 3;
+      let tier: number;
+      let label: string;
+      let reason: string;
+      if (isPkg) {
+        tier = pkgTier;
+        label = 'External Packages';
+        reason = 'External third-party package dependency';
+      } else if (isTest) {
+        tier = testTier;
+        label = 'Test & Verification Suites';
+        reason = 'Test or benchmark project';
+      } else {
+        tier = orbitById.get(n.id) ?? 0;
+        const rawDepth = rawDepthById.get(n.id) ?? 0;
+        label =
+          tier === 0
+            ? 'Entry Points & Roots'
+            : maxOrbit >= 2 && tier === maxOrbit
+            ? 'Core & Foundation'
+            : `Layer ${tier}`;
+        reason =
+          rawDepth === 0
+            ? `Topological root (in-degree 0, ${fanOut.get(n.id) ?? 0} outgoing)`
+            : `Topological depth ${rawDepth} (longest dependency chain from roots)`;
       }
-      const tierDef = tiers.find((t) => t.tier === tier);
       p.tier = String(tier);
-      p.tier_label = tierDef?.title ?? `Orbit ${tier}`;
+      p.tier_label = label || tiers.find((t) => t.tier === tier)?.title || `Orbit ${tier}`;
+      p.tier_reason = reason;
     }
 
     const mappedKind = isPkg || rawKind === 'Project' ? 'Library' : n.kind;

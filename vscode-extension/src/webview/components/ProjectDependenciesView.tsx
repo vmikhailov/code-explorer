@@ -24,7 +24,7 @@ export interface ProjectDependenciesViewProps {
 
 const PROJECT_DEP_ORBIT_CONFIG: OrbitConfig = {
   version: 1,
-  orbits: [[0], [1], [2], [3], [4], [5]],
+  orbits: [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]],
   kindTiers: {},
 };
 

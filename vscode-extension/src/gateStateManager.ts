@@ -161,6 +161,62 @@ export class GateStateManager implements vscode.Disposable {
     return this._inFlightLoad;
   }
 
+  private mergeGateSuiteResult(res: GateSuiteSummaryDto, targetGateId?: string): GateSuiteSummaryDto {
+    if (!targetGateId || !this._suite || !Array.isArray(this._suite.gates)) {
+      return res;
+    }
+    if (res.gates.length > 1) {
+      return res;
+    }
+
+    const needle = targetGateId.trim().toLowerCase();
+    const updatedGate = res.gates.find((g) => g.id.trim().toLowerCase() === needle) || res.gates[0];
+    const nextGates = [...this._suite.gates];
+    if (updatedGate) {
+      const idx = nextGates.findIndex((g) => g.id.trim().toLowerCase() === needle);
+      if (idx >= 0) {
+        nextGates[idx] = updatedGate;
+      } else {
+        nextGates.push(updatedGate);
+      }
+    }
+
+    let passed = 0;
+    let failed = 0;
+    let warnings = 0;
+    let newViolations = 0;
+    let toleratedViolations = 0;
+    let ratchetOps = 0;
+    for (const g of nextGates) {
+      if (g.status === 'Passed') passed++;
+      else if (g.status === 'PassedTolerated') {
+        passed++;
+        toleratedViolations += g.toleratedViolationsCount;
+      } else if (g.status === 'Warning') {
+        warnings++;
+        newViolations += g.newViolationsCount;
+        toleratedViolations += g.toleratedViolationsCount;
+      } else if (g.status === 'FailedNew' || g.status === 'Error') {
+        failed++;
+        newViolations += g.newViolationsCount;
+      }
+      if (g.canRatchetDown) ratchetOps++;
+    }
+
+    return {
+      ...this._suite,
+      totalGates: nextGates.length,
+      passedCount: passed,
+      failedCount: failed,
+      warningCount: warnings,
+      newViolationsCount: newViolations,
+      toleratedViolationsCount: toleratedViolations,
+      ratchetOpportunities: ratchetOps,
+      isSuccess: failed === 0,
+      gates: nextGates,
+    };
+  }
+
   /**
    * Evaluates all gates or a specific gate by ID.
    * Deduplicates concurrent calls: if an evaluation is already in flight, attaches to the in-flight operation.
@@ -172,6 +228,10 @@ export class GateStateManager implements vscode.Disposable {
     // If a full evaluation ('all') is already in flight, any gate request or all-gates request can await it.
     if (this._inFlightEvaluation && (this._inFlightScope === 'all' || this._inFlightScope === scope)) {
       return this._inFlightEvaluation;
+    }
+
+    if (gateId && !this._suite) {
+      await this.loadSuite(false);
     }
 
     this._isEvaluating = true;
@@ -202,58 +262,7 @@ export class GateStateManager implements vscode.Disposable {
         );
 
         if (res && Array.isArray(res.gates)) {
-          if (res.gates.length > 1) {
-            // Backend returned full updated suite containing all gates
-            this._suite = res;
-          } else if (gateId && this._suite && Array.isArray(this._suite.gates)) {
-            // Backend returned single updated gate: match by ID to avoid overwriting with the first gate
-            const targetId = gateId.trim().toLowerCase();
-            const updatedGate = res.gates.find((g) => g.id.trim().toLowerCase() === targetId) || res.gates[0];
-            const nextGates = [...this._suite.gates];
-            const idx = nextGates.findIndex((g) => g.id.trim().toLowerCase() === targetId);
-            if (idx >= 0 && updatedGate) {
-              nextGates[idx] = updatedGate;
-            } else if (updatedGate) {
-              nextGates.push(updatedGate);
-            }
-
-            let passed = 0;
-            let failed = 0;
-            let warnings = 0;
-            let newViolations = 0;
-            let toleratedViolations = 0;
-            let ratchetOps = 0;
-            for (const g of nextGates) {
-              if (g.status === 'Passed') passed++;
-              else if (g.status === 'PassedTolerated') {
-                passed++;
-                toleratedViolations += g.toleratedViolationsCount;
-              } else if (g.status === 'Warning') {
-                warnings++;
-                newViolations += g.newViolationsCount;
-                toleratedViolations += g.toleratedViolationsCount;
-              } else if (g.status === 'FailedNew' || g.status === 'Error') {
-                failed++;
-                newViolations += g.newViolationsCount;
-              }
-              if (g.canRatchetDown) ratchetOps++;
-            }
-
-            this._suite = {
-              ...this._suite,
-              totalGates: nextGates.length,
-              passedCount: passed,
-              failedCount: failed,
-              warningCount: warnings,
-              newViolationsCount: newViolations,
-              toleratedViolationsCount: toleratedViolations,
-              ratchetOpportunities: ratchetOps,
-              isSuccess: failed === 0,
-              gates: nextGates,
-            };
-          } else {
-            this._suite = res;
-          }
+          this._suite = this.mergeGateSuiteResult(res, gateId);
         }
 
         const finalStatus = this._suite
@@ -320,6 +329,10 @@ export class GateStateManager implements vscode.Disposable {
         throw new Error('No active workspace folder.');
       }
 
+      if (gateId && !this._suite) {
+        await this.loadSuite(false);
+      }
+
       const res = await this.transport.post<RatchetGatesResponseDto>(
         '/api/gates/ratchet',
         gateId ? { gateId } : { updateAll: updateAll || !gateId },
@@ -327,9 +340,9 @@ export class GateStateManager implements vscode.Disposable {
       );
 
       if (res && res.suite) {
-        this._suite = res.suite;
+        this._suite = this.mergeGateSuiteResult(res.suite, gateId);
       } else {
-        await this.evaluateSuite(undefined);
+        await this.evaluateSuite(gateId);
       }
 
       return res;
@@ -411,6 +424,10 @@ export class GateStateManager implements vscode.Disposable {
         throw new Error('No active workspace folder.');
       }
 
+      if (gate.id && !this._suite) {
+        await this.loadSuite(false);
+      }
+
       const res = await this.transport.post<SaveGateResponseDto>(
         '/api/gates/save',
         { gate, targetPath },
@@ -418,7 +435,7 @@ export class GateStateManager implements vscode.Disposable {
       );
 
       if (res && res.suite) {
-        this.setSuite(res.suite);
+        this.setSuite(this.mergeGateSuiteResult(res.suite, gate.id));
       } else {
         await this.loadSuite(true);
       }

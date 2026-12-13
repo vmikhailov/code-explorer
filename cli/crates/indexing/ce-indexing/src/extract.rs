@@ -294,7 +294,9 @@ impl<'a> Extractor<'a> {
                             if part.is_empty() {
                                 continue;
                             }
-                            if let Some((orig, al)) = part.split_once(" as ") {
+                            if let Some((orig, al)) =
+                                part.split_once(" as ").or_else(|| part.split_once(':'))
+                            {
                                 let o = orig.trim();
                                 let a = al.trim();
                                 if !o.is_empty() && !a.is_empty() {
@@ -1118,6 +1120,11 @@ impl<'a> Extractor<'a> {
                     if enclosing_type.is_some() {
                         self.record_const_binding(&qualified, &val, true, is_exp);
                     }
+                } else if let Some(val) = self.eval_single_string_arg_call(init_id) {
+                    self.record_call_derived_const_binding(name, &val, is_exp);
+                    if enclosing_type.is_some() {
+                        self.record_call_derived_const_binding(&qualified, &val, is_exp);
+                    }
                 } else {
                     self.record_object_consts(name, init_id, true, is_exp, 0);
                     if enclosing_type.is_some() {
@@ -1376,11 +1383,12 @@ impl<'a> Extractor<'a> {
                         line: span.start_line.saturating_add(1),
                     });
                 }
-            } else {
-                if track_global {
-                    self.record_object_consts(name, init_id, true, is_exp, 0);
-                }
+            } else if name.trim_start().starts_with('{') {
                 self.record_destructured_consts(name, init_id, track_global, is_exp);
+            } else if track_global && let Some(val) = self.eval_single_string_arg_call(init_id) {
+                self.record_call_derived_const_binding(name, &val, is_exp);
+            } else if track_global {
+                self.record_object_consts(name, init_id, true, is_exp, 0);
             }
             self.visit_expr(init_id, enclosing, enclosing_is_test, depth + 1);
         }
@@ -2710,6 +2718,25 @@ impl<'a> Extractor<'a> {
                         })
                         .collect();
                     Some(format_sprintf_template(&fmt, &rest))
+                } else if args.len() == 1
+                    && matches!(
+                        short_m.to_ascii_lowercase().as_str(),
+                        "create" | "parse" | "fromstring" | "of"
+                    )
+                    && matches!(
+                        callee
+                            .map(|c| self.expr_text(c))
+                            .unwrap_or_default()
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                            .as_str(),
+                        "uri" | "url"
+                    )
+                {
+                    let inner = self.arg_expr_id(args[0])?;
+                    self.eval_string_literal_depth(inner, depth + 1)
                 } else if args.is_empty()
                     && !full_c.is_empty()
                     && !full_c.contains('.')
@@ -2868,8 +2895,66 @@ impl<'a> Extractor<'a> {
                 name: name.to_owned(),
                 value: val.to_owned(),
                 is_exported,
+                is_call_derived: false,
             });
         }
+    }
+
+    fn record_call_derived_const_binding(&mut self, name: &str, val: &str, is_exported: bool) {
+        if name.is_empty() || val.is_empty() || val.len() > 128 {
+            return;
+        }
+        if self.out.consts.iter().any(|c| c.name == name && !c.is_call_derived) {
+            return;
+        }
+        self.out.consts.push(ConstEntry {
+            name: name.to_owned(),
+            value: val.to_owned(),
+            is_exported,
+            is_call_derived: true,
+        });
+    }
+
+    fn eval_single_string_arg_call(&self, nid: NodeId) -> Option<String> {
+        let target_id = self.unwrap_const_expr(nid);
+        let node = self.arena.get(target_id)?;
+        let NodePayload::CallExpression {
+            kind, arguments, ..
+        } = &node.payload
+        else {
+            return None;
+        };
+        if *kind == ce_uast::CallSyntaxKind::Constructor {
+            return None;
+        }
+        let args = self.arena.children_of(*arguments);
+        if args.len() != 1 {
+            return None;
+        }
+        let arg_expr = match self.arena.get(args[0]).map(|n| &n.payload) {
+            Some(NodePayload::Argument {
+                expression: Some(e),
+                ..
+            }) => *e,
+            _ => args[0],
+        };
+        let val = self.eval_string_literal(arg_expr)?;
+        let trimmed = val.trim();
+        if trimmed.len() < 2
+            || trimmed.len() > 128
+            || trimmed.chars().any(char::is_whitespace)
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'@'))
+            || trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            || matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "true" | "false" | "null" | "undefined"
+            )
+        {
+            return None;
+        }
+        Some(trimmed.to_owned())
     }
 
     fn resolve_object_arg_raw(&self, expr_id: NodeId) -> Option<String> {
@@ -2938,14 +3023,30 @@ impl<'a> Extractor<'a> {
         nid
     }
 
-    fn emit_object_const(&mut self, name: String, val: String, emit_to_out: bool, is_exported: bool) {
-        self.consts_env
-            .entry(name.clone())
-            .or_insert_with(|| val.clone());
+    fn emit_object_const(
+        &mut self,
+        name: String,
+        val: String,
+        emit_to_out: bool,
+        is_exported: bool,
+        is_call_derived: bool,
+    ) {
+        if name.is_empty() || val.is_empty() || val.len() > 512 {
+            return;
+        }
+        if !is_call_derived {
+            self.consts_env
+                .entry(name.clone())
+                .or_insert_with(|| val.clone());
+        }
         if !emit_to_out {
             return;
         }
         if let Some(existing) = self.out.consts.iter_mut().find(|c| c.name == name) {
+            if existing.is_call_derived && !is_call_derived {
+                existing.value = val;
+                existing.is_call_derived = false;
+            }
             if is_exported {
                 existing.is_exported = true;
             }
@@ -2955,6 +3056,7 @@ impl<'a> Extractor<'a> {
             name,
             value: val,
             is_exported,
+            is_call_derived,
         });
     }
 
@@ -2989,7 +3091,9 @@ impl<'a> Extractor<'a> {
                     }
                     let qualified = format!("{prefix}.{k}");
                     if let Some(val) = self.eval_string_literal(*vid) {
-                        self.emit_object_const(qualified, val, emit_to_out, is_exported);
+                        self.emit_object_const(qualified, val, emit_to_out, is_exported, false);
+                    } else if let Some(val) = self.eval_single_string_arg_call(*vid) {
+                        self.emit_object_const(qualified, val, emit_to_out, is_exported, true);
                     } else {
                         self.record_object_consts(&qualified, *vid, emit_to_out, is_exported, depth + 1);
                     }
@@ -3029,7 +3133,7 @@ impl<'a> Extractor<'a> {
                     }
                     if let (Some(rk), Some(rp)) = (route_key, route_path) {
                         let qual = format!("{prefix}.{rk}");
-                        self.emit_object_const(qual, rp, emit_to_out, is_exported);
+                        self.emit_object_const(qual, rp, emit_to_out, is_exported, false);
                     }
                 }
             }

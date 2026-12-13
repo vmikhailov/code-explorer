@@ -10,6 +10,7 @@ import {
   ConcentricNodeInput,
   ConcentricEdgeInput,
 } from './concentricLayout';
+import { computeTopologicalOrbitLayers } from './topologicalOrbits';
 
 test('cleanEntityToken: extracts clean tokens for infrastructure matching', () => {
   assert.equal(cleanEntityToken('domain:internal-service-action-scheduler'), 'action-scheduler');
@@ -18,13 +19,12 @@ test('cleanEntityToken: extracts clean tokens for infrastructure matching', () =
   assert.equal(cleanEntityToken('domain:cf-pages'), 'cf-pages');
 });
 
-test('computeEchelonTiers: invariant echelon tiers across service graph', () => {
+test('computeEchelonTiers: topological longest-path layering with DB and External tail orbits', () => {
   const nodes = [
     { id: 'app:frontend', kind: 'Ingress' },
     { id: 'svc:gateway', kind: 'Service' },
     { id: 'svc:core', kind: 'Service' },
     { id: 'worker:cron', kind: 'Worker' },
-    { id: 'suite:unit', kind: 'TestSuite' },
     { id: 'topic:events', kind: 'Topic' },
     { id: 'db:postgres', kind: 'Database' },
     { id: 'ext:stripe', kind: 'ExternalService' },
@@ -35,48 +35,72 @@ test('computeEchelonTiers: invariant echelon tiers across service graph', () => 
   const edges = [
     { source: 'app:frontend', target: 'svc:gateway', category: 'service_call' },
     { source: 'svc:gateway', target: 'svc:core', category: 'service_call' },
+    { source: 'svc:gateway', target: 'topic:events', category: 'messaging' },
+    { source: 'topic:events', target: 'worker:cron', category: 'messaging' },
     { source: 'svc:core', target: 'db:postgres', category: 'database' },
   ];
 
   const tiers = computeEchelonTiers(nodes, edges);
 
-  assert.equal(tiers.get('app:frontend'), 0, 'Frontend should be Orbit 0');
-  assert.equal(tiers.get('svc:gateway'), 1, 'Gateway-facing service should be Orbit 1');
-  assert.equal(tiers.get('topic:events'), 2, 'Topic should be Orbit 2 (between 1st and 2nd echelon)');
-  assert.equal(tiers.get('svc:core'), 3, 'Core internal service should be Orbit 3');
-  assert.equal(tiers.get('worker:cron'), 3, 'Worker should be Orbit 3 (Second Echelon)');
-  assert.equal(tiers.get('suite:unit'), 3, 'TestSuite should be Orbit 3 (Second Echelon)');
-  assert.equal(tiers.get('db:postgres'), 4, 'Database should be Orbit 4');
-  assert.equal(tiers.get('ext:stripe'), 5, 'ExternalService should be Orbit 5');
-  assert.equal(tiers.get('lib:common'), 5, 'Library should be Orbit 5');
-  assert.equal(tiers.get('lib:shared'), 5, 'SharedLibrary should be Orbit 5');
+  assert.equal(tiers.get('app:frontend'), 0, 'Frontend root should be Orbit 0');
+  assert.equal(tiers.get('svc:gateway'), 1, 'Gateway called by frontend should be Orbit 1');
+  assert.equal(tiers.get('svc:core'), 2, 'Core called by gateway should be Orbit 2');
+  assert.equal(tiers.get('topic:events'), 2, 'Topic published by gateway should be Orbit 2');
+  assert.equal(tiers.get('worker:cron'), 3, 'Worker consuming topic should be Orbit 3');
+  assert.equal(tiers.get('db:postgres'), 4, 'Database sits on dedicated tail orbit after core layers');
+  assert.equal(tiers.get('ext:stripe'), 5, 'ExternalService sits on outermost tail orbit');
+  assert.equal(tiers.get('lib:common'), 5, 'Library sits on outermost tail orbit');
+  assert.equal(tiers.get('lib:shared'), 5, 'SharedLibrary sits on outermost tail orbit');
 });
 
-test('computeEchelonTiers: when entry point (App/Ingress) exists, Orbit 1 strictly contains only direct 1-hop neighbors of entry point', () => {
+test('computeEchelonTiers: Orbit 1 contains only entrypoint-reachable services and SUBSCRIBES reverses into Topic -> Service', () => {
   const nodes = [
     { id: 'app:fe', kind: 'App' },
     { id: 'svc:ad-hub', kind: 'Service' },
+    { id: 'svc:rule-configurator', kind: 'Service' },
+    { id: 'topic:events', kind: 'Topic' },
+    { id: 'svc:consumer', kind: 'Service' },
     { id: 'svc:allshares-rtb', kind: 'Service' },
     { id: 'svc:hub', kind: 'Service' },
+    { id: 'svc:standalone', kind: 'Service' },
   ];
 
-  // fe calls ad-hub directly (hop 1).
-  // allshares-rtb is NOT called by fe (0 inbound, 1 outbound to hub).
   const edges = [
-    { source: 'app:fe', target: 'svc:ad-hub', category: 'service_call' },
-    { source: 'svc:allshares-rtb', target: 'svc:hub', category: 'service_call' },
+    { source: 'app:fe', target: 'svc:ad-hub', category: 'service_call', kind: 'CALLS' },
+    { source: 'app:fe', target: 'svc:rule-configurator', category: 'service_call', kind: 'CALLS' },
+    // Horizontal peer call between two direct fe targets must keep both on Orbit 1
+    { source: 'svc:ad-hub', target: 'svc:rule-configurator', category: 'service_call', kind: 'CALLS' },
+    { source: 'svc:ad-hub', target: 'topic:events', category: 'messaging', kind: 'PUBLISHES' },
+    // Canonical event-flow direction from backend: Topic --[SUBSCRIBES]--> Service
+    { source: 'topic:events', target: 'svc:consumer', category: 'messaging', kind: 'SUBSCRIBES' },
+    // Background adapter calling both hub and ad-hub must NOT land on Orbit 1 or push ad-hub off Orbit 1
+    { source: 'svc:allshares-rtb', target: 'svc:hub', category: 'service_call', kind: 'CALLS' },
+    { source: 'svc:allshares-rtb', target: 'svc:ad-hub', category: 'service_call', kind: 'CALLS' },
   ];
 
   const tiers = computeEchelonTiers(nodes, edges);
 
-  assert.equal(tiers.get('app:fe'), 0, 'fe entry point must be Orbit 0');
-  assert.equal(tiers.get('svc:ad-hub'), 1, 'Direct callee of fe must be Orbit 1');
+  assert.equal(tiers.get('app:fe'), 0, 'fe entrypoint must be Orbit 0');
+  assert.equal(tiers.get('svc:ad-hub'), 1, 'Direct callee of fe must stay on Orbit 1');
   assert.equal(
-    tiers.get('svc:allshares-rtb'),
-    3,
-    'Service not directly connected to fe must NOT be placed on Orbit 1 even if it has 0 inbound and >0 outbound calls'
+    tiers.get('svc:rule-configurator'),
+    1,
+    'Direct callee of fe stays on Orbit 1 even with horizontal call from another Orbit 1 peer'
   );
-  assert.equal(tiers.get('svc:hub'), 3, 'Downstream service must be Orbit 3');
+  assert.equal(tiers.get('topic:events'), 2, 'Topic published by Orbit 1 lands on Orbit 2');
+  assert.equal(tiers.get('svc:consumer'), 3, 'Consumer subscribing to Topic lands on Orbit 3 (after Topic)');
+  assert.ok(
+    (tiers.get('svc:allshares-rtb') ?? 0) >= 4,
+    'Background adapter unreachable from fe must NOT sit on Orbit 1'
+  );
+  assert.ok(
+    (tiers.get('svc:hub') ?? 0) > (tiers.get('svc:allshares-rtb') ?? 0),
+    'Background subgraph preserves topological order'
+  );
+  assert.ok(
+    (tiers.get('svc:standalone') ?? 0) >= 4,
+    'Isolated service lands on outer background orbit, never Orbit 0 or 1'
+  );
 });
 
 test('relaxOrbitWithBadgeExclusion: strictly prevents node collisions at 12 o clock badge', () => {
@@ -374,13 +398,99 @@ test('computeEchelonTiers places CliTool on Orbit 0 alongside App entry points',
     { id: 'svc:server', kind: 'Service' },
     { id: 'worker:bg', kind: 'Worker' },
   ];
-  const edges = [{ source: 'cli:ce-cli', target: 'svc:server', category: 'service_call' }];
+  const edges = [
+    { source: 'cli:ce-cli', target: 'svc:server', category: 'service_call' },
+    { source: 'svc:server', target: 'worker:bg', category: 'service_call' },
+  ];
 
   const tiers = computeEchelonTiers(nodes, edges);
   assert.equal(tiers.get('app:vscode'), 0, 'App must be Orbit 0');
   assert.equal(tiers.get('cli:ce-cli'), 0, 'CliTool must be Orbit 0');
   assert.equal(tiers.get('svc:server'), 1, 'Service called directly by CliTool must be Orbit 1');
-  assert.equal(tiers.get('worker:bg'), 3, 'Background Worker remains on Orbit 3');
+  assert.equal(tiers.get('worker:bg'), 2, 'Worker called by server lands on Orbit 2');
 });
+
+test('computeEchelonTiers: cyclic clusters share an orbit and dependencies flow strictly outward', () => {
+  const nodes = [
+    { id: 'cluster:ats', kind: 'Group' },
+    { id: 'cluster:integration', kind: 'Group' },
+    { id: 'cluster:new', kind: 'Group' },
+    { id: 'cluster:standalone-services', kind: 'Group', explicitTier: 3 },
+    { id: 'topic:events', kind: 'Topic' },
+    { id: 'cluster:shared-libraries', kind: 'Library', explicitTier: 5 },
+  ];
+  const edges = [
+    { source: 'cluster:ats', target: 'cluster:integration', category: 'service_call' },
+    { source: 'cluster:integration', target: 'cluster:new', category: 'service_call' },
+    { source: 'cluster:new', target: 'cluster:integration', category: 'service_call' },
+    { source: 'cluster:integration', target: 'topic:events', category: 'messaging' },
+    { source: 'cluster:integration', target: 'cluster:shared-libraries', category: 'library' },
+  ];
+
+  const tiers = computeEchelonTiers(nodes, edges);
+  assert.equal(tiers.get('cluster:ats'), 0, 'Root cluster is Orbit 0');
+  assert.equal(tiers.get('cluster:integration'), 1, 'Cyclic SCC downstream of root shares Orbit 1');
+  assert.equal(tiers.get('cluster:new'), 1, 'Cyclic SCC peer shares Orbit 1');
+  assert.equal(tiers.get('topic:events'), 2, 'Topic downstream of SCC lands on Orbit 2');
+  assert.equal(tiers.get('cluster:standalone-services'), 3, 'Explicit tier is preserved');
+  assert.equal(tiers.get('cluster:shared-libraries'), 5, 'Explicit library tier is preserved');
+
+  const layout = computeConcentricLayout(
+    nodes.map((n) => ({ id: n.id, kind: n.kind, echelonTier: tiers.get(n.id)! })),
+    edges,
+    1.0
+  );
+  assert.deepEqual(
+    layout.populatedOrbits.map((o) => o.levelIndex),
+    [0, 1, 2, 3, 5],
+    'Orbits remain in strict ascending topological order without permutation shuffle'
+  );
+  assert.ok(
+    (layout.nodeRadii.get('topic:events') ?? 0) > 0,
+    'Topics must never be stranded at radius 0 when service clusters exist'
+  );
+});
+
+test('computeTopologicalOrbitLayers: longest-path avoids BFS shortcut inversion and caps at 10 orbits', () => {
+  const nodes = ['cli', 'indexing', 'parsers', 'uast', 'ontology'];
+  const edges = [
+    { source: 'cli', target: 'indexing' },
+    { source: 'indexing', target: 'parsers' },
+    { source: 'parsers', target: 'uast' },
+    { source: 'uast', target: 'ontology' },
+    { source: 'cli', target: 'ontology' },
+  ];
+  const res = computeTopologicalOrbitLayers(nodes, edges, 10);
+  assert.equal(res.orbitById.get('cli'), 0);
+  assert.equal(res.orbitById.get('indexing'), 1);
+  assert.equal(res.orbitById.get('parsers'), 2);
+  assert.equal(res.orbitById.get('uast'), 3);
+  assert.equal(res.orbitById.get('ontology'), 4, 'Foundation leaf stays on outermost orbit despite shortcut');
+
+  const chainNodes = Array.from({ length: 15 }, (_, i) => `n${i}`);
+  const chainEdges = Array.from({ length: 14 }, (_, i) => ({ source: `n${i}`, target: `n${i + 1}` }));
+  const deep = computeTopologicalOrbitLayers(chainNodes, chainEdges, 10);
+  assert.equal(deep.orbitById.get('n0'), 0);
+  assert.equal(deep.orbitById.get('n14'), 9);
+  assert.equal(deep.maxOrbit, 9);
+  for (let i = 0; i < 14; i++) {
+    assert.ok(
+      deep.orbitById.get(`n${i}`)! <= deep.orbitById.get(`n${i + 1}`)!,
+      'Compressed orbits remain monotonic'
+    );
+  }
+
+  const layout = computeConcentricLayout(
+    chainNodes.map((id) => ({ id, echelonTier: deep.orbitById.get(id)! })),
+    chainEdges,
+    1.0
+  );
+  assert.equal(layout.populatedOrbits.length, 10, 'All 10 dynamic orbits are materialized');
+  assert.deepEqual(
+    layout.populatedOrbits.map((o) => o.levelIndex),
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  );
+});
+
 
 

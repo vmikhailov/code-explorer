@@ -102,6 +102,7 @@ test('computeEchelonTierReasons: produces human-readable explainability strings 
     [
       { source: 'app:web', target: 'svc:orders', category: 'service_call' },
       { source: 'svc:orders', target: 'svc:Fulfillment', category: 'service_call' },
+      { source: 'svc:orders', target: 'top:orders', category: 'messaging' },
     ]
   );
 
@@ -109,7 +110,7 @@ test('computeEchelonTierReasons: produces human-readable explainability strings 
   assert.match(reasons.get('svc:orders') || '', /Web Portal/);
   assert.match(reasons.get('svc:Fulfillment') || '', /Orders Service/);
   assert.match(reasons.get('top:orders') || '', /Orbit 2/i);
-  assert.match(reasons.get('db:pg') || '', /Orbit 4/i);
-  assert.match(reasons.get('ext:stripe') || '', /Orbit 5/i);
-  assert.match(reasons.get('lib:common') || '', /Orbit 5/i);
+  assert.match(reasons.get('db:pg') || '', /Orbit 3/i);
+  assert.match(reasons.get('ext:stripe') || '', /Orbit 4/i);
+  assert.match(reasons.get('lib:common') || '', /Orbit 4/i);
 });

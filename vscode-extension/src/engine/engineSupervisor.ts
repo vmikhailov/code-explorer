@@ -30,6 +30,8 @@ class SimpleEmitter<T> {
 export interface EngineSupervisorStatus {
   state: EngineLifecycleState;
   retryCount: number;
+  maxRetries: number;
+  recoverableFailure: boolean;
   failure: EngineFailureInfo | null;
   serverInfo: ServerInfo | null;
   isScanning: boolean;
@@ -51,6 +53,8 @@ export interface EngineSupervisorAdapter {
 
 export interface EngineSupervisorOptions {
   retryDelayMs?: number;
+  autoRecoveryCooldownMs?: number;
+  maxRetries?: number;
   adapter?: EngineSupervisorAdapter;
 }
 
@@ -62,11 +66,13 @@ export interface EngineSupervisorOptions {
 export class EngineSupervisor implements vscode.Disposable {
   private static _instance: EngineSupervisor | null = null;
 
-  private readonly _fsm = new EngineLifecycleFsm();
+  private readonly _fsm: EngineLifecycleFsm;
   private readonly _retryDelayMs: number;
+  private readonly _autoRecoveryCooldownMs: number;
   private readonly _adapter: EngineSupervisorAdapter;
   private _inFlightReadyPromise: Promise<ServerInfo> | null = null;
   private _retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private _autoRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private _serverInfo: ServerInfo | null = null;
   private _isScanning = false;
   private _scanLabel: string | undefined;
@@ -111,7 +117,9 @@ export class EngineSupervisor implements vscode.Disposable {
     private readonly protocolChannel: Pick<vscode.OutputChannel, 'appendLine' | 'show'>,
     options?: EngineSupervisorOptions
   ) {
-    this._retryDelayMs = options?.retryDelayMs ?? 2000;
+    this._fsm = new EngineLifecycleFsm(options?.maxRetries);
+    this._retryDelayMs = options?.retryDelayMs ?? 600;
+    this._autoRecoveryCooldownMs = options?.autoRecoveryCooldownMs ?? 10000;
     this._adapter = options?.adapter ?? {
       discoverBinary: (wsRoot) => this.processManager.resolveExecutable(wsRoot),
       startServer: (wsRoot) =>
@@ -119,15 +127,26 @@ export class EngineSupervisor implements vscode.Disposable {
       stopServer: () => this.processManager.stopServerAsync(),
     };
 
+    // Take single ownership of unexpected-exit restarts so ServerTransport never races with us.
+    this.transport?.setManagedBySupervisor?.(true);
+
     const unsubFsm = this._fsm.onStateChange((snap, prev) => {
-      this.processChannel.appendLine(`[EngineSupervisor] State: ${prev} -> ${snap.state}`);
-      if (snap.state === 'Failed') {
+      if (prev !== snap.state) {
+        this.processChannel.appendLine(`[EngineSupervisor] State: ${prev} -> ${snap.state}`);
+      }
+      if (snap.state === 'Ready') {
+        this.clearAutoRecoveryTimer();
+        this._hasLoggedFailureDiagnostic = false;
+      } else if (snap.state === 'Failed') {
         this.clearRetryTimer();
         if (!this._hasLoggedFailureDiagnostic && snap.failure) {
           this._hasLoggedFailureDiagnostic = true;
           this.processChannel.appendLine(
             `[EngineSupervisor] Engine entered Failed state (${snap.failure.kind}): ${snap.failure.reason}`
           );
+        }
+        if (this._fsm.isRecoverableFailure()) {
+          this.scheduleAutoRecovery();
         }
       }
       this._onDidChangeStatus.fire(this.getStatus());
@@ -138,6 +157,26 @@ export class EngineSupervisor implements vscode.Disposable {
       this._disposables.push(
         this.processManager.onDidUnexpectedExit(({ code, signal }) => {
           if (!this._isDisposed) void this.handleUnexpectedRuntimeExit(code, signal);
+        })
+      );
+    }
+
+    if (this.transport?.onDidHealthFailure) {
+      this._disposables.push(
+        this.transport.onDidHealthFailure((reason) => {
+          if (!this._isDisposed) void this.handleUnexpectedRuntimeExit(null, reason);
+        })
+      );
+    }
+
+    if (this.processManager?.onDidServerStart) {
+      this._disposables.push(
+        this.processManager.onDidServerStart((info) => {
+          if (this._isDisposed) return;
+          this._serverInfo = info;
+          if (this._fsm.getState() === 'Starting' || this._fsm.getState() === 'RetryingOnce') {
+            this._fsm.onServerReady(info.port);
+          }
         })
       );
     }
@@ -160,12 +199,18 @@ export class EngineSupervisor implements vscode.Disposable {
     return {
       state: snap.state,
       retryCount: snap.retryCount,
+      maxRetries: snap.maxRetries,
+      recoverableFailure: this._fsm.isRecoverableFailure(),
       failure: snap.failure,
       serverInfo: this.getServerInfo(),
       isScanning: this._isScanning,
       scanLabel: this._scanLabel,
       projectCount: this._projectCount,
     };
+  }
+
+  public isRecoverableFailure(): boolean {
+    return this._fsm.isRecoverableFailure();
   }
 
   public setScanning(isScanning: boolean, scanLabel?: string): void {
@@ -195,6 +240,9 @@ export class EngineSupervisor implements vscode.Disposable {
       return Promise.resolve(this._serverInfo);
     }
     if (state === 'Failed') {
+      if (this._fsm.isRecoverableFailure()) {
+        return this.retry(workspaceRoot);
+      }
       const failure = this._fsm.getSnapshot().failure;
       return Promise.reject(
         new Error(failure?.reason || 'CodeExplorer engine is in Failed state. Use Retry Start to recover.')
@@ -215,6 +263,7 @@ export class EngineSupervisor implements vscode.Disposable {
 
   public async retry(workspaceRoot?: string): Promise<ServerInfo> {
     this.clearRetryTimer();
+    this.clearAutoRecoveryTimer();
     this._hasLoggedFailureDiagnostic = false;
     this._serverInfo = null;
     clearEngineDiscoveryCache();
@@ -298,6 +347,7 @@ export class EngineSupervisor implements vscode.Disposable {
 
   public async stop(): Promise<void> {
     this.clearRetryTimer();
+    this.clearAutoRecoveryTimer();
     if (!this._fsm.beginStop()) return;
     this._serverInfo = null;
     try {
@@ -340,10 +390,12 @@ export class EngineSupervisor implements vscode.Disposable {
         const fatal = err?.isFatal === true || isFatalEngineExit(exitCode, stderr, reason);
         const nextState = this._fsm.onProcessFailure({ reason, exitCode, stderr, isTimeout, fatal });
         if (nextState === 'RetryingOnce') {
+          const snap = this._fsm.getSnapshot();
+          const backoffMs = Math.min(this._retryDelayMs * Math.pow(2, Math.max(0, snap.retryCount - 1)), 8000);
           this.processChannel.appendLine(
-            `[EngineSupervisor] Transient startup error (${reason}). Retrying once in ${this._retryDelayMs}ms...`
+            `[EngineSupervisor] Transient startup error (${reason}). Retrying (${snap.retryCount}/${snap.maxRetries}) in ${backoffMs}ms...`
           );
-          await this.waitRetryDelay();
+          await this.waitRetryDelay(backoffMs);
           continue;
         }
         throw err;
@@ -360,11 +412,13 @@ export class EngineSupervisor implements vscode.Disposable {
     if (nextState === 'RetryingOnce') {
       const root = this.getWorkspaceRoot();
       if (!root) return;
+      const snap = this._fsm.getSnapshot();
+      const backoffMs = Math.min(this._retryDelayMs * Math.pow(2, Math.max(0, snap.retryCount - 1)), 8000);
       this.processChannel.appendLine(
-        `[EngineSupervisor] Unexpected runtime exit. Retrying once in ${this._retryDelayMs}ms...`
+        `[EngineSupervisor] Unexpected runtime exit. Auto-reconnecting (${snap.retryCount}/${snap.maxRetries}) in ${backoffMs}ms...`
       );
       this._inFlightReadyPromise = (async () => {
-        await this.waitRetryDelay();
+        await this.waitRetryDelay(backoffMs);
         return this.runStartupSequence(root, true);
       })().finally(() => {
         this._inFlightReadyPromise = null;
@@ -373,13 +427,41 @@ export class EngineSupervisor implements vscode.Disposable {
     }
   }
 
-  private waitRetryDelay(): Promise<void> {
+  private scheduleAutoRecovery(): void {
+    this.clearAutoRecoveryTimer();
+    if (this._isDisposed || !this._fsm.isRecoverableFailure()) return;
+    const root = this.getWorkspaceRoot();
+    if (!root) return;
+    if (this.processManager?.hasWorkspace && !this.processManager.hasWorkspace(root)) return;
+
+    this.processChannel.appendLine(
+      `[EngineSupervisor] Scheduling background auto-recovery in ${this._autoRecoveryCooldownMs}ms...`
+    );
+    this._autoRecoveryTimer = setTimeout(() => {
+      this._autoRecoveryTimer = null;
+      if (this._isDisposed || !this._fsm.isRecoverableFailure() || this._inFlightReadyPromise) {
+        return;
+      }
+      const currentRoot = this.getWorkspaceRoot();
+      if (!currentRoot) return;
+      if (this._fsm.beginAutoRecovery()) {
+        this._hasLoggedFailureDiagnostic = false;
+        this._inFlightReadyPromise = this.runStartupSequence(currentRoot, true).finally(() => {
+          this._inFlightReadyPromise = null;
+        });
+        void this._inFlightReadyPromise.catch(() => {});
+      }
+    }, this._autoRecoveryCooldownMs);
+    (this._autoRecoveryTimer as any)?.unref?.();
+  }
+
+  private waitRetryDelay(delayMs: number = this._retryDelayMs): Promise<void> {
     this.clearRetryTimer();
     return new Promise<void>((resolve) => {
       this._retryTimer = setTimeout(() => {
         this._retryTimer = null;
         resolve();
-      }, this._retryDelayMs);
+      }, delayMs);
     });
   }
 
@@ -390,9 +472,17 @@ export class EngineSupervisor implements vscode.Disposable {
     }
   }
 
+  private clearAutoRecoveryTimer(): void {
+    if (this._autoRecoveryTimer) {
+      clearTimeout(this._autoRecoveryTimer);
+      this._autoRecoveryTimer = null;
+    }
+  }
+
   public dispose(): void {
     this._isDisposed = true;
     this.clearRetryTimer();
+    this.clearAutoRecoveryTimer();
     while (this._disposables.length > 0) this._disposables.pop()?.dispose();
   }
 }

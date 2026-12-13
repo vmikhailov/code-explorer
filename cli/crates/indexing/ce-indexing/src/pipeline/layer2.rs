@@ -73,13 +73,18 @@ pub fn run_layer2_projects(
             let done = processed_manifests.fetch_add(1, Ordering::Relaxed) + 1;
             if total_manifests > 0 {
                 let frac = (done as f32 / total_manifests as f32) * 0.80;
+                let proj_label = if df.rel_dir.is_empty() {
+                    df.file_name.as_str()
+                } else {
+                    df.rel_dir.as_str()
+                };
                 tracker.report_subprogress(
                     ProgressPhase::Layer2,
                     frac,
-                    Some(&df.rel_path),
+                    Some(proj_label),
                     done,
                     total_manifests,
-                    || format!("Parsing manifests ({done}/{total_manifests}) — {}", df.rel_path),
+                    || format!("Detecting projects ({done}/{total_manifests}) — {proj_label}"),
                 );
             }
             res

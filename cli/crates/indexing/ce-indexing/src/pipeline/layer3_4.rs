@@ -20,7 +20,7 @@ use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
-use crate::progress::{ProgressPhase, ProgressTracker};
+use crate::progress::{ProgressDetail, ProgressPhase, ProgressTracker};
 use crate::semantics::{enrich_file_layer4, SemanticFileContext, SemanticsRegistry};
 use crate::snapshot::{FileSnapshot, LocalNodeIdx, SnapshotNodeRef};
 
@@ -108,12 +108,72 @@ pub fn run_layers_3_and_4(
         })
         .collect();
 
-    let total_files = source_files.len();
-    let parsed_counter = AtomicUsize::new(0);
+    let total_projects = ownership.projects().len();
+    let mut files_by_project: Vec<Vec<&DiscoveredFile>> = vec![Vec::new(); total_projects];
+    let mut unowned_files: Vec<&DiscoveredFile> = Vec::new();
+    for df in source_files {
+        if let Some((owner_idx, _)) = ownership.owner_of(&df.rel_path) {
+            files_by_project[owner_idx].push(df);
+        } else {
+            unowned_files.push(df);
+        }
+    }
 
-    let mut outcomes: Vec<FileWorkOutcome> = source_files
-        .par_iter()
-        .map(|df| {
+    let mut ordered_project_indices: Vec<usize> = (0..total_projects).collect();
+    ordered_project_indices.sort_by(|&a, &b| {
+        let pa = ownership.get(a);
+        let pb = ownership.get(b);
+        pa.name
+            .to_ascii_lowercase()
+            .cmp(&pb.name.to_ascii_lowercase())
+            .then_with(|| pa.name.cmp(&pb.name))
+            .then_with(|| pa.rel_dir.cmp(&pb.rel_dir))
+            .then_with(|| a.cmp(&b))
+    });
+
+    let total_files: usize = files_by_project.iter().map(Vec::len).sum::<usize>()
+        + unowned_files.len();
+    let parsed_counter = AtomicUsize::new(0);
+    let mut outcomes: Vec<FileWorkOutcome> = Vec::with_capacity(total_files);
+
+    for (pos, proj_idx) in ordered_project_indices.into_iter().enumerate() {
+        let proj_num = pos + 1;
+        let proj_name = ownership.get(proj_idx).name.as_str();
+        let proj_files = &mut files_by_project[proj_idx];
+        // Largest files first (LPT) to prevent tail stragglers across worker threads.
+        proj_files.sort_by(|a, b| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+
+        let proj_file_count = proj_files.len();
+        let file_word = if proj_file_count == 1 { "file" } else { "files" };
+        let done_before = parsed_counter.load(Ordering::Relaxed);
+        let start_frac = if total_files > 0 {
+            (done_before as f32 / total_files as f32) * 0.80
+        } else if total_projects > 0 {
+            (pos as f32 / total_projects as f32) * 0.80
+        } else {
+            0.0
+        };
+        tracker.report_milestone(
+            ProgressPhase::Layer3_4,
+            start_frac,
+            Some(proj_name),
+            proj_num,
+            total_projects,
+            format!(
+                "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
+            ),
+        );
+
+        if proj_file_count == 0 {
+            continue;
+        }
+
+        let proj_done = AtomicUsize::new(0);
+        let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
             let outcome = process_one_file(
                 options,
                 discovery,
@@ -124,22 +184,86 @@ pub fn run_layers_3_and_4(
                 has_projects,
                 run_l4,
             );
-            let done = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-            if total_files > 0 {
+            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            let done_in_proj = proj_done.fetch_add(1, Ordering::Relaxed) + 1;
+            if total_files > 0 && tracker.detail() >= ProgressDetail::Standard {
                 // Parallel parsing occupies 0%..80% of the Layer 3/4 window.
-                let frac = (done as f32 / total_files as f32) * 0.80;
+                let frac = (done_files as f32 / total_files as f32) * 0.80;
                 tracker.report_subprogress(
                     ProgressPhase::Layer3_4,
                     frac,
-                    Some(&df.rel_path),
-                    done,
-                    total_files,
-                    || format!("Parsing files ({done}/{total_files}) — {}", df.rel_path),
+                    Some(proj_name),
+                    proj_num,
+                    total_projects,
+                    || {
+                        format!(
+                            "Scanning project {proj_num}/{total_projects}: {proj_name} ({done_in_proj}/{proj_file_count} {file_word})..."
+                        )
+                    },
                 );
             }
             outcome
-        })
-        .collect();
+        };
+
+        if proj_file_count == 1 {
+            outcomes.push(parse_one(&proj_files[0]));
+        } else {
+            outcomes.par_extend(proj_files.par_iter().map(parse_one));
+        }
+    }
+
+    if !unowned_files.is_empty() {
+        unowned_files.sort_by(|a, b| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        let unowned_count = unowned_files.len();
+        let file_word = if unowned_count == 1 { "file" } else { "files" };
+        if total_projects == 0 {
+            tracker.report_milestone(
+                ProgressPhase::Layer3_4,
+                0.0,
+                None,
+                0,
+                unowned_count,
+                format!("Scanning workspace ({unowned_count} {file_word})..."),
+            );
+        }
+        let unowned_done = AtomicUsize::new(0);
+        let parse_unowned = |df: &&DiscoveredFile| -> FileWorkOutcome {
+            let outcome = process_one_file(
+                options,
+                discovery,
+                df,
+                parsers,
+                semantics,
+                ownership,
+                has_projects,
+                run_l4,
+            );
+            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            let done_here = unowned_done.fetch_add(1, Ordering::Relaxed) + 1;
+            if total_files > 0 && tracker.detail() >= ProgressDetail::Standard {
+                let frac = (done_files as f32 / total_files as f32) * 0.80;
+                tracker.report_subprogress(
+                    ProgressPhase::Layer3_4,
+                    frac,
+                    None,
+                    done_here,
+                    unowned_count,
+                    || format!("Scanning workspace ({done_here}/{unowned_count} {file_word})..."),
+                );
+            }
+            outcome
+        };
+
+        if unowned_count == 1 {
+            outcomes.push(parse_unowned(&unowned_files[0]));
+        } else {
+            outcomes.par_extend(unowned_files.par_iter().map(parse_unowned));
+        }
+    }
 
     // Sort deterministically by `rel_path` before merging into `WorkGraph` & `AnalysisScratch`.
     outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
@@ -149,17 +273,16 @@ pub fn run_layers_3_and_4(
     let mut issue_seq: u32 = 0;
 
     for (idx, outcome) in outcomes.into_iter().enumerate() {
-        if total_outcomes > 0 {
+        if total_outcomes > 0 && tracker.detail() >= ProgressDetail::Standard {
             let merged = idx + 1;
             let frac = 0.80 + (merged as f32 / total_outcomes as f32) * 0.20;
-            let item_path = outcome_path(&outcome);
             tracker.report_subprogress(
                 ProgressPhase::Layer3_4,
                 frac,
-                Some(item_path),
+                None,
                 merged,
                 total_outcomes,
-                || format!("Merging AST snapshots ({merged}/{total_outcomes})"),
+                || format!("Merging parsed files ({merged}/{total_outcomes})..."),
             );
         }
         match outcome {

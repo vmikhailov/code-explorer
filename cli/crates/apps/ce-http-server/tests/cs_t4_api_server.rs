@@ -486,6 +486,14 @@ fn post_api_gates_save_init_and_ratchet_mutate_gates_files() {
     let (st_init, init_res) = h.http_json("POST", "/api/gates/init", Some(&json!({})));
     assert_eq!(st_init, 200);
     assert_eq!(init_res["success"], true);
+    assert!(
+        init_res["suite"]["gates"]
+            .as_array()
+            .expect("init suite gates")
+            .iter()
+            .all(|g| g["status"] == "Pending"),
+        "init_gates_dir must not evaluate all gates eagerly"
+    );
 
     let (st_save, save_res) = h.http_json(
         "POST",
@@ -502,7 +510,23 @@ fn post_api_gates_save_init_and_ratchet_mutate_gates_files() {
     );
     assert_eq!(st_save, 200);
     assert_eq!(save_res["success"], true);
+    assert_eq!(
+        save_res["suite"]["totalGates"], 1,
+        "save_gate_yaml must only evaluate the saved gate, not all workspace gates"
+    );
     assert!(h.root.join(".ce").join("gates").exists());
+
+    let (st_rat, rat_res) = h.http_json(
+        "POST",
+        "/api/gates/ratchet",
+        Some(&json!({ "gateId": "custom-test-gate" })),
+    );
+    assert_eq!(st_rat, 200);
+    assert_eq!(rat_res["success"], true);
+    assert_eq!(
+        rat_res["suite"]["totalGates"], 1,
+        "ratchet with single gateId must only re-evaluate that single gate"
+    );
 }
 
 #[test]

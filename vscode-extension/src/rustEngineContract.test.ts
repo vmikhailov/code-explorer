@@ -474,6 +474,10 @@ async function runRustEngineContractTests(): Promise<void> {
       fs.existsSync(path.join(tempWs, '.ce', 'gates', 'example-gate.yaml.example')),
       'initStarterGates must write .ce/gates/example-gate.yaml.example'
     );
+    assert.ok(
+      gateMgr.getSuite()?.gates.every((g) => g.status === 'Pending'),
+      'initStarterGates must leave gates Pending without running a full suite evaluation'
+    );
 
     const saveRes = await gateMgr.saveGate({
       id: 'SIG-CUSTOM-TS-001',
@@ -488,6 +492,11 @@ async function runRustEngineContractTests(): Promise<void> {
       ratchetEnabled: true,
     });
     assert.strictEqual(saveRes.success, true);
+    assert.strictEqual(
+      gateMgr.getSuite()?.gates.filter((g) => g.status !== 'Pending').length,
+      1,
+      'saveGate must only evaluate the saved gate, leaving all other gates Pending'
+    );
 
     const testQueryRes = await gateMgr.testGateQuery(
       "MATCH (fn:Function) WHERE fn.name CONTAINS 'CreateOrder' RETURN fn",
@@ -501,13 +510,28 @@ async function runRustEngineContractTests(): Promise<void> {
     const eval1 = await gateMgr.evaluateSuite('SIG-CUSTOM-TS-001');
     const custom1 = eval1?.gates.find((g) => g.id === 'SIG-CUSTOM-TS-001');
     assert.strictEqual(custom1?.status, 'FailedNew');
+    assert.strictEqual(
+      eval1?.gates.filter((g) => g.status !== 'Pending').length,
+      1,
+      'evaluateSuite(gateId) must only evaluate the requested gate'
+    );
 
     const ratchetRes = await gateMgr.ratchetSuite('SIG-CUSTOM-TS-001');
     assert.strictEqual(ratchetRes.success, true);
+    assert.strictEqual(
+      gateMgr.getSuite()?.gates.filter((g) => g.status !== 'Pending').length,
+      1,
+      'ratchetSuite(gateId) must only re-evaluate the ratcheted gate, never all gates'
+    );
 
     const eval2 = await gateMgr.evaluateSuite('SIG-CUSTOM-TS-001');
     const custom2 = eval2?.gates.find((g) => g.id === 'SIG-CUSTOM-TS-001');
     assert.strictEqual(custom2?.status, 'PassedTolerated');
+    assert.strictEqual(
+      eval2?.gates.filter((g) => g.status !== 'Pending').length,
+      1,
+      're-evaluating single gate after ratchet must keep all other gates Pending'
+    );
 
     // 9. Real CodeExplorerTreeDataProvider recursive sidebar expansion (4 root sections -> children -> grandchildren)
     treeProvider.refresh();

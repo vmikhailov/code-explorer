@@ -75,12 +75,17 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
-        let mut call_targets: FxHashMap<(NodeIdx, String), Vec<NodeIdx>> = FxHashMap::default();
+        let mut call_targets: FxHashMap<NodeIdx, FxHashMap<String, Vec<NodeIdx>>> =
+            FxHashMap::default();
         for caller in ctx.graph.alive_nodes() {
             for e in ctx.graph.out_edges(caller) {
                 if e.kind == RelationshipKind::Calls {
                     let cname = ctx.graph.node(e.to).name.clone();
-                    let list = call_targets.entry((caller, cname)).or_default();
+                    let list = call_targets
+                        .entry(caller)
+                        .or_default()
+                        .entry(cname)
+                        .or_default();
                     list.push(e.to);
                     if let Some(impls) = iface_to_impl_fns.get(&e.to) {
                         for &imp in impls {
@@ -105,7 +110,9 @@ impl GraphPass for ArgPropagationPass {
                     let Some(ref val) = cs.resolved_value else {
                         continue;
                     };
-                    let Some(callees) = call_targets.get(&(cs.caller, cs.callee_name.clone()))
+                    let Some(callees) = call_targets
+                        .get(&cs.caller)
+                        .and_then(|m| m.get(cs.callee_name.as_str()))
                     else {
                         continue;
                     };
@@ -190,7 +197,8 @@ impl GraphPass for ArgPropagationPass {
         }
 
         // Index function `Parameter` nodes.
-        let mut fn_param_by_name: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut fn_param_by_name: FxHashMap<NodeIdx, FxHashMap<String, NodeIdx>> =
+            FxHashMap::default();
         let mut fn_param_by_pos: FxHashMap<(NodeIdx, u16), NodeIdx> = FxHashMap::default();
         let mut param_natures: FxHashMap<NodeIdx, ParameterNature> = FxHashMap::default();
         for fn_idx in ctx.graph.nodes_of_kind(NodeKind::Function) {
@@ -216,7 +224,10 @@ impl GraphPass for ArgPropagationPass {
                     }) {
                         param_natures.insert(e.to, n);
                     }
-                    fn_param_by_name.insert((fn_idx, pname), e.to);
+                    fn_param_by_name
+                        .entry(fn_idx)
+                        .or_default()
+                        .insert(pname, e.to);
                     fn_param_by_pos.insert((fn_idx, pp.position), e.to);
                 }
             }
@@ -226,6 +237,9 @@ impl GraphPass for ArgPropagationPass {
         for _ in 0..MAX_PROPAGATION_ROUNDS {
             let mut changed = false;
             for cs in &ctx.scratch.call_slices {
+                let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
+                    continue;
+                };
                 let lang = fn_language(ctx.graph, cs.caller);
                 let direct = resolve_call_sink_nature(
                     ctx.semantics.profile_for_language(lang),
@@ -233,7 +247,8 @@ impl GraphPass for ArgPropagationPass {
                     cs.arg_index,
                 );
                 let via_callee = call_targets
-                    .get(&(cs.caller, cs.callee_name.clone()))
+                    .get(&cs.caller)
+                    .and_then(|m| m.get(cs.callee_name.as_str()))
                     .and_then(|cals| {
                         cals.iter().find_map(|&c| {
                             fn_param_by_pos
@@ -245,7 +260,7 @@ impl GraphPass for ArgPropagationPass {
                     continue;
                 };
                 for tok in ident_tokens(&cs.raw_expr) {
-                    if let Some(&pidx) = fn_param_by_name.get(&(cs.caller, tok.to_owned()))
+                    if let Some(&pidx) = caller_params.get(tok)
                         && !param_natures.contains_key(&pidx)
                     {
                         param_natures.insert(pidx, nature);
@@ -437,12 +452,14 @@ impl GraphPass for ArgPropagationPass {
                     .trim_start_matches("mut ")
                     .trim();
                 let mut linked_param_ids: Vec<NodeIdx> = Vec::new();
-                for tok in ident_tokens(expr) {
-                    if let Some(&pidx) = fn_param_by_name.get(&(fn_idx, tok.to_owned()))
-                        && !linked_param_ids.contains(&pidx)
-                    {
-                        linked_param_ids.push(pidx);
-                        flows.push((pidx, arg_idx_node));
+                if let Some(caller_params) = fn_param_by_name.get(&fn_idx) {
+                    for tok in ident_tokens(expr) {
+                        if let Some(&pidx) = caller_params.get(tok)
+                            && !linked_param_ids.contains(&pidx)
+                        {
+                            linked_param_ids.push(pidx);
+                            flows.push((pidx, arg_idx_node));
+                        }
                     }
                 }
                 let src_param_opt = linked_param_ids.first().copied();
@@ -458,8 +475,8 @@ impl GraphPass for ArgPropagationPass {
                 if !callee_str.is_empty() {
                     let short_c = callee_str.rsplit('.').next().unwrap_or(callee_str);
                     if let Some(callees) = call_targets
-                        .get(&(fn_idx, callee_str.to_owned()))
-                        .or_else(|| call_targets.get(&(fn_idx, short_c.to_owned())))
+                        .get(&fn_idx)
+                        .and_then(|m| m.get(callee_str).or_else(|| m.get(short_c)))
                     {
                         for &callee in callees {
                             if let Some(&dst_param) = fn_param_by_pos.get(&(callee, pos)) {
@@ -581,8 +598,8 @@ impl GraphPass for ArgPropagationPass {
                 {
                     let short_c = cal.rsplit('.').next().unwrap_or(cal);
                     if let Some(callees) = call_targets
-                        .get(&(fn_idx, cal.clone()))
-                        .or_else(|| call_targets.get(&(fn_idx, short_c.to_owned())))
+                        .get(&fn_idx)
+                        .and_then(|m| m.get(cal.as_str()).or_else(|| m.get(short_c)))
                     {
                         for &callee in callees {
                             if let Some(&dst_param) = fn_param_by_pos.get(&(callee, pos)) {
@@ -722,23 +739,33 @@ impl GraphPass for ArgPropagationPass {
         }
 
         // Materialize semantic sink CallArguments from `call_slices` skipped by L3 (e.g. SqlQuery/UrlOrRoute
-        // options objects, composite URLs, and SQL wrapper arguments) — never logger noise.
-        let slices_snapshot = ctx.scratch.call_slices.clone();
-        for cs in &slices_snapshot {
+        // options objects, composite URLs, and SQL wrapper arguments) — never logger or assertion noise.
+        let mut full_callee_buf = String::new();
+        for cs in &ctx.scratch.call_slices {
             if cs.line == 0
                 || cs.raw_expr.is_empty()
-                || cs.role == ce_ontology::CallLiteralRole::Logging
+                || matches!(
+                    cs.role,
+                    ce_ontology::CallLiteralRole::Logging | ce_ontology::CallLiteralRole::Assertion
+                )
+                || is_assertion_callee(&cs.callee_name)
                 || !ctx.graph.is_alive(cs.caller)
             {
                 continue;
             }
             let lang = fn_language(ctx.graph, cs.caller);
             let prof = ctx.semantics.profile_for_language(lang);
-            let full_callee = match cs.receiver.as_deref() {
-                Some(r) if !r.is_empty() => format!("{r}.{}", cs.callee_name),
-                _ => cs.callee_name.clone(),
+            let full_callee_str: &str = match cs.receiver.as_deref() {
+                Some(r) if !r.is_empty() => {
+                    full_callee_buf.clear();
+                    full_callee_buf.push_str(r);
+                    full_callee_buf.push('.');
+                    full_callee_buf.push_str(&cs.callee_name);
+                    full_callee_buf.as_str()
+                }
+                _ => cs.callee_name.as_str(),
             };
-            let sink_nat = resolve_call_sink_nature(prof, &full_callee, cs.arg_index)
+            let sink_nat = resolve_call_sink_nature(prof, full_callee_str, cs.arg_index)
                 .or_else(|| resolve_call_sink_nature(prof, &cs.callee_name, cs.arg_index));
             if sink_nat.is_none()
                 && is_logging_slice(cs.receiver.as_deref(), &cs.callee_name, &cs.raw_expr)
@@ -746,13 +773,10 @@ impl GraphPass for ArgPropagationPass {
                 continue;
             }
             let expr = cs.raw_expr.trim();
-            if !existing_arg_keys.insert((cs.caller, cs.arg_index, cs.line, expr.to_owned())) {
-                continue;
-            }
             let short_c = cs.callee_name.rsplit('.').next().unwrap_or(&cs.callee_name);
             let callee_cands = call_targets
-                .get(&(cs.caller, cs.callee_name.clone()))
-                .or_else(|| call_targets.get(&(cs.caller, short_c.to_owned())));
+                .get(&cs.caller)
+                .and_then(|m| m.get(cs.callee_name.as_str()).or_else(|| m.get(short_c)));
             let callee_param_nat = callee_cands.and_then(|cals| {
                 cals.iter().find_map(|&c| {
                     fn_param_by_pos
@@ -793,14 +817,30 @@ impl GraphPass for ArgPropagationPass {
                 && split_composite_concat(expr)
                     .and_then(|(_, s)| unquote_simple(&s))
                     .is_some_and(|s| s.starts_with('/'));
+            let has_semantic_role = matches!(
+                cs.role,
+                ce_ontology::CallLiteralRole::Config
+                    | ce_ontology::CallLiteralRole::QueryBuilder
+                    | ce_ontology::CallLiteralRole::Routing
+                    | ce_ontology::CallLiteralRole::Exception
+                    | ce_ontology::CallLiteralRole::Reflection
+            );
             let final_nat = obj_nat
                 .or(sink_nat)
                 .or(callee_param_nat)
-                .or_else(|| val_kind.as_deref().and_then(nature_from_value_kind))
+                .or_else(|| {
+                    has_semantic_role
+                        .then(|| val_kind.as_deref().and_then(nature_from_value_kind))
+                        .flatten()
+                })
                 .or_else(|| composite_url_hint.then_some(ParameterNature::UrlOrRoute));
             if final_nat.is_none() {
                 continue;
             }
+            if !existing_arg_keys.insert((cs.caller, cs.arg_index, cs.line, expr.to_owned())) {
+                continue;
+            }
+            let full_callee = full_callee_str.to_owned();
 
             let mut prop_key = obj_prop_key;
             let mut expr_role: Option<String> = None;
@@ -1173,6 +1213,17 @@ fn fn_language(graph: &WorkGraph, fn_idx: NodeIdx) -> &str {
     }
 }
 
+fn is_assertion_callee(callee: &str) -> bool {
+    let short = callee.rsplit('.').next().unwrap_or(callee).trim();
+    let low = short.to_ascii_lowercase();
+    low.starts_with("assert")
+        || low.starts_with("expect")
+        || low.starts_with("verify")
+        || low == "should"
+        || low == "shouldbe"
+        || low == "shouldequal"
+}
+
 fn resolve_call_sink_nature(
     profile: &crate::semantics::LanguageSemanticProfile,
     callee: &str,
@@ -1182,6 +1233,10 @@ fn resolve_call_sink_nature(
     if short.is_empty() {
         return None;
     }
+    let short_low = short.to_ascii_lowercase();
+    if ce_semantics::ast_common::is_unqualified_ambiguous_http_call(callee) {
+        return None;
+    }
     let nat_label = ce_semantics::ast_common::classify_call_literal_nature(callee, arg_pos as usize, "");
     if let Some(n) = param_nature_from_label(nat_label) {
         return Some(n);
@@ -1189,7 +1244,6 @@ fn resolve_call_sink_nature(
     if arg_pos == 0 && is_file_log_sink(&callee.to_ascii_lowercase()) {
         return Some(ParameterNature::FilePath);
     }
-    let short_low = short.to_ascii_lowercase();
     if arg_pos == 0
         && profile.http_client_methods.iter().any(|m| {
             m.eq_ignore_ascii_case(callee)

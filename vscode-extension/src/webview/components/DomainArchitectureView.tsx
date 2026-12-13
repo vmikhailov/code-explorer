@@ -41,7 +41,11 @@ import {
 import { computeDomainIslandsLayout, IslandGuide } from '../layout/domainIslandsLayout';
 import { computeHivePlotLayout, HiveAxisGuide } from '../layout/hivePlotLayout';
 import { DomainMatrixView } from './DomainMatrixView';
-import { DomainMermaidView } from '../domain/components/DomainMermaidView';
+import {
+  DomainMermaidView,
+  DomainMermaidHandle,
+  MermaidDirection,
+} from '../domain/components/DomainMermaidView';
 import { UniversalGraph3DCanvas } from './UniversalGraph3DCanvas';
 import { DomainOverrideModal } from './DomainOverrideModal';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
@@ -59,6 +63,8 @@ import {
   EyeOffIcon,
   XIcon,
   InfoIcon,
+  CopyIcon,
+  CheckIcon,
 } from './Icons';
 import { DomainGroupSummary, CustomNodeGroup, NodeContentMode, NodeSizingMode } from '../domain/types';
 import { useCommand } from '../commands/CommandContext';
@@ -171,25 +177,8 @@ export interface DomainProjectInfo {
   gitBranch?: string;
 }
 
-export type EntityKind =
-  | 'App'
-  | 'Service'
-  | 'Ingress'
-  | 'Endpoint'
-  | 'EntryPoint'
-  | 'Type'
-  | 'Worker'
-  | 'CliTool'
-  | 'Library'
-  | 'TestSuite'
-  | 'Database'
-  | 'Table'
-  | 'Procedure'
-  | 'Module'
-  | 'Topic'
-  | 'CloudService'
-  | 'ExternalService'
-  | 'Group';
+import type { EntityKind as DomainEntityKind } from '../domain/types';
+export type EntityKind = DomainEntityKind;
 
 export interface SelectedNodeDetail {
   id: string;
@@ -272,7 +261,7 @@ export type DomainNodeDetail = SelectedNodeDetail;
  * In-Circle Vector SVG Badge (mini vector icon + 3-letter uppercase code inside node circle)
  * Re-exported from shared entityBadges module.
  */
-import { getNodeBadgeSvgDataUri, getEntityBadgeMeta } from '../domain/entityBadges';
+import { getNodeBadgeSvgDataUri, getEntityBadgeMeta, resolveEntityKind } from '../domain/entityBadges';
 import { parseServerClusterPreviewMembers, parseServerBundledEdgeItems, BundledEdgeSampleItem } from '../domain/clusterNodeHelpers';
 export { getNodeBadgeSvgDataUri };
 
@@ -318,12 +307,27 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     },
   },
   {
+    selector: 'node[shape = "round-hexagon"]',
+    style: {
+      'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 64) * (2 / Math.sqrt(3))),
+      'height': 'data(size)',
+    },
+  },
+  {
     selector: 'node.group-node',
     style: {
-      'width': 'data(size)',
+      'width': (ele: cytoscape.NodeSingular) => Math.round(Number(ele.data('size') || 68) * (2 / Math.sqrt(3))),
       'height': 'data(size)',
       'border-width': 4.5,
       'border-style': 'double',
+      'border-color': '#cbd5e1',
+      'border-opacity': 0.92,
+      'underlay-color': 'data(bgColor)',
+      'underlay-padding': '6px',
+      'underlay-opacity': 0.24,
+      'font-weight': 700,
+      'text-border-color': 'rgba(165, 180, 252, 0.45)',
+      'text-border-width': 1.2,
     },
   },
   // Multi-Selected Node Ring (Shift+Click canvas selection)
@@ -388,9 +392,9 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     selector: 'edge[category = "service_call"]',
     style: {
       'line-style': 'solid',
-      'line-color': '#34d399',
-      'target-arrow-color': '#34d399',
-      'source-arrow-color': '#34d399',
+      'line-color': '#38bdf8',
+      'target-arrow-color': '#38bdf8',
+      'source-arrow-color': '#38bdf8',
     },
   },
   {
@@ -543,9 +547,9 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
   {
     selector: 'edge[category = "service_call"].highlighted, edge[category = "service_call"]:selected',
     style: {
-      'line-color': '#34d399',
-      'target-arrow-color': '#34d399',
-      'source-arrow-color': '#34d399',
+      'line-color': '#38bdf8',
+      'target-arrow-color': '#38bdf8',
+      'source-arrow-color': '#38bdf8',
     },
   },
   {
@@ -1691,6 +1695,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   // Zoom & Node Spacing (Air) State
   const [currentZoom, setCurrentZoom] = useState<number>(1.0);
+  const mermaidRef = useRef<DomainMermaidHandle | null>(null);
+  const [mermaidDirection, setMermaidDirection] = useState<MermaidDirection>('TD');
+  const [mermaidShowCode, setMermaidShowCode] = useState<boolean>(false);
+  const [mermaidCopied, setMermaidCopied] = useState<boolean>(false);
 
   const loadSpacingForLayout = useCallback((prefix: string, layout: DomainLayoutName): number => {
     try {
@@ -2122,7 +2130,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const nodeKind: EntityKind =
         isServerCluster && node.kind !== 'Library' && node.kind !== 'App'
           ? 'Group'
-          : (node.kind as EntityKind);
+          : resolveEntityKind(node.kind, node.properties);
       const badgeMeta = getEntityBadgeMeta(nodeKind);
       let tag = `:${badgeMeta.label}`;
       let bgColor = badgeMeta.bgColor;
@@ -2146,7 +2154,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       } else if (nodeKind === 'Topic') {
         topicCount++;
         size = 50;
-      } else if (nodeKind === 'ExternalService' || nodeKind === 'CloudService') {
+      } else if (
+        nodeKind === 'ExternalService' ||
+        nodeKind === 'CloudService' ||
+        nodeKind === 'Cloud' ||
+        nodeKind === 'CloudResource'
+      ) {
         extCount++;
         size = 50;
       } else if (nodeKind === 'Library') {
@@ -2160,7 +2173,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const isTable = nodeKind === 'Table';
       const isProc = nodeKind === 'Procedure';
       const isTopic = nodeKind === 'Topic';
-      const isExt = nodeKind === 'ExternalService' || nodeKind === 'CloudService';
+      const isExt =
+        nodeKind === 'ExternalService' ||
+        nodeKind === 'CloudService' ||
+        nodeKind === 'Cloud' ||
+        nodeKind === 'CloudResource';
       const isLib = nodeKind === 'Library';
 
       const rawDomain =
@@ -2310,6 +2327,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             : getNodeBadgeSvgDataUri(nodeKind),
           rawLabel: displayName,
           kind: nodeKind,
+          shape: isServerCluster ? 'round-hexagon' : badgeMeta.shape,
           isGroup: isServerCluster ? 'true' : undefined,
           isCluster: isServerCluster ? 'true' : undefined,
           parentClusterId: node.properties?.parent_cluster_id || undefined,
@@ -2613,6 +2631,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       id: n.data.id as string,
       kind: (n.data as any).kind as string,
       displayName: (n.data as any).displayName as string | undefined,
+      explicitTier: detailMap.get(n.data.id as string)?.tier,
     }));
     const echelonMap = computeEchelonTiers(echelonNodesInput, rawEdges);
     const tierReasonMap = computeEchelonTierReasons(echelonNodesInput, rawEdges);
@@ -2828,6 +2847,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           name: group.name,
           displayLabel: displayName,
           kind: groupKind,
+          shape: 'round-hexagon',
           isGroup: 'true',
           groupType: 'custom',
           size: GROUP_NODE_SIZE,
@@ -2929,6 +2949,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           name: pluralLabel,
           displayLabel: displayName,
           kind,
+          shape: 'round-hexagon',
           isGroup: 'true',
           groupType: 'category',
           size: GROUP_NODE_SIZE,
@@ -3440,7 +3461,14 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const kind = ((n.data as any).kind || detail?.kind || 'Service') as EntityKind;
       const badgeMeta = getEntityBadgeMeta(kind);
       const isGroup = Boolean(detail?.isGroup || (n.data as any).isGroup === 'true');
-      const memberCount = detail?.memberNodes?.length || detail?.memberIds?.length || 0;
+      const parsedClusterMemberCount = detail?.properties?.member_count
+        ? parseInt(detail.properties.member_count, 10)
+        : NaN;
+      const memberCount =
+        (Number.isFinite(parsedClusterMemberCount) && parsedClusterMemberCount > 0 ? parsedClusterMemberCount : 0) ||
+        detail?.memberNodes?.length ||
+        detail?.memberIds?.length ||
+        0;
 
       const totalConnections =
         (detail?.inboundCallsCount || 0) +
@@ -3493,7 +3521,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         ...n,
         data: {
           ...n.data,
-          shape: badgeMeta.shape,
+          shape: isGroup ? 'round-hexagon' : badgeMeta.shape,
           size: computedSize,
           badgeSvg,
         },
@@ -4625,6 +4653,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   // Zoom control handlers
   const handleZoomIn = useCallback(() => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.zoomIn();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     const newZoom = Math.min(3.5, cy.zoom() * 1.25);
@@ -4633,9 +4665,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 },
     });
     setCurrentZoom(newZoom);
-  }, []);
+  }, [layoutName]);
 
   const handleZoomOut = useCallback(() => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.zoomOut();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     const newZoom = Math.max(0.15, cy.zoom() * 0.8);
@@ -4644,9 +4680,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 },
     });
     setCurrentZoom(newZoom);
-  }, []);
+  }, [layoutName]);
 
   const handleResetZoom = useCallback(() => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.resetZoom();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     cy.zoom({
@@ -4655,14 +4695,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     });
     cy.center();
     setCurrentZoom(1.0);
-  }, []);
+  }, [layoutName]);
 
   const handleFitView = useCallback(() => {
+    if (layoutName === 'mermaid' && mermaidRef.current) {
+      mermaidRef.current.fitView();
+      return;
+    }
     const cy = cyRef.current;
     if (!cy) return;
     cy.fit(undefined, 50);
     setCurrentZoom(cy.zoom());
-  }, []);
+  }, [layoutName]);
 
   const handleLayoutChange = useCallback((newLayout: DomainLayoutName) => {
     setLayoutName(newLayout);
@@ -5611,6 +5655,41 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   </button>
                 </>
               )}
+              {layoutName === 'mermaid' && (
+                <>
+                  <button
+                    type="button"
+                    className="domain-hud-btn"
+                    onClick={() => setMermaidDirection((d) => (d === 'TD' ? 'LR' : 'TD'))}
+                    title={`Switch Mermaid flow direction (current: ${mermaidDirection})`}
+                  >
+                    {mermaidDirection === 'TD' ? '↓\u00A0TD' : '→\u00A0LR'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`domain-hud-btn${mermaidShowCode ? ' active' : ''}`}
+                    onClick={() => setMermaidShowCode((v) => !v)}
+                    title="Toggle between Mermaid SVG diagram and Markdown source"
+                  >
+                    {mermaidShowCode ? 'Diagram' : '{ }\u00A0Code'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`domain-hud-btn${mermaidCopied ? ' active' : ''}`}
+                    onClick={() => mermaidRef.current?.copyCode()}
+                    title="Copy Mermaid Markdown source to clipboard"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      ...(mermaidCopied ? { color: '#34d399' } : {}),
+                    }}
+                  >
+                    {mermaidCopied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                    <span>{mermaidCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </>
+              )}
               {onToggleClusterMode && (
                 <button
                   type="button"
@@ -5764,6 +5843,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         <>
           {layoutName === 'mermaid' ? (
             <DomainMermaidView
+              ref={mermaidRef}
+              direction={mermaidDirection}
+              showRawCode={mermaidShowCode}
+              onZoomChange={setCurrentZoom}
+              onCopiedChange={setMermaidCopied}
               nodes={visibleNodes.map((n) => rawGraph.detailMap.get(n.data.id as string)!).filter(Boolean)}
               edges={visibleEdges.map((e) => ({
                 source: (e.data as any).source,

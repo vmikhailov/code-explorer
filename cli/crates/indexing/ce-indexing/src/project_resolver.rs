@@ -291,6 +291,7 @@ struct AncestorManifestIndex {
 
 struct ManifestPrecedenceIndex {
     decl_name_counts: FxHashMap<String, usize>,
+    dir_leaf_counts: FxHashMap<String, usize>,
     concrete_dirs: rustc_hash::FxHashSet<(String, String)>,
     wrangler_dirs: rustc_hash::FxHashSet<String>,
     js_ts_dirs: rustc_hash::FxHashSet<String>,
@@ -380,7 +381,10 @@ fn index_ancestor_manifests(snapshots: &[ManifestSnapshot]) -> AncestorManifestI
 fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPrecedenceIndex {
     let mut unique_proj_dirs: rustc_hash::FxHashSet<(String, String, String)> =
         rustc_hash::FxHashSet::default();
+    let mut distinct_non_agg_dirs: rustc_hash::FxHashSet<String> =
+        rustc_hash::FxHashSet::default();
     let mut decl_name_counts: FxHashMap<String, usize> = FxHashMap::default();
+    let mut dir_leaf_counts: FxHashMap<String, usize> = FxHashMap::default();
     let mut concrete_dirs: rustc_hash::FxHashSet<(String, String)> =
         rustc_hash::FxHashSet::default();
     let mut wrangler_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
@@ -398,12 +402,6 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
         }
         for decl in &snap.declarations {
             let eco_low = decl.ecosystem.to_ascii_lowercase();
-            if decl.kind != ManifestKind::PropertySheet && !decl.is_aggregator {
-                let name_low = decl.name.to_ascii_lowercase();
-                if unique_proj_dirs.insert((eco_low.clone(), dir_low.clone(), name_low.clone())) {
-                    *decl_name_counts.entry(name_low).or_insert(0) += 1;
-                }
-            }
             if decl.kind == ManifestKind::Project && !decl.is_aggregator {
                 concrete_dirs.insert((eco_low.clone(), dir_low.clone()));
                 if eco_low == "js" && decl.project_type.eq_ignore_ascii_case("typescript") {
@@ -412,6 +410,42 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
             }
             if decl.kind == ManifestKind::Workspace && eco_low == "js" {
                 js_workspace_dirs.insert(dir_low.clone());
+            }
+        }
+    }
+
+    for snap in snapshots {
+        let dir_low = snap.rel_dir.to_ascii_lowercase();
+        let is_absorbed_wrangler = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs).is_some();
+        for decl in &snap.declarations {
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            // Do not let suppressed manifests pollute `decl_name_counts` / `dir_leaf_counts`.
+            if eco_low == "js" && is_absorbed_wrangler {
+                continue;
+            }
+            if eco_low == "python"
+                && !decl.is_aggregator
+                && concrete_dirs.contains(&("js".to_owned(), dir_low.clone()))
+                && js_ts_dirs.contains(&dir_low)
+            {
+                continue;
+            }
+            if decl.kind != ManifestKind::PropertySheet && !decl.is_aggregator {
+                let name_low = decl.name.to_ascii_lowercase();
+                if unique_proj_dirs.insert((eco_low.clone(), dir_low.clone(), name_low.clone())) {
+                    *decl_name_counts.entry(name_low).or_insert(0) += 1;
+                }
+                if !dir_low.is_empty() && distinct_non_agg_dirs.insert(dir_low.clone()) {
+                    let leaf = dir_low
+                        .trim_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    if !leaf.is_empty() {
+                        *dir_leaf_counts.entry(leaf).or_insert(0) += 1;
+                    }
+                }
             }
         }
     }
@@ -460,6 +494,7 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
 
     ManifestPrecedenceIndex {
         decl_name_counts,
+        dir_leaf_counts,
         concrete_dirs,
         wrangler_dirs,
         js_ts_dirs,
@@ -608,6 +643,7 @@ pub fn resolve_projects_into_graph(
     // 2. Compute multi-manifest precedence, co-located workspace refs, and name counts.
     let ManifestPrecedenceIndex {
         decl_name_counts,
+        dir_leaf_counts,
         concrete_dirs,
         wrangler_dirs,
         js_ts_dirs,
@@ -710,10 +746,16 @@ pub fn resolve_projects_into_graph(
             };
             let eff_is_test = decl.is_test
                 || ce_semantics::typed_bridge::is_test_project_hint(&raw_effective_name, &snap.rel_dir);
+            let is_published_extension_or_pkg = decl.properties.iter().any(|(k, _)| {
+                k.eq_ignore_ascii_case("publisher") || k.eq_ignore_ascii_case("is_vscode_extension")
+            });
             let effective_name = if decl.ecosystem.eq_ignore_ascii_case("js")
                 && !decl.is_aggregator
                 && !eff_is_test
+                && decl.role != NodeKind::Library
+                && !is_published_extension_or_pkg
                 && snap.parser_id != "js.nx"
+                && snap.parser_id != "js.wrangler"
             {
                 if !snap.rel_dir.is_empty() {
                     let dir_leaf = snap
@@ -724,13 +766,24 @@ pub fn resolve_projects_into_graph(
                         .unwrap_or("");
                     let dir_low = dir_leaf.to_ascii_lowercase();
                     let decl_low = decl.name.to_ascii_lowercase();
-                    let is_dir_affix_of_manifest = decl_low.starts_with(&format!("{dir_low}-"))
-                        || decl_low.ends_with(&format!("-{dir_low}"))
-                        || (dir_low.len() >= 6 && decl_low.ends_with(&dir_low));
+                    let unique_folder = dir_leaf_counts.get(&dir_low).copied().unwrap_or(0) == 1;
+                    let name_free = dir_low == decl_low
+                        || decl_name_counts.get(&dir_low).copied().unwrap_or(0) == 0;
+                    let is_child_wrapper = !decl.dependencies.is_empty()
+                        && decl
+                            .dependencies
+                            .iter()
+                            .all(|d| d.scope.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("dev")))
+                        && concrete_js_dirs
+                            .iter()
+                            .any(|d| d.starts_with(&format!("{snap_dir_low}/")));
+                    let dir_refines_name = shares_significant_token(dir_leaf, &decl.name)
+                        && dir_adds_distinguishing_token(dir_leaf, &decl.name);
                     if !dir_leaf.is_empty()
-                        && !is_generic_container_folder(dir_leaf)
-                        && !is_dir_affix_of_manifest
-                        && shares_significant_token(dir_leaf, &decl.name)
+                        && !ce_semantics::typed_bridge::is_generic_project_folder(dir_leaf)
+                        && unique_folder
+                        && name_free
+                        && (dir_refines_name || is_child_wrapper)
                     {
                         dir_leaf.to_owned()
                     } else {
@@ -1172,13 +1225,6 @@ fn expand_maven_props(input: &str, props: &FxHashMap<String, String>) -> String 
     out
 }
 
-fn is_generic_container_folder(dir_leaf: &str) -> bool {
-    matches!(
-        dir_leaf.to_ascii_lowercase().as_str(),
-        "src" | "app" | "lib" | "dist" | "build" | "server" | "client" | "web" | "api"
-    )
-}
-
 fn shares_significant_token(a: &str, b: &str) -> bool {
     let b_low = b.to_ascii_lowercase();
     let min_tok_len = if !b_low.contains('-') { 6 } else { 7 };
@@ -1198,6 +1244,21 @@ fn resolve_ancestor_proj_dir<'a>(
         cur = parent;
     }
     None
+}
+
+/// Returns `true` if `dir_leaf` contains at least one alphanumeric token (length >= 2)
+/// that is not already present in `decl_name` (e.g. `adsterra-sc-nest` vs `integration-service-adsterra-nest`
+/// adds `"sc"`, whereas `bundle-priority` adds nothing to `integration-service-bundle-priority`).
+fn dir_adds_distinguishing_token(dir_leaf: &str, decl_name: &str) -> bool {
+    let decl_tokens: rustc_hash::FxHashSet<String> = decl_name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    dir_leaf
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .any(|t| !decl_tokens.contains(&t.to_ascii_lowercase()))
 }
 
 fn find_absorbed_wrangler_parent(

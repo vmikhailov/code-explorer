@@ -1275,17 +1275,20 @@ remediation: >
 target: "{tbl.name} ({m1.name} & {m2.name})"
 message: "Table '{tbl.name}' is written by both '{m1.name}' ('{w1.name}') and '{m2.name}' ('{w2.name}')"
 query: |
-  MATCH (m1:Service)-[:IMPLEMENTED_BY]->(p1:Project),
-        (m2:Service)-[:IMPLEMENTED_BY]->(p2:Project),
-        (w1:Function)-[:WRITES_TO]->(tbl:Table),
-        (w2:Function)-[:WRITES_TO]->(tbl2:Table)
-  WHERE m1.name <> m2.name
-    AND toLower(tbl.name) = toLower(tbl2.name)
-    AND NOT toLower(tbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
-    AND w1.project_name = p1.name
-    AND w2.project_name = p2.name
+  MATCH (m1:Service)-[:IMPLEMENTED_BY]->(p1:Project)
+  WITH DISTINCT m1, p1
+  MATCH (w1:Function)-[:WRITES_TO]->(tbl:Table)
+  WHERE w1.project_name = p1.name
     AND NOT coalesce(w1.is_test, false)
+    AND NOT toLower(tbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
+  WITH DISTINCT m1, w1, tbl, toLower(tbl.name) AS tname
+  MATCH (w2:Function)-[:WRITES_TO]->(tbl2:Table)
+  WHERE toLower(tbl2.name) = tname
     AND NOT coalesce(w2.is_test, false)
+  WITH DISTINCT m1, w1, tbl, w2, w2.project_name AS w2_proj
+  MATCH (m2:Service)-[:IMPLEMENTED_BY]->(p2:Project)
+  WHERE m1.name <> m2.name
+    AND p2.name = w2_proj
   RETURN DISTINCT w1, tbl, m1, w2, m2
 ratchet:
   enabled: true
@@ -1307,14 +1310,16 @@ remediation: >
 target: "{callerMod.name} -> {tbl.name} (owned by {ownerMod.name})"
 message: "Function '{fn.name}' in '{callerMod.name}' directly accesses table '{tbl.name}' owned by '{ownerMod.name}'"
 query: |
-  MATCH (ownerMod:Service)-[:OWNS]->(tbl:Table),
-        (callerMod:Service)-[:IMPLEMENTED_BY]->(p:Project),
-        (fn:Function)-[:READS_FROM|WRITES_TO]->(callerTbl:Table)
+  MATCH (fn:Function)-[:READS_FROM|WRITES_TO]->(callerTbl:Table)
+  WHERE NOT coalesce(fn.is_test, false)
+    AND NOT toLower(callerTbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
+  WITH DISTINCT fn, fn.project_name AS fn_proj, toLower(callerTbl.name) AS tname
+  MATCH (callerMod:Service)-[:IMPLEMENTED_BY]->(p:Project)
+  WHERE p.name = fn_proj
+  WITH DISTINCT fn, callerMod, tname
+  MATCH (ownerMod:Service)-[:OWNS]->(tbl:Table)
   WHERE ownerMod.name <> callerMod.name
-    AND toLower(tbl.name) = toLower(callerTbl.name)
-    AND NOT toLower(tbl.name) IN ['outbox', 'outbox_messages', '__efmigrationshistory', 'flyway_schema_history', 'schema_migrations']
-    AND fn.project_name = p.name
-    AND NOT coalesce(fn.is_test, false)
+    AND toLower(tbl.name) = tname
   RETURN DISTINCT fn, callerMod, tbl, ownerMod
 ratchet:
   enabled: true

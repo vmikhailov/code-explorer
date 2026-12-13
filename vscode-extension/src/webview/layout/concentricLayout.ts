@@ -3,6 +3,12 @@
  * Topological Affinity Ordering, and 12 O'Clock Badge Collision Avoidance.
  */
 
+import {
+  MAX_DYNAMIC_ORBITS,
+  bucketNodesByDynamicOrbit,
+  computeTopologicalOrbitLayers,
+} from './topologicalOrbits';
+
 export interface ConcentricNodeInput {
   id: string;
   echelonTier: number;
@@ -134,113 +140,194 @@ export function cleanEntityToken(id: string): string {
 /**
  * Computes deterministic, invariant architectural echelon tiers (0..5) on the complete architecture graph.
  */
-export function computeEchelonTiers(
-  allNodes: Array<{ id: string; kind: string }>,
-  rawEdges: Array<{ source: string; target: string; category?: string }>
-): Map<string, number> {
-  const serviceAdj = new Map<string, Set<string>>();
-  const inboundServiceCalls = new Map<string, number>();
+function isEntryPointKind(kind: string): boolean {
+  return (
+    kind === 'App' ||
+    kind === 'FrontendApp' ||
+    kind === 'Ingress' ||
+    kind === 'CliTool' ||
+    kind === 'EntryPoint'
+  );
+}
 
+function isServiceOrClusterKind(kind: string): boolean {
+  return kind === 'Service' || kind === 'Group';
+}
+
+function isDatabaseOrStorageKind(kind: string): boolean {
+  return (
+    kind === 'Database' ||
+    kind === 'Table' ||
+    kind === 'Procedure' ||
+    kind === 'DataSet' ||
+    kind === 'Cache' ||
+    kind === 'Storage'
+  );
+}
+
+function isExternalOrLibraryKind(kind: string): boolean {
+  return (
+    kind === 'ExternalService' ||
+    kind === 'CloudService' ||
+    kind === 'Cloud' ||
+    kind === 'CloudResource' ||
+    kind === 'Library' ||
+    kind === 'SharedLibrary'
+  );
+}
+
+function computeTopologicalEchelonsInternal(
+  allNodes: Array<{ id: string; kind: string; displayName?: string; explicitTier?: number }>,
+  rawEdges: Array<{ source: string; target: string; category?: string; kind?: string }>
+): {
+  echelonMap: Map<string, number>;
+  rawDepthById: Map<string, number>;
+  dbTier: number;
+  extTier: number;
+} {
+  const coreNodes = allNodes.filter(
+    (n) => !isDatabaseOrStorageKind(n.kind) && !isExternalOrLibraryKind(n.kind)
+  );
+  const coreIds = new Set(coreNodes.map((n) => n.id));
+  const hasDb = allNodes.some((n) => isDatabaseOrStorageKind(n.kind));
+  const hasExt = allNodes.some((n) => isExternalOrLibraryKind(n.kind));
+  const reservedTail = (hasDb ? 1 : 0) + (hasExt ? 1 : 0);
+  const maxCoreOrbits = Math.max(1, MAX_DYNAMIC_ORBITS - reservedTail);
+
+  const coreEdges: Array<{ source: string; target: string }> = [];
   for (const e of rawEdges) {
-    if (e.category === 'service_call') {
-      if (!serviceAdj.has(e.source)) serviceAdj.set(e.source, new Set());
-      serviceAdj.get(e.source)!.add(e.target);
-      inboundServiceCalls.set(e.target, (inboundServiceCalls.get(e.target) || 0) + 1);
-    }
-  }
-
-  const serviceTiers = new Map<string, number>();
-  const queue: Array<{ id: string; tier: number }> = [];
-
-  // 1. Applications, Ingress, and CLI entry points (Tier 0)
-  for (const n of allNodes) {
     if (
-      n.kind === 'App' ||
-      n.kind === 'FrontendApp' ||
-      n.kind === 'Ingress' ||
-      n.kind === 'CliTool' ||
-      n.kind === 'EntryPoint'
+      e.source !== e.target &&
+      coreIds.has(e.source) &&
+      coreIds.has(e.target) &&
+      (!e.category || e.category === 'service_call' || e.category === 'messaging')
     ) {
-      serviceTiers.set(n.id, 0);
-      queue.push({ id: n.id, tier: 0 });
+      coreEdges.push({ source: e.source, target: e.target });
     }
   }
 
-  // 2. Fallback when no Tier 0 entry point exists:
-  // seed top-level service orchestrators (0 in, >0 out) at Tier 1
-  if (queue.length === 0) {
-    for (const n of allNodes) {
-      if (n.kind === 'Service') {
-        const inCount = inboundServiceCalls.get(n.id) || 0;
-        const outCount = serviceAdj.get(n.id)?.size || 0;
-        if (inCount === 0 && outCount > 0) {
-          serviceTiers.set(n.id, 1);
-          queue.push({ id: n.id, tier: 1 });
+  const pinnedRootIds = new Set<string>();
+  for (const n of coreNodes) {
+    if (isEntryPointKind(n.kind)) {
+      pinnedRootIds.add(n.id);
+    }
+  }
+  const hasEntryPoints = pinnedRootIds.size > 0;
+
+  let orbitById: Map<string, number>;
+  let rawDepthById: Map<string, number>;
+  let maxOrbit: number;
+
+  if (hasEntryPoints) {
+    // Partition core nodes into entrypoint-reachable vs background/unreachable subgraphs.
+    // Within the entrypoint-reachable subgraph, use hop-distance layering from Orbit 0 so
+    // horizontal calls between peers on the same orbit (e.g. fe -> bundle, fe -> rule-configurator,
+    // bundle -> rule-configurator) stay on the same orbit instead of pushing direct fe targets outward.
+    const adj = new Map<string, string[]>();
+    for (const id of coreIds) adj.set(id, []);
+    for (const e of coreEdges) {
+      adj.get(e.source)!.push(e.target);
+    }
+    const reachDepth = new Map<string, number>();
+    const bfsQueue: string[] = [];
+    for (const rootId of Array.from(pinnedRootIds).sort()) {
+      reachDepth.set(rootId, 0);
+      bfsQueue.push(rootId);
+    }
+    let qHead = 0;
+    while (qHead < bfsQueue.length) {
+      const curr = bfsQueue[qHead++];
+      const nextD = (reachDepth.get(curr) ?? 0) + 1;
+      for (const nxt of adj.get(curr) ?? []) {
+        if (!reachDepth.has(nxt)) {
+          reachDepth.set(nxt, nextD);
+          bfsQueue.push(nxt);
         }
       }
     }
+
+    const unreachableNodes = coreNodes.filter((n) => !reachDepth.has(n.id));
+    const maxReachOrbits =
+      unreachableNodes.length === 0 ? maxCoreOrbits : Math.max(2, maxCoreOrbits - 1);
+
+    let maxRawReachDepth = 0;
+    for (const d of reachDepth.values()) {
+      if (d > maxRawReachDepth) maxRawReachDepth = d;
+    }
+    const compressReach = (d: number): number => {
+      if (maxRawReachDepth + 1 <= maxReachOrbits) return d;
+      if (maxReachOrbits <= 1) return 0;
+      if (d <= 0) return 0;
+      if (d >= maxRawReachDepth) return maxReachOrbits - 1;
+      return 1 + Math.floor(((d - 1) * (maxReachOrbits - 2)) / (maxRawReachDepth - 1));
+    };
+
+    orbitById = new Map<string, number>();
+    rawDepthById = new Map<string, number>();
+    maxOrbit = 0;
+    for (const [id, rawD] of reachDepth.entries()) {
+      const orb = compressReach(rawD);
+      orbitById.set(id, orb);
+      rawDepthById.set(id, rawD);
+      if (orb > maxOrbit) maxOrbit = orb;
+    }
+
+    if (unreachableNodes.length > 0) {
+      const unreachSet = new Set(unreachableNodes.map((n) => n.id));
+      const unreachEdges = coreEdges.filter((e) => unreachSet.has(e.source) && unreachSet.has(e.target));
+      const bgStartOrbit = Math.min(maxCoreOrbits - 1, Math.max(2, maxOrbit + 1));
+      const maxBgOrbits = Math.max(1, maxCoreOrbits - bgStartOrbit);
+      const bgRes = computeTopologicalOrbitLayers(
+        unreachableNodes.map((n) => n.id),
+        unreachEdges,
+        maxBgOrbits
+      );
+
+      for (const [id, bgOrb] of bgRes.orbitById.entries()) {
+        const finalOrb = Math.min(maxCoreOrbits - 1, bgStartOrbit + bgOrb);
+        orbitById.set(id, finalOrb);
+        rawDepthById.set(id, bgStartOrbit + (bgRes.rawDepthById.get(id) ?? bgOrb));
+        if (finalOrb > maxOrbit) maxOrbit = finalOrb;
+      }
+    }
+  } else {
+    const res = computeTopologicalOrbitLayers(
+      coreNodes.map((n) => n.id),
+      coreEdges,
+      maxCoreOrbits
+    );
+    orbitById = res.orbitById;
+    rawDepthById = res.rawDepthById;
+    maxOrbit = res.maxOrbit;
   }
 
-  while (queue.length > 0) {
-    const { id, tier } = queue.shift()!;
-    const neighbors = serviceAdj.get(id);
-    if (neighbors) {
-      for (const nextId of neighbors) {
-        const nextTier = tier + 1;
-        const existing = serviceTiers.get(nextId);
-        if (existing === undefined || nextTier < existing) {
-          serviceTiers.set(nextId, nextTier);
-          queue.push({ id: nextId, tier: nextTier });
-        }
-      }
-    }
-  }
+  const dbTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
+  const extTier =
+    coreNodes.length === 0 && !hasDb
+      ? 0
+      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasDb ? dbTier + 1 : maxOrbit + 1);
 
   const echelonMap = new Map<string, number>();
   for (const n of allNodes) {
-    if (
-      n.kind === 'App' ||
-      n.kind === 'FrontendApp' ||
-      n.kind === 'Ingress' ||
-      n.kind === 'CliTool' ||
-      n.kind === 'EntryPoint'
-    ) {
-      echelonMap.set(n.id, 0);
-    } else if (n.kind === 'Topic' || n.kind === 'Queue' || n.kind === 'Broker' || n.kind === 'EventBus') {
-      // Message Topics & Queues placed between First and Second Echelon of services
-      echelonMap.set(n.id, 2);
-    } else if (n.kind === 'Service') {
-      const t = serviceTiers.get(n.id) ?? 2;
-      // First echelon services (Gateway-facing): Orbit 1
-      // Second echelon services (Internal Domain): Orbit 3 (after Topics)
-      echelonMap.set(n.id, t <= 1 ? 1 : 3);
-    } else if (n.kind === 'Worker' || n.kind === 'TestSuite') {
-      // Workers and TestSuites merged into Second Echelon (Orbit 3) alongside internal domain services
-      echelonMap.set(n.id, 3);
-    } else if (
-      n.kind === 'Database' ||
-      n.kind === 'Table' ||
-      n.kind === 'Procedure' ||
-      n.kind === 'DataSet' ||
-      n.kind === 'Cache' ||
-      n.kind === 'Storage'
-    ) {
-      // Databases & storage: Orbit 4
-      echelonMap.set(n.id, 4);
-    } else if (
-      n.kind === 'ExternalService' ||
-      n.kind === 'CloudService' ||
-      n.kind === 'Library' ||
-      n.kind === 'SharedLibrary'
-    ) {
-      // External services & libraries: Orbit 5
-      echelonMap.set(n.id, 5);
+    if (n.explicitTier !== undefined) {
+      echelonMap.set(n.id, Math.max(0, Math.min(MAX_DYNAMIC_ORBITS - 1, n.explicitTier)));
+    } else if (isDatabaseOrStorageKind(n.kind)) {
+      echelonMap.set(n.id, dbTier);
+    } else if (isExternalOrLibraryKind(n.kind)) {
+      echelonMap.set(n.id, extTier);
     } else {
-      echelonMap.set(n.id, 5);
+      echelonMap.set(n.id, orbitById.get(n.id) ?? 0);
     }
   }
 
-  return echelonMap;
+  return { echelonMap, rawDepthById, dbTier, extTier };
+}
+
+export function computeEchelonTiers(
+  allNodes: Array<{ id: string; kind: string; explicitTier?: number }>,
+  rawEdges: Array<{ source: string; target: string; category?: string; kind?: string }>
+): Map<string, number> {
+  return computeTopologicalEchelonsInternal(allNodes, rawEdges).echelonMap;
 }
 
 /**
@@ -248,126 +335,62 @@ export function computeEchelonTiers(
  * for each node in the architecture graph.
  */
 export function computeEchelonTierReasons(
-  allNodes: Array<{ id: string; kind: string; displayName?: string }>,
-  rawEdges: Array<{ source: string; target: string; category?: string }>
+  allNodes: Array<{ id: string; kind: string; displayName?: string; explicitTier?: number }>,
+  rawEdges: Array<{ source: string; target: string; category?: string; kind?: string }>
 ): Map<string, string> {
-  const nameMap = new Map<string, string>();
-  const kindMap = new Map<string, string>();
-  for (const n of allNodes) {
-    nameMap.set(n.id, n.displayName || n.id);
-    kindMap.set(n.id, n.kind);
-  }
+  const { echelonMap, rawDepthById, dbTier, extTier } = computeTopologicalEchelonsInternal(
+    allNodes,
+    rawEdges
+  );
 
-  const serviceAdj = new Map<string, Set<string>>();
-  const inboundCallers = new Map<string, Set<string>>();
+  const nameById = new Map<string, string>();
+  for (const n of allNodes) {
+    nameById.set(n.id, n.displayName || n.id);
+  }
+  const parentById = new Map<string, string>();
   for (const e of rawEdges) {
-    if (e.category === 'service_call') {
-      if (!serviceAdj.has(e.source)) serviceAdj.set(e.source, new Set());
-      serviceAdj.get(e.source)!.add(e.target);
-      if (!inboundCallers.has(e.target)) inboundCallers.set(e.target, new Set());
-      inboundCallers.get(e.target)!.add(e.source);
-    }
-  }
-
-  const serviceTiers = new Map<string, number>();
-  const viaCaller = new Map<string, string>();
-  const queue: Array<{ id: string; tier: number }> = [];
-
-  for (const n of allNodes) {
     if (
-      n.kind === 'App' ||
-      n.kind === 'FrontendApp' ||
-      n.kind === 'Ingress' ||
-      n.kind === 'CliTool' ||
-      n.kind === 'EntryPoint'
+      e.source !== e.target &&
+      (!e.category || e.category === 'service_call' || e.category === 'messaging')
     ) {
-      serviceTiers.set(n.id, 0);
-      queue.push({ id: n.id, tier: 0 });
-    }
-  }
-  if (queue.length === 0) {
-    for (const n of allNodes) {
-      if (n.kind === 'Service') {
-        const inCount = inboundCallers.get(n.id)?.size || 0;
-        const outCount = serviceAdj.get(n.id)?.size || 0;
-        if (inCount === 0 && outCount > 0) {
-          serviceTiers.set(n.id, 1);
-          queue.push({ id: n.id, tier: 1 });
-        }
-      }
-    }
-  }
-
-  while (queue.length > 0) {
-    const { id, tier } = queue.shift()!;
-    const neighbors = serviceAdj.get(id);
-    if (neighbors) {
-      for (const nextId of neighbors) {
-        const nextTier = tier + 1;
-        const existing = serviceTiers.get(nextId);
-        if (existing === undefined || nextTier < existing) {
-          serviceTiers.set(nextId, nextTier);
-          viaCaller.set(nextId, id);
-          queue.push({ id: nextId, tier: nextTier });
-        }
+      const sd = rawDepthById.get(e.source);
+      const td = rawDepthById.get(e.target);
+      if (sd !== undefined && td !== undefined && sd + 1 === td && !parentById.has(e.target)) {
+        parentById.set(e.target, nameById.get(e.source) || e.source);
       }
     }
   }
 
   const reasons = new Map<string, string>();
   for (const n of allNodes) {
-    if (
-      n.kind === 'App' ||
-      n.kind === 'FrontendApp' ||
-      n.kind === 'Ingress' ||
-      n.kind === 'CliTool' ||
-      n.kind === 'EntryPoint'
-    ) {
+    const tier = echelonMap.get(n.id) ?? 0;
+    if (isDatabaseOrStorageKind(n.kind)) {
+      reasons.set(n.id, `Persistence data store / schema resource (Orbit ${dbTier})`);
+    } else if (isExternalOrLibraryKind(n.kind)) {
       reasons.set(
         n.id,
-        n.kind === 'CliTool'
-          ? 'CLI application entrypoint (Orbit 0)'
-          : 'Client application or API ingress entrypoint (Orbit 0)'
+        n.kind === 'Library' || n.kind === 'SharedLibrary'
+          ? `Shared code library referenced across services (Orbit ${extTier})`
+          : `External third-party or cloud service dependency (Orbit ${extTier})`
       );
-    } else if (n.kind === 'Topic' || n.kind === 'Queue' || n.kind === 'Broker' || n.kind === 'EventBus') {
-      reasons.set(n.id, 'Asynchronous message broker topic/queue bridging echelons (Orbit 2)');
-    } else if (n.kind === 'Service') {
-      const t = serviceTiers.get(n.id) ?? 2;
-      const callerId = viaCaller.get(n.id);
-      const callerName = callerId ? nameMap.get(callerId) || callerId : undefined;
-      if (t <= 1) {
-        if (callerName) {
-          reasons.set(n.id, `Gateway-facing service called directly by ${callerName}`);
-        } else {
-          const outCount = serviceAdj.get(n.id)?.size || 0;
-          reasons.set(n.id, `Top-level orchestrator service (0 inbound calls, ${outCount} downstream calls)`);
-        }
-      } else {
-        if (callerName) {
-          reasons.set(n.id, `Internal domain service (hop depth ${t} via ${callerName})`);
-        } else {
-          reasons.set(n.id, 'Internal domain service with no direct ingress path');
-        }
-      }
-    } else if (n.kind === 'Worker') {
-      reasons.set(n.id, 'Background worker / consumer placed in internal domain echelon (Orbit 3)');
-    } else if (n.kind === 'TestSuite') {
-      reasons.set(n.id, 'Test suite placed in internal execution echelon (Orbit 3)');
-    } else if (
-      n.kind === 'Database' ||
-      n.kind === 'Table' ||
-      n.kind === 'Procedure' ||
-      n.kind === 'DataSet' ||
-      n.kind === 'Cache' ||
-      n.kind === 'Storage'
-    ) {
-      reasons.set(n.id, 'Persistence data store / schema resource (Orbit 4)');
-    } else if (n.kind === 'ExternalService' || n.kind === 'CloudService') {
-      reasons.set(n.id, 'External third-party or cloud service dependency (Orbit 5)');
-    } else if (n.kind === 'Library' || n.kind === 'SharedLibrary') {
-      reasons.set(n.id, 'Shared code library referenced across services (Orbit 5)');
     } else {
-      reasons.set(n.id, `Classified as ${n.kind} on outer orbit (Orbit 5)`);
+      const rawDepth = rawDepthById.get(n.id) ?? 0;
+      if (rawDepth === 0) {
+        reasons.set(
+          n.id,
+          isEntryPointKind(n.kind)
+            ? `Entrypoint / topological root (Orbit ${tier})`
+            : `Topological root ${n.kind} (in-degree 0, Orbit ${tier})`
+        );
+      } else {
+        const callerName = parentById.get(n.id);
+        reasons.set(
+          n.id,
+          callerName
+            ? `Topological depth ${rawDepth} via ${callerName} (Orbit ${tier})`
+            : `Topological depth ${rawDepth} along longest dependency chain (Orbit ${tier})`
+        );
+      }
     }
   }
 
@@ -549,7 +572,8 @@ export function relaxOrbitWithBadgeExclusion(
   nodeIds: string[],
   idealAngles: Map<string, number>,
   radius: number,
-  minArcSpacing: number
+  minArcSpacing: number,
+  spreadFactor = 0.0
 ): Map<string, number> {
   const N = nodeIds.length;
   const result = new Map<string, number>();
@@ -571,7 +595,10 @@ export function relaxOrbitWithBadgeExclusion(
   }
 
   const availableSpan = 2 * Math.PI - 2 * badgeHalfAngle;
-  const delta = Math.min(availableSpan / N, minArcSpacing / Math.max(1, radius));
+  const evenDelta = availableSpan / N;
+  const minDelta = Math.min(evenDelta, minArcSpacing / Math.max(1, radius));
+  const clampedSpread = Math.max(0, Math.min(1, spreadFactor));
+  const delta = minDelta + (evenDelta - minDelta) * clampedSpread;
 
   const toUnrolled = (ang: number): number => {
     let rel = (ang - badgeMax) % (2 * Math.PI);
@@ -744,54 +771,7 @@ export function computeConcentricLayout(
   minNodeDistance?: number,
   customOrbitTitles?: Record<number, string>
 ): ConcentricLayoutResult {
-  const orbitBuckets: Record<number, string[]> = {
-    0: [],
-    1: [],
-    2: [],
-    3: [],
-    4: [],
-    5: [],
-    6: [],
-  };
-
-  const nodeToTier = new Map<string, number>();
-  for (const node of visibleNodes) {
-    const ech = Math.max(0, Math.min(6, node.echelonTier));
-    nodeToTier.set(node.id, ech);
-    orbitBuckets[ech].push(node.id);
-  }
-
-  const weightedEdges: Array<{ sourceTier: number; targetTier: number; weight: number }> = [];
-  for (const e of visibleEdges) {
-    const sTier = nodeToTier.get(e.source);
-    const tTier = nodeToTier.get(e.target);
-    if (sTier !== undefined && tTier !== undefined) {
-      const cat = e.category || '';
-      const count = e.count || 1;
-      const weight = cat === 'service_call' ? 3 * count : cat === 'database' || cat === 'messaging' ? 2 * count : count;
-      weightedEdges.push({ sourceTier: sTier, targetTier: tTier, weight });
-    }
-  }
-
-  const populatedTiers = [0, 1, 2, 3, 4, 5, 6].filter((idx) => orbitBuckets[idx].length > 0);
-  const outerTiers = populatedTiers.filter((t) => t === 4 || t === 5 || t === 6);
-  const innerPopulated = populatedTiers.filter((t) => t !== 4 && t !== 5 && t !== 6);
-  let optimalOrder: number[];
-  if (customOrbitOrder && customOrbitOrder.length > 0) {
-    const validCustom = customOrbitOrder.filter((t) => populatedTiers.includes(t));
-    const missingInner = innerPopulated.filter((t) => !validCustom.includes(t));
-    const missingOuter = outerTiers.filter((t) => !validCustom.includes(t));
-    optimalOrder = [...validCustom, ...missingInner, ...missingOuter];
-  } else {
-    optimalOrder = optimizeOrbitPermutation(
-      populatedTiers,
-      orbitBuckets,
-      weightedEdges,
-      spacing,
-      orbitDistance,
-      minNodeDistance
-    );
-  }
+  const { orbitBuckets, effectiveOrder } = bucketNodesByDynamicOrbit(visibleNodes, customOrbitOrder);
 
   const populatedOrbits: Array<{
     levelIndex: number;
@@ -803,15 +783,15 @@ export function computeConcentricLayout(
   }> = [];
 
   let displayIdx = 0;
-  for (const idx of optimalOrder) {
-    const title = customOrbitTitles?.[idx] || ORBIT_TITLES[idx] || `Tier ${idx}`;
+  for (const idx of effectiveOrder) {
+    const title = customOrbitTitles?.[idx] || ORBIT_TITLES[idx] || `Layer ${idx}`;
     const shortLabel = `Orbit ${displayIdx}`;
     populatedOrbits.push({
       levelIndex: idx,
       label: `${shortLabel}: ${title}`,
       shortLabel,
       title,
-      nodeIds: orbitBuckets[idx],
+      nodeIds: orbitBuckets.get(idx) ?? [],
       radius: 0,
     });
     displayIdx++;
@@ -923,6 +903,8 @@ export function computeConcentricLayout(
     }
   }
 
+  const ORBIT_SPREAD_FACTOR = 0.65;
+
   // Outward sweep for subsequent rings
   if (firstNonZeroRingIdx !== -1) {
     for (let idx = firstNonZeroRingIdx + 1; idx < populatedOrbits.length; idx++) {
@@ -969,7 +951,13 @@ export function computeConcentricLayout(
         });
       }
 
-      const relaxed = relaxOrbitWithBadgeExclusion(orbit.nodeIds, ideal, orbit.radius, minArcSpacing);
+      const relaxed = relaxOrbitWithBadgeExclusion(
+        orbit.nodeIds,
+        ideal,
+        orbit.radius,
+        minArcSpacing,
+        ORBIT_SPREAD_FACTOR
+      );
       const badgeMax = -Math.PI / 2 + badgeHalf;
       const toUnrolled = (ang: number): number => {
         let rel = (ang - badgeMax) % (2 * Math.PI);
@@ -985,8 +973,8 @@ export function computeConcentricLayout(
 
     // Multi-pass iterative barycentric + 2-opt relaxation to globally minimize chord lengths
     for (let pass = 0; pass < 3; pass++) {
-      // Inward sweep
-      for (let idx = populatedOrbits.length - 2; idx >= firstNonZeroRingIdx; idx--) {
+      // Inward sweep (preserve innermost non-zero ring as a full-circle anchor so orbits don't collapse to one side)
+      for (let idx = populatedOrbits.length - 2; idx > firstNonZeroRingIdx; idx--) {
         const orbit = populatedOrbits[idx];
         const ideal = new Map<string, number>();
         orbit.nodeIds.forEach((id) => {
@@ -1002,7 +990,13 @@ export function computeConcentricLayout(
             ideal.set(id, nodeAngles.get(id) ?? 0.0);
           }
         });
-        const relaxed = relaxOrbitWithBadgeExclusion(orbit.nodeIds, ideal, orbit.radius, minArcSpacing);
+        const relaxed = relaxOrbitWithBadgeExclusion(
+          orbit.nodeIds,
+          ideal,
+          orbit.radius,
+          minArcSpacing,
+          ORBIT_SPREAD_FACTOR
+        );
         const badgeHalf = Math.max(Math.PI / 15, 70 / Math.max(1, orbit.radius));
         const badgeMax = -Math.PI / 2 + badgeHalf;
         const toUnrolled = (ang: number): number => {
@@ -1034,7 +1028,13 @@ export function computeConcentricLayout(
             ideal.set(id, nodeAngles.get(id) ?? 0.0);
           }
         });
-        const relaxed = relaxOrbitWithBadgeExclusion(orbit.nodeIds, ideal, orbit.radius, minArcSpacing);
+        const relaxed = relaxOrbitWithBadgeExclusion(
+          orbit.nodeIds,
+          ideal,
+          orbit.radius,
+          minArcSpacing,
+          ORBIT_SPREAD_FACTOR
+        );
         const badgeHalf = Math.max(Math.PI / 15, 70 / Math.max(1, orbit.radius));
         const badgeMax = -Math.PI / 2 + badgeHalf;
         const toUnrolled = (ang: number): number => {

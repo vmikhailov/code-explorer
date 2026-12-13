@@ -809,7 +809,8 @@ html, body, #root {
   border: 1px solid rgba(56, 189, 248, 0.4);
   border-radius: 6px;
   padding: 4px 10px;
-  min-width: 200px;
+  width: 220px;
+  box-sizing: border-box;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
 

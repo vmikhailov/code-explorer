@@ -305,7 +305,8 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
       gatesRoot.id = TREE_ITEM_TYPES.ROOT_GATES;
       gatesRoot.iconPath = new vscode.ThemeIcon(TREE_ICONS.SHIELD);
       if (isEvaluating) {
-        gatesRoot.description = 'Evaluating...';
+        const evalId = this.gateStateManager.evaluatingGateId();
+        gatesRoot.description = evalId ? `Evaluating ${evalId}...` : 'Evaluating all gates...';
       } else if (gatesCache) {
         const isEvaluated = gatesCache.gates && gatesCache.gates.length > 0 && gatesCache.gates.some((g) => g.status !== 'Pending');
         if (gatesCache.totalGates === 0) {

@@ -829,7 +829,7 @@ pub fn build_domain_architecture(
             .or_else(|| topic_nodes.get(&t_low).map(|n| n.id.clone()))
             .or_else(|| ext_nodes.get(&t_low).map(|n| n.id.clone()));
 
-        let (Some(src_domain), Some(tgt_domain)) = (src_dom, tgt_dom) else {
+        let (Some(mut src_domain), Some(mut tgt_domain)) = (src_dom, tgt_dom) else {
             continue;
         };
         if src_domain.eq_ignore_ascii_case(&tgt_domain) {
@@ -868,6 +868,13 @@ pub fn build_domain_architecture(
                         .entry(td_low.clone())
                         .or_default()
                         .insert(sd_low.clone());
+                }
+                if is_sub && is_topic_tgt && !is_topic_src {
+                    // Canonical event-flow direction for subscriptions: Topic -> Service
+                    std::mem::swap(&mut src_domain, &mut tgt_domain);
+                } else if is_pub && is_topic_src && !is_topic_tgt {
+                    // Canonical event-flow direction for publications: Service -> Topic
+                    std::mem::swap(&mut src_domain, &mut tgt_domain);
                 }
                 ("messaging", if is_sub { "SUBSCRIBES" } else { "PUBLISHES" })
             } else if ext_nodes.contains_key(&td_low) {
@@ -2065,7 +2072,8 @@ fn process_topic_node(
             .get("scope")
             .is_some_and(|v| v.eq_ignore_ascii_case("internal"))
         || id_low.contains(":mediatr:")
-        || id_low.contains(":in-memory:");
+        || id_low.contains(":in-memory:")
+        || is_unresolved_template_topic(&name);
     if is_internal {
         return;
     }
@@ -2163,7 +2171,13 @@ fn process_external_service_node(
     let is_explicit_ext = props
         .get("is_external")
         .is_some_and(|v| v == "true");
-    if !is_explicit_ext || (!name.contains('.') && !internal_lookup.is_empty()) {
+    let name_low = name.to_ascii_lowercase();
+    let is_internal_cluster_dns = name_low.ends_with(".svc.cluster.local")
+        || name_low.ends_with(".cluster.local")
+        || name_low.ends_with(".svc")
+        || name_low.ends_with(".internal")
+        || name_low.ends_with(".local");
+    if !is_explicit_ext || is_internal_cluster_dns || (!name.contains('.') && !internal_lookup.is_empty()) {
         let dom = clean_project_name_to_domain(&name);
         let ext_id_dom = extract_domain_from_ext_id(&row.id);
         let norm_name = normalize_alphanumeric(&name);
@@ -2171,7 +2185,7 @@ fn process_external_service_node(
         let norm_ext_dom = normalize_alphanumeric(&ext_id_dom);
 
         let matched = internal_lookup
-            .get(&name.to_ascii_lowercase())
+            .get(&name_low)
             .or_else(|| internal_lookup.get(&dom.to_ascii_lowercase()))
             .or_else(|| internal_lookup.get(&ext_id_dom.to_ascii_lowercase()))
             .or_else(|| {
@@ -2190,15 +2204,48 @@ fn process_external_service_node(
                     .flatten()
             })
             .or_else(|| {
-                if let Some((sub, _)) = name.split_once('.') {
+                if let Some((sub, rest)) = name.split_once('.') {
+                    let sub_low = sub.to_ascii_lowercase();
                     let norm_sub = normalize_alphanumeric(sub);
-                    internal_lookup
-                        .get(&sub.to_ascii_lowercase())
+                    let mut hit = internal_lookup
+                        .get(&sub_low)
                         .or_else(|| {
                             (!norm_sub.is_empty())
                                 .then(|| internal_lookup.get(&norm_sub))
                                 .flatten()
-                        })
+                        });
+                    if hit.is_none() && is_internal_cluster_dns {
+                        for suffix in ["-sc", "-svc", "-srv", "-service"] {
+                            if let Some(stripped) = sub_low.strip_suffix(suffix) {
+                                let norm_s = normalize_alphanumeric(stripped);
+                                hit = internal_lookup
+                                    .get(stripped)
+                                    .or_else(|| {
+                                        (!norm_s.is_empty())
+                                            .then(|| internal_lookup.get(&norm_s))
+                                            .flatten()
+                                    });
+                                if hit.is_some() {
+                                    break;
+                                }
+                            }
+                        }
+                        if hit.is_none()
+                            && let Some((ns, _)) = rest.split_once('.')
+                            && !matches!(ns.to_ascii_lowercase().as_str(), "svc" | "cluster" | "local")
+                        {
+                            let ns_low = ns.to_ascii_lowercase();
+                            let norm_ns = normalize_alphanumeric(&ns_low);
+                            hit = internal_lookup
+                                .get(&ns_low)
+                                .or_else(|| {
+                                    (!norm_ns.is_empty())
+                                        .then(|| internal_lookup.get(&norm_ns))
+                                        .flatten()
+                                });
+                        }
+                    }
+                    hit
                 } else {
                     None
                 }
@@ -4421,6 +4468,22 @@ fn extract_domain_from_ext_id(ext_id: &str) -> String {
     ext_id.to_owned()
 }
 
+fn is_unresolved_template_topic(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('{') || trimmed.contains('}') || trimmed.contains("${") {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    low.starts_with("this.")
+        || low.starts_with("options.")
+        || low.starts_with("config.")
+        || low.starts_with("process.env.")
+        || low.starts_with("env.")
+}
+
 fn is_garbage_external_service(domain: &str) -> bool {
     let lower = domain
         .trim()
@@ -4452,6 +4515,10 @@ fn is_garbage_external_service(domain: &str) -> bool {
             | "kwargs"
             | "token"
             | "tokens"
+            | "v1"
+            | "v2"
+            | "v3"
+            | "v4"
             | "scope"
             | "scopes"
             | "home"

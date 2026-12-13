@@ -216,6 +216,7 @@ export class ServerTransport implements vscode.Disposable {
 
   private _restartTimestamps: number[] = [];
   private _circuitOpen = false;
+  private _managedBySupervisor = false;
   private _lastError: string | null = null;
   private _isDisposed = false;
 
@@ -230,6 +231,9 @@ export class ServerTransport implements vscode.Disposable {
 
   private readonly _onDidServerStop = new vscode.EventEmitter<void>();
   public readonly onDidServerStop = this._onDidServerStop.event;
+
+  private readonly _onDidHealthFailure = new vscode.EventEmitter<string>();
+  public readonly onDidHealthFailure = this._onDidHealthFailure.event;
 
   private static readonly WATCHDOG_INTERVAL_MS = 15000;
   private static readonly HEALTH_CHECK_TIMEOUT_MS = 4000;
@@ -263,7 +267,8 @@ export class ServerTransport implements vscode.Disposable {
     this._disposables.push(
       this._onDidChangeState,
       this._onDidServerStart,
-      this._onDidServerStop
+      this._onDidServerStop,
+      this._onDidHealthFailure
     );
 
     // Subscribe to underlying process manager events
@@ -287,12 +292,22 @@ export class ServerTransport implements vscode.Disposable {
       }),
       this.processManager.onDidUnexpectedExit(({ code, signal }) => {
         if (this._isDisposed) return;
+        if (this._managedBySupervisor) {
+          this.stopWatchdog();
+          this.clearReconnectTimer();
+          this.setState('reconnecting', `Server process exited (code ${code ?? 'unknown'})`);
+          return;
+        }
         this.outputChannel.appendLine(
           `[Transport] Detected unexpected server exit (code: ${code}, signal: ${signal}). Initiating recovery...`
         );
         this.handleUnexpectedDisconnect(`Server process exited unexpectedly (code ${code})`);
       })
     );
+  }
+
+  public setManagedBySupervisor(managed: boolean): void {
+    this._managedBySupervisor = managed;
   }
 
   public getProcessManager(): ProcessManager {
@@ -560,10 +575,17 @@ export class ServerTransport implements vscode.Disposable {
         const msg = err?.message || String(err);
         this.stopWatchdog();
         this.clearReconnectTimer();
-        if (err?.isFatal || this._reconnectAttempt >= 1) {
+        if (err?.isFatal) {
           this._circuitOpen = true;
+          this.setState('error', msg);
+        } else if (this._managedBySupervisor) {
+          this.setState('reconnecting', msg);
+        } else {
+          if (this._restartTimestamps.length >= ServerTransport.CIRCUIT_BREAKER_MAX_RESTARTS) {
+            this._circuitOpen = true;
+          }
+          this.setState('error', msg);
         }
-        this.setState('error', msg);
         throw err;
       } finally {
         this._connectPromise = null;
@@ -714,6 +736,12 @@ export class ServerTransport implements vscode.Disposable {
     // Ensure any zombie process is cleaned up before respawning
     if (this.processManager.getServerInfo()) {
       this.processManager.stopServer();
+    }
+
+    if (this._managedBySupervisor) {
+      this.setState('reconnecting', reason);
+      this._onDidHealthFailure.fire(reason);
+      return;
     }
 
     const root = this.getWorkspaceRoot();

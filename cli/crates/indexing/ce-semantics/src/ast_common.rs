@@ -361,6 +361,65 @@ pub fn classify_call_literal_role_full(
     if is_numeric { "Numeric" } else { "Business" }
 }
 
+/// Returns `true` when `callee` is a generic verb (`get`, `post`, `delete`, `create`, `open`, etc.)
+/// that should only be treated as an HTTP client sink when qualified by an HTTP-like receiver
+/// (e.g. `httpClient.get`, `axios.post`, `router.delete`), avoiding false positives on `map.get` / `fs.open`.
+pub fn is_unqualified_ambiguous_http_call(callee: &str) -> bool {
+    let short = callee.rsplit('.').next().unwrap_or(callee).trim();
+    let short_low = short.to_ascii_lowercase();
+    let ambiguous = matches!(
+        short_low.as_str(),
+        "get"
+            | "post"
+            | "put"
+            | "delete"
+            | "patch"
+            | "head"
+            | "options"
+            | "request"
+            | "send"
+            | "create"
+            | "open"
+            | "call"
+    );
+    if !ambiguous {
+        return false;
+    }
+    let Some((recv, _)) = callee.rsplit_once('.') else {
+        return true;
+    };
+    let r = recv.to_ascii_lowercase();
+    ![
+        "http",
+        "client",
+        "axios",
+        "fetch",
+        "api",
+        "router",
+        "route",
+        "app",
+        "server",
+        "web",
+        "rest",
+        "net",
+        "url",
+        "guzzle",
+        "faraday",
+        "got",
+        "ky",
+        "undici",
+        "superagent",
+        "reqwest",
+        "surf",
+        "hyper",
+        "curl",
+        "endpoint",
+        "controller",
+    ]
+    .iter()
+    .any(|kw| r.contains(kw))
+}
+
 /// Ports C# `PlatformParameterCatalog.ResolveParameterNature` + `ClassifyByName` for `CallLiteral.nature`.
 pub fn classify_call_literal_nature(callee: &str, arg_index: usize, value: &str) -> &'static str {
     let short = callee.rsplit('.').next().unwrap_or(callee);

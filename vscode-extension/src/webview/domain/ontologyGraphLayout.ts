@@ -8,10 +8,12 @@ import {
   getWorkspaceNodeCount,
   getWorkspaceTripleCount,
 } from './ontologyModel';
+import { getEntityIconSpec, NodeShape } from './iconRegistry';
 
 export interface OntologyGraphNodeStyle {
   fill: string;
   glyph: string;
+  shape: NodeShape;
   cluster: number;
 }
 
@@ -24,6 +26,7 @@ export interface OntologyGraphNode {
   radius: number;
   fill: string;
   glyph: string;
+  shape: NodeShape;
   cluster: number;
   badgeText: string;
   rawCount: number;
@@ -62,62 +65,62 @@ export interface OntologyGraphEdge {
   workspaceCount: number;
 }
 
-const COLOR_LOGICAL = '#db2777';
-const COLOR_MODULE = '#6d28d9';
-const COLOR_WORKLOAD = '#7c3aed';
-const COLOR_CONTRACT = '#d97706';
-const COLOR_DATA = '#16a34a';
-const COLOR_CLOUD = '#0891b2';
-const COLOR_SYNTAX = '#dc2626';
-const COLOR_SLICING = '#4f46e5';
-const COLOR_PROJECT = '#2563eb';
-const COLOR_PHYSICAL = '#475569';
-
 const NODE_RADIUS = 25;
 const WORLD_WIDTH = 1380;
 const WORLD_HEIGHT = 880;
 
-const NODE_STYLE_MAP: Record<string, OntologyGraphNodeStyle> = {
-  Domain: { fill: COLOR_LOGICAL, glyph: 'globe', cluster: 8 },
-  BoundedContext: { fill: COLOR_LOGICAL, glyph: 'layers', cluster: 8 },
+const NODE_CLUSTER_MAP: Record<string, number> = {
+  Domain: 8,
+  BoundedContext: 8,
+  Group: 8,
 
-  Module: { fill: COLOR_MODULE, glyph: 'package', cluster: 0 },
-  Workload: { fill: COLOR_WORKLOAD, glyph: 'layers', cluster: 0 },
-  App: { fill: COLOR_WORKLOAD, glyph: 'browser', cluster: 0 },
-  Service: { fill: COLOR_WORKLOAD, glyph: 'server', cluster: 0 },
-  Worker: { fill: COLOR_WORKLOAD, glyph: 'gear', cluster: 0 },
-  CliTool: { fill: COLOR_WORKLOAD, glyph: 'terminal', cluster: 0 },
-  Library: { fill: COLOR_MODULE, glyph: 'library', cluster: 0 },
-  TestSuite: { fill: COLOR_MODULE, glyph: 'beaker', cluster: 0 },
+  Module: 0,
+  Workload: 0,
+  App: 0,
+  Service: 0,
+  Worker: 0,
+  CliTool: 0,
+  Library: 0,
+  TestSuite: 0,
+  Job: 0,
+  Policy: 0,
 
-  Endpoint: { fill: COLOR_CONTRACT, glyph: 'endpoint', cluster: 1 },
-  Topic: { fill: COLOR_CONTRACT, glyph: 'topic', cluster: 1 },
+  Endpoint: 1,
+  Topic: 1,
+  Message: 1,
 
-  Database: { fill: COLOR_DATA, glyph: 'database', cluster: 2 },
-  DbSchema: { fill: COLOR_DATA, glyph: 'schema', cluster: 2 },
-  Table: { fill: COLOR_DATA, glyph: 'table', cluster: 2 },
-  Query: { fill: COLOR_DATA, glyph: 'query', cluster: 2 },
-  Procedure: { fill: COLOR_DATA, glyph: 'procedure', cluster: 2 },
+  Database: 2,
+  DbSchema: 2,
+  Table: 2,
+  Query: 2,
+  Procedure: 2,
+  Cache: 2,
+  Transaction: 2,
+  DataSet: 2,
 
-  ExternalService: { fill: COLOR_CLOUD, glyph: 'cloud', cluster: 3 },
-  Cloud: { fill: COLOR_CLOUD, glyph: 'cloudUp', cluster: 3 },
+  ExternalService: 3,
+  Cloud: 3,
+  CloudResource: 3,
 
-  Type: { fill: COLOR_SYNTAX, glyph: 'type', cluster: 4 },
-  Function: { fill: COLOR_SYNTAX, glyph: 'function', cluster: 4 },
-  Member: { fill: COLOR_SYNTAX, glyph: 'member', cluster: 4 },
-  Scope: { fill: COLOR_SYNTAX, glyph: 'catch', cluster: 4 },
+  Type: 4,
+  Interface: 4,
+  Enum: 4,
+  Struct: 4,
+  Function: 4,
+  Member: 4,
+  Scope: 4,
 
-  Parameter: { fill: COLOR_SLICING, glyph: 'param', cluster: 5 },
-  CallArgument: { fill: COLOR_SLICING, glyph: 'arg', cluster: 5 },
-  CallLiteral: { fill: COLOR_SLICING, glyph: 'literal', cluster: 5 },
+  Parameter: 5,
+  CallArgument: 5,
+  CallLiteral: 5,
 
-  Project: { fill: COLOR_PROJECT, glyph: 'project', cluster: 6 },
-  EntryPoint: { fill: COLOR_PROJECT, glyph: 'zap', cluster: 6 },
-  Package: { fill: COLOR_PROJECT, glyph: 'package', cluster: 6 },
+  Project: 6,
+  EntryPoint: 6,
+  Package: 6,
 
-  File: { fill: COLOR_PHYSICAL, glyph: 'file', cluster: 7 },
-  Folder: { fill: COLOR_PHYSICAL, glyph: 'folder', cluster: 7 },
-  GitSettings: { fill: COLOR_PHYSICAL, glyph: 'git', cluster: 7 },
+  File: 7,
+  Folder: 7,
+  GitSettings: 7,
 };
 
 const CLUSTER_ANCHORS: ReadonlyArray<{ x: number; y: number; rx: number; ry: number }> = [
@@ -159,13 +162,16 @@ export function formatCompactCount(count: number): string {
 }
 
 export function getOntologyNodeStyle(kind: string, layerId: number): OntologyGraphNodeStyle {
-  const mapped = NODE_STYLE_MAP[kind];
-  if (mapped) return mapped;
-  if (layerId === 5) return { fill: COLOR_LOGICAL, glyph: 'globe', cluster: 8 };
-  if (layerId === 4) return { fill: COLOR_WORKLOAD, glyph: 'server', cluster: 0 };
-  if (layerId === 3) return { fill: COLOR_SYNTAX, glyph: 'function', cluster: 4 };
-  if (layerId === 2) return { fill: COLOR_PROJECT, glyph: 'project', cluster: 6 };
-  return { fill: COLOR_PHYSICAL, glyph: 'file', cluster: 7 };
+  const spec = getEntityIconSpec(kind);
+  const defaultCluster =
+    layerId === 5 ? 8 : layerId === 4 ? 0 : layerId === 3 ? 4 : layerId === 2 ? 6 : 7;
+  const cluster = NODE_CLUSTER_MAP[kind] ?? NODE_CLUSTER_MAP[spec.kind] ?? defaultCluster;
+  return {
+    fill: spec.bgColor,
+    glyph: spec.kind,
+    shape: spec.shape,
+    cluster,
+  };
 }
 
 export function buildOntologyGraphEdges(
@@ -602,6 +608,7 @@ function projectGraphNodes(
       radius: NODE_RADIUS,
       fill: b.style.fill,
       glyph: b.style.glyph,
+      shape: b.style.shape,
       cluster: b.style.cluster,
       badgeText: formatCompactCount(rawCount),
       rawCount,

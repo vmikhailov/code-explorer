@@ -22,6 +22,7 @@ import {
   normalizeAngle,
   optimizeSlotAssignment,
 } from './concentricLayout';
+import { bucketNodesByDynamicOrbit } from './topologicalOrbits';
 
 export const SECTOR_PALETTE = [
   '#38bdf8', // Sky Blue
@@ -86,25 +87,14 @@ export function computeConcentricSectorsLayout(
     };
   }
 
-  // 1. Group nodes by echelon tier
-  const orbitBuckets: Record<number, string[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
+  // 1. Group nodes by dynamic echelon tier (0..9)
+  const { orbitBuckets: orbitBucketMap, effectiveOrder } = bucketNodesByDynamicOrbit(
+    visibleNodes,
+    customOrbitOrder
+  );
   const nodeMap = new Map<string, ConcentricNodeInput>();
-
   for (const node of visibleNodes) {
-    const ech = Math.max(0, Math.min(6, node.echelonTier));
-    orbitBuckets[ech].push(node.id);
     nodeMap.set(node.id, node);
-  }
-
-  const populatedTiers = [0, 1, 2, 3, 4, 5, 6].filter((idx) => orbitBuckets[idx].length > 0);
-  const outerTiers = populatedTiers.filter((t) => t === 4 || t === 5 || t === 6);
-  const innerPopulated = populatedTiers.filter((t) => t !== 4 && t !== 5 && t !== 6);
-  let effectiveOrder = [...innerPopulated, ...outerTiers];
-  if (customOrbitOrder && customOrbitOrder.length > 0) {
-    const validCustom = customOrbitOrder.filter((t) => populatedTiers.includes(t));
-    const missingInner = innerPopulated.filter((t) => !validCustom.includes(t));
-    const missingOuter = outerTiers.filter((t) => !validCustom.includes(t));
-    effectiveOrder = [...validCustom, ...missingInner, ...missingOuter];
   }
 
   // 2. Classify each node into its Business Domain
@@ -526,7 +516,7 @@ export function computeConcentricSectorsLayout(
       label: `${shortLabel}: ${title}`,
       shortLabel,
       title,
-      nodeIds: orbitBuckets[tierIdx],
+      nodeIds: orbitBucketMap.get(tierIdx) ?? [],
       radius: r,
     };
   });

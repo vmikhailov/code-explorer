@@ -276,7 +276,7 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
         }
     }
 
-    for key in ["version", "type", "main", "module", "types", "typings"] {
+    for key in ["version", "type", "main", "module", "types", "typings", "publisher"] {
         if let Some(v) = obj
             .get(key)
             .and_then(|v| v.as_str())
@@ -302,6 +302,16 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
                 ));
             }
         }
+    }
+
+    if obj
+        .get("engines")
+        .and_then(|e| e.as_object())
+        .is_some_and(|e| e.contains_key("vscode"))
+    {
+        let k = arena.intern_str("is_vscode_extension");
+        let v = arena.intern_str("true");
+        props.push(arena.alloc(doc_span, NodePayload::BuildProperty { key: k, value: v }));
     }
 
     if let Some(bin_val) = obj.get("bin") {

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { SelectedNodeDetail, SelectedEdgeDetail, ConnectionDetailItem } from '../domain/types';
 import {
   InspectorSchema,
@@ -20,6 +20,8 @@ import {
   ExternalLinkIcon,
   SettingsIcon,
   XIcon,
+  CopyIcon,
+  CheckIcon,
 } from './Icons';
 import { EntityNodeBadge, EntityCodeBadge } from '../domain/entityBadges';
 
@@ -83,6 +85,55 @@ export function DeclarativeInspector<
   const [showTierReason, setShowTierReason] = useState(true);
   const [showKpiMetrics, setShowKpiMetrics] = useState(true);
   const [showCodeEvidence, setShowCodeEvidence] = useState(true);
+  const [copiedTitle, setCopiedTitle] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopiedTitle(false);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [selectedNode?.id]);
+
+  const handleCopyName = (name: string) => {
+    const markCopied = () => {
+      setCopiedTitle(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedTitle(false), 1500);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(name).then(markCopied).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = name;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          markCopied();
+        } catch {
+          // ignore clipboard errors
+        }
+      });
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = name;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        markCopied();
+      } catch {
+        // ignore clipboard errors
+      }
+    }
+  };
 
   const toggleSection = (key: string) => {
     setCollapsedSections((prev) => ({
@@ -850,7 +901,7 @@ export function DeclarativeInspector<
           title={headerModel.title}
           badge={
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <EntityNodeBadge kind={headerModel.kind} size={20} />
+              <EntityNodeBadge kind={headerModel.kind} size={20} isGroup={Boolean(selectedNode.isGroup)} />
               <EntityCodeBadge kind={headerModel.kind} />
               {headerModel.secondaryRoles.map((r: string) => (
                 <span
@@ -915,6 +966,19 @@ export function DeclarativeInspector<
                   <span>Ungroup</span>
                 </button>
               )}
+              <button
+                type="button"
+                className="floating-dock-btn action-btn copy-name-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleCopyName(headerModel.title);
+                }}
+                title={copiedTitle ? `Copied "${headerModel.title}"` : `Copy "${headerModel.title}" to clipboard`}
+                aria-label={`Copy ${headerModel.title}`}
+                style={copiedTitle ? { color: '#34d399' } : undefined}
+              >
+                {copiedTitle ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+              </button>
               {onHideNode && (
                 <button
                   type="button"
@@ -1002,7 +1066,7 @@ export function DeclarativeInspector<
           collapsedTitle={headerModel.title}
           collapsedBadge={
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <EntityNodeBadge kind={headerModel.kind} size={18} />
+              <EntityNodeBadge kind={headerModel.kind} size={18} isGroup={Boolean(selectedNode.isGroup)} />
               <EntityCodeBadge kind={headerModel.kind} />
               {headerModel.secondaryRoles.map((r: string) => (
                 <span

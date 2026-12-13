@@ -6,7 +6,11 @@
 //! while remaining strictly language-agnostic.
 
 use ce_ontology::{MemberKind, NodeData, NodeKind, TargetRefKind};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// Upper bound (in bytes) for any folded constant/template/concat value.
+/// Guards against exponential "billion laughs" DAG expansion in template strings.
+const MAX_FOLDED_LEN: usize = 4096;
 
 use crate::graph::NodeIdx;
 use crate::ids::{self, normalize_route};
@@ -23,6 +27,25 @@ impl GraphPass for ConstantsPass {
         let mut stats = PassStats::default();
         let lookup = ConstLookup::build(ctx);
         if lookup.is_empty() {
+            for idx in ctx.graph.collect_kind(NodeKind::Topic) {
+                let (raw_ch, target_kind) = match ctx.graph.data(idx) {
+                    NodeData::Topic(tp) => (
+                        tp.channel
+                            .as_deref()
+                            .unwrap_or(&ctx.graph.node(idx).name)
+                            .trim()
+                            .to_owned(),
+                        tp.target_kind,
+                    ),
+                    _ => continue,
+                };
+                if (target_kind == TargetRefKind::SymbolExpr
+                    || is_unresolved_template_topic(&raw_ch))
+                    && ctx.graph.tombstone_node(idx)
+                {
+                    stats.nodes_pruned += 1;
+                }
+            }
             return stats;
         }
 
@@ -31,12 +54,10 @@ impl GraphPass for ConstantsPass {
         for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
             let owner_file = ctx.graph.owner_file(cs.caller);
             let folded = match cs.resolved_value.as_deref() {
-                None => lookup.fold_expr(owner_file, &cs.raw_expr),
-                Some(existing) if existing.contains('{') => {
-                    lookup
-                        .fold_template(owner_file, existing, true, true)
-                        .filter(|v| v != existing)
-                }
+                None => lookup.fold_expr_opts(owner_file, &cs.raw_expr, true),
+                Some(existing) if existing.contains('{') => lookup
+                    .fold_template_opts(owner_file, existing, true, true, true)
+                    .filter(|v| v != existing),
                 Some(_) => None,
             };
             if let Some(val) = folded {
@@ -59,15 +80,15 @@ impl GraphPass for ConstantsPass {
                 NodeData::ExternalService(es) => match es.target_kind {
                     TargetRefKind::Concrete | TargetRefKind::RelativeRoute => None,
                     TargetRefKind::SymbolExpr => lookup
-                        .resolve_ident(owner_file, es.target.trim(), true)
+                        .resolve_ident_opts(owner_file, es.target.trim(), true, true)
                         .filter(|v| is_plausible_folded_target(v, es.target.trim())),
                     TargetRefKind::TemplateExpr => {
                         let t = es.target.trim();
                         lookup
-                            .fold_expr(owner_file, t)
+                            .fold_expr_opts(owner_file, t, true)
                             .or_else(|| {
                                 t.contains('{')
-                                    .then(|| lookup.fold_template(owner_file, t, false, false))
+                                    .then(|| lookup.fold_template_opts(owner_file, t, false, false, true))
                                     .flatten()
                             })
                             .filter(|v| is_plausible_folded_target(v, t))
@@ -76,7 +97,7 @@ impl GraphPass for ConstantsPass {
                 _ => None,
             };
             if let Some(val) = folded {
-                let host = extract_host(&val);
+                let host = extract_host(&val).or_else(|| extract_slug_prefix(&val));
                 let new_kind = if val.starts_with('/') {
                     TargetRefKind::RelativeRoute
                 } else {
@@ -172,7 +193,7 @@ impl GraphPass for ConstantsPass {
                 TargetRefKind::Concrete => {
                     if raw_ch.starts_with('{') && raw_ch.ends_with('}') {
                         lookup
-                            .fold_template(owner_file, &raw_ch, true, true)
+                            .fold_template_opts(owner_file, &raw_ch, true, true, true)
                             .filter(|v| is_plausible_folded_target(v, &raw_ch))
                     } else {
                         continue;
@@ -180,23 +201,25 @@ impl GraphPass for ConstantsPass {
                 }
                 TargetRefKind::SymbolExpr => {
                     let val = if raw_ch.contains('{') {
-                        lookup.fold_template(owner_file, &raw_ch, true, true)
+                        lookup.fold_template_opts(owner_file, &raw_ch, true, true, true)
                     } else {
-                        lookup.resolve_ident(owner_file, &raw_ch, true).or_else(|| {
-                            let tail = raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
-                            let snake = camel_to_upper_snake(tail);
-                            (snake != tail)
-                                .then(|| lookup.resolve_ident(owner_file, &snake, true))
-                                .flatten()
-                        })
+                        lookup
+                            .resolve_ident_opts(owner_file, &raw_ch, true, true)
+                            .or_else(|| {
+                                let tail = raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
+                                let snake = camel_to_upper_snake(tail);
+                                (snake != tail)
+                                    .then(|| lookup.resolve_ident_opts(owner_file, &snake, true, true))
+                                    .flatten()
+                            })
                     };
                     val.filter(|v| is_plausible_folded_target(v, &raw_ch))
                 }
                 TargetRefKind::TemplateExpr => {
                     let val = if raw_ch.contains('{') {
-                        lookup.fold_template(owner_file, &raw_ch, true, true)
+                        lookup.fold_template_opts(owner_file, &raw_ch, true, true, true)
                     } else if raw_ch.contains('+') {
-                        lookup.fold_concat(owner_file, &raw_ch)
+                        lookup.fold_concat_opts(owner_file, &raw_ch, true)
                     } else {
                         None
                     };
@@ -217,8 +240,11 @@ impl GraphPass for ConstantsPass {
                     stats.nodes_pruned += 1;
                 }
                 stats.refs_resolved += 1;
-            } else if target_kind == TargetRefKind::SymbolExpr && ctx.graph.tombstone_node(idx) {
-                // Prune unresolved symbolic topic placeholders (e.g. generic helper parameters).
+            } else if (target_kind == TargetRefKind::SymbolExpr
+                || is_unresolved_template_topic(&raw_ch))
+                && ctx.graph.tombstone_node(idx)
+            {
+                // Prune unresolved symbolic or template topic placeholders (e.g. `{this.options.queue}`).
                 stats.nodes_pruned += 1;
             }
         }
@@ -267,11 +293,23 @@ impl GraphPass for ConstantsPass {
     }
 }
 
+struct ScopedSlot {
+    value: Option<String>,
+    dir: String,
+    fname: String,
+}
+
 struct ConstLookup {
     local: FxHashMap<(NodeIdx, String), String>,
+    non_literal_locals: rustc_hash::FxHashSet<(NodeIdx, String)>,
     file_dirs: FxHashMap<NodeIdx, String>,
+    file_names: FxHashMap<NodeIdx, String>,
+    file_projs: FxHashMap<NodeIdx, NodeIdx>,
     dir_local: FxHashMap<(String, String), Option<String>>,
+    proj_local: FxHashMap<(NodeIdx, String), Option<String>>,
     global: FxHashMap<String, Option<String>>,
+    call_local: FxHashMap<(NodeIdx, String), String>,
+    call_proj: FxHashMap<(NodeIdx, String), Option<String>>,
     config_full: FxHashMap<String, String>,
     config_tail: FxHashMap<String, Option<String>>,
 }
@@ -280,12 +318,15 @@ impl ConstLookup {
     fn is_empty(&self) -> bool {
         self.local.is_empty()
             && self.dir_local.is_empty()
+            && self.proj_local.is_empty()
             && self.global.is_empty()
+            && self.call_local.is_empty()
+            && self.call_proj.is_empty()
             && self.config_full.is_empty()
     }
 
     fn record_global(global: &mut FxHashMap<String, Option<String>>, key: &str, val: &str) {
-        if key.is_empty() {
+        if key.is_empty() || val.trim().is_empty() {
             return;
         }
         match global.get_mut(key) {
@@ -296,6 +337,49 @@ impl ConstLookup {
                 *slot = None;
             }
             _ => {}
+        }
+    }
+
+    fn record_scoped_slot<K: Eq + std::hash::Hash>(
+        map: &mut FxHashMap<K, ScopedSlot>,
+        key: K,
+        val: &str,
+        dir: &str,
+        fname: &str,
+    ) {
+        if val.trim().is_empty() {
+            return;
+        }
+        match map.get_mut(&key) {
+            None => {
+                map.insert(
+                    key,
+                    ScopedSlot {
+                        value: Some(val.to_owned()),
+                        dir: dir.to_owned(),
+                        fname: fname.to_owned(),
+                    },
+                );
+            }
+            Some(slot) => {
+                let Some(existing) = slot.value.as_deref() else {
+                    return;
+                };
+                if existing == val {
+                    return;
+                }
+                if is_sibling_variant_file(&slot.dir, &slot.fname, dir, fname)
+                    && is_url_or_route_value(existing)
+                    && is_url_or_route_value(val)
+                {
+                    if prefer_variant_candidate(val, fname, existing, &slot.fname) {
+                        slot.value = Some(val.to_owned());
+                        slot.fname = fname.to_owned();
+                    }
+                } else {
+                    slot.value = None;
+                }
+            }
         }
     }
 
@@ -324,12 +408,59 @@ impl ConstLookup {
 
     fn build(ctx: &PassContext<'_>) -> Self {
         let mut local: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut non_literal_locals: rustc_hash::FxHashSet<(NodeIdx, String)> =
+            rustc_hash::FxHashSet::default();
         let mut global: FxHashMap<String, Option<String>> = FxHashMap::default();
+        let mut call_local: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+        let mut call_proj_slots: FxHashMap<(NodeIdx, String), ScopedSlot> = FxHashMap::default();
+
+        let mut file_dirs: FxHashMap<NodeIdx, String> = FxHashMap::default();
+        let mut file_names: FxHashMap<NodeIdx, String> = FxHashMap::default();
+        let mut file_projs: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+        for fidx in ctx.graph.collect_kind(NodeKind::File) {
+            if let Some(pidx) = ctx.graph.owner_project(fidx) {
+                file_projs.insert(fidx, pidx);
+            }
+            if let Some(p) = ctx
+                .graph
+                .node(fidx)
+                .path
+                .as_deref()
+                .or(ctx.graph.node(fidx).file_path.as_deref())
+            {
+                let norm = p.replace('\\', "/");
+                let (dir, fname) = norm
+                    .rsplit_once('/')
+                    .map(|(d, f)| (d.to_ascii_lowercase(), f.to_ascii_lowercase()))
+                    .unwrap_or_else(|| (String::new(), norm.to_ascii_lowercase()));
+                file_dirs.insert(fidx, dir);
+                file_names.insert(fidx, fname);
+            }
+        }
 
         for (&fidx, entries) in &ctx.scratch.const_tables {
             let file_is_test = matches!(ctx.graph.data(fidx), NodeData::File(fp) if fp.is_test);
+            let f_dir = file_dirs.get(&fidx).map(String::as_str).unwrap_or("");
+            let f_name = file_names.get(&fidx).map(String::as_str).unwrap_or("");
+            let f_proj = file_projs.get(&fidx).copied();
             for e in entries {
                 let tv = e.value.trim();
+                if tv.is_empty() {
+                    continue;
+                }
+                if e.is_call_derived {
+                    call_local.entry((fidx, e.name.clone())).or_insert_with(|| tv.to_owned());
+                    if e.is_exported && !file_is_test && let Some(pidx) = f_proj {
+                        Self::record_scoped_slot(
+                            &mut call_proj_slots,
+                            (pidx, e.name.clone()),
+                            tv,
+                            f_dir,
+                            f_name,
+                        );
+                    }
+                    continue;
+                }
                 let export_global = e.is_exported && !file_is_test;
                 if ingest_destructured_binding(&mut local, fidx, &e.name, tv) {
                     continue;
@@ -391,10 +522,17 @@ impl ConstLookup {
                     || is_value_expr
                     || extract_config_key_arg(trimmed).is_some()
                 {
+                    let is_lit = unquoted.is_some()
+                        || trimmed.starts_with('/')
+                        || trimmed.contains("://");
                     let val = unquoted.unwrap_or_else(|| trimmed.to_owned());
-                    local
-                        .entry((fidx, vb.var_name.clone()))
-                        .or_insert(val);
+                    let k = (fidx, vb.var_name.clone());
+                    if !local.contains_key(&k) {
+                        local.insert(k.clone(), val);
+                        if !is_lit {
+                            non_literal_locals.insert(k);
+                        }
+                    }
                 }
             }
         }
@@ -459,29 +597,47 @@ impl ConstLookup {
             {
                 continue;
             }
+            let is_literal_val = unquoted.is_some()
+                || trimmed_init.starts_with('/')
+                || trimmed_init.contains("://");
             let val = unquoted.unwrap_or_else(|| trimmed_init.to_owned());
             if val.is_empty() {
                 continue;
             }
+            let effective_export = export_global && is_literal_val;
             if let Some(ref tname) = type_name {
                 let qual = format!("{tname}.{m_name}");
+                let qual_existed = owner_file.is_some_and(|f| local.contains_key(&(f, qual.clone())));
+                let name_existed = owner_file.is_some_and(|f| local.contains_key(&(f, m_name.clone())));
                 Self::record_with_dot_suffixes(
                     &mut local,
                     &mut global,
                     owner_file,
                     &qual,
                     &val,
-                    export_global,
+                    effective_export,
                 );
+                if !is_literal_val && let Some(f) = owner_file {
+                    if !qual_existed {
+                        non_literal_locals.insert((f, qual));
+                    }
+                    if !name_existed {
+                        non_literal_locals.insert((f, m_name));
+                    }
+                }
             } else {
+                let name_existed = owner_file.is_some_and(|f| local.contains_key(&(f, m_name.clone())));
                 Self::record_with_dot_suffixes(
                     &mut local,
                     &mut global,
                     owner_file,
                     &m_name,
                     &val,
-                    export_global,
+                    effective_export,
                 );
+                if !is_literal_val && !name_existed && let Some(f) = owner_file {
+                    non_literal_locals.insert((f, m_name));
+                }
             }
         }
 
@@ -538,35 +694,35 @@ impl ConstLookup {
             }
         }
 
-        let mut file_dirs: FxHashMap<NodeIdx, String> = FxHashMap::default();
-        for fidx in ctx.graph.collect_kind(NodeKind::File) {
-            if let Some(p) = ctx
-                .graph
-                .node(fidx)
-                .path
-                .as_deref()
-                .or(ctx.graph.node(fidx).file_path.as_deref())
-            {
-                let dir = p
-                    .replace('\\', "/")
-                    .rsplit_once('/')
-                    .map(|(d, _)| d.to_ascii_lowercase())
-                    .unwrap_or_default();
-                file_dirs.insert(fidx, dir);
-            }
-        }
+        let call_proj: FxHashMap<(NodeIdx, String), Option<String>> = call_proj_slots
+            .into_iter()
+            .map(|(k, slot)| (k, slot.value))
+            .collect();
 
         let mut lookup = Self {
             local,
+            non_literal_locals,
             file_dirs,
+            file_names,
+            file_projs,
             dir_local: FxHashMap::default(),
+            proj_local: FxHashMap::default(),
             global,
+            call_local,
+            call_proj,
             config_full,
             config_tail,
         };
 
         // Multi-hop fixed-point folding across local constants, same-directory package constants,
-        // exported constants, and config keys.
+        // same-project constants, exported constants, and config keys.
+        let test_files: rustc_hash::FxHashSet<NodeIdx> = ctx
+            .graph
+            .collect_kind(NodeKind::File)
+            .into_iter()
+            .filter(|&f| matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test))
+            .collect();
+
         for _ in 0..6 {
             let mut changed = false;
 
@@ -581,28 +737,54 @@ impl ConstLookup {
                 })
                 .collect();
             for (k, v) in local_updates {
+                lookup.non_literal_locals.remove(&k);
                 lookup.local.insert(k, v);
                 changed = true;
             }
 
-            let mut next_dir_local: FxHashMap<(String, String), Option<String>> =
-                FxHashMap::default();
-            for ((fidx, name), val) in &lookup.local {
-                if let Some(dir) = lookup.file_dirs.get(fidx) {
-                    let key = (dir.clone(), name.clone());
-                    match next_dir_local.get_mut(&key) {
-                        None => {
-                            next_dir_local.insert(key, Some(val.clone()));
-                        }
-                        Some(slot) if slot.as_deref() != Some(val.as_str()) => {
-                            *slot = None;
-                        }
-                        _ => {}
-                    }
+            let mut dir_slots: FxHashMap<(String, String), ScopedSlot> = FxHashMap::default();
+            let mut proj_slots: FxHashMap<(NodeIdx, String), ScopedSlot> = FxHashMap::default();
+            let mut local_entries: Vec<(&(NodeIdx, String), &String)> = lookup.local.iter().collect();
+            local_entries.sort_by(|((fa, ka), _), ((fb, kb), _)| fa.0.cmp(&fb.0).then_with(|| ka.cmp(kb)));
+            for ((fidx, name), val) in local_entries {
+                if lookup.non_literal_locals.contains(&(*fidx, name.clone())) {
+                    continue;
+                }
+                let dir = lookup.file_dirs.get(fidx).map(String::as_str).unwrap_or("");
+                let fname = lookup.file_names.get(fidx).map(String::as_str).unwrap_or("");
+                if !dir.is_empty() {
+                    Self::record_scoped_slot(
+                        &mut dir_slots,
+                        (dir.to_owned(), name.clone()),
+                        val,
+                        dir,
+                        fname,
+                    );
+                }
+                if !test_files.contains(fidx) && let Some(&pidx) = lookup.file_projs.get(fidx) {
+                    Self::record_scoped_slot(
+                        &mut proj_slots,
+                        (pidx, name.clone()),
+                        val,
+                        dir,
+                        fname,
+                    );
                 }
             }
+            let next_dir_local: FxHashMap<(String, String), Option<String>> = dir_slots
+                .into_iter()
+                .map(|(k, slot)| (k, slot.value))
+                .collect();
             if next_dir_local != lookup.dir_local {
                 lookup.dir_local = next_dir_local;
+                changed = true;
+            }
+            let next_proj_local: FxHashMap<(NodeIdx, String), Option<String>> = proj_slots
+                .into_iter()
+                .map(|(k, slot)| (k, slot.value))
+                .collect();
+            if next_proj_local != lookup.proj_local {
+                lookup.proj_local = next_proj_local;
                 changed = true;
             }
 
@@ -627,7 +809,7 @@ impl ConstLookup {
                 .iter()
                 .filter_map(|(k, v)| {
                     v.contains('{')
-                        .then(|| lookup.fold_template(None, v, true, true))
+                        .then(|| lookup.fold_template_guarded(None, v, true, true, false, Some(k)))
                         .flatten()
                         .filter(|nv| nv != v)
                         .map(|nv| (k.clone(), nv))
@@ -648,25 +830,29 @@ impl ConstLookup {
 
     fn fold_chained_value(&self, owner_file: Option<NodeIdx>, key: &str, val: &str) -> Option<String> {
         let trimmed = val.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.len() > MAX_FOLDED_LEN {
             return None;
         }
         if trimmed.contains('+')
-            && let Some(c) = self.fold_concat(owner_file, trimmed)
+            && let Some(c) = self.fold_concat_guarded(owner_file, trimmed, false, Some(key))
         {
             return Some(c);
         }
         if trimmed.contains('{')
-            && let Some(t) = self.fold_template(owner_file, trimmed, true, true)
+            && let Some(t) =
+                self.fold_template_guarded(owner_file, trimmed, true, true, false, Some(key))
         {
             return Some(t);
         }
         if is_ident_expr(trimmed) && trimmed != key {
-            return self.resolve_ident(owner_file, trimmed, true).or_else(|| {
-                let leaf = key.rsplit(['.', ':']).next().unwrap_or(key).trim();
-                let nested = format!("{trimmed}.{leaf}");
-                self.resolve_ident(owner_file, &nested, true)
-            });
+            return self
+                .resolve_ident(owner_file, trimmed, true)
+                .or_else(|| {
+                    let leaf = key.rsplit(['.', ':']).next().unwrap_or(key).trim();
+                    let nested = format!("{trimmed}.{leaf}");
+                    self.resolve_ident(owner_file, &nested, true)
+                })
+                .filter(|v| v.len() <= MAX_FOLDED_LEN);
         }
         None
     }
@@ -694,12 +880,17 @@ impl ConstLookup {
                 out_segs.push(seg.to_owned());
                 continue;
             }
-            if is_ident_expr(seg)
+            // Only substitute segments that syntactically denote constant identifiers
+            // (`Routes.Users` or `API_PREFIX`) — never lowercase literal REST path words
+            // like `api`, `users`, or `status`.
+            let eligible = is_ident_expr(seg) && (seg.contains('.') || is_upper_snake_ident(seg));
+            if eligible
                 && let Some(resolved) = self.resolve_ident(owner_file, seg, false)
                 && is_plausible_folded_target(&resolved, seg)
                 && !is_non_constant_expr(&resolved)
-                && !resolved.contains(['*', '&', '<', '>', '[', ']', ' ', '"', '\''])
+                && !resolved.contains(['*', '&', '<', '>', '[', ']', ' ', '"', '\'', '#'])
                 && !resolved.contains("://")
+                && !looks_like_unresolved_member_expr(&resolved)
             {
                 out_segs.push(resolved.trim_matches('/').to_owned());
                 changed = true;
@@ -715,6 +906,16 @@ impl ConstLookup {
         owner_file: Option<NodeIdx>,
         raw: &str,
         allow_config: bool,
+    ) -> Option<String> {
+        self.resolve_ident_opts(owner_file, raw, allow_config, false)
+    }
+
+    fn resolve_ident_opts(
+        &self,
+        owner_file: Option<NodeIdx>,
+        raw: &str,
+        allow_config: bool,
+        allow_call_derived: bool,
     ) -> Option<String> {
         let trimmed = raw.trim().trim_start_matches('&').trim();
         if allow_config
@@ -733,17 +934,24 @@ impl ConstLookup {
             return None;
         }
         let ident = trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim();
+        let owner_dir = owner_file.and_then(|f| self.file_dirs.get(&f));
+        let owner_proj = owner_file.and_then(|f| self.file_projs.get(&f)).copied();
 
         let mut cur = trimmed;
         loop {
             if let Some(f) = owner_file
                 && let Some(v) = self.local.get(&(f, cur.to_owned()))
+                && !self.non_literal_locals.contains(&(f, cur.to_owned()))
             {
                 return Some(v.clone());
             }
-            if let Some(f) = owner_file
-                && let Some(dir) = self.file_dirs.get(&f)
+            if let Some(dir) = owner_dir
                 && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), cur.to_owned()))
+            {
+                return Some(v.clone());
+            }
+            if let Some(pidx) = owner_proj
+                && let Some(Some(v)) = self.proj_local.get(&(pidx, cur.to_owned()))
             {
                 return Some(v.clone());
             }
@@ -757,12 +965,17 @@ impl ConstLookup {
         }
         if let Some(f) = owner_file
             && let Some(v) = self.local.get(&(f, ident.to_owned()))
+            && !self.non_literal_locals.contains(&(f, ident.to_owned()))
         {
             return Some(v.clone());
         }
-        if let Some(f) = owner_file
-            && let Some(dir) = self.file_dirs.get(&f)
+        if let Some(dir) = owner_dir
             && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), ident.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        if let Some(pidx) = owner_proj
+            && let Some(Some(v)) = self.proj_local.get(&(pidx, ident.to_owned()))
         {
             return Some(v.clone());
         }
@@ -775,6 +988,35 @@ impl ConstLookup {
                 .or_else(|| self.resolve_config_key(ident))
         {
             return Some(hit);
+        }
+        if allow_call_derived {
+            let call_hit = owner_file
+                .and_then(|f| {
+                    self.call_local
+                        .get(&(f, trimmed.to_owned()))
+                        .or_else(|| self.call_local.get(&(f, ident.to_owned())))
+                        .cloned()
+                })
+                .or_else(|| {
+                    owner_proj.and_then(|pidx| {
+                        self.call_proj
+                            .get(&(pidx, trimmed.to_owned()))
+                            .and_then(|o| o.clone())
+                            .or_else(|| {
+                                self.call_proj
+                                    .get(&(pidx, ident.to_owned()))
+                                    .and_then(|o| o.clone())
+                            })
+                    })
+                });
+            if let Some(v) = call_hit {
+                if allow_config
+                    && let Some(cfg_v) = self.resolve_config_key(&v)
+                {
+                    return Some(cfg_v);
+                }
+                return Some(v);
+            }
         }
         self.resolve_heuristic_getter(trimmed)
     }
@@ -847,30 +1089,61 @@ impl ConstLookup {
         None
     }
 
-    fn fold_expr(&self, owner_file: Option<NodeIdx>, raw: &str) -> Option<String> {
+    fn fold_expr_opts(
+        &self,
+        owner_file: Option<NodeIdx>,
+        raw: &str,
+        allow_call_derived: bool,
+    ) -> Option<String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return None;
         }
-        if let Some(concat) = self.fold_concat(owner_file, trimmed) {
+        if let Some(concat) = self.fold_concat_opts(owner_file, trimmed, allow_call_derived) {
             return Some(concat);
         }
         if let Some(inner) = unquote_expr(trimmed) {
             return inner
                 .contains('{')
-                .then(|| self.fold_template(owner_file, &inner, true, true))
+                .then(|| self.fold_template_opts(owner_file, &inner, true, true, allow_call_derived))
                 .flatten();
         }
         if trimmed.contains('{') {
-            return self.fold_template(owner_file, trimmed, true, true);
+            return self.fold_template_opts(owner_file, trimmed, true, true, allow_call_derived);
         }
-        self.resolve_ident(owner_file, trimmed, true)
+        self.resolve_ident_opts(owner_file, trimmed, true, allow_call_derived)
     }
 
     fn fold_concat(&self, owner_file: Option<NodeIdx>, raw: &str) -> Option<String> {
+        self.fold_concat_opts(owner_file, raw, false)
+    }
+
+    fn fold_concat_opts(
+        &self,
+        owner_file: Option<NodeIdx>,
+        raw: &str,
+        allow_call_derived: bool,
+    ) -> Option<String> {
+        self.fold_concat_guarded(owner_file, raw, allow_call_derived, None)
+    }
+
+    fn fold_concat_guarded(
+        &self,
+        owner_file: Option<NodeIdx>,
+        raw: &str,
+        allow_call_derived: bool,
+        self_key: Option<&str>,
+    ) -> Option<String> {
+        if raw.len() > MAX_FOLDED_LEN {
+            return None;
+        }
         let parts = split_top_level_plus(raw);
         if parts.len() < 2 {
             return None;
+        }
+        let mut forbidden: FxHashSet<String> = FxHashSet::default();
+        if let Some(k) = self_key {
+            insert_key_variants(&mut forbidden, k);
         }
         let mut out = String::new();
         let mut any_const = false;
@@ -881,18 +1154,40 @@ impl ConstLookup {
             }
             if let Some(lit) = unquote_expr(p) {
                 if lit.contains('{') {
-                    if let Some(folded) = self.fold_template(owner_file, &lit, false, false) {
+                    if let Some(folded) = self.fold_template_guarded(
+                        owner_file,
+                        &lit,
+                        false,
+                        false,
+                        allow_call_derived,
+                        self_key,
+                    ) {
+                        if out.len() + folded.len() > MAX_FOLDED_LEN {
+                            return None;
+                        }
                         out.push_str(&folded);
                         any_const = true;
                     } else {
+                        if out.len() + lit.len() > MAX_FOLDED_LEN {
+                            return None;
+                        }
                         out.push_str(&lit);
                     }
                 } else {
+                    if out.len() + lit.len() > MAX_FOLDED_LEN {
+                        return None;
+                    }
                     out.push_str(&lit);
                 }
             } else {
-                let val = self.resolve_ident(owner_file, p, true)?;
+                if is_forbidden_expr(p, &forbidden) {
+                    return None;
+                }
+                let val = self.resolve_ident_opts(owner_file, p, true, allow_call_derived)?;
                 if split_top_level_plus(&val).len() >= 2 {
+                    return None;
+                }
+                if out.len() + val.len() > MAX_FOLDED_LEN {
                     return None;
                 }
                 out.push_str(&val);
@@ -909,46 +1204,101 @@ impl ConstLookup {
         require_all: bool,
         allow_bare_config: bool,
     ) -> Option<String> {
+        self.fold_template_opts(owner_file, text, require_all, allow_bare_config, false)
+    }
+
+    fn fold_template_opts(
+        &self,
+        owner_file: Option<NodeIdx>,
+        text: &str,
+        require_all: bool,
+        allow_bare_config: bool,
+        allow_call_derived: bool,
+    ) -> Option<String> {
+        self.fold_template_guarded(
+            owner_file,
+            text,
+            require_all,
+            allow_bare_config,
+            allow_call_derived,
+            None,
+        )
+    }
+
+    fn fold_template_guarded(
+        &self,
+        owner_file: Option<NodeIdx>,
+        text: &str,
+        require_all: bool,
+        allow_bare_config: bool,
+        allow_call_derived: bool,
+        self_key: Option<&str>,
+    ) -> Option<String> {
+        if text.len() > MAX_FOLDED_LEN {
+            return None;
+        }
+        let mut forbidden: FxHashSet<String> = FxHashSet::default();
+        if let Some(k) = self_key {
+            insert_key_variants(&mut forbidden, k);
+        }
         let mut cur = text.to_owned();
         let mut any = false;
         for _ in 0..3 {
             if !cur.contains('{') {
                 break;
             }
-            let Some(next) =
-                self.fold_template_once(owner_file, &cur, require_all, allow_bare_config)
-            else {
-                break;
-            };
-            if next == cur {
-                break;
+            match self.fold_template_once_guarded(
+                owner_file,
+                &cur,
+                require_all,
+                allow_bare_config,
+                allow_call_derived,
+                &forbidden,
+            ) {
+                TemplateStep::NoChange => break,
+                TemplateStep::CycleOrOverflow => return None,
+                TemplateStep::Expanded {
+                    text: next,
+                    expanded_keys,
+                } => {
+                    if next == cur {
+                        break;
+                    }
+                    forbidden.extend(expanded_keys);
+                    cur = next;
+                    any = true;
+                }
             }
-            cur = next;
-            any = true;
         }
         any.then_some(cur)
     }
 
-    fn fold_template_once(
+    fn fold_template_once_guarded(
         &self,
         owner_file: Option<NodeIdx>,
         text: &str,
         require_all: bool,
         allow_bare_config: bool,
-    ) -> Option<String> {
-        if !text.contains('{') {
-            return None;
+        allow_call_derived: bool,
+        forbidden: &FxHashSet<String>,
+    ) -> TemplateStep {
+        if !text.contains('{') || text.len() > MAX_FOLDED_LEN {
+            return TemplateStep::NoChange;
         }
         let bytes = text.as_bytes();
         let len = bytes.len();
         let mut out = String::with_capacity(len);
         let mut i = 0;
         let mut resolved_any = false;
+        let mut expanded_keys: FxHashSet<String> = FxHashSet::default();
 
         while i < len {
             let is_dollar = bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'{';
             let is_brace = bytes[i] == b'{';
             if is_brace && i + 1 < len && bytes[i + 1] == b'{' {
+                if out.len() + 2 > MAX_FOLDED_LEN {
+                    return TemplateStep::CycleOrOverflow;
+                }
                 out.push_str("{{");
                 i += 2;
                 continue;
@@ -958,28 +1308,77 @@ impl ConstLookup {
                 if let Some(rel_close) = text[expr_start..].find('}') {
                     let close = expr_start + rel_close;
                     let expr = text[expr_start..close].trim();
-                    let val = self.resolve_ident(owner_file, expr, is_dollar || allow_bare_config);
+                    if is_forbidden_expr(expr, forbidden) {
+                        return TemplateStep::CycleOrOverflow;
+                    }
+                    let val = self.resolve_ident_opts(
+                        owner_file,
+                        expr,
+                        is_dollar || allow_bare_config,
+                        allow_call_derived,
+                    );
                     if let Some(v) = val {
+                        if out.len() + v.len() > MAX_FOLDED_LEN {
+                            return TemplateStep::CycleOrOverflow;
+                        }
                         out.push_str(&v);
+                        insert_key_variants(&mut expanded_keys, expr);
                         resolved_any = true;
                         i = close + 1;
                         continue;
                     }
                     if require_all {
-                        return None;
+                        return TemplateStep::NoChange;
                     }
-                    out.push_str(&text[i..=close]);
+                    let raw_span = &text[i..=close];
+                    if out.len() + raw_span.len() > MAX_FOLDED_LEN {
+                        return TemplateStep::CycleOrOverflow;
+                    }
+                    out.push_str(raw_span);
                     i = close + 1;
                     continue;
                 }
             }
-            let ch = text[i..].chars().next()?;
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            if out.len() + ch.len_utf8() > MAX_FOLDED_LEN {
+                return TemplateStep::CycleOrOverflow;
+            }
             out.push(ch);
             i += ch.len_utf8();
         }
 
-        resolved_any.then_some(out)
+        if resolved_any {
+            TemplateStep::Expanded {
+                text: out,
+                expanded_keys,
+            }
+        } else {
+            TemplateStep::NoChange
+        }
     }
+}
+
+enum TemplateStep {
+    NoChange,
+    CycleOrOverflow,
+    Expanded {
+        text: String,
+        expanded_keys: FxHashSet<String>,
+    },
+}
+
+fn insert_key_variants(set: &mut FxHashSet<String>, key: &str) {
+    let t = key.trim();
+    if !t.is_empty() {
+        set.insert(t.to_owned());
+    }
+}
+
+fn is_forbidden_expr(expr: &str, forbidden: &FxHashSet<String>) -> bool {
+    let t = expr.trim();
+    !t.is_empty() && forbidden.contains(t)
 }
 
 fn strip_getter_affixes(bare: &str, is_call: bool) -> Option<&str> {
@@ -1210,6 +1609,22 @@ fn is_ident_expr(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
 }
 
+fn is_unresolved_template_topic(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('{') || trimmed.contains('}') || trimmed.contains("${") {
+        return true;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    low.starts_with("this.")
+        || low.starts_with("options.")
+        || low.starts_with("config.")
+        || low.starts_with("process.env.")
+        || low.starts_with("env.")
+}
+
 fn is_plausible_folded_target(val: &str, original: &str) -> bool {
     let low = val.trim().to_ascii_lowercase();
     !low.is_empty()
@@ -1356,6 +1771,74 @@ fn extract_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
+fn extract_slug_prefix(val: &str) -> Option<String> {
+    let trimmed = val.trim();
+    if trimmed.starts_with('/') || trimmed.contains("://") {
+        return None;
+    }
+    let (prefix, rest) = trimmed.split_once('/')?;
+    if prefix.len() < 2
+        || rest.is_empty()
+        || !prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return None;
+    }
+    Some(prefix.to_owned())
+}
+
+fn is_upper_snake_ident(s: &str) -> bool {
+    s.len() >= 2
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && s.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+fn looks_like_unresolved_member_expr(s: &str) -> bool {
+    let t = s.trim();
+    t.contains('.')
+        && !t.contains('/')
+        && t.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+fn is_url_or_route_value(v: &str) -> bool {
+    let t = v.trim();
+    t.starts_with('/') || t.contains("://")
+}
+
+fn is_sibling_variant_file(dir_a: &str, fname_a: &str, dir_b: &str, fname_b: &str) -> bool {
+    if dir_a != dir_b || fname_a.is_empty() || fname_b.is_empty() {
+        return false;
+    }
+    let stem_a = fname_a.split('.').next().unwrap_or("");
+    let stem_b = fname_b.split('.').next().unwrap_or("");
+    !stem_a.is_empty() && stem_a == stem_b
+}
+
+fn prefer_variant_candidate(val: &str, fname: &str, existing: &str, existing_fname: &str) -> bool {
+    let dots_new = fname.bytes().filter(|&b| b == b'.').count();
+    let dots_old = existing_fname.bytes().filter(|&b| b == b'.').count();
+    if dots_new != dots_old {
+        return dots_new < dots_old;
+    }
+    let new_abs = val.contains("://");
+    let old_abs = existing.contains("://");
+    if new_abs != old_abs {
+        return new_abs;
+    }
+    fname < existing_fname
+}
+
 #[cfg(test)]
 mod tests {
     use ce_ontology::{
@@ -1407,11 +1890,13 @@ mod tests {
                     name: "API_BASE".into(),
                     value: "https://api.example.com".into(),
                     is_exported: true,
+                    is_call_derived: false,
                 },
                 ConstEntry {
                     name: "API_VER".into(),
                     value: "v2".into(),
                     is_exported: false,
+                    is_call_derived: false,
                 },
             ],
         );
@@ -1549,6 +2034,7 @@ mod tests {
                 name: "API_PREFIX".into(),
                 value: "v1".into(),
                 is_exported: true,
+                is_call_derived: false,
             }],
         );
         scratch.config_kv.insert(
@@ -1602,5 +2088,150 @@ mod tests {
             panic!("expected Topic");
         }
         assert_eq!(g.get_by_id("topic:orders.created"), Some(topic_idx));
+    }
+
+    #[test]
+    fn constants_pass_guards_against_recursive_and_exponential_templates() {
+        let mut g = WorkGraph::new();
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:app",
+            "app",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/consts.ts",
+            "consts.ts",
+            NodeData::File(FileProps::default()),
+        ));
+        g.set_owner(fidx, None, Some(pidx), 0);
+
+        let (ext_idx, _) = g.add_node_or_get(GraphNode::new(
+            "ext:app:safe",
+            "${SAFE_HOST}/v1",
+            NodeData::ExternalService(ExternalServiceProps {
+                target: "${SAFE_HOST}/v1".into(),
+                target_kind: TargetRefKind::TemplateExpr,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ext_idx, Some(fidx), Some(pidx), 0);
+
+        let mut scratch = AnalysisScratch::default();
+        let mut entries = vec![
+            // Direct self-recursion
+            ConstEntry {
+                name: "SELF_LOOP".into(),
+                value: "${SELF_LOOP}_${SELF_LOOP}".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+            // Mutual recursion (2-cycle)
+            ConstEntry {
+                name: "PING".into(),
+                value: "${PONG}_${PONG}".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+            ConstEntry {
+                name: "PONG".into(),
+                value: "${PING}_${PING}".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+            // Self-referential concat
+            ConstEntry {
+                name: "CAT_LOOP".into(),
+                value: "CAT_LOOP + \"/\" + CAT_LOOP".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+            // Legitimate repeated sibling placeholder must still fold
+            ConstEntry {
+                name: "HOST_PART".into(),
+                value: "api".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+            ConstEntry {
+                name: "SAFE_HOST".into(),
+                value: "https://${HOST_PART}.${HOST_PART}.example.com".into(),
+                is_exported: true,
+                is_call_derived: false,
+            },
+        ];
+        // Non-cyclic exponential DAG ("billion laughs")
+        entries.push(ConstEntry {
+            name: "B0".into(),
+            value: "0123456789abcdef".into(),
+            is_exported: true,
+            is_call_derived: false,
+        });
+        for i in 1..=16 {
+            entries.push(ConstEntry {
+                name: format!("B{i}"),
+                value: format!("${{B{prev}}}${{B{prev}}}", prev = i - 1),
+                is_exported: true,
+                is_call_derived: false,
+            });
+        }
+        scratch.const_tables.insert(fidx, entries);
+
+        let stats = run_pass(&mut g, &mut scratch);
+        assert_eq!(stats.refs_resolved, 1);
+        if let NodeData::ExternalService(es) = g.data(ext_idx) {
+            assert_eq!(es.target, "https://api.api.example.com/v1");
+            assert_eq!(es.target_kind, TargetRefKind::Concrete);
+        } else {
+            panic!("expected ExternalService");
+        }
+    }
+
+    #[test]
+    fn prunes_unresolved_template_topic_placeholders_but_keeps_concrete_topics() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/mq.ts",
+            "mq.ts",
+            NodeData::File(FileProps::default()),
+        ));
+        let (tpl_idx, _) = g.add_node_or_get(GraphNode::new(
+            "ws:top:rabbitmq:{this.options.queue}",
+            "{this.options.queue}",
+            NodeData::Topic(TopicProps {
+                channel: Some("{this.options.queue}".into()),
+                target_kind: TargetRefKind::TemplateExpr,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(tpl_idx, Some(fidx), None, 0);
+
+        let (dbl_idx, _) = g.add_node_or_get(GraphNode::new(
+            "ws:top:pubsub:{{AllEventBusActionsEnum.CONFIG_UPDATE}}",
+            "{{AllEventBusActionsEnum.CONFIG_UPDATE}}",
+            NodeData::Topic(TopicProps {
+                channel: Some("{{AllEventBusActionsEnum.CONFIG_UPDATE}}".into()),
+                target_kind: TargetRefKind::Concrete,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(dbl_idx, Some(fidx), None, 0);
+
+        let (ok_idx, _) = g.add_node_or_get(GraphNode::new(
+            "ws:top:kafka:orders.created",
+            "orders.created",
+            NodeData::Topic(TopicProps {
+                channel: Some("orders.created".into()),
+                target_kind: TargetRefKind::Concrete,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ok_idx, Some(fidx), None, 0);
+
+        let stats = run_pass(&mut g, &mut scratch);
+        assert!(stats.nodes_pruned >= 2);
+        assert!(!g.is_alive(tpl_idx), "{{this.options.queue}} must be pruned");
+        assert!(!g.is_alive(dbl_idx), "{{{{...}}}} template must be pruned");
+        assert!(g.is_alive(ok_idx), "concrete topic must remain");
     }
 }

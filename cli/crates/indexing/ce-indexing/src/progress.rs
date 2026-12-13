@@ -344,6 +344,117 @@ impl ProgressTracker {
         });
     }
 
+    /// Emits an intra-phase heartbeat only if at least `min_silence` has elapsed since the
+    /// last emitted event. Used as a stall-prevention fallback inside multi-second projects
+    /// without fragmenting project-level console logs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn report_subprogress_heartbeat(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        min_silence: Duration,
+        message_fn: impl FnOnce() -> String,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+
+        let target_pct = self.weights.range(phase).interpolate(fraction);
+        {
+            let Ok(mut gate) = self.gate.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            if now.duration_since(gate.last_emit_at) < min_silence {
+                return;
+            }
+            gate.last_emit_at = now;
+            gate.last_emit_pct = target_pct;
+        }
+
+        let pct = self.advance_monotonic(target_pct);
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message_fn(),
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total,
+            is_phase_boundary: false,
+        });
+    }
+
+    /// Emits a time-throttled progress heartbeat for open-ended phases whose total
+    /// item count is not yet known (e.g. Phase 0 filesystem directory walk).
+    ///
+    /// In `Standard`/`Verbose` modes, emits live folder/file counter updates once
+    /// the time threshold elapses even if the asymptotic percentage barely moves,
+    /// keeping UI progress smooth on very large repositories.
+    pub fn report_open_ended(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        message_fn: impl FnOnce() -> String,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+
+        let target_pct = self.weights.range(phase).interpolate(fraction);
+        if !self.should_emit_open_ended(target_pct) {
+            return;
+        }
+
+        let pct = self.advance_monotonic(target_pct);
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message_fn(),
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total: 0,
+            is_phase_boundary: false,
+        });
+    }
+
+    /// Emits an unthrottled logical milestone (e.g. a completed project during L3/L4 parsing).
+    /// Emitted in `Summary`, `Standard`, and `Verbose`; suppressed only in `Quiet`.
+    pub fn report_milestone(
+        &self,
+        phase: ProgressPhase,
+        fraction: f32,
+        current_item: Option<&str>,
+        processed: usize,
+        total: usize,
+        message: impl Into<String>,
+    ) {
+        if self.detail == ProgressDetail::Quiet || !self.has_listeners() {
+            return;
+        }
+        let pct = self.advance_monotonic(self.weights.range(phase).interpolate(fraction));
+        if let Ok(mut gate) = self.gate.lock() {
+            gate.last_emit_at = Instant::now();
+            gate.last_emit_pct = pct;
+        }
+        self.dispatch(ProgressEvent {
+            phase,
+            tag: phase.tag(),
+            percentage: pct,
+            message: message.into(),
+            current_item: current_item.map(str::to_owned),
+            processed,
+            total,
+            is_phase_boundary: false,
+        });
+    }
+
     /// Emits a sub-step update (e.g. a Layer 5 `GraphPass` or DB persistence sub-stage).
     /// Always emitted in `Standard` and `Verbose`; skipped in `Summary` and `Quiet`.
     pub fn report_step(
@@ -446,6 +557,35 @@ impl ProgressTracker {
                 delta >= 1.0 || (elapsed >= Duration::from_millis(80) && delta >= 0.2)
             }
             ProgressDetail::Verbose => true,
+        };
+
+        if allow {
+            gate.last_emit_at = now;
+            gate.last_emit_pct = target_pct;
+        }
+        allow
+    }
+
+    fn should_emit_open_ended(&self, target_pct: f32) -> bool {
+        let Ok(mut gate) = self.gate.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        let elapsed = now.duration_since(gate.last_emit_at);
+        let delta = target_pct - gate.last_emit_pct;
+
+        let allow = match self.detail {
+            ProgressDetail::Quiet => false,
+            ProgressDetail::Summary => {
+                // Keep small repos quiet on CLI, but emit heartbeats during multi-second walks.
+                elapsed >= Duration::from_secs(1)
+                    || (delta >= 4.0 && elapsed >= Duration::from_millis(300))
+            }
+            ProgressDetail::Standard => {
+                // Smooth live folder/file ticks in VS Code UI (~10 Hz) even when asymptotic delta is tiny.
+                elapsed >= Duration::from_millis(100) || delta >= 0.5
+            }
+            ProgressDetail::Verbose => elapsed >= Duration::from_millis(40) || delta >= 0.2,
         };
 
         if allow {
@@ -573,5 +713,140 @@ mod tests {
             }
             assert_eq!(series.last().map(|e| e.percentage), Some(100.0));
         }
+    }
+
+    #[test]
+    fn open_ended_discovery_progress_streams_monotonically_in_standard_mode() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = Arc::clone(&events);
+        let tracker = ProgressTracker::new(
+            OntologyLayer::L5,
+            ProgressDetail::Standard,
+            Some(Arc::new(move |ev| {
+                if let Ok(mut g) = sink_events.lock() {
+                    g.push(ev.clone());
+                }
+            })),
+            None,
+        );
+        tracker.begin_phase(ProgressPhase::Discovery, "Scanning workspace directories...");
+        for step in 1..=20 {
+            let frac = (step as f32 / 20.0) * 0.95;
+            tracker.report_open_ended(
+                ProgressPhase::Discovery,
+                frac,
+                Some("services/billing"),
+                step * 50,
+                || format!("Scanning directories ({} files, {} folders)...", step * 50, step * 5),
+            );
+        }
+        tracker.end_phase(ProgressPhase::Discovery, "Discovered 1000 files", 1000, 1000);
+
+        let out = events.lock().map(|g| g.clone()).unwrap_or_default();
+        let intra: Vec<_> = out
+            .iter()
+            .filter(|e| e.phase == ProgressPhase::Discovery && !e.is_phase_boundary)
+            .collect();
+        assert!(
+            intra.len() >= 5,
+            "expected multiple intermediate Discovery ticks in Standard mode, got {}",
+            intra.len()
+        );
+        assert!(intra.iter().all(|e| e.current_item.as_deref() == Some("services/billing")));
+        let mut prev = -1.0_f32;
+        for ev in &out {
+            assert!(ev.percentage >= prev);
+            prev = ev.percentage;
+        }
+    }
+
+    #[test]
+    fn heartbeat_respects_silence_window_without_flooding_console_logs() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink_events = Arc::clone(&events);
+        let tracker = ProgressTracker::new(
+            OntologyLayer::L5,
+            ProgressDetail::Summary,
+            Some(Arc::new(move |ev| {
+                if let Ok(mut g) = sink_events.lock() {
+                    g.push(ev.clone());
+                }
+            })),
+            None,
+        );
+        tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing ASTs...");
+        for i in 1..=50 {
+            tracker.report_subprogress_heartbeat(
+                ProgressPhase::Layer3_4,
+                i as f32 / 100.0,
+                Some("orders-api"),
+                0,
+                3,
+                Duration::from_secs(60),
+                || format!("Parsing orders-api ({i}/50 files)"),
+            );
+        }
+        let out = events.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(
+            out.len(),
+            1,
+            "60s silence window must suppress intermediate heartbeat ticks right after phase start"
+        );
+
+        tracker.report_subprogress_heartbeat(
+            ProgressPhase::Layer3_4,
+            0.5,
+            Some("orders-api"),
+            0,
+            3,
+            Duration::ZERO,
+            || "Parsing orders-api (25/50 files)".to_owned(),
+        );
+        let out = events.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].current_item.as_deref(), Some("orders-api"));
+    }
+
+    #[test]
+    fn report_milestone_emits_every_project_in_summary_and_stays_silent_in_quiet() {
+        let run = |detail: ProgressDetail| -> Vec<ProgressEvent> {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink_events = Arc::clone(&events);
+            let tracker = ProgressTracker::new(
+                OntologyLayer::L5,
+                detail,
+                Some(Arc::new(move |ev| {
+                    if let Ok(mut g) = sink_events.lock() {
+                        g.push(ev.clone());
+                    }
+                })),
+                None,
+            );
+            tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing...");
+            for p in 1..=5 {
+                tracker.report_milestone(
+                    ProgressPhase::Layer3_4,
+                    (p as f32 / 5.0) * 0.80,
+                    Some(&format!("proj-{p}")),
+                    p,
+                    5,
+                    format!("Scanning project {p}/5: proj-{p} (10 files)..."),
+                );
+            }
+            tracker.end_phase(ProgressPhase::Layer3_4, "Done", 50, 50);
+            events.lock().map(|g| g.clone()).unwrap_or_default()
+        };
+
+        let summary = run(ProgressDetail::Summary);
+        let project_lines: Vec<_> = summary
+            .iter()
+            .filter(|e| e.phase == ProgressPhase::Layer3_4 && !e.is_phase_boundary)
+            .collect();
+        assert_eq!(project_lines.len(), 5, "Summary must report every project milestone");
+        assert_eq!(project_lines[0].processed, 1);
+        assert_eq!(project_lines[4].processed, 5);
+
+        let quiet = run(ProgressDetail::Quiet);
+        assert!(quiet.is_empty(), "Quiet must suppress milestones and phase boundaries");
     }
 }

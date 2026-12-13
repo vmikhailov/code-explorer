@@ -751,3 +751,46 @@ fn v2_projection_context_map_and_database_map_preserve_metadata_and_filtering() 
     .expect("v2 database-map");
     assert_eq!(db_map["metadata"]["view"], "DatabaseMap");
 }
+
+#[test]
+fn clustered_domain_map_assigns_semantic_cluster_tiers_without_forcing_tier_1() {
+    let ws = TestDbWorkspace::new("clustered_tiers");
+    seed_rich_microservices(&ws);
+    let dto = build_view_graph_with_opts(
+        &ws.ctx(),
+        &ViewQueryOptions {
+            view: "domain",
+            scope: None,
+            include_libs: true,
+            shared_databases_only: false,
+            clustered: Some(true),
+            expanded_clusters: Vec::new(),
+        },
+    )
+    .expect("clustered with libs");
+    let nodes = dto["nodes"].as_array().expect("nodes array");
+    for n in nodes {
+        let props = &n["properties"];
+        if props["is_cluster"] != "true" {
+            continue;
+        }
+        match props["cluster_kind"].as_str().unwrap_or("") {
+            "SharedLibraries" => assert_eq!(props["tier"], "5", "SharedLibraries must be tier 5"),
+            "FanOutPool" => {
+                let t = props["tier"].as_str().unwrap_or("");
+                assert!(
+                    t == "0" || t == "1" || t == "3",
+                    "FanOutPool tier must be 0/1 (if ingress) or 3, got '{t}'"
+                );
+            }
+            _ => {
+                if let Some(t) = props["tier"].as_str() {
+                    assert!(
+                        t == "0" || t == "1",
+                        "ServiceCluster explicit tier must only be 0 or 1 (ingress), got '{t}'"
+                    );
+                }
+            }
+        }
+    }
+}

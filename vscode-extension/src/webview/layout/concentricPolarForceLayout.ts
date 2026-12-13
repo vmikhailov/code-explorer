@@ -19,6 +19,7 @@ import {
   cleanEntityToken,
   normalizeAngle,
 } from './concentricLayout';
+import { bucketNodesByDynamicOrbit } from './topologicalOrbits';
 
 export function computeConcentricPolarForceLayout(
   visibleNodes: ConcentricNodeInput[],
@@ -29,23 +30,7 @@ export function computeConcentricPolarForceLayout(
   minNodeDistance?: number,
   customOrbitTitles?: Record<number, string>
 ): ConcentricLayoutResult {
-  const orbitBuckets: Record<number, string[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
-
-  for (const node of visibleNodes) {
-    const ech = Math.max(0, Math.min(6, node.echelonTier));
-    orbitBuckets[ech].push(node.id);
-  }
-
-  const populatedTiers = [0, 1, 2, 3, 4, 5, 6].filter((idx) => orbitBuckets[idx].length > 0);
-  const outerTiers = populatedTiers.filter((t) => t === 4 || t === 5 || t === 6);
-  const innerPopulated = populatedTiers.filter((t) => t !== 4 && t !== 5 && t !== 6);
-  let effectiveOrder = [...innerPopulated, ...outerTiers];
-  if (customOrbitOrder && customOrbitOrder.length > 0) {
-    const validCustom = customOrbitOrder.filter((t) => populatedTiers.includes(t));
-    const missingInner = innerPopulated.filter((t) => !validCustom.includes(t));
-    const missingOuter = outerTiers.filter((t) => !validCustom.includes(t));
-    effectiveOrder = [...validCustom, ...missingInner, ...missingOuter];
-  }
+  const { orbitBuckets, effectiveOrder } = bucketNodesByDynamicOrbit(visibleNodes, customOrbitOrder);
 
   const populatedOrbits: Array<{
     levelIndex: number;
@@ -58,14 +43,14 @@ export function computeConcentricPolarForceLayout(
 
   let displayIdx = 0;
   for (const idx of effectiveOrder) {
-    const title = customOrbitTitles?.[idx] || ORBIT_TITLES[idx] || `Tier ${idx}`;
+    const title = customOrbitTitles?.[idx] || ORBIT_TITLES[idx] || `Layer ${idx}`;
     const shortLabel = `Orbit ${displayIdx}`;
     populatedOrbits.push({
       levelIndex: idx,
       label: `${shortLabel}: ${title}`,
       shortLabel,
       title,
-      nodeIds: orbitBuckets[idx],
+      nodeIds: orbitBuckets.get(idx) ?? [],
       radius: 0,
     });
     displayIdx++;

@@ -24,7 +24,7 @@ export interface ToolbarProps {
   groupLayers: boolean;
   onToggleGroupLayers: () => void;
   isScanning?: boolean;
-  scanProgress?: { phase: string; percentage: number; currentFile?: string; totalFiles?: number; processedFiles?: number } | null;
+  scanProgress?: { phase: string; stage?: string; percentage: number; currentFile?: string; totalFiles?: number; processedFiles?: number } | null;
   onTriggerScan?: (clear?: boolean) => void;
   graphStats?: { totalNodes: number; totalEdges: number; serverVersion?: string } | null;
   onTriggerIntent?: () => void;
@@ -162,6 +162,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           {viewMode === 'layers' && '🏛️ Architecture Tiers'}
           {viewMode === 'flow' && '🔀 Project Flow'}
           {viewMode === 'ontology' && '🧬 Ontology Map'}
+          {viewMode === 'icon-legend' && '🎨 Icon & Shape Legend'}
           {viewMode === 'settings' && '⚙️ Settings & AI Models'}
         </span>
       </div>
@@ -316,7 +317,21 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <div className="scan-progress-header">
               <span>
                 <span className="scan-spinner">🔄</span>
-                <span className="scan-phase-text">{scanProgress?.phase || 'Scanning'}</span>
+                <span className="scan-phase-text">
+                  {scanProgress?.stage === 'discovery'
+                    ? 'Discovering'
+                    : scanProgress?.stage === 'layer1'
+                      ? 'Topology'
+                      : scanProgress?.stage === 'layer2'
+                        ? 'Projects'
+                        : scanProgress?.stage === 'layer3_4'
+                          ? 'Parsing'
+                          : scanProgress?.stage === 'layer5'
+                            ? 'Linking'
+                            : scanProgress?.stage === 'persist'
+                              ? 'Saving'
+                              : scanProgress?.phase || 'Scanning'}
+                </span>
               </span>
               <span>{Math.round(scanProgress?.percentage || 0)}%</span>
             </div>

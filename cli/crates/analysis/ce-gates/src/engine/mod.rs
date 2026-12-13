@@ -124,14 +124,63 @@ impl<'a> GateExecutionEngine<'a> {
             }
         };
 
-        let mut results = Vec::with_capacity(slice.len());
-        for gate in slice {
-            if let Some(f) = filter
-                && !f.matches(gate) {
-                    continue;
-                }
-            results.push(self.check_gate(gate));
-        }
+        let matching: Vec<&SemanticGate> = slice
+            .iter()
+            .filter(|gate| filter.is_none_or(|f| f.matches(gate)))
+            .collect();
+
+        let results = if matching.len() > 1
+            && let Some(db_path) = self.store.db_path()
+        {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+                .clamp(1, 8)
+                .min(matching.len());
+
+            if workers > 1 {
+                use std::sync::Mutex;
+                use std::sync::atomic::{AtomicUsize, Ordering};
+
+                let next_idx = AtomicUsize::new(0);
+                let slots: Vec<Mutex<Option<GateCheckResult>>> =
+                    (0..matching.len()).map(|_| Mutex::new(None)).collect();
+
+                std::thread::scope(|s| {
+                    for _ in 0..workers {
+                        let matching_ref = &matching;
+                        let next_ref = &next_idx;
+                        let slots_ref = &slots;
+                        let repo = self.repo.clone();
+                        let fallback_store = self.store;
+                        s.spawn(move || {
+                            let local_store = GraphStore::open_read_only(db_path).ok();
+                            let store_ref = local_store.as_ref().unwrap_or(fallback_store);
+                            let worker_engine = GateExecutionEngine::with_repository(store_ref, repo);
+                            loop {
+                                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                if idx >= matching_ref.len() {
+                                    break;
+                                }
+                                let res = worker_engine.check_gate(matching_ref[idx]);
+                                if let Ok(mut guard) = slots_ref[idx].lock() {
+                                    *guard = Some(res);
+                                }
+                            }
+                        });
+                    }
+                });
+
+                slots
+                    .into_iter()
+                    .filter_map(|m| m.into_inner().ok().flatten())
+                    .collect()
+            } else {
+                matching.iter().map(|g| self.check_gate(g)).collect()
+            }
+        } else {
+            matching.iter().map(|g| self.check_gate(g)).collect()
+        };
 
         Ok(GateCheckReport::from_results(results, start.elapsed()))
     }

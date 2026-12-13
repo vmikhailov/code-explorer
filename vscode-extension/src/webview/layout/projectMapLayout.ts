@@ -174,6 +174,7 @@ import {
   ConcentricLayoutResult,
   ORBIT_TITLES,
 } from './concentricLayout';
+import { MAX_DYNAMIC_ORBITS, bucketNodesByDynamicOrbit } from './topologicalOrbits';
 
 /**
  * Adapter that runs the Barycentric Circular-Mean Concentric layout (`computeProjectMapLayout`)
@@ -188,28 +189,13 @@ export function computeConcentricBarycentricLayout(
   minNodeDistance?: number,
   customOrbitTitles?: Record<number, string>
 ): ConcentricLayoutResult {
-  const orbitBuckets: Record<number, string[]> = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
-  for (const node of visibleNodes) {
-    const ech = Math.max(0, Math.min(6, node.echelonTier));
-    orbitBuckets[ech].push(node.id);
-  }
-
-  const populatedTiers = [0, 1, 2, 3, 4, 5, 6].filter((idx) => orbitBuckets[idx].length > 0);
-  const outerTiers = populatedTiers.filter((t) => t === 4 || t === 5 || t === 6);
-  const innerPopulated = populatedTiers.filter((t) => t !== 4 && t !== 5 && t !== 6);
-  let effectiveOrder = [...innerPopulated, ...outerTiers];
-  if (customOrbitOrder && customOrbitOrder.length > 0) {
-    const validCustom = customOrbitOrder.filter((t) => populatedTiers.includes(t));
-    const missingInner = innerPopulated.filter((t) => !validCustom.includes(t));
-    const missingOuter = outerTiers.filter((t) => !validCustom.includes(t));
-    effectiveOrder = [...validCustom, ...missingInner, ...missingOuter];
-  }
+  const { effectiveOrder } = bucketNodesByDynamicOrbit(visibleNodes, customOrbitOrder);
 
   const tierToRingRank = new Map<number, number>();
   effectiveOrder.forEach((tier, idx) => tierToRingRank.set(tier, idx));
 
   const pmNodes: ProjectMapLayoutNode[] = visibleNodes.map((n) => {
-    const ech = Math.max(0, Math.min(6, n.echelonTier));
+    const ech = Math.max(0, Math.min(MAX_DYNAMIC_ORBITS - 1, Math.floor(n.echelonTier)));
     return {
       id: n.id,
       tier: tierToRingRank.get(ech) ?? ech,

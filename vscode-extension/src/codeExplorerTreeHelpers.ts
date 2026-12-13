@@ -181,6 +181,7 @@ export type TreeItemType =
   | 'management-rebuild'
   | 'management-intent'
   | 'management-settings'
+  | 'management-help'
   | 'management-model'
   | 'management-model-download'
   | 'root-gates'
@@ -205,6 +206,7 @@ export const TREE_ITEM_TYPES = {
   MANAGEMENT_SERVER: 'management-server' as TreeItemType,
   MANAGEMENT_GRAPH: 'management-graph' as TreeItemType,
   MANAGEMENT_SETTINGS: 'management-settings' as TreeItemType,
+  MANAGEMENT_HELP: 'management-help' as TreeItemType,
   EMPTY_NOTICE: 'empty-notice' as TreeItemType,
 } as const;
 
@@ -220,6 +222,7 @@ export const TREE_ICONS = {
   CIRCLE_SLASH: 'circle-slash',
   DATABASE: 'database',
   SETTINGS_GEAR: 'settings-gear',
+  BOOK: 'book',
 } as const;
 
 export const TREE_LABELS = {
@@ -230,6 +233,7 @@ export const TREE_LABELS = {
   SERVER: 'Server',
   GRAPH: 'Graph',
   SETTINGS: 'Settings',
+  ICON_LEGEND: 'Icon & Shape Legend',
   NO_EVIDENCE: 'No query or model evidence recorded',
   NO_CONTEXTS: 'No Bounded Contexts Discovered',
   NO_DATABASES: 'No databases found',
@@ -278,7 +282,8 @@ export function buildGateRootItems(
 
   return suite.gates.map((gate) => {
     const hasViolations = gate.violations && gate.violations.length > 0;
-    const isGateEvaluating = isGlobalEvaluating && (!evaluatingGateId || evaluatingGateId === gate.id);
+    const isGateEvaluating =
+      isGlobalEvaluating && (!evaluatingGateId || evaluatingGateId.toLowerCase() === gate.id.toLowerCase());
     const item = new CodeExplorerTreeItem(
       'gate-item',
       gate.name || gate.id,
@@ -933,5 +938,19 @@ export function buildManagementItems(
     title: 'Open Workspace Settings (.ce/settings.json)',
   };
 
-  return [serverItem, graphItem, settingsItem];
+  const helpItem = new CodeExplorerTreeItem(
+    TREE_ITEM_TYPES.MANAGEMENT_HELP,
+    TREE_LABELS.ICON_LEGEND,
+    vscode.TreeItemCollapsibleState.None
+  );
+  helpItem.description = 'Help · L1–L5 visual grammar';
+  helpItem.iconPath = new vscode.ThemeIcon(TREE_ICONS.BOOK);
+  helpItem.tooltip =
+    'Open the interactive Icon & Shape Reference showing all L1–L5 node icons, colors, shapes, and cluster badges.';
+  helpItem.command = {
+    command: 'codeExplorer.openIconLegend',
+    title: 'Open Icon & Shape Legend (Help)',
+  };
+
+  return [serverItem, graphItem, settingsItem, helpItem];
 }

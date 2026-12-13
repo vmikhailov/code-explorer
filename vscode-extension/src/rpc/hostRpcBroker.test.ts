@@ -183,7 +183,7 @@ test('HostRpcBroker + EngineSupervisor: 5 parallel RPC requests during cold star
   }
 });
 
-test('EngineSupervisor + HostRpcBroker: transient port busy retries once, then enters Failed with 0 background timers until explicit retry', async () => {
+test('EngineSupervisor + HostRpcBroker: transient port busy retries with backoff and auto-recovers in background', async () => {
   let startAttempts = 0;
   let shouldSucceed = false;
 
@@ -194,7 +194,9 @@ test('EngineSupervisor + HostRpcBroker: transient port busy retries once, then e
     { appendLine: () => {}, show: () => {} },
     { appendLine: () => {}, show: () => {} },
     {
-      retryDelayMs: 15,
+      maxRetries: 2,
+      retryDelayMs: 10,
+      autoRecoveryCooldownMs: 35,
       adapter: {
         discoverBinary: async () => ({ command: 'ce', args: [] }),
         startServer: async (wsRoot) => {
@@ -223,21 +225,86 @@ test('EngineSupervisor + HostRpcBroker: transient port busy retries once, then e
   const pair = createPairedWebviewAndClient(broker);
 
   try {
-    // 1. Initial call fails transiently -> retries once -> enters Failed (2 start attempts total: initial + 1 retry)
+    // 1. Initial call fails transiently -> retries maxRetries (2) times -> enters recoverable Failed (3 attempts total)
     await assert.rejects(() => pair.client.get('/api/status'), /EADDRINUSE/);
     assert.equal(supervisor.getState(), 'Failed');
-    assert.equal(startAttempts, 2, 'Must attempt initial start + exactly 1 transient retry');
+    assert.equal(supervisor.isRecoverableFailure(), true);
+    assert.equal(startAttempts, 3, 'Must attempt initial start + maxRetries (2) transient retries');
 
-    // 2. While in Failed state, subsequent RPC calls reject immediately without spawning again
-    await assert.rejects(() => pair.client.get('/api/status'), /EADDRINUSE/);
-    assert.equal(startAttempts, 2, 'Zero additional spawn attempts allowed while in Failed state');
+    // 2. Backend becomes available again -> background cooldown auto-recovers to Ready automatically
+    shouldSucceed = true;
+    for (let i = 0; i < 20 && supervisor.getState() !== 'Ready'; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(supervisor.getState(), 'Ready');
+    assert.ok(startAttempts >= 4, 'Background auto-recovery must restart engine automatically');
 
-    // 3. Explicit user retry (`engine.retry`) recovers to Ready
+    const res = await pair.client.get<{ ok: boolean }>('/api/status');
+    assert.equal(res.ok, true);
+  } finally {
+    pair.dispose();
+    broker.dispose();
+    supervisor.dispose();
+  }
+});
+
+test('EngineSupervisor + HostRpcBroker: fatal error enters Failed immediately with 0 retries until explicit engine.retry', async () => {
+  let startAttempts = 0;
+  let shouldSucceed = false;
+
+  const supervisor = new EngineSupervisor(
+    {} as any,
+    {} as any,
+    () => 'C:/workspace/repo',
+    { appendLine: () => {}, show: () => {} },
+    { appendLine: () => {}, show: () => {} },
+    {
+      retryDelayMs: 10,
+      autoRecoveryCooldownMs: 25,
+      adapter: {
+        discoverBinary: async () => ({ command: 'ce', args: [] }),
+        startServer: async (wsRoot) => {
+          startAttempts++;
+          if (!shouldSucceed) {
+            const err: any = new Error('Unrecognized option --bad-flag');
+            err.exitCode = 64;
+            err.isFatal = true;
+            throw err;
+          }
+          return {
+            status: 'ready',
+            port: 52100,
+            wsUrl: 'ws://127.0.0.1:52100/ws',
+            httpUrl: 'http://127.0.0.1:52100',
+            workspace: wsRoot,
+          };
+        },
+        stopServer: async () => {},
+        httpRequest: async <T>(): Promise<T> => ({ ok: true } as unknown as T),
+      },
+    }
+  );
+
+  const broker = new HostRpcBroker(supervisor, { appendLine: () => {} });
+  const pair = createPairedWebviewAndClient(broker);
+
+  try {
+    await assert.rejects(() => pair.client.get('/api/status'), /Unrecognized option/);
+    assert.equal(supervisor.getState(), 'Failed');
+    assert.equal(supervisor.isRecoverableFailure(), false);
+    assert.equal(startAttempts, 1, 'Fatal error must skip all retries');
+
+    // Wait past cooldown — must NOT auto-spawn on fatal failure
+    await new Promise((r) => setTimeout(r, 60));
+    await assert.rejects(() => pair.client.get('/api/status'), /Unrecognized option/);
+    assert.equal(startAttempts, 1, 'Zero background or automatic spawns allowed on fatal failure');
+
+    // Explicit user retry recovers
     shouldSucceed = true;
     const recovered = await pair.client.request<{ port: number }>('engine.retry');
     assert.equal(recovered.port, 52100);
     assert.equal(supervisor.getState(), 'Ready');
-    assert.equal(startAttempts, 3);
+    assert.equal(startAttempts, 2);
   } finally {
     pair.dispose();
     broker.dispose();

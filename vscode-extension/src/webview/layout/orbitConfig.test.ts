@@ -51,7 +51,7 @@ test('moving an entity kind overrides its tier and can be removed', () => {
 
 test('sanitize repairs invalid, duplicated and missing data', () => {
   assert.deepEqual(sanitizeOrbitConfig(null), DEFAULT_ORBIT_CONFIG);
-  const repaired = sanitizeOrbitConfig({ orbits: [[2, 2, 9], 'x', [0]], kindTiers: { Topic: 'a', Queue: 1 } });
+  const repaired = sanitizeOrbitConfig({ orbits: [[2, 2, 12], 'x', [0]], kindTiers: { Topic: 'a', Queue: 1 } });
   assert.deepEqual(repaired.orbits, [[2], [0], [1], [3], [4], [5]]);
   assert.deepEqual(repaired.kindTiers, { Queue: 1 });
 });

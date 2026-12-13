@@ -2255,11 +2255,16 @@ fn build_cluster_graph_node(
         .unwrap_or(&[]);
     let is_shared_libs = cluster.kind == ClusterKind::SharedLibraries;
     let is_fan_out = cluster.kind == ClusterKind::FanOutPool;
-    let all_ingress = !is_shared_libs
-        && !members.is_empty()
-        && members
+    let ingress_count = if is_shared_libs {
+        0
+    } else {
+        members
             .iter()
-            .all(|m| matches!(m.kind.as_str(), "App" | "Ingress"));
+            .filter(|m| matches!(m.kind.as_str(), "App" | "Ingress" | "CliTool"))
+            .count()
+    };
+    let all_ingress = !is_shared_libs && !members.is_empty() && ingress_count == members.len();
+    let has_ingress = !is_shared_libs && !all_ingress && ingress_count > 0;
 
     let node_kind = if is_shared_libs {
         "Library"
@@ -2350,9 +2355,28 @@ fn build_cluster_graph_node(
         props.insert("tier".into(), "5".into());
     } else if all_ingress {
         props.insert("tier".into(), "0".into());
+    } else if has_ingress {
+        props.insert("tier".into(), "1".into());
+    } else if is_fan_out {
+        props.insert("tier".into(), "3".into());
     }
     let tier_reason = if is_shared_libs {
         "Separated Shared Libraries / Platform Hubs cluster".to_owned()
+    } else if all_ingress {
+        format!(
+            "Entrypoint cluster ({ingress_count} App/Ingress/CLI units, {} projects)",
+            cluster.project_count
+        )
+    } else if has_ingress {
+        format!(
+            "Gateway-facing cluster containing {ingress_count} entry point(s) ({member_count} units, {} projects)",
+            cluster.project_count
+        )
+    } else if is_fan_out {
+        format!(
+            "Fan-out / standalone service pool ({member_count} units, {} projects)",
+            cluster.project_count
+        )
     } else {
         format!(
             "Automatic {} ({member_count} units, {} projects)",

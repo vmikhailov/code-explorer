@@ -2848,6 +2848,198 @@ pub fn is_job_base_type(base_type: &str) -> bool {
     matches!(short, "BackgroundService" | "IHostedService" | "IJob")
 }
 
+/// Returns `true` when a directory leaf name is a generic structural container rather than a
+/// service or project identifier.
+pub fn is_generic_project_folder(dir_leaf: &str) -> bool {
+    matches!(
+        dir_leaf.trim().to_ascii_lowercase().as_str(),
+        "" | "."
+            | "src"
+            | "app"
+            | "apps"
+            | "lib"
+            | "libs"
+            | "libraries"
+            | "packages"
+            | "modules"
+            | "shared"
+            | "common"
+            | "core"
+            | "main"
+            | "dist"
+            | "build"
+            | "server"
+            | "client"
+            | "web"
+            | "api"
+            | "frontend"
+            | "backend"
+            | "service"
+            | "services"
+            | "test"
+            | "tests"
+            | "e2e"
+            | "scripts"
+            | "bin"
+            | "cmd"
+            | "pkg"
+            | "internal"
+            | "config"
+            | "infra"
+            | "terraform"
+    )
+}
+
+/// Normalizes a hostname label, template variable, route prefix, or project name/folder into a
+/// compact alphanumeric service stem for cross-service matching.
+pub fn normalize_service_stem(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for pref in [
+        "process.env.",
+        "environment.",
+        "env.",
+        "config.",
+        "this.",
+        "base_url_",
+    ] {
+        if let Some(rest) = s.strip_prefix(pref) {
+            s = rest.to_owned();
+        }
+    }
+    for pref in [
+        "internal-service-",
+        "integration-service-",
+        "external-service-",
+        "internal_service_",
+        "integration_service_",
+        "external_service_",
+        "internal-",
+        "internal_",
+        "service-",
+        "service_",
+    ] {
+        if let Some(rest) = s.strip_prefix(pref)
+            && !rest.is_empty()
+        {
+            s = rest.to_owned();
+            break;
+        }
+    }
+    for _ in 0..2 {
+        let mut stripped = None;
+        for suf in [
+            "-staging",
+            "-production",
+            "-prod",
+            "-stage",
+            "-dev",
+            "-local",
+            "_service",
+            "-service",
+            "_svc",
+            "-svc",
+            "_host",
+            "-host",
+            "_url",
+            "-url",
+            "_uri",
+            "-uri",
+            "_api",
+            "-api",
+            "_endpoint",
+            "-endpoint",
+            "_base",
+            "-base",
+        ] {
+            if let Some(rest) = s.strip_suffix(suf)
+                && !rest.is_empty()
+            {
+                stripped = Some(rest.to_owned());
+                break;
+            }
+        }
+        if let Some(next) = stripped {
+            s = next;
+        } else {
+            break;
+        }
+    }
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+/// Returns `true` when a normalized service stem is too generic to identify a workspace service.
+pub fn is_generic_service_stem(stem: &str) -> bool {
+    matches!(
+        stem,
+        "" | "app"
+            | "api"
+            | "svc"
+            | "service"
+            | "services"
+            | "host"
+            | "url"
+            | "uri"
+            | "base"
+            | "baseurl"
+            | "apiurl"
+            | "serviceurl"
+            | "endpoint"
+            | "localhost"
+            | "unknownservice"
+            | "server"
+            | "client"
+            | "web"
+            | "http"
+            | "https"
+            | "main"
+            | "core"
+            | "common"
+            | "shared"
+            | "config"
+            | "env"
+            | "environment"
+            | "data"
+            | "test"
+            | "prod"
+            | "dev"
+            | "stage"
+            | "staging"
+            | "local"
+            | "internal"
+            | "external"
+            | "default"
+            | "gateway"
+            | "proxy"
+            | "portal"
+            | "admin"
+            | "auth"
+            | "login"
+            | "health"
+            | "status"
+            | "ping"
+            | "metrics"
+            | "graphql"
+            | "ws"
+            | "wss"
+    )
+}
+
+/// Returns `true` when a raw identifier/segment explicitly carries a service/host/url affix
+/// (e.g. `action_scheduler_service`, `bff_service`, `DOMAIN_V2_HOST`, `notifier_url`).
+pub fn has_explicit_service_affix(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    for suf in [
+        "_service", "-service", "_svc", "-svc", "_host", "-host", "_url", "-url", "_uri", "-uri",
+    ] {
+        if low.ends_with(suf) && low.len() > suf.len() + 1 {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

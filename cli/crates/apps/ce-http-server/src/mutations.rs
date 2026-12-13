@@ -166,8 +166,8 @@ pub fn save_gate_yaml(ctx: &ServerContext, body: &Value) -> Result<Value, String
     let rel_path = repo
         .save_gate(&gate, target_path)
         .map_err(|e| e.to_string())?;
-    let suite =
-        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+    let suite = handle_gates_check_json(ctx, Some(gate_id), true, 100)
+        .unwrap_or_else(|_| list_gates_json(ctx));
     let mut saved_gate_item = suite
         .get("gates")
         .and_then(Value::as_array)
@@ -256,8 +256,9 @@ pub fn ratchet_gates_with_all(
         updated_count += 1;
     }
 
-    let suite =
-        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+    let scoped_gate_id = gate_id.filter(|s| !s.trim().is_empty());
+    let suite = handle_gates_check_json(ctx, scoped_gate_id, true, 100)
+        .unwrap_or_else(|_| list_gates_json(ctx));
     Ok(json!({
         "success": true,
         "updatedGatesCount": updated_count,
@@ -287,8 +288,7 @@ pub fn init_gates_dir(ctx: &ServerContext, overwrite: bool) -> Result<Value, Str
     let (written, _) = ce_gates::init_starter_gates(&ctx.workspace_root, None, overwrite)
         .map_err(|e| e.to_string())?;
     let total_created = created + written.len();
-    let suite =
-        handle_gates_check_json(ctx, None, true, 100).unwrap_or_else(|_| list_gates_json(ctx));
+    let suite = list_gates_json(ctx);
 
     Ok(json!({
         "success": true,

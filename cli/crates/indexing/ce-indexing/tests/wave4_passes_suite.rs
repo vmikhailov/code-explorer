@@ -272,16 +272,19 @@ fn constants_pass_performs_multi_hop_fixed_point_folding_and_config_interpolatio
             name: "ROOT".to_owned(),
             value: "/api".to_owned(),
             is_exported: true,
+            is_call_derived: false,
         },
         ConstEntry {
             name: "V1".to_owned(),
             value: "ROOT + '/v1'".to_owned(),
             is_exported: true,
+            is_call_derived: false,
         },
         ConstEntry {
             name: "ORDERS_PATH".to_owned(),
             value: "V1 + '/orders'".to_owned(),
             is_exported: true,
+            is_call_derived: false,
         },
     ]);
     scratch.config_kv.entry(cfg_f).or_default().push(ConfigEntry {
@@ -1994,6 +1997,284 @@ fn derived_edges_pass_rolls_up_db_tables_topics_and_links_entrypoint_to_module_i
     assert!(
         g.has_edge(entry, RelationshipKind::Triggers, mod_init),
         "file-scoped EntryPoint prefers <module_init> over main"
+    );
+}
+
+#[test]
+fn constants_pass_never_corrupts_literal_rest_routes_with_member_expressions() {
+    let mut g = WorkGraph::new();
+    let mut scratch = AnalysisScratch::default();
+
+    let p_fe = add_project(&mut g, "proj:fe", "fe", "js", "src/services/fe");
+    let f_fe = add_file(&mut g, "src/services/fe/grid.ts", "typescript", Some(p_fe), 1);
+    let (m_api, _) = g.add_node_or_get(GraphNode::new(
+        "mem:fe:api",
+        "api",
+        NodeData::Member(MemberProps {
+            kind: MemberKind::Constant,
+            is_constant: true,
+            initializer_preview: Some("event.api".to_owned()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(m_api, Some(f_fe), Some(p_fe), 1);
+
+    let p_svc = add_project(&mut g, "proj:adhub", "ad-hub", "js", "src/services/ad-hub");
+    let f_svc = add_file(&mut g, "src/services/ad-hub/ctrl.ts", "typescript", Some(p_svc), 1);
+    let (ep, _) = g.add_node_or_get(GraphNode::new(
+        "ep:ad-hub:GET:/api/v1/ad-formats",
+        "GET:/api/v1/ad-formats",
+        NodeData::Endpoint(EndpointProps {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Get,
+            route: "/api/v1/ad-formats".to_owned(),
+            project_name: Some("ad-hub".to_owned()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ep, Some(f_svc), Some(p_svc), 1);
+
+    run_pass(&ConstantsPass, &mut g, &mut scratch);
+
+    match g.data(ep) {
+        NodeData::Endpoint(e) => assert_eq!(
+            e.route, "/api/v1/ad-formats",
+            "literal REST segment `api` must never be rewritten by unrelated `api = event.api` member"
+        ),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn constants_and_late_binding_resolve_multi_env_spa_and_factory_template_calls() {
+    let mut g = WorkGraph::new();
+    let mut scratch = AnalysisScratch::default();
+
+    let p_fe = add_project(&mut g, "proj:fe", "fe", "js", "src/services/fe");
+    let f_env_base = add_file(&mut g, "src/services/fe/src/environments/environment.ts", "typescript", Some(p_fe), 1);
+    let f_env_prod = add_file(&mut g, "src/services/fe/src/environments/environment.prod.ts", "typescript", Some(p_fe), 1);
+    let f_fe_client = add_file(&mut g, "src/services/fe/src/app/client.ts", "typescript", Some(p_fe), 1);
+
+    let p_sched = add_project(&mut g, "proj:sched", "action-scheduler", "js", "src/services/action-scheduler");
+    let f_sched = add_file(&mut g, "src/services/action-scheduler/ctrl.ts", "typescript", Some(p_sched), 1);
+
+    let p_bff = add_project(&mut g, "proj:bff", "bff", "js", "src/services/bff");
+    let f_bff = add_file(&mut g, "src/services/bff/ctrl.ts", "typescript", Some(p_bff), 1);
+
+    let p_bundle = add_project(&mut g, "proj:bundle", "bundle", "js", "src/services/bundle");
+    let f_bundle_consts = add_file(&mut g, "src/services/bundle/src/consts.ts", "typescript", Some(p_bundle), 1);
+    let f_bundle_svc = add_file(&mut g, "src/services/bundle/src/domains.ts", "typescript", Some(p_bundle), 1);
+
+    let p_dom2 = add_project(&mut g, "proj:dom2", "domain-v2", "js", "src/services/domain-v2");
+    let f_dom2 = add_file(&mut g, "src/services/domain-v2/ctrl.ts", "typescript", Some(p_dom2), 1);
+
+    let p_notif = add_project(&mut g, "proj:notif", "notifier", "js", "src/services/notifier");
+    let f_notif = add_file(&mut g, "src/services/notifier/ctrl.ts", "typescript", Some(p_notif), 1);
+
+    // Multi-env sibling files: `environment.ts` has paths, `environment.prod.ts` has empty string + prod URL.
+    scratch.const_tables.entry(f_env_base).or_default().extend([
+        ConstEntry {
+            name: "environment.action_scheduler_service".into(),
+            value: "/action_scheduler_service".into(),
+            is_exported: true,
+            is_call_derived: false,
+        },
+        ConstEntry {
+            name: "environment.bff_service".into(),
+            value: "/bff_service".into(),
+            is_exported: true,
+            is_call_derived: false,
+        },
+    ]);
+    scratch.const_tables.entry(f_env_prod).or_default().extend([
+        ConstEntry {
+            name: "environment.action_scheduler_service".into(),
+            value: String::new(),
+            is_exported: true,
+            is_call_derived: false,
+        },
+        ConstEntry {
+            name: "environment.bff_service".into(),
+            value: "https://bff.example.biz".into(),
+            is_exported: true,
+            is_call_derived: false,
+        },
+    ]);
+    // Factory call-derived const in backend `bundle`: `export const DOMAIN_V2_HOST = LINK_GENERATOR('domain-v2')`.
+    scratch.const_tables.entry(f_bundle_consts).or_default().push(ConstEntry {
+        name: "DOMAIN_V2_HOST".into(),
+        value: "domain-v2".into(),
+        is_exported: true,
+        is_call_derived: true,
+    });
+
+    let (ep_sched, _) = g.add_node_or_get(GraphNode::new(
+        "ep:action-scheduler:POST:/scheduled-action/execute/:id",
+        "POST:/scheduled-action/execute/:id",
+        NodeData::Endpoint(EndpointProps {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Post,
+            route: "/scheduled-action/execute/:id".into(),
+            project_name: Some("action-scheduler".into()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ep_sched, Some(f_sched), Some(p_sched), 1);
+
+    let (ep_bff, _) = g.add_node_or_get(GraphNode::new(
+        "ep:bff:GET:/ad-formats",
+        "GET:/ad-formats",
+        NodeData::Endpoint(EndpointProps {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Get,
+            route: "/ad-formats".into(),
+            project_name: Some("bff".into()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ep_bff, Some(f_bff), Some(p_bff), 1);
+
+    let (ep_dom2, _) = g.add_node_or_get(GraphNode::new(
+        "ep:domain-v2:PATCH:/api/v1/network-domains/:network_name/:domain",
+        "PATCH:/api/v1/network-domains/:network_name/:domain",
+        NodeData::Endpoint(EndpointProps {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Patch,
+            route: "/api/v1/network-domains/:network_name/:domain".into(),
+            project_name: Some("domain-v2".into()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ep_dom2, Some(f_dom2), Some(p_dom2), 1);
+
+    let (ep_notif, _) = g.add_node_or_get(GraphNode::new(
+        "ep:notifier:POST:/api/v1/alerts",
+        "POST:/api/v1/alerts",
+        NodeData::Endpoint(EndpointProps {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Post,
+            route: "/api/v1/alerts".into(),
+            project_name: Some("notifier".into()),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ep_notif, Some(f_notif), Some(p_notif), 1);
+
+    let fn_fe = add_fn(&mut g, "fn:fe:run", "run", "typescript", Visibility::Public, Some(f_fe_client), Some(p_fe), 1);
+    let fn_bundle = add_fn(&mut g, "fn:bundle:sync", "sync", "typescript", Visibility::Public, Some(f_bundle_svc), Some(p_bundle), 1);
+
+    let (ext_sched, _) = g.add_node_or_get(GraphNode::new(
+        "ext:fe:sched",
+        "${environment.action_scheduler_service}/scheduled-action/execute/${id}",
+        NodeData::ExternalService(ExternalServiceProps {
+            target: "${environment.action_scheduler_service}/scheduled-action/execute/${id}".into(),
+            target_kind: TargetRefKind::TemplateExpr,
+            http_method: Some(EndpointVerb::Post),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ext_sched, Some(f_fe_client), Some(p_fe), 1);
+    g.add_edge(fn_fe, ext_sched, RelationshipKind::ServiceCall, EdgeData::None);
+
+    let (ext_bff, _) = g.add_node_or_get(GraphNode::new(
+        "ext:fe:bff",
+        "${environment.bff_service}/ad-formats",
+        NodeData::ExternalService(ExternalServiceProps {
+            target: "${environment.bff_service}/ad-formats".into(),
+            target_kind: TargetRefKind::TemplateExpr,
+            http_method: Some(EndpointVerb::Get),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ext_bff, Some(f_fe_client), Some(p_fe), 1);
+    g.add_edge(fn_fe, ext_bff, RelationshipKind::ServiceCall, EdgeData::None);
+
+    let (ext_dom2, _) = g.add_node_or_get(GraphNode::new(
+        "ext:bundle:dom2",
+        "${DOMAIN_V2_HOST}/api/v1/network-domains/${network}/${domain}",
+        NodeData::ExternalService(ExternalServiceProps {
+            target: "${DOMAIN_V2_HOST}/api/v1/network-domains/${network}/${domain}".into(),
+            target_kind: TargetRefKind::TemplateExpr,
+            http_method: Some(EndpointVerb::Patch),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ext_dom2, Some(f_bundle_svc), Some(p_bundle), 1);
+    g.add_edge(fn_bundle, ext_dom2, RelationshipKind::ServiceCall, EdgeData::None);
+
+    // Unresolved env template in backend service: must still bind via template prefix hint before pruning.
+    let (ext_notif, _) = g.add_node_or_get(GraphNode::new(
+        "ext:bundle:notif",
+        "${process.env.NOTIFIER_URL}/api/v1/alerts",
+        NodeData::ExternalService(ExternalServiceProps {
+            target: "${process.env.NOTIFIER_URL}/api/v1/alerts".into(),
+            target_kind: TargetRefKind::TemplateExpr,
+            http_method: Some(EndpointVerb::Post),
+            ..Default::default()
+        }),
+    ));
+    g.set_owner(ext_notif, Some(f_bundle_svc), Some(p_bundle), 1);
+    g.add_edge(fn_bundle, ext_notif, RelationshipKind::ServiceCall, EdgeData::None);
+
+    run_pass(&ConstantsPass, &mut g, &mut scratch);
+    run_pass(&LateBindingPass, &mut g, &mut scratch);
+
+    assert!(g.has_edge(fn_fe, RelationshipKind::CallsEndpoint, ep_sched), "SPA template with dynamic param must bind action-scheduler endpoint");
+    assert!(g.has_edge(fn_fe, RelationshipKind::CallsEndpoint, ep_bff), "multi-env sibling files must bind bff endpoint");
+    assert!(g.has_edge(fn_bundle, RelationshipKind::CallsEndpoint, ep_dom2), "factory-derived DOMAIN_V2_HOST must bind domain-v2 endpoint");
+    assert!(g.has_edge(fn_bundle, RelationshipKind::CallsEndpoint, ep_notif), "backend env template must bind notifier endpoint");
+    assert!(!g.is_alive(ext_sched), "bound internal template ExternalService must be tombstoned");
+    assert!(!g.is_alive(ext_dom2), "bound factory-slug ExternalService must be tombstoned");
+    assert!(!g.is_alive(ext_notif), "bound env-template ExternalService must be tombstoned");
+}
+
+#[test]
+fn derived_edges_keeps_pubsub_topics_separate_from_direct_service_calls() {
+    let mut g = WorkGraph::new();
+    let mut scratch = AnalysisScratch::default();
+
+    let p_pub = add_project(&mut g, "proj:pub", "kv", "js", "src/services/kv");
+    let f_pub = add_file(&mut g, "src/services/kv/pub.ts", "typescript", Some(p_pub), 1);
+    let (role_pub, _) = g.add_node_or_get(GraphNode::new(
+        "ws:s:kv",
+        "kv",
+        NodeData::ProjectRole {
+            role_kind: NodeKind::Service,
+            props: ProjectProps::default(),
+        },
+    ));
+    g.add_edge(role_pub, p_pub, RelationshipKind::BelongsTo, EdgeData::None);
+
+    let p_sub = add_project(&mut g, "proj:sub", "tracker", "js", "src/services/tracker");
+    let f_sub = add_file(&mut g, "src/services/tracker/sub.ts", "typescript", Some(p_sub), 1);
+    let (role_sub, _) = g.add_node_or_get(GraphNode::new(
+        "ws:s:tracker",
+        "tracker",
+        NodeData::ProjectRole {
+            role_kind: NodeKind::Service,
+            props: ProjectProps::default(),
+        },
+    ));
+    g.add_edge(role_sub, p_sub, RelationshipKind::BelongsTo, EdgeData::None);
+
+    let fn_pub = add_fn(&mut g, "fn:pub:send", "send", "typescript", Visibility::Public, Some(f_pub), Some(p_pub), 1);
+    let fn_sub = add_fn(&mut g, "fn:sub:onMsg", "onMsg", "typescript", Visibility::Public, Some(f_sub), Some(p_sub), 1);
+    let (topic, _) = g.add_node_or_get(GraphNode::new(
+        ids::topic_id("process-KV"),
+        "process-KV",
+        NodeData::Topic(TopicProps::default()),
+    ));
+    g.add_edge(fn_pub, topic, RelationshipKind::PublishesTo, EdgeData::None);
+    g.add_edge(fn_sub, topic, RelationshipKind::SubscribesTo, EdgeData::None);
+
+    run_pass(&DerivedEdgesPass, &mut g, &mut scratch);
+
+    assert!(g.has_edge(role_pub, RelationshipKind::PublishesTo, topic));
+    assert!(g.has_edge(role_sub, RelationshipKind::SubscribesTo, topic));
+    assert!(
+        !g.has_edge(role_pub, RelationshipKind::ServiceCall, role_sub)
+            && !g.has_edge(p_pub, RelationshipKind::ServiceCall, p_sub),
+        "async pub/sub through a Topic must NOT be flattened into a direct ServiceCall edge"
     );
 }
 

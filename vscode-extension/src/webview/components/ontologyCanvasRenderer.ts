@@ -3,6 +3,7 @@ import {
   OntologyGraphEdge,
   OntologyGraphNode,
 } from '../domain/ontologyGraphLayout';
+import { getEntityIconSpec } from '../domain/iconRegistry';
 
 export interface OntologyViewport {
   panX: number;
@@ -23,6 +24,7 @@ export interface OntologyRenderState {
   width: number;
   height: number;
   dpr: number;
+  onAssetLoaded?: () => void;
 }
 
 interface ScreenBox {
@@ -73,7 +75,6 @@ const FONT_EDGE_PILL = '400 9.5px ui-monospace, SFMono-Regular, Menlo, Consolas,
 const ALIGN_CENTER: CanvasTextAlign = 'center';
 const BASELINE_MIDDLE: CanvasTextBaseline = 'middle';
 const BASELINE_TOP: CanvasTextBaseline = 'top';
-const LINE_CAP_ROUND: CanvasLineCap = 'round';
 const LINE_JOIN_ROUND: CanvasLineJoin = 'round';
 
 function drawRoundedRect(
@@ -98,186 +99,65 @@ function boxesOverlap(a: ScreenBox, b: ScreenBox): boolean {
   return !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY);
 }
 
-function drawGlyph(ctx: CanvasRenderingContext2D, glyph: string, x: number, y: number): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.strokeStyle = NODE_ICON_STROKE;
-  ctx.fillStyle = NODE_ICON_STROKE;
-  ctx.lineWidth = 1.65;
-  ctx.lineCap = LINE_CAP_ROUND;
-  ctx.lineJoin = LINE_JOIN_ROUND;
+const GLYPH_IMAGE_CACHE = new Map<string, { img: HTMLImageElement; loaded: boolean }>();
 
-  if (glyph === 'globe') {
-    ctx.beginPath();
-    ctx.arc(0, 0, 6.8, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 3.1, 6.8, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-6.6, 0);
-    ctx.lineTo(6.6, 0);
-    ctx.stroke();
-  } else if (glyph === 'database' || glyph === 'procedure') {
-    ctx.beginPath();
-    ctx.ellipse(0, -5, 6.5, 2.6, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-6.5, -5);
-    ctx.lineTo(-6.5, 5);
-    ctx.arc(0, 5, 6.5, Math.PI, 0, true);
-    ctx.lineTo(6.5, -5);
-    ctx.stroke();
-  } else if (glyph === 'schema') {
-    drawRoundedRect(ctx, -6.5, -6, 13, 4.5, 1.5);
-    ctx.stroke();
-    drawRoundedRect(ctx, -6.5, 1.5, 5.2, 4.5, 1.2);
-    ctx.stroke();
-    drawRoundedRect(ctx, 1.3, 1.5, 5.2, 4.5, 1.2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, -1.5);
-    ctx.lineTo(0, 0);
-    ctx.moveTo(-3.9, 0);
-    ctx.lineTo(3.9, 0);
-    ctx.moveTo(-3.9, 0);
-    ctx.lineTo(-3.9, 1.5);
-    ctx.moveTo(3.9, 0);
-    ctx.lineTo(3.9, 1.5);
-    ctx.stroke();
-  } else if (glyph === 'layers') {
-    ctx.beginPath();
-    ctx.moveTo(0, -6.5);
-    ctx.lineTo(7, -3);
-    ctx.lineTo(0, 0.5);
-    ctx.lineTo(-7, -3);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-7, 0.8);
-    ctx.lineTo(0, 4.2);
-    ctx.lineTo(7, 0.8);
-    ctx.moveTo(-7, 4.2);
-    ctx.lineTo(0, 7.2);
-    ctx.lineTo(7, 4.2);
-    ctx.stroke();
-  } else if (glyph === 'table') {
-    drawRoundedRect(ctx, -7, -6, 14, 12, 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-7, -1.5);
-    ctx.lineTo(7, -1.5);
-    ctx.moveTo(-1.5, -1.5);
-    ctx.lineTo(-1.5, 6);
-    ctx.stroke();
-  } else if (glyph === 'query') {
-    ctx.beginPath();
-    ctx.arc(-1.5, -1.5, 5, 0, Math.PI * 2);
-    ctx.moveTo(2.2, 2.2);
-    ctx.lineTo(6.8, 6.8);
-    ctx.stroke();
-  } else if (glyph === 'endpoint') {
-    ctx.beginPath();
-    ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, 0, 5.5, -Math.PI * 0.7, Math.PI * 0.7);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, 5.5, Math.PI * 0.3, Math.PI * 1.7);
-    ctx.stroke();
-  } else if (glyph === 'topic') {
-    drawRoundedRect(ctx, -7, -5, 14, 10, 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-6.5, -4.2);
-    ctx.lineTo(0, 1);
-    ctx.lineTo(6.5, -4.2);
-    ctx.stroke();
-  } else if (glyph === 'cloud' || glyph === 'cloudUp') {
-    ctx.beginPath();
-    ctx.arc(-2.5, 1, 3.8, Math.PI * 0.5, Math.PI * 1.5);
-    ctx.arc(1, -1.5, 4.2, Math.PI, Math.PI * 1.95);
-    ctx.arc(4.2, 1.5, 3.2, Math.PI * 1.5, Math.PI * 0.5);
-    ctx.closePath();
-    ctx.stroke();
-  } else if (glyph === 'function') {
-    ctx.beginPath();
-    ctx.moveTo(2.5, -6.5);
-    ctx.quadraticCurveTo(-1, -6.5, -1, -2);
-    ctx.lineTo(-1, 6.5);
-    ctx.moveTo(-4.5, -1);
-    ctx.lineTo(3, -1);
-    ctx.stroke();
-  } else if (glyph === 'type') {
-    ctx.beginPath();
-    ctx.moveTo(0, -7);
-    ctx.lineTo(6.5, -3.5);
-    ctx.lineTo(6.5, 3.5);
-    ctx.lineTo(0, 7);
-    ctx.lineTo(-6.5, 3.5);
-    ctx.lineTo(-6.5, -3.5);
-    ctx.closePath();
-    ctx.stroke();
-  } else if (glyph === 'param' || glyph === 'arg' || glyph === 'literal') {
-    ctx.beginPath();
-    ctx.moveTo(-4, -5.5);
-    ctx.lineTo(-7, 0);
-    ctx.lineTo(-4, 5.5);
-    ctx.moveTo(4, -5.5);
-    ctx.lineTo(7, 0);
-    ctx.lineTo(4, 5.5);
-    if (glyph !== 'param') {
-      ctx.moveTo(-1.5, 0);
-      ctx.lineTo(1.5, 0);
-    }
-    ctx.stroke();
-  } else if (glyph === 'folder') {
-    ctx.beginPath();
-    ctx.moveTo(-7, -5);
-    ctx.lineTo(-2, -5);
-    ctx.lineTo(0, -3);
-    ctx.lineTo(7, -3);
-    ctx.lineTo(7, 5.5);
-    ctx.lineTo(-7, 5.5);
-    ctx.closePath();
-    ctx.stroke();
-  } else if (glyph === 'file') {
-    ctx.beginPath();
-    ctx.moveTo(-5, -6.5);
-    ctx.lineTo(2, -6.5);
-    ctx.lineTo(5.5, -3);
-    ctx.lineTo(5.5, 6.5);
-    ctx.lineTo(-5, 6.5);
-    ctx.closePath();
-    ctx.stroke();
-  } else if (glyph === 'package' || glyph === 'project') {
-    drawRoundedRect(ctx, -6.5, -5.5, 13, 11, 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-6.5, -1.5);
-    ctx.lineTo(6.5, -1.5);
-    ctx.stroke();
-  } else if (glyph === 'zap') {
-    ctx.beginPath();
-    ctx.moveTo(1, -7);
-    ctx.lineTo(-5, 0.5);
-    ctx.lineTo(0, 0.5);
-    ctx.lineTo(-1, 7);
-    ctx.lineTo(5, -0.5);
-    ctx.lineTo(0, -0.5);
-    ctx.closePath();
-    ctx.stroke();
-  } else {
-    drawRoundedRect(ctx, -6.5, -5.5, 13, 11, 2.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-3.5, 0);
-    ctx.lineTo(3.5, 0);
-    ctx.stroke();
+function getGlobalGlyphImage(kind: string, onLoaded?: () => void): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  const spec = getEntityIconSpec(kind);
+  const key = spec.kind;
+  const cached = GLYPH_IMAGE_CACHE.get(key);
+  if (cached) {
+    return cached.loaded ? cached.img : null;
   }
 
+  const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 6.5 36 36" width="48" height="48"><g stroke="${NODE_ICON_STROKE}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.97">${spec.rawIconSvg.trim()}</g></svg>`;
+  const img = new Image();
+  const entry = { img, loaded: false };
+  GLYPH_IMAGE_CACHE.set(key, entry);
+  img.onload = () => {
+    entry.loaded = true;
+    onLoaded?.();
+  };
+  img.src = `data:image/svg+xml;utf8,${encodeURIComponent(rawSvg.replace(/\s+/g, ' '))}`;
+  return entry.loaded ? img : null;
+}
+
+function drawGlobalGlyph(
+  ctx: CanvasRenderingContext2D,
+  kind: string,
+  x: number,
+  y: number,
+  radius: number,
+  onAssetLoaded?: () => void
+): void {
+  const img = getGlobalGlyphImage(kind, onAssetLoaded);
+  if (img) {
+    const iconSize = radius * 1.24;
+    ctx.drawImage(img, x - iconSize / 2, y - iconSize / 2, iconSize, iconSize);
+    return;
+  }
+
+  // Lightweight placeholder dot before frame-1 SVG decode completes (also safe in headless Node tests)
+  ctx.save();
+  ctx.fillStyle = NODE_ICON_STROKE;
+  ctx.globalAlpha = 0.72;
+  ctx.beginPath();
+  ctx.arc(x, y, 3, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
+}
+
+function traceNodeShape(
+  ctx: CanvasRenderingContext2D,
+  node: OntologyGraphNode,
+  radius: number
+): void {
+  if (node.shape === 'round-rectangle') {
+    drawRoundedRect(ctx, node.x - radius, node.y - radius, radius * 2, radius * 2, radius * 0.42);
+  } else {
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+  }
 }
 
 function drawArrowhead(
@@ -612,16 +492,14 @@ export function renderOntologyCanvas(
     }
 
     if (isSelected || isHovered) {
-      ctx.beginPath();
-      ctx.arc(node.x, node.y, node.radius + 6.5, 0, Math.PI * 2);
+      traceNodeShape(ctx, node, node.radius + 6.5);
       ctx.fillStyle = isSelected ? NODE_HALO_SELECTED : NODE_HALO_HOVER;
       ctx.fill();
     }
 
     if (node.isAbstract) {
       ctx.save();
-      ctx.beginPath();
-      ctx.arc(node.x, node.y, node.radius + 4, 0, Math.PI * 2);
+      traceNodeShape(ctx, node, node.radius + 4);
       ctx.setLineDash([3.5, 3]);
       ctx.lineWidth = 1.3;
       ctx.strokeStyle = 'rgba(221, 214, 254, 0.72)';
@@ -629,8 +507,7 @@ export function renderOntologyCanvas(
       ctx.restore();
     }
 
-    ctx.beginPath();
-    ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
+    traceNodeShape(ctx, node, node.radius);
     ctx.fillStyle = node.fill;
     ctx.fill();
 
@@ -638,7 +515,7 @@ export function renderOntologyCanvas(
     ctx.strokeStyle = isSelected ? NODE_RING_SELECTED : NODE_RING_DEFAULT;
     ctx.stroke();
 
-    drawGlyph(ctx, node.glyph, node.x, node.y);
+    drawGlobalGlyph(ctx, node.kind, node.x, node.y, node.radius, state.onAssetLoaded);
 
     // Supertype [+N] expand or [−] collapse pill at top-left
     if ((node.collapsedCount && node.collapsedCount > 0) || node.hasExpandedSubtypes) {
