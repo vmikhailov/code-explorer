@@ -15,7 +15,6 @@ permissions:
   contents: write
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -28,7 +27,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -106,22 +105,30 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust Toolchain (${{ matrix.rust_target }})
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Install lld Linker (Linux)
+        if: startsWith(matrix.rid, 'linux-')
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
       - name: Cache Cargo Dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "cli -> target"
           key: ${{ matrix.rid }}
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       - name: Build Native Release Binary (${{ matrix.rust_target }})
         shell: bash
         run: |
+          if [[ "${{ matrix.rid }}" == linux-* ]]; then
+            export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld"
+          fi
           cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --bin ce --target ${{ matrix.rust_target }}
           mkdir -p ./dist-out/raw/${{ matrix.rid }} ./dist-out/archives
           cp ./cli/target/${{ matrix.rust_target }}/release/${{ matrix.bin_name }} ./dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }}
@@ -140,14 +147,14 @@ jobs:
           Compress-Archive -Path ./dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }} -DestinationPath ./dist-out/archives/ce-${{ matrix.rid }}.zip
 
       - name: Upload Archive Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: archive-${{ matrix.rid }}
           path: dist-out/archives/ce-${{ matrix.rid }}.${{ matrix.archive }}
           if-no-files-found: error
 
       - name: Upload Raw Binary Artifact (for Platform VSIX Packaging)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raw-bin-${{ matrix.rid }}
           path: dist-out/raw/${{ matrix.rid }}/${{ matrix.bin_name }}
@@ -160,10 +167,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download All Release Archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: archive-*
           path: ./dist-release
@@ -182,7 +189,7 @@ jobs:
           python3 .github/scripts/generate-release-notes.py "$TAG_NAME" CHANGELOG.md ./dist-meta/RELEASE_BODY.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve-tag.outputs.tag_name }}
           name: "CodeExplorer ${{ needs.resolve-tag.outputs.tag_name }}"
@@ -235,15 +242,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Download All 6 Prebuilt Platform Binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: raw-bin-*
           path: ./dist-bins-raw
@@ -280,14 +287,14 @@ jobs:
           node scripts/package-extension.mjs --all --binaries-dir=../dist-bins
 
       - name: Upload Extension VSIX Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vscode-extension-vsix
           path: ./vscode-extension/dist-vsix/*.vsix
           if-no-files-found: error
 
       - name: Attach Platform VSIX Packages to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve-tag.outputs.tag_name }}
           files: |

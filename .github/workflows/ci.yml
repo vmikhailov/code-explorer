@@ -14,7 +14,6 @@ permissions:
   contents: write
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -24,41 +23,54 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
-      - name: Setup Rust Toolchain
+      - name: Setup Rust Toolchain & Fast Linker (lld)
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
+      - name: Install lld Linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
       - name: Cache Cargo Dependencies & Target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "cli -> target"
+          workspaces: |
+            cli -> target
+            cli/crates/core/cypher-sql -> target
 
       - name: Lint Rust Workspace (Clippy)
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
-      - name: Build Release Native CLI
-        run: cargo build --release --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+      - name: Build Fast CI Native CLI
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
+        run: cargo build --profile ci --manifest-path cli/Cargo.toml -p ce-cli --bin ce
 
       - name: Verify Semantic Invariant Gates (Dogfooding)
         run: |
-          ./cli/target/release/ce scan . --clear
-          ./cli/target/release/ce gate check
+          ./cli/target/ci/ce scan . --clear
+          ./cli/target/ci/ce gate check
 
       - name: Run Rust Workspace & Cypher-SQL Test Suites
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: |
           cargo test --manifest-path cli/Cargo.toml --workspace
           cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
 
       - name: Test VS Code Extension (Including Live Native Engine E2E)
         working-directory: ./vscode-extension
+        env:
+          RUST_CE_BIN: ${{ github.workspace }}/cli/target/ci/ce
         run: |
           npm ci
           npm run typecheck

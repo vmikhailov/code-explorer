@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Verify or Record CLA Signature
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const SIGN_PHRASE = 'I have read the CLA Document and I hereby sign the CLA';
