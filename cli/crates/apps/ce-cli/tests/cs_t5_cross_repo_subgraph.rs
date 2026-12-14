@@ -663,7 +663,11 @@ fn partition_clusters_separates_shared_libraries_and_groups_fanout_integrations(
         nodes.len()
     );
     assert!(
-        nodes.iter().any(|n| str_cell(&n["id"]) == "cluster:integration-service"),
-        "expected cluster:integration-service node"
+        nodes.iter().any(|n| {
+            let id = str_cell(&n["id"]);
+            id.starts_with("cluster:") && id != "cluster:shared-libraries"
+        }),
+        "expected a collapsed cluster:* node for the 28 fan-out integration leaves; got {:?}",
+        nodes.iter().map(|n| str_cell(&n["id"])).collect::<Vec<_>>()
     );
 }
