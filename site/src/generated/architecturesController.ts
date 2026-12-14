@@ -579,7 +579,7 @@ export function initArchitecturesController(): () => void {
         var pack = PACKS[currentPack];
         var s = STACK_PATHS[currentStack];
         var gates = pack.gates(s, currentStack);
-        var header = "# CodeExplorer Semantic Invariant Gate Pack\n# Pack: " + currentPack + " | Stack: " + currentStack + "\n# Place in .codeexplorer/gates/" + currentPack + ".yaml and run: ce gate check\n---\n";
+        var header = "# CodeExplorer Semantic Invariant Gate Pack\n# Pack: " + currentPack + " | Stack: " + currentStack + "\n# Place in .ce/gates/" + currentPack + ".yaml and run: ce gate check\n---\n";
         return header + gates.map(buildGateYaml).join("\n---\n") + "\n";
       }
 
@@ -632,7 +632,7 @@ export function initArchitecturesController(): () => void {
 
         var drawersHead = '<div class="prompt-stack-head">' +
           '<h3 class="prompt-stack-title">Inspect executable YAML &amp; OpenCypher definitions</h3>' +
-          '<span class="prompt-stack-note">Drop directly into <code>.codeexplorer/gates/</code> or adapt paths with your AI agent</span>' +
+          '<span class="prompt-stack-note">Drop directly into <code>.ce/gates/</code> or adapt paths with your AI agent</span>' +
           '</div>';
 
         var drawersHtml = gates.map(function (g, idx) {
@@ -731,7 +731,7 @@ export function initArchitecturesController(): () => void {
       document.getElementById("copy-prompt-btn").addEventListener("click", function () {
         var btn = this;
         var promptText = "Inspect my workspace using CodeExplorer get_architecture_map, adapt the following '" +
-          currentPack + "' (" + currentStack + ") Semantic Invariant Gate pack to match our actual folder/project paths, save the rules to .codeexplorer/gates/, run check_semantic_gates, and freeze existing baseline debt via ce gate ratchet --update:\n\n" +
+          currentPack + "' (" + currentStack + ") Semantic Invariant Gate pack to match our actual folder/project paths, save the rules to .ce/gates/, run check_semantic_gates, and freeze existing baseline debt via ce gate ratchet --update:\n\n" +
           buildPackBundleYaml();
         if (navigator.clipboard) {
           navigator.clipboard.writeText(promptText).then(function () {

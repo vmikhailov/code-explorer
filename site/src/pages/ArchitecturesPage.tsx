@@ -38,7 +38,7 @@ function buildPackBundleYaml(pack: ArchPackSpec, stack: StackKey, gates: ArchGat
   const header = [
     `# CodeExplorer Semantic Invariant Gate Pack (v2 Node-First & Edge-Aware)`,
     `# Pack: ${pack.slug} | Stack: ${stack}`,
-    `# Save to .codeexplorer/gates/${pack.slug}.yaml and run: ce gate check`,
+    `# Save to .ce/gates/${pack.slug}.yaml and run: ce gate check`,
     `---`,
   ].join('\n');
   return `${header}\n${gates.map(buildGateYaml).join('\n---\n')}\n`;
@@ -350,7 +350,7 @@ export const ArchitecturesPage: React.FC = () => {
   function handleCopyPrompt(): void {
     const fullBundle = buildPackBundleYaml(pack, activeStack, gates);
     const promptText =
-      `Inspect my workspace using CodeExplorer get_architecture_map, adapt the following '${pack.title}' (${activeStack}) Semantic Invariant Gate pack to match our actual folder and project paths, save the rules to .codeexplorer/gates/${pack.slug}.yaml, run check_semantic_gates, and freeze existing baseline debt via ce gate ratchet --update:\n\n` +
+      `Inspect my workspace using CodeExplorer get_architecture_map, adapt the following '${pack.title}' (${activeStack}) Semantic Invariant Gate pack to match our actual folder and project paths, save the rules to .ce/gates/${pack.slug}.yaml, run check_semantic_gates, and freeze existing baseline debt via ce gate ratchet --update:\n\n` +
       fullBundle;
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       navigator.clipboard.writeText(promptText).then(() => triggerToast('Copied AI Prompt'));
@@ -732,7 +732,7 @@ export const ArchitecturesPage: React.FC = () => {
                               .join('\n')}
                             {`\n\n# Freeze legacy brownfield violations as a SHA-256 baseline ratchet so CI blocks only net-new leaks:\n`}
                             {`$ ce gate ratchet --update\n`}
-                            {`✓ Recorded ${gates.length} baseline fingerprints in .codeexplorer/baselines/. Subsequent 'ce gate check' exits 0.`}
+                            {`✓ Recorded ${gates.length} baseline fingerprints in .ce/baselines/. Subsequent 'ce gate check' exits 0.`}
                           </code>
                         </pre>
                       )}
@@ -755,7 +755,7 @@ export const ArchitecturesPage: React.FC = () => {
               <div className="ide-statusbar-right">
                 <span>Stack: {stackPaths.label}</span>
                 <span>OpenCypher v2 Node-First</span>
-                <span>SQLite .codeexplorer/graph.db</span>
+                <span>SQLite .ce/graph.db</span>
               </div>
             </div>
           </div>

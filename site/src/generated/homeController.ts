@@ -254,7 +254,7 @@ export function initHomeController(): () => void {
   // 3. Semantic Invariant Gates (SIG) Presets
   const gatePresets = {
     boundaries: {
-      file: '.codeexplorer/gates/domain-purity.yaml',
+      file: '.ce/gates/domain-purity.yaml',
       description: 'Blocks any type inside a Domain module from referencing Infrastructure or EF Core types.',
       status: 'Exit 1 · 2 violations',
       statusOk: false,
@@ -293,7 +293,7 @@ query: |-
       ],
     },
     topology: {
-      file: '.codeexplorer/gates/no-shared-database-writes.yaml',
+      file: '.ce/gates/no-shared-database-writes.yaml',
       description: 'Prevents two distinct services from writing directly to the same SQL table.',
       status: 'Exit 1 · 1 violation',
       statusOk: false,
@@ -329,7 +329,7 @@ query: |-
       ],
     },
     visitor: {
-      file: '.codeexplorer/gates/no-sync-over-async.yaml',
+      file: '.ce/gates/no-sync-over-async.yaml',
       description: 'Catches blocking .Result or .Wait() calls inside async functions that starve thread pools.',
       status: 'Exit 1 · 2 violations',
       statusOk: false,
@@ -365,7 +365,7 @@ query: |-
       ],
     },
     literal: {
-      file: '.codeexplorer/gates/no-hardcoded-urls.yaml',
+      file: '.ce/gates/no-hardcoded-urls.yaml',
       description: 'Flags hardcoded internal service URLs or connection strings in non-test functions.',
       status: 'Exit 1 · 1 violation',
       statusOk: false,
@@ -397,7 +397,7 @@ query: |-
       ],
     },
     ratchet: {
-      file: '.codeexplorer/baselines/SIG-CA-B-001.json',
+      file: '.ce/baselines/SIG-CA-B-001.json',
       description: 'Tolerates fingerprinted legacy violations while failing CI on any net-new violation.',
       status: 'Exit 0 · 0 new, 2 tolerated',
       statusOk: true,
@@ -438,7 +438,7 @@ query: |-
         {
           rule: 'RATCHET PASS · 0 net-new violations',
           target: '2 existing legacy violations matched SHA-256 baseline fingerprints; 0 new violations introduced in PR.',
-          loc: '.codeexplorer/baselines/SIG-CA-B-001.json (verified in 6.4 ms)',
+          loc: '.ce/baselines/SIG-CA-B-001.json (verified in 6.4 ms)',
           ok: true,
         },
       ],

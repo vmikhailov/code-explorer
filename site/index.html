@@ -35,7 +35,7 @@
         <div class="hero-copy">
           <h1 id="hero-title" class="display">Understand, query, and guard your architecture. <span class="tone-accent">For you and your agent.</span></h1>
           <p class="hero-lede">
-            CodeExplorer indexes your repositories into one local SQLite database. Inspect architecture diagrams in VS Code, expose structural queries to coding agents over MCP, and check layer boundaries in CI.
+            CodeExplorer gives you and your coding agent the ability to see your architecture and control it deterministically. Turn any codebase into a live map of how your services, APIs, queues, and data actually connect — completely locally, without your code ever leaving your machine.
           </p>
           <div class="hero-actions">
             <a href="#install" class="btn btn--primary">Installation</a>
@@ -49,7 +49,7 @@
             <li>Open source, MIT</li>
             <li>Runs 100% locally</li>
             <li>54 languages &amp; formats</li>
-            <li>17 MCP tools</li>
+            <li>18 MCP tools</li>
           </ul>
         </div>
 
@@ -76,7 +76,7 @@
         <div class="section-head">
           <h2 id="readers-title" class="h2">One graph for engineers and AI agents.</h2>
           <p class="section-lede">
-            CodeExplorer scans your repository once into <code>.codeexplorer/graph.db</code> so your IDE, coding agent, and pull-request checks read the same structural graph.
+            CodeExplorer scans your repository once into <code>.ce/graph.db</code> so your IDE, coding agent, and pull-request checks read the same structural graph.
           </p>
         </div>
 
@@ -135,8 +135,8 @@
             </div>
 
             <div class="reader-panel" role="tabpanel" id="panel-ci" aria-labelledby="tab-ci" hidden>
-              <pre class="terminal"><span class="dim"># 1. Index polyglot workspace into .codeexplorer/graph.db</span>
-<span class="dim">$</span> ce scan
+              <pre class="terminal"><span class="dim"># 1. Index polyglot workspace into .ce/graph.db</span>
+<span class="dim">$</span> ce scan --init
 <span class="ok">Indexed 452 modules, 18,420 types, 142,810 edges in 3.4s</span>
 
 <span class="dim"># 2. Check Semantic Invariant Gates &amp; affected tests</span>
@@ -299,7 +299,7 @@
         <div class="gate-split">
           <div class="pane">
             <div class="pane-head">
-              <span id="gateFileLabel" class="measured">.codeexplorer/gates/domain-purity.yaml</span>
+              <span id="gateFileLabel" class="measured">.ce/gates/domain-purity.yaml</span>
               <button type="button" class="link-quiet" data-copy-gate>Copy Gate YAML</button>
             </div>
             <pre class="code" id="gateYamlArea"><span class="syn-kw">id:</span> <span class="syn-str">SIG-CA-B-001</span>
@@ -339,11 +339,11 @@
         <ol class="ratchet">
           <li>
             <span class="ratchet-step">Author YAML rules</span>
-            <span class="ratchet-copy">Place invariant rules in <code>.codeexplorer/gates/*.yaml</code> or scaffold defaults with <code>ce gate init</code>.</span>
+            <span class="ratchet-copy">Place invariant rules in <code>.ce/gates/*.yaml</code> or scaffold defaults with <code>ce gate init</code>.</span>
           </li>
           <li>
             <span class="ratchet-step">Snapshot brownfield debt</span>
-            <span class="ratchet-copy">Run <code>ce gate ratchet --update</code> to record SHA-256 fingerprints of existing legacy violations in <code>.codeexplorer/baselines/*.json</code>.</span>
+            <span class="ratchet-copy">Run <code>ce gate ratchet --update</code> to record SHA-256 fingerprints of existing legacy violations in <code>.ce/baselines/*.json</code>.</span>
           </li>
           <li>
             <span class="ratchet-step">Block net-new violations</span>
@@ -372,7 +372,7 @@
         <span class="syn-kw">run:</span> curl -fsSL https://code-explorer.app/install.sh | sh
       - <span class="syn-kw">name:</span> Build Graph &amp; Verify Invariant Gates
         <span class="syn-kw">run:</span> |
-          ~/.local/bin/ce scan
+          ~/.local/bin/ce scan --init
           ~/.local/bin/ce gate check --format sarif &gt; results.sarif</pre>
         </div>
       </div>
@@ -385,7 +385,7 @@
           <div>
             <h2 id="languages-title" class="h2">Five-layer graph ontology across 54 languages &amp; formats.</h2>
             <p class="section-lede">
-              Every node and relationship in <code>.codeexplorer/graph.db</code> belongs to one of five layers, from files on disk up to services, queues, SQL tables, and bounded contexts.
+              Every node and relationship in <code>.ce/graph.db</code> belongs to one of five layers, from files on disk up to services, queues, SQL tables, and bounded contexts.
             </p>
           </div>
           <a href="/ontology" class="link-quiet">Explore all 38 entities &amp; 56 relationships</a>
@@ -412,7 +412,7 @@
         <div class="pane ci-card">
           <div class="pane-head">
             <span>Pluggable YAML Framework Detectors &amp; Coverage Diagnostics</span>
-            <code class="measured dim">.codeexplorer/detectors/custom-bus.yaml</code>
+            <code class="measured dim">.ce/detectors/custom-bus.yaml</code>
           </div>
           <pre class="code"><span class="syn-kw">schema_version:</span> <span class="syn-num">1</span>
 <span class="syn-kw">id:</span> <span class="syn-str">internal-rpc-bus</span>
@@ -423,7 +423,7 @@
   - <span class="syn-kw">protocol:</span> <span class="syn-str">acme-bus</span>
     <span class="syn-kw">listener_annotations:</span> [BusSubscriber]
     <span class="syn-kw">publish_methods:</span> [publishEvent]</pre>
-          <p class="pane-foot">Spot uncovered legacy or internal packages with <code>ce doctor --gaps</code>, drop a declarative YAML detector into <code>.codeexplorer/detectors/</code>, and validate with <code>ce detector validate</code> without recompiling.</p>
+          <p class="pane-foot">Spot uncovered legacy or internal packages with <code>ce doctor --gaps</code>, drop a declarative YAML detector into <code>.ce/detectors/</code>, and validate with <code>ce detector validate</code> without recompiling.</p>
         </div>
       </div>
     </section>
@@ -451,7 +451,7 @@
           </div>
           <p class="install-note" id="install-note">Install native binary via Homebrew on macOS (Apple Silicon &amp; Intel) or Linux.</p>
           <div class="next-steps">
-            <p><code>ce scan</code> indexes the repository into <code>.codeexplorer/graph.db</code>.</p>
+            <p><code>ce scan --init</code> (or <code>ce init; ce scan</code>) initializes and indexes the repository into <code>.ce/graph.db</code>.</p>
             <p><code>ce context "&lt;task&gt;"</code> builds a one-shot context pack for an issue.</p>
             <p><code>ce doctor --gaps</code> checks index health, parse errors, and uncovered frameworks.</p>
             <p><code>ce mcp</code> starts the Model Context Protocol server over <code>stdio</code>.</p>
@@ -460,6 +460,6 @@
         </div>
       </div>
     </section></main><footer class="site-footer"><div class="wrap footer-grid"><div class="footer-brand"><a href="/" class="wordmark-text">CodeExplorer</a><p>Local code architecture graph for VS Code, MCP coding agents, and CI invariant checks. Free and open source under the MIT License.</p></div><ul class="footer-links"><li><a href="https://github.com/vmikhailov/code-explorer" target="_blank" rel="noopener">GitHub</a></li><li><a href="https://marketplace.visualstudio.com/items?itemName=vmikhailov.code-explorer-vscode" target="_blank" rel="noopener">VS Code Marketplace</a></li><li><a href="https://open-vsx.org/extension/vmikhailov/code-explorer-vscode" target="_blank" rel="noopener">Open VSX Registry</a></li><li><a href="/benchmarks">Benchmarks</a></li><li><a href="/ontology">Graph ontology</a></li><li><a href="/architectures">Architecture gate packs</a></li><li><a href="https://github.com/vmikhailov/homebrew-tap" target="_blank" rel="noopener">Homebrew (vmikhailov/tap)</a></li><li><a href="https://github.com/vmikhailov/code-explorer/releases" target="_blank" rel="noopener">Release notes</a></li><li><a href="/privacy">Privacy Policy</a></li></ul><p class="footer-version" id="footerCeVersion">v2.0.1</p></div></footer><div class="lightbox-modal" id="lightboxModal" role="dialog" aria-modal="true" aria-label="Architecture Cockpit screenshot preview"><img id="lightboxImg" src="/all_services.webp?v=3" alt="Enlarged CodeExplorer Architecture Cockpit view"/></div><div class="toast" id="toast" role="status" aria-live="polite">Copied to clipboard!</div></div>
-  <script type="module" src="/assets/app-B4tqlUsi.js"></script>
+  <script type="module" src="/assets/app-D2-BfBdi.js"></script>
 </body>
 </html>
