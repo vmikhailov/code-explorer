@@ -68,6 +68,7 @@ export interface InspectorSyncedState {
   rawEdges: RawEdgeInfo[];
   isInspectorCollapsed: boolean;
   isEdgeInspectorCollapsed: boolean;
+  isFocusActive?: boolean;
   availableDomains: string[];
   // Settings & Geometry
   layoutName: DomainLayoutName;
@@ -125,6 +126,9 @@ export type InspectorAction =
   | { type: 'CLEAR_GRAPH_HIGHLIGHT' }
   | { type: 'HIDE_NODE'; id: string }
   | { type: 'UNGROUP_NODE'; node: SelectedNodeDetail }
+  | { type: 'FOCUS_NODE'; node: SelectedNodeDetail }
+  | { type: 'EXPAND_FOCUS_NEIGHBORS'; node: SelectedNodeDetail }
+  | { type: 'OPEN_CLUSTER'; node: SelectedNodeDetail }
   | { type: 'REMOVE_FROM_GROUP'; groupId: string; memberId: string }
   | { type: 'FOCUS_IN_FLOW'; projectName: string }
   | { type: 'OPEN_PROJECT_MAP'; projectName: string }
@@ -605,6 +609,10 @@ export const InspectorSidebarView: React.FC = () => {
                 onClearGraphHighlight={() => dispatch({ type: 'CLEAR_GRAPH_HIGHLIGHT' })}
                 onHideNode={(id) => dispatch({ type: 'HIDE_NODE', id })}
                 onUngroupNode={(node) => dispatch({ type: 'UNGROUP_NODE', node })}
+                isFocusActive={Boolean(state.isFocusActive)}
+                onFocusNode={(node) => dispatch({ type: 'FOCUS_NODE', node })}
+                onExpandNodeNeighbors={(node) => dispatch({ type: 'EXPAND_FOCUS_NEIGHBORS', node })}
+                onOpenCluster={(node) => dispatch({ type: 'OPEN_CLUSTER', node })}
                 onRemoveFromGroup={(groupId, memberId) => dispatch({ type: 'REMOVE_FROM_GROUP', groupId, memberId })}
                 onFocusInFlow={(projectName) => dispatch({ type: 'FOCUS_IN_FLOW', projectName })}
                 onOpenProjectMap={(projectName) => dispatch({ type: 'OPEN_PROJECT_MAP', projectName })}

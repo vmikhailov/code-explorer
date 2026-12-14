@@ -263,19 +263,60 @@
 }
 
 .mermaid-svg-viewport {
+  position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   user-select: none;
 }
 
 .mermaid-transform-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: inline-block;
-  padding: 40px;
-  transition: transform 0.05s ease-out;
+  padding: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.mermaid-transform-layer g.node {
+  cursor: pointer;
+}
+
+.mermaid-transform-layer g.node.ce-mermaid-selected rect,
+.mermaid-transform-layer g.node.ce-mermaid-selected polygon {
+  fill: #1d3550 !important;
+  stroke: #93c5fd !important;
+  stroke-width: 2px !important;
+}
+
+.mermaid-transform-layer svg,
+.mermaid-transform-layer .node,
+.mermaid-transform-layer .node rect,
+.mermaid-transform-layer .cluster rect {
+  filter: none !important;
+  box-shadow: none !important;
+}
+
+.mermaid-transform-layer .cluster rect {
+  fill: transparent !important;
+  stroke: rgba(148, 163, 184, 0.24) !important;
+  stroke-width: 1px !important;
+  rx: 8px;
+  ry: 8px;
+}
+
+.mermaid-transform-layer .cluster-label span,
+.mermaid-transform-layer .cluster-label p {
+  color: #94a3b8 !important;
+  font-size: 16px !important;
+  font-weight: 500 !important;
+}
+
+.mermaid-transform-layer .edgeLabel rect {
+  fill: #0d121d !important;
+  opacity: 0.92 !important;
 }
 
 .mermaid-transform-layer svg {

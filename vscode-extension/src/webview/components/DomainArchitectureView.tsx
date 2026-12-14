@@ -45,6 +45,8 @@ import {
   DomainMermaidView,
   DomainMermaidHandle,
   MermaidDirection,
+  MermaidLayoutEngine,
+  MERMAID_LAYOUT_OPTIONS,
 } from '../domain/components/DomainMermaidView';
 import { UniversalGraph3DCanvas } from './UniversalGraph3DCanvas';
 import { DomainOverrideModal } from './DomainOverrideModal';
@@ -65,6 +67,8 @@ import {
   InfoIcon,
   CopyIcon,
   CheckIcon,
+  CrosshairIcon,
+  FolderOpenIcon,
 } from './Icons';
 import { DomainGroupSummary, CustomNodeGroup, NodeContentMode, NodeSizingMode } from '../domain/types';
 import { useCommand } from '../commands/CommandContext';
@@ -322,9 +326,7 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'border-style': 'double',
       'border-color': '#cbd5e1',
       'border-opacity': 0.92,
-      'underlay-color': 'data(bgColor)',
-      'underlay-padding': '6px',
-      'underlay-opacity': 0.24,
+      'underlay-opacity': 0,
       'font-weight': 700,
       'text-border-color': 'rgba(165, 180, 252, 0.45)',
       'text-border-width': 1.2,
@@ -1030,17 +1032,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     try {
       const saved = localStorage.getItem(`${storagePrefix}layout`);
       if (
-        saved === 'cose' ||
         saved === 'concentric' ||
-        saved === 'concentric-equispaced' ||
         saved === 'concentric-barycentric' ||
-        saved === 'concentric-polar-force' ||
-        saved === 'concentric-sectors' ||
+        saved === 'orbital-3d' ||
         saved === 'swimlanes' ||
-        saved === 'clusters' ||
-        saved === 'hive' ||
-        saved === 'matrix' ||
-        saved === 'dagre'
+        saved === 'mermaid' ||
+        saved === 'matrix'
       ) {
         if (allowedLayouts && allowedLayouts.length > 0 && !allowedLayouts.some((l: { id: DomainLayoutName }) => l.id === saved)) {
           return allowedLayouts[0].id;
@@ -1182,6 +1179,68 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   orbitConfigRef.current = orbitConfig;
   const [selectedOrbitRows, setSelectedOrbitRows] = useState<number[]>([]);
   const lastSelectedOrbitRowRef = useRef<number | null>(null);
+
+  type GraphFocusState =
+    | { mode: 'ego'; anchorId: string; label: string; hops: 1 | 2; extraIds: string[] }
+    | { mode: 'cluster'; clusterId: string; label: string; wasAlreadyExpanded: boolean; extraIds: string[] };
+
+  const [focusState, setFocusState] = useState<GraphFocusState | null>(null);
+  const focusStateRef = useRef<GraphFocusState | null>(focusState);
+  focusStateRef.current = focusState;
+  const expandedClustersRef = useRef<string[]>(expandedClusters);
+  expandedClustersRef.current = expandedClusters;
+
+  const focusNode = useCallback((node: SelectedNodeDetail) => {
+    const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
+    setFocusState({
+      mode: 'ego',
+      anchorId: node.id,
+      label: rawLabel,
+      hops: 1,
+      extraIds: [],
+    });
+  }, []);
+
+  const expandFocusNeighbors = useCallback((node: SelectedNodeDetail) => {
+    setFocusState((prev) => {
+      if (!prev) {
+        const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
+        return { mode: 'ego', anchorId: node.id, label: rawLabel, hops: 1, extraIds: [] };
+      }
+      if (prev.extraIds.includes(node.id)) return prev;
+      return { ...prev, extraIds: [...prev.extraIds, node.id] };
+    });
+  }, []);
+
+  const openClusterDrillDown = useCallback((node: SelectedNodeDetail) => {
+    const cid = node.properties?.cluster_id || node.name || node.id.replace(/^(cluster|subcluster):/, '');
+    const rawLabel = (node.displayName || node.name || cid).replace(/\s*\(\d+\)\s*$/, '');
+    const wasAlreadyExpanded = expandedClustersRef.current.some(
+      (x) => x.toLowerCase() === cid.toLowerCase()
+    );
+    if (!wasAlreadyExpanded) {
+      onExpandClusterRef.current?.(cid);
+    }
+    setFocusState({
+      mode: 'cluster',
+      clusterId: cid,
+      label: rawLabel,
+      wasAlreadyExpanded,
+      extraIds: [],
+    });
+    setSelectedNode(null);
+  }, []);
+
+  const exitFocusMode = useCallback(() => {
+    const cur = focusStateRef.current;
+    setFocusState(null);
+    if (cur?.mode === 'cluster' && !cur.wasAlreadyExpanded) {
+      onCollapseClusterRef.current?.(cur.clusterId);
+    }
+  }, []);
+
+  const openClusterDrillDownRef = useRef(openClusterDrillDown);
+  openClusterDrillDownRef.current = openClusterDrillDown;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -1697,6 +1756,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const [currentZoom, setCurrentZoom] = useState<number>(1.0);
   const mermaidRef = useRef<DomainMermaidHandle | null>(null);
   const [mermaidDirection, setMermaidDirection] = useState<MermaidDirection>('TD');
+  const [mermaidLayout, setMermaidLayout] = useState<MermaidLayoutEngine>('dagre');
   const [mermaidShowCode, setMermaidShowCode] = useState<boolean>(false);
   const [mermaidCopied, setMermaidCopied] = useState<boolean>(false);
 
@@ -3226,9 +3286,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const edgeDetailMap = new Map<string, SelectedEdgeDetail>();
 
     for (const [pairKey, rawInteractions] of pairInteractionsMap.entries()) {
-      const parts = pairKey.split('--');
-      const nodeU = parts[0];
-      const nodeV = parts[1];
+      if (rawInteractions.length === 0) continue;
+      const nodeU = rawInteractions[0].source < rawInteractions[0].target ? rawInteractions[0].source : rawInteractions[0].target;
+      const nodeV = rawInteractions[0].source < rawInteractions[0].target ? rawInteractions[0].target : rawInteractions[0].source;
 
       const interactions: RawInteraction[] = [];
       let hasUtoV = false;
@@ -3447,6 +3507,87 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       finalVisibleNodes = initialVisibleNodes.filter((n) => !hiddenNodeIdSet.has(n.data.id as string));
     }
 
+    if (focusState) {
+      const adj = new Map<string, Set<string>>();
+      for (const e of visibleEdges) {
+        const s = (e.data as any)?.source as string;
+        const t = (e.data as any)?.target as string;
+        if (!s || !t) continue;
+        if (!adj.has(s)) adj.set(s, new Set());
+        if (!adj.has(t)) adj.set(t, new Set());
+        adj.get(s)!.add(t);
+        adj.get(t)!.add(s);
+      }
+
+      const allowedIds = new Set<string>();
+      const addOneHop = (seedId: string) => {
+        allowedIds.add(seedId);
+        const neigh = adj.get(seedId);
+        if (neigh) {
+          for (const nb of neigh) allowedIds.add(nb);
+        }
+      };
+
+      if (focusState.mode === 'ego') {
+        let frontier = new Set<string>([focusState.anchorId]);
+        allowedIds.add(focusState.anchorId);
+        for (let step = 0; step < focusState.hops; step++) {
+          const next = new Set<string>();
+          for (const id of frontier) {
+            const neigh = adj.get(id);
+            if (!neigh) continue;
+            for (const nb of neigh) {
+              if (!allowedIds.has(nb)) {
+                allowedIds.add(nb);
+                next.add(nb);
+              }
+            }
+          }
+          frontier = next;
+        }
+        for (const extra of focusState.extraIds) {
+          addOneHop(extra);
+        }
+      } else {
+        const targetCid = focusState.clusterId.toLowerCase();
+        const clusterMemberIds = new Set<string>();
+        for (const n of finalVisibleNodes) {
+          const nid = n.data.id as string;
+          const detail = effectiveDetailMap.get(nid);
+          const pCid = (detail?.properties?.parent_cluster_id || detail?.domain || '').toLowerCase();
+          if (pCid && pCid === targetCid) {
+            clusterMemberIds.add(nid);
+            allowedIds.add(nid);
+          }
+        }
+        // Keep 1-hop external "portals" (neighboring clusters, DBs, topics, services)
+        for (const mid of clusterMemberIds) {
+          const neigh = adj.get(mid);
+          if (neigh) {
+            for (const nb of neigh) allowedIds.add(nb);
+          }
+        }
+        for (const extra of focusState.extraIds) {
+          addOneHop(extra);
+        }
+        // If server is still loading expanded cluster, keep the cluster node itself visible instead of blanking canvas
+        if (clusterMemberIds.size === 0) {
+          for (const n of finalVisibleNodes) {
+            const nid = n.data.id as string;
+            const detail = effectiveDetailMap.get(nid);
+            const cid = (detail?.properties?.cluster_id || detail?.name || '').toLowerCase();
+            if (cid === targetCid || nid.toLowerCase() === `cluster:${targetCid}`) {
+              addOneHop(nid);
+            }
+          }
+        }
+      }
+
+      if (allowedIds.size > 0) {
+        finalVisibleNodes = finalVisibleNodes.filter((n) => allowedIds.has(n.data.id as string));
+      }
+    }
+
     const visibleNodeIdSet = new Set(finalVisibleNodes.map((n) => n.data.id as string));
     const safeVisibleEdges = visibleEdges.filter((e) => {
       const s = (e.data as any)?.source as string;
@@ -3517,10 +3658,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         metricText,
       });
 
+      const rawDisplayLabel = String((n.data as any).displayLabel || (n.data as any).name || '');
+      const cleanDisplayLabel =
+        isGroup && memberCount > 0
+          ? rawDisplayLabel.replace(/\s*\(\d+\)\s*$/, '').trim() || rawDisplayLabel
+          : rawDisplayLabel;
+
       return {
         ...n,
         data: {
           ...n.data,
+          displayLabel: cleanDisplayLabel,
           shape: isGroup ? 'round-hexagon' : badgeMeta.shape,
           size: computedSize,
           badgeSvg,
@@ -3565,9 +3713,30 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         transitiveCalls,
       },
     };
-  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize]);
+  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState]);
 
   const nodeDetailMap = effectiveDetailMap;
+
+  const mermaidNodes = useMemo(
+    () =>
+      visibleNodes
+        .map((n) => effectiveDetailMap.get(n.data.id as string) || rawGraph.detailMap.get(n.data.id as string))
+        .filter((d): d is SelectedNodeDetail => Boolean(d)),
+    [visibleNodes, effectiveDetailMap, rawGraph.detailMap]
+  );
+
+  const mermaidEdges = useMemo(
+    () =>
+      visibleEdges.map((e) => ({
+        source: (e.data as any).source,
+        target: (e.data as any).target,
+        category: (e.data as any).category,
+        count: (e.data as any).count || 1,
+        label: (e.data as any).label,
+        kind: (e.data as any).kind,
+      })),
+    [visibleEdges]
+  );
 
   // Derived docked panels visibility and active tab selection
   const hasHiddenEntities = hiddenCount > 0;
@@ -3682,9 +3851,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const nodeId = node.id();
       const detail = effectiveDetailMapRef.current?.get(nodeId) || rawGraphRef.current?.detailMap?.get(nodeId);
       if (detail?.groupType === 'cluster' || detail?.properties?.is_cluster === 'true') {
-        const cid = detail.properties?.cluster_id || detail.name || nodeId;
-        onExpandClusterRef.current?.(cid);
-        setSelectedNode(null);
+        openClusterDrillDownRef.current(detail);
         return;
       }
       if (detail && (detail.kind === 'Service' || detail.kind === 'Ingress') && onFocusInFlowRef.current) {
@@ -3829,32 +3996,46 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     }
   }, [edgeLabelsOnHover]);
 
-  // Keyboard shortcut to hide selected node (Delete, Backspace, 'h') or dismiss inspector (Escape)
+  // Keyboard shortcuts: Delete/Backspace/H hide node, F focuses selected node, Escape exits focus or clears selection
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!selectedNode) return;
       const tag = (e.target as HTMLElement)?.tagName?.toUpperCase();
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
         return;
       }
-      if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'h' || e.key === 'H') {
-        e.preventDefault();
-        hideNode(selectedNode.id);
-      } else if (e.key === 'Escape') {
-        setSelectedNode(null);
-        if (cyRef.current) {
-          if (searchQueryRef.current.trim()) {
-            applySearchHighlight(cyRef.current, searchQueryRef.current);
-          } else {
-            cyRef.current.elements().removeClass('highlighted dimmed');
+      if (e.key === 'Escape') {
+        if (focusStateRef.current) {
+          e.preventDefault();
+          exitFocusMode();
+          return;
+        }
+        if (selectedNode) {
+          setSelectedNode(null);
+          if (cyRef.current) {
+            if (searchQueryRef.current.trim()) {
+              applySearchHighlight(cyRef.current, searchQueryRef.current);
+            } else {
+              cyRef.current.elements().removeClass('highlighted dimmed');
+            }
           }
         }
+        return;
+      }
+      if (!selectedNode) return;
+      if (e.key === 'f' || e.key === 'F') {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          focusNode(selectedNode);
+        }
+      } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        hideNode(selectedNode.id);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedNode, hideNode, applySearchHighlight]);
+  }, [selectedNode, hideNode, applySearchHighlight, focusNode, exitFocusMode]);
 
   // Synchronize Cytoscape element highlights/dimming with searchQuery
   useEffect(() => {
@@ -4736,17 +4917,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const DEFAULT_LAYOUT_OPTIONS: Array<{ id: DomainLayoutName; label: string }> = [
     { id: 'concentric', label: '🎯 Concentric (Original)' },
-    { id: 'concentric-equispaced', label: '🪐 Concentric: Equispaced' },
     { id: 'concentric-barycentric', label: '🪐 Concentric: Barycentric' },
-    { id: 'concentric-polar-force', label: '🪐 Concentric: Polar Force' },
-    { id: 'concentric-sectors', label: '🪐 Concentric: Domain Sectors' },
     { id: 'orbital-3d', label: '🪐 3D Orbital Constellation' },
     { id: 'swimlanes', label: '🏊 Swimlanes (Pipeline)' },
-    { id: 'clusters', label: '🏝️ Domain Islands (Bounded Contexts)' },
-    { id: 'hive', label: '🕸️ Hive Plot (Multi-Axis)' },
     { id: 'mermaid', label: '🧜 Mermaid' },
-    { id: 'dagre', label: '📊 Dagre Flow' },
-    { id: 'cose', label: '⚡ Force (COSE)' },
   ];
 
   const layoutOptions: Array<{ id: DomainLayoutName; label: string }> = useMemo(() => {
@@ -5232,6 +5406,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       rawEdges: inspectorRawEdges,
       isInspectorCollapsed,
       isEdgeInspectorCollapsed,
+      isFocusActive: Boolean(focusState),
       availableDomains,
       layoutName,
       spacingFactor,
@@ -5275,6 +5450,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     inspectorRawEdges,
     isInspectorCollapsed,
     isEdgeInspectorCollapsed,
+    focusState,
     availableDomains,
     layoutName,
     spacingFactor,
@@ -5321,6 +5497,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleSelectNodeById,
     setSelectedEdge,
     hideNode,
+    focusNode,
+    expandFocusNeighbors,
+    openClusterDrillDown,
     deleteCustomGroup,
     toggleTypeGrouping,
     removeNodeFromCustomGroup,
@@ -5362,6 +5541,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     handleSelectNodeById,
     setSelectedEdge,
     hideNode,
+    focusNode,
+    expandFocusNeighbors,
+    openClusterDrillDown,
     deleteCustomGroup,
     toggleTypeGrouping,
     removeNodeFromCustomGroup,
@@ -5437,6 +5619,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             break;
           case 'HIDE_NODE':
             h.hideNode(act.id);
+            break;
+          case 'FOCUS_NODE':
+            if (act.node) h.focusNode(act.node);
+            break;
+          case 'EXPAND_FOCUS_NEIGHBORS':
+            if (act.node) h.expandFocusNeighbors(act.node);
+            break;
+          case 'OPEN_CLUSTER':
+            if (act.node) h.openClusterDrillDown(act.node);
             break;
           case 'UNGROUP_NODE': {
             const node = act.node;
@@ -5657,6 +5848,19 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               )}
               {layoutName === 'mermaid' && (
                 <>
+                  <select
+                    value={mermaidLayout}
+                    onChange={(e) => setMermaidLayout(e.target.value as MermaidLayoutEngine)}
+                    className="domain-layout-dropdown"
+                    title="Mermaid Layout Engine (Dagre, ELK Layered/Stress/Tree, CoSE Bilkent)"
+                    style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                  >
+                    {MERMAID_LAYOUT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     className="domain-hud-btn"
@@ -5700,7 +5904,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   {isClustered ? '🧩\u00A0Clusters\u00A0On' : '🧩\u00A0Clusters\u00A0Off'}
                 </button>
               )}
-              {isClustered && expandedClusters.length > 0 && onCollapseAllClusters && (
+              {isClustered && expandedClusters.length > 0 && !focusState && onCollapseAllClusters && (
                 <button
                   type="button"
                   className="domain-hud-btn"
@@ -5709,6 +5913,94 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 >
                   {`⊟\u00A0Collapse\u00A0(${expandedClusters.length})`}
                 </button>
+              )}
+              {focusState?.mode === 'ego' && (
+                <div
+                  className="domain-hud-focus-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 6px',
+                    borderRadius: 5,
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    fontSize: 11,
+                    color: '#e2e8f0',
+                  }}
+                >
+                  <CrosshairIcon size={12} style={{ color: '#38bdf8' }} />
+                  <span style={{ fontWeight: 600, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {focusState.label}
+                  </span>
+                  <button
+                    type="button"
+                    className={`domain-hud-btn${focusState.hops === 1 ? ' active' : ''}`}
+                    style={{ padding: '1px 5px', fontSize: 10.5 }}
+                    onClick={() => setFocusState((prev) => (prev?.mode === 'ego' ? { ...prev, hops: 1 } : prev))}
+                    title="Show direct (1-hop) neighbors"
+                  >
+                    1-hop
+                  </button>
+                  <button
+                    type="button"
+                    className={`domain-hud-btn${focusState.hops === 2 ? ' active' : ''}`}
+                    style={{ padding: '1px 5px', fontSize: 10.5 }}
+                    onClick={() => setFocusState((prev) => (prev?.mode === 'ego' ? { ...prev, hops: 2 } : prev))}
+                    title="Show 2-hop neighborhood"
+                  >
+                    2-hop
+                  </button>
+                  <button
+                    type="button"
+                    className="domain-hud-btn"
+                    style={{ padding: '1px 5px', fontSize: 10.5 }}
+                    onClick={exitFocusMode}
+                    title="Exit Focus mode [Esc]"
+                  >
+                    <XIcon size={11} />
+                  </button>
+                </div>
+              )}
+              {focusState?.mode === 'cluster' && (
+                <div
+                  className="domain-hud-focus-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 8px',
+                    borderRadius: 5,
+                    background: 'rgba(99, 102, 241, 0.16)',
+                    border: '1px solid rgba(129, 140, 248, 0.38)',
+                    fontSize: 11,
+                    color: '#e2e8f0',
+                  }}
+                >
+                  <FolderOpenIcon size={12} style={{ color: '#a5b4fc' }} />
+                  <button
+                    type="button"
+                    className="domain-hud-btn"
+                    style={{ padding: '0 4px', fontSize: 11, background: 'transparent', border: 'none', color: '#94a3b8' }}
+                    onClick={exitFocusMode}
+                    title="Return to full architecture overview [Esc]"
+                  >
+                    All
+                  </button>
+                  <span style={{ color: '#64748b' }}>›</span>
+                  <span style={{ fontWeight: 600, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {focusState.label}
+                  </span>
+                  <button
+                    type="button"
+                    className="domain-hud-btn"
+                    style={{ padding: '1px 5px', fontSize: 10.5 }}
+                    onClick={exitFocusMode}
+                    title="Exit cluster view [Esc]"
+                  >
+                    <XIcon size={11} />
+                  </button>
+                </div>
               )}
               {onRefresh && (
                 <button
@@ -5845,21 +6137,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             <DomainMermaidView
               ref={mermaidRef}
               direction={mermaidDirection}
+              layoutEngine={mermaidLayout}
               showRawCode={mermaidShowCode}
               onZoomChange={setCurrentZoom}
               onCopiedChange={setMermaidCopied}
-              nodes={visibleNodes.map((n) => rawGraph.detailMap.get(n.data.id as string)!).filter(Boolean)}
-              edges={visibleEdges.map((e) => ({
-                source: (e.data as any).source,
-                target: (e.data as any).target,
-                category: (e.data as any).category,
-                count: (e.data as any).count || 1,
-                label: (e.data as any).label,
-                kind: (e.data as any).kind,
-              }))}
+              nodes={mermaidNodes}
+              edges={mermaidEdges}
               selectedNodeId={selectedNode?.id}
               onSelectNode={(nodeId) => {
-                const detail = rawGraph.detailMap.get(nodeId);
+                const detail = effectiveDetailMap.get(nodeId) || rawGraph.detailMap.get(nodeId);
                 if (detail) {
                   setSelectedNode(detail);
                   setSelectedEdge(null);
@@ -5936,9 +6222,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 setContextMenu(null);
                 const detail = effectiveDetailMapRef.current.get(nid) ?? rawGraph.detailMap.get(nid);
                 if (detail?.groupType === 'cluster' || detail?.properties?.is_cluster === 'true' || nid.startsWith('cluster:') || nid.startsWith('subcluster:')) {
-                  const cid = detail?.properties?.cluster_id || detail?.name || nid;
-                  onExpandClusterRef.current?.(cid);
-                  setSelectedNode(null);
+                  if (detail) {
+                    openClusterDrillDownRef.current(detail);
+                  } else {
+                    const cid = nid.replace(/^(cluster|subcluster):/, '');
+                    onExpandClusterRef.current?.(cid);
+                    setSelectedNode(null);
+                  }
                   return;
                 }
                 if (nid.startsWith('group:custom:')) {
@@ -6170,9 +6460,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                           y={g.y}
                           width={g.width}
                           height={g.height}
-                          rx={Math.min(12, 8 * zoomFactor)}
-                          fill="rgba(15, 23, 42, 0.45)"
-                          stroke={`${g.color}35`}
+                          rx={Math.min(10, 8 * zoomFactor)}
+                          fill="rgba(15, 23, 42, 0.18)"
+                          stroke="rgba(148, 163, 184, 0.22)"
                           strokeWidth={strokeW}
                           strokeDasharray={dashPattern}
                         />
@@ -6182,8 +6472,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                           width={boxWidth}
                           height={headerHeight}
                           rx={Math.min(6, 4 * zoomFactor)}
-                          fill="rgba(15, 23, 42, 0.92)"
-                          stroke={`${g.color}70`}
+                          fill="rgba(15, 23, 42, 0.88)"
+                          stroke={`${g.color}55`}
                           strokeWidth={strokeW}
                         />
                         <text
@@ -6551,6 +6841,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     </button>
                   </>
                 )}
+                {isGroupNode && isServerCluster && ctxDetail && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      openClusterDrillDown(ctxDetail);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Open Cluster (Drill Down)</span>
+                  </button>
+                )}
                 {isGroupNode && (
                   <button
                     type="button"
@@ -6569,7 +6871,31 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                       setSelectedNode(null);
                     }}
                   >
-                    <span>{isServerCluster ? 'Expand Cluster' : 'Ungroup / Expand'}</span>
+                    <span>{isServerCluster ? 'Ungroup in Place' : 'Ungroup / Expand'}</span>
+                  </button>
+                )}
+                {ctxDetail && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      focusNode(ctxDetail);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>Focus (1-hop) [F]</span>
+                  </button>
+                )}
+                {focusState && ctxDetail && (
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      expandFocusNeighbors(ctxDetail);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>+ Expand Neighbors</span>
                   </button>
                 )}
                 {parentClusterId && onCollapseCluster && (

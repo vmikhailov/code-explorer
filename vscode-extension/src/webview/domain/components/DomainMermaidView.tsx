@@ -12,6 +12,20 @@ import { SelectedNodeDetail } from '../../components/DomainArchitectureView';
 import { calculateNormalizedZoomFactor, calculateAnchorPan } from '../../utils/wheelZoom';
 
 export type MermaidDirection = 'TD' | 'LR';
+export type MermaidLayoutEngine =
+  | 'dagre'
+  | 'elk'
+  | 'elk.stress'
+  | 'elk.force'
+  | 'elk.mrtree';
+
+export const MERMAID_LAYOUT_OPTIONS: Array<{ id: MermaidLayoutEngine; label: string }> = [
+  { id: 'dagre', label: 'Dagre' },
+  { id: 'elk', label: 'ELK Layered' },
+  { id: 'elk.stress', label: 'ELK Stress' },
+  { id: 'elk.force', label: 'ELK Force' },
+  { id: 'elk.mrtree', label: 'ELK Tree' },
+];
 
 export interface DomainMermaidHandle {
   zoomIn: () => void;
@@ -34,11 +48,17 @@ export interface DomainMermaidViewProps {
   selectedNodeId?: string;
   onSelectNode?: (nodeId: string) => void;
   direction?: MermaidDirection;
+  layoutEngine?: MermaidLayoutEngine;
   showRawCode?: boolean;
   onZoomChange?: (zoom: number) => void;
   onCopiedChange?: (copied: boolean) => void;
   title?: string;
 }
+
+const MermaidSvgInner = React.memo(({ svgHtml }: { svgHtml: string }) => (
+  <div dangerouslySetInnerHTML={{ __html: svgHtml }} />
+));
+MermaidSvgInner.displayName = 'MermaidSvgInner';
 
 type MermaidBucket =
   | 'ingress'
@@ -112,15 +132,15 @@ function classifyMermaidBucket(n: SelectedNodeDetail): MermaidBucket {
 function edgeLinkStyle(category: string | undefined): string {
   switch ((category || '').toLowerCase()) {
     case 'library':
-      return 'stroke:#34d399,stroke-width:1.5px';
+      return 'stroke:#5b9e84,stroke-width:1.2px';
     case 'messaging':
-      return 'stroke:#fbbf24,stroke-width:1.6px,stroke-dasharray:5 4';
+      return 'stroke:#b59654,stroke-width:1.2px,stroke-dasharray:4 3';
     case 'database':
-      return 'stroke:#c084fc,stroke-width:1.8px';
+      return 'stroke:#927ab3,stroke-width:1.2px';
     case 'external':
-      return 'stroke:#26a69a,stroke-width:1.5px';
+      return 'stroke:#548c8d,stroke-width:1.2px';
     default:
-      return 'stroke:#38bdf8,stroke-width:1.6px';
+      return 'stroke:#6495bd,stroke-width:1.2px';
   }
 }
 
@@ -132,6 +152,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       selectedNodeId,
       onSelectNode,
       direction = 'TD',
+      layoutEngine = 'dagre',
       showRawCode = false,
       onZoomChange,
       onCopiedChange,
@@ -142,37 +163,90 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
     const [loading, setLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
 
-    const [zoom, setZoom] = useState<number>(1);
-    const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
     const isDraggingRef = useRef<boolean>(false);
+    const didDragRef = useRef<boolean>(false);
     const dragStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
     const containerRef = useRef<HTMLDivElement>(null);
     const transformRef = useRef<HTMLDivElement>(null);
-    const zoomRef = useRef(zoom);
-    zoomRef.current = zoom;
-    const panRef = useRef(pan);
-    panRef.current = pan;
+    const zoomRef = useRef<number>(1);
+    const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+    const lastReportedPctRef = useRef<number>(100);
+    const rafIdRef = useRef<number | null>(null);
+    const lastRenderedSourceRef = useRef<string>('');
+    const onZoomChangeRef = useRef(onZoomChange);
+    onZoomChangeRef.current = onZoomChange;
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const flushTransformToDom = useCallback(() => {
+      const el = transformRef.current;
+      if (el) {
+        const { x, y } = panRef.current;
+        const z = zoomRef.current;
+        el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+      }
+      const pct = Math.round(zoomRef.current * 100);
+      if (pct !== lastReportedPctRef.current) {
+        lastReportedPctRef.current = pct;
+        onZoomChangeRef.current?.(zoomRef.current);
+      }
+    }, []);
+
+    const scheduleTransformFlush = useCallback(() => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        flushTransformToDom();
+      });
+    }, [flushTransformToDom]);
+
+    useEffect(() => {
+      return () => {
+        if (rafIdRef.current !== null) {
+          cancelAnimationFrame(rafIdRef.current);
+        }
+      };
+    }, []);
 
     const applyZoom = useCallback(
       (nextZoom: number, nextPan?: { x: number; y: number }) => {
-        const clamped = Math.min(3.5, Math.max(0.15, nextZoom));
+        const clamped = Math.min(3.5, Math.max(0.1, nextZoom));
         zoomRef.current = clamped;
-        setZoom(clamped);
         if (nextPan) {
           panRef.current = nextPan;
-          setPan(nextPan);
         }
-        onZoomChange?.(clamped);
+        flushTransformToDom();
       },
-      [onZoomChange]
+      [flushTransformToDom]
+    );
+
+    const zoomAroundCenter = useCallback(
+      (multiplier: number) => {
+        const container = containerRef.current;
+        const curZoom = zoomRef.current;
+        const nextZoom = Math.min(3.5, Math.max(0.1, curZoom * multiplier));
+        if (!container) {
+          applyZoom(nextZoom);
+          return;
+        }
+        const rect = container.getBoundingClientRect();
+        const nextPan = calculateAnchorPan(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+          rect,
+          panRef.current,
+          curZoom,
+          nextZoom
+        );
+        applyZoom(nextZoom, nextPan);
+      },
+      [applyZoom]
     );
 
     const fitView = useCallback(() => {
       const container = containerRef.current;
       const svgEl = transformRef.current?.querySelector('svg');
       if (!container || !svgEl) {
-        applyZoom(1, { x: 0, y: 0 });
+        applyZoom(1, { x: 24, y: 24 });
         return;
       }
       const rect = container.getBoundingClientRect();
@@ -185,13 +259,13 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         svgEl.getBoundingClientRect().height / Math.max(0.05, zoomRef.current);
 
       if (rect.width <= 0 || rect.height <= 0 || svgW <= 0 || svgH <= 0) {
-        applyZoom(1, { x: 0, y: 0 });
+        applyZoom(1, { x: 24, y: 24 });
         return;
       }
-      const pad = 48;
+      const pad = 40;
       const scale = Math.min(
         1.25,
-        Math.max(0.15, Math.min((rect.width - pad * 2) / svgW, (rect.height - pad * 2) / svgH))
+        Math.max(0.1, Math.min((rect.width - pad * 2) / svgW, (rect.height - pad * 2) / svgH))
       );
       const nextPan = {
         x: Math.round((rect.width - svgW * scale) / 2),
@@ -206,47 +280,64 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         startOnLoad: false,
         theme: 'base',
         securityLevel: 'strict',
+        maxTextSize: 500000,
+        maxEdges: 5000,
         fontFamily:
           'var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
         themeVariables: {
           darkMode: true,
           background: '#0b0f19',
-          primaryColor: '#1e293b',
-          primaryTextColor: '#f8fafc',
-          primaryBorderColor: '#38bdf8',
-          secondaryColor: '#111827',
-          tertiaryColor: '#0f172a',
-          lineColor: '#38bdf8',
-          textColor: '#f1f5f9',
-          clusterBkg: 'rgba(15, 23, 42, 0.72)',
+          primaryColor: '#161d29',
+          primaryTextColor: '#e2e8f0',
+          primaryBorderColor: '#475569',
+          secondaryColor: 'transparent',
+          tertiaryColor: 'transparent',
+          lineColor: '#6495bd',
+          textColor: '#cbd5e1',
+          clusterBkg: 'transparent',
           clusterBorder: '#334155',
-          edgeLabelBackground: '#0b0f19',
-          fontSize: '12px',
+          edgeLabelBackground: '#0d121d',
+          fontSize: '18px',
         },
         flowchart: {
           useMaxWidth: false,
           htmlLabels: true,
           curve: 'basis',
+          nodeSpacing: 45,
+          rankSpacing: 55,
         },
       });
     }, []);
 
-    // Generate Mermaid flowchart syntax with canonical CodeExplorer colors
-    const { mermaidSource, idToRealIdMap } = useMemo(() => {
-      const sanitize = (id: string) => 'n_' + id.replace(/[^a-zA-Z0-9_]/g, '_');
+    // Generate Mermaid flowchart syntax with compact short IDs (n0, n1, ...) to avoid maxTextSize overflow
+    const { mermaidSource, shortToRealIdMap, realToShortIdMap } = useMemo(() => {
       const esc = (text: string) => (text || '').replace(/"/g, "'").replace(/\n/g, ' ');
 
       if (!nodes || nodes.length === 0) {
         return {
           mermaidSource: `flowchart ${direction}\n  empty["No visible entities loaded"]`,
-          idToRealIdMap: new Map<string, string>(),
+          shortToRealIdMap: new Map<string, string>(),
+          realToShortIdMap: new Map<string, string>(),
         };
       }
 
-      const mapping = new Map<string, string>();
-      nodes.forEach((n) => mapping.set(sanitize(n.id), n.id));
+      const shortToReal = new Map<string, string>();
+      const realToShort = new Map<string, string>();
+      nodes.forEach((n, idx) => {
+        const sid = `n${idx}`;
+        shortToReal.set(sid, n.id);
+        realToShort.set(n.id, sid);
+      });
+      const shortIdOf = (id: string) => realToShort.get(id) ?? `n_${id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
 
-      const lines: string[] = [`flowchart ${direction}`];
+      const lines: string[] = [];
+      if (layoutEngine && layoutEngine !== 'dagre') {
+        lines.push('---');
+        lines.push('config:');
+        lines.push(`  layout: ${layoutEngine}`);
+        lines.push('---');
+      }
+      lines.push(`flowchart ${direction}`);
 
       const buckets: Record<MermaidBucket, SelectedNodeDetail[]> = {
         ingress: [],
@@ -273,18 +364,13 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       };
 
       const pushClass = (n: SelectedNodeDetail, baseCls: string) => {
-        const sid = sanitize(n.id);
-        if (selectedNodeId && n.id === selectedNodeId) {
-          classMembers.ceSelected.push(sid);
-        } else {
-          classMembers[baseCls].push(sid);
-        }
+        classMembers[baseCls].push(shortIdOf(n.id));
       };
 
       if (buckets.ingress.length > 0) {
         lines.push('  subgraph Ingress ["Endpoints & Ingress"]');
         for (const n of buckets.ingress) {
-          lines.push(`    ${sanitize(n.id)}(["${esc(n.displayName || n.name)}"])`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceIngress');
         }
         lines.push('  end');
@@ -296,9 +382,9 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         lines.push(`  subgraph Services ["${title}"]`);
         for (const n of buckets.service) {
           const isGrp = Boolean(n.isGroup || (n.kind || '').toLowerCase() === 'group');
-          const sid = sanitize(n.id);
+          const sid = shortIdOf(n.id);
           const lbl = esc(n.displayName || n.name);
-          lines.push(isGrp ? `    ${sid}{{"${lbl}"}}` : `    ${sid}["${lbl}"]`);
+          lines.push(`    ${sid}["${lbl}"]`);
           pushClass(n, isGrp ? 'ceCluster' : 'ceService');
         }
         lines.push('  end');
@@ -307,7 +393,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       if (buckets.messaging.length > 0) {
         lines.push('  subgraph Messaging ["Message Brokers & Topics"]');
         for (const n of buckets.messaging) {
-          lines.push(`    ${sanitize(n.id)}[/"${esc(n.displayName || n.name)}"\\]`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceTopic');
         }
         lines.push('  end');
@@ -316,7 +402,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       if (buckets.database.length > 0) {
         lines.push('  subgraph Storage ["Databases & Storage"]');
         for (const n of buckets.database) {
-          lines.push(`    ${sanitize(n.id)}[("${esc(n.displayName || n.name)}")]`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceDatabase');
         }
         lines.push('  end');
@@ -325,7 +411,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       if (buckets.library.length > 0) {
         lines.push('  subgraph Foundation ["Libraries & Foundation"]');
         for (const n of buckets.library) {
-          lines.push(`    ${sanitize(n.id)}["${esc(n.displayName || n.name)}"]`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceLibrary');
         }
         lines.push('  end');
@@ -334,7 +420,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       if (buckets.external.length > 0) {
         lines.push('  subgraph External ["External Services & APIs"]');
         for (const n of buckets.external) {
-          lines.push(`    ${sanitize(n.id)}["${esc(n.displayName || n.name)}"]`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceExternal');
         }
         lines.push('  end');
@@ -343,7 +429,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       if (buckets.other.length > 0) {
         lines.push('  subgraph Other ["Other Entities"]');
         for (const n of buckets.other) {
-          lines.push(`    ${sanitize(n.id)}["${esc(n.displayName || n.name)}"]`);
+          lines.push(`    ${shortIdOf(n.id)}["${esc(n.displayName || n.name)}"]`);
           pushClass(n, 'ceService');
         }
         lines.push('  end');
@@ -355,10 +441,10 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       let edgeIdx = 0;
       for (const e of edges) {
         if (validIds.has(e.source) && validIds.has(e.target)) {
-          const src = sanitize(e.source);
-          const tgt = sanitize(e.target);
+          const src = shortIdOf(e.source);
+          const tgt = shortIdOf(e.target);
           const cat = (e.category || '').toLowerCase();
-          const arrow = cat === 'messaging' ? '-.->' : cat === 'database' ? '==>' : '-->';
+          const arrow = cat === 'messaging' ? '-.->' : '-->';
           const rawLabel = (e.label || e.kind || '').trim();
           const hasNumber = /\d/.test(rawLabel);
           const countSuffix = !hasNumber && e.count && e.count > 1 ? ` (${e.count})` : '';
@@ -369,16 +455,16 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         }
       }
 
-      // Canonical CodeExplorer node class definitions
+      // Calm muted node class definitions (standard rectangles, no loud neon fills)
       lines.push('');
-      lines.push('  classDef ceIngress fill:#0c4a6e,stroke:#38bdf8,stroke-width:2px,color:#f0f9ff');
-      lines.push('  classDef ceService fill:#1e293b,stroke:#38bdf8,stroke-width:1.6px,color:#f8fafc');
-      lines.push('  classDef ceCluster fill:#312e81,stroke:#818cf8,stroke-width:2px,stroke-dasharray:4 2,color:#eef2ff');
-      lines.push('  classDef ceTopic fill:#451a03,stroke:#fbbf24,stroke-width:1.8px,color:#fef3c7');
-      lines.push('  classDef ceDatabase fill:#3b0764,stroke:#c084fc,stroke-width:1.8px,color:#f3e8ff');
-      lines.push('  classDef ceLibrary fill:#064e3b,stroke:#34d399,stroke-width:1.6px,color:#ecfdf5');
-      lines.push('  classDef ceExternal fill:#134e4a,stroke:#26a69a,stroke-width:1.6px,color:#f0fdfa');
-      lines.push('  classDef ceSelected fill:#0284c7,stroke:#ffffff,stroke-width:3px,color:#ffffff');
+      lines.push('  classDef ceIngress fill:#142230,stroke:#5b9bd5,stroke-width:1.2px,color:#dbeafe');
+      lines.push('  classDef ceService fill:#161d29,stroke:#526580,stroke-width:1.2px,color:#e2e8f0');
+      lines.push('  classDef ceCluster fill:#1a1f30,stroke:#7480b8,stroke-width:1.2px,color:#e2e8f0');
+      lines.push('  classDef ceTopic fill:#231e16,stroke:#b8944f,stroke-width:1.2px,color:#efe5ce');
+      lines.push('  classDef ceDatabase fill:#201829,stroke:#9378b5,stroke-width:1.2px,color:#e8dff2');
+      lines.push('  classDef ceLibrary fill:#142420,stroke:#51987e,stroke-width:1.2px,color:#d9ede5');
+      lines.push('  classDef ceExternal fill:#142224,stroke:#4e8b8c,stroke-width:1.2px,color:#d8ecec');
+      lines.push('  classDef ceSelected fill:#1d3550,stroke:#93c5fd,stroke-width:2px,color:#ffffff');
 
       for (const [cls, ids] of Object.entries(classMembers)) {
         if (ids.length > 0) {
@@ -391,9 +477,10 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
 
       return {
         mermaidSource: lines.join('\n'),
-        idToRealIdMap: mapping,
+        shortToRealIdMap: shortToReal,
+        realToShortIdMap: realToShort,
       };
-    }, [nodes, edges, direction, selectedNodeId]);
+    }, [nodes, edges, direction, layoutEngine]);
 
     const copyCode = useCallback(() => {
       const markCopied = () => {
@@ -423,17 +510,39 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
     useImperativeHandle(
       ref,
       () => ({
-        zoomIn: () => applyZoom(+(zoomRef.current * 1.25).toFixed(3)),
-        zoomOut: () => applyZoom(+(zoomRef.current * 0.8).toFixed(3)),
-        resetZoom: () => applyZoom(1, { x: 0, y: 0 }),
+        zoomIn: () => zoomAroundCenter(1.25),
+        zoomOut: () => zoomAroundCenter(0.8),
+        resetZoom: () => applyZoom(1, { x: 24, y: 24 }),
         fitView,
         copyCode,
       }),
-      [applyZoom, fitView, copyCode]
+      [zoomAroundCenter, applyZoom, fitView, copyCode]
     );
 
-    // Render Mermaid source to SVG
     useEffect(() => {
+      if (!showRawCode) {
+        flushTransformToDom();
+      }
+    }, [showRawCode, flushTransformToDom]);
+
+    // Highlight selected node directly in SVG DOM without re-running Mermaid layout
+    useEffect(() => {
+      const root = transformRef.current;
+      if (!root) return;
+      const targetShortId = selectedNodeId ? realToShortIdMap.get(selectedNodeId) ?? null : null;
+      const nodeEls = root.querySelectorAll('g.node');
+      nodeEls.forEach((el) => {
+        const match = el.id?.match(/(?:^|-)(n\d+)(?:-|$)/);
+        const isMatch = Boolean(targetShortId && match && match[1] === targetShortId);
+        el.classList.toggle('ce-mermaid-selected', isMatch);
+      });
+    }, [selectedNodeId, svgHtml, realToShortIdMap]);
+
+    // Render Mermaid source to SVG only when source actually changes
+    useEffect(() => {
+      if (mermaidSource === lastRenderedSourceRef.current) {
+        return;
+      }
       let isMounted = true;
       setLoading(true);
       setError(null);
@@ -443,6 +552,7 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         .render(renderId, mermaidSource)
         .then(({ svg }) => {
           if (!isMounted) return;
+          lastRenderedSourceRef.current = mermaidSource;
           setSvgHtml(svg);
           setError(null);
           setLoading(false);
@@ -462,68 +572,100 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
       };
     }, [mermaidSource, fitView]);
 
-    const handleWheel = (e: React.WheelEvent) => {
-      e.preventDefault();
+    // Native non-passive wheel listener for smooth anchor-accurate zooming
+    useEffect(() => {
       const container = containerRef.current;
-      if (!container) return;
+      if (!container || showRawCode) return;
 
-      const currentZoom = zoomRef.current;
-      const currentPan = panRef.current;
-      const factor = calculateNormalizedZoomFactor(e, 1.0);
-      const newZoom = Math.min(3.5, Math.max(0.15, currentZoom * factor));
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const currentZoom = zoomRef.current;
+        const currentPan = panRef.current;
+        const factor = calculateNormalizedZoomFactor(e, 1.0);
+        const newZoom = Math.min(3.5, Math.max(0.1, currentZoom * factor));
 
-      const rect = container.getBoundingClientRect();
-      const newPan = calculateAnchorPan(
-        e.clientX,
-        e.clientY,
-        rect,
-        currentPan,
-        currentZoom,
-        newZoom
-      );
+        const rect = container.getBoundingClientRect();
+        const newPan = calculateAnchorPan(
+          e.clientX,
+          e.clientY,
+          rect,
+          currentPan,
+          currentZoom,
+          newZoom
+        );
 
-      applyZoom(newZoom, newPan);
-    };
+        zoomRef.current = newZoom;
+        panRef.current = newPan;
+        scheduleTransformFlush();
+      };
+
+      container.addEventListener('wheel', onWheel, { passive: false });
+      return () => container.removeEventListener('wheel', onWheel);
+    }, [showRawCode, scheduleTransformFlush]);
+
+    // Window-level drag tracking for 60fps zero-re-render panning
+    useEffect(() => {
+      const onWindowMouseMove = (e: MouseEvent) => {
+        if (!isDraggingRef.current) return;
+        const nx = e.clientX - dragStartRef.current.x;
+        const ny = e.clientY - dragStartRef.current.y;
+        if (Math.abs(nx - panRef.current.x) > 2 || Math.abs(ny - panRef.current.y) > 2) {
+          didDragRef.current = true;
+        }
+        panRef.current = { x: nx, y: ny };
+        scheduleTransformFlush();
+      };
+
+      const onWindowMouseUp = () => {
+        if (!isDraggingRef.current) return;
+        isDraggingRef.current = false;
+        if (containerRef.current) {
+          containerRef.current.style.cursor = 'grab';
+        }
+      };
+
+      window.addEventListener('mousemove', onWindowMouseMove);
+      window.addEventListener('mouseup', onWindowMouseUp);
+      return () => {
+        window.removeEventListener('mousemove', onWindowMouseMove);
+        window.removeEventListener('mouseup', onWindowMouseUp);
+      };
+    }, [scheduleTransformFlush]);
 
     const handleMouseDown = (e: React.MouseEvent) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || showRawCode) return;
       isDraggingRef.current = true;
+      didDragRef.current = false;
       dragStartRef.current = {
         x: e.clientX - panRef.current.x,
         y: e.clientY - panRef.current.y,
       };
-    };
-
-    const handleMouseMove = (e: React.MouseEvent) => {
-      if (!isDraggingRef.current) return;
-      const newPan = {
-        x: e.clientX - dragStartRef.current.x,
-        y: e.clientY - dragStartRef.current.y,
-      };
-      panRef.current = newPan;
-      setPan(newPan);
-    };
-
-    const handleMouseUp = () => {
-      isDraggingRef.current = false;
+      if (containerRef.current) {
+        containerRef.current.style.cursor = 'grabbing';
+      }
     };
 
     const handleSvgClick = useCallback(
       (e: React.MouseEvent) => {
+        if (didDragRef.current) {
+          didDragRef.current = false;
+          return;
+        }
         if (!onSelectNode) return;
         const target = e.target as HTMLElement | null;
         if (!target) return;
         const nodeG = target.closest('g.node');
         if (!nodeG) return;
         const gId = nodeG.id || '';
-        for (const [sanitized, realId] of idToRealIdMap.entries()) {
-          if (gId.includes(sanitized)) {
+        const match = gId.match(/(?:^|-)(n\d+)(?:-|$)/);
+        if (match) {
+          const realId = shortToRealIdMap.get(match[1]);
+          if (realId) {
             onSelectNode(realId);
-            break;
           }
         }
       },
-      [onSelectNode, idToRealIdMap]
+      [onSelectNode, shortToRealIdMap]
     );
 
     return (
@@ -534,12 +676,9 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
         <main
           className="mermaid-canvas-area"
           ref={containerRef}
-          onWheel={handleWheel}
           onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
           onClick={handleSvgClick}
-          style={{ cursor: isDraggingRef.current ? 'grabbing' : 'grab' }}
+          style={{ cursor: showRawCode ? 'default' : 'grab' }}
         >
           {loading && (
             <div className="mermaid-loading-overlay">
@@ -574,12 +713,9 @@ export const DomainMermaidView = forwardRef<DomainMermaidHandle, DomainMermaidVi
               <div
                 ref={transformRef}
                 className="mermaid-transform-layer"
-                style={{
-                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                  transformOrigin: '0 0',
-                }}
-                dangerouslySetInnerHTML={{ __html: svgHtml }}
-              />
+              >
+                <MermaidSvgInner svgHtml={svgHtml} />
+              </div>
             </div>
           )}
         </main>

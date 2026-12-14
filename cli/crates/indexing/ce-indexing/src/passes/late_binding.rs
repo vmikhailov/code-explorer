@@ -1144,11 +1144,22 @@ fn routes_match(template: &str, candidate: &str) -> bool {
     {
         return false;
     }
+    let t_stripped = strip_api_prefix(&t_segs);
+    let c_stripped = strip_api_prefix(&c_segs);
+    // Reject templates or candidates that have NO concrete (non-parameter) path segment after `/api/vN`.
+    // Prevents unresolved constant routes like `/api/v1/{GLOBAL_PREFIX}/{ENDPOINT}` from matching every endpoint in the workspace.
+    if t_stripped.is_empty()
+        || c_stripped.is_empty()
+        || t_stripped.iter().all(|s| is_param_segment(s))
+        || c_stripped
+            .iter()
+            .all(|s| is_param_segment(s) || s.contains('$') || s.contains('{'))
+    {
+        return false;
+    }
     if segs_equal_params(&t_segs, &c_segs) {
         return true;
     }
-    let t_stripped = strip_api_prefix(&t_segs);
-    let c_stripped = strip_api_prefix(&c_segs);
     if segs_equal_params(t_stripped, c_stripped) {
         return true;
     }
@@ -1176,6 +1187,22 @@ fn is_param_segment(seg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_match_rejects_all_param_templates_after_api_prefix() {
+        assert!(!routes_match(
+            "/api/v1/{GLOBAL_PREFIX}",
+            "/api/v1/users"
+        ));
+        assert!(!routes_match(
+            "/api/v1/{GLOBAL_PREFIX}/{GET_CAMPAIGN_URL}",
+            "/api/v1/config/scenarios/{id}"
+        ));
+        assert!(routes_match(
+            "/api/v1/config/scenarios/{id}",
+            "/api/v1/config/scenarios/42"
+        ));
+    }
 
     #[test]
     fn rpc_routes_match_strips_impl_before_service() {

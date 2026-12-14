@@ -22,6 +22,9 @@ import {
   XIcon,
   CopyIcon,
   CheckIcon,
+  CrosshairIcon,
+  FolderOpenIcon,
+  PlusIcon,
 } from './Icons';
 import { EntityNodeBadge, EntityCodeBadge } from '../domain/entityBadges';
 
@@ -41,6 +44,10 @@ export interface DeclarativeInspectorProps<TNode = SelectedNodeDetail, TEdge = S
   onToggleEdgeCollapse?: (collapsed: boolean) => void;
   onHideNode?: (id: string) => void;
   onUngroupNode?: (node: TNode) => void;
+  isFocusActive?: boolean;
+  onFocusNode?: (node: TNode) => void;
+  onExpandNodeNeighbors?: (node: TNode) => void;
+  onOpenCluster?: (node: TNode) => void;
   onOpenFile?: (path: string, line?: number) => void;
   docked?: boolean;
   onToggleDock?: () => void;
@@ -65,6 +72,10 @@ export function DeclarativeInspector<
     onToggleCollapse,
     onHideNode,
     onUngroupNode,
+    isFocusActive = false,
+    onFocusNode,
+    onExpandNodeNeighbors,
+    onOpenCluster,
     onOpenFile,
     docked,
     onToggleDock,
@@ -948,22 +959,85 @@ export function DeclarativeInspector<
                   <span>← Back</span>
                 </button>
               )}
+              {headerModel.isGroup && onOpenCluster && (
+                <button
+                  type="button"
+                  className="floating-dock-btn action-btn open-cluster-btn"
+                  onClick={() => onOpenCluster(selectedNode)}
+                  title="Drill down into this cluster (shows its services and external portals)"
+                  style={{
+                    background: 'rgba(99, 102, 241, 0.16)',
+                    color: '#a5b4fc',
+                    border: '1px solid rgba(129, 140, 248, 0.35)',
+                    padding: '2px 8px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <FolderOpenIcon size={12} />
+                  <span>Open</span>
+                </button>
+              )}
               {headerModel.isGroup && onUngroupNode && (
                 <button
                   type="button"
                   className="floating-dock-btn action-btn ungroup-btn"
                   onClick={() => onUngroupNode(selectedNode)}
-                  title="Ungroup / Expand this group back into individual nodes"
+                  title="Ungroup / Expand this group in place on the current canvas"
                   style={{
-                    background: 'rgba(56, 189, 248, 0.15)',
-                    color: '#38bdf8',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
+                    background: 'rgba(56, 189, 248, 0.12)',
+                    color: '#7dd3fc',
+                    border: '1px solid rgba(56, 189, 248, 0.3)',
                     padding: '2px 8px',
                     fontSize: '11px',
                     fontWeight: 600,
                   }}
                 >
                   <span>Ungroup</span>
+                </button>
+              )}
+              {onFocusNode && (
+                <button
+                  type="button"
+                  className="floating-dock-btn action-btn focus-node-btn"
+                  onClick={() => onFocusNode(selectedNode)}
+                  title="Focus on this node and its direct neighbors [Shortcut: F]"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 7px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                  }}
+                >
+                  <CrosshairIcon size={12} />
+                  <span>Focus</span>
+                </button>
+              )}
+              {isFocusActive && onExpandNodeNeighbors && (
+                <button
+                  type="button"
+                  className="floating-dock-btn action-btn expand-neighbors-btn"
+                  onClick={() => onExpandNodeNeighbors(selectedNode)}
+                  title="Add this node's direct neighbors to the current Focus view"
+                  style={{
+                    background: 'rgba(52, 211, 153, 0.14)',
+                    color: '#6ee7b7',
+                    border: '1px solid rgba(52, 211, 153, 0.35)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '2px 7px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                  }}
+                >
+                  <PlusIcon size={11} />
+                  <span>Expand</span>
                 </button>
               )}
               <button

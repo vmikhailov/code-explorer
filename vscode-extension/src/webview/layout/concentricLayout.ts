@@ -154,12 +154,18 @@ function isServiceOrClusterKind(kind: string): boolean {
   return kind === 'Service' || kind === 'Group';
 }
 
-function isDatabaseOrStorageKind(kind: string): boolean {
+function isTableOrDataObjectKind(kind: string): boolean {
   return (
-    kind === 'Database' ||
     kind === 'Table' ||
     kind === 'Procedure' ||
     kind === 'DataSet' ||
+    kind === 'DbSchema'
+  );
+}
+
+function isDatabaseOrStorageKind(kind: string): boolean {
+  return (
+    kind === 'Database' ||
     kind === 'Cache' ||
     kind === 'Storage'
   );
@@ -186,12 +192,16 @@ function computeTopologicalEchelonsInternal(
   extTier: number;
 } {
   const coreNodes = allNodes.filter(
-    (n) => !isDatabaseOrStorageKind(n.kind) && !isExternalOrLibraryKind(n.kind)
+    (n) =>
+      !isTableOrDataObjectKind(n.kind) &&
+      !isDatabaseOrStorageKind(n.kind) &&
+      !isExternalOrLibraryKind(n.kind)
   );
   const coreIds = new Set(coreNodes.map((n) => n.id));
+  const hasTable = allNodes.some((n) => isTableOrDataObjectKind(n.kind));
   const hasDb = allNodes.some((n) => isDatabaseOrStorageKind(n.kind));
   const hasExt = allNodes.some((n) => isExternalOrLibraryKind(n.kind));
-  const reservedTail = (hasDb ? 1 : 0) + (hasExt ? 1 : 0);
+  const reservedTail = (hasTable ? 1 : 0) + (hasDb ? 1 : 0) + (hasExt ? 1 : 0);
   const maxCoreOrbits = Math.max(1, MAX_DYNAMIC_ORBITS - reservedTail);
 
   const coreEdges: Array<{ source: string; target: string }> = [];
@@ -301,16 +311,25 @@ function computeTopologicalEchelonsInternal(
     maxOrbit = res.maxOrbit;
   }
 
-  const dbTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
-  const extTier =
-    coreNodes.length === 0 && !hasDb
+  const tableTier = coreNodes.length === 0 ? 0 : Math.min(MAX_DYNAMIC_ORBITS - 1, maxOrbit + 1);
+  const dbTier =
+    coreNodes.length === 0 && !hasTable
       ? 0
-      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasDb ? dbTier + 1 : maxOrbit + 1);
+      : Math.min(MAX_DYNAMIC_ORBITS - 1, hasTable ? tableTier + 1 : tableTier);
+  const extTier =
+    coreNodes.length === 0 && !hasTable && !hasDb
+      ? 0
+      : Math.min(
+          MAX_DYNAMIC_ORBITS - 1,
+          hasDb ? dbTier + 1 : hasTable ? tableTier + 1 : maxOrbit + 1
+        );
 
   const echelonMap = new Map<string, number>();
   for (const n of allNodes) {
     if (n.explicitTier !== undefined) {
       echelonMap.set(n.id, Math.max(0, Math.min(MAX_DYNAMIC_ORBITS - 1, n.explicitTier)));
+    } else if (isTableOrDataObjectKind(n.kind)) {
+      echelonMap.set(n.id, tableTier);
     } else if (isDatabaseOrStorageKind(n.kind)) {
       echelonMap.set(n.id, dbTier);
     } else if (isExternalOrLibraryKind(n.kind)) {

@@ -235,9 +235,7 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
       'border-style': 'double',
       'border-color': '#cbd5e1',
       'border-opacity': 0.92,
-      'underlay-color': 'data(bgColor)',
-      'underlay-padding': '6px',
-      'underlay-opacity': 0.24,
+      'underlay-opacity': 0,
       'font-weight': 700,
       'text-border-color': 'rgba(165, 180, 252, 0.45)',
       'text-border-width': 1.2,
@@ -692,7 +690,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
       data: {
         id: groupId,
         name: group.name,
-        displayLabel: displayName,
+        displayLabel: group.name,
         kind: groupKind,
         isGroup: 'true',
         groupType: 'custom',
@@ -769,7 +767,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
       data: {
         id: groupId,
         name: pluralLabel,
-        displayLabel: displayName,
+        displayLabel: pluralLabel,
         kind,
         isGroup: 'true',
         groupType: 'category',
@@ -925,7 +923,9 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
   const eDetailMap = new Map<string, SelectedEdgeDetail>();
 
   for (const [pairKey, items] of pairMap.entries()) {
-    const [nodeU, nodeV] = pairKey.split('--');
+    if (items.length === 0) continue;
+    const nodeU = items[0].source < items[0].target ? items[0].source : items[0].target;
+    const nodeV = items[0].source < items[0].target ? items[0].target : items[0].source;
     const hasUtoV = items.some((i) => i.source === nodeU && i.target === nodeV);
     const hasVtoU = items.some((i) => i.source === nodeV && i.target === nodeU);
     const isBidirectional = hasUtoV && hasVtoU;

@@ -2162,8 +2162,10 @@ fn process_external_service_node(
     } else {
         row.name.clone()
     };
+    let raw_disp = row.prop("display_name").trim();
     if matches!(name.as_str(), "*" | "unknown-service" | "httprequest")
         || is_garbage_external_service(&name)
+        || (!raw_disp.is_empty() && raw_disp.starts_with('/') && !name.contains('.'))
     {
         return;
     }
@@ -2286,13 +2288,15 @@ fn process_external_service_node(
         true,
     );
 
-    let disp_name = non_empty_opt(Some(row.prop("display_name"))).unwrap_or_else(|| {
-        if st == "Service" {
-            name.clone()
-        } else {
-            format!("{name} [{st}]")
-        }
-    });
+    let disp_name = non_empty_opt(Some(row.prop("display_name")))
+        .filter(|d| !is_garbage_external_service(d))
+        .unwrap_or_else(|| {
+            if st == "Service" {
+                name.clone()
+            } else {
+                format!("{name} [{st}]")
+            }
+        });
     let file_path = non_empty_opt(props.get("path").map(String::as_str));
     let line_start = parse_opt_i64(props.get("start_line"));
     let line_end = parse_opt_i64(props.get("end_line"));
@@ -4571,6 +4575,10 @@ fn is_garbage_external_service(domain: &str) -> bool {
         || lower.ends_with('.')
         || lower.starts_with('/')
         || lower.ends_with('/')
+        || lower.contains('/')
+        || lower.contains('?')
+        || lower.contains('{')
+        || lower.contains('}')
         || lower.starts_with("sec-")
         || lower.starts_with("x-")
         || lower.contains('!')

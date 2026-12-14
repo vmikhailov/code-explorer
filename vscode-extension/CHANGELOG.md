@@ -5,6 +5,22 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-14
+
+### Changed
+- **Improved VS Code Architecture Diagrams, Swimlanes, Mermaid & Cluster Projection**:
+  - Enhanced `cluster_projector`, `project_map`, `topology`, and `views_project` projections along with VS Code `DomainArchitectureView`, `DomainMermaidView`, `swimlanesLayout`, `concentricLayout`, `DeclarativeInspector`, and `Icons`.
+- **No Implicit Starter-Gate Fallback in HTTP/VS Code**:
+  - Workspaces without `.ce/gates/` now cleanly report `0` gates instead of falling back to the full built-in starter catalog; starter gates are scaffolded only on explicit `ce gate init` / `POST /api/gates/init`.
+- **Faster CI & Native Release Builds**:
+  - Enabled parallel ThinLTO codegen (`codegen-units = 16`), added a fast `[profile.ci]` profile with `lld` on Linux, cached `cypher-sql` in CI, and upgraded all GitHub Actions workflows to native Node 24 actions.
+
+### Fixed
+- **Eliminated Quadratic Self-Join in `SIG-DDD-001`**:
+  - Rewrote `SIG-DDD-001` (`DDD - No Shared Table Writes Across Services`) to filter distinct `(service, table)` pairs before joining writers, cutting execution on 1 GB+ monorepo graphs from >20s timeouts down to ~600ms.
+- **Late-Binding & Documentation Polish**:
+  - Refined `late_binding` resolution and updated `README.md` with business-first overview and accurate `.ce/graph.db` / `ce scan --init` instructions.
+
 ## [2.0.0] - 2026-12-12
 
 ### Breaking Changes

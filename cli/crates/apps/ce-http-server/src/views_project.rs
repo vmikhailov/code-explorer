@@ -1804,6 +1804,68 @@ pub fn build_database_map_dto(
         }
     }
 
+    // Suppress redundant direct `(Accessor)-[:USES_DB]->(Database)` edges when the same accessor
+    // already connects to at least one `Table` / `Procedure` contained in that `Database`.
+    {
+        let mut schema_to_dbs: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut table_to_dbs: HashMap<i64, HashSet<i64>> = HashMap::new();
+        for &(f, t, ek) in &valid_edges {
+            if ek != RelationshipKind::Contains.id() && ek != RelationshipKind::Defines.id() {
+                continue;
+            }
+            let fk = nodes_by_nid.get(&f).map_or(0, |(k, _)| *k);
+            let tk = nodes_by_nid.get(&t).map_or(0, |(k, _)| *k);
+            if fk == NodeKind::Database.id() && tk == NodeKind::DbSchema.id() {
+                schema_to_dbs.entry(t).or_default().push(f);
+            } else if fk == NodeKind::Database.id()
+                && (tk == NodeKind::Table.id() || tk == NodeKind::Procedure.id())
+            {
+                table_to_dbs.entry(t).or_default().insert(f);
+            }
+        }
+        for &(f, t, ek) in &valid_edges {
+            if ek != RelationshipKind::Contains.id() && ek != RelationshipKind::Defines.id() {
+                continue;
+            }
+            let fk = nodes_by_nid.get(&f).map_or(0, |(k, _)| *k);
+            let tk = nodes_by_nid.get(&t).map_or(0, |(k, _)| *k);
+            if fk == NodeKind::DbSchema.id()
+                && (tk == NodeKind::Table.id() || tk == NodeKind::Procedure.id())
+                && let Some(dbs) = schema_to_dbs.get(&f)
+            {
+                for &db in dbs {
+                    table_to_dbs.entry(t).or_default().insert(db);
+                }
+            }
+        }
+        let mut accessor_covered_dbs: HashSet<(i64, i64)> = HashSet::new();
+        for &(f, t, _) in &valid_edges {
+            if let Some(dbs) = table_to_dbs.get(&t) {
+                let fk = nodes_by_nid.get(&f).map_or(0, |(k, _)| *k);
+                if fk != NodeKind::Database.id() && fk != NodeKind::DbSchema.id() {
+                    for &db in dbs {
+                        accessor_covered_dbs.insert((f, db));
+                    }
+                }
+            }
+            if let Some(dbs) = table_to_dbs.get(&f) {
+                let tk = nodes_by_nid.get(&t).map_or(0, |(k, _)| *k);
+                if tk != NodeKind::Database.id() && tk != NodeKind::DbSchema.id() {
+                    for &db in dbs {
+                        accessor_covered_dbs.insert((t, db));
+                    }
+                }
+            }
+        }
+        if !accessor_covered_dbs.is_empty() {
+            valid_edges.retain(|&(f, t, ek)| {
+                !(ek == RelationshipKind::UsesDb.id()
+                    && (accessor_covered_dbs.contains(&(f, t))
+                        || accessor_covered_dbs.contains(&(t, f))))
+            });
+        }
+    }
+
     let mut edges_json = Vec::new();
     let mut seen_edges = HashSet::new();
     for (f, t, ek) in valid_edges {

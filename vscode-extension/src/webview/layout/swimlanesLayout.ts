@@ -65,12 +65,12 @@ export interface TierDefinition {
 export type LaneDefinition = TierDefinition;
 
 const LANE_DEFINITIONS: LaneDefinition[] = [
-  { tier: 0, title: 'Clients & Ingress', icon: '🚀', color: '#38bdf8', accentBg: 'rgba(56, 189, 248, 0.08)' },
-  { tier: 1, title: 'Primary Services', icon: '⚙️', color: '#4ade80', accentBg: 'rgba(74, 222, 128, 0.08)' },
-  { tier: 2, title: 'Domain Services', icon: '🏛️', color: '#818cf8', accentBg: 'rgba(129, 140, 248, 0.08)' },
-  { tier: 3, title: 'Workers & Async', icon: '⚡', color: '#c026d3', accentBg: 'rgba(192, 38, 211, 0.08)' },
-  { tier: 4, title: 'Event Bus & Topics', icon: '✉️', color: '#fbbf24', accentBg: 'rgba(251, 191, 36, 0.08)' },
-  { tier: 5, title: 'Databases & Storage', icon: '🗄️', color: '#c084fc', accentBg: 'rgba(192, 132, 252, 0.08)' },
+  { tier: 0, title: 'Clients & Ingress', icon: '', color: '#5b9bd5', accentBg: 'rgba(91, 155, 213, 0.06)' },
+  { tier: 1, title: 'Primary Services', icon: '', color: '#5b9e84', accentBg: 'rgba(91, 158, 132, 0.06)' },
+  { tier: 2, title: 'Domain Services', icon: '', color: '#7480b8', accentBg: 'rgba(116, 128, 184, 0.06)' },
+  { tier: 3, title: 'Workers & Async', icon: '', color: '#9c7eb8', accentBg: 'rgba(156, 126, 184, 0.06)' },
+  { tier: 4, title: 'Event Bus & Topics', icon: '', color: '#b8944f', accentBg: 'rgba(184, 148, 79, 0.06)' },
+  { tier: 5, title: 'Databases & Storage', icon: '', color: '#927ab3', accentBg: 'rgba(146, 122, 179, 0.06)' },
 ];
 
 export const SWIMLANE_TITLES: Record<number, string> = {
@@ -80,7 +80,43 @@ export const SWIMLANE_TITLES: Record<number, string> = {
   3: 'Workers & Async',
   4: 'Event Bus & Topics',
   5: 'Databases & Storage',
+  6: 'Foundation & Storage',
+  7: 'External Services',
+  8: 'Outer Layer',
+  9: 'Outer Layer',
 };
+
+function inferDynamicLaneDefinition(tier: number, laneNodes: SwimlaneNodeInput[]): LaneDefinition {
+  const kinds = laneNodes.map((n) => (n.kind || '').toLowerCase());
+  const allExternal = kinds.length > 0 && kinds.every((k) => k.includes('external') || k === 'cloud');
+  const allTable = kinds.length > 0 && kinds.every((k) => k === 'table' || k === 'procedure' || k === 'dbschema' || k === 'dataset');
+  const allDb = kinds.length > 0 && kinds.every((k) => k === 'database' || k === 'cache' || k === 'storage');
+  const allTopic = kinds.length > 0 && kinds.every((k) => k === 'topic' || k === 'queue' || k === 'broker');
+  const allLib = kinds.length > 0 && kinds.every((k) => k === 'library' || k === 'package');
+
+  if (allExternal) {
+    return { tier, title: 'External Services', icon: '', color: '#548c8d', accentBg: 'rgba(84, 140, 141, 0.06)' };
+  }
+  if (allTable) {
+    return { tier, title: 'Tables & Schemas', icon: '', color: '#a78bfa', accentBg: 'rgba(167, 139, 250, 0.06)' };
+  }
+  if (allDb) {
+    return { tier, title: 'Databases & Storage', icon: '', color: '#927ab3', accentBg: 'rgba(146, 122, 179, 0.06)' };
+  }
+  if (allTopic) {
+    return { tier, title: 'Event Bus & Topics', icon: '', color: '#b8944f', accentBg: 'rgba(184, 148, 79, 0.06)' };
+  }
+  if (allLib) {
+    return { tier, title: 'Shared Libraries', icon: '', color: '#51987e', accentBg: 'rgba(81, 152, 126, 0.06)' };
+  }
+  return {
+    tier,
+    title: SWIMLANE_TITLES[tier] ?? `Layer ${tier}`,
+    icon: '',
+    color: '#7480b8',
+    accentBg: 'rgba(116, 128, 184, 0.06)',
+  };
+}
 
 export function computeSwimlanesLayout(
   nodes: SwimlaneNodeInput[],
@@ -100,9 +136,11 @@ export function computeSwimlanesLayout(
     };
   }
 
-  // 1. Group nodes into lanes
+  // 1. Group nodes into dynamic topological lanes (supports 0..9+ without clamping >5 to lane 2)
   const isCustomDefs = Array.isArray(tierDefinitions);
-  const laneDefs = isCustomDefs ? tierDefinitions : LANE_DEFINITIONS;
+  const laneDefs: LaneDefinition[] = isCustomDefs ? [...tierDefinitions] : [...LANE_DEFINITIONS];
+  const nodeById = new Map<string, SwimlaneNodeInput>();
+  for (const n of nodes) nodeById.set(n.id, n);
 
   const laneBuckets = new Map<number, string[]>();
   for (const def of laneDefs) laneBuckets.set(def.tier, []);
@@ -110,21 +148,37 @@ export function computeSwimlanesLayout(
   const fallbackTier = laneDefs.length > 0 ? laneDefs[Math.min(2, laneDefs.length - 1)].tier : 0;
 
   for (const n of nodes) {
-    let t = n.echelonTier;
+    let t = Number.isFinite(n.echelonTier) ? Math.max(0, Math.round(n.echelonTier)) : fallbackTier;
     if (isCustomDefs) {
       if (!laneBuckets.has(t)) t = fallbackTier;
-    } else {
-      if (t < 0 || t > 5 || isNaN(t)) t = 2; // Fallback to Domain Services
+    } else if (!laneBuckets.has(t)) {
+      laneBuckets.set(t, []);
     }
     const bucket = laneBuckets.get(t);
     if (bucket) bucket.push(n.id);
     else (laneBuckets.get(fallbackTier) || []).push(n.id);
   }
 
-  // 2. Identify populated lanes (in configured or natural tier order)
+  if (!isCustomDefs) {
+    const existingTiers = new Set(laneDefs.map((d) => d.tier));
+    const extraTiers = Array.from(laneBuckets.keys())
+      .filter((t) => !existingTiers.has(t) && (laneBuckets.get(t)?.length || 0) > 0)
+      .sort((a, b) => a - b);
+    for (const t of extraTiers) {
+      const bucketNodes = (laneBuckets.get(t) || [])
+        .map((id) => nodeById.get(id))
+        .filter((x): x is SwimlaneNodeInput => Boolean(x));
+      laneDefs.push(inferDynamicLaneDefinition(t, bucketNodes));
+    }
+  }
+
+  // 2. Identify populated lanes (in configured or natural tier order, appending any dynamic tiers > 5)
   const populatedLanes: Array<{ def: LaneDefinition; nodeIds: string[] }> = [];
-  const orderedTiers = laneOrder ?? laneDefs.map((d) => d.tier);
-  for (const tier of orderedTiers) {
+  const baseOrder = laneOrder ? [...laneOrder] : laneDefs.map((d) => d.tier);
+  for (const d of laneDefs) {
+    if (!baseOrder.includes(d.tier)) baseOrder.push(d.tier);
+  }
+  for (const tier of baseOrder) {
     const def = laneDefs.find((d) => d.tier === tier);
     if (!def) continue;
     const list = laneBuckets.get(def.tier) || [];
@@ -142,135 +196,139 @@ export function computeSwimlanesLayout(
     };
   }
 
-  // 3. Build adjacency for barycentric vertical sorting
-  const inAdj = new Map<string, Array<{ id: string; weight: number }>>();
-  const outAdj = new Map<string, Array<{ id: string; weight: number }>>();
-  for (const n of nodes) {
-    inAdj.set(n.id, []);
-    outAdj.set(n.id, []);
-  }
-  for (const e of edges) {
-    const w = e.count || 1;
-    outAdj.get(e.source)?.push({ id: e.target, weight: w });
-    inAdj.get(e.target)?.push({ id: e.source, weight: w });
-  }
-
-  // 4. Dimensions & Spacing
-  const effBaseIcon = baseIconSize ?? 52;
-  const laneColWidth = Math.max(Math.round(300 * air), Math.round(effBaseIcon * 5 * air));
-  const laneSpacing = Math.round(100 * air);
-  const nodeHeight = Math.round(effBaseIcon * 1.15 * air);
-  const nodeGap = Math.round(Math.max(35, effBaseIcon * 0.85) * air);
-
-  // Compute lane X coordinates (centered horizontally around 0)
-  const totalWidth = populatedLanes.length * laneColWidth + (populatedLanes.length - 1) * laneSpacing;
-  const startX = -totalWidth / 2 + laneColWidth / 2;
-
-  const laneXCoords: number[] = [];
-  populatedLanes.forEach((_, idx) => {
-    laneXCoords.push(Math.round(startX + idx * (laneColWidth + laneSpacing)));
+  // 3. Build undirected weighted adjacency + lane index lookup for crossing minimization
+  const laneIndexByNode = new Map<string, number>();
+  populatedLanes.forEach((lane, lIdx) => {
+    for (const id of lane.nodeIds) laneIndexByNode.set(id, lIdx);
   });
 
-  // 5. Initial vertical ordering: sort by degree/name
+  const adj = new Map<string, Array<{ id: string; weight: number }>>();
+  for (const n of nodes) adj.set(n.id, []);
+  for (const e of edges) {
+    if (e.source === e.target) continue;
+    const w = e.count || 1;
+    adj.get(e.source)?.push({ id: e.target, weight: w });
+    adj.get(e.target)?.push({ id: e.source, weight: w });
+  }
+
+  // 4. Dimensions & Adaptive Sub-Columns (prevents tall single-column sausages on dense tiers)
+  const effBaseIcon = baseIconSize ?? 52;
+  const subColWidth = Math.max(Math.round(230 * air), Math.round(effBaseIcon * 4.2 * air));
+  const lanePadX = Math.round(36 * air);
+  const laneSpacing = Math.round(92 * air);
+  const nodeHeight = Math.round(effBaseIcon * 1.15 * air);
+  const nodeGap = Math.round(Math.max(36, effBaseIcon * 0.85) * air);
+  const maxRowsPerSubCol = 10;
+
+  const laneMeta = populatedLanes.map((lane) => {
+    const subCols = lane.nodeIds.length > maxRowsPerSubCol
+      ? Math.min(3, Math.ceil(lane.nodeIds.length / maxRowsPerSubCol))
+      : 1;
+    const width = subCols === 1
+      ? Math.max(Math.round(280 * air), Math.round(effBaseIcon * 4.8 * air))
+      : subCols * subColWidth + lanePadX * 2;
+    return { subCols, width };
+  });
+
+  // Compute variable lane center X coordinates (centered horizontally around 0)
+  const totalWidth =
+    laneMeta.reduce((acc, m) => acc + m.width, 0) +
+    Math.max(0, populatedLanes.length - 1) * laneSpacing;
+  const laneXCoords: number[] = [];
+  let cursorX = -totalWidth / 2;
+  for (let i = 0; i < populatedLanes.length; i++) {
+    const w = laneMeta[i].width;
+    laneXCoords.push(Math.round(cursorX + w / 2));
+    cursorX += w + laneSpacing;
+  }
+
+  // 5. Initial vertical ordering: sort by degree desc then name asc
   const nodeYMap = new Map<string, number>();
-  populatedLanes.forEach((lane) => {
-    lane.nodeIds.sort((a, b) => {
-      const degA = (inAdj.get(a)?.length || 0) + (outAdj.get(a)?.length || 0);
-      const degB = (inAdj.get(b)?.length || 0) + (outAdj.get(b)?.length || 0);
-      return degB - degA;
-    });
-    const N = lane.nodeIds.length;
-    const laneTotalH = N * nodeHeight + (N - 1) * nodeGap;
+  const assignLaneY = (laneIdx: number) => {
+    const lane = populatedLanes[laneIdx];
+    const subCols = laneMeta[laneIdx].subCols;
+    const rows = Math.ceil(lane.nodeIds.length / subCols);
+    const laneTotalH = rows * nodeHeight + Math.max(0, rows - 1) * nodeGap;
     const topY = -laneTotalH / 2 + nodeHeight / 2;
     lane.nodeIds.forEach((id, i) => {
-      nodeYMap.set(id, Math.round(topY + i * (nodeHeight + nodeGap)));
+      const row = subCols === 1 ? i : Math.floor(i / subCols);
+      nodeYMap.set(id, Math.round(topY + row * (nodeHeight + nodeGap)));
     });
+  };
+
+  populatedLanes.forEach((lane, lIdx) => {
+    lane.nodeIds.sort((a, b) => {
+      const degA = adj.get(a)?.length || 0;
+      const degB = adj.get(b)?.length || 0;
+      if (degB !== degA) return degB - degA;
+      const nameA = (nodeById.get(a)?.name || a).toLowerCase();
+      const nameB = (nodeById.get(b)?.name || b).toLowerCase();
+      return nameA.localeCompare(nameB);
+    });
+    assignLaneY(lIdx);
   });
 
-  // 6. Barycentric relaxation passes (Left-to-Right then Right-to-Left)
-  for (let pass = 0; pass < 3; pass++) {
-    // Forward pass (pull right lanes towards left lanes)
-    for (let l = 1; l < populatedLanes.length; l++) {
-      const lane = populatedLanes[l];
-      const ideals = new Map<string, number>();
-      for (const id of lane.nodeIds) {
-        const predecessors = inAdj.get(id) || [];
-        if (predecessors.length > 0) {
-          let sumY = 0;
-          let sumW = 0;
-          for (const pred of predecessors) {
-            const py = nodeYMap.get(pred.id);
-            if (py !== undefined) {
-              sumY += py * pred.weight;
-              sumW += pred.weight;
-            }
-          }
-          if (sumW > 0) ideals.set(id, sumY / sumW);
-          else ideals.set(id, nodeYMap.get(id) ?? 0);
-        } else {
-          ideals.set(id, nodeYMap.get(id) ?? 0);
+  // 6. Bidirectional barycentric relaxation passes (6 sweeps to minimize edge crossings)
+  const relaxLane = (lIdx: number, neighborDir: 'left' | 'right') => {
+    const lane = populatedLanes[lIdx];
+    const ideals = new Map<string, number>();
+    for (const id of lane.nodeIds) {
+      const neighbors = adj.get(id) || [];
+      let sumY = 0;
+      let sumW = 0;
+      for (const nb of neighbors) {
+        const nbLane = laneIndexByNode.get(nb.id);
+        if (nbLane === undefined) continue;
+        const match = neighborDir === 'left' ? nbLane < lIdx : nbLane > lIdx;
+        if (!match) continue;
+        const ny = nodeYMap.get(nb.id);
+        if (ny !== undefined) {
+          // Prefer closer lanes slightly more to keep local edges straight
+          const distFactor = 1 / Math.max(1, Math.abs(nbLane - lIdx));
+          const w = nb.weight * distFactor;
+          sumY += ny * w;
+          sumW += w;
         }
       }
-
-      // Sort lane nodes by ideal Y
-      lane.nodeIds.sort((a, b) => (ideals.get(a) ?? 0) - (ideals.get(b) ?? 0));
-
-      // Separate to prevent overlaps
-      const N = lane.nodeIds.length;
-      const laneTotalH = N * nodeHeight + (N - 1) * nodeGap;
-      const avgIdeal = Array.from(ideals.values()).reduce((sum, v) => sum + v, 0) / Math.max(1, N);
-      let currY = Math.round(avgIdeal - laneTotalH / 2 + nodeHeight / 2);
-      for (const id of lane.nodeIds) {
-        nodeYMap.set(id, currY);
-        currY += nodeHeight + nodeGap;
-      }
+      ideals.set(id, sumW > 0 ? sumY / sumW : (nodeYMap.get(id) ?? 0));
     }
 
-    // Backward pass (pull left lanes towards right lanes)
-    for (let l = populatedLanes.length - 2; l >= 0; l--) {
-      const lane = populatedLanes[l];
-      const ideals = new Map<string, number>();
-      for (const id of lane.nodeIds) {
-        const successors = outAdj.get(id) || [];
-        if (successors.length > 0) {
-          let sumY = 0;
-          let sumW = 0;
-          for (const succ of successors) {
-            const sy = nodeYMap.get(succ.id);
-            if (sy !== undefined) {
-              sumY += sy * succ.weight;
-              sumW += succ.weight;
-            }
-          }
-          if (sumW > 0) ideals.set(id, sumY / sumW);
-          else ideals.set(id, nodeYMap.get(id) ?? 0);
-        } else {
-          ideals.set(id, nodeYMap.get(id) ?? 0);
-        }
-      }
+    lane.nodeIds.sort((a, b) => (ideals.get(a) ?? 0) - (ideals.get(b) ?? 0));
+    assignLaneY(lIdx);
+  };
 
-      lane.nodeIds.sort((a, b) => (ideals.get(a) ?? 0) - (ideals.get(b) ?? 0));
-      const N = lane.nodeIds.length;
-      const laneTotalH = N * nodeHeight + (N - 1) * nodeGap;
-      const avgIdeal = Array.from(ideals.values()).reduce((sum, v) => sum + v, 0) / Math.max(1, N);
-      let currY = Math.round(avgIdeal - laneTotalH / 2 + nodeHeight / 2);
-      for (const id of lane.nodeIds) {
-        nodeYMap.set(id, currY);
-        currY += nodeHeight + nodeGap;
-      }
+  for (let pass = 0; pass < 6; pass++) {
+    for (let l = 1; l < populatedLanes.length; l++) {
+      relaxLane(l, 'left');
+    }
+    for (let l = populatedLanes.length - 2; l >= 0; l--) {
+      relaxLane(l, 'right');
     }
   }
 
-  // 7. Assign final positions
+  // 7. Assign final (x, y) positions including multi-column offset inside dense lanes
   let globalMinX = Infinity;
   let globalMaxX = -Infinity;
   let globalMinY = Infinity;
   let globalMaxY = -Infinity;
 
   populatedLanes.forEach((lane, lIdx) => {
-    const x = laneXCoords[lIdx];
-    lane.nodeIds.forEach((id) => {
-      const y = nodeYMap.get(id) ?? 0;
+    const cx = laneXCoords[lIdx];
+    const subCols = laneMeta[lIdx].subCols;
+    const rows = Math.ceil(lane.nodeIds.length / subCols);
+    const laneTotalH = rows * nodeHeight + Math.max(0, rows - 1) * nodeGap;
+    const topY = -laneTotalH / 2 + nodeHeight / 2;
+
+    lane.nodeIds.forEach((id, i) => {
+      const row = subCols === 1 ? i : Math.floor(i / subCols);
+      const col = subCols === 1 ? 0 : i % subCols;
+      const rowCount =
+        subCols === 1
+          ? 1
+          : Math.min(subCols, lane.nodeIds.length - row * subCols);
+      const xOffset = (col - (rowCount - 1) / 2) * subColWidth;
+      const x = Math.round(cx + xOffset);
+      const y = Math.round(topY + row * (nodeHeight + nodeGap));
       positions.set(id, { x, y });
       if (x < globalMinX) globalMinX = x;
       if (x > globalMaxX) globalMaxX = x;
@@ -279,25 +337,27 @@ export function computeSwimlanesLayout(
     });
   });
 
-  // 8. Generate SVG Lane Guides / Backdrops
-  // Compute max height across all lanes to ensure uniform, clean visual swimlane tracks
-  const maxLaneSpanY = Math.max(globalMaxY - globalMinY + 160 * air, 600 * air);
-  const laneBoxY = Math.round((globalMinY + globalMaxY) / 2 - maxLaneSpanY / 2);
+  // 8. Generate SVG Lane Guides / Backdrops with proper top header reserve
+  const headerReserve = Math.round(92 * air);
+  const bottomPad = Math.round(72 * air);
+  const contentSpanY = Math.max(globalMaxY - globalMinY, 360 * air);
+  const laneBoxY = Math.round(globalMinY - headerReserve);
+  const maxLaneSpanY = Math.round(contentSpanY + headerReserve + bottomPad);
 
   const guides: SwimlaneGuide[] = populatedLanes.map((lane, lIdx) => {
     const cx = laneXCoords[lIdx];
-    const w = laneColWidth + 40 * air;
+    const w = laneMeta[lIdx].width;
     const h = maxLaneSpanY;
     return {
       id: `swimlane:${lane.def.tier}`,
       title: lane.def.title,
-      icon: lane.def.icon ?? '🏛️',
+      icon: lane.def.icon ?? '',
       count: lane.nodeIds.length,
       x: Math.round(cx - w / 2),
       y: laneBoxY,
       width: Math.round(w),
       height: Math.round(h),
-      color: lane.def.color ?? '#818cf8',
+      color: lane.def.color ?? '#7480b8',
     };
   });
 

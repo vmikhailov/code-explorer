@@ -382,6 +382,10 @@ export interface DomainInspectorProps {
   onToggleEdgeCollapse?: (collapsed: boolean) => void;
   onHideNode?: (id: string) => void;
   onUngroupNode?: (node: SelectedNodeDetail) => void;
+  isFocusActive?: boolean;
+  onFocusNode?: (node: SelectedNodeDetail) => void;
+  onExpandNodeNeighbors?: (node: SelectedNodeDetail) => void;
+  onOpenCluster?: (node: SelectedNodeDetail) => void;
   onRemoveFromGroup?: (groupId: string, nodeId: string) => void;
   onFocusInFlow?: (name: string) => void;
   onOpenProjectMap?: (name: string) => void;
@@ -431,6 +435,10 @@ export const DomainInspector: React.FC<DomainInspectorProps> = (props) => {
       onToggleEdgeCollapse={props.onToggleEdgeCollapse}
       onHideNode={props.onHideNode}
       onUngroupNode={props.onUngroupNode}
+      isFocusActive={props.isFocusActive}
+      onFocusNode={props.onFocusNode}
+      onExpandNodeNeighbors={props.onExpandNodeNeighbors}
+      onOpenCluster={props.onOpenCluster}
       onOpenFile={props.onOpenFile}
       docked={props.docked}
       onToggleDock={props.onToggleDock}

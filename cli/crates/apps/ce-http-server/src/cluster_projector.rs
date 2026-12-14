@@ -20,6 +20,10 @@ const TARGET_SUB_CLUSTER_SIZE: usize = 18;
 const MIN_FAN_OUT_TWIN_COUNT: usize = 3;
 const MIN_CONNECTOR_TWIN_COUNT: usize = 2;
 const MIN_PROJECTS_FOR_SLICE_COARSENING: usize = 16;
+const STRUCTURAL_TWIN_JACCARD_MIN: f64 = 0.65;
+const STRUCTURAL_TWIN_MIN_GROUP: usize = 3;
+const STRUCTURAL_TWIN_MAX_DEGREE: usize = 6;
+const LEIDEN_CORE_THRESHOLD: usize = 30;
 
 const SHARED_LIBS_CLUSTER_ID: &str = "shared-libraries";
 const SHARED_LIBS_DISPLAY_NAME: &str = "Shared Libraries";
@@ -151,8 +155,88 @@ const IGNORED_GENERIC_TOPICS: &[&str] = &[
 ];
 
 const STOP_DOMAIN_TOKENS: &[&str] = &[
-    "service", "services", "app", "apps", "api", "ui", "mfe", "bff", "web", "core", "common",
-    "commons", "shared", "lib", "libs", "utils", "client", "server", "repo",
+    "service",
+    "services",
+    "svc",
+    "micro",
+    "microservice",
+    "app",
+    "apps",
+    "api",
+    "ui",
+    "mfe",
+    "bff",
+    "web",
+    "core",
+    "common",
+    "commons",
+    "shared",
+    "lib",
+    "libs",
+    "library",
+    "libraries",
+    "utils",
+    "util",
+    "client",
+    "clients",
+    "server",
+    "repo",
+    "new",
+    "old",
+    "legacy",
+    "internal",
+    "external",
+    "nest",
+    "nestjs",
+    "node",
+    "nodejs",
+    "ts",
+    "js",
+    "go",
+    "py",
+    "cs",
+    "rs",
+    "v1",
+    "v2",
+    "v3",
+    "v4",
+    "id",
+    "sc",
+    "dev",
+    "stage",
+    "staging",
+    "prod",
+    "production",
+    "worker",
+    "workers",
+    "main",
+    "base",
+    "default",
+    "integration",
+    "integrations",
+    "connector",
+    "connectors",
+    "adapter",
+    "adapters",
+    "provider",
+    "providers",
+    "backend",
+    "frontend",
+    "handler",
+    "listener",
+    "consumer",
+    "producer",
+    "cron",
+    "job",
+    "jobs",
+    "task",
+    "tasks",
+    "tool",
+    "tools",
+    "cli",
+    "pkg",
+    "module",
+    "modules",
 ];
 
 const CONNECTOR_STEM_KEYWORDS: &[&str] = &[
@@ -350,7 +434,7 @@ pub fn build_domain_or_clustered_json(
 ) -> Result<Value, String> {
     let raw_domain = build_domain_architecture(store, workspace_root, true)?;
     let coarsened = build_coarsened_workspace_graph(store);
-    let partition = partition_clusters(&coarsened, workspace_root, 1.0, 0.15);
+    let partition = partition_clusters(&coarsened, &raw_domain, workspace_root, 1.0, 0.15);
     let snap = build_cluster_snapshot(raw_domain, &partition, coarsened);
 
     let raw_service_and_lib_count = snap
@@ -1092,8 +1176,146 @@ fn build_unit_from_members(unit_key: &str, members: &[RawProj]) -> SubgraphUnit 
     }
 }
 
+fn collect_entrypoint_unit_ids(
+    raw_domain: &DomainArchitecture,
+    units: &[SubgraphUnit],
+) -> HashSet<String> {
+    let mut proj_name_to_unit: HashMap<String, String> = HashMap::new();
+    let mut root_path_to_unit: Vec<(String, String)> = Vec::new();
+    for u in units {
+        proj_name_to_unit
+            .entry(u.name.to_ascii_lowercase())
+            .or_insert_with(|| u.id.to_ascii_lowercase());
+        if !u.root_path.is_empty() {
+            root_path_to_unit.push((
+                u.root_path.replace('\\', "/").trim_matches('/').to_owned(),
+                u.id.to_ascii_lowercase(),
+            ));
+        }
+        for mp in &u.member_projects {
+            proj_name_to_unit
+                .entry(mp.to_ascii_lowercase())
+                .or_insert_with(|| u.id.to_ascii_lowercase());
+        }
+    }
+    root_path_to_unit.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+    let mut entrypoints = HashSet::new();
+    for entity in &raw_domain.nodes {
+        if !matches!(entity.kind.as_str(), "App" | "Ingress" | "CliTool") {
+            continue;
+        }
+        if let Some(uid) = match_entity_owner(entity, &proj_name_to_unit, &root_path_to_unit) {
+            entrypoints.insert(uid.to_ascii_lowercase());
+        }
+    }
+    entrypoints
+}
+
+fn detect_structural_twin_pools(
+    candidates: &[SubgraphUnit],
+    edges: &[SubgraphWeightedEdge],
+    idf: &HashMap<String, f64>,
+    unit_by_id: &HashMap<String, &SubgraphUnit>,
+) -> (Vec<(String, Vec<SubgraphUnit>)>, Vec<SubgraphUnit>) {
+    let mut signatures: HashMap<String, HashSet<String>> = HashMap::new();
+    for e in edges {
+        let f_low = e.from_unit_id.to_ascii_lowercase();
+        let t_low = e.to_unit_id.to_ascii_lowercase();
+        if f_low == t_low {
+            continue;
+        }
+        signatures
+            .entry(f_low.clone())
+            .or_default()
+            .insert(format!("out:{t_low}"));
+        signatures
+            .entry(t_low)
+            .or_default()
+            .insert(format!("in:{f_low}"));
+    }
+
+    let mut eligible: Vec<&SubgraphUnit> = candidates
+        .iter()
+        .filter(|u| {
+            if u.is_library_only {
+                return false;
+            }
+            let deg = signatures
+                .get(&u.id.to_ascii_lowercase())
+                .map_or(0, HashSet::len);
+            (1..=STRUCTURAL_TWIN_MAX_DEGREE).contains(&deg)
+        })
+        .collect();
+    eligible.sort_by(|a, b| {
+        let da = signatures
+            .get(&a.id.to_ascii_lowercase())
+            .map_or(0, HashSet::len);
+        let db = signatures
+            .get(&b.id.to_ascii_lowercase())
+            .map_or(0, HashSet::len);
+        db.cmp(&da)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    let mut assigned: HashSet<String> = HashSet::new();
+    let mut raw_pools: Vec<Vec<SubgraphUnit>> = Vec::new();
+
+    for &seed in &eligible {
+        let seed_low = seed.id.to_ascii_lowercase();
+        if assigned.contains(&seed_low) {
+            continue;
+        }
+        let Some(seed_sig) = signatures.get(&seed_low) else {
+            continue;
+        };
+        let mut group: Vec<SubgraphUnit> = vec![seed.clone()];
+        for &other in &eligible {
+            let other_low = other.id.to_ascii_lowercase();
+            if other_low == seed_low || assigned.contains(&other_low) {
+                continue;
+            }
+            let Some(other_sig) = signatures.get(&other_low) else {
+                continue;
+            };
+            let inter = seed_sig.intersection(other_sig).count();
+            if inter == 0 {
+                continue;
+            }
+            let union = seed_sig.len() + other_sig.len() - inter;
+            let jaccard = (inter as f64) / (union as f64);
+            if jaccard >= STRUCTURAL_TWIN_JACCARD_MIN {
+                group.push(other.clone());
+            }
+        }
+        if group.len() >= STRUCTURAL_TWIN_MIN_GROUP {
+            for m in &group {
+                assigned.insert(m.id.to_ascii_lowercase());
+            }
+            raw_pools.push(group);
+        }
+    }
+
+    let pools: Vec<(String, Vec<SubgraphUnit>)> = raw_pools
+        .into_iter()
+        .map(|members| {
+            let label = synthesize_twin_pool_label(&members, idf, edges, unit_by_id);
+            (label, members)
+        })
+        .collect();
+
+    let remaining: Vec<SubgraphUnit> = candidates
+        .iter()
+        .filter(|u| !assigned.contains(&u.id.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+
+    (pools, remaining)
+}
+
 fn partition_clusters(
     graph: &CoarsenedWorkspaceGraph,
+    raw_domain: &DomainArchitecture,
     workspace_root: &Path,
     resolution: f64,
     hub_threshold: f64,
@@ -1112,6 +1334,13 @@ fn partition_clusters(
         };
     }
 
+    let workspace_idf = build_workspace_idf(&units);
+    let unit_by_id: HashMap<String, &SubgraphUnit> = units
+        .iter()
+        .map(|u| (u.id.to_ascii_lowercase(), u))
+        .collect();
+    let entrypoint_unit_ids = collect_entrypoint_unit_ids(raw_domain, &units);
+
     let (manual_assignments, custom_display) = load_manual_cluster_config(workspace_root, &units);
     let auto_units: Vec<SubgraphUnit> = if manual_assignments.is_empty() {
         units.clone()
@@ -1123,13 +1352,15 @@ fn partition_clusters(
             .collect()
     };
 
-    // 1. Identify platform hubs
+    // 1. Identify platform hubs (libraries vs non-library hubs)
     let mut inbound_callers: HashMap<String, HashSet<String>> = HashMap::new();
     for e in &graph.edges {
-        inbound_callers
-            .entry(e.to_unit_id.to_ascii_lowercase())
-            .or_default()
-            .insert(e.from_unit_id.to_ascii_lowercase());
+        if !e.from_unit_id.eq_ignore_ascii_case(&e.to_unit_id) {
+            inbound_callers
+                .entry(e.to_unit_id.to_ascii_lowercase())
+                .or_default()
+                .insert(e.from_unit_id.to_ascii_lowercase());
+        }
     }
     let mut platform_hub_ids: HashSet<String> = HashSet::new();
     if auto_units.len() >= 5 && hub_threshold > 0.0 {
@@ -1147,69 +1378,112 @@ fn partition_clusters(
         }
     }
 
-    // 2. Detect non-hub Leiden communities
-    let non_hub_units: Vec<SubgraphUnit> = auto_units
+    // Separate entrypoints so they are never wrapped in auto-clusters.
+    let mut preserved_entrypoints: Vec<SubgraphUnit> = Vec::new();
+    let non_hub_non_entry_units: Vec<SubgraphUnit> = auto_units
         .iter()
-        .filter(|u| !platform_hub_ids.contains(&u.id.to_ascii_lowercase()))
-        .cloned()
+        .filter_map(|u| {
+            let low = u.id.to_ascii_lowercase();
+            if platform_hub_ids.contains(&low) {
+                return None;
+            }
+            if entrypoint_unit_ids.contains(&low) {
+                preserved_entrypoints.push(u.clone());
+                return None;
+            }
+            Some(u.clone())
+        })
         .collect();
-    let mut idx_by_id: HashMap<String, usize> = HashMap::new();
-    for (i, u) in non_hub_units.iter().enumerate() {
-        idx_by_id.insert(u.id.to_ascii_lowercase(), i);
-    }
-    let mut pruned_edges: Vec<(usize, usize, f64)> = Vec::new();
-    for e in &graph.edges {
-        if let (Some(&ui), Some(&vi)) = (
-            idx_by_id.get(&e.from_unit_id.to_ascii_lowercase()),
-            idx_by_id.get(&e.to_unit_id.to_ascii_lowercase()),
-        ) {
-            pruned_edges.push((ui, vi, e.weight));
-        }
-    }
 
-    let wccs = find_weakly_connected_components(non_hub_units.len(), &pruned_edges);
+    // 2. Purely topological Structural Twins collapse (Jaccard >= 0.65 on neighbor signatures)
+    let (mut structural_twin_pools, core_after_twins) = detect_structural_twin_pools(
+        &non_hub_non_entry_units,
+        &graph.edges,
+        &workspace_idf,
+        &unit_by_id,
+    );
+    let had_twin_reduction = !structural_twin_pools.is_empty();
+
+    // 3. Detect non-hub Leiden communities only if remaining core still needs clustering
     let mut raw_standalones: Vec<SubgraphUnit> = Vec::new();
     let mut raw_clusters: Vec<Vec<SubgraphUnit>> = Vec::new();
 
-    for comp in wccs {
-        if comp.len() == 1 {
-            raw_standalones.push(non_hub_units[comp[0]].clone());
-            continue;
+    let run_leiden = !had_twin_reduction || core_after_twins.len() > LEIDEN_CORE_THRESHOLD;
+    if run_leiden {
+        let mut idx_by_id: HashMap<String, usize> = HashMap::new();
+        for (i, u) in core_after_twins.iter().enumerate() {
+            idx_by_id.insert(u.id.to_ascii_lowercase(), i);
         }
-        let mut local_idx: HashMap<usize, usize> = HashMap::with_capacity(comp.len());
-        for (i, &g_idx) in comp.iter().enumerate() {
-            local_idx.insert(g_idx, i);
-        }
-        let comp_edges: Vec<(usize, usize, f64)> = pruned_edges
-            .iter()
-            .filter_map(|&(u, v, w)| Some((*local_idx.get(&u)?, *local_idx.get(&v)?, w)))
-            .collect();
-        let comm = detect_leiden_communities(comp.len(), &comp_edges, resolution);
-        let mut grouped_order: Vec<usize> = Vec::new();
-        let mut grouped: HashMap<usize, Vec<SubgraphUnit>> = HashMap::new();
-        for (i, &cid) in comm.iter().enumerate() {
-            let list = grouped.entry(cid).or_insert_with(|| {
-                grouped_order.push(cid);
-                Vec::new()
-            });
-            list.push(non_hub_units[comp[i]].clone());
-        }
-        for cid in grouped_order {
-            if let Some(grp) = grouped.remove(&cid) {
-                raw_clusters.push(grp);
+        let mut pruned_edges: Vec<(usize, usize, f64)> = Vec::new();
+        for e in &graph.edges {
+            if let (Some(&ui), Some(&vi)) = (
+                idx_by_id.get(&e.from_unit_id.to_ascii_lowercase()),
+                idx_by_id.get(&e.to_unit_id.to_ascii_lowercase()),
+            ) {
+                pruned_edges.push((ui, vi, e.weight));
             }
         }
+
+        let wccs = find_weakly_connected_components(core_after_twins.len(), &pruned_edges);
+        for comp in wccs {
+            if comp.len() == 1 {
+                raw_standalones.push(core_after_twins[comp[0]].clone());
+                continue;
+            }
+            let mut local_idx: HashMap<usize, usize> = HashMap::with_capacity(comp.len());
+            for (i, &g_idx) in comp.iter().enumerate() {
+                local_idx.insert(g_idx, i);
+            }
+            let comp_edges: Vec<(usize, usize, f64)> = pruned_edges
+                .iter()
+                .filter_map(|&(u, v, w)| Some((*local_idx.get(&u)?, *local_idx.get(&v)?, w)))
+                .collect();
+            let comm = detect_leiden_communities(comp.len(), &comp_edges, resolution);
+            let mut grouped_order: Vec<usize> = Vec::new();
+            let mut grouped: HashMap<usize, Vec<SubgraphUnit>> = HashMap::new();
+            for (i, &cid) in comm.iter().enumerate() {
+                let list = grouped.entry(cid).or_insert_with(|| {
+                    grouped_order.push(cid);
+                    Vec::new()
+                });
+                list.push(core_after_twins[comp[i]].clone());
+            }
+            for cid in grouped_order {
+                if let Some(grp) = grouped.remove(&cid) {
+                    if grp.len() <= 1 {
+                        raw_standalones.extend(grp);
+                    } else {
+                        raw_clusters.push(grp);
+                    }
+                }
+            }
+        }
+    } else {
+        raw_standalones.extend(core_after_twins);
     }
 
-    let merged_raw = merge_split_sibling_clusters(raw_clusters, &graph.edges);
-    let (mut service_clusters, mut fan_out_pools, shared_lib_members, remaining_standalones) =
+    let merged_raw = merge_split_sibling_clusters(raw_clusters, &graph.edges, &workspace_idf);
+    let (service_clusters_raw, mut fan_out_pools, shared_lib_members, mut remaining_standalones) =
         classify_standalones_and_libraries(
             &units,
             merged_raw,
             &raw_standalones,
             &platform_hub_ids,
             &graph.edges,
+            &workspace_idf,
         );
+    fan_out_pools.append(&mut structural_twin_pools);
+    remaining_standalones.extend(preserved_entrypoints);
+
+    // Never wrap auto-detected singletons (count == 1) into cluster hexagons.
+    let mut service_clusters: Vec<Vec<SubgraphUnit>> = Vec::new();
+    for cl in service_clusters_raw {
+        if cl.len() <= 1 {
+            remaining_standalones.extend(cl);
+        } else {
+            service_clusters.push(cl);
+        }
+    }
 
     let mut used_ids: HashSet<String> = HashSet::new();
     used_ids.insert(SHARED_LIBS_CLUSTER_ID.to_owned());
@@ -1255,7 +1529,7 @@ fn partition_clusters(
     });
     for mut members in service_clusters {
         members.sort_by_key(|m| m.name.to_ascii_lowercase());
-        let raw_label = synthesize_cluster_label(&members);
+        let raw_label = synthesize_cluster_label(&members, &workspace_idf, &graph.edges);
         let uid = ensure_unique_name(&raw_label, &mut used_ids);
         let disp = custom_display
             .get(&uid.to_ascii_lowercase())
@@ -1322,13 +1596,14 @@ fn partition_clusters(
 fn merge_split_sibling_clusters(
     raw_clusters: Vec<Vec<SubgraphUnit>>,
     edges: &[SubgraphWeightedEdge],
+    idf: &HashMap<String, f64>,
 ) -> Vec<Vec<SubgraphUnit>> {
     if raw_clusters.len() <= 1 {
         return raw_clusters;
     }
     let base_labels: Vec<String> = raw_clusters
         .iter()
-        .map(|c| synthesize_cluster_label(c))
+        .map(|c| synthesize_cluster_label(c, idf, edges))
         .collect();
     let mut unit_cluster_idx: HashMap<String, usize> = HashMap::new();
     for (i, cl) in raw_clusters.iter().enumerate() {
@@ -1390,6 +1665,7 @@ fn classify_standalones_and_libraries(
     raw_standalones: &[SubgraphUnit],
     platform_hub_ids: &HashSet<String>,
     edges: &[SubgraphWeightedEdge],
+    idf: &HashMap<String, f64>,
 ) -> (
     Vec<Vec<SubgraphUnit>>,
     Vec<(String, Vec<SubgraphUnit>)>,
@@ -1411,7 +1687,7 @@ fn classify_standalones_and_libraries(
 
     let mut cluster_idx_by_stem: HashMap<String, usize> = HashMap::new();
     for (idx, cl) in service_clusters.iter().enumerate() {
-        let lbl = synthesize_cluster_label(cl);
+        let lbl = synthesize_cluster_label(cl, idf, edges);
         if lbl.contains('-') {
             cluster_idx_by_stem
                 .entry(lbl.to_ascii_lowercase())
@@ -1432,6 +1708,7 @@ fn classify_standalones_and_libraries(
         }
     }
 
+    let mut ungrouped: Vec<SubgraphUnit> = Vec::new();
     for hub_unit in non_lib_hubs {
         let (stem, _) = extract_unit_stem(&hub_unit.name);
         if !stem.is_empty()
@@ -1439,13 +1716,13 @@ fn classify_standalones_and_libraries(
         {
             service_clusters[c_idx].push(hub_unit);
         } else {
-            service_clusters.push(vec![hub_unit]);
+            // Keep standalone non-library platform hubs as first-class visible nodes instead of (1) clusters.
+            ungrouped.push(hub_unit);
         }
     }
 
     let mut twin_order: Vec<String> = Vec::new();
     let mut twins_by_stem: HashMap<String, (String, bool, Vec<SubgraphUnit>)> = HashMap::new();
-    let mut ungrouped: Vec<SubgraphUnit> = Vec::new();
 
     for su in raw_standalones {
         let su_low = su.id.to_ascii_lowercase();
@@ -1589,9 +1866,25 @@ fn build_cluster_snapshot(
     for c in &partition.clusters {
         register_cluster(c);
     }
-    if partition.standalone_units.len() > MAX_STANDALONE_BEFORE_POOL {
+    let connected_unit_ids: HashSet<String> = coarsened
+        .edges
+        .iter()
+        .filter(|e| !e.from_unit_id.eq_ignore_ascii_case(&e.to_unit_id))
+        .flat_map(|e| [e.from_unit_id.to_ascii_lowercase(), e.to_unit_id.to_ascii_lowercase()])
+        .collect();
+    let entrypoint_unit_ids = collect_entrypoint_unit_ids(&raw_domain, &non_test_units);
+    let disconnected_standalones: Vec<SubgraphUnit> = partition
+        .standalone_units
+        .iter()
+        .filter(|u| {
+            let low = u.id.to_ascii_lowercase();
+            !entrypoint_unit_ids.contains(&low) && !connected_unit_ids.contains(&low)
+        })
+        .cloned()
+        .collect();
+    if disconnected_standalones.len() > MAX_STANDALONE_BEFORE_POOL {
         let mut langs: Vec<String> = Vec::new();
-        for u in &partition.standalone_units {
+        for u in &disconnected_standalones {
             for l in &u.languages {
                 if !l.is_empty() && !langs.iter().any(|x| x.eq_ignore_ascii_case(l)) {
                     langs.push(l.clone());
@@ -1604,14 +1897,13 @@ fn build_cluster_snapshot(
             name: STANDALONE_POOL_CLUSTER_ID.into(),
             display_name: STANDALONE_POOL_DISPLAY_NAME.into(),
             kind: ClusterKind::FanOutPool,
-            unit_count: partition.standalone_units.len(),
-            project_count: partition
-                .standalone_units
+            unit_count: disconnected_standalones.len(),
+            project_count: disconnected_standalones
                 .iter()
                 .map(|u| u.member_project_count.max(1))
                 .sum(),
             languages: langs,
-            members: partition.standalone_units.clone(),
+            members: disconnected_standalones,
             sub_clusters: Vec::new(),
         };
         register_cluster(&pool);
@@ -2858,73 +3150,245 @@ fn trim_common_prefix<'a>(name: &'a str, prefix: &str) -> &'a str {
     }
 }
 
-fn synthesize_cluster_label(members: &[SubgraphUnit]) -> String {
+fn tokenize_domain_name(name: &str) -> Vec<String> {
+    name.split(['-', '_', '.', '/'])
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .filter(|tok| {
+            tok.len() >= 2
+                && !tok.chars().all(|c| c.is_ascii_digit())
+                && !STOP_DOMAIN_TOKENS.iter().any(|st| *st == tok)
+        })
+        .collect()
+}
+
+fn build_workspace_idf(units: &[SubgraphUnit]) -> HashMap<String, f64> {
+    let n = units.len() as f64;
+    if n <= 0.0 {
+        return HashMap::new();
+    }
+    let mut df: HashMap<String, usize> = HashMap::new();
+    let mut prefix_df: HashMap<String, usize> = HashMap::new();
+    for u in units {
+        let tokens = tokenize_domain_name(&u.name);
+        if let Some(first) = tokens.first() {
+            *prefix_df.entry(first.clone()).or_insert(0) += 1;
+        }
+        let unique: HashSet<String> = tokens.into_iter().collect();
+        for tok in unique {
+            *df.entry(tok).or_insert(0) += 1;
+        }
+    }
+    df.into_iter()
+        .map(|(tok, count)| {
+            let ratio = (count as f64) / n;
+            let pref_ratio = (prefix_df.get(&tok).copied().unwrap_or(0) as f64) / n;
+            // Suppress ubiquitous workspace prefixes (e.g. org/monorepo prefix at pos 0 in >45% of units,
+            // or any token appearing in >55% of a larger workspace).
+            let is_ubiquitous_prefix = units.len() >= 8 && pref_ratio > 0.45;
+            let is_ubiquitous_token = units.len() >= 12 && ratio > 0.55;
+            let idf = if is_ubiquitous_prefix || is_ubiquitous_token {
+                0.0
+            } else {
+                ((n + 1.0) / (count as f64 + 1.0)).ln() + 0.1
+            };
+            (tok, idf)
+        })
+        .collect()
+}
+
+fn clean_unit_short_name(name: &str, idf: &HashMap<String, f64>) -> String {
+    let tokens = tokenize_domain_name(name);
+    let distinctive: Vec<String> = tokens
+        .iter()
+        .filter(|t| idf.get(t.as_str()).copied().unwrap_or(1.0) > 0.0)
+        .cloned()
+        .collect();
+    if !distinctive.is_empty() {
+        return distinctive.into_iter().take(2).collect::<Vec<_>>().join("-");
+    }
+    if !tokens.is_empty() {
+        return tokens.into_iter().take(2).collect::<Vec<_>>().join("-");
+    }
+    name.to_ascii_lowercase()
+}
+
+fn rank_distinctive_tokens(
+    members: &[SubgraphUnit],
+    idf: &HashMap<String, f64>,
+) -> Vec<(String, usize, f64)> {
+    let mut member_df: HashMap<String, usize> = HashMap::new();
+    for m in members {
+        let unique: HashSet<String> = tokenize_domain_name(&m.name).into_iter().collect();
+        for tok in unique {
+            *member_df.entry(tok).or_insert(0) += 1;
+        }
+    }
+    let min_df = if members.len() >= 3 { 2 } else { 1 };
+    let mut scored: Vec<(String, usize, f64)> = member_df
+        .into_iter()
+        .filter_map(|(tok, count)| {
+            if count < min_df {
+                return None;
+            }
+            let w = idf.get(&tok).copied().unwrap_or(1.0);
+            if w <= 0.0 {
+                return None;
+            }
+            Some((tok, count, (count as f64) * w))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    scored
+}
+
+fn synthesize_twin_pool_label(
+    members: &[SubgraphUnit],
+    idf: &HashMap<String, f64>,
+    edges: &[SubgraphWeightedEdge],
+    unit_by_id: &HashMap<String, &SubgraphUnit>,
+) -> String {
+    let member_ids: HashSet<String> = members
+        .iter()
+        .map(|m| m.id.to_ascii_lowercase())
+        .collect();
+    let ranked_tokens = rank_distinctive_tokens(members, idf);
+    let top_token = ranked_tokens
+        .first()
+        .filter(|(_, df, _)| (*df as f64) >= (members.len() as f64) * 0.35)
+        .map(|(t, _, _)| t.clone());
+
+    // Find dominant shared external neighbor (prefer non-library service targets).
+    let mut out_counts: HashMap<String, usize> = HashMap::new();
+    let mut in_counts: HashMap<String, usize> = HashMap::new();
+    for e in edges {
+        let f_low = e.from_unit_id.to_ascii_lowercase();
+        let t_low = e.to_unit_id.to_ascii_lowercase();
+        if member_ids.contains(&f_low) && !member_ids.contains(&t_low) {
+            *out_counts.entry(t_low).or_insert(0) += 1;
+        } else if member_ids.contains(&t_low) && !member_ids.contains(&f_low) {
+            *in_counts.entry(f_low).or_insert(0) += 1;
+        }
+    }
+    let min_shared = ((members.len() as f64) * 0.6).ceil() as usize;
+    let pick_best_neighbor = |counts: &HashMap<String, usize>| -> Option<String> {
+        let mut items: Vec<(&String, usize, bool)> = counts
+            .iter()
+            .filter(|(_, c)| **c >= min_shared.max(2))
+            .map(|(id, c)| {
+                let is_lib = unit_by_id
+                    .get(id)
+                    .is_some_and(|u| u.is_library_only);
+                (id, *c, is_lib)
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            a.2.cmp(&b.2) // non-library first
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        items.first().map(|(id, _, _)| {
+            let raw_name = unit_by_id
+                .get(*id)
+                .map_or(id.as_str(), |u| u.name.as_str());
+            clean_unit_short_name(raw_name, idf)
+        })
+    };
+
+    let shared_target = pick_best_neighbor(&out_counts);
+    let shared_caller = if shared_target.is_none() {
+        pick_best_neighbor(&in_counts)
+    } else {
+        None
+    };
+
+    match (top_token, shared_target, shared_caller) {
+        (Some(tok), Some(tgt), _) if !tok.eq_ignore_ascii_case(&tgt) => {
+            format!("{tok} -> {tgt}")
+        }
+        (Some(tok), None, Some(src)) if !tok.eq_ignore_ascii_case(&src) => {
+            format!("{src} -> {tok}")
+        }
+        (Some(tok), _, _) => tok,
+        (None, Some(tgt), _) => format!("to-{tgt}-pool"),
+        (None, None, Some(src)) => format!("{src}-pool"),
+        (None, None, None) => clean_unit_short_name(&members[0].name, idf),
+    }
+}
+
+fn synthesize_cluster_label(
+    members: &[SubgraphUnit],
+    idf: &HashMap<String, f64>,
+    edges: &[SubgraphWeightedEdge],
+) -> String {
     if members.len() == 1 {
         return members[0].name.clone();
     }
-    let mut two_order: Vec<String> = Vec::new();
-    let mut two_counts: HashMap<String, usize> = HashMap::new();
-    let mut one_order: Vec<String> = Vec::new();
-    let mut one_counts: HashMap<String, usize> = HashMap::new();
 
-    for m in members {
-        let parts: Vec<&str> = m
-            .name
-            .split(['-', '_', '.'])
-            .filter(|s| !s.is_empty())
-            .collect();
-        if parts.len() >= 2 {
-            let p2 = format!(
-                "{}-{}",
-                parts[0].to_ascii_lowercase(),
-                parts[1].to_ascii_lowercase()
-            );
-            let e = two_counts.entry(p2.clone()).or_insert(0);
-            if *e == 0 {
-                two_order.push(p2);
-            }
-            *e += 1;
-        }
-        for tok in parts {
-            if tok.len() >= 3
-                && !STOP_DOMAIN_TOKENS
-                    .iter()
-                    .any(|st| st.eq_ignore_ascii_case(tok))
-            {
-                let low = tok.to_ascii_lowercase();
-                let e = one_counts.entry(low.clone()).or_insert(0);
-                if *e == 0 {
-                    one_order.push(low);
-                }
-                *e += 1;
-            }
-        }
-    }
-
-    // C# `.OrderByDescending(kv => kv.Value).FirstOrDefault()` is stable on insertion order!
-    let mut best_two: Option<(String, usize)> = None;
-    for k in two_order {
-        let v = two_counts[&k];
-        if best_two.as_ref().is_none_or(|(_, bv)| v > *bv) {
-            best_two = Some((k, v));
-        }
-    }
-    if let Some((k, v)) = best_two
-        && v >= 2usize.max(members.len().div_ceil(2))
+    let ranked = rank_distinctive_tokens(members, idf);
+    if let Some((t1, df1, _)) = ranked.first()
+        && (*df1 as f64) >= (members.len() as f64) * 0.45
     {
-        return k;
+        if let Some((t2, df2, _)) = ranked.get(1)
+            && (*df2 as f64) >= (members.len() as f64) * 0.28
+            && !t2.eq_ignore_ascii_case(t1)
+        {
+            return format!("{t1} & {t2}");
+        }
+        return t1.clone();
     }
 
-    let mut best_one: Option<(String, usize)> = None;
-    for k in one_order {
-        let v = one_counts[&k];
-        if best_one.as_ref().is_none_or(|(_, bv)| v > *bv) {
-            best_one = Some((k, v));
+    // Heterogeneous topological cluster: name by primary hub (+ secondary hub or top TF-IDF token).
+    let member_ids: HashSet<String> = members
+        .iter()
+        .map(|m| m.id.to_ascii_lowercase())
+        .collect();
+    let mut degree: HashMap<String, usize> = HashMap::new();
+    for e in edges {
+        let f_low = e.from_unit_id.to_ascii_lowercase();
+        let t_low = e.to_unit_id.to_ascii_lowercase();
+        if f_low == t_low {
+            continue;
+        }
+        let bonus = if member_ids.contains(&f_low) && member_ids.contains(&t_low) {
+            2
+        } else {
+            1
+        };
+        if member_ids.contains(&f_low) {
+            *degree.entry(f_low).or_insert(0) += bonus;
+        }
+        if member_ids.contains(&t_low) {
+            *degree.entry(t_low).or_insert(0) += bonus;
         }
     }
-    best_one
-        .map(|(k, _)| k)
-        .unwrap_or_else(|| members[0].name.to_ascii_lowercase())
+
+    let mut by_hub: Vec<&SubgraphUnit> = members.iter().collect();
+    by_hub.sort_by(|a, b| {
+        let da = degree.get(&a.id.to_ascii_lowercase()).copied().unwrap_or(0);
+        let db = degree.get(&b.id.to_ascii_lowercase()).copied().unwrap_or(0);
+        db.cmp(&da)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    let hub1 = clean_unit_short_name(&by_hub[0].name, idf);
+    if let Some((top_tok, _, _)) = ranked.first()
+        && !hub1.to_ascii_lowercase().contains(&top_tok.to_ascii_lowercase())
+    {
+        return format!("{hub1} & {top_tok}");
+    }
+    if let Some(second) = by_hub.get(1) {
+        let hub2 = clean_unit_short_name(&second.name, idf);
+        if !hub2.is_empty() && !hub2.eq_ignore_ascii_case(&hub1) {
+            return format!("{hub1} & {hub2}");
+        }
+    }
+    hub1
 }
 
 fn extract_unit_stem(unit_name: &str) -> (String, bool) {
@@ -2978,8 +3442,22 @@ fn ensure_unique_name(base: &str, used: &mut HashSet<String>) -> String {
 }
 
 fn format_cluster_display_name(slug: &str) -> String {
+    if slug.contains(" -> ") {
+        return slug
+            .split(" -> ")
+            .map(format_cluster_display_name)
+            .collect::<Vec<_>>()
+            .join(" → ");
+    }
+    if slug.contains(" & ") {
+        return slug
+            .split(" & ")
+            .map(format_cluster_display_name)
+            .collect::<Vec<_>>()
+            .join(" & ");
+    }
     let parts: Vec<&str> = slug
-        .split(['-', '_', '.'])
+        .split(['-', '_', '.', ' '])
         .filter(|s| !s.is_empty())
         .collect();
     if parts.is_empty() {
@@ -3268,5 +3746,132 @@ fn val_as_bool(v: Option<&Value>) -> bool {
         Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
         Some(Value::String(s)) => s.eq_ignore_ascii_case("true") || s == "1",
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::topology::DomainEntity;
+
+    fn make_unit(name: &str, is_lib: bool) -> SubgraphUnit {
+        SubgraphUnit {
+            id: format!("unit:{name}"),
+            name: name.to_owned(),
+            root_path: format!("services/{name}"),
+            primary_language: "TypeScript".to_owned(),
+            languages: vec!["TypeScript".to_owned()],
+            member_project_count: 1,
+            member_projects: vec![name.to_owned()],
+            is_library_only: is_lib,
+            is_test_only: false,
+        }
+    }
+
+    fn make_edge(from: &str, to: &str) -> SubgraphWeightedEdge {
+        SubgraphWeightedEdge {
+            from_unit_id: format!("unit:{from}"),
+            to_unit_id: format!("unit:{to}"),
+            weight: 1.0,
+            reasons: vec!["service_call".to_owned()],
+        }
+    }
+
+    #[test]
+    fn tfidf_naming_suppresses_ubiquitous_prefix_and_stop_tokens() {
+        let units = vec![
+            make_unit("acme-internal-service-billing-new", false),
+            make_unit("acme-internal-service-billing-worker", false),
+            make_unit("acme-internal-service-billing-nest", false),
+            make_unit("acme-integration-service-alpha-new", false),
+            make_unit("acme-integration-service-beta-new", false),
+            make_unit("acme-integration-service-gamma-new", false),
+            make_unit("acme-internal-service-routing-v2", false),
+            make_unit("acme-internal-service-auth-old", false),
+            make_unit("acme-internal-service-catalog-legacy", false),
+        ];
+        let idf = build_workspace_idf(&units);
+        assert_eq!(idf.get("acme").copied().unwrap_or(1.0), 0.0);
+        let label = synthesize_cluster_label(&units[0..3], &idf, &[]);
+        assert_eq!(label, "billing");
+        assert_eq!(format_cluster_display_name(&label), "Billing");
+    }
+
+    #[test]
+    fn structural_twins_collapse_by_neighbor_jaccard_and_preserve_entrypoints() {
+        let units = vec![
+            make_unit("web-portal", false),
+            make_unit("stage-core", false),
+            make_unit("acme-rtb-alpha-new", false),
+            make_unit("acme-rtb-beta-new", false),
+            make_unit("acme-rtb-gamma-new", false),
+            make_unit("acme-rtb-delta-new", false),
+            make_unit("billing-core", false),
+            make_unit("auth-core", false),
+        ];
+        let edges = vec![
+            make_edge("web-portal", "billing-core"),
+            make_edge("web-portal", "auth-core"),
+            make_edge("acme-rtb-alpha-new", "stage-core"),
+            make_edge("acme-rtb-beta-new", "stage-core"),
+            make_edge("acme-rtb-gamma-new", "stage-core"),
+            make_edge("acme-rtb-delta-new", "stage-core"),
+        ];
+        let graph = CoarsenedWorkspaceGraph {
+            raw_project_count: units.len(),
+            units,
+            edges,
+        };
+        let raw_domain = DomainArchitecture {
+            nodes: vec![DomainEntity {
+                id: "app:web-portal".to_owned(),
+                kind: "App".to_owned(),
+                name: "web-portal".to_owned(),
+                display_name: "web-portal".to_owned(),
+                domain: Some("web-portal".to_owned()),
+                domain_display_name: Some("Web Portal".to_owned()),
+                primary_role: Some("App".to_owned()),
+                secondary_roles: None,
+                display_tag: ":App".to_owned(),
+                zone: "ingress".to_owned(),
+                bg_color: "#0288d1".to_owned(),
+                border_color: "#01579b".to_owned(),
+                size: 52,
+                language: Some("TypeScript".to_owned()),
+                framework: None,
+                primary_file_path: None,
+                props: BTreeMap::new(),
+                projects: Vec::new(),
+                inbound_calls_count: 0,
+                outbound_calls_count: 2,
+                db_count: 0,
+                messaging_count: 0,
+            }],
+            edges: Vec::new(),
+            stats: Default::default(),
+        };
+
+        let part = partition_clusters(&graph, &raw_domain, Path::new("."), 1.0, 0.15);
+        assert!(
+            part.clusters
+                .iter()
+                .all(|c| c.unit_count > 1),
+            "no auto-cluster should be a singleton (1)"
+        );
+        let twin_pool = part
+            .clusters
+            .iter()
+            .find(|c| c.kind == ClusterKind::FanOutPool)
+            .expect("expected structural twin pool for 4 identical-neighbor RTB workers");
+        assert_eq!(twin_pool.unit_count, 4);
+        assert!(
+            twin_pool.display_name.contains("Rtb") && twin_pool.display_name.contains("→"),
+            "unexpected twin pool name: {}",
+            twin_pool.display_name
+        );
+        assert!(
+            part.standalone_units.iter().any(|u| u.name == "web-portal"),
+            "App entrypoint must remain unwrapped in standalone_units"
+        );
     }
 }

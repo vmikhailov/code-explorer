@@ -462,14 +462,15 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
 
     let prefix = compute_query_prefix(&sel.path, &relevant_files);
 
-    let (types, functions, func_id_to_type) = load_types_and_functions(
-        &store,
-        &prefix,
-        &relevant_files,
-        &relevant_set_low,
-        &mut warnings,
-    );
-    let (symbol_edges, type_edges, lib_res_links) = load_symbol_and_type_edges(
+    let (
+        types,
+        functions,
+        symbol_edges,
+        type_edges,
+        resource_links,
+        ep_by_file,
+        ep_nodes,
+    ) = if let Some(fast) = try_load_project_map_data_indexed(
         &store,
         &prefix,
         sel,
@@ -477,26 +478,55 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
         &sub_projects,
         &relevant_files,
         &relevant_set_low,
-        &func_id_to_type,
         &mut warnings,
-    );
-    let mut resource_links = load_resource_links(
-        &store,
-        &prefix,
-        &relevant_files,
-        &relevant_set_low,
-        &func_id_to_type,
-        &mut warnings,
-    );
-    resource_links.extend(lib_res_links);
-    let (ep_by_file, ep_nodes) = load_entry_points(
-        &store,
-        &prefix,
-        &relevant_files,
-        &relevant_set_low,
-        &func_id_to_type,
-        &mut warnings,
-    );
+    ) {
+        fast
+    } else {
+        let (types, functions, func_id_to_type) = load_types_and_functions(
+            &store,
+            &prefix,
+            &relevant_files,
+            &relevant_set_low,
+            &mut warnings,
+        );
+        let (symbol_edges, type_edges, lib_res_links) = load_symbol_and_type_edges(
+            &store,
+            &prefix,
+            sel,
+            &projects,
+            &sub_projects,
+            &relevant_files,
+            &relevant_set_low,
+            &func_id_to_type,
+            &mut warnings,
+        );
+        let mut resource_links = load_resource_links(
+            &store,
+            &prefix,
+            &relevant_files,
+            &relevant_set_low,
+            &func_id_to_type,
+            &mut warnings,
+        );
+        resource_links.extend(lib_res_links);
+        let (ep_by_file, ep_nodes) = load_entry_points(
+            &store,
+            &prefix,
+            &relevant_files,
+            &relevant_set_low,
+            &func_id_to_type,
+            &mut warnings,
+        );
+        (
+            types,
+            functions,
+            symbol_edges,
+            type_edges,
+            resource_links,
+            ep_by_file,
+            ep_nodes,
+        )
+    };
 
     let pm_res = build_project_map_result(
         sel,
@@ -701,6 +731,958 @@ fn select_project_map_project<'a>(
                     .is_some_and(|last| last.eq_ignore_ascii_case(s))
             })
         })
+}
+
+fn compute_prefix_upper_bound(prefix: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let bytes = prefix.as_bytes();
+    let last = *bytes.last()?;
+    if last >= 0x7f {
+        return None;
+    }
+    let mut out = bytes.to_vec();
+    *out.last_mut()? = last + 1;
+    String::from_utf8(out).ok()
+}
+
+struct PmRawNode {
+    kind: i32,
+    id: String,
+    name: String,
+    file_path: String,
+    path: String,
+    start_line: Option<i64>,
+    line_count: Option<i64>,
+    is_test: bool,
+    sub_kind: String,
+    entry_sub_kind: String,
+    project_name: String,
+    data_type: String,
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn try_load_project_map_data_indexed(
+    store: &GraphStore,
+    prefix: &str,
+    sel: &ProjectInfo,
+    all_projects: &[ProjectInfo],
+    sub_projects: &[PmSubProject],
+    proj_files: &[String],
+    proj_file_map: &HashMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Option<(
+    Vec<PmTypeNode>,
+    Vec<PmFunctionNode>,
+    Vec<PmSymbolEdge>,
+    Vec<PmTypeEdge>,
+    Vec<PmResourceLink>,
+    HashMap<String, usize>,
+    Vec<PmEntryPointNode>,
+)> {
+    let prefix_hi = compute_prefix_upper_bound(prefix)?;
+    let type_k = NodeKind::Type.id();
+    let func_k = NodeKind::Function.id();
+    let file_k = NodeKind::File.id();
+    let ep_k = NodeKind::Endpoint.id();
+    let entry_k = NodeKind::EntryPoint.id();
+    let qry_k = NodeKind::Query.id();
+    let member_k = NodeKind::Member.id();
+    let tbl_k = NodeKind::Table.id();
+    let db_schema_k = NodeKind::DbSchema.id();
+
+    let scope_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Type,
+        NodeKind::Function,
+        NodeKind::File,
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Query,
+    ]);
+
+    let mut range_params = BTreeMap::new();
+    range_params.insert("prefix".into(), json!(prefix));
+    range_params.insert("prefixHi".into(), json!(&prefix_hi));
+
+    // Fast probe: confirm this graph uses relative prefix-indexed paths (not leading-slash/absolute paths).
+    let probe_sql = format!(
+        "SELECT 1 FROM nodes WHERE kind IN ({type_k},{func_k},{file_k}) AND file_path >= @prefix AND file_path < @prefixHi \
+         UNION ALL \
+         SELECT 1 FROM nodes WHERE kind IN ({type_k},{func_k},{file_k}) AND path >= @prefix AND path < @prefixHi \
+         LIMIT 1;"
+    );
+    let probe_ok = store
+        .execute_sql(&probe_sql, &range_params)
+        .map(|r| !r.rows.is_empty())
+        .unwrap_or(false);
+    if !probe_ok {
+        return None;
+    }
+
+    // 1. Single indexed range scan for all project-scoped nodes (Type, Function, File, Endpoint, EntryPoint, Query).
+    let scope_nodes_sql = format!(
+        "SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
+                json_extract(properties, '$.start_line'), \
+                coalesce(json_extract(properties, '$.line_count'), json_extract(properties, '$.loc')), \
+                json_extract(properties, '$.is_test'), \
+                coalesce(json_extract(properties, '$.sub_kind'), json_extract(properties, '$.kind'), json_extract(properties, '$.type_kind'), ''), \
+                coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
+         FROM nodes WHERE kind IN ({scope_kinds_sql}) AND file_path >= @prefix AND file_path < @prefixHi \
+         UNION \
+         SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
+                json_extract(properties, '$.start_line'), \
+                coalesce(json_extract(properties, '$.line_count'), json_extract(properties, '$.loc')), \
+                json_extract(properties, '$.is_test'), \
+                coalesce(json_extract(properties, '$.sub_kind'), json_extract(properties, '$.kind'), json_extract(properties, '$.type_kind'), ''), \
+                coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
+         FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi;"
+    );
+    let scope_rows = match store.execute_sql(&scope_nodes_sql, &range_params) {
+        Ok(res) => res.rows,
+        Err(e) => {
+            warnings.push(format!("indexed project scope nodes: {e}"));
+            return None;
+        }
+    };
+
+    let mut scope_nodes: HashMap<i64, PmRawNode> = HashMap::with_capacity(scope_rows.len());
+    for r in scope_rows {
+        let nid = val_i64(r.first()).unwrap_or(0);
+        if nid <= 0 {
+            continue;
+        }
+        scope_nodes.insert(
+            nid,
+            PmRawNode {
+                kind: val_i64(r.get(1)).unwrap_or(0) as i32,
+                id: val_str(r.get(2)),
+                name: val_str(r.get(3)),
+                file_path: val_str(r.get(4)),
+                path: val_str(r.get(5)),
+                start_line: val_i64(r.get(6)),
+                line_count: val_i64(r.get(7)),
+                is_test: val_bool(r.get(8)),
+                sub_kind: val_str(r.get(9)),
+                entry_sub_kind: val_str(r.get(10)),
+                project_name: String::new(),
+                data_type: String::new(),
+            },
+        );
+    }
+
+    // 2. Single materialized-CTE pass over incident edges using `idx_edges_from_kind_to` & `idx_edges_to_kind_from`.
+    let out_rel_sql = rel_kinds_in_sql(&[
+        RelationshipKind::Calls,
+        RelationshipKind::UsesType,
+        RelationshipKind::Implements,
+        RelationshipKind::InheritsFrom,
+        RelationshipKind::Triggers,
+        RelationshipKind::Instantiates,
+        RelationshipKind::HasMethod,
+        RelationshipKind::Defines,
+        RelationshipKind::Contains,
+        RelationshipKind::HasMember,
+        RelationshipKind::Exposes,
+        RelationshipKind::ExposedBy,
+        RelationshipKind::ImplementedBy,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::UsesDb,
+        RelationshipKind::PersistedIn,
+        RelationshipKind::Publishes,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::QueriesDb,
+        RelationshipKind::UsesApi,
+        RelationshipKind::UsesCloud,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::CallsEndpoint,
+        RelationshipKind::DependsOn,
+        RelationshipKind::AccessedBy,
+        RelationshipKind::TransitivelyCalls,
+    ]);
+    let in_rel_sql = rel_kinds_in_sql(&[
+        RelationshipKind::Calls,
+        RelationshipKind::UsesType,
+        RelationshipKind::Implements,
+        RelationshipKind::InheritsFrom,
+        RelationshipKind::Triggers,
+        RelationshipKind::Instantiates,
+        RelationshipKind::ExposedBy,
+        RelationshipKind::ImplementedBy,
+        RelationshipKind::AccessedBy,
+        RelationshipKind::TransitivelyCalls,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::UsesDb,
+        RelationshipKind::PersistedIn,
+        RelationshipKind::Publishes,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::QueriesDb,
+        RelationshipKind::UsesApi,
+        RelationshipKind::UsesCloud,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::CallsEndpoint,
+        RelationshipKind::DependsOn,
+        RelationshipKind::Contains,
+        RelationshipKind::Defines,
+    ]);
+    let allowed_neighbor_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Type,
+        NodeKind::Function,
+        NodeKind::Member,
+        NodeKind::File,
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Query,
+        NodeKind::Table,
+        NodeKind::Database,
+        NodeKind::DbSchema,
+        NodeKind::Topic,
+        NodeKind::ExternalService,
+        NodeKind::CloudService,
+        NodeKind::DataSet,
+        NodeKind::Procedure,
+    ]);
+    let edges_sql = format!(
+        "WITH pm AS MATERIALIZED ( \
+           SELECT nid FROM nodes WHERE kind IN ({scope_kinds_sql}) AND file_path >= @prefix AND file_path < @prefixHi \
+           UNION \
+           SELECT nid FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi \
+         ) \
+         SELECT r.from_id, r.to_id, r.kind FROM pm \
+         JOIN edges r ON r.from_id = pm.nid \
+         JOIN nodes nt ON nt.nid = r.to_id \
+         WHERE r.kind IN ({out_rel_sql}) AND nt.kind IN ({allowed_neighbor_kinds_sql}) \
+         UNION ALL \
+         SELECT r.from_id, r.to_id, r.kind FROM pm \
+         JOIN edges r ON r.to_id = pm.nid \
+         JOIN nodes nf ON nf.nid = r.from_id \
+         WHERE r.kind IN ({in_rel_sql}) AND nf.kind IN ({allowed_neighbor_kinds_sql});"
+    );
+    let edge_rows = match store.execute_sql(&edges_sql, &range_params) {
+        Ok(res) => res.rows,
+        Err(e) => {
+            warnings.push(format!("indexed project edges: {e}"));
+            return None;
+        }
+    };
+
+    let mut raw_edges: Vec<(i64, i64, i32)> = Vec::with_capacity(edge_rows.len());
+    let mut seen_edge_triples: HashSet<(i64, i64, i32)> = HashSet::with_capacity(edge_rows.len());
+    let mut ext_nids: HashSet<i64> = HashSet::new();
+    for r in edge_rows {
+        let f = val_i64(r.first()).unwrap_or(0);
+        let t = val_i64(r.get(1)).unwrap_or(0);
+        let k = val_i64(r.get(2)).unwrap_or(0) as i32;
+        if f <= 0 || t <= 0 || !seen_edge_triples.insert((f, t, k)) {
+            continue;
+        }
+        if !scope_nodes.contains_key(&f) {
+            ext_nids.insert(f);
+        }
+        if !scope_nodes.contains_key(&t) {
+            ext_nids.insert(t);
+        }
+        raw_edges.push((f, t, k));
+    }
+
+    // 3. Batch-fetch metadata for external/neighbor nodes by primary key `nid`.
+    let mut ext_nodes: HashMap<i64, PmRawNode> = HashMap::with_capacity(ext_nids.len());
+    let mut ext_list: Vec<i64> = ext_nids.into_iter().collect();
+    ext_list.sort_unstable();
+    let empty_params = BTreeMap::new();
+    for chunk in ext_list.chunks(500) {
+        let in_sql = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
+                    json_extract(properties, '$.start_line'), \
+                    json_extract(properties, '$.is_test'), \
+                    coalesce(json_extract(properties, '$.project_name'), ''), \
+                    coalesce(json_extract(properties, '$.data_type'), ''), \
+                    coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
+             FROM nodes WHERE nid IN ({in_sql});"
+        );
+        if let Ok(res) = store.execute_sql(&sql, &empty_params) {
+            for r in res.rows {
+                let nid = val_i64(r.first()).unwrap_or(0);
+                if nid <= 0 {
+                    continue;
+                }
+                ext_nodes.insert(
+                    nid,
+                    PmRawNode {
+                        kind: val_i64(r.get(1)).unwrap_or(0) as i32,
+                        id: val_str(r.get(2)),
+                        name: val_str(r.get(3)),
+                        file_path: val_str(r.get(4)),
+                        path: val_str(r.get(5)),
+                        start_line: val_i64(r.get(6)),
+                        line_count: None,
+                        is_test: val_bool(r.get(7)),
+                        sub_kind: String::new(),
+                        entry_sub_kind: val_str(r.get(10)),
+                        project_name: val_str(r.get(8)),
+                        data_type: val_str(r.get(9)),
+                    },
+                );
+            }
+        }
+    }
+
+    let get_node = |nid: i64| -> Option<&PmRawNode> {
+        scope_nodes.get(&nid).or_else(|| ext_nodes.get(&nid))
+    };
+
+    // 4. Optional 2-hop lookup for external `Query -> Table` and `File -> DbSchema -> Table`
+    let mut extra_from_nids: HashSet<i64> = HashSet::new();
+    let contains_r = RelationshipKind::Contains.id();
+    for &(f, t, rk) in &raw_edges {
+        if let Some(fn_node) = get_node(f)
+            && fn_node.kind == qry_k
+            && !scope_nodes.contains_key(&f)
+        {
+            extra_from_nids.insert(f);
+        }
+        if let Some(tn_node) = get_node(t)
+            && tn_node.kind == qry_k
+            && !scope_nodes.contains_key(&t)
+        {
+            extra_from_nids.insert(t);
+        }
+        if rk == contains_r
+            && let Some(fn_node) = scope_nodes.get(&f)
+            && fn_node.kind == file_k
+            && let Some(tn_node) = ext_nodes.get(&t)
+            && tn_node.kind == db_schema_k
+        {
+            extra_from_nids.insert(t);
+        }
+    }
+    let mut query_to_tables: HashMap<i64, Vec<(i64, i32)>> = HashMap::new();
+    let mut schema_to_tables: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut extra_tbl_nids: HashSet<i64> = HashSet::new();
+    for &(f, t, rk) in &raw_edges {
+        if let Some(fn_node) = get_node(f)
+            && fn_node.kind == qry_k
+            && let Some(tn_node) = get_node(t)
+            && tn_node.kind == tbl_k
+        {
+            query_to_tables.entry(f).or_default().push((t, rk));
+        }
+    }
+    if !extra_from_nids.is_empty() {
+        let mut list: Vec<i64> = extra_from_nids.into_iter().collect();
+        list.sort_unstable();
+        for chunk in list.chunks(500) {
+            let in_sql = chunk
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT r.from_id, r.to_id, r.kind FROM edges r \
+                 JOIN nodes res ON res.nid = r.to_id AND res.kind = {tbl_k} \
+                 WHERE r.from_id IN ({in_sql});"
+            );
+            if let Ok(res) = store.execute_sql(&sql, &empty_params) {
+                for r in res.rows {
+                    let f = val_i64(r.first()).unwrap_or(0);
+                    let t = val_i64(r.get(1)).unwrap_or(0);
+                    let rk = val_i64(r.get(2)).unwrap_or(0) as i32;
+                    if f <= 0 || t <= 0 {
+                        continue;
+                    }
+                    if !scope_nodes.contains_key(&t) && !ext_nodes.contains_key(&t) {
+                        extra_tbl_nids.insert(t);
+                    }
+                    if get_node(f).is_some_and(|n| n.kind == db_schema_k) {
+                        if rk == contains_r {
+                            schema_to_tables.entry(f).or_default().push(t);
+                        }
+                    } else {
+                        query_to_tables.entry(f).or_default().push((t, rk));
+                    }
+                }
+            }
+        }
+        if !extra_tbl_nids.is_empty() {
+            let mut tlist: Vec<i64> = extra_tbl_nids.into_iter().collect();
+            tlist.sort_unstable();
+            for chunk in tlist.chunks(500) {
+                let in_sql = chunk
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT nid, kind, id, coalesce(name, '') FROM nodes WHERE nid IN ({in_sql});"
+                );
+                if let Ok(res) = store.execute_sql(&sql, &empty_params) {
+                    for r in res.rows {
+                        let nid = val_i64(r.first()).unwrap_or(0);
+                        if nid <= 0 {
+                            continue;
+                        }
+                        ext_nodes.insert(
+                            nid,
+                            PmRawNode {
+                                kind: val_i64(r.get(1)).unwrap_or(tbl_k as i64) as i32,
+                                id: val_str(r.get(2)),
+                                name: val_str(r.get(3)),
+                                file_path: String::new(),
+                                path: String::new(),
+                                start_line: None,
+                                line_count: None,
+                                is_test: false,
+                                sub_kind: String::new(),
+                                entry_sub_kind: String::new(),
+                                project_name: String::new(),
+                                data_type: String::new(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Assemble types, functions, methods, edges, resource links, and entry points in memory!
+    let get_node = |nid: i64| -> Option<&PmRawNode> {
+        scope_nodes.get(&nid).or_else(|| ext_nodes.get(&nid))
+    };
+
+    let method_rel_ids: HashSet<i32> = [
+        RelationshipKind::HasMethod.id(),
+        RelationshipKind::Defines.id(),
+        RelationshipKind::Contains.id(),
+        RelationshipKind::HasMember.id(),
+    ]
+    .into_iter()
+    .collect();
+    let lifted_rel_ids: HashSet<i32> = LIFTED_REL_KINDS.iter().map(|r| r.id()).collect();
+    let res_kind_ids: HashSet<i32> = RESOURCE_NODE_KINDS.iter().map(|k| k.id()).collect();
+    let excl_s_ids: HashSet<i32> = [
+        NodeKind::Project.id(),
+        NodeKind::Database.id(),
+        NodeKind::Domain.id(),
+    ]
+    .into_iter()
+    .collect();
+    let acc_rel_ids: HashSet<i32> = [
+        RelationshipKind::AccessedBy.id(),
+        RelationshipKind::TransitivelyCalls.id(),
+    ]
+    .into_iter()
+    .collect();
+    let ep_out_rel_ids: HashSet<i32> = [
+        RelationshipKind::Triggers.id(),
+        RelationshipKind::ExposedBy.id(),
+        RelationshipKind::Calls.id(),
+        RelationshipKind::ImplementedBy.id(),
+    ]
+    .into_iter()
+    .collect();
+    let ep_in_rel_ids: HashSet<i32> = [
+        RelationshipKind::Implements.id(),
+        RelationshipKind::Exposes.id(),
+    ]
+    .into_iter()
+    .collect();
+
+    // 5a. Type methods & func_id_to_type
+    let mut type_methods: HashMap<String, Vec<PmMethod>> = HashMap::new();
+    let mut func_id_to_type: HashMap<String, String> = HashMap::new();
+    for &(f, t, rk) in &raw_edges {
+        if !method_rel_ids.contains(&rk) {
+            continue;
+        }
+        let Some(tn) = scope_nodes.get(&f) else {
+            continue;
+        };
+        if tn.kind != type_k {
+            continue;
+        }
+        let Some(fn_node) = get_node(t) else {
+            continue;
+        };
+        if fn_node.kind != func_k {
+            continue;
+        }
+        let tname = strip_generic_arity(&tn.name);
+        if !tn.id.is_empty() && !fn_node.name.is_empty() {
+            let fn_file =
+                resolve_symbol_file_path(&fn_node.file_path, "", prefix, proj_files, proj_file_map);
+            type_methods
+                .entry(tn.id.to_ascii_lowercase())
+                .or_default()
+                .push(PmMethod {
+                    name: fn_node.name.clone(),
+                    file_path: if fn_file.is_empty() {
+                        None
+                    } else {
+                        Some(fn_file)
+                    },
+                    line: fn_node.start_line,
+                });
+        }
+        if !fn_node.id.is_empty() && !tname.is_empty() {
+            func_id_to_type.insert(fn_node.id.to_ascii_lowercase(), tname);
+        }
+    }
+
+    // 5b. Types & Functions & type_to_files map
+    let mut types: Vec<PmTypeNode> = Vec::new();
+    let mut functions: Vec<PmFunctionNode> = Vec::new();
+    let mut type_to_files: HashMap<String, Vec<String>> = HashMap::new();
+
+    for n in scope_nodes.values() {
+        if n.kind == type_k {
+            let t_name = strip_generic_arity(&n.name);
+            let t_file =
+                resolve_symbol_file_path(&n.file_path, &n.path, prefix, proj_files, proj_file_map);
+            if t_name.is_empty() || t_file.is_empty() {
+                continue;
+            }
+            let list = type_to_files.entry(t_name.clone()).or_default();
+            if !list.iter().any(|f| f.eq_ignore_ascii_case(&t_file)) {
+                list.push(t_file.clone());
+            }
+            let sub_kind =
+                canonicalize_type_kind(if n.sub_kind.is_empty() { "class" } else { &n.sub_kind });
+            let methods = type_methods
+                .get(&n.id.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
+            types.push(PmTypeNode {
+                name: t_name,
+                sub_kind: sub_kind.into(),
+                file_path: t_file,
+                start_line: n.start_line,
+                line_count: n.line_count,
+                is_test: n.is_test,
+                methods,
+            });
+        } else if n.kind == func_k {
+            let fn_file =
+                resolve_symbol_file_path(&n.file_path, &n.path, prefix, proj_files, proj_file_map);
+            if n.name.is_empty() || fn_file.is_empty() {
+                continue;
+            }
+            let enc_type = func_id_to_type.get(&n.id.to_ascii_lowercase()).cloned();
+            functions.push(PmFunctionNode {
+                name: n.name.clone(),
+                file_path: fn_file,
+                start_line: n.start_line,
+                line_count: n.line_count,
+                is_test: n.is_test,
+                enclosing_type_name: enc_type.filter(|s| !s.is_empty()),
+            });
+        }
+    }
+
+    // 5c. Intra-project symbol & type edges + Member USES_TYPE + Cross-project out/in
+    let mut symbol_edges: Vec<PmSymbolEdge> = Vec::new();
+    let mut type_edges: Vec<PmTypeEdge> = Vec::new();
+    let mut resource_links: Vec<PmResourceLink> = Vec::new();
+
+    let sub_names: HashSet<String> = sub_projects
+        .iter()
+        .map(|s| s.name.to_ascii_lowercase())
+        .collect();
+    let mut non_test_by_name: HashMap<String, &ProjectInfo> = HashMap::new();
+    for p in all_projects {
+        if !p.is_test
+            && !p.name.is_empty()
+            && !sub_names.contains(&p.name.to_ascii_lowercase())
+        {
+            non_test_by_name
+                .entry(p.name.to_ascii_lowercase())
+                .or_insert(p);
+        }
+    }
+
+    let has_member_r = RelationshipKind::HasMember.id();
+    let mut seen_member_edges: HashSet<(String, String, String, String)> = HashSet::new();
+    let mut intra_count = 0usize;
+    let mut cross_out_count = 0usize;
+    let mut cross_in_count = 0usize;
+
+    for &(f, t, rk) in &raw_edges {
+        let in_f = scope_nodes.get(&f);
+        let in_t = scope_nodes.get(&t);
+
+        // Intra-project lifted edges
+        if lifted_rel_ids.contains(&rk) {
+            if let (Some(a), Some(b)) = (in_f, in_t) {
+                if intra_count < EDGE_ROW_LIMIT {
+                    intra_count += 1;
+                    let from_file = resolve_symbol_file_path(
+                        &a.file_path,
+                        &a.path,
+                        prefix,
+                        proj_files,
+                        proj_file_map,
+                    );
+                    let to_file = resolve_symbol_file_path(
+                        &b.file_path,
+                        &b.path,
+                        prefix,
+                        proj_files,
+                        proj_file_map,
+                    );
+                    if !from_file.is_empty() && !to_file.is_empty() {
+                        let from_sym = func_id_to_type
+                            .get(&a.id.to_ascii_lowercase())
+                            .cloned()
+                            .unwrap_or_else(|| a.name.clone());
+                        let to_sym = func_id_to_type
+                            .get(&b.id.to_ascii_lowercase())
+                            .cloned()
+                            .unwrap_or_else(|| b.name.clone());
+                        let kind = decode_rel_kind(rk).unwrap_or("CALLS").to_owned();
+                        if !from_file.eq_ignore_ascii_case(&to_file) {
+                            symbol_edges.push(PmSymbolEdge {
+                                from_file: from_file.clone(),
+                                to_file: to_file.clone(),
+                                kind: kind.clone(),
+                                from_symbol: Some(from_sym.clone()),
+                                to_symbol: Some(to_sym.clone()),
+                                from_line: a.start_line,
+                            });
+                        }
+                        if !from_sym.eq_ignore_ascii_case(&to_sym)
+                            || !from_file.eq_ignore_ascii_case(&to_file)
+                        {
+                            type_edges.push(PmTypeEdge {
+                                from_symbol: from_sym,
+                                from_file,
+                                to_symbol: to_sym,
+                                to_file,
+                                kind,
+                                line: a.start_line,
+                                is_external_caller: false,
+                            });
+                        }
+                    }
+                }
+            } else if !sel.name.is_empty() {
+                if let (Some(a), Some(b)) = (in_f, ext_nodes.get(&t))
+                    && cross_out_count < 50_000
+                    && !b.project_name.is_empty()
+                    && b.project_name != sel.name
+                    && !b.is_test
+                    && (sel.is_test || !a.is_test)
+                {
+                    cross_out_count += 1;
+                    if let Some(&t_proj) =
+                        non_test_by_name.get(&b.project_name.to_ascii_lowercase())
+                    {
+                        let from_file = resolve_symbol_file_path(
+                            &a.file_path,
+                            &a.path,
+                            prefix,
+                            proj_files,
+                            proj_file_map,
+                        );
+                        if !from_file.is_empty() && !is_ignored_pm_file(&from_file) {
+                            let from_sym = func_id_to_type
+                                .get(&a.id.to_ascii_lowercase())
+                                .cloned()
+                                .unwrap_or_else(|| a.name.clone());
+                            let kind = decode_rel_kind(rk).unwrap_or("CALLS").to_owned();
+                            resource_links.push(PmResourceLink {
+                                file: from_file,
+                                resource_id: t_proj.id.clone(),
+                                resource_kind: "Library".into(),
+                                resource_name: t_proj.name.clone(),
+                                kind,
+                                symbol: Some(from_sym),
+                                line: a.start_line,
+                            });
+                        }
+                    }
+                } else if let (Some(a), Some(b)) = (ext_nodes.get(&f), in_t)
+                    && cross_in_count < 50_000
+                    && !a.project_name.is_empty()
+                    && a.project_name != sel.name
+                    && !a.is_test
+                {
+                    cross_in_count += 1;
+                    let to_file = resolve_symbol_file_path(
+                        &b.file_path,
+                        &b.path,
+                        prefix,
+                        proj_files,
+                        proj_file_map,
+                    );
+                    let to_sym = func_id_to_type
+                        .get(&b.id.to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_else(|| b.name.clone());
+                    if !to_sym.is_empty() || !to_file.is_empty() {
+                        type_edges.push(PmTypeEdge {
+                            from_symbol: String::new(),
+                            from_file: String::new(),
+                            to_symbol: to_sym,
+                            to_file,
+                            kind: "CALLS".into(),
+                            line: None,
+                            is_external_caller: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Synthesize USES_TYPE from Type -[:HAS_MEMBER]-> Member(data_type)
+        if rk == has_member_r
+            && !type_to_files.is_empty()
+            && let Some(tn) = in_f
+            && tn.kind == type_k
+            && let Some(mn) = ext_nodes.get(&t)
+            && mn.kind == member_k
+            && !mn.data_type.is_empty()
+        {
+            let from_name = strip_generic_arity(&tn.name);
+            let from_file = resolve_symbol_file_path(
+                &tn.file_path,
+                &tn.path,
+                prefix,
+                proj_files,
+                proj_file_map,
+            );
+            if !from_file.is_empty() {
+                for tok in extract_type_identifiers(&mn.data_type) {
+                    let Some(target_files) = type_to_files.get(&tok) else {
+                        continue;
+                    };
+                    for to_file in target_files {
+                        if seen_member_edges.insert((
+                            from_file.clone(),
+                            to_file.clone(),
+                            from_name.clone(),
+                            tok.clone(),
+                        )) {
+                            if !from_file.eq_ignore_ascii_case(to_file) {
+                                symbol_edges.push(PmSymbolEdge {
+                                    from_file: from_file.clone(),
+                                    to_file: to_file.clone(),
+                                    kind: "USES_TYPE".into(),
+                                    from_symbol: Some(from_name.clone()),
+                                    to_symbol: Some(tok.clone()),
+                                    from_line: mn.start_line,
+                                });
+                            }
+                            if !from_name.eq_ignore_ascii_case(&tok) {
+                                type_edges.push(PmTypeEdge {
+                                    from_symbol: from_name.clone(),
+                                    from_file: from_file.clone(),
+                                    to_symbol: tok.clone(),
+                                    to_file: to_file.clone(),
+                                    kind: "USES_TYPE".into(),
+                                    line: mn.start_line,
+                                    is_external_caller: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if intra_count >= EDGE_ROW_LIMIT {
+        warnings.push(format!("Symbol edges truncated at {EDGE_ROW_LIMIT} rows."));
+    }
+
+    // 5d. Resource links (direct inbound/outbound, query->table, ddl file->table)
+    let mut push_res_link = |s: &PmRawNode, res: &PmRawNode, rk: i32| {
+        let norm_file =
+            resolve_symbol_file_path(&s.file_path, &s.path, prefix, proj_files, proj_file_map);
+        if norm_file.is_empty() || is_ignored_pm_file(&norm_file) || res.id.is_empty() {
+            return;
+        }
+        let rk_str = decode_node_kind(res.kind).unwrap_or("Table").to_owned();
+        let rel_str = decode_rel_kind(rk).unwrap_or("USES").to_owned();
+        let sym = func_id_to_type
+            .get(&s.id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| s.name.clone());
+        resource_links.push(PmResourceLink {
+            file: norm_file,
+            resource_id: res.id.clone(),
+            resource_kind: rk_str,
+            resource_name: if res.name.is_empty() {
+                res.id.clone()
+            } else {
+                res.name.clone()
+            },
+            kind: rel_str,
+            symbol: if sym.is_empty() { None } else { Some(sym) },
+            line: s.start_line,
+        });
+    };
+
+    let defines_r = RelationshipKind::Defines.id();
+    for &(f, t, rk) in &raw_edges {
+        if let Some(s) = scope_nodes.get(&t)
+            && !excl_s_ids.contains(&s.kind)
+            && let Some(res) = get_node(f)
+        {
+            if res_kind_ids.contains(&res.kind) {
+                push_res_link(s, res, rk);
+            } else if res.kind == qry_k
+                && acc_rel_ids.contains(&rk)
+                && let Some(tbls) = query_to_tables.get(&f)
+            {
+                for &(tnid, trk) in tbls {
+                    if let Some(tbl) = get_node(tnid) {
+                        push_res_link(s, tbl, trk);
+                    }
+                }
+            }
+        }
+        if let Some(s) = scope_nodes.get(&f)
+            && !excl_s_ids.contains(&s.kind)
+            && let Some(res) = get_node(t)
+        {
+            if res_kind_ids.contains(&res.kind) {
+                push_res_link(s, res, rk);
+            } else if res.kind == qry_k
+                && let Some(tbls) = query_to_tables.get(&t)
+            {
+                for &(tnid, trk) in tbls {
+                    if let Some(tbl) = get_node(tnid) {
+                        push_res_link(s, tbl, trk);
+                    }
+                }
+            } else if s.kind == file_k
+                && rk == contains_r
+                && res.kind == db_schema_k
+                && let Some(tbls) = schema_to_tables.get(&t)
+            {
+                for &tnid in tbls {
+                    if let Some(tbl) = get_node(tnid) {
+                        push_res_link(s, tbl, defines_r);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5e. Entry points (outbound from Endpoint/EntryPoint, inbound to Endpoint/EntryPoint, and direct)
+    let mut ep_order: Vec<String> = Vec::new();
+    let mut ep_map: HashMap<String, PmEntryPointNode> = HashMap::new();
+    let mut file_ep_pairs: HashMap<String, HashSet<String>> = HashMap::new();
+
+    let mut register_ep = |e: &PmRawNode, target_sym: Option<String>, target_file: Option<String>| {
+        if e.id.is_empty() {
+            return;
+        }
+        let low = e.id.to_ascii_lowercase();
+        let entry = ep_map.entry(low.clone()).or_insert_with(|| {
+            ep_order.push(low.clone());
+            let parsed_sk = if e.entry_sub_kind.trim().is_empty() {
+                None
+            } else {
+                Some(canonicalize_entry_point_type(&e.entry_sub_kind).to_owned())
+            };
+            let ekind = decode_node_kind(e.kind).unwrap_or("EntryPoint").to_owned();
+            PmEntryPointNode {
+                id: e.id.clone(),
+                name: if e.name.is_empty() {
+                    e.id.clone()
+                } else {
+                    e.name.clone()
+                },
+                kind: ekind,
+                file_path: e.file_path.clone(),
+                line: e.start_line,
+                sub_kind: parsed_sk,
+                target_symbols: Vec::new(),
+                target_files: Vec::new(),
+            }
+        });
+        if let Some(ts) = target_sym
+            && !ts.is_empty()
+            && !entry
+                .target_symbols
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&ts))
+        {
+            entry.target_symbols.push(ts);
+        }
+        if let Some(tf) = target_file
+            && !tf.is_empty()
+            && !is_ignored_pm_file(&tf)
+        {
+            if !entry
+                .target_files
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&tf))
+            {
+                entry.target_files.push(tf.clone());
+            }
+            file_ep_pairs.entry(tf).or_default().insert(low);
+        }
+    };
+
+    for &(f, t, rk) in &raw_edges {
+        if ep_out_rel_ids.contains(&rk)
+            && let Some(e) = get_node(f)
+            && (e.kind == ep_k || e.kind == entry_k)
+            && let Some(s) = scope_nodes.get(&t)
+        {
+            let tf = resolve_symbol_file_path(&s.file_path, &s.path, prefix, proj_files, proj_file_map);
+            let tsym = func_id_to_type
+                .get(&s.id.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| s.name.clone());
+            register_ep(e, Some(tsym), Some(tf));
+        }
+        if ep_in_rel_ids.contains(&rk)
+            && let Some(s) = scope_nodes.get(&f)
+            && let Some(e) = get_node(t)
+            && (e.kind == ep_k || e.kind == entry_k)
+        {
+            let tf = resolve_symbol_file_path(&s.file_path, &s.path, prefix, proj_files, proj_file_map);
+            let tsym = func_id_to_type
+                .get(&s.id.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| s.name.clone());
+            register_ep(e, Some(tsym), Some(tf));
+        }
+    }
+    for n in scope_nodes.values() {
+        if n.kind == ep_k || n.kind == entry_k {
+            let tf = resolve_symbol_file_path(&n.file_path, &n.path, prefix, proj_files, proj_file_map);
+            register_ep(n, None, if tf.is_empty() { None } else { Some(tf) });
+        }
+    }
+
+    let ep_nodes: Vec<PmEntryPointNode> = ep_order
+        .into_iter()
+        .filter_map(|k| ep_map.remove(&k))
+        .collect();
+    let ep_by_file: HashMap<String, usize> = file_ep_pairs
+        .into_iter()
+        .map(|(k, s)| (k, s.len()))
+        .collect();
+
+    Some((
+        types,
+        functions,
+        symbol_edges,
+        type_edges,
+        resource_links,
+        ep_by_file,
+        ep_nodes,
+    ))
 }
 
 fn sql_node_path_matches_prefix(alias: &str) -> String {
@@ -4230,7 +5212,7 @@ fn resolve_symbol_file_path(
     primary_path: &str,
     alt_path: &str,
     prefix: &str,
-    proj_files: &[String],
+    _proj_files: &[String],
     proj_file_map: &HashMap<String, String>,
 ) -> String {
     let norm_p = normalize_to_project_path(primary_path, prefix);
@@ -4249,20 +5231,22 @@ fn resolve_symbol_file_path(
         }
         if !norm_p.is_empty() {
             let np_low = norm_p.to_ascii_lowercase();
-            if let Some(m) = proj_files
-                .iter()
-                .find(|f| np_low.ends_with(&format!("/{}", f.to_ascii_lowercase())))
-            {
-                return m.clone();
+            let mut rest = np_low.as_str();
+            while let Some((_, tail)) = rest.split_once('/') {
+                if let Some(c) = proj_file_map.get(tail) {
+                    return c.clone();
+                }
+                rest = tail;
             }
         }
         if !norm_a.is_empty() {
             let na_low = norm_a.to_ascii_lowercase();
-            if let Some(m) = proj_files
-                .iter()
-                .find(|f| na_low.ends_with(&format!("/{}", f.to_ascii_lowercase())))
-            {
-                return m.clone();
+            let mut rest = na_low.as_str();
+            while let Some((_, tail)) = rest.split_once('/') {
+                if let Some(c) = proj_file_map.get(tail) {
+                    return c.clone();
+                }
+                rest = tail;
             }
         }
         if !prefix.is_empty() {
