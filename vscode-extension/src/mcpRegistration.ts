@@ -40,9 +40,39 @@ export type HostIdeKind =
   | 'cursor'
   | 'antigravity'
   | 'windsurf'
+  | 'kiro'
+  | 'trae'
+  | 'vscodium'
   | 'vscode-insiders'
   | 'vscode'
   | 'unknown';
+
+export interface McpPathContext {
+  homeDir: string;
+  platform: NodeJS.Platform;
+  appDataDir?: string;
+  xdgConfigHome?: string;
+  workspaceRoot?: string;
+}
+
+export interface McpConfigCheckPath {
+  filePath: string;
+  sectionKey: string;
+}
+
+export interface McpEnvironmentSpec {
+  id: string;
+  hostKind?: Exclude<HostIdeKind, 'unknown'>;
+  displayName: string;
+  matchTokens?: readonly string[];
+  sectionKey: string;
+  format: 'standard' | 'vscode';
+  prefersNativeProvider?: boolean;
+  isCompanionAgent?: boolean;
+  resolveWritePath: (ctx: McpPathContext) => string;
+  resolveCheckPaths: (ctx: McpPathContext) => McpConfigCheckPath[];
+  resolveInstallHintDir?: (ctx: McpPathContext) => string;
+}
 
 export type McpMergeStatus =
   | 'added'
@@ -81,31 +111,35 @@ function getVsCode(): typeof vscodeTypes | undefined {
   }
 }
 
-export function detectHostIdeKind(appName = '', uriScheme = ''): HostIdeKind {
-  const haystack = `${appName} ${uriScheme}`.toLowerCase();
-  if (haystack.includes('cursor')) return 'cursor';
-  if (haystack.includes('antigravity')) return 'antigravity';
-  if (haystack.includes('windsurf')) return 'windsurf';
-  if (haystack.includes('insiders')) return 'vscode-insiders';
-  if (haystack.includes('visual studio code') || haystack.includes('vscode')) return 'vscode';
-  return 'unknown';
+function getIdeUserMcpPath(
+  appFolder: string,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+  appDataDir: string | undefined = process.env.APPDATA,
+  xdgConfigHome: string | undefined = process.env.XDG_CONFIG_HOME
+): string {
+  if (platform === 'win32') {
+    const base = appDataDir || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(base, appFolder, 'User', 'mcp.json');
+  }
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', appFolder, 'User', 'mcp.json');
+  }
+  const configBase = xdgConfigHome && xdgConfigHome.trim().length > 0
+    ? xdgConfigHome.trim()
+    : path.join(homeDir, '.config');
+  return path.join(configBase, appFolder, 'User', 'mcp.json');
 }
 
 export function getVsCodeUserMcpPath(
   isInsiders = false,
   platform: NodeJS.Platform = process.platform,
   homeDir: string = os.homedir(),
-  appDataDir: string | undefined = process.env.APPDATA
+  appDataDir: string | undefined = process.env.APPDATA,
+  xdgConfigHome: string | undefined = process.env.XDG_CONFIG_HOME
 ): string {
   const codeDir = isInsiders ? 'Code - Insiders' : 'Code';
-  if (platform === 'win32') {
-    const base = appDataDir || path.join(homeDir, 'AppData', 'Roaming');
-    return path.join(base, codeDir, 'User', 'mcp.json');
-  }
-  if (platform === 'darwin') {
-    return path.join(homeDir, 'Library', 'Application Support', codeDir, 'User', 'mcp.json');
-  }
-  return path.join(homeDir, '.config', codeDir, 'User', 'mcp.json');
+  return getIdeUserMcpPath(codeDir, platform, homeDir, appDataDir, xdgConfigHome);
 }
 
 function resolveAntigravityConfigPath(homeDir: string): string {
@@ -120,6 +154,193 @@ function resolveAntigravityConfigPath(homeDir: string): string {
   return path.join(agyDir, 'mcp_config.json');
 }
 
+function userMcpPath(appFolder: string, ctx: McpPathContext): string {
+  return getIdeUserMcpPath(appFolder, ctx.platform, ctx.homeDir, ctx.appDataDir, ctx.xdgConfigHome);
+}
+
+interface McpEnvInput {
+  id: string;
+  hostKind?: Exclude<HostIdeKind, 'unknown'>;
+  displayName: string;
+  matchTokens?: readonly string[];
+  format?: 'standard' | 'vscode';
+  prefersNativeProvider?: boolean;
+  isCompanionAgent?: boolean;
+  resolveWritePath: (ctx: McpPathContext) => string;
+  extraUserChecks?: (ctx: McpPathContext) => McpConfigCheckPath[];
+  workspaceChecks?: ReadonlyArray<{ rel: readonly string[]; sectionKey?: string }>;
+  resolveInstallHintDir?: (ctx: McpPathContext) => string;
+}
+
+function defineMcpEnv(input: McpEnvInput): McpEnvironmentSpec {
+  const format = input.format ?? 'standard';
+  const sectionKey = format === 'vscode' ? SECTION_VSCODE_SERVERS : SECTION_MCP_SERVERS;
+  return {
+    id: input.id,
+    hostKind: input.hostKind,
+    displayName: input.displayName,
+    matchTokens: input.matchTokens,
+    sectionKey,
+    format,
+    prefersNativeProvider: input.prefersNativeProvider,
+    isCompanionAgent: input.isCompanionAgent,
+    resolveWritePath: input.resolveWritePath,
+    resolveInstallHintDir: input.resolveInstallHintDir,
+    resolveCheckPaths: (ctx) => {
+      const checks: McpConfigCheckPath[] = [
+        { filePath: input.resolveWritePath(ctx), sectionKey },
+        ...(input.extraUserChecks?.(ctx) ?? []),
+      ];
+      if (ctx.workspaceRoot && input.workspaceChecks) {
+        for (const wc of input.workspaceChecks) {
+          checks.push({
+            filePath: path.join(ctx.workspaceRoot, ...wc.rel),
+            sectionKey: wc.sectionKey ?? sectionKey,
+          });
+        }
+      }
+      return checks;
+    },
+  };
+}
+
+const VSCODE_WS_CHECK = [{ rel: ['.vscode', 'mcp.json'] }] as const;
+
+/**
+ * Declarative registry of supported IDEs and AI coding agents, their detection tokens,
+ * primary writable MCP config path, and all user/workspace paths to inspect.
+ * Order matters for `detectHostIdeKind`: more specific forks precede generic `vscode`.
+ */
+export const MCP_ENVIRONMENTS: readonly McpEnvironmentSpec[] = [
+  defineMcpEnv({
+    id: 'cursor',
+    hostKind: 'cursor',
+    displayName: 'Cursor',
+    matchTokens: ['cursor'],
+    resolveWritePath: (ctx) => path.join(ctx.homeDir, '.cursor', 'mcp.json'),
+    workspaceChecks: [{ rel: ['.cursor', 'mcp.json'] }],
+    resolveInstallHintDir: (ctx) => path.join(ctx.homeDir, '.cursor'),
+  }),
+  defineMcpEnv({
+    id: 'antigravity',
+    hostKind: 'antigravity',
+    displayName: 'Google Antigravity',
+    matchTokens: ['antigravity'],
+    resolveWritePath: (ctx) => resolveAntigravityConfigPath(ctx.homeDir),
+    extraUserChecks: (ctx) => [
+      { filePath: path.join(ctx.homeDir, '.gemini', 'antigravity', 'mcp_config.json'), sectionKey: SECTION_MCP_SERVERS },
+      { filePath: path.join(ctx.homeDir, '.gemini', 'config', 'mcp_config.json'), sectionKey: SECTION_MCP_SERVERS },
+      { filePath: userMcpPath('Antigravity', ctx), sectionKey: SECTION_VSCODE_SERVERS },
+    ],
+    workspaceChecks: [
+      { rel: ['.agents', 'mcp_config.json'] },
+      { rel: ['.vscode', 'mcp.json'], sectionKey: SECTION_VSCODE_SERVERS },
+    ],
+    resolveInstallHintDir: (ctx) => path.join(ctx.homeDir, '.gemini'),
+  }),
+  defineMcpEnv({
+    id: 'windsurf',
+    hostKind: 'windsurf',
+    displayName: 'Windsurf',
+    matchTokens: ['windsurf'],
+    resolveWritePath: (ctx) => path.join(ctx.homeDir, '.codeium', 'windsurf', 'mcp_config.json'),
+    workspaceChecks: [{ rel: ['.windsurf', 'mcp.json'] }],
+    resolveInstallHintDir: (ctx) => path.join(ctx.homeDir, '.codeium', 'windsurf'),
+  }),
+  defineMcpEnv({
+    id: 'kiro',
+    hostKind: 'kiro',
+    displayName: 'Kiro',
+    matchTokens: ['kiro'],
+    resolveWritePath: (ctx) => path.join(ctx.homeDir, '.kiro', 'settings', 'mcp.json'),
+    workspaceChecks: [{ rel: ['.kiro', 'settings', 'mcp.json'] }],
+    resolveInstallHintDir: (ctx) => path.join(ctx.homeDir, '.kiro'),
+  }),
+  defineMcpEnv({
+    id: 'trae',
+    hostKind: 'trae',
+    displayName: 'Trae',
+    matchTokens: ['trae'],
+    resolveWritePath: (ctx) => userMcpPath('Trae', ctx),
+    workspaceChecks: [{ rel: ['.trae', 'mcp.json'] }],
+    resolveInstallHintDir: (ctx) => path.dirname(userMcpPath('Trae', ctx)),
+  }),
+  defineMcpEnv({
+    id: 'vscodium',
+    hostKind: 'vscodium',
+    displayName: 'VSCodium',
+    matchTokens: ['vscodium', 'codium'],
+    format: 'vscode',
+    prefersNativeProvider: true,
+    resolveWritePath: (ctx) => userMcpPath('VSCodium', ctx),
+    workspaceChecks: VSCODE_WS_CHECK,
+    resolveInstallHintDir: (ctx) => path.dirname(userMcpPath('VSCodium', ctx)),
+  }),
+  defineMcpEnv({
+    id: 'vscode-insiders',
+    hostKind: 'vscode-insiders',
+    displayName: 'VS Code User MCP',
+    matchTokens: ['insiders'],
+    format: 'vscode',
+    prefersNativeProvider: true,
+    resolveWritePath: (ctx) => userMcpPath('Code - Insiders', ctx),
+    workspaceChecks: VSCODE_WS_CHECK,
+  }),
+  defineMcpEnv({
+    id: 'vscode',
+    hostKind: 'vscode',
+    displayName: 'VS Code User MCP',
+    matchTokens: ['visual studio code', 'vscode'],
+    format: 'vscode',
+    prefersNativeProvider: true,
+    resolveWritePath: (ctx) => userMcpPath('Code', ctx),
+    workspaceChecks: VSCODE_WS_CHECK,
+  }),
+  defineMcpEnv({
+    id: 'claude-code',
+    displayName: 'Claude Code',
+    isCompanionAgent: true,
+    resolveWritePath: (ctx) => path.join(ctx.homeDir, '.claude.json'),
+  }),
+  defineMcpEnv({
+    id: 'gemini-cli',
+    displayName: 'Gemini CLI',
+    resolveWritePath: (ctx) => path.join(ctx.homeDir, '.gemini', 'settings.json'),
+    resolveInstallHintDir: (ctx) => path.join(ctx.homeDir, '.gemini'),
+  }),
+];
+
+export function detectHostIdeKind(appName = '', uriScheme = ''): HostIdeKind {
+  const haystack = `${appName} ${uriScheme}`.toLowerCase();
+  for (const env of MCP_ENVIRONMENTS) {
+    if (env.hostKind && env.matchTokens?.some((tok) => haystack.includes(tok))) {
+      return env.hostKind;
+    }
+  }
+  return 'unknown';
+}
+
+export function getMcpEnvironmentSpec(hostKind: HostIdeKind): McpEnvironmentSpec | undefined {
+  if (hostKind === 'unknown') return undefined;
+  return MCP_ENVIRONMENTS.find((env) => env.hostKind === hostKind);
+}
+
+export function resolveMcpTargetPath(
+  hostKind: HostIdeKind,
+  options: Partial<McpPathContext> = {}
+): string | undefined {
+  const spec = getMcpEnvironmentSpec(hostKind);
+  if (!spec) return undefined;
+  const ctx: McpPathContext = {
+    homeDir: options.homeDir || os.homedir(),
+    platform: options.platform || process.platform,
+    appDataDir: options.appDataDir ?? process.env.APPDATA,
+    xdgConfigHome: options.xdgConfigHome ?? process.env.XDG_CONFIG_HOME,
+    workspaceRoot: options.workspaceRoot,
+  };
+  return spec.resolveWritePath(ctx);
+}
+
 export function resolveMcpTargets(options: {
   hostKind: HostIdeKind;
   nativeProviderSupported: boolean;
@@ -127,74 +348,58 @@ export function resolveMcpTargets(options: {
   homeDir?: string;
   platform?: NodeJS.Platform;
   appDataDir?: string;
+  xdgConfigHome?: string;
 }): McpConfigTarget[] {
-  const home = options.homeDir || os.homedir();
-  const platform = options.platform || process.platform;
+  const ctx: McpPathContext = {
+    homeDir: options.homeDir || os.homedir(),
+    platform: options.platform || process.platform,
+    appDataDir: options.appDataDir ?? process.env.APPDATA,
+    xdgConfigHome: options.xdgConfigHome ?? process.env.XDG_CONFIG_HOME,
+  };
   const all = Boolean(options.includeAllKnownTargets);
   const targets: McpConfigTarget[] = [];
 
-  if (options.hostKind === 'cursor' || all) {
-    targets.push({
-      id: 'cursor',
-      displayName: 'Cursor',
-      filePath: path.join(home, '.cursor', 'mcp.json'),
-      sectionKey: SECTION_MCP_SERVERS,
-      format: 'standard',
-      createIfMissing: options.hostKind === 'cursor' || (all && fs.existsSync(path.join(home, '.cursor'))),
-    });
-  }
+  for (const env of MCP_ENVIRONMENTS) {
+    const isCurrentHost = env.hostKind !== undefined && env.hostKind === options.hostKind;
 
-  if (options.hostKind === 'antigravity' || all) {
-    const agyPath = resolveAntigravityConfigPath(home);
-    targets.push({
-      id: 'antigravity',
-      displayName: 'Google Antigravity',
-      filePath: agyPath,
-      sectionKey: SECTION_MCP_SERVERS,
-      format: 'standard',
-      createIfMissing: options.hostKind === 'antigravity' || (all && fs.existsSync(path.join(home, '.gemini'))),
-    });
-  }
+    if (env.isCompanionAgent) {
+      targets.push({
+        id: env.id,
+        displayName: env.displayName,
+        filePath: env.resolveWritePath(ctx),
+        sectionKey: env.sectionKey,
+        format: env.format,
+        createIfMissing: false,
+      });
+      continue;
+    }
 
-  if (options.hostKind === 'windsurf' || all) {
-    const windsurfDir = path.join(home, '.codeium', 'windsurf');
-    targets.push({
-      id: 'windsurf',
-      displayName: 'Windsurf',
-      filePath: path.join(windsurfDir, 'mcp_config.json'),
-      sectionKey: SECTION_MCP_SERVERS,
-      format: 'standard',
-      createIfMissing: options.hostKind === 'windsurf' || (all && fs.existsSync(windsurfDir)),
-    });
-  }
+    if (env.prefersNativeProvider) {
+      if ((isCurrentHost && !options.nativeProviderSupported) || (all && isCurrentHost)) {
+        targets.push({
+          id: env.hostKind === 'vscode-insiders' ? 'vscode' : env.id,
+          displayName: env.displayName,
+          filePath: env.resolveWritePath(ctx),
+          sectionKey: env.sectionKey,
+          format: env.format,
+          createIfMissing: true,
+        });
+      }
+      continue;
+    }
 
-  const isVsCodeHost = options.hostKind === 'vscode' || options.hostKind === 'vscode-insiders';
-  if ((isVsCodeHost && !options.nativeProviderSupported) || (all && isVsCodeHost)) {
-    const vsPath = getVsCodeUserMcpPath(
-      options.hostKind === 'vscode-insiders',
-      platform,
-      home,
-      options.appDataDir
-    );
-    targets.push({
-      id: 'vscode',
-      displayName: 'VS Code User MCP',
-      filePath: vsPath,
-      sectionKey: SECTION_VSCODE_SERVERS,
-      format: 'vscode',
-      createIfMissing: true,
-    });
+    if (isCurrentHost || all) {
+      const hintDir = env.resolveInstallHintDir?.(ctx);
+      targets.push({
+        id: env.id,
+        displayName: env.displayName,
+        filePath: env.resolveWritePath(ctx),
+        sectionKey: env.sectionKey,
+        format: env.format,
+        createIfMissing: isCurrentHost || (all && Boolean(hintDir && fs.existsSync(hintDir))),
+      });
+    }
   }
-
-  const claudeCodePath = path.join(home, '.claude.json');
-  targets.push({
-    id: 'claude-code',
-    displayName: 'Claude Code',
-    filePath: claudeCodePath,
-    sectionKey: SECTION_MCP_SERVERS,
-    format: 'standard',
-    createIfMissing: false,
-  });
 
   return targets;
 }
@@ -274,12 +479,19 @@ export function mergeMcpServerConfigFile(
       : {};
   root[target.sectionKey] = section;
 
-  const currentEntry = section[MCP_SERVER_KEY];
+  const existingKey = findCodeExplorerEntryKey(section) ?? MCP_SERVER_KEY;
+  const currentEntry = section[existingKey];
   const desiredEntry = buildMcpEntryPayload(executable, target.format);
 
   let status: McpMergeStatus = 'added';
   if (currentEntry && typeof currentEntry === 'object') {
     if (!options.force) {
+      const hasUrl =
+        (typeof currentEntry.url === 'string' && currentEntry.url.trim().length > 0) ||
+        (typeof currentEntry.serverUrl === 'string' && currentEntry.serverUrl.trim().length > 0);
+      if (hasUrl) {
+        return { target, status: 'unchanged' };
+      }
       const currentCmd = typeof currentEntry.command === 'string' ? currentEntry.command : undefined;
       const normCurrent = (currentCmd || '').replace(/\\/g, '/').toLowerCase();
       const normDesired = executable.command.replace(/\\/g, '/').toLowerCase();
@@ -301,7 +513,7 @@ export function mergeMcpServerConfigFile(
     }
   }
 
-  section[MCP_SERVER_KEY] = desiredEntry;
+  section[existingKey] = desiredEntry;
 
   try {
     const dir = path.dirname(target.filePath);
@@ -318,6 +530,49 @@ export function mergeMcpServerConfigFile(
   }
 }
 
+function normalizeServerKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function isCodeExplorerEntry(key: string, entry: Record<string, unknown>): boolean {
+  if (normalizeServerKey(key) === MCP_SERVER_KEY) {
+    return true;
+  }
+  const cmd = typeof entry.command === 'string' ? entry.command.trim() : '';
+  if (cmd) {
+    const base = path.basename(cmd.replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
+    const args = Array.isArray(entry.args) ? entry.args.map((a) => String(a).toLowerCase()) : [];
+    if (base === 'ce' && args.includes(ARG_MCP)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findCodeExplorerEntryKey(section: Record<string, any>): string | undefined {
+  for (const [key, val] of Object.entries(section)) {
+    if (val && typeof val === 'object' && !Array.isArray(val) && isCodeExplorerEntry(key, val)) {
+      return key;
+    }
+  }
+  return undefined;
+}
+
+function isMcpEntryReachableOrRemote(
+  entry: Record<string, unknown>,
+  platform: NodeJS.Platform,
+  envPath: string | undefined
+): boolean {
+  if (
+    (typeof entry.url === 'string' && entry.url.trim().length > 0) ||
+    (typeof entry.serverUrl === 'string' && entry.serverUrl.trim().length > 0)
+  ) {
+    return true;
+  }
+  const cmd = typeof entry.command === 'string' ? entry.command : undefined;
+  return isCommandReachable(cmd, platform, envPath);
+}
+
 export function isMcpAlreadyConfigured(
   filePath: string,
   sectionKey: string,
@@ -329,10 +584,25 @@ export function isMcpAlreadyConfigured(
     const raw = fs.readFileSync(filePath, UTF8_ENCODING);
     if (!raw.trim()) return false;
     const parsed = JSON.parse(raw);
-    const entry = parsed?.[sectionKey]?.[MCP_SERVER_KEY];
-    if (!entry || typeof entry !== 'object') return false;
-    const cmd = typeof entry.command === 'string' ? entry.command : undefined;
-    return isCommandReachable(cmd, platform, envPath);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+
+    const altSectionKey = sectionKey === SECTION_VSCODE_SERVERS ? SECTION_MCP_SERVERS : SECTION_VSCODE_SERVERS;
+    for (const secName of [sectionKey, altSectionKey]) {
+      const section = parsed[secName];
+      if (!section || typeof section !== 'object' || Array.isArray(section)) continue;
+      for (const [key, val] of Object.entries(section)) {
+        if (
+          val &&
+          typeof val === 'object' &&
+          !Array.isArray(val) &&
+          isCodeExplorerEntry(key, val as Record<string, unknown>) &&
+          isMcpEntryReachableOrRemote(val as Record<string, unknown>, platform, envPath)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
   } catch (err) {
     return err ? false : false;
   }
@@ -344,46 +614,38 @@ export function isHostIdeMcpConfigured(options: {
   homeDir?: string;
   platform?: NodeJS.Platform;
   appDataDir?: string;
+  xdgConfigHome?: string;
   envPath?: string;
 }): boolean {
-  const home = options.homeDir || os.homedir();
-  const platform = options.platform || process.platform;
-  const checks: Array<{ filePath: string; sectionKey: string }> = [];
+  const ctx: McpPathContext = {
+    homeDir: options.homeDir || os.homedir(),
+    platform: options.platform || process.platform,
+    appDataDir: options.appDataDir ?? process.env.APPDATA,
+    xdgConfigHome: options.xdgConfigHome ?? process.env.XDG_CONFIG_HOME,
+    workspaceRoot: options.workspaceRoot,
+  };
+  const spec = getMcpEnvironmentSpec(options.hostKind);
+  const checks: McpConfigCheckPath[] = spec ? [...spec.resolveCheckPaths(ctx)] : [];
 
-  if (options.hostKind === 'cursor') {
-    checks.push({ filePath: path.join(home, '.cursor', 'mcp.json'), sectionKey: SECTION_MCP_SERVERS });
-    if (options.workspaceRoot) {
-      checks.push({ filePath: path.join(options.workspaceRoot, '.cursor', 'mcp.json'), sectionKey: SECTION_MCP_SERVERS });
-    }
-  } else if (options.hostKind === 'antigravity') {
-    checks.push({ filePath: resolveAntigravityConfigPath(home), sectionKey: SECTION_MCP_SERVERS });
-    if (options.workspaceRoot) {
-      checks.push({ filePath: path.join(options.workspaceRoot, '.agents', 'mcp_config.json'), sectionKey: SECTION_MCP_SERVERS });
-    }
-  } else if (options.hostKind === 'windsurf') {
-    checks.push({ filePath: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), sectionKey: SECTION_MCP_SERVERS });
-    if (options.workspaceRoot) {
-      checks.push({ filePath: path.join(options.workspaceRoot, '.windsurf', 'mcp.json'), sectionKey: SECTION_MCP_SERVERS });
-    }
-  } else if (options.hostKind === 'vscode' || options.hostKind === 'vscode-insiders') {
-    checks.push({
-      filePath: getVsCodeUserMcpPath(options.hostKind === 'vscode-insiders', platform, home, options.appDataDir),
-      sectionKey: SECTION_VSCODE_SERVERS,
-    });
-    if (options.workspaceRoot) {
-      checks.push({ filePath: path.join(options.workspaceRoot, '.vscode', 'mcp.json'), sectionKey: SECTION_VSCODE_SERVERS });
-    }
+  if (ctx.workspaceRoot) {
+    checks.push({ filePath: path.join(ctx.workspaceRoot, '.mcp.json'), sectionKey: SECTION_MCP_SERVERS });
   }
 
-  return checks.some((c) => isMcpAlreadyConfigured(c.filePath, c.sectionKey, platform, options.envPath));
+  return checks.some((c) => isMcpAlreadyConfigured(c.filePath, c.sectionKey, ctx.platform, options.envPath));
 }
 
 export function shouldPromptForMcpRegistration(options: {
   promptSettingEnabled: boolean;
   consent: McpConsentState;
   hostAlreadyConfigured: boolean;
+  canAutoRegister?: boolean;
 }): boolean {
-  return options.promptSettingEnabled && options.consent === undefined && !options.hostAlreadyConfigured;
+  return (
+    options.promptSettingEnabled &&
+    options.consent === undefined &&
+    !options.hostAlreadyConfigured &&
+    (options.canAutoRegister ?? true)
+  );
 }
 
 export function registerNativeVsCodeMcpProvider(
@@ -679,7 +941,15 @@ export function initializeMcpAutoRegistration(
     workspaceRoot: getWorkspaceRoot(),
   });
 
-  if (shouldPromptForMcpRegistration({ promptSettingEnabled: promptEnabled, consent, hostAlreadyConfigured })) {
+  const canAutoRegister = nativeProvider.supported || hostPrimaryTargets.length > 0;
+  if (
+    shouldPromptForMcpRegistration({
+      promptSettingEnabled: promptEnabled,
+      consent,
+      hostAlreadyConfigured,
+      canAutoRegister,
+    })
+  ) {
     promptUserForMcpConsent(
       vscode,
       context,

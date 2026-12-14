@@ -4,25 +4,55 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+  MCP_ENVIRONMENTS,
   MCP_PROVIDER_ID,
   MCP_SERVER_KEY,
   detectHostIdeKind,
+  getMcpEnvironmentSpec,
   getVsCodeUserMcpPath,
   isHostIdeMcpConfigured,
   mergeMcpServerConfigFile,
   registerNativeVsCodeMcpProvider,
+  resolveMcpTargetPath,
   resolveMcpTargets,
   shouldPromptForMcpRegistration,
   McpConfigTarget,
 } from './mcpRegistration';
 
-test('detectHostIdeKind: identifies Cursor, Antigravity, Windsurf, VS Code, and Insiders', () => {
+test('detectHostIdeKind: identifies Cursor, Antigravity, Windsurf, Kiro, Trae, VSCodium, VS Code, and Insiders', () => {
   assert.equal(detectHostIdeKind('Cursor', 'cursor'), 'cursor');
   assert.equal(detectHostIdeKind('Google Antigravity', 'antigravity'), 'antigravity');
   assert.equal(detectHostIdeKind('Windsurf', 'windsurf'), 'windsurf');
+  assert.equal(detectHostIdeKind('Kiro', 'kiro'), 'kiro');
+  assert.equal(detectHostIdeKind('Trae', 'trae'), 'trae');
+  assert.equal(detectHostIdeKind('VSCodium', 'vscodium'), 'vscodium');
   assert.equal(detectHostIdeKind('Visual Studio Code - Insiders', 'vscode-insiders'), 'vscode-insiders');
   assert.equal(detectHostIdeKind('Visual Studio Code', 'vscode'), 'vscode');
   assert.equal(detectHostIdeKind('Custom Editor', 'custom'), 'unknown');
+  assert.ok(MCP_ENVIRONMENTS.length >= 10);
+  assert.equal(getMcpEnvironmentSpec('kiro')?.displayName, 'Kiro');
+  assert.equal(
+    resolveMcpTargetPath('kiro', { homeDir: '/home/dev', platform: 'linux' }),
+    path.join('/home/dev', '.kiro', 'settings', 'mcp.json')
+  );
+  assert.equal(
+    resolveMcpTargetPath('trae', { homeDir: '/home/dev', platform: 'linux', xdgConfigHome: '' }),
+    path.join('/home/dev', '.config', 'Trae', 'User', 'mcp.json')
+  );
+  assert.equal(
+    resolveMcpTargetPath('trae', { homeDir: '/home/dev', platform: 'linux', xdgConfigHome: '/custom/xdg' }),
+    path.join('/custom/xdg', 'Trae', 'User', 'mcp.json')
+  );
+  assert.equal(resolveMcpTargetPath('unknown', { homeDir: '/home/dev', platform: 'linux' }), undefined);
+  assert.equal(
+    shouldPromptForMcpRegistration({
+      promptSettingEnabled: true,
+      consent: undefined,
+      hostAlreadyConfigured: false,
+      canAutoRegister: false,
+    }),
+    false
+  );
 });
 
 test('getVsCodeUserMcpPath: resolves OS-specific user mcp.json paths', () => {
@@ -265,5 +295,69 @@ test('shouldPromptForMcpRegistration & isHostIdeMcpConfigured: respects user con
     assert.equal(isHostIdeMcpConfigured({ hostKind: 'cursor', homeDir: tmpHome }), true);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('isHostIdeMcpConfigured: detects hyphenated keys, URL entries, Antigravity User mcp.json, and workspace .mcp.json', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ce-mcp-detect-'));
+  try {
+    const homeDir = path.join(tmpRoot, 'home');
+    const appDataDir = path.join(tmpRoot, 'appdata');
+    const wsRoot = path.join(tmpRoot, 'ws');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(appDataDir, { recursive: true });
+    fs.mkdirSync(wsRoot, { recursive: true });
+
+    // 1. Antigravity User mcp.json with hyphenated 'code-explorer' and URL transport
+    const agyUserMcp = path.join(appDataDir, 'Antigravity', 'User', 'mcp.json');
+    fs.mkdirSync(path.dirname(agyUserMcp), { recursive: true });
+    fs.writeFileSync(
+      agyUserMcp,
+      JSON.stringify({ servers: { 'code-explorer': { type: 'http', url: 'http://127.0.0.1:8787/mcp' } } }),
+      'utf8'
+    );
+    assert.equal(
+      isHostIdeMcpConfigured({ hostKind: 'antigravity', homeDir, appDataDir, platform: 'win32' }),
+      true
+    );
+
+    // 2. Workspace-level .mcp.json with custom key invoking `ce mcp`
+    const validBin = path.join(tmpRoot, 'ce.exe');
+    fs.writeFileSync(validBin, 'stub', 'utf8');
+    fs.writeFileSync(
+      path.join(wsRoot, '.mcp.json'),
+      JSON.stringify({ mcpServers: { 'my-arch-graph': { command: validBin, args: ['mcp', '-q'] } } }),
+      'utf8'
+    );
+    assert.equal(
+      isHostIdeMcpConfigured({ hostKind: 'vscode', homeDir, appDataDir, workspaceRoot: wsRoot, platform: 'win32' }),
+      true
+    );
+
+    // 3. mergeMcpServerConfigFile reuses existing 'code-explorer' key instead of creating a duplicate
+    const cursorCfg = path.join(homeDir, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(cursorCfg), { recursive: true });
+    fs.writeFileSync(
+      cursorCfg,
+      JSON.stringify({ mcpServers: { 'code-explorer': { command: validBin, args: ['mcp'] } } }),
+      'utf8'
+    );
+    const outcome = mergeMcpServerConfigFile(
+      {
+        id: 'cursor',
+        displayName: 'Cursor',
+        filePath: cursorCfg,
+        sectionKey: 'mcpServers',
+        format: 'standard',
+        createIfMissing: true,
+      },
+      { command: validBin, args: [] },
+      { platform: 'win32' }
+    );
+    assert.equal(outcome.status, 'unchanged');
+    const after = JSON.parse(fs.readFileSync(cursorCfg, 'utf8'));
+    assert.deepEqual(Object.keys(after.mcpServers), ['code-explorer']);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
