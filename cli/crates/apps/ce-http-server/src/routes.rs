@@ -439,10 +439,7 @@ fn handle_context(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
 
 pub fn list_gates_json(ctx: &ServerContext) -> Value {
     let repo = FileGateRepository::new(&ctx.workspace_root);
-    let mut gates = repo.get_all_gates().unwrap_or_default();
-    if gates.is_empty() {
-        gates = ce_gates::starter_gate_catalog();
-    }
+    let gates = repo.get_all_gates().unwrap_or_default();
     let items: Vec<Value> = gates
         .into_iter()
         .map(|g| {
@@ -545,10 +542,7 @@ pub fn handle_gates_check_json(
             .check_suite(Some(std::slice::from_ref(&gate)), None)
             .map_err(|e| e.to_string())?
     } else {
-        let mut all = engine.repository().get_all_gates().unwrap_or_default();
-        if all.is_empty() {
-            all = ce_gates::starter_gate_catalog();
-        }
+        let all = engine.repository().get_all_gates().unwrap_or_default();
         engine
             .check_suite(Some(&all), None)
             .map_err(|e| e.to_string())?

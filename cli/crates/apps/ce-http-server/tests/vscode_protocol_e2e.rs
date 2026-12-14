@@ -533,9 +533,10 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     // 2g. Full SIG Gates lifecycle over WebSocket (`GateStateManager` + `GateEditorView`).
     let gates_pre = client.request("GET_GATES_REQUEST", "req_gates_pre", json!({}));
     assert_eq!(gates_pre["type"], "GET_GATES_RESPONSE");
-    assert!(
-        gates_pre["payload"]["totalGates"].as_u64().unwrap_or(0) >= 55,
-        "Expected fallback to >= 55 built-in catalog gates before init"
+    assert_eq!(
+        gates_pre["payload"]["totalGates"].as_u64(),
+        Some(0),
+        "Expected 0 gates before .ce/gates/ is initialized"
     );
 
     let init_res = client.request("INIT_GATES_REQUEST", "req_gates_init", json!({}));

@@ -466,10 +466,14 @@ async function runRustEngineContractTests(): Promise<void> {
 
     // 8. Full GateStateManager lifecycle (`loadSuite` -> `initStarterGates` -> `saveGate` -> `testGateQuery` -> `evaluateSuite` -> `ratchetSuite`)
     const initialSuite = await gateMgr.loadSuite(true);
-    assert.ok(initialSuite && initialSuite.totalGates >= 55);
+    assert.strictEqual(initialSuite?.totalGates, 0, 'uninitialized workspace must report 0 gates');
 
     const initGatesRes = await gateMgr.initStarterGates(false);
     assert.strictEqual(initGatesRes.success, true);
+    assert.ok(
+      (gateMgr.getSuite()?.totalGates ?? 0) >= 55,
+      'initStarterGates must populate >= 55 starter gates'
+    );
     assert.ok(
       fs.existsSync(path.join(tempWs, '.ce', 'gates', 'example-gate.yaml.example')),
       'initStarterGates must write .ce/gates/example-gate.yaml.example'

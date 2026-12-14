@@ -18,13 +18,13 @@
 
 </div>
 
-## Map, query, and check your codebase architecture
+## See your architecture and control it deterministically
 
-CodeExplorer v2 is a zero-dependency native Rust engine that indexes polyglot repositories into a single local SQLite database (`.codeexplorer/graph.db`) with a built-in OpenCypher-to-SQL compiler. It ships as a standalone native binary and a platform-bundled VS Code extension — no .NET/JVM/Node runtime, Docker container, or external graph database server is needed, and your code stays on your machine.
+**CodeExplorer** gives you and your coding agent the ability to see your architecture and control it deterministically. It turns any codebase into a live, always-up-to-date map of how your services, APIs, queues, and data actually connect — helping teams onboard faster, catch architectural drift before it reaches production, and give AI coding assistants accurate system-wide context without your code ever leaving your machine.
 
-1. `VS Code` maps microservices, HTTP/gRPC/GraphQL routes, message broker flows, and SQL table lineage straight from source code.
-2. `CLI & MCP` (`ce` / `ce mcp`) let coding agents query call chains, task context packs, blast radius, and data lineage in milliseconds instead of grepping blindly across files.
-3. `Invariant Gates` enforce cross-service and layer rules in YAML and Cypher, with a SHA-256 baseline ratchet (`ce gate ratchet --update`) so CI blocks only net-new violations on brownfield code.
+1. **Live Architecture Maps (`VS Code`)** — See how microservices, HTTP/gRPC/GraphQL endpoints, message flows, and database tables actually connect straight from source code, replacing stale hand-drawn diagrams.
+2. **Accurate Context for AI Agents (`CLI & MCP`)** — Give coding agents (Claude Code, Cursor, Copilot, Windsurf, Gemini CLI) exact call chains, blast radius, and data lineage so they make safer edits on complex repositories instead of grepping blindly across files.
+3. **Deterministic Architecture Guardrails (`Invariant Gates`)** — Enforce cross-service, layer, and data-ownership rules automatically in CI, with baseline ratcheting so teams block net-new violations immediately on existing brownfield code.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/all_services.png" alt="CodeExplorer Service Topology in VS Code" width="100%" />
@@ -44,6 +44,8 @@ CodeExplorer v2 is a zero-dependency native Rust engine that indexes polyglot re
 ---
 
 ## Installation
+
+Under the hood, CodeExplorer v2 is a zero-dependency native Rust engine that indexes polyglot repositories into a single local SQLite database (`.ce/graph.db`) with a built-in Cypher-to-SQL compiler. It ships as a standalone native binary and a platform-bundled VS Code extension — no .NET/JVM/Node runtime, Docker container, or external graph database server is required.
 
 ```bash
 # macOS & Linux (Homebrew)
@@ -66,8 +68,8 @@ Prebuilt standalone native archives (`osx-arm64`, `osx-x64`, `linux-x64`, `linux
 ## Quick Start
 
 ```bash
-# 1. Index workspace into .ce/graph.db (initializes automatically on first run)
-ce scan
+# 1. Initialize workspace (.ce/) and index into .ce/graph.db (or: ce init; ce scan)
+ce scan --init
 
 # 2. Explore architecture, blast radius, and SQL table lineage
 ce map
@@ -104,7 +106,7 @@ CodeExplorer exposes the same 18 tools across the terminal CLI (`ce <command> [-
 
 | CLI Command | MCP Tool | Purpose |
 | :--- | :--- | :--- |
-| `ce scan [path]` | `scan_workspace` | Initialize (if needed) and incrementally index workspace into `.ce/graph.db`. |
+| `ce scan [path]` | `scan_workspace` | Incrementally index workspace into `.ce/graph.db` (pass `--init` on first run, or `ce init; ce scan`). |
 | `ce context "<task>"` | `get_task_context` | One-shot task subgraph with focal symbols, call chains, SQL table owners, active gates, and file read plan. |
 | `ce taxonomy` | `get_taxonomy` | Active graph ontology schema, node/edge specs (`--kind`), or index status (`--status`). |
 | `ce map [project]` | `get_architecture_map` | Workspace overview, zoomed C1 to C3 / tier topologies, and Mermaid or C4 export. |
