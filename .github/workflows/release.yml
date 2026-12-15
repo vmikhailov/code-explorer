@@ -57,6 +57,54 @@ jobs:
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: $TAG, version: $VERSION, prerelease: $IS_PRERELEASE"
 
+  verify:
+    name: Verify Clippy, Gates & Tests
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install lld Linker
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            cli -> target
+            cli/crates/core/cypher-sql -> target
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Lint Rust Workspace (Clippy)
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
+        run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
+
+      - name: Build Fast CI Native CLI & Verify Semantic Invariant Gates
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
+        run: |
+          cargo build --profile ci --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+          ./cli/target/ci/ce scan . --clear
+          if ! ./cli/target/ci/ce gate check; then
+            ./cli/target/ci/ce gate details
+            exit 1
+          fi
+
+      - name: Run Rust Workspace & Cypher-SQL Test Suites
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
+        run: |
+          cargo test --manifest-path cli/Cargo.toml --workspace
+          cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
+
   build-matrix:
     name: Build ${{ matrix.rid }}
     needs: resolve-tag
@@ -162,7 +210,7 @@ jobs:
 
   create-release:
     name: Create GitHub Release & Update Homebrew
-    needs: [resolve-tag, build-matrix]
+    needs: [resolve-tag, verify, build-matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

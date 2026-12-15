@@ -45,6 +45,8 @@ scratch/
 !/scripts/build-tree-sitter-natives.ps1
 !/scripts/sync-ontology-site.mjs
 !/scripts/ontology-graph-client.mjs
+!/scripts/ci-local.ps1
+!/scripts/ci-local.sh
 # --- CodeExplorer local databases & locks ---
 .ce/*.db
 .ce/*.db-*

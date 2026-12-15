@@ -17,8 +17,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Build & Test
+  rust-and-extension:
+    name: Rust, Gates & VS Code Extension
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -41,9 +41,7 @@ jobs:
       - name: Cache Cargo Dependencies & Target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            cli -> target
-            cli/crates/core/cypher-sql -> target
+          workspaces: "cli -> target"
 
       - name: Lint Rust Workspace (Clippy)
         env:
@@ -58,14 +56,15 @@ jobs:
       - name: Verify Semantic Invariant Gates (Dogfooding)
         run: |
           ./cli/target/ci/ce scan . --clear
-          ./cli/target/ci/ce gate check
+          if ! ./cli/target/ci/ce gate check; then
+            ./cli/target/ci/ce gate details
+            exit 1
+          fi
 
-      - name: Run Rust Workspace & Cypher-SQL Test Suites
+      - name: Run Rust Workspace Test Suite
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
-        run: |
-          cargo test --manifest-path cli/Cargo.toml --workspace
-          cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
+        run: cargo test --manifest-path cli/Cargo.toml --workspace
 
       - name: Test VS Code Extension (Including Live Native Engine E2E)
         working-directory: ./vscode-extension
@@ -76,20 +75,52 @@ jobs:
           npm run typecheck
           npm run test
 
-      - name: Build Website SPA
+  cypher-sql:
+    name: Cypher-SQL Engine Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cli/crates/core/cypher-sql -> target"
+          key: cypher-sql
+
+      - name: Run Cypher-SQL Test Suite
+        run: cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
+
+  site:
+    name: Website SPA Typecheck & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Typecheck & Build Website SPA
         working-directory: ./site
         run: |
           npm ci
+          npm run typecheck
           npm run build
 
-      - name: Publish Website Bundle (site-dist branch)
+      - name: Package Website Bundle
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         working-directory: ./site
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          OUT_DIR="$(mktemp -d)"
-          tar -czf "${OUT_DIR}/site-dist.tar.gz" \
+          mkdir -p "${{ runner.temp }}/site-bundle"
+          tar -czf "${{ runner.temp }}/site-bundle/site-dist.tar.gz" \
             .well-known \
             assets \
             index.html \
@@ -107,8 +138,34 @@ jobs:
             robots.txt \
             sitemap.xml \
             CNAME
-          echo "${GITHUB_SHA}" > "${OUT_DIR}/commit.txt"
-          cd "${OUT_DIR}"
+
+      - name: Upload Website Bundle Artifact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-dist-bundle
+          path: ${{ runner.temp }}/site-bundle/site-dist.tar.gz
+          retention-days: 1
+
+  publish-site:
+    name: Publish Website Bundle (site-dist branch)
+    needs: [rust-and-extension, cypher-sql, site]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download Website Bundle Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: site-dist-bundle
+          path: ${{ runner.temp }}/site-publish
+
+      - name: Push site-dist Branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "${{ runner.temp }}/site-publish"
+          echo "${GITHUB_SHA}" > commit.txt
           git init -b site-dist
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
