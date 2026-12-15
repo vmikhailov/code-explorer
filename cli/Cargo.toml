@@ -9,7 +9,7 @@ members = [
     "crates/core/ce-uast",
     "crates/core/ce-parser-sdk",
     "crates/core/ce-storage",
-    # Parsers (22 pure UAST crates)
+    # Parsers (26 pure UAST crates)
     "crates/parsers/common",
     "crates/parsers/infra",
     "crates/parsers/dotnet",
@@ -32,6 +32,10 @@ members = [
     "crates/parsers/abap",
     "crates/parsers/cobol",
     "crates/parsers/coldfusion",
+    "crates/parsers/scientific",
+    "crates/parsers/enterprise",
+    "crates/parsers/web3",
+    "crates/parsers/hdl",
     # Indexing & semantics
     "crates/indexing/ce-semantics",
     "crates/indexing/ce-indexing",

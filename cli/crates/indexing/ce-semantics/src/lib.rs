@@ -30,6 +30,7 @@ pub mod ocaml;
 pub mod param_catalog;
 pub mod perl;
 pub mod php;
+pub mod polyglot;
 pub mod project_resolver;
 pub mod python;
 pub mod ruby;

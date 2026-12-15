@@ -15,6 +15,7 @@ pub const ID: ParserId = ParserId("ruby.gemfile");
 
 pub const RUBY_PREFERRED_PARSERS: &[ParserId] = &[
     files::ruby::ID,
+    files::erb::ID,
     ce_parser_common::yaml::ID,
     ce_parser_common::json::ID,
     ce_parser_common::sql::ID,

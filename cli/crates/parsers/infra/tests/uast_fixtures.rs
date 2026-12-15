@@ -2,7 +2,7 @@
 
 use ce_parser_infra::{
     FILE_PARSER_IDS, InfraPlatform, ansible, ci_pipeline, cloudformation, docker, kubernetes, nix,
-    openapi, rego, reverse_proxy, starlark, terraform,
+    openapi, pulumi, rego, reverse_proxy, serverless, starlark, terraform,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::SyntaxKind;
@@ -18,7 +18,9 @@ fn infra_platform_registers_all_file_parser_ids() {
         );
     }
     assert!(FILE_PARSER_IDS.contains(&reverse_proxy::ID));
-    assert_eq!(FILE_PARSER_IDS.len(), 11);
+    assert!(FILE_PARSER_IDS.contains(&pulumi::ID));
+    assert!(FILE_PARSER_IDS.contains(&serverless::ID));
+    assert_eq!(FILE_PARSER_IDS.len(), 13);
 }
 
 #[test]

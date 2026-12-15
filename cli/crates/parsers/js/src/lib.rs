@@ -12,7 +12,11 @@ pub mod projects;
 use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
 
 /// Canonical list of all file parser IDs owned by the JS/TS platform crate.
-pub const FILE_PARSER_IDS: &[ParserId] = &[files::typescript::ID, files::sfc::ID];
+pub const FILE_PARSER_IDS: &[ParserId] = &[
+    files::typescript::ID,
+    files::sfc::ID,
+    files::templates::ID,
+];
 
 /// JS/TS platform plugin registering `typescript` (`.ts`/`.tsx`/`.mts`/`.cts`/`.js`/`.jsx`/`.mjs`/`.cjs`),
 /// `sfc` (`.vue`/`.svelte`/`.astro`), and manifest parsers (`package.json`, `pnpm-workspace.yaml`,
@@ -28,10 +32,13 @@ impl PlatformPlugin for JsPlatform {
     fn register(&self, registry: &mut ParserRegistry) {
         registry.register_file_parser(files::typescript::TypeScriptParser);
         registry.register_file_parser(files::sfc::SfcParser);
+        registry.register_file_parser(files::templates::JsTemplateParser);
 
         registry.register_project_parser(projects::package_json::PackageJsonParser);
         registry.register_project_parser(projects::nx_project::NxProjectParser);
         registry.register_project_parser(projects::tsconfig::TsconfigParser);
         registry.register_project_parser(projects::wrangler::WranglerParser);
+        registry.register_project_parser(projects::deno::DenoProjectParser);
+        registry.register_project_parser(projects::rush::RushProjectParser);
     }
 }

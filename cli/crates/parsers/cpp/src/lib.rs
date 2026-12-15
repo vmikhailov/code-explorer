@@ -33,5 +33,9 @@ impl PlatformPlugin for CppPlatform {
         registry.register_file_parser(files::cmake::CmakeParser);
 
         registry.register_project_parser(projects::cmake::CmakeProjectParser);
+        registry.register_project_parser(projects::vcxproj::VcxprojProjectParser);
+        registry.register_project_parser(projects::meson::MesonProjectParser);
+        registry.register_project_parser(projects::vcpkg::VcpkgProjectParser);
+        registry.register_project_parser(projects::conan::ConanProjectParser);
     }
 }

@@ -14,6 +14,7 @@ pub const ID: ParserId = ParserId("js.package_json");
 pub const JS_PREFERRED_PARSERS: &[ParserId] = &[
     files::typescript::ID,
     files::sfc::ID,
+    files::templates::ID,
     ce_parser_common::json::ID,
     ce_parser_common::yaml::ID,
     ce_parser_common::toml::ID,

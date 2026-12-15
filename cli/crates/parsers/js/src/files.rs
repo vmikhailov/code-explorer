@@ -1,4 +1,5 @@
-//! JS/TS file parsers (`typescript`, `sfc`) — pure UAST output only.
+//! JS/TS file parsers (`typescript`, `sfc`, `js_template`) — pure UAST output only.
 
 pub mod sfc;
+pub mod templates;
 pub mod typescript;

@@ -8,6 +8,7 @@ license.workspace = true
 ce-uast = { path = "../../core/ce-uast" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
 ce-parser-common = { path = "../common" }
+serde_yaml.workspace = true
 toml.workspace = true
 tree-sitter.workspace = true
 tree-sitter-python.workspace = true

@@ -1,8 +1,11 @@
 //! JS/TS project & workspace manifest parsers (`package.json`, `pnpm-workspace.yaml`,
-//! `tsconfig.json`, `wrangler.toml`/`wrangler.jsonc`) — pure UAST output, zero `std::fs`.
+//! `tsconfig.json`, `wrangler.toml`/`wrangler.jsonc`, `deno.json`/`deno.jsonc`, `rush.json`) —
+//! pure UAST output, zero `std::fs`.
 
+pub mod deno;
 pub mod nx_project;
 pub mod package_json;
+pub mod rush;
 pub mod tsconfig;
 pub mod wrangler;
 

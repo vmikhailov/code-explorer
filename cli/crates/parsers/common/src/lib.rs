@@ -8,6 +8,7 @@
 pub mod avro;
 pub mod dotenv;
 pub mod graphql;
+pub mod html_template;
 pub mod json;
 pub mod jupyter;
 pub mod make;

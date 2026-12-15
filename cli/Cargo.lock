@@ -350,8 +350,10 @@ dependencies = [
  "ce-parser-cpp",
  "ce-parser-dart",
  "ce-parser-dotnet",
+ "ce-parser-enterprise",
  "ce-parser-go",
  "ce-parser-haskell",
+ "ce-parser-hdl",
  "ce-parser-infra",
  "ce-parser-js",
  "ce-parser-jvm",
@@ -362,7 +364,9 @@ dependencies = [
  "ce-parser-python",
  "ce-parser-ruby",
  "ce-parser-rust",
+ "ce-parser-scientific",
  "ce-parser-sdk",
+ "ce-parser-web3",
  "ce-parser-zig",
  "ce-semantics",
  "ce-server",
@@ -532,6 +536,7 @@ dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
  "ce-uast",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-cmake",
@@ -564,6 +569,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ce-parser-enterprise"
+version = "2.1.1"
+dependencies = [
+ "ce-parser-common",
+ "ce-parser-sdk",
+ "ce-uast",
+ "serde_json",
+]
+
+[[package]]
 name = "ce-parser-go"
 version = "2.1.1"
 dependencies = [
@@ -583,6 +598,14 @@ dependencies = [
  "ce-parser-sdk",
  "ce-uast",
  "tree-sitter",
+]
+
+[[package]]
+name = "ce-parser-hdl"
+version = "2.1.1"
+dependencies = [
+ "ce-parser-sdk",
+ "ce-uast",
 ]
 
 [[package]]
@@ -683,6 +706,7 @@ dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
  "ce-uast",
+ "serde_yaml",
  "toml",
  "tree-sitter",
  "tree-sitter-python",
@@ -712,6 +736,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ce-parser-scientific"
+version = "2.1.1"
+dependencies = [
+ "ce-parser-common",
+ "ce-parser-sdk",
+ "ce-uast",
+ "toml",
+]
+
+[[package]]
 name = "ce-parser-sdk"
 version = "2.1.1"
 dependencies = [
@@ -719,6 +753,16 @@ dependencies = [
  "rustc-hash",
  "thiserror",
  "tree-sitter",
+]
+
+[[package]]
+name = "ce-parser-web3"
+version = "2.1.1"
+dependencies = [
+ "ce-parser-common",
+ "ce-parser-sdk",
+ "ce-uast",
+ "toml",
 ]
 
 [[package]]

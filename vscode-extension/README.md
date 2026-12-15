@@ -21,7 +21,7 @@ It runs **100% locally** via a bundled native engine (`ce`) with zero cloud depe
 
 As codebases grow past ~150k LOC, AI coding agents hit a context saturation wall: they run dozens of blind `grep` searches, burn millions of tokens, hallucinate boundaries, and cut architectural corners in 1,000-line PRs.
 
-CodeExplorer replaces blind text search with a **deterministic architectural knowledge graph** across **59 file parsers and 29 project manifest formats**, paired with **executable architectural gates**.
+CodeExplorer replaces blind text search with a **deterministic architectural knowledge graph** across **80 file parsers and 46 project manifest formats**, paired with **executable architectural gates**.
 
 ### Enterprise Benchmark (324 Microservices, ~14,000 Files)
 
@@ -128,7 +128,7 @@ query: |
 * **Terraform / HCL** (`.tf`, `.tofu`, `.tfvars`, `terragrunt.hcl`): Full AWS, Google Cloud (Cloud SQL, AlloyDB, Spanner, BigQuery, Pub/Sub, Cloud Tasks, Eventarc, Cloud Run, GKE, LB/Armor, IAM, KMS, Secret Manager, Vertex AI), Azure, Cloudflare & Kubernetes/Helm catalog
 * **SQL & Data Lineage** (`.sql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle, ClickHouse, BigQuery
 * **ColdFusion / CFML** (`.cfc`, `.cfm`, `box.json`): Components, `cfquery` SQL lineage, `cfhttp`, wirebox DI
-* **+ 47 Additional File & Manifest Parsers** ([full 59-file / 29-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++, COBOL, ABAP, Ruby, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro SFCs, Protobuf/gRPC, GraphQL, Thrift, OpenAPI/AsyncAPI, Prisma, Bicep, CloudFormation/SAM, Kubernetes/Helm, Ansible, Docker/Compose, GitHub/GitLab/Azure/CircleCI/Google Cloud Build CI, Nix, CMake, Make, Bazel/Starlark, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, JSON, TOML, YAML, XML, dbt
+* **+ 68 Additional File & Manifest Parsers** ([full 80-file / 46-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++ (`vcxproj`/Meson/vcpkg/Conan), COBOL, ABAP, Salesforce Apex, Delphi, R/Rmd, Julia, Fortran, Solidity, Move, SystemVerilog/Verilog, VHDL, Ruby/ERB, Jinja2/Django, Laravel Blade, Symfony Twig, Go Templates, Handlebars/EJS, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro SFCs, Jupyter Notebooks, PL/SQL, Protobuf/gRPC, GraphQL, Thrift, Avro, OpenAPI/AsyncAPI, Prisma, Bicep, CloudFormation/SAM, Pulumi, Serverless Framework, Kubernetes/Helm, Ansible, Docker/Compose, Nginx/Caddy/HAProxy/Envoy/Traefik/Apache reverse proxies, GitHub/GitLab/Azure/CircleCI/Google Cloud Build/Jenkins/Bitbucket/Argo CI, Nix, CMake, Make, Bazel/Starlark, Deno, Rush, Conda, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, Properties/INI, JSON, TOML, YAML, XML, dbt
 
 ---
 
@@ -145,7 +145,7 @@ query: |
 ## Links & Documentation
 
 * **Website & Interactive Playground**: [https://code-explorer.app](https://code-explorer.app)
-* **Supported Languages & Formats (59 File / 29 Project Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
+* **Supported Languages & Formats (80 File / 46 Project Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
 * **GitHub Repository & Benchmarks**: [https://github.com/vmikhailov/code-explorer](https://github.com/vmikhailov/code-explorer)
 * **Homebrew Tap (macOS & Linux)**: [`vmikhailov/tap/ce`](https://github.com/vmikhailov/homebrew-tap)
 * **License**: MIT

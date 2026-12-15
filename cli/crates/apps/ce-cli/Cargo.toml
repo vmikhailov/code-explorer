@@ -29,8 +29,10 @@ ce-parser-common = { path = "../../parsers/common" }
 ce-parser-cpp = { path = "../../parsers/cpp" }
 ce-parser-dart = { path = "../../parsers/dart" }
 ce-parser-dotnet = { path = "../../parsers/dotnet" }
+ce-parser-enterprise = { path = "../../parsers/enterprise" }
 ce-parser-go = { path = "../../parsers/go" }
 ce-parser-haskell = { path = "../../parsers/haskell" }
+ce-parser-hdl = { path = "../../parsers/hdl" }
 ce-parser-infra = { path = "../../parsers/infra" }
 ce-parser-js = { path = "../../parsers/js" }
 ce-parser-jvm = { path = "../../parsers/jvm" }
@@ -41,6 +43,8 @@ ce-parser-php = { path = "../../parsers/php" }
 ce-parser-python = { path = "../../parsers/python" }
 ce-parser-ruby = { path = "../../parsers/ruby" }
 ce-parser-rust = { path = "../../parsers/rust" }
+ce-parser-scientific = { path = "../../parsers/scientific" }
+ce-parser-web3 = { path = "../../parsers/web3" }
 ce-parser-zig = { path = "../../parsers/zig" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
 ce-uast = { path = "../../core/ce-uast" }

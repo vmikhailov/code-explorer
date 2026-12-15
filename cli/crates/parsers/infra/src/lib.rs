@@ -7,6 +7,7 @@
 //! - Zero disk I/O (`std::fs`) anywhere inside `src/`.
 
 pub mod ansible;
+pub mod bazel;
 pub mod ci_pipeline;
 pub mod cloudformation;
 pub mod dbt;
@@ -14,8 +15,10 @@ pub mod docker;
 pub mod kubernetes;
 pub mod nix;
 pub mod openapi;
+pub mod pulumi;
 pub mod rego;
 pub mod reverse_proxy;
+pub mod serverless;
 pub mod starlark;
 pub mod terraform;
 pub(crate) mod uast_util;
@@ -32,8 +35,10 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     ci_pipeline::ID,
     openapi::ID,
     nix::ID,
+    pulumi::ID,
     rego::ID,
     reverse_proxy::ID,
+    serverless::ID,
     starlark::ID,
 ];
 
@@ -49,6 +54,9 @@ impl PlatformPlugin for InfraPlatform {
     fn register(&self, registry: &mut ParserRegistry) {
         registry.register_project_parser(terraform::TerraformProjectParser);
         registry.register_project_parser(dbt::DbtProjectParser);
+        registry.register_project_parser(bazel::BazelProjectParser);
+        registry.register_project_parser(pulumi::PulumiProjectParser);
+        registry.register_project_parser(serverless::ServerlessProjectParser);
         registry.register_shared_file_parser(docker::DockerParser);
         registry.register_shared_file_parser(kubernetes::KubernetesParser);
         registry.register_shared_file_parser(terraform::TerraformParser);
@@ -57,8 +65,10 @@ impl PlatformPlugin for InfraPlatform {
         registry.register_shared_file_parser(ci_pipeline::CiPipelineParser);
         registry.register_shared_file_parser(openapi::OpenApiParser);
         registry.register_shared_file_parser(nix::NixParser);
+        registry.register_shared_file_parser(pulumi::PulumiParser);
         registry.register_shared_file_parser(rego::RegoParser);
         registry.register_shared_file_parser(reverse_proxy::ReverseProxyParser);
+        registry.register_shared_file_parser(serverless::ServerlessParser);
         registry.register_shared_file_parser(starlark::StarlarkParser);
     }
 }

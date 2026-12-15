@@ -14,7 +14,7 @@
 //! 5. Rust 2024 module layout: ZERO `mod.rs` and ZERO `body.rs` inside `ce-parser-sdk`, EVERY
 //!    pure-UAST crate under `parsers/*`, `ce-semantics`, and `ce-indexing`.
 //! 6. Every `ParserId` returned by `ProjectParser::preferred_parsers()` resolves in
-//!    `ce_parser_sdk::ParserRegistry` after registering ALL 22 `PlatformPlugin`s.
+//!    `ce_parser_sdk::ParserRegistry` after registering ALL 26 `PlatformPlugin`s.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,8 +28,10 @@ use ce_parser_common::CommonPlatform;
 use ce_parser_cpp::CppPlatform;
 use ce_parser_dart::DartPlatform;
 use ce_parser_dotnet::DotnetPlatform;
+use ce_parser_enterprise::EnterprisePlatform;
 use ce_parser_go::GoPlatform;
 use ce_parser_haskell::HaskellPlatform;
+use ce_parser_hdl::HdlPlatform;
 use ce_parser_infra::InfraPlatform;
 use ce_parser_js::JsPlatform;
 use ce_parser_jvm::JvmPlatform;
@@ -40,7 +42,9 @@ use ce_parser_php::PhpPlatform;
 use ce_parser_python::PythonPlatform;
 use ce_parser_ruby::RubyPlatform;
 use ce_parser_rust::RustPlatform;
+use ce_parser_scientific::ScientificPlatform;
 use ce_parser_sdk::ParserRegistry;
+use ce_parser_web3::Web3Platform;
 use ce_parser_zig::ZigPlatform;
 
 fn crates_root() -> PathBuf {
@@ -67,8 +71,8 @@ fn discover_uast_parser_crates(root: &Path) -> Vec<(String, PathBuf)> {
     crates.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         crates.len(),
-        22,
-        "expected exactly 22 pure-UAST crates under crates/parsers/*, found {}",
+        26,
+        "expected exactly 26 pure-UAST crates under crates/parsers/*, found {}",
         crates.len()
     );
     crates
@@ -335,6 +339,10 @@ fn preferred_parsers_integrity_across_registered_platforms() {
     reg.register_platform(&AbapPlatform);
     reg.register_platform(&CobolPlatform);
     reg.register_platform(&ColdfusionPlatform);
+    reg.register_platform(&ScientificPlatform);
+    reg.register_platform(&EnterprisePlatform);
+    reg.register_platform(&Web3Platform);
+    reg.register_platform(&HdlPlatform);
 
     assert!(
         reg.all_project_parsers().len() >= 20,

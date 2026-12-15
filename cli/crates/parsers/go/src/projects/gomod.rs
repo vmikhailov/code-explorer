@@ -17,6 +17,7 @@ pub const ID: ParserId = ParserId("go.gomod");
 
 pub const GO_PREFERRED_PARSERS: &[ParserId] = &[
     files::go::ID,
+    files::gotemplate::ID,
     ce_parser_common::json::ID,
     ce_parser_common::yaml::ID,
     ce_parser_common::toml::ID,

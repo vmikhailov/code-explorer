@@ -47,8 +47,10 @@ impl PlatformSemantics for InfraSemantics {
         registry.register(CiPipelineSemantics);
         registry.register(OpenApiSemantics);
         registry.register(NixSemantics);
+        registry.register(PulumiSemantics);
         registry.register(RegoSemantics);
         registry.register(ReverseProxySemantics);
+        registry.register(ServerlessSemantics);
         registry.register(StarlarkSemantics);
     }
 }
@@ -176,6 +178,12 @@ impl_infra_semantics!(
     infra_hooks::apply_nix_uast_semantics
 );
 impl_infra_semantics!(
+    PulumiSemantics,
+    "pulumi",
+    &LanguageSemanticProfile::EMPTY,
+    infra_hooks::apply_pulumi_uast_semantics
+);
+impl_infra_semantics!(
     RegoSemantics,
     "rego",
     &profiles::INFRA_TIER2_PROFILE,
@@ -186,6 +194,12 @@ impl_infra_semantics!(
     "reverse_proxy",
     &LanguageSemanticProfile::EMPTY,
     infra_hooks::apply_reverse_proxy_uast_semantics
+);
+impl_infra_semantics!(
+    ServerlessSemantics,
+    "serverless",
+    &LanguageSemanticProfile::EMPTY,
+    infra_hooks::apply_serverless_uast_semantics
 );
 impl_infra_semantics!(
     StarlarkSemantics,

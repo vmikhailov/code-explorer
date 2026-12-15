@@ -13,6 +13,7 @@ pub const ID: ParserId = ParserId("python.pyproject");
 
 pub const PYTHON_PREFERRED_PARSERS: &[ParserId] = &[
     files::python::ID,
+    files::jinja::ID,
     ce_parser_common::toml::ID,
     ce_parser_common::yaml::ID,
     ce_parser_common::json::ID,

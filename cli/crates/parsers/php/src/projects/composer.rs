@@ -13,7 +13,9 @@ use crate::files;
 pub const ID: ParserId = ParserId("php.composer");
 
 pub const PHP_PREFERRED_PARSERS: &[ParserId] = &[
+    files::blade::ID,
     files::php::ID,
+    files::twig::ID,
     ce_parser_common::json::ID,
     ce_parser_common::xml::ID,
     ce_parser_common::yaml::ID,

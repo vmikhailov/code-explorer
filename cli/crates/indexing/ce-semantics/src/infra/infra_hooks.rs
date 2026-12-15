@@ -1520,6 +1520,284 @@ fn split_proxy_target<'a>(raw: &'a str, default_scheme: &'a str) -> (&'a str, &'
 }
 
 // ---------------------------------------------------------------------------
+// 9c. Pulumi YAML (`pulumi`) & Serverless Framework (`serverless`)
+// ---------------------------------------------------------------------------
+
+pub fn apply_pulumi_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
+        .parsed
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::TypeDeclaration {
+            name,
+            annotations,
+            members,
+            ..
+        } = &node.payload
+            && let Some(args) = ann_args(arena, *annotations, src, "pulumi:resource").first()
+        {
+            let logical_id = arena.slice_trimmed(*name, src);
+            let provider = args.first().copied().unwrap_or("pulumi");
+            let res_type = args.get(1).copied().unwrap_or("");
+            if logical_id.is_empty() || res_type.is_empty() {
+                return true;
+            }
+            let props = collect_kv_map(arena, *members, src);
+            let cr_id = ids::symbol_id(ctx.file_path, NodeKind::CloudResource, logical_id);
+            if seen_nodes.insert(cr_id.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&cr_id, NodeKind::CloudResource, logical_id)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("pulumi")
+                        .with_prop("provider", json!(provider))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(
+                &mut out.parsed,
+                &mut seen_edges,
+                &file_id,
+                &cr_id,
+                RelationshipKind::Contains,
+            );
+
+            let rt_low = res_type.to_ascii_lowercase();
+            let res_name = props
+                .get("name")
+                .or_else(|| props.get("bucket"))
+                .or_else(|| props.get("tableName"))
+                .copied()
+                .unwrap_or(logical_id);
+
+            if rt_low.contains("dynamodb") && rt_low.contains("table") {
+                let tid = ids::table_id(res_name);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Table, res_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("pulumi"),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &cr_id,
+                    &tid,
+                    RelationshipKind::Contains,
+                );
+            } else if rt_low.contains("sqs")
+                || rt_low.contains("sns")
+                || rt_low.contains("pubsub")
+                || rt_low.contains("servicebus")
+                || rt_low.contains("eventhub")
+            {
+                let tid = ids::topic_id(provider, res_name);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, res_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("pulumi"),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &cr_id,
+                    &tid,
+                    RelationshipKind::Contains,
+                );
+            } else if rt_low.contains("rds")
+                || rt_low.contains("sql/database")
+                || rt_low.contains("alloydb")
+                || rt_low.contains("spanner")
+                || rt_low.contains("cosmosdb")
+            {
+                let db_id = ids::database_id(provider, res_name);
+                if seen_nodes.insert(db_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&db_id, NodeKind::Database, res_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("pulumi"),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &cr_id,
+                    &db_id,
+                    RelationshipKind::Contains,
+                );
+            }
+        }
+        true
+    });
+}
+
+pub fn apply_serverless_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    // Reuse CloudFormation hook for any embedded `resources.Resources` (`cfn:resource`).
+    apply_cloudformation_uast_semantics(arena, root, ctx, out);
+
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let project_name = ctx.project_name.unwrap_or(ctx.file_path);
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
+        .parsed
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::TypeDeclaration {
+            name, annotations, ..
+        } = &node.payload
+            && let Some(fargs) = ann_args(arena, *annotations, src, "sls:function").first()
+        {
+            let fn_name = arena.slice_trimmed(*name, src);
+            if fn_name.is_empty() {
+                return true;
+            }
+            let provider = fargs.first().copied().unwrap_or("aws");
+            let handler = fargs.get(1).copied().unwrap_or("");
+            let cr_id = ids::symbol_id(ctx.file_path, NodeKind::CloudResource, fn_name);
+            if seen_nodes.insert(cr_id.clone()) {
+                let mut n = ExtractedNode::new(&cr_id, NodeKind::CloudResource, fn_name)
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language("serverless")
+                    .with_prop("provider", json!(provider))
+                    .with_prop("resource_type", json!("serverless_function"));
+                if !handler.is_empty() {
+                    n = n.with_prop("binding", json!(handler));
+                }
+                out.parsed.add_node(n);
+            }
+            add_edge_once(
+                &mut out.parsed,
+                &mut seen_edges,
+                &file_id,
+                &cr_id,
+                RelationshipKind::Contains,
+            );
+
+            let handler_sym = handler
+                .rsplit(['.', ':', '/'])
+                .next()
+                .filter(|s| !s.is_empty());
+
+            for hargs in ann_args(arena, *annotations, src, "sls:http") {
+                let verb = hargs.first().copied().unwrap_or("ANY");
+                let raw_path = hargs.get(1).copied().unwrap_or("");
+                if raw_path.is_empty() {
+                    continue;
+                }
+                let norm = normalize_http_route("", raw_path);
+                let ep_id = ids::endpoint_id(project_name, verb, &norm);
+                if seen_nodes.insert(ep_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb} {norm}"))
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("serverless")
+                            .with_prop("http_method", json!(verb))
+                            .with_prop("route", json!(norm)),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &cr_id,
+                    &ep_id,
+                    RelationshipKind::Exposes,
+                );
+                if let Some(sym) = handler_sym {
+                    out.parsed.add_unresolved(UnresolvedRef::new(
+                        &ep_id,
+                        sym,
+                        RelationshipKind::Triggers,
+                    ));
+                }
+            }
+
+            for targs in ann_args(arena, *annotations, src, "sls:topic") {
+                let broker = targs.first().copied().unwrap_or(provider);
+                let topic_name = targs.get(1).copied().unwrap_or("");
+                if topic_name.is_empty() {
+                    continue;
+                }
+                let tid = ids::topic_id(broker, topic_name);
+                if seen_nodes.insert(tid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&tid, NodeKind::Topic, topic_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("serverless")
+                            .with_prop("broker", json!(broker)),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &cr_id,
+                    &tid,
+                    RelationshipKind::SubscribesTo,
+                );
+            }
+
+            for sargs in ann_args(arena, *annotations, src, "sls:schedule") {
+                let schedule = sargs.first().copied().unwrap_or("schedule");
+                let jid = ids::symbol_id(ctx.file_path, NodeKind::Job, fn_name);
+                if seen_nodes.insert(jid.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&jid, NodeKind::Job, fn_name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("serverless")
+                            .with_prop("schedule", json!(schedule)),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &file_id,
+                    &jid,
+                    RelationshipKind::Contains,
+                );
+            }
+        }
+        true
+    });
+}
+
+// ---------------------------------------------------------------------------
 // 10. Content-detected Infra / Contract YAML & JSON (`apply_infra_config_uast`)
 // ---------------------------------------------------------------------------
 

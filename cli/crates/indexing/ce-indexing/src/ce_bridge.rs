@@ -1,4 +1,4 @@
-//! Pure-UAST, strictly-typed bridge connecting all 21 `ce-semantics` platform bundles
+//! Pure-UAST, strictly-typed bridge connecting all 26 `ce-semantics` platform bundles
 //! into `ce-indexing`'s [`SemanticsRegistry`] with zero `serde_json::Value` properties.
 
 use std::sync::{Arc, LazyLock};
@@ -10,7 +10,11 @@ use ce_semantics::{
     coldfusion::ColdfusionSemantics, cpp::CppSemantics, dart::DartSemantics,
     dotnet::DotnetSemantics, go::GoSemantics, haskell::HaskellSemantics, infra::InfraSemantics,
     js::JsSemantics, jvm::JvmSemantics, lua::LuaSemantics, ocaml::OcamlSemantics,
-    perl::PerlSemantics, php::PhpSemantics, python::PythonSemantics, ruby::RubySemantics,
+    perl::PerlSemantics, php::PhpSemantics,
+    polyglot::{
+        EnterpriseSemantics, HdlSemantics, ScientificSemantics, TemplateSemantics, Web3Semantics,
+    },
+    python::PythonSemantics, ruby::RubySemantics,
     rust::RustSemantics, typed_bridge, zig::ZigSemantics, BaseTypeSite, CallArg, CallSite,
     DecoratorSite, FileSemantics, LanguageSemantics as CeLanguageSemantics, MemberTypeSite,
     MethodSite, SemanticContext as CeSemanticContext,
@@ -31,7 +35,7 @@ use crate::snapshot::{
 };
 
 /// Compiled once per process so repeated scans in long-running `ce mcp` / `ce serve`
-/// processes never leak profile allocations or recompile all 21 platform bundles.
+/// processes never leak profile allocations or recompile all 26 platform bundles.
 static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLock::new(|| {
     let mut ce_reg = CeSemanticsRegistry::new();
     ce_reg
@@ -43,8 +47,10 @@ static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLo
         .register_platform(&CppSemantics)
         .register_platform(&DartSemantics)
         .register_platform(&DotnetSemantics)
+        .register_platform(&EnterpriseSemantics)
         .register_platform(&GoSemantics)
         .register_platform(&HaskellSemantics)
+        .register_platform(&HdlSemantics)
         .register_platform(&InfraSemantics)
         .register_platform(&JsSemantics)
         .register_platform(&JvmSemantics)
@@ -55,6 +61,9 @@ static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLo
         .register_platform(&PythonSemantics)
         .register_platform(&RubySemantics)
         .register_platform(&RustSemantics)
+        .register_platform(&ScientificSemantics)
+        .register_platform(&TemplateSemantics)
+        .register_platform(&Web3Semantics)
         .register_platform(&ZigSemantics);
 
     let mut adapters: Vec<Arc<dyn LanguageSemantics>> = ce_reg
