@@ -505,25 +505,28 @@ fn record_uast_slice(
     }
 
     let final_expr = resolved.unwrap_or_else(|| raw_expr.to_owned());
-    // Deduplicate or upgrade existing slice at the same `(caller_id, line, arg_index, method_name)`.
-    if let Some(existing) = pf.call_slices.iter_mut().find(|s| {
-        s.caller_id == caller_id
-            && s.line == line
-            && s.arg_index == arg_index
-            && s.method_name == method_name
-    }) {
-        if existing.nature.is_none() && direct_nature.is_some() {
-            existing.nature = direct_nature;
+    // Deduplicate or upgrade existing slice at the same `(caller_id, line, arg_index, method_name)` in O(1).
+    if let Some(bucket) = pf.call_slice_by_line.get(&(line, arg_index)) {
+        for &idx in bucket {
+            if let Some(existing) = pf.call_slices.get_mut(idx)
+                && existing.caller_id == caller_id
+                && existing.method_name == method_name
+            {
+                if existing.nature.is_none() && direct_nature.is_some() {
+                    existing.nature = direct_nature;
+                }
+                if existing.referenced_param_index.is_none() && referenced_param_index.is_some() {
+                    existing.referenced_param_index = referenced_param_index;
+                }
+                if existing.raw_expr == raw_expr && final_expr != raw_expr {
+                    existing.raw_expr = final_expr;
+                }
+                return;
+            }
         }
-        if existing.referenced_param_index.is_none() && referenced_param_index.is_some() {
-            existing.referenced_param_index = referenced_param_index;
-        }
-        if existing.raw_expr == raw_expr && final_expr != raw_expr {
-            existing.raw_expr = final_expr;
-        }
-        return;
     }
 
+    let slice_idx = pf.call_slices.len();
     pf.call_slices.push(CallSliceSignal {
         caller_id: caller_id.to_owned(),
         file_path: pf.file_path.clone(),
@@ -537,6 +540,10 @@ fn record_uast_slice(
         is_test: false,
         nature: direct_nature,
     });
+    pf.call_slice_by_line
+        .entry((line, arg_index))
+        .or_default()
+        .push(slice_idx);
 }
 
 fn expr_mentions_ident(

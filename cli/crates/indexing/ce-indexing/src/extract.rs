@@ -17,6 +17,7 @@ use ce_uast::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use ce_parser_sdk::ExtractionPolicy;
 use ce_semantics::{classify_sql_query_name, looks_like_sql, typed_bridge::is_non_primitive_type};
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
 use crate::ids;
@@ -40,6 +41,81 @@ pub struct Layer3ExtractInput<'a> {
     pub project_name: Option<&'a str>,
     pub is_test: bool,
     pub runtime_family: u8,
+    pub policy: ExtractionPolicy,
+}
+
+/// Returns `true` when a constant value is worth retaining in `scratch.const_tables`
+/// (bounded string/template/identifier/config value, excluding pure numbers, booleans, nulls,
+/// and huge multiline prose blobs).
+pub(crate) fn is_relevant_const_value(val: &str) -> bool {
+    let t = val.trim();
+    if t.is_empty() || t.len() > 512 {
+        return false;
+    }
+    if is_bool_or_null_literal(t) || is_pure_number_literal(t) {
+        return false;
+    }
+    let newlines = t.bytes().filter(|&b| b == b'\n').count();
+    newlines <= 2 || looks_like_sql(t)
+}
+
+/// Returns `true` when a configuration key-value scalar is worth retaining in `scratch.config_kv`
+/// (single-line, bounded length, excluding pure numbers, booleans, and nulls).
+pub(crate) fn is_relevant_config_kv_value(val: &str) -> bool {
+    let t = val.trim();
+    if t.is_empty() || t.len() > 512 || t.contains('\n') || t.contains('\r') {
+        return false;
+    }
+    if is_bool_or_null_literal(t) || is_pure_number_literal(t) {
+        return false;
+    }
+    true
+}
+
+fn is_bool_or_null_literal(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "true" | "false" | "null" | "none" | "nil" | "undefined" | "nan"
+    )
+}
+
+fn is_pure_number_literal(s: &str) -> bool {
+    let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if rest.is_empty() {
+        return false;
+    }
+    if let Some(hex) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        return !hex.is_empty()
+            && hex.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_')
+            && hex.bytes().any(|b| b.is_ascii_hexdigit());
+    }
+    let mut has_digit = false;
+    let mut seen_dot = false;
+    let mut seen_exp = false;
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            has_digit = true;
+        } else if b == b'_' {
+            // digit separator
+        } else if b == b'.' && !seen_dot && !seen_exp {
+            seen_dot = true;
+        } else if (b == b'e' || b == b'E') && has_digit && !seen_exp {
+            seen_exp = true;
+            if i + 1 < bytes.len() && matches!(bytes[i + 1], b'+' | b'-') {
+                i += 1;
+            }
+            if i + 1 >= bytes.len() || !bytes[i + 1].is_ascii_digit() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        i += 1;
+    }
+    has_digit
 }
 
 /// Single-pass Layer 3 extraction from a file's canonical [`UastArena`] into [`Layer3FilePayload`].
@@ -73,6 +149,7 @@ pub fn extract_layer3_from_uast(
         module_init_local: None,
         file_loc,
         is_test_file: input.is_test,
+        policy: input.policy,
         enclosing_type_exported: false,
         consts_env: FxHashMap::default(),
         local_consts_stack: Vec::new(),
@@ -83,7 +160,9 @@ pub fn extract_layer3_from_uast(
         parallel_call_ids: FxHashSet::default(),
         parallel_awaited_ids: FxHashSet::default(),
     };
-    ex.preseed_module_consts(root);
+    if ex.policy.contains(ExtractionPolicy::CONST_TABLES) {
+        ex.preseed_module_consts(root);
+    }
     ex.visit_top(root, FILE_LOCAL, None, input.is_test, 0);
     ex.resolve_local_calls();
     payload
@@ -114,6 +193,7 @@ struct Extractor<'a> {
     module_init_local: Option<LocalNodeIdx>,
     file_loc: u32,
     is_test_file: bool,
+    policy: ExtractionPolicy,
     enclosing_type_exported: bool,
     consts_env: FxHashMap<String, String>,
     local_consts_stack: Vec<FxHashMap<String, String>>,
@@ -126,6 +206,15 @@ struct Extractor<'a> {
 }
 
 impl<'a> Extractor<'a> {
+    #[inline]
+    fn effective_policy(&self, in_test_scope: bool) -> ExtractionPolicy {
+        if in_test_scope {
+            self.policy.for_test_scope()
+        } else {
+            self.policy
+        }
+    }
+
     fn ensure_module_init(&mut self) -> LocalNodeIdx {
         if let Some(idx) = self.module_init_local {
             return idx;
@@ -445,27 +534,32 @@ impl<'a> Extractor<'a> {
                 right: Some(rhs),
                 ..
             } => {
-                let lhs_text = self.expr_text(*lhs);
-                if !lhs_text.is_empty()
-                    && lhs_text
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && let Some(val) = self.eval_string_literal(*rhs)
+                if self
+                    .effective_policy(enclosing_is_test)
+                    .contains(ExtractionPolicy::CONST_TABLES)
                 {
-                    self.record_const_binding(&lhs_text, &val, parent == FILE_LOCAL, false);
-                } else if parent == FILE_LOCAL
-                    && let Some(export_name) = lhs_text
-                        .strip_prefix("exports.")
-                        .or_else(|| lhs_text.strip_prefix("module.exports."))
-                    && !export_name.is_empty()
-                    && !export_name.contains('.')
-                    && let Some(rhs_node) = self.arena.get(*rhs)
-                    && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
-                        &rhs_node.payload
-                {
-                    let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
-                    if !target_ident.is_empty() && target_ident != export_name {
-                        self.record_const_binding(export_name, target_ident, true, true);
+                    let lhs_text = self.expr_text(*lhs);
+                    if !lhs_text.is_empty()
+                        && lhs_text
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && let Some(val) = self.eval_string_literal(*rhs)
+                    {
+                        self.record_const_binding(&lhs_text, &val, parent == FILE_LOCAL, false);
+                    } else if parent == FILE_LOCAL
+                        && let Some(export_name) = lhs_text
+                            .strip_prefix("exports.")
+                            .or_else(|| lhs_text.strip_prefix("module.exports."))
+                        && !export_name.is_empty()
+                        && !export_name.contains('.')
+                        && let Some(rhs_node) = self.arena.get(*rhs)
+                        && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
+                            &rhs_node.payload
+                    {
+                        let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
+                        if !target_ident.is_empty() && target_ident != export_name {
+                            self.record_const_binding(export_name, target_ident, true, true);
+                        }
                     }
                 }
                 self.visit_expr(*lhs, parent, enclosing_is_test, depth + 1);
@@ -507,7 +601,9 @@ impl<'a> Extractor<'a> {
                 }
             }
             NodePayload::KeyValueExpression { key, value } => {
-                self.extract_config_kv(span.start_line.saturating_add(1), *key, *value, depth);
+                if self.policy.contains(ExtractionPolicy::CONFIG_KV) {
+                    self.extract_config_kv(span.start_line.saturating_add(1), *key, *value, depth);
+                }
             }
             NodePayload::CollectionExpression { elements, .. } => {
                 for &e in self.arena.children_of(*elements) {
@@ -739,35 +835,46 @@ impl<'a> Extractor<'a> {
 
         let attr_names = self.collect_annotation_names(annotations);
         let is_test = enclosing_is_test || self.has_test_attr(&attr_names);
+        let eff_policy = self.effective_policy(is_test);
         let param_ids = self.arena.children_of(parameters);
-        let param_names: Vec<String> = param_ids
-            .iter()
-            .filter_map(|&pid| {
-                let pn = self.arena.get(pid)?;
-                if let NodePayload::ParameterDeclaration { name, .. } = &pn.payload {
-                    let s = self.arena.slice_trimmed(*name, self.source);
-                    (!s.is_empty()).then(|| s.to_owned())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let want_scopes = eff_policy.contains(ExtractionPolicy::SCOPES);
         let (df_return, df_writes, df_summary, body_arg_flows, body_par_calls, body_par_awaited) =
-            body.map(|b| analyze_fn_dataflow(self.arena, b, self.source, &param_names))
-                .unwrap_or_default();
-        let resource_targets = body
-            .map(|b| self.collect_resource_target_types(b))
-            .unwrap_or_default();
+            if want_scopes && let Some(b) = body {
+                let param_names: Vec<String> = param_ids
+                    .iter()
+                    .filter_map(|&pid| {
+                        let pn = self.arena.get(pid)?;
+                        if let NodePayload::ParameterDeclaration { name, .. } = &pn.payload {
+                            let s = self.arena.slice_trimmed(*name, self.source);
+                            (!s.is_empty()).then(|| s.to_owned())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                analyze_fn_dataflow(self.arena, b, self.source, &param_names)
+            } else {
+                Default::default()
+            };
+        let resource_targets = if want_scopes && let Some(b) = body {
+            self.collect_resource_target_types(b)
+        } else {
+            FxHashMap::default()
+        };
         let ret_str = return_type.map(|r| self.type_ref_text(r)).filter(|s| !s.is_empty());
 
-        let scope_res = body.map(|b| {
-            analyze_function_body_scopes_with_profile(
-                self.arena,
-                b,
-                self.source,
-                self.semantics.scope_profile(),
-            )
-        });
+        let scope_res = if want_scopes {
+            body.map(|b| {
+                analyze_function_body_scopes_with_profile(
+                    self.arena,
+                    b,
+                    self.source,
+                    self.semantics.scope_profile(),
+                )
+            })
+        } else {
+            None
+        };
         let metrics = scope_res.as_ref().map(|r| r.metrics).unwrap_or_default();
         let cyc = metrics.cyclomatic_complexity.max(1).min(u16::MAX as u32) as u16;
         let cog = metrics.cognitive_complexity.min(u16::MAX as u32) as u16;
@@ -887,42 +994,51 @@ impl<'a> Extractor<'a> {
                 let ptype = type_ref
                     .map(|t| self.type_ref_text(t))
                     .filter(|s| !s.is_empty());
-                let nature = self.semantics.classify_parameter_nature(pname, ptype.as_deref());
-                let pattrs = self.collect_annotation_names(*p_ann);
-                let position = pos.min(u16::MAX as usize) as u16;
-                let param_node_id = self.unique_id(ids::parameter_id(&fid, position, pname));
-                let param_local = self.push_node(
-                    GraphNode::new(
-                        param_node_id,
-                        pname,
-                        NodeData::Parameter(ParameterProps {
-                            position,
-                            data_type: ptype.clone(),
-                            passing_mode: Some(format!("{passing_mode:?}").to_ascii_lowercase()),
-                            has_default: default_value.is_some(),
-                            nature,
-                            attributes: pattrs,
-                        }),
-                    )
-                    .with_file_path(self.rel_path),
-                );
-                self.push_edge(fn_local, param_local, RelationshipKind::HasParameter, EdgeData::None);
-                self.record_decorator_literals(*p_ann, fn_local, is_test);
-                self.out.fn_params.push(LocalFnParam {
-                    function: fn_local,
-                    position,
-                    name: pname.to_owned(),
-                    data_type: ptype.clone(),
-                    nature,
-                });
+                if eff_policy.contains(ExtractionPolicy::PARAMETERS) {
+                    let nature = self.semantics.classify_parameter_nature(pname, ptype.as_deref());
+                    let pattrs = self.collect_annotation_names(*p_ann);
+                    let position = pos.min(u16::MAX as usize) as u16;
+                    let param_node_id = self.unique_id(ids::parameter_id(&fid, position, pname));
+                    let param_local = self.push_node(
+                        GraphNode::new(
+                            param_node_id,
+                            pname,
+                            NodeData::Parameter(ParameterProps {
+                                position,
+                                data_type: ptype.clone(),
+                                passing_mode: Some(format!("{passing_mode:?}").to_ascii_lowercase()),
+                                has_default: default_value.is_some(),
+                                nature,
+                                attributes: pattrs,
+                            }),
+                        )
+                        .with_file_path(self.rel_path),
+                    );
+                    self.push_edge(
+                        fn_local,
+                        param_local,
+                        RelationshipKind::HasParameter,
+                        EdgeData::None,
+                    );
+                    self.record_decorator_literals(*p_ann, fn_local, is_test);
+                    self.out.fn_params.push(LocalFnParam {
+                        function: fn_local,
+                        position,
+                        name: pname.to_owned(),
+                        data_type: ptype.clone(),
+                        nature,
+                    });
+                }
                 if let Some(ref dt) = ptype {
                     let short = strip_generics(dt);
                     if is_non_primitive_type(short) {
-                        self.out.var_bindings.push(LocalVarBinding {
-                            scope: fn_local,
-                            var_name: pname.to_owned(),
-                            type_name: short.to_owned(),
-                        });
+                        if eff_policy.contains(ExtractionPolicy::VAR_BINDINGS) {
+                            self.out.var_bindings.push(LocalVarBinding {
+                                scope: fn_local,
+                                var_name: pname.to_owned(),
+                                type_name: short.to_owned(),
+                            });
+                        }
                         self.out.unresolved_refs.push(LocalUnresolvedRef {
                             source: fn_local,
                             target_name: short.to_owned(),
@@ -1007,7 +1123,10 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(b) = body {
-            if param_ids.is_empty() && enclosing_type.is_none() {
+            if eff_policy.contains(ExtractionPolicy::CONST_TABLES)
+                && param_ids.is_empty()
+                && enclosing_type.is_none()
+            {
                 self.try_record_getter_const(name, b, is_exported);
             }
             let prev_flow = self.flow;
@@ -1107,7 +1226,11 @@ impl<'a> Extractor<'a> {
         let str_lits = initializer.map_or(0, |i| self.count_string_literals(i, 0));
         let attrs = self.collect_annotation_names(annotations);
 
-        if let Some(init_id) = initializer {
+        if self
+            .effective_policy(enclosing_is_test)
+            .contains(ExtractionPolicy::CONST_TABLES)
+            && let Some(init_id) = initializer
+        {
             let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
                 || modifiers.contains(SyntaxModifiers::EXPORT)
                 || self.enclosing_type_exported
@@ -1369,26 +1492,32 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(init_id) = initializer {
-            let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
-                || modifiers.contains(SyntaxModifiers::EXPORT)
-                || (enclosing == FILE_LOCAL && is_upper_const && !name.starts_with('_'));
-            let track_global = is_const || enclosing == FILE_LOCAL;
-            if let Some(val) = self.eval_string_literal(init_id) {
-                self.record_const_binding(name, &val, track_global, is_exp);
-                if !enclosing_is_test && looks_like_sql(&val) {
-                    self.out.semantics.sql_sites.push(CachedSqlSite {
-                        enclosing,
-                        operation: sql_op_verb(&val).to_owned(),
-                        raw_sql: val,
-                        line: span.start_line.saturating_add(1),
-                    });
+            if self
+                .effective_policy(enclosing_is_test)
+                .contains(ExtractionPolicy::CONST_TABLES)
+            {
+                let is_exp = modifiers.contains(SyntaxModifiers::PUBLIC)
+                    || modifiers.contains(SyntaxModifiers::EXPORT)
+                    || (enclosing == FILE_LOCAL && is_upper_const && !name.starts_with('_'));
+                let track_global = is_const || enclosing == FILE_LOCAL;
+                if let Some(val) = self.eval_string_literal(init_id) {
+                    self.record_const_binding(name, &val, track_global, is_exp);
+                    if !enclosing_is_test && looks_like_sql(&val) {
+                        self.out.semantics.sql_sites.push(CachedSqlSite {
+                            enclosing,
+                            operation: sql_op_verb(&val).to_owned(),
+                            raw_sql: val,
+                            line: span.start_line.saturating_add(1),
+                        });
+                    }
+                } else if name.trim_start().starts_with('{') {
+                    self.record_destructured_consts(name, init_id, track_global, is_exp);
+                } else if track_global && let Some(val) = self.eval_single_string_arg_call(init_id)
+                {
+                    self.record_call_derived_const_binding(name, &val, is_exp);
+                } else if track_global {
+                    self.record_object_consts(name, init_id, true, is_exp, 0);
                 }
-            } else if name.trim_start().starts_with('{') {
-                self.record_destructured_consts(name, init_id, track_global, is_exp);
-            } else if track_global && let Some(val) = self.eval_single_string_arg_call(init_id) {
-                self.record_call_derived_const_binding(name, &val, is_exp);
-            } else if track_global {
-                self.record_object_consts(name, init_id, true, is_exp, 0);
             }
             self.visit_expr(init_id, enclosing, enclosing_is_test, depth + 1);
         }
@@ -1517,27 +1646,32 @@ impl<'a> Extractor<'a> {
                 right: Some(rhs),
                 ..
             } => {
-                let lhs_text = self.expr_text(*lhs);
-                if !lhs_text.is_empty()
-                    && lhs_text
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && let Some(val) = self.eval_string_literal(*rhs)
+                if self
+                    .effective_policy(enclosing_is_test)
+                    .contains(ExtractionPolicy::CONST_TABLES)
                 {
-                    self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
-                } else if enclosing == FILE_LOCAL
-                    && let Some(export_name) = lhs_text
-                        .strip_prefix("exports.")
-                        .or_else(|| lhs_text.strip_prefix("module.exports."))
-                    && !export_name.is_empty()
-                    && !export_name.contains('.')
-                    && let Some(rhs_node) = self.arena.get(*rhs)
-                    && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
-                        &rhs_node.payload
-                {
-                    let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
-                    if !target_ident.is_empty() && target_ident != export_name {
-                        self.record_const_binding(export_name, target_ident, true, true);
+                    let lhs_text = self.expr_text(*lhs);
+                    if !lhs_text.is_empty()
+                        && lhs_text
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && let Some(val) = self.eval_string_literal(*rhs)
+                    {
+                        self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
+                    } else if enclosing == FILE_LOCAL
+                        && let Some(export_name) = lhs_text
+                            .strip_prefix("exports.")
+                            .or_else(|| lhs_text.strip_prefix("module.exports."))
+                        && !export_name.is_empty()
+                        && !export_name.contains('.')
+                        && let Some(rhs_node) = self.arena.get(*rhs)
+                        && let NodePayload::IdentifierExpression { name: rhs_name, .. } =
+                            &rhs_node.payload
+                    {
+                        let target_ident = self.arena.slice_trimmed(*rhs_name, self.source);
+                        if !target_ident.is_empty() && target_ident != export_name {
+                            self.record_const_binding(export_name, target_ident, true, true);
+                        }
                     }
                 }
                 self.visit_expr(*lhs, enclosing, enclosing_is_test, depth + 1);
@@ -1854,6 +1988,12 @@ impl<'a> Extractor<'a> {
                 });
             }
 
+            let eff_policy = self.effective_policy(enclosing_is_test);
+            let role_callee = if !full_callee.is_empty() {
+                full_callee.as_str()
+            } else {
+                meth.as_str()
+            };
             if let Some(lit_node) = self.arena.get(expr_id)
                 && let NodePayload::LiteralExpression { kind: lk, .. } = &lit_node.payload
             {
@@ -1862,13 +2002,15 @@ impl<'a> Extractor<'a> {
                     .unwrap_or_else(|| self.expr_text(expr_id));
                 let role = self
                     .semantics
-                    .classify_call_literal_role(&meth, &lit_val, is_numeric);
+                    .classify_call_literal_role(role_callee, &lit_val, is_numeric);
                 let l_line = lit_node.span.start_line.saturating_add(1);
                 let l_col = lit_node.span.start_col.saturating_add(1);
                 let is_sql_lit = matches!(lk, LiteralSyntaxKind::String | LiteralSyntaxKind::RawString)
                     && looks_like_sql(&lit_val);
 
-                if !enclosing_is_test && should_emit_call_literal(*lk, role, &lit_val, is_sql_lit) {
+                if eff_policy.contains(ExtractionPolicy::CALL_LITERALS)
+                    && should_emit_call_literal(*lk, role, &lit_val, is_sql_lit)
+                {
                     let lid =
                         self.unique_id(ids::call_literal_id(self.rel_path, l_line, l_col, pos));
                     let lit_local = self.push_node(
@@ -1899,7 +2041,7 @@ impl<'a> Extractor<'a> {
                         }),
                     );
                 }
-                if !enclosing_is_test && is_sql_lit {
+                if eff_policy.contains(ExtractionPolicy::CALL_LITERALS) && is_sql_lit {
                     self.out.semantics.sql_sites.push(CachedSqlSite {
                         enclosing: call_source,
                         operation: sql_op_verb(&lit_val).to_owned(),
@@ -1907,21 +2049,27 @@ impl<'a> Extractor<'a> {
                         line: l_line,
                     });
                 }
-                self.out.call_slices.push(LocalCallSlice {
-                    caller: call_source,
-                    callee_name: meth.clone(),
-                    receiver: (!recv.is_empty()).then(|| recv.clone()),
-                    arg_index: pos,
-                    raw_expr,
-                    resolved_value: Some(lit_val),
-                    role,
-                    line,
-                });
+                if eff_policy.contains(ExtractionPolicy::CALL_SLICES)
+                    && !matches!(role, CallLiteralRole::Logging | CallLiteralRole::Assertion)
+                {
+                    self.out.call_slices.push(LocalCallSlice {
+                        caller: call_source,
+                        callee_name: meth.clone(),
+                        receiver: (!recv.is_empty()).then(|| recv.clone()),
+                        arg_index: pos,
+                        raw_expr,
+                        resolved_value: Some(lit_val),
+                        role,
+                        line,
+                    });
+                }
             } else if !raw_expr.is_empty() {
                 let role = self
                     .semantics
-                    .classify_call_literal_role(&meth, &raw_expr, false);
-                if !enclosing_is_test && should_emit_call_argument(role) {
+                    .classify_call_literal_role(role_callee, &raw_expr, false);
+                if eff_policy.contains(ExtractionPolicy::CALL_ARGUMENTS)
+                    && should_emit_call_argument(role)
+                {
                     let arg_id_str =
                         self.unique_id(ids::call_argument_id(self.rel_path, line, col, pos));
                     let arg_local = self.push_node(
@@ -1946,7 +2094,7 @@ impl<'a> Extractor<'a> {
                         EdgeData::None,
                     );
                 }
-                if !enclosing_is_test
+                if eff_policy.contains(ExtractionPolicy::CALL_LITERALS)
                     && let Some(ref sv) = string_val
                     && looks_like_sql(sv)
                 {
@@ -1962,16 +2110,20 @@ impl<'a> Extractor<'a> {
                         line: l_line,
                     });
                 }
-                self.out.call_slices.push(LocalCallSlice {
-                    caller: call_source,
-                    callee_name: meth.clone(),
-                    receiver: (!recv.is_empty()).then(|| recv.clone()),
-                    arg_index: pos,
-                    raw_expr,
-                    resolved_value: string_val,
-                    role,
-                    line,
-                });
+                if eff_policy.contains(ExtractionPolicy::CALL_SLICES)
+                    && !matches!(role, CallLiteralRole::Logging | CallLiteralRole::Assertion)
+                {
+                    self.out.call_slices.push(LocalCallSlice {
+                        caller: call_source,
+                        callee_name: meth.clone(),
+                        receiver: (!recv.is_empty()).then(|| recv.clone()),
+                        arg_index: pos,
+                        raw_expr,
+                        resolved_value: string_val,
+                        role,
+                        line,
+                    });
+                }
             }
 
             // Recurse into nested call expressions inside arguments.
@@ -2142,11 +2294,13 @@ impl<'a> Extractor<'a> {
                     let v_str = self
                         .eval_string_literal(vid)
                         .unwrap_or_else(|| self.expr_text(vid));
-                    self.out.config_kv.push(ConfigEntry {
-                        key: self.config_key_stack.join("."),
-                        value: v_str,
-                        line,
-                    });
+                    if is_relevant_config_kv_value(&v_str) {
+                        self.out.config_kv.push(ConfigEntry {
+                            key: self.config_key_stack.join("."),
+                            value: v_str,
+                            line,
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -2219,7 +2373,10 @@ impl<'a> Extractor<'a> {
     }
 
     fn record_decorator_literals(&mut self, range: NodeRange, target: LocalNodeIdx, enclosing_is_test: bool) {
-        if enclosing_is_test {
+        if !self
+            .effective_policy(enclosing_is_test)
+            .contains(ExtractionPolicy::CALL_LITERALS)
+        {
             return;
         }
         for &aid in self.arena.children_of(range) {
@@ -2316,7 +2473,9 @@ impl<'a> Extractor<'a> {
                         _ => arg_id,
                     };
                     let str_val = self.eval_string_literal(expr_id);
-                    if !enclosing_is_test
+                    if self
+                        .effective_policy(enclosing_is_test)
+                        .contains(ExtractionPolicy::CALL_LITERALS)
                         && let Some(ref lit_val) = str_val
                     {
                         let role = self
@@ -2891,17 +3050,24 @@ impl<'a> Extractor<'a> {
         }
         if to_global {
             self.consts_env.entry(name.to_owned()).or_insert_with(|| val.to_owned());
-            self.out.consts.push(ConstEntry {
-                name: name.to_owned(),
-                value: val.to_owned(),
-                is_exported,
-                is_call_derived: false,
-            });
+            if self.policy.contains(ExtractionPolicy::CONST_TABLES) && is_relevant_const_value(val) {
+                self.out.consts.push(ConstEntry {
+                    name: name.to_owned(),
+                    value: val.to_owned(),
+                    is_exported,
+                    is_call_derived: false,
+                });
+            }
         }
     }
 
     fn record_call_derived_const_binding(&mut self, name: &str, val: &str, is_exported: bool) {
-        if name.is_empty() || val.is_empty() || val.len() > 128 {
+        if !self.policy.contains(ExtractionPolicy::CONST_TABLES)
+            || name.is_empty()
+            || val.is_empty()
+            || val.len() > 128
+            || !is_relevant_const_value(val)
+        {
             return;
         }
         if self.out.consts.iter().any(|c| c.name == name && !c.is_call_derived) {
@@ -3039,7 +3205,10 @@ impl<'a> Extractor<'a> {
                 .entry(name.clone())
                 .or_insert_with(|| val.clone());
         }
-        if !emit_to_out {
+        if !emit_to_out
+            || !self.policy.contains(ExtractionPolicy::CONST_TABLES)
+            || !is_relevant_const_value(&val)
+        {
             return;
         }
         if let Some(existing) = self.out.consts.iter_mut().find(|c| c.name == name) {
@@ -4228,6 +4397,7 @@ mod tests {
                 project_name: None,
                 is_test: false,
                 runtime_family: 1,
+                policy: ExtractionPolicy::CODE_DEFAULT,
             },
             &sem,
         );
@@ -4349,6 +4519,7 @@ mod tests {
                 project_name: None,
                 is_test: false,
                 runtime_family: 1,
+                policy: ExtractionPolicy::CODE_DEFAULT,
             },
             &sem,
         );
@@ -4397,5 +4568,110 @@ mod tests {
             "top-level call_slices must attach to <module_init>: {:?}",
             payload.call_slices
         );
+    }
+
+    #[test]
+    fn test_minimal_policy_skips_call_slices_literals_args_and_consts_while_keeping_calls() {
+        let src = "const URL = \"/api/orders\"; db.query(\"SELECT * FROM users\")";
+        let mut arena = UastArena::with_capacity(16);
+        let span = TextSpan::default();
+        let url_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"/api/orders\""),
+            },
+        );
+        let url_var = arena.alloc(
+            span,
+            NodePayload::VariableDeclaration {
+                name: slice_of(src, "URL"),
+                modifiers: SyntaxModifiers::CONST,
+                type_ref: None,
+                initializer: Some(url_lit),
+                is_global: true,
+            },
+        );
+        let sql_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"SELECT * FROM users\""),
+            },
+        );
+        let arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(sql_lit),
+            },
+        );
+        let args = arena.push_children(&[arg]);
+        let call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Method,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "db"),
+                method: slice_of(src, "query"),
+                arguments: args,
+            },
+        );
+        let doc_kids = arena.push_children(&[url_var, call]);
+        let root = arena.alloc(span, NodePayload::Document { children: doc_kids });
+        arena.root = Some(root);
+
+        let sem = TestSemantics;
+        let payload = extract_layer3_from_uast(
+            &arena,
+            root,
+            &Layer3ExtractInput {
+                rel_path: "orders.spec.ts",
+                source: src,
+                language: "typescript",
+                project_name: None,
+                is_test: true,
+                runtime_family: 1,
+                policy: ExtractionPolicy::TEST_MINIMAL,
+            },
+            &sem,
+        );
+        assert!(payload.consts.is_empty(), "TEST_MINIMAL must not populate consts");
+        assert!(payload.call_slices.is_empty(), "TEST_MINIMAL must not populate call_slices");
+        assert!(
+            !payload
+                .nodes
+                .iter()
+                .any(|n| matches!(n.data, NodeData::CallLiteral(_) | NodeData::CallArgument(_) | NodeData::Scope(_) | NodeData::Parameter(_))),
+            "TEST_MINIMAL must not emit CallLiteral/CallArgument/Scope/Parameter"
+        );
+        assert!(
+            payload
+                .unresolved_refs
+                .iter()
+                .any(|r| r.target_name == "query" && r.kind == RelationshipKind::Calls),
+            "TEST_MINIMAL must retain CALLS references for test impact analysis"
+        );
+    }
+
+    #[test]
+    fn value_relevance_filters_reject_pure_numbers_bools_nulls_and_keep_urls_sql() {
+        assert!(!is_relevant_const_value(""));
+        assert!(!is_relevant_const_value("42"));
+        assert!(!is_relevant_const_value("60_000"));
+        assert!(!is_relevant_const_value("-3.14"));
+        assert!(!is_relevant_const_value("0xff"));
+        assert!(!is_relevant_const_value("true"));
+        assert!(!is_relevant_const_value("FALSE"));
+        assert!(!is_relevant_const_value("null"));
+        assert!(!is_relevant_const_value("undefined"));
+        assert!(is_relevant_const_value("/api/v1/orders"));
+        assert!(is_relevant_const_value("orders-topic"));
+        assert!(is_relevant_const_value("SELECT id\nFROM orders\nWHERE active = 1\nORDER BY id"));
+        assert!(!is_relevant_config_kv_value("true"));
+        assert!(!is_relevant_config_kv_value("5432"));
+        assert!(!is_relevant_config_kv_value("line1\nline2"));
+        assert!(is_relevant_config_kv_value("postgres://localhost:5432/orders_db"));
     }
 }

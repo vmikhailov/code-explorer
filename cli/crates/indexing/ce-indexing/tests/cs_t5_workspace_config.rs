@@ -672,6 +672,7 @@ fn config_index_parses_appsettings_hierarchical_flat_and_screaming_snake_keys() 
             project_name: Some("Shop.Host"),
             is_test: false,
             runtime_family: 0,
+            policy: ce_parser_sdk::ExtractionPolicy::CONFIG_KV_ONLY,
         },
         &DefaultLanguageSemantics::new(ParserId("json")),
     );
@@ -879,6 +880,7 @@ fn config_index_extracts_json_uast_entries_from_nested_objects() {
             project_name: Some("RetailService"),
             is_test: false,
             runtime_family: 0,
+            policy: ce_parser_sdk::ExtractionPolicy::CONFIG_KV_ONLY,
         },
         &DefaultLanguageSemantics::new(ParserId("json")),
     );

@@ -7,7 +7,7 @@ use ce_ontology::{
     EdgeData, GraphNode, IssueSeverity, NodeData, NodeKind, OntologyLayer, ProjectSyntaxProps,
     RelationshipKind, ScanIssueProps,
 };
-use ce_parser_sdk::{ParseContext, ParserRegistry};
+use ce_parser_sdk::{ExtractionContext, ExtractionPolicy, ParseContext, ParserRegistry};
 use ce_storage::FileRegistryEntry;
 use rayon::prelude::*;
 
@@ -20,7 +20,7 @@ use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
-use crate::progress::{ProgressDetail, ProgressPhase, ProgressTracker};
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::{enrich_file_layer4, SemanticFileContext, SemanticsRegistry};
 use crate::snapshot::{FileSnapshot, LocalNodeIdx, SnapshotNodeRef};
 
@@ -119,96 +119,243 @@ pub fn run_layers_3_and_4(
         }
     }
 
-    let mut ordered_project_indices: Vec<usize> = (0..total_projects).collect();
-    ordered_project_indices.sort_by(|&a, &b| {
-        let pa = ownership.get(a);
-        let pb = ownership.get(b);
-        pa.name
-            .to_ascii_lowercase()
-            .cmp(&pb.name.to_ascii_lowercase())
-            .then_with(|| pa.name.cmp(&pb.name))
-            .then_with(|| pa.rel_dir.cmp(&pb.rel_dir))
-            .then_with(|| a.cmp(&b))
-    });
+    let project_waves = topological_project_waves(ownership, graph);
 
     let total_files: usize = files_by_project.iter().map(Vec::len).sum::<usize>()
         + unowned_files.len();
     let parsed_counter = AtomicUsize::new(0);
-    let mut outcomes: Vec<FileWorkOutcome> = Vec::with_capacity(total_files);
+    let completed_projects = AtomicUsize::new(0);
+    let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(total_files);
+    let mut issue_seq: u32 = 0;
 
-    for (pos, proj_idx) in ordered_project_indices.into_iter().enumerate() {
-        let proj_num = pos + 1;
-        let proj_name = ownership.get(proj_idx).name.as_str();
-        let proj_files = &mut files_by_project[proj_idx];
-        // Largest files first (LPT) to prevent tail stragglers across worker threads.
+    // Sort each project's files largest-first (LPT) to prevent tail stragglers across Rayon workers.
+    for proj_files in &mut files_by_project {
         proj_files.sort_by(|a, b| {
             b.size_bytes
                 .cmp(&a.size_bytes)
                 .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
+    }
 
-        let proj_file_count = proj_files.len();
-        let file_word = if proj_file_count == 1 { "file" } else { "files" };
-        let done_before = parsed_counter.load(Ordering::Relaxed);
-        let start_frac = if total_files > 0 {
-            (done_before as f32 / total_files as f32) * 0.80
-        } else if total_projects > 0 {
-            (pos as f32 / total_projects as f32) * 0.80
-        } else {
-            0.0
-        };
-        tracker.report_milestone(
-            ProgressPhase::Layer3_4,
-            start_frac,
-            Some(proj_name),
-            proj_num,
-            total_projects,
-            format!(
-                "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
-            ),
-        );
+    // Cap each parallel wave-chunk to ~2,048 files so small projects saturate all CPU cores
+    // while peak `FileSnapshot` RAM stays strictly bounded and released after every chunk.
+    const WAVE_CHUNK_FILE_BUDGET: usize = 2048;
 
-        if proj_file_count == 0 {
-            continue;
-        }
+    for wave in project_waves {
+        let mut cursor = 0usize;
+        while cursor < wave.len() {
+            let chunk_start = cursor;
+            let mut chunk_files = 0usize;
+            while cursor < wave.len() {
+                let fcount = files_by_project[wave[cursor]].len();
+                if cursor > chunk_start && chunk_files + fcount > WAVE_CHUNK_FILE_BUDGET {
+                    break;
+                }
+                chunk_files += fcount;
+                cursor += 1;
+            }
+            let chunk = &wave[chunk_start..cursor];
 
-        let proj_done = AtomicUsize::new(0);
-        let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
-            let outcome = process_one_file(
-                options,
-                discovery,
-                df,
-                parsers,
-                semantics,
-                ownership,
-                has_projects,
-                run_l4,
-            );
-            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
-            let done_in_proj = proj_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if total_files > 0 && tracker.detail() >= ProgressDetail::Standard {
-                // Parallel parsing occupies 0%..80% of the Layer 3/4 window.
-                let frac = (done_files as f32 / total_files as f32) * 0.80;
-                tracker.report_subprogress(
+            if chunk.len() == 1 {
+                let proj_idx = chunk[0];
+                let proj_num = completed_projects.fetch_add(1, Ordering::Relaxed) + 1;
+                let proj_name = ownership.get(proj_idx).name.clone();
+                let proj_files = &files_by_project[proj_idx];
+                let proj_file_count = proj_files.len();
+                let file_word = if proj_file_count == 1 { "file" } else { "files" };
+                let done_before = parsed_counter.load(Ordering::Relaxed);
+                let start_frac = if total_files > 0 {
+                    done_before as f32 / total_files as f32
+                } else if total_projects > 0 {
+                    (proj_num - 1) as f32 / total_projects as f32
+                } else {
+                    0.0
+                };
+                tracker.report_milestone(
                     ProgressPhase::Layer3_4,
-                    frac,
-                    Some(proj_name),
+                    start_frac,
+                    Some(proj_name.as_str()),
                     proj_num,
                     total_projects,
-                    || {
-                        format!(
-                            "Scanning project {proj_num}/{total_projects}: {proj_name} ({done_in_proj}/{proj_file_count} {file_word})..."
-                        )
-                    },
+                    format!(
+                        "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
+                    ),
                 );
-            }
-            outcome
-        };
+                if proj_file_count == 0 {
+                    continue;
+                }
+                let proj_done = AtomicUsize::new(0);
+                let proj_name_ref = proj_name.as_str();
+                let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
+                    let outcome = process_one_file(
+                        options,
+                        discovery,
+                        df,
+                        parsers,
+                        semantics,
+                        ownership,
+                        has_projects,
+                        run_l4,
+                    );
+                    let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    let done_in_proj = proj_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if total_files > 0 {
+                        let frac = done_files as f32 / total_files as f32;
+                        tracker.report_subprogress(
+                            ProgressPhase::Layer3_4,
+                            frac,
+                            Some(proj_name_ref),
+                            proj_num,
+                            total_projects,
+                            || {
+                                format!(
+                                    "Scanning project {proj_num}/{total_projects}: {proj_name_ref} ({done_in_proj}/{proj_file_count} {file_word})..."
+                                )
+                            },
+                        );
+                    }
+                    outcome
+                };
+                let mut proj_outcomes: Vec<FileWorkOutcome> = if proj_file_count == 1 {
+                    vec![parse_one(&proj_files[0])]
+                } else {
+                    proj_files.par_iter().map(parse_one).collect()
+                };
+                proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                merge_outcomes_batch(
+                    proj_outcomes,
+                    ownership,
+                    run_l4,
+                    syntax_struct,
+                    semantic_struct,
+                    graph,
+                    scratch,
+                    stats,
+                    &mut registry_entries,
+                    &mut issue_seq,
+                );
+            } else {
+                // Multiple independent projects in the same topological wave: parse projects
+                // and their files concurrently across Rayon workers, then merge in deterministic
+                // wave order and drop all `FileSnapshot`s before the next chunk.
+                let chunk_results: Vec<Vec<FileWorkOutcome>> = chunk
+                    .par_iter()
+                    .map(|&proj_idx| {
+                        let proj_name = ownership.get(proj_idx).name.as_str();
+                        let proj_files = &files_by_project[proj_idx];
+                        let proj_file_count = proj_files.len();
+                        let file_word = if proj_file_count == 1 { "file" } else { "files" };
 
-        if proj_file_count == 1 {
-            outcomes.push(parse_one(&proj_files[0]));
-        } else {
-            outcomes.par_extend(proj_files.par_iter().map(parse_one));
+                        let mut proj_outcomes: Vec<FileWorkOutcome> = if proj_file_count == 0 {
+                            Vec::new()
+                        } else if proj_file_count == 1 {
+                            let out = process_one_file(
+                                options,
+                                discovery,
+                                proj_files[0],
+                                parsers,
+                                semantics,
+                                ownership,
+                                has_projects,
+                                run_l4,
+                            );
+                            let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                            if total_files > 0 {
+                                let frac = done_files as f32 / total_files as f32;
+                                tracker.report_subprogress(
+                                    ProgressPhase::Layer3_4,
+                                    frac,
+                                    Some(proj_name),
+                                    completed_projects.load(Ordering::Relaxed) + 1,
+                                    total_projects,
+                                    || {
+                                        format!(
+                                            "Scanning project {proj_name} (1/1 {file_word})..."
+                                        )
+                                    },
+                                );
+                            }
+                            vec![out]
+                        } else {
+                            let proj_done = AtomicUsize::new(0);
+                            proj_files
+                                .par_iter()
+                                .map(|df| {
+                                    let out = process_one_file(
+                                        options,
+                                        discovery,
+                                        df,
+                                        parsers,
+                                        semantics,
+                                        ownership,
+                                        has_projects,
+                                        run_l4,
+                                    );
+                                    let done_files =
+                                        parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                                    let done_in_proj =
+                                        proj_done.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if total_files > 0 {
+                                        let frac = done_files as f32 / total_files as f32;
+                                        tracker.report_subprogress(
+                                            ProgressPhase::Layer3_4,
+                                            frac,
+                                            Some(proj_name),
+                                            completed_projects.load(Ordering::Relaxed) + 1,
+                                            total_projects,
+                                            || {
+                                                format!(
+                                                    "Scanning project {proj_name} ({done_in_proj}/{proj_file_count} {file_word})..."
+                                                )
+                                            },
+                                        );
+                                    }
+                                    out
+                                })
+                                .collect()
+                        };
+
+                        proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                        let proj_num = completed_projects.fetch_add(1, Ordering::Relaxed) + 1;
+                        let done_files = parsed_counter.load(Ordering::Relaxed);
+                        let frac = if total_files > 0 {
+                            done_files as f32 / total_files as f32
+                        } else if total_projects > 0 {
+                            proj_num as f32 / total_projects as f32
+                        } else {
+                            1.0
+                        };
+                        tracker.report_milestone(
+                            ProgressPhase::Layer3_4,
+                            frac,
+                            Some(proj_name),
+                            proj_num,
+                            total_projects,
+                            format!(
+                                "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
+                            ),
+                        );
+                        proj_outcomes
+                    })
+                    .collect();
+
+                for proj_outcomes in chunk_results {
+                    if !proj_outcomes.is_empty() {
+                        merge_outcomes_batch(
+                            proj_outcomes,
+                            ownership,
+                            run_l4,
+                            syntax_struct,
+                            semantic_struct,
+                            graph,
+                            scratch,
+                            stats,
+                            &mut registry_entries,
+                            &mut issue_seq,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -244,8 +391,8 @@ pub fn run_layers_3_and_4(
             );
             let done_files = parsed_counter.fetch_add(1, Ordering::Relaxed) + 1;
             let done_here = unowned_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if total_files > 0 && tracker.detail() >= ProgressDetail::Standard {
-                let frac = (done_files as f32 / total_files as f32) * 0.80;
+            if total_files > 0 {
+                let frac = done_files as f32 / total_files as f32;
                 tracker.report_subprogress(
                     ProgressPhase::Layer3_4,
                     frac,
@@ -258,111 +405,24 @@ pub fn run_layers_3_and_4(
             outcome
         };
 
-        if unowned_count == 1 {
-            outcomes.push(parse_unowned(&unowned_files[0]));
+        let mut unowned_outcomes: Vec<FileWorkOutcome> = if unowned_count == 1 {
+            vec![parse_unowned(&unowned_files[0])]
         } else {
-            outcomes.par_extend(unowned_files.par_iter().map(parse_unowned));
-        }
-    }
-
-    // Sort deterministically by `rel_path` before merging into `WorkGraph` & `AnalysisScratch`.
-    outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
-
-    let total_outcomes = outcomes.len();
-    let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(total_outcomes);
-    let mut issue_seq: u32 = 0;
-
-    for (idx, outcome) in outcomes.into_iter().enumerate() {
-        if total_outcomes > 0 && tracker.detail() >= ProgressDetail::Standard {
-            let merged = idx + 1;
-            let frac = 0.80 + (merged as f32 / total_outcomes as f32) * 0.20;
-            tracker.report_subprogress(
-                ProgressPhase::Layer3_4,
-                frac,
-                None,
-                merged,
-                total_outcomes,
-                || format!("Merging parsed files ({merged}/{total_outcomes})..."),
-            );
-        }
-        match outcome {
-            FileWorkOutcome::Ready {
-                rel_path,
-                owner_idx,
-                snapshot,
-                entry,
-                syntax_errors,
-            } => {
-                stats.files_parsed += 1;
-                merge_file_snapshot(
-                    &rel_path,
-                    owner_idx,
-                    ownership,
-                    *snapshot,
-                    run_l4,
-                    syntax_struct,
-                    semantic_struct,
-                    graph,
-                    scratch,
-                );
-                if !syntax_errors.is_empty() {
-                    let fidx = graph.get_file(&rel_path);
-                    for (line_no, msg) in syntax_errors {
-                        issue_seq += 1;
-                        let (issue_idx, _) = graph.add_node_or_get(
-                            GraphNode::new(
-                                ids::scan_issue_id(&rel_path, "parse_error", issue_seq),
-                                format!("Parse error: {rel_path}:{line_no}"),
-                                NodeData::ScanIssue(ScanIssueProps {
-                                    severity: IssueSeverity::Warning,
-                                    code: "parse_error".to_owned(),
-                                    message: msg,
-                                    line: Some(line_no),
-                                }),
-                            )
-                            .with_path(rel_path.clone())
-                            .with_file_path(rel_path.clone()),
-                        );
-                        if let Some(fi) = fidx {
-                            graph.add_edge(fi, issue_idx, RelationshipKind::Contains, EdgeData::None);
-                        }
-                    }
-                }
-                registry_entries.push(entry);
-            }
-            FileWorkOutcome::UnparsedTracked {
-                entry,
-                tombstone_file,
-            } => {
-                stats.files_skipped += 1;
-                if tombstone_file
-                    && let Some(fidx) = graph.get_file(&entry.relative_path)
-                {
-                    graph.tombstone_node(fidx);
-                }
-                registry_entries.push(entry);
-            }
-            FileWorkOutcome::Issue { rel_path, message } => {
-                stats.files_skipped += 1;
-                issue_seq += 1;
-                let (issue_idx, _) = graph.add_node_or_get(
-                    GraphNode::new(
-                        ids::scan_issue_id(&rel_path, "parse_error", issue_seq),
-                        format!("Parse error: {rel_path}"),
-                        NodeData::ScanIssue(ScanIssueProps {
-                            severity: IssueSeverity::Warning,
-                            code: "parse_error".to_owned(),
-                            message,
-                            line: None,
-                        }),
-                    )
-                    .with_file_path(rel_path.clone()),
-                );
-                if let Some(fidx) = graph.get_file(&rel_path) {
-                    graph.add_edge(fidx, issue_idx, RelationshipKind::Contains, EdgeData::None);
-                }
-            }
-        }
+            unowned_files.par_iter().map(parse_unowned).collect()
+        };
+        unowned_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+        merge_outcomes_batch(
+            unowned_outcomes,
+            ownership,
+            run_l4,
+            syntax_struct,
+            semantic_struct,
+            graph,
+            scratch,
+            stats,
+            &mut registry_entries,
+            &mut issue_seq,
+        );
     }
 
     // Promote large pure-library Rust crates (`src/lib.rs` >= 1500 LOC) to `architectural_subsystem`.
@@ -426,7 +486,10 @@ fn process_one_file(
     }
 
     let Some(parser) = ownership.dispatch_file_parser(&df.rel_path, owner, parsers) else {
+        let prop_is_test =
+            owner.is_some_and(|p| p.is_test) || ce_parser_sdk::is_test_file_path(&df.rel_path);
         if df.extension.as_deref() == Some("properties")
+            && !prop_is_test
             && let Ok((source, content_hash)) = read_file_and_hash(&options.workspace_root, &df.rel_path)
         {
             let mut l3 = crate::snapshot::Layer3FilePayload {
@@ -443,7 +506,7 @@ fn process_one_file(
                 if let Some((k, v)) = t.split_once('=').or_else(|| t.split_once(':')) {
                     let key = k.trim();
                     let val = v.trim();
-                    if !key.is_empty() && !val.is_empty() {
+                    if !key.is_empty() && crate::extract::is_relevant_config_kv_value(val) {
                         l3.config_kv.push(crate::graph::scratch::ConfigEntry {
                             key: key.to_owned(),
                             value: val.to_owned(),
@@ -502,6 +565,22 @@ fn process_one_file(
         };
     }
 
+    let extract_ctx = ExtractionContext {
+        rel_path: &df.rel_path,
+        file_name: &df.file_name,
+        is_test_project: owner.is_some_and(|p| p.is_test),
+        is_test_file: parser.is_test_file(&df.rel_path),
+        is_project_config: parsers.is_known_config_file(&df.file_name),
+    };
+    let policy = parser.extraction_policy(&extract_ctx);
+    if policy.is_empty() {
+        return FileWorkOutcome::UnparsedTracked {
+            entry: untracked_entry(df, project_path),
+            tombstone_file: false,
+        };
+    }
+    let is_test = extract_ctx.is_test();
+
     let parser_id = parser.id();
     let lang_sem = semantics.get(parser_id);
     let project_key = owner.map(|p| p.name.as_str()).unwrap_or("default");
@@ -545,6 +624,8 @@ fn process_one_file(
         project_path,
         project_key,
         project_pkgs,
+        is_test,
+        policy,
         run_l4,
     )
 }
@@ -563,6 +644,8 @@ fn parse_fresh_file(
     project_path: String,
     project_key: &str,
     project_pkgs: &[String],
+    is_test: bool,
+    policy: ExtractionPolicy,
     run_l4: bool,
 ) -> FileWorkOutcome {
     let mut ctx = ParseContext::new(&df.rel_path, source).with_registry(parsers);
@@ -582,7 +665,6 @@ fn parse_fresh_file(
         }
     };
 
-    let is_test = owner.is_some_and(|p| p.is_test) || parser.is_test_file(&df.rel_path);
     let parser_id = parser.id();
     let l3 = extract_layer3_from_uast(
         &arena,
@@ -594,6 +676,7 @@ fn parse_fresh_file(
             project_name: owner.map(|p| p.name.as_str()),
             is_test,
             runtime_family: parser.runtime_family(),
+            policy,
         },
         lang_sem,
     );
@@ -1184,5 +1267,295 @@ fn untracked_entry(df: &DiscoveredFile, project_path: String) -> FileRegistryEnt
         last_modified_utc: df.mtime_utc.clone(),
         size_bytes: df.size_bytes as i64,
         project_path,
+    }
+}
+
+/// Groups projects into deterministic topological dependency waves (dependencies in earlier
+/// waves, dependents in later waves) using level-by-level Kahn's algorithm over Layer 2
+/// `Project -[:DEPENDS_ON]-> Project` edges.
+///
+/// Projects within the same wave have zero dependencies on each other and can be parsed
+/// concurrently across Rayon workers. Within each wave, projects are ordered deterministically
+/// by `(name_lowercase, name, rel_dir, idx)`. Cyclic components are appended as a final wave
+/// ordered by `(remaining_in_degree, name_lowercase, name, rel_dir, idx)`.
+fn topological_project_waves(ownership: &OwnershipIndex, graph: &WorkGraph) -> Vec<Vec<usize>> {
+    let projects = ownership.projects();
+    let n = projects.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![vec![0]];
+    }
+
+    let mut node_to_proj: rustc_hash::FxHashMap<NodeIdx, usize> =
+        rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
+    for (idx, proj) in projects.iter().enumerate() {
+        if let Some(nidx) = proj.graph_node {
+            node_to_proj.insert(nidx, idx);
+        }
+    }
+
+    // `A -[:DEPENDS_ON]-> B` means `B` must be scanned in an earlier wave than `A`.
+    let mut in_degree: Vec<usize> = vec![0; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (a_idx, proj) in projects.iter().enumerate() {
+        let Some(a_node) = proj.graph_node else {
+            continue;
+        };
+        let mut seen_deps: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
+        for edge in graph.out_edges(a_node) {
+            if edge.kind != RelationshipKind::DependsOn || !graph.is_alive(edge.to) {
+                continue;
+            }
+            if let Some(&b_idx) = node_to_proj.get(&edge.to)
+                && b_idx != a_idx
+                && seen_deps.insert(b_idx)
+            {
+                in_degree[a_idx] += 1;
+                dependents[b_idx].push(a_idx);
+            }
+        }
+    }
+
+    let sort_key = |idx: usize| -> (String, &str, &str, usize) {
+        let p = &projects[idx];
+        (
+            p.name.to_ascii_lowercase(),
+            p.name.as_str(),
+            p.rel_dir.as_str(),
+            idx,
+        )
+    };
+
+    let mut current_wave: Vec<usize> = in_degree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
+        .collect();
+    current_wave.sort_by(|&a, &b| sort_key(a).cmp(&sort_key(b)));
+
+    let mut waves: Vec<Vec<usize>> = Vec::new();
+    let mut visited: Vec<bool> = vec![false; n];
+    let mut visited_count = 0usize;
+
+    while !current_wave.is_empty() {
+        let mut next_wave: Vec<usize> = Vec::new();
+        for &u in &current_wave {
+            visited[u] = true;
+            visited_count += 1;
+        }
+        for &u in &current_wave {
+            for &v in &dependents[u] {
+                if !visited[v] && in_degree[v] > 0 {
+                    in_degree[v] -= 1;
+                    if in_degree[v] == 0 {
+                        next_wave.push(v);
+                    }
+                }
+            }
+        }
+        waves.push(current_wave);
+        next_wave.sort_by(|&a, &b| sort_key(a).cmp(&sort_key(b)));
+        current_wave = next_wave;
+    }
+
+    // Deterministic fallback wave for any remaining cyclic projects (lowest remaining in-degree first).
+    if visited_count < n {
+        let mut remaining: Vec<usize> = (0..n).filter(|&i| !visited[i]).collect();
+        remaining.sort_by(|&a, &b| {
+            in_degree[a]
+                .cmp(&in_degree[b])
+                .then_with(|| sort_key(a).cmp(&sort_key(b)))
+        });
+        waves.push(remaining);
+    }
+
+    waves
+}
+
+/// Merges a deterministically sorted batch of per-file outcomes into `graph` + `scratch`
+/// and drops all `FileSnapshot`s immediately upon return to minimize peak memory usage.
+#[allow(clippy::too_many_arguments)]
+fn merge_outcomes_batch(
+    outcomes: Vec<FileWorkOutcome>,
+    ownership: &OwnershipIndex,
+    run_l4: bool,
+    syntax_struct: NodeIdx,
+    semantic_struct: Option<NodeIdx>,
+    graph: &mut WorkGraph,
+    scratch: &mut AnalysisScratch,
+    stats: &mut IndexStats,
+    registry_entries: &mut Vec<FileRegistryEntry>,
+    issue_seq: &mut u32,
+) {
+    for outcome in outcomes {
+        match outcome {
+            FileWorkOutcome::Ready {
+                rel_path,
+                owner_idx,
+                snapshot,
+                entry,
+                syntax_errors,
+            } => {
+                stats.files_parsed += 1;
+                merge_file_snapshot(
+                    &rel_path,
+                    owner_idx,
+                    ownership,
+                    *snapshot,
+                    run_l4,
+                    syntax_struct,
+                    semantic_struct,
+                    graph,
+                    scratch,
+                );
+                if !syntax_errors.is_empty() {
+                    let fidx = graph.get_file(&rel_path);
+                    for (line_no, msg) in syntax_errors {
+                        *issue_seq += 1;
+                        let (issue_idx, _) = graph.add_node_or_get(
+                            GraphNode::new(
+                                ids::scan_issue_id(&rel_path, "parse_error", *issue_seq),
+                                format!("Parse error: {rel_path}:{line_no}"),
+                                NodeData::ScanIssue(ScanIssueProps {
+                                    severity: IssueSeverity::Warning,
+                                    code: "parse_error".to_owned(),
+                                    message: msg,
+                                    line: Some(line_no),
+                                }),
+                            )
+                            .with_path(rel_path.clone())
+                            .with_file_path(rel_path.clone()),
+                        );
+                        if let Some(fi) = fidx {
+                            graph.add_edge(fi, issue_idx, RelationshipKind::Contains, EdgeData::None);
+                        }
+                    }
+                }
+                registry_entries.push(entry);
+            }
+            FileWorkOutcome::UnparsedTracked {
+                entry,
+                tombstone_file,
+            } => {
+                stats.files_skipped += 1;
+                if tombstone_file
+                    && let Some(fidx) = graph.get_file(&entry.relative_path)
+                {
+                    graph.tombstone_node(fidx);
+                }
+                registry_entries.push(entry);
+            }
+            FileWorkOutcome::Issue { rel_path, message } => {
+                stats.files_skipped += 1;
+                *issue_seq += 1;
+                let (issue_idx, _) = graph.add_node_or_get(
+                    GraphNode::new(
+                        ids::scan_issue_id(&rel_path, "parse_error", *issue_seq),
+                        format!("Parse error: {rel_path}"),
+                        NodeData::ScanIssue(ScanIssueProps {
+                            severity: IssueSeverity::Warning,
+                            code: "parse_error".to_owned(),
+                            message,
+                            line: None,
+                        }),
+                    )
+                    .with_file_path(rel_path.clone()),
+                );
+                if let Some(fidx) = graph.get_file(&rel_path) {
+                    graph.add_edge(fidx, issue_idx, RelationshipKind::Contains, EdgeData::None);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ownership::ResolvedProject;
+    use ce_ontology::ProjectProps;
+    use ce_parser_sdk::ParserId;
+
+    fn mk_proj(name: &str, dir: &str, graph: &mut WorkGraph) -> ResolvedProject {
+        let (nidx, _) = graph.add_node_or_get(GraphNode::new(
+            format!("proj:{dir}"),
+            name,
+            NodeData::Project(ProjectProps {
+                project_type: "library".to_owned(),
+                ecosystem: "rust".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        ResolvedProject {
+            id: format!("proj:{dir}"),
+            name: name.to_owned(),
+            rel_dir: dir.to_owned(),
+            manifest_path: format!("{dir}/Cargo.toml"),
+            ecosystem: "rust".to_owned(),
+            project_type: "library".to_owned(),
+            role: NodeKind::Library,
+            is_test: false,
+            is_aggregator: false,
+            parser_id: ParserId("rust"),
+            package_name: None,
+            package_version: None,
+            target_framework: None,
+            packages: Vec::new(),
+            graph_node: Some(nidx),
+            syntax_node: None,
+            semantic_node: None,
+        }
+    }
+
+    #[test]
+    fn topological_project_waves_group_independent_levels_and_order_deps_first() {
+        let mut graph = WorkGraph::new();
+        // Alphabetically: App < Core < LibA < Zeta.
+        // DAG: App -> Core -> Zeta, and App -> LibA (so Wave 0 = [LibA, Zeta], Wave 1 = [Core], Wave 2 = [App]).
+        let p_app = mk_proj("App", "app", &mut graph);
+        let p_core = mk_proj("Core", "core", &mut graph);
+        let p_liba = mk_proj("LibA", "liba", &mut graph);
+        let p_zeta = mk_proj("Zeta", "zeta", &mut graph);
+        let n_app = p_app.graph_node.unwrap();
+        let n_core = p_core.graph_node.unwrap();
+        let n_liba = p_liba.graph_node.unwrap();
+        let n_zeta = p_zeta.graph_node.unwrap();
+
+        graph.add_edge(n_app, n_core, RelationshipKind::DependsOn, EdgeData::None);
+        graph.add_edge(n_app, n_liba, RelationshipKind::DependsOn, EdgeData::None);
+        graph.add_edge(n_core, n_zeta, RelationshipKind::DependsOn, EdgeData::None);
+
+        let ownership = OwnershipIndex::build(vec![p_app, p_core, p_liba, p_zeta]);
+        let waves = topological_project_waves(&ownership, &graph);
+        let wave_names: Vec<Vec<&str>> = waves
+            .into_iter()
+            .map(|w| w.into_iter().map(|i| ownership.get(i).name.as_str()).collect())
+            .collect();
+        assert_eq!(wave_names, vec![vec!["LibA", "Zeta"], vec!["Core"], vec!["App"]]);
+    }
+
+    #[test]
+    fn topological_project_waves_handle_cycles_deterministically() {
+        let mut graph = WorkGraph::new();
+        let p_a = mk_proj("Alpha", "a", &mut graph);
+        let p_b = mk_proj("Beta", "b", &mut graph);
+        let p_leaf = mk_proj("ZLeaf", "z", &mut graph);
+        let n_a = p_a.graph_node.unwrap();
+        let n_b = p_b.graph_node.unwrap();
+        let n_leaf = p_leaf.graph_node.unwrap();
+
+        graph.add_edge(n_a, n_b, RelationshipKind::DependsOn, EdgeData::None);
+        graph.add_edge(n_b, n_a, RelationshipKind::DependsOn, EdgeData::None);
+        graph.add_edge(n_a, n_leaf, RelationshipKind::DependsOn, EdgeData::None);
+
+        let ownership = OwnershipIndex::build(vec![p_a, p_b, p_leaf]);
+        let waves = topological_project_waves(&ownership, &graph);
+        let wave_names: Vec<Vec<&str>> = waves
+            .into_iter()
+            .map(|w| w.into_iter().map(|i| ownership.get(i).name.as_str()).collect())
+            .collect();
+        assert_eq!(wave_names, vec![vec!["ZLeaf"], vec!["Alpha", "Beta"]]);
     }
 }

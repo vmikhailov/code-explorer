@@ -14,7 +14,7 @@ use super::infra_hooks::collect_kv_map;
 use crate::{ExtractedEdge, ExtractedNode, SemanticFileContext, UastExtractOutput, UnresolvedRef, ids};
 use catalog::{
     InfraCategory, classify_resource, infer_database_engine, is_local_module_source,
-    resolve_cloud_provider,
+    is_utility_provider, resolve_cloud_provider,
 };
 
 const DATABASE_NAME_ATTRS: &[&str] = &[
@@ -162,22 +162,28 @@ pub fn apply_terraform_uast_semantics<'a>(
                     );
                     symbols_by_canonical.insert(canonical.clone(), node_id.clone());
 
-                    let cloud_id = ensure_cloud(
-                        &mut out.parsed,
-                        &mut seen_nodes,
-                        &classification.provider,
-                        None,
-                        None,
-                    );
-                    add_edge_once(
-                        &mut out.parsed,
-                        &mut seen_edges,
-                        &node_id,
-                        &cloud_id,
-                        RelationshipKind::HostedIn,
-                    );
+                    let is_util = is_utility_provider(&classification.provider);
+                    let cloud_id = if !is_util {
+                        let cid = ensure_cloud(
+                            &mut out.parsed,
+                            &mut seen_nodes,
+                            &classification.provider,
+                            None,
+                            None,
+                        );
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &node_id,
+                            &cid,
+                            RelationshipKind::HostedIn,
+                        );
+                        cid
+                    } else {
+                        String::new()
+                    };
 
-                    if !is_data {
+                    if !is_data && !is_util {
                         let kv = collect_kv_map(arena, *members, src);
                         emit_specialized_resource(
                             ctx.file_path,
@@ -302,7 +308,7 @@ pub fn apply_terraform_uast_semantics<'a>(
                     let provider_name = pargs.first().copied().unwrap_or("");
                     let region = pargs.get(1).copied();
                     let alias = pargs.get(2).copied();
-                    if !provider_name.is_empty() {
+                    if !provider_name.is_empty() && !is_utility_provider(provider_name) {
                         let cloud_id = ensure_cloud(
                             &mut out.parsed,
                             &mut seen_nodes,
@@ -427,7 +433,7 @@ pub fn apply_terraform_uast_semantics<'a>(
                             &pkg_id,
                             RelationshipKind::DependsOn,
                         );
-                        if !local_name.is_empty() {
+                        if !local_name.is_empty() && !is_utility_provider(local_name) {
                             let cloud_id = ensure_cloud(
                                 &mut out.parsed,
                                 &mut seen_nodes,

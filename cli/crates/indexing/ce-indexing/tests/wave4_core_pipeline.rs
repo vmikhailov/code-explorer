@@ -620,6 +620,7 @@ fn extract_uast(arena: &UastArena, root: NodeId, src: &str, lang: &str) -> ce_in
             project_name: Some("Demo"),
             is_test: false,
             runtime_family: 4,
+            policy: ce_parser_sdk::ExtractionPolicy::CODE_DEFAULT,
         },
         &DummySemantics,
     )
@@ -1364,8 +1365,8 @@ fn subtree_scan_hydrates_non_subtree_graph_with_edge_data_and_prunes_deleted_sub
 
     // Non-subtree `Core` nodes MUST be preserved via hydration.
     let core_fn_cnt = store
-        .execute_sql(
-            "SELECT COUNT(*) FROM nodes WHERE id LIKE '%Core/Order.dcs:Function:OrderService.SaveOrder'",
+        .execute_cypher(
+            "MATCH (f:Function {name: 'SaveOrder'}) WHERE f.file_path ENDS WITH 'Core/Order.dcs' RETURN count(f)",
             &empty,
         )
         .expect("query core fn")
@@ -1416,14 +1417,8 @@ fn subtree_scan_hydrates_non_subtree_graph_with_edge_data_and_prunes_deleted_sub
 
     // Cross-project link `Api` -> `Core` (`OrdersController.GetOrder -> OrderService.SaveOrder`) still resolves!
     let cross_calls = store
-        .execute_sql(
-            &format!(
-                "SELECT COUNT(*) FROM edges e \
-                 JOIN nodes nf ON nf.nid = e.from_id \
-                 JOIN nodes nt ON nt.nid = e.to_id \
-                 WHERE nf.id LIKE '%OrdersController.dcs%' AND e.kind = {} AND nt.id LIKE '%Core/Order.dcs%'",
-                RelationshipKind::Calls.id()
-            ),
+        .execute_cypher(
+            "MATCH (nf:Function)-[:CALLS]->(nt:Function) WHERE nf.file_path ENDS WITH 'OrdersController.dcs' AND nt.file_path ENDS WITH 'Core/Order.dcs' RETURN count(*)",
             &empty,
         )
         .expect("query cross-subtree call")

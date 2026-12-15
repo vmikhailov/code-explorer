@@ -268,6 +268,9 @@ pub struct ParsedFile {
     /// Layer 3 outgoing call-argument slices for Layer 5 interprocedural `SemanticArgumentPropagator`.
     #[serde(default)]
     pub call_slices: Vec<CallSliceSignal>,
+    /// Fast `(line, arg_index) -> indices into call_slices` lookup avoiding $O(K^2)$ dedup scans.
+    #[serde(skip, default)]
+    pub(crate) call_slice_by_line: rustc_hash::FxHashMap<(u32, usize), Vec<usize>>,
     #[serde(skip, default)]
     pub semantic_profile: &'static crate::param_catalog::LanguageSemanticProfile,
     pub warnings: Vec<String>,
@@ -285,6 +288,7 @@ impl ParsedFile {
             var_bindings: Vec::new(),
             fn_params: Vec::new(),
             call_slices: Vec::new(),
+            call_slice_by_line: rustc_hash::FxHashMap::default(),
             semantic_profile: &crate::param_catalog::LanguageSemanticProfile::EMPTY,
             warnings: Vec::new(),
         }
@@ -394,6 +398,7 @@ impl ParsedFile {
             }
         }
 
+        let slice_idx = self.call_slices.len();
         self.call_slices.push(CallSliceSignal {
             caller_id: caller_id.to_owned(),
             file_path: self.file_path.clone(),
@@ -407,6 +412,10 @@ impl ParsedFile {
             is_test,
             nature: direct_nature,
         });
+        self.call_slice_by_line
+            .entry((line, arg_index as usize))
+            .or_default()
+            .push(slice_idx);
     }
 
     #[inline]
@@ -421,6 +430,13 @@ impl ParsedFile {
         self.unresolved_refs.append(&mut other.unresolved_refs);
         self.var_bindings.append(&mut other.var_bindings);
         self.fn_params.append(&mut other.fn_params);
+        let base = self.call_slices.len();
+        for (offset, slice) in other.call_slices.iter().enumerate() {
+            self.call_slice_by_line
+                .entry((slice.line, slice.arg_index))
+                .or_default()
+                .push(base + offset);
+        }
         self.call_slices.append(&mut other.call_slices);
         self.warnings.append(&mut other.warnings);
     }

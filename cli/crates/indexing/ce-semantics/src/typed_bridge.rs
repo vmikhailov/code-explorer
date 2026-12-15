@@ -2707,25 +2707,61 @@ pub fn infer_cloud_provider_for_database(
 
 /// Infers canonical cloud provider (`"GCP"`, `"AWS"`, `"Azure"`, `"Cloudflare"`, `"Supabase"`, `"Stripe"`) for an
 /// `ExternalService` target URL or host (matching v1 `ExternalService -[:HOSTED_IN]-> Cloud`).
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    let hb = haystack.as_bytes();
+    if needle.is_empty() || needle.len() > hb.len() {
+        return false;
+    }
+    let first = needle[0];
+    let limit = hb.len() - needle.len();
+    let mut i = 0;
+    while i <= limit {
+        if hb[i].to_ascii_lowercase() == first && hb[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline]
+fn starts_with_ascii_ci(haystack: &str, prefix: &[u8]) -> bool {
+    let hb = haystack.as_bytes();
+    hb.len() >= prefix.len() && hb[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
 pub fn infer_cloud_provider_for_external(target: &str) -> Option<&'static str> {
-    let low = target.to_ascii_lowercase();
-    if low.contains("googleapis.com") || low.contains("cloudfunctions.net") || low.contains("run.app") || low.contains("gcp") {
+    if target.len() < 3 {
+        return None;
+    }
+    if contains_ascii_ci(target, b"googleapis.com")
+        || contains_ascii_ci(target, b"cloudfunctions.net")
+        || contains_ascii_ci(target, b"run.app")
+        || contains_ascii_ci(target, b"gcp")
+    {
         Some("GCP")
-    } else if low.contains("amazonaws.com") || low.contains("aws.") {
+    } else if contains_ascii_ci(target, b"amazonaws.com") || contains_ascii_ci(target, b"aws.") {
         Some("AWS")
-    } else if low.contains("azurewebsites.net") || low.contains("azure.com") || low.contains("windows.net") {
+    } else if contains_ascii_ci(target, b"azurewebsites.net")
+        || contains_ascii_ci(target, b"azure.com")
+        || contains_ascii_ci(target, b"windows.net")
+    {
         Some("Azure")
-    } else if low.contains("cloudflare.com") || low.contains("workers.dev") {
+    } else if contains_ascii_ci(target, b"cloudflare.com")
+        || contains_ascii_ci(target, b"workers.dev")
+    {
         Some("Cloudflare")
-    } else if low.contains("supabase.co") || low.contains("supabase.com") || low.contains("supabase") {
+    } else if contains_ascii_ci(target, b"supabase") {
         Some("Supabase")
-    } else if low.contains("stripe.com")
-        || low == "stripe"
-        || low.starts_with("sk_live_")
-        || low.starts_with("sk_test_")
-        || low.starts_with("pk_live_")
-        || low.starts_with("pk_test_")
-        || low.starts_with("rk_live_")
+    } else if contains_ascii_ci(target, b"stripe.com")
+        || target.eq_ignore_ascii_case("stripe")
+        || starts_with_ascii_ci(target, b"sk_live_")
+        || starts_with_ascii_ci(target, b"sk_test_")
+        || starts_with_ascii_ci(target, b"pk_live_")
+        || starts_with_ascii_ci(target, b"pk_test_")
+        || starts_with_ascii_ci(target, b"rk_live_")
     {
         Some("Stripe")
     } else {

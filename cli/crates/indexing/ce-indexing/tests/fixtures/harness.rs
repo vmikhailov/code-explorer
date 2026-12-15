@@ -549,6 +549,17 @@ impl FileParser for DemoJsonParser {
         &["json"]
     }
 
+    fn extraction_policy(
+        &self,
+        ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        if !ctx.is_test() && ctx.is_app_config_file() {
+            ce_parser_sdk::ExtractionPolicy::CONFIG_KV_ONLY
+        } else {
+            ce_parser_sdk::ExtractionPolicy::NONE
+        }
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let mut arena = UastArena::with_capacity(16);
         let mut kids = Vec::new();

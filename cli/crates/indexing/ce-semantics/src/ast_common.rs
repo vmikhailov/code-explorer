@@ -79,11 +79,15 @@ fn has_word_token(haystack: &str, word: &str) -> bool {
     false
 }
 
-const LOGGING_WORDS: &[&str] = &["log", "logger"];
+const LOGGING_WORDS: &[&str] = &["log", "logger", "logging"];
 const ASSERTION_WORDS: &[&str] = &["expect", "assert"];
 const EXCEPTION_WORDS: &[&str] = &["error", "exception"];
 const CONFIG_WORDS: &[&str] = &["config", "getenv", "env"];
 const QUERY_BUILDER_WORDS: &[&str] = &["query", "select", "where", "execute", "prepare"];
+const NON_SQL_WHERE_RECEIVERS: &[&str] = &[
+    "np", "numpy", "pd", "pandas", "torch", "tf", "jax", "scipy", "pl", "polars", "xr", "xarray",
+    "da", "dask", "cupy", "cp",
+];
 const REFLECTION_WORDS: &[&str] = &["reflect", "metadata"];
 
 /// Language-agnostic `CallLiteralRole` classifier.
@@ -108,6 +112,7 @@ pub fn classify_call_literal_role_generic(
         return CallLiteralRole::Assertion;
     }
     if EXCEPTION_WORDS.iter().any(|w| has_word_token(&lower_callee, w))
+        || short_callee.ends_with("exception")
         || has_word_token(short_callee, "throw")
     {
         return CallLiteralRole::Exception;
@@ -120,11 +125,17 @@ pub fn classify_call_literal_role_generic(
     {
         return CallLiteralRole::Routing;
     }
-    if QUERY_BUILDER_WORDS
-        .iter()
-        .any(|w| has_word_token(&lower_callee, w))
-        || short_callee.starts_with("query")
-        || short_callee.starts_with("execute")
+    let recv_head = lower_callee
+        .rsplit_once(['.', ':', '/'])
+        .map(|(r, _)| r.rsplit(['.', ':', '/']).next().unwrap_or(r))
+        .unwrap_or("");
+    let is_non_sql_where = short_callee == "where" && NON_SQL_WHERE_RECEIVERS.contains(&recv_head);
+    if !is_non_sql_where
+        && (QUERY_BUILDER_WORDS
+            .iter()
+            .any(|w| has_word_token(short_callee, w))
+            || short_callee.starts_with("query")
+            || short_callee.starts_with("execute"))
     {
         return CallLiteralRole::QueryBuilder;
     }
@@ -218,11 +229,14 @@ pub fn classify_call_literal_role_full(
         return if is_numeric { "Numeric" } else { "Business" };
     }
 
-    // 2. Exception constructors and guards
-    if method_lower.ends_with("exception")
-        || method_lower.starts_with("throw")
-        || callee.to_ascii_lowercase().starts_with("throw new ")
-        || callee.to_ascii_lowercase().starts_with("new argument")
+    // 2. Exception constructors and guards (never shadow `logger.exception` / `logging.exception`).
+    let is_logger_exception = method_lower == "exception"
+        && (receiver.contains("log") || receiver.contains("console"));
+    if !is_logger_exception
+        && (method_lower.ends_with("exception")
+            || method_lower.starts_with("throw")
+            || callee.to_ascii_lowercase().starts_with("throw new ")
+            || callee.to_ascii_lowercase().starts_with("new argument"))
     {
         return "Exception";
     }
@@ -254,6 +268,7 @@ pub fn classify_call_literal_role_full(
             | "verbose" | "markup" | "markupline"
     );
     if method_lower == "clog"
+        || is_logger_exception
         || receiver.contains("logger")
         || receiver.contains("console")
         || receiver == "log"
@@ -393,6 +408,7 @@ pub fn is_unqualified_ambiguous_http_call(callee: &str) -> bool {
         "http",
         "client",
         "axios",
+        "requests",
         "fetch",
         "api",
         "router",
@@ -1149,5 +1165,54 @@ pub fn promote_file_calls_to_module_init(
         if cs.caller_id == file_id {
             cs.caller_id = init_id.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logger_exception_is_logging_and_numpy_where_is_not_query_builder() {
+        assert_eq!(
+            classify_call_literal_role_generic("logger.exception", "boom", false),
+            CallLiteralRole::Logging
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("logging.exception", "boom", false),
+            CallLiteralRole::Logging
+        );
+        assert_eq!(
+            classify_call_literal_role_full("logger.exception", "boom", false, false),
+            "Logging"
+        );
+        assert_eq!(
+            classify_call_literal_role_full("logging.exception", "boom", false, false),
+            "Logging"
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("np.where", "cond", false),
+            CallLiteralRole::Business
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("numpy.where", "cond", false),
+            CallLiteralRole::Business
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("torch.where", "cond", false),
+            CallLiteralRole::Business
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("np.where(cond, a, b).astype", "int", false),
+            CallLiteralRole::Business
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("qb.where", "id = 1", false),
+            CallLiteralRole::QueryBuilder
+        );
+        assert_eq!(
+            classify_call_literal_role_generic("ArgumentException", "bad arg", false),
+            CallLiteralRole::Exception
+        );
     }
 }

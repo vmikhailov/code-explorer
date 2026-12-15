@@ -366,6 +366,16 @@ pub fn infer_provider(resource_type_or_name: &str) -> String {
     }
 }
 
+/// Returns `true` when `raw` identifies a local/utility Terraform provider (`null`, `random`,
+/// `local`, `external`, `http`, `time`, `template`, `tls`, `archive`) that does not represent
+/// an external cloud platform and should not emit a `Cloud` node.
+pub fn is_utility_provider(raw: &str) -> bool {
+    matches!(
+        infer_provider(raw).as_str(),
+        "null" | "random" | "local" | "external" | "http" | "time" | "template" | "tls" | "archive"
+    )
+}
+
 /// Resolves display name and category tier for a cloud/infrastructure provider.
 pub fn resolve_cloud_provider(raw: &str) -> CloudProviderInfo {
     let provider_id = infer_provider(raw);
