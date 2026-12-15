@@ -169,12 +169,15 @@ struct PhaseWeights {
 
 impl PhaseWeights {
     fn for_max_layer(max_layer: OntologyLayer) -> Self {
-        let w_disc = 8.0_f32;
-        let w_l1 = 4.0_f32;
-        let w_l2 = if max_layer >= OntologyLayer::L2 { 8.0 } else { 0.0 };
-        let w_l34 = if max_layer >= OntologyLayer::L3 { 48.0 } else { 0.0 };
-        let w_l5 = if max_layer >= OntologyLayer::L5 { 20.0 } else { 0.0 };
-        let w_db = 12.0_f32;
+        // Empirically calibrated across 19 diverse repos + large enterprise monorepos (pow3, BlueYonder):
+        //   Discovery ~9%, Layer 1 ~0.5%, Layer 2 ~1.5%,
+        //   Layer 3/4 ~36%, Layer 5 ~25%, Persist (SQLite + indices + FTS) ~28%.
+        let w_disc = 9.0_f32;
+        let w_l1 = 0.5_f32;
+        let w_l2 = if max_layer >= OntologyLayer::L2 { 1.5 } else { 0.0 };
+        let w_l34 = if max_layer >= OntologyLayer::L3 { 36.0 } else { 0.0 };
+        let w_l5 = if max_layer >= OntologyLayer::L5 { 25.0 } else { 0.0 };
+        let w_db = 28.0_f32;
 
         let total = w_disc + w_l1 + w_l2 + w_l34 + w_l5 + w_db;
         let scale = 98.0_f32 / total;
@@ -549,12 +552,14 @@ impl ProgressTracker {
         let allow = match self.detail {
             ProgressDetail::Quiet => false,
             ProgressDetail::Summary => {
-                // Coarse console checkpoints: >= 12% overall jump and >= 300ms since last line.
-                delta >= 12.0 && elapsed >= Duration::from_millis(300)
+                // Console checkpoints: emit every >= 5% overall jump (throttled to 250ms)
+                // or after 1.2s of silence with visible progress so long phases never appear frozen.
+                (delta >= 5.0 && elapsed >= Duration::from_millis(250))
+                    || (elapsed >= Duration::from_millis(1200) && delta >= 0.5)
             }
             ProgressDetail::Standard => {
-                // Smooth UI progress: every >= 1.0% jump or >= 80ms with visible movement.
-                delta >= 1.0 || (elapsed >= Duration::from_millis(80) && delta >= 0.2)
+                // Smooth UI progress: every >= 0.5% jump or >= 80ms with visible movement.
+                delta >= 0.5 || (elapsed >= Duration::from_millis(80) && delta >= 0.1)
             }
             ProgressDetail::Verbose => true,
         };
@@ -577,9 +582,10 @@ impl ProgressTracker {
         let allow = match self.detail {
             ProgressDetail::Quiet => false,
             ProgressDetail::Summary => {
-                // Keep small repos quiet on CLI, but emit heartbeats during multi-second walks.
-                elapsed >= Duration::from_secs(1)
-                    || (delta >= 4.0 && elapsed >= Duration::from_millis(300))
+                // Keep small repos quiet on CLI and avoid printing duplicate integer percentages:
+                // emit when percentage visibly advances (>= 0.8% after 400ms) or as a 3s liveness heartbeat.
+                (delta >= 0.8 && elapsed >= Duration::from_millis(400))
+                    || elapsed >= Duration::from_secs(3)
             }
             ProgressDetail::Standard => {
                 // Smooth live folder/file ticks in VS Code UI (~10 Hz) even when asymptotic delta is tiny.
@@ -618,15 +624,22 @@ impl ProgressTracker {
     }
 }
 
-/// Relative weights for the 14 Layer 5 `GraphPass` stages so progress moves
-/// smoothly even though symbol resolution and late binding do more work.
+/// Relative weights for the 14 Layer 5 `GraphPass` stages, calibrated from 19-repo
+/// telemetry so progress moves proportionally to real wall-clock execution time.
 pub fn layer5_pass_weight(pass_name: &str) -> f32 {
     match pass_name {
-        "5.3_symbol_resolution" => 4.0,
-        "5.5_late_binding" => 3.0,
-        "5.4_arg_propagation" => 2.0,
-        "5.14_derived_edges" => 2.0,
-        _ => 1.0,
+        "5.3_symbol_resolution" => 58.0,
+        "5.4_arg_propagation" => 24.0,
+        "5.2_constants" => 9.0,
+        "5.9_derived_edges" => 4.0,
+        "5.6f_databases" | "5.6d_jobs_policies" | "5.6a_cqrs" => 0.8,
+        "5.7_complexity"
+        | "5.6c_caches"
+        | "5.6b_transactions"
+        | "5.8_attribution"
+        | "5.5_late_binding" => 0.4,
+        "5.6e_orm_sensitivity" | "5.1_route_prefixes" => 0.3,
+        _ => 0.5,
     }
 }
 

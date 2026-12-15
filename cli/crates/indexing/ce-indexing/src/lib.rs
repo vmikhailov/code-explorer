@@ -33,7 +33,8 @@ use ce_parser_sdk::ParserRegistry;
 pub use error::{IndexError, IndexResult};
 pub use graph::{EdgeIdx, GraphEdge, NodeIdx, WorkGraph};
 pub use options::{
-    IndexOptions, IndexStats, PassTelemetry, ProgressSink, ScanProfile, format_thousands,
+    DiagnosticsLevel, IndexOptions, IndexStats, PassSubTiming, PassTelemetry, PhaseTimings,
+    ProgressSink, ScanDiagnostics, ScanProfile, ScratchInputCounts, format_thousands,
     is_default_ignored_dir, log_tags,
 };
 pub use ownership::{OwnershipIndex, ResolvedProject};

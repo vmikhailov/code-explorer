@@ -72,7 +72,7 @@ pub fn run_layer2_projects(
             let res = process_one_manifest(options, df, parsers);
             let done = processed_manifests.fetch_add(1, Ordering::Relaxed) + 1;
             if total_manifests > 0 {
-                let frac = (done as f32 / total_manifests as f32) * 0.80;
+                let frac = (done as f32 / total_manifests as f32) * 0.65;
                 let proj_label = if df.rel_dir.is_empty() {
                     df.file_name.as_str()
                 } else {
@@ -135,6 +135,14 @@ pub fn run_layer2_projects(
     // - Multi-binary Go `cmd/<bin>/main.go` layouts (>= 2 cmd binaries)
     // - Standalone `AndroidManifest.xml` without `build.gradle`
     // - JS -> TypeScript upgrade when TypeScript source files exist; Razor UI `App` classification
+    tracker.report_subprogress(
+        ProgressPhase::Layer2,
+        0.70,
+        None,
+        snapshots.len(),
+        snapshots.len(),
+        || "Classifying project languages and roles...".to_owned(),
+    );
     synthesize_structural_projects(discovery, &mut snapshots);
     enrich_manifest_languages_and_roles(discovery, parsers, &mut snapshots);
     promote_manifestless_and_clean_vendor_subdirs(discovery, parsers, &mut snapshots);
@@ -169,6 +177,14 @@ pub fn run_layer2_projects(
         EdgeData::None,
     );
 
+    tracker.report_subprogress(
+        ProgressPhase::Layer2,
+        0.82,
+        None,
+        snapshots.len(),
+        snapshots.len(),
+        || format!("Resolving {} project dependency graphs...", snapshots.len()),
+    );
     let (mut ownership, local_dep_edges) = resolve_projects_into_graph(
         &snapshots,
         graph,

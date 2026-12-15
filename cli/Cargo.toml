@@ -53,7 +53,7 @@ license = "MIT"
 
 [workspace.dependencies]
 cypher-sql = { path = "crates/core/cypher-sql" }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 ignore = "0.4"
 mimalloc = { version = "0.1", default-features = false }
 rayon = "1.10"

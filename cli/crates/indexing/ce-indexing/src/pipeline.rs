@@ -38,6 +38,7 @@ pub fn execute_pipeline(
 ) -> IndexResult<IndexStats> {
     let started = Instant::now();
     let mut stats = IndexStats::default();
+    let mut phases = crate::options::PhaseTimings::default();
 
     let tracker = ProgressTracker::new(
         options.max_layer,
@@ -58,12 +59,14 @@ pub fn execute_pipeline(
         resolve_effective_scan_scope(options, prev_registry.as_ref(), parsers);
 
     // Phase 0: Single ignore-aware workspace walk + fast metadata diff.
+    let discovery_t = Instant::now();
     let discovery = discover_workspace_with_progress(
         &effective_opts,
         parsers,
         prev_registry.as_ref(),
         Some(&tracker),
     )?;
+    phases.discovery_ms = discovery_t.elapsed().as_millis() as u64;
     stats.files_discovered = discovery.files.len();
 
     // Zero-change fast path: return immediately without rewriting `graph.db`.
@@ -73,6 +76,12 @@ pub fn execute_pipeline(
     {
         stats.was_noop_fast_path = true;
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
+        if effective_opts.diagnostics.is_enabled() {
+            stats.diagnostics = Some(crate::options::ScanDiagnostics {
+                phases,
+                l5_inputs: None,
+            });
+        }
         tracker.complete("Workspace unchanged — skipped rebuild.", 0);
         return Ok(stats);
     }
@@ -126,12 +135,13 @@ pub fn execute_pipeline(
         "Building physical directory topology...",
     );
     let l1_t = Instant::now();
-    let l1 = layer1::build_layer1_topology(&effective_opts, &discovery, &mut graph);
+    let l1 = layer1::build_layer1_topology(&effective_opts, &discovery, &mut graph, &tracker);
+    phases.layer1_ms = l1_t.elapsed().as_millis() as u64;
     tracker.end_phase(
         ProgressPhase::Layer1,
         format!(
             "Physical topology complete in {}ms ({} files, {} folders).",
-            l1_t.elapsed().as_millis(),
+            phases.layer1_ms,
             discovery.files.len(),
             discovery.folders.len(),
         ),
@@ -156,21 +166,12 @@ pub fn execute_pipeline(
             &mut stats,
             &tracker,
         );
-        tracker.end_phase(
-            ProgressPhase::Layer2,
-            format!(
-                "Project detection complete in {}ms ({} projects).",
-                l2_t.elapsed().as_millis(),
-                l2.ownership.projects().len(),
-            ),
-            l2.ownership.projects().len(),
-            l2.ownership.projects().len(),
-        );
         all_registry_entries.extend(l2.manifest_registry_entries);
         scratch.unresolved_refs.extend(l2.manifest_unresolved_refs);
 
         // Emit canonical Layer 2 `Project -[:CONTAINS]-> File` edges for every owned file.
-        for df in &discovery.files {
+        let total_l2_files = discovery.files.len();
+        for (i, df) in discovery.files.iter().enumerate() {
             if let Some(fidx) = graph.get_file(&df.rel_path)
                 && graph.is_alive(fidx)
                 && let Some((_, proj)) = l2.ownership.owner_of(&df.rel_path)
@@ -183,7 +184,30 @@ pub fn execute_pipeline(
                     ce_ontology::EdgeData::None,
                 );
             }
+            if total_l2_files > 0 && ((i + 1) & 0x3FF) == 0 {
+                let done = i + 1;
+                let frac = 0.92 + (done as f32 / total_l2_files as f32) * 0.08;
+                tracker.report_subprogress(
+                    ProgressPhase::Layer2,
+                    frac,
+                    None,
+                    done,
+                    total_l2_files,
+                    || format!("Linking files to projects ({done}/{total_l2_files})..."),
+                );
+            }
         }
+        phases.layer2_ms = l2_t.elapsed().as_millis() as u64;
+        tracker.end_phase(
+            ProgressPhase::Layer2,
+            format!(
+                "Project detection complete in {}ms ({} projects).",
+                phases.layer2_ms,
+                l2.ownership.projects().len(),
+            ),
+            l2.ownership.projects().len(),
+            l2.ownership.projects().len(),
+        );
 
         // Phase 3 (+ Phase 4 when `max_layer >= L4`): Streaming file extraction & snapshot merge.
         if effective_opts.max_layer >= OntologyLayer::L3 {
@@ -206,18 +230,19 @@ pub fn execute_pipeline(
                 &mut stats,
                 &tracker,
             );
+            phases.layer3_4_ms = l3_t.elapsed().as_millis() as u64;
             let l34_end_msg = if !l2.ownership.projects().is_empty() {
                 format!(
                     "Parsed {} projects ({} files) in {}ms.",
                     l2.ownership.projects().len(),
                     stats.files_parsed,
-                    l3_t.elapsed().as_millis(),
+                    phases.layer3_4_ms,
                 )
             } else {
                 format!(
                     "Parsed {} files in {}ms.",
                     stats.files_parsed,
-                    l3_t.elapsed().as_millis(),
+                    phases.layer3_4_ms,
                 )
             };
             tracker.end_phase(
@@ -269,11 +294,12 @@ pub fn execute_pipeline(
                 &tracker,
             );
             link_shared_sibling_imported_files(&mut graph);
+            phases.layer5_ms = l5_t.elapsed().as_millis() as u64;
             tracker.end_phase(
                 ProgressPhase::Layer5,
                 format!(
                     "Post-indexing analysis complete in {}ms ({}/{} refs resolved).",
-                    l5_t.elapsed().as_millis(),
+                    phases.layer5_ms,
                     stats.unresolved_refs_resolved,
                     stats.unresolved_refs_total,
                 ),
@@ -334,18 +360,25 @@ pub fn execute_pipeline(
         &mut stats,
         &tracker,
     )?;
+    phases.persist_ms = db_t.elapsed().as_millis() as u64;
     tracker.end_phase(
         ProgressPhase::Persist,
         format!(
             "Bulk-flushed {} nodes and {} relationships in {}ms.",
             stats.nodes_written,
             stats.edges_written,
-            db_t.elapsed().as_millis()
+            phases.persist_ms
         ),
         stats.nodes_written,
         stats.nodes_written,
     );
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
+    if effective_opts.diagnostics.is_enabled() {
+        let diag = stats
+            .diagnostics
+            .get_or_insert_with(crate::options::ScanDiagnostics::default);
+        diag.phases = phases;
+    }
     tracker.complete(
         format!(
             "Indexed {} nodes and {} relationships in {}ms ({:.2}s).",
@@ -549,10 +582,11 @@ fn hydrate_non_subtree_graph(
         .unwrap_or_default();
 
     let empty = BTreeMap::new();
-    let Ok(nres) = store.execute_sql(
-        "SELECT nid, id, kind, coalesce(name, ''), coalesce(path, ''), coalesce(file_path, ''), json(properties) FROM nodes",
-        &empty,
-    ) else {
+    let n_fp = ce_ontology::node_file_path_sql("n");
+    let hydrate_sql = format!(
+        "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) FROM nodes n"
+    );
+    let Ok(nres) = store.execute_sql(&hydrate_sql, &empty) else {
         return links;
     };
 

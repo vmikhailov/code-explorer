@@ -47,6 +47,40 @@ impl ScanProfile {
     }
 }
 
+/// Controls post-scan diagnostic telemetry emitted in [`IndexStats`] and CLI output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticsLevel {
+    /// Standard scan summary only (default).
+    #[default]
+    None,
+    /// Per-phase timings, Layer 5 pass timings/deltas, and SQLite write breakdown.
+    Timings,
+    /// Full profiling: timings plus Layer 5 scratch input counts and intra-pass sub-stage timings.
+    Profile,
+}
+
+impl DiagnosticsLevel {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Timings => "timings",
+            Self::Profile => "profile",
+        }
+    }
+
+    #[inline]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    #[inline]
+    pub const fn is_profile(self) -> bool {
+        matches!(self, Self::Profile)
+    }
+}
+
 /// Default directory names excluded during workspace discovery (owned by `ce-semantics`).
 pub use ce_semantics::typed_bridge::default_vocab::DEFAULT_IGNORE_DIRS;
 
@@ -98,6 +132,8 @@ pub struct IndexOptions {
     pub max_layer: OntologyLayer,
     /// Verbosity / detail level for progress reporting (default: `Summary`).
     pub progress_detail: ProgressDetail,
+    /// Diagnostic instrumentation / telemetry detail level (default: `None`).
+    pub diagnostics: DiagnosticsLevel,
     /// Optional structured real-time progress listener.
     pub progress_events: Option<ProgressEventSink>,
     /// Optional legacy text-line real-time progress listener.
@@ -119,6 +155,7 @@ impl IndexOptions {
             profile: ScanProfile::Full,
             max_layer: OntologyLayer::L5,
             progress_detail: ProgressDetail::Summary,
+            diagnostics: DiagnosticsLevel::None,
             progress_events: None,
             progress: None,
         }
@@ -173,6 +210,12 @@ impl IndexOptions {
     }
 
     #[inline]
+    pub fn with_diagnostics(mut self, diagnostics: DiagnosticsLevel) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    #[inline]
     pub fn is_ignored_dir(&self, dir_name: &str) -> bool {
         DEFAULT_IGNORE_DIRS
             .iter()
@@ -194,8 +237,18 @@ impl fmt::Debug for IndexOptions {
             .field("clear", &self.clear)
             .field("profile", &self.profile)
             .field("max_layer", &self.max_layer)
+            .field("diagnostics", &self.diagnostics)
             .finish()
     }
+}
+
+/// Intra-pass sub-stage timing captured when [`DiagnosticsLevel::Profile`] is enabled.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PassSubTiming {
+    pub stage: &'static str,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Summary telemetry for an executed Layer 5 `GraphPass`.
@@ -208,6 +261,45 @@ pub struct PassTelemetry {
     pub edges_added: usize,
     pub edges_pruned: usize,
     pub refs_resolved: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_timings: Vec<PassSubTiming>,
+}
+
+/// Per-phase wall-clock breakdown for [`IndexStats::diagnostics`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PhaseTimings {
+    pub discovery_ms: u64,
+    pub layer1_ms: u64,
+    pub layer2_ms: u64,
+    pub layer3_4_ms: u64,
+    pub layer5_ms: u64,
+    pub persist_ms: u64,
+}
+
+/// Layer 5 scratch & graph input cardinalities captured under [`DiagnosticsLevel::Profile`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ScratchInputCounts {
+    pub alive_nodes: usize,
+    pub alive_edges: usize,
+    pub unresolved_refs: usize,
+    pub call_slices: usize,
+    pub const_entries: usize,
+    pub const_files: usize,
+    pub var_bindings: usize,
+    pub config_kv_entries: usize,
+    pub config_kv_files: usize,
+    pub fn_params: usize,
+    pub type_hints: usize,
+    pub fn_hints: usize,
+    pub call_site_props: usize,
+}
+
+/// Structured post-scan diagnostics populated when [`IndexOptions::diagnostics`] is enabled.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ScanDiagnostics {
+    pub phases: PhaseTimings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub l5_inputs: Option<ScratchInputCounts>,
 }
 
 /// Aggregate summary returned by [`crate::IndexerV2::scan`].
@@ -229,4 +321,6 @@ pub struct IndexStats {
     pub write_nodes_ms: u64,
     pub write_edges_ms: u64,
     pub write_indices_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<ScanDiagnostics>,
 }

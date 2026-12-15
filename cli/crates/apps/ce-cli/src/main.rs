@@ -418,28 +418,33 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 db.as_deref(),
             ),
         },
-        Command::Scan {
-            path,
-            workspace,
-            output,
-            init,
-            clear,
-            profile,
-            max_layer,
-            watch,
-            format,
-            progress,
-        } => cmd_scan(
-            path.as_deref().or(workspace.as_deref()),
-            output.as_deref(),
-            init,
-            clear,
-            profile,
-            max_layer,
-            watch,
-            format,
-            progress,
-        ),
+        Command::Scan(s_args) => {
+            let cli::ScanArgs {
+                path,
+                workspace,
+                output,
+                init,
+                clear,
+                profile,
+                max_layer,
+                watch,
+                format,
+                progress,
+                diagnostics,
+            } = *s_args;
+            cmd_scan(
+                path.as_deref().or(workspace.as_deref()),
+                output.as_deref(),
+                init,
+                clear,
+                profile,
+                max_layer,
+                watch,
+                format,
+                progress,
+                diagnostics,
+            )
+        }
         Command::Doctor {
             issues,
             gaps,
@@ -1167,6 +1172,7 @@ fn cmd_scan(
     watch: bool,
     format: ScanOutputFormat,
     progress: cli::ProgressDetailArg,
+    diagnostics: cli::DiagnosticsLevelArg,
 ) -> Result<ExitCode, String> {
     let raw_target = match target {
         Some(p) => p.to_path_buf(),
@@ -1270,11 +1276,13 @@ fn cmd_scan(
         cli::ScanProfileArg::Arch => ce_indexing::ScanProfile::Arch,
     };
     let progress_detail: ce_indexing::ProgressDetail = progress.into();
+    let diagnostics_level: ce_indexing::DiagnosticsLevel = diagnostics.into();
     let v2_opts = ce_indexing::IndexOptions::new(&target_dir, &db_path)
         .with_clear(clear)
         .with_profile(v2_profile)
         .with_max_layer(ce_ontology::OntologyLayer::from_u8(max_layer))
         .with_progress_detail(progress_detail)
+        .with_diagnostics(diagnostics_level)
         .with_progress(std::sync::Arc::new(log_line));
     let sdk_registry = platform_wiring::build_sdk_registry();
     let v2_semantics = ce_indexing::SemanticsRegistry::with_all_platforms();
@@ -1307,6 +1315,9 @@ fn cmd_scan(
                     }
                 }
             }
+            if diagnostics_level.is_enabled() {
+                print_scan_diagnostics(&stats, diagnostics_level);
+            }
         }
         ScanOutputFormat::Yaml => print_formatted(&stats, OutputFormat::Yaml)?,
         ScanOutputFormat::Json => print_formatted(&stats, OutputFormat::Json)?,
@@ -1315,6 +1326,72 @@ fn cmd_scan(
         return dx_commands::watch_workspace_loop(&indexer, &v2_opts);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn print_scan_diagnostics(
+    stats: &ce_indexing::IndexStats,
+    level: ce_indexing::DiagnosticsLevel,
+) {
+    let Some(diag) = stats.diagnostics.as_ref() else {
+        return;
+    };
+    let p = &diag.phases;
+    println!("\nDiagnostics ({}):", level.as_str());
+    println!(
+        "  Phases: discovery={}ms  L1={}ms  L2={}ms  L3-4={}ms  L5={}ms  persist={}ms (nodes={}ms, edges={}ms, indices={}ms)",
+        p.discovery_ms,
+        p.layer1_ms,
+        p.layer2_ms,
+        p.layer3_4_ms,
+        p.layer5_ms,
+        p.persist_ms,
+        stats.write_nodes_ms,
+        stats.write_edges_ms,
+        stats.write_indices_ms,
+    );
+    if level.is_profile()
+        && let Some(inp) = diag.l5_inputs.as_ref()
+    {
+        println!(
+            "  L5 inputs: nodes={} edges={} refs={} call_slices={} consts={}({} files) var_bindings={} config_kv={}({} files) fn_params={} type_hints={} fn_hints={} call_props={}",
+            inp.alive_nodes,
+            inp.alive_edges,
+            inp.unresolved_refs,
+            inp.call_slices,
+            inp.const_entries,
+            inp.const_files,
+            inp.var_bindings,
+            inp.config_kv_entries,
+            inp.config_kv_files,
+            inp.fn_params,
+            inp.type_hints,
+            inp.fn_hints,
+            inp.call_site_props,
+        );
+    }
+    if !stats.pass_telemetry.is_empty() {
+        println!("  Layer 5 passes:");
+        for pt in &stats.pass_telemetry {
+            println!(
+                "    {:<22} {:>6}ms | +nodes={:<6} -nodes={:<5} +edges={:<7} refs={}",
+                pt.name,
+                pt.elapsed_ms,
+                pt.nodes_added,
+                pt.nodes_pruned,
+                pt.edges_added,
+                pt.refs_resolved,
+            );
+            if level.is_profile() {
+                for sub in &pt.sub_timings {
+                    if let Some(ref detail) = sub.detail {
+                        println!("      - {:<20} {:>6}ms ({detail})", sub.stage, sub.elapsed_ms);
+                    } else {
+                        println!("      - {:<20} {:>6}ms", sub.stage, sub.elapsed_ms);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn cmd_context(

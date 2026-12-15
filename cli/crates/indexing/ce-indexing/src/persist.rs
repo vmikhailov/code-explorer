@@ -38,13 +38,13 @@ pub fn persist_graph(
     // Law 2: Explicitly drop all ephemeral inter-pass scratch state before persistence.
     drop(scratch);
 
-    tracker.report_step(
+    tracker.report_subprogress(
         ProgressPhase::Persist,
-        0.15,
+        0.02,
         None,
         0,
-        2,
-        "Compacting graph nodes and edges...",
+        0,
+        || "Compacting graph nodes and edges...".to_owned(),
     );
     let compacted = compact_for_persistence(graph, options.profile)?;
     stats.nodes_by_kind.clear();
@@ -55,17 +55,19 @@ pub fn persist_graph(
             .or_insert(0) += 1;
     }
 
-    tracker.report_step(
+    tracker.report_subprogress(
         ProgressPhase::Persist,
-        0.45,
+        0.08,
         None,
-        1,
-        2,
-        format!(
-            "Writing {} nodes and {} edges to SQLite...",
-            compacted.nodes.len(),
-            compacted.edges.len()
-        ),
+        0,
+        compacted.nodes.len(),
+        || {
+            format!(
+                "Writing {} nodes and {} edges to SQLite...",
+                compacted.nodes.len(),
+                compacted.edges.len()
+            )
+        },
     );
 
     let max_layer_str = options.max_layer.as_u8().to_string();
@@ -78,7 +80,20 @@ pub fn persist_graph(
         (META_CONFIG_FINGERPRINT_KEY, config_fingerprint),
     ];
 
-    let write_stats = IndexedGraphWriter::write_atomic(
+    let total_nodes = compacted.nodes.len();
+    let on_db_progress = |writer_frac: f32, msg: &str| {
+        let phase_frac = 0.08 + writer_frac.clamp(0.0, 1.0) * 0.91;
+        tracker.report_subprogress(
+            ProgressPhase::Persist,
+            phase_frac,
+            None,
+            ((writer_frac.clamp(0.0, 1.0)) * total_nodes as f32) as usize,
+            total_nodes,
+            || msg.to_owned(),
+        );
+    };
+
+    let write_stats = IndexedGraphWriter::write_atomic_with_progress(
         &options.output_db,
         &options.workspace_root,
         &compacted.nodes,
@@ -86,6 +101,7 @@ pub fn persist_graph(
         file_registry,
         &extra_meta,
         options.preserve_intents,
+        Some(&on_db_progress),
     )?;
 
     stats.nodes_written = write_stats.nodes_written;

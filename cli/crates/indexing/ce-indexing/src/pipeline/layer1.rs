@@ -8,6 +8,7 @@ use crate::discovery::{parent_rel_dir, DiscoveryResult};
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::IndexOptions;
+use crate::progress::{ProgressPhase, ProgressTracker};
 
 /// Layer 1 root node handles needed by subsequent layers.
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +22,7 @@ pub fn build_layer1_topology(
     options: &IndexOptions,
     discovery: &DiscoveryResult,
     graph: &mut WorkGraph,
+    tracker: &ProgressTracker,
 ) -> Layer1Roots {
     let root_norm = options
         .workspace_root
@@ -58,6 +60,9 @@ pub fn build_layer1_topology(
         EdgeData::None,
     );
 
+    let total_items = discovery.folders.len() + discovery.files.len();
+    let mut processed_items = 0usize;
+
     // Folders are sorted lexicographically so parents precede children.
     for rel_dir in &discovery.folders {
         let name = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
@@ -79,6 +84,22 @@ pub fn build_layer1_topology(
                 .unwrap_or(files_struct)
         };
         graph.add_edge(parent_idx, fidx, RelationshipKind::Contains, EdgeData::None);
+        processed_items += 1;
+        if total_items > 0 && (processed_items & 0x1FF) == 0 {
+            let frac = processed_items as f32 / total_items as f32;
+            tracker.report_subprogress(
+                ProgressPhase::Layer1,
+                frac,
+                None,
+                processed_items,
+                total_items,
+                || {
+                    format!(
+                        "Building physical topology ({processed_items}/{total_items} entries)..."
+                    )
+                },
+            );
+        }
     }
 
     // Materialize root and nested `.git` repositories (`GitSettings`).
@@ -133,6 +154,22 @@ pub fn build_layer1_topology(
                 .unwrap_or(files_struct)
         };
         graph.add_edge(parent_idx, file_idx, RelationshipKind::Contains, EdgeData::None);
+        processed_items += 1;
+        if total_items > 0 && (processed_items & 0x1FF) == 0 {
+            let frac = processed_items as f32 / total_items as f32;
+            tracker.report_subprogress(
+                ProgressPhase::Layer1,
+                frac,
+                None,
+                processed_items,
+                total_items,
+                || {
+                    format!(
+                        "Building physical topology ({processed_items}/{total_items} entries)..."
+                    )
+                },
+            );
+        }
     }
 
     Layer1Roots {

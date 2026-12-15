@@ -315,7 +315,6 @@ pub fn discover_workspace_with_progress(
     let mut entries_seen: usize = 0;
     let mut dirs_seen: usize = 0;
     let mut manifests_seen: usize = 0;
-    let mut active_project_scope = String::new();
     let expected_files: Option<usize> = cache.map(|c| c.files.len()).filter(|&n| n >= 20);
 
     for entry_res in builder.build() {
@@ -344,44 +343,20 @@ pub fn discover_workspace_with_progress(
             && (entries_seen == 1 || (entries_seen & 0x1F) == 0)
         {
             let frac = discovery_progress_fraction(entries_seen, files.len(), expected_files);
-            let scope = if !active_project_scope.is_empty()
-                && (rel_path == active_project_scope
-                    || rel_path
-                        .strip_prefix(active_project_scope.as_str())
-                        .is_some_and(|rest| rest.starts_with('/')))
-            {
-                active_project_scope.as_str()
-            } else {
-                top_level_dir_slice(&rel_path, is_dir)
-            };
-            let current_item = if scope.is_empty() { None } else { Some(scope) };
             t.report_open_ended(
                 ProgressPhase::Discovery,
                 frac,
-                current_item,
+                None,
                 files.len(),
                 || {
                     if manifests_seen > 0 {
-                        if scope.is_empty() {
-                            format!(
-                                "Scanning workspace ({manifests_seen} projects, {} files)...",
-                                files.len()
-                            )
-                        } else {
-                            format!(
-                                "Scanning workspace ({manifests_seen} projects, {} files) — {scope}",
-                                files.len()
-                            )
-                        }
-                    } else if scope.is_empty() {
                         format!(
-                            "Scanning workspace ({} files, {} folders)...",
-                            files.len(),
-                            dirs_seen
+                            "Scanning workspace ({manifests_seen} projects, {} files)...",
+                            files.len()
                         )
                     } else {
                         format!(
-                            "Scanning workspace ({} files, {} folders) — {scope}",
+                            "Scanning workspace ({} files, {} folders)...",
                             files.len(),
                             dirs_seen
                         )
@@ -416,7 +391,6 @@ pub fn discover_workspace_with_progress(
         let is_manifest = parsers.match_manifest_parser(&rel_path).is_some();
         if is_manifest {
             manifests_seen += 1;
-            active_project_scope = parent_rel_dir(&rel_path);
         }
         let matched_parser = parsers.resolve_file_parser(&rel_path, None);
         if !is_manifest
@@ -1020,37 +994,24 @@ fn parent_rel_dir_slice(rel_path: &str) -> &str {
     }
 }
 
-/// Returns the top-level workspace directory name for `rel_path` (e.g. `services` for
-/// `services/orders/src/main.rs`), or `""` for root-level files.
-#[inline]
-fn top_level_dir_slice(rel_path: &str, is_dir: bool) -> &str {
-    match rel_path.split_once('/') {
-        Some((first, _)) => first,
-        None => {
-            if is_dir {
-                rel_path
-            } else {
-                ""
-            }
-        }
-    }
-}
-
-/// Computes a smooth, bounded `[0.0, 0.95]` progress fraction during Phase 0 directory
+/// Computes a smooth, bounded `[0.0, 0.92]` progress fraction during Phase 0 directory
 /// discovery where the final file count is not yet known.
+///
+/// Uses a square-root multi-scale curve when no cached file count exists so progress rises
+/// steadily across 1k → 1M entries instead of jumping early and plateauing on large monorepos.
 #[inline]
 fn discovery_progress_fraction(
     entries_seen: usize,
     files_kept: usize,
     expected_files: Option<usize>,
 ) -> f32 {
-    let e = entries_seen as f32;
-    let asymptotic = e / (e + 2500.0);
+    let r = (entries_seen as f32).sqrt();
+    let sqrt_curve = (r / (r + 180.0)) * 0.92;
     let est = match expected_files {
-        Some(exp) if exp > 0 => ((files_kept as f32) / (exp as f32)).min(0.95).max(asymptotic),
-        _ => asymptotic,
+        Some(exp) if exp > 0 => ((files_kept as f32) / (exp as f32) * 0.92).min(0.92),
+        _ => sqrt_curve,
     };
-    est.clamp(0.0, 0.95)
+    est.clamp(0.0, 0.92)
 }
 
 fn insert_ancestor_folders(set: &mut BTreeSet<String>, rel_dir: &str) {

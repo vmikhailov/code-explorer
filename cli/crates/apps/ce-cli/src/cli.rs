@@ -244,6 +244,26 @@ impl From<ProgressDetailArg> for ce_indexing::ProgressDetail {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiagnosticsLevelArg {
+    /// Standard scan summary only (default)
+    None,
+    /// Per-phase timings, Layer 5 pass timings/deltas, and SQLite write breakdown
+    Timings,
+    /// Full profiling: timings plus Layer 5 scratch input counts and intra-pass sub-stage timings
+    Profile,
+}
+
+impl From<DiagnosticsLevelArg> for ce_indexing::DiagnosticsLevel {
+    fn from(arg: DiagnosticsLevelArg) -> Self {
+        match arg {
+            DiagnosticsLevelArg::None => Self::None,
+            DiagnosticsLevelArg::Timings => Self::Timings,
+            DiagnosticsLevelArg::Profile => Self::Profile,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GateOutputFormat {
     Table,
     Yaml,
@@ -251,6 +271,54 @@ pub enum GateOutputFormat {
     Markdown,
     Sarif,
     Github,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ScanArgs {
+    /// Path to scan and index (defaults to current working directory)
+    pub path: Option<PathBuf>,
+    /// Automatically initialize workspace (.ce) if not found
+    #[arg(long, alias = "auto-init", default_value_t = false, help_heading = "Scan Behavior")]
+    pub init: bool,
+    /// Clear previous database before scanning
+    #[arg(long, alias = "clean", default_value_t = false, help_heading = "Scan Behavior")]
+    pub clear: bool,
+    /// Continuously watch workspace files and incrementally re-index on changes
+    #[arg(long, short = 'w', default_value_t = false, help_heading = "Scan Behavior")]
+    pub watch: bool,
+    /// Storage detail profile: full (SIG-grade AST) or arch (lean architecture graph)
+    #[arg(long, value_enum, default_value_t = ScanProfileArg::Full, help_heading = "Indexing Depth")]
+    pub profile: ScanProfileArg,
+    /// Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity)
+    #[arg(long, default_value_t = 5, help_heading = "Indexing Depth")]
+    pub max_layer: u8,
+    /// Output format for scan summary (text prints human-readable breakdown)
+    #[arg(long, value_enum, default_value_t = ScanOutputFormat::Text, help_heading = "Output & Diagnostics")]
+    pub format: ScanOutputFormat,
+    /// Progress notification detail level (summary by default for console; env: CE_PROGRESS)
+    #[arg(
+        long,
+        value_enum,
+        env = "CE_PROGRESS",
+        default_value_t = ProgressDetailArg::Summary,
+        help_heading = "Output & Diagnostics"
+    )]
+    pub progress: ProgressDetailArg,
+    /// Post-scan diagnostic telemetry level (none, timings, profile; env: CE_DIAGNOSTICS)
+    #[arg(
+        long,
+        value_enum,
+        env = "CE_DIAGNOSTICS",
+        default_value_t = DiagnosticsLevelArg::None,
+        help_heading = "Output & Diagnostics"
+    )]
+    pub diagnostics: DiagnosticsLevelArg,
+    /// Path to workspace root (alias for positional path)
+    #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
+    pub workspace: Option<PathBuf>,
+    /// Explicit output path for graph.db (bypasses .ce lookup when set)
+    #[arg(long, short = 'o', help_heading = "Workspace & Configuration")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -829,37 +897,7 @@ pub enum Command {
 
     /// Scan and index a workspace into local graph.db
     #[command(visible_aliases = ["index", "ingest"], display_order = HelpGroup::Workspace.order(2))]
-    Scan {
-        /// Path to scan and index (defaults to current working directory)
-        path: Option<PathBuf>,
-        /// Automatically initialize workspace (.ce) if not found
-        #[arg(long, alias = "auto-init", default_value_t = false, help_heading = "Scan Behavior")]
-        init: bool,
-        /// Clear previous database before scanning
-        #[arg(long, alias = "clean", default_value_t = false, help_heading = "Scan Behavior")]
-        clear: bool,
-        /// Continuously watch workspace files and incrementally re-index on changes
-        #[arg(long, short = 'w', default_value_t = false, help_heading = "Scan Behavior")]
-        watch: bool,
-        /// Storage detail profile: full (SIG-grade AST) or arch (lean architecture graph)
-        #[arg(long, value_enum, default_value_t = ScanProfileArg::Full, help_heading = "Indexing Depth")]
-        profile: ScanProfileArg,
-        /// Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity)
-        #[arg(long, default_value_t = 5, help_heading = "Indexing Depth")]
-        max_layer: u8,
-        /// Output format for scan summary (text prints human-readable breakdown)
-        #[arg(long, value_enum, default_value_t = ScanOutputFormat::Text, help_heading = "Output Options")]
-        format: ScanOutputFormat,
-        /// Progress notification detail level (summary by default for console)
-        #[arg(long, value_enum, default_value_t = ProgressDetailArg::Summary, help_heading = "Output Options")]
-        progress: ProgressDetailArg,
-        /// Path to workspace root (alias for positional path)
-        #[arg(long, alias = "dir", help_heading = "Workspace & Configuration")]
-        workspace: Option<PathBuf>,
-        /// Explicit output path for graph.db (bypasses .ce lookup when set)
-        #[arg(long, short = 'o', help_heading = "Workspace & Configuration")]
-        output: Option<PathBuf>,
-    },
+    Scan(Box<ScanArgs>),
 
     /// Diagnose index health, parse issues, and unindexed extensions
     #[command(display_order = HelpGroup::Workspace.order(4))]

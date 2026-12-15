@@ -61,19 +61,27 @@ fn parses_all_required_cli_subcommands() {
         "--clear",
         "--output",
         "out.db",
+        "--progress",
+        "standard",
+        "--diagnostics",
+        "profile",
     ])
     .unwrap();
     assert!(matches!(
         sc.command,
-        Some(Command::Scan {
-            init: true,
-            clear: true,
-            ..
-        })
+        Some(Command::Scan(ref a))
+            if a.init
+                && a.clear
+                && a.progress == ProgressDetailArg::Standard
+                && a.diagnostics == DiagnosticsLevelArg::Profile
     ));
 
-    let idx = Cli::try_parse_from(["ce", "index", "--auto-init"]).unwrap();
-    assert!(matches!(idx.command, Some(Command::Scan { init: true, .. })));
+    let idx = Cli::try_parse_from(["ce", "index", "--auto-init", "--diagnostics", "timings"]).unwrap();
+    assert!(matches!(
+        idx.command,
+        Some(Command::Scan(ref a))
+            if a.init && a.diagnostics == DiagnosticsLevelArg::Timings
+    ));
 
     let ctx = Cli::try_parse_from(["ce", "context", "SqliteGraphClient"]).unwrap();
     assert!(matches!(ctx.command, Some(Command::Context { .. })));
@@ -165,7 +173,7 @@ fn parses_all_required_cli_subcommands() {
     assert!(matches!(aliases_domains.command, Some(Command::Clusters { .. })));
 
     let aliases_ingest = Cli::try_parse_from(["ce", "ingest", "."]).unwrap();
-    assert!(matches!(aliases_ingest.command, Some(Command::Scan { .. })));
+    assert!(matches!(aliases_ingest.command, Some(Command::Scan(_))));
 }
 
 #[test]
@@ -329,12 +337,25 @@ fn help_groups_cover_all_visible_subcommands_and_option_headings() {
         .unwrap()
         .render_help()
         .to_string();
-    for heading in ["Scan Behavior:", "Indexing Depth:", "Output Options:", "Workspace & Configuration:"] {
+    for heading in [
+        "Scan Behavior:",
+        "Indexing Depth:",
+        "Output & Diagnostics:",
+        "Workspace & Configuration:",
+    ] {
         assert!(
             scan_help.contains(heading),
             "`ce scan --help` missing heading `{heading}`:\n{scan_help}"
         );
     }
+    assert!(
+        scan_help.contains("--diagnostics") && scan_help.contains("CE_DIAGNOSTICS"),
+        "`ce scan --help` missing --diagnostics / CE_DIAGNOSTICS:\n{scan_help}"
+    );
+    assert!(
+        scan_help.contains("--progress") && scan_help.contains("CE_PROGRESS"),
+        "`ce scan --help` missing --progress / CE_PROGRESS:\n{scan_help}"
+    );
 
     let gate_check_help = cmd
         .find_subcommand_mut("gate")
