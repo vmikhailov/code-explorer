@@ -110,20 +110,20 @@ impl UastValueEnv {
                     | LiteralSyntaxKind::RawString
                     | LiteralSyntaxKind::Char,
                 value,
-            } => Some(unquote_uast_literal(value.as_trimmed(source)).to_owned()),
+            } => Some(unquote_uast_literal(arena.slice_trimmed(*value, source)).to_owned()),
             NodePayload::IdentifierExpression { name, .. } => {
-                let ident = name.as_trimmed(source);
+                let ident = arena.slice_trimmed(*name, source);
                 self.consts.get(ident).cloned()
             }
             NodePayload::MemberAccessExpression { member, .. } => {
-                let m = member.as_trimmed(source);
+                let m = arena.slice_trimmed(*member, source);
                 self.consts.get(m).cloned()
             }
             NodePayload::BinaryExpression {
                 operator,
                 left,
                 right,
-            } if operator.as_trimmed(source) == "+" => {
+            } if arena.slice_trimmed(*operator, source) == "+" => {
                 let l = left.and_then(|n| self.resolve_rec(arena, n, source, depth + 1))?;
                 let r = right.and_then(|n| self.resolve_rec(arena, n, source, depth + 1))?;
                 let mut combined = String::with_capacity(l.len() + r.len());
@@ -143,7 +143,7 @@ impl UastValueEnv {
                             value,
                         } = &pn.payload
                     {
-                        let raw = value.as_str(source);
+                        let raw = arena.slice_str(*value, source);
                         let unq = unquote_uast_literal_slice(raw);
                         if unq == "{{" {
                             out.push('{');
@@ -187,7 +187,7 @@ fn collect_env_nodes(
         | NodePayload::VariableDeclaration {
             name, initializer, ..
         } => {
-            let var_name = name.as_trimmed(source);
+            let var_name = arena.slice_trimmed(*name, source);
             if !var_name.is_empty()
                 && let Some(init_id) = initializer
                 && let Some(val) = env.resolve_string(arena, *init_id, source)
@@ -230,7 +230,7 @@ fn collect_local_body_bindings(
             initializer: Some(init_id),
             ..
         } => {
-            let vname = name.as_trimmed(source);
+            let vname = arena.slice_trimmed(*name, source);
             if !vname.is_empty() {
                 if let Some(init_n) = arena.get(*init_id) {
                     let rhs_raw = init_n.span.slice().as_trimmed(source);
@@ -377,7 +377,7 @@ pub fn collect_call_slices_uast(
                     value: Some(val_id),
                 } = &elem.payload
                 {
-                    let key_str = unquote_uast_literal(key.as_trimmed(source));
+                    let key_str = unquote_uast_literal(arena.slice_trimmed(*key, source));
                     if let Some(prop_nature) = pf
                         .semantic_profile
                         .resolve_object_property_nature(callee, key_str)

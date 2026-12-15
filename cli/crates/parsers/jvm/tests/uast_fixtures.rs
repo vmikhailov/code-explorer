@@ -100,7 +100,8 @@ class InvoiceController extends BaseController {
     assert!(!ga.all_types.is_empty());
     assert!(!ga.all_functions.is_empty());
     assert!(!ga.all_imports.is_empty());
-    assert!(groovy::GroovyParser.matches_path("Jenkinsfile"));
+    assert!(groovy::GroovyParser.matches_path("build.gradle"));
+    assert!(!groovy::GroovyParser.matches_path("Jenkinsfile"));
 
     let sc_src = r#"
 package com.acme.shop

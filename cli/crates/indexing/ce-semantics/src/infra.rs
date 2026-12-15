@@ -33,6 +33,7 @@ impl PlatformSemantics for InfraSemantics {
         registry.register(ProtoSemantics);
         registry.register(GraphqlSemantics);
         registry.register(ThriftSemantics);
+        registry.register(AvroSemantics);
         registry.register(PrismaSemantics);
         registry.register(ShellSemantics);
         registry.register(MakeSemantics);
@@ -47,6 +48,7 @@ impl PlatformSemantics for InfraSemantics {
         registry.register(OpenApiSemantics);
         registry.register(NixSemantics);
         registry.register(RegoSemantics);
+        registry.register(ReverseProxySemantics);
         registry.register(StarlarkSemantics);
     }
 }
@@ -98,6 +100,12 @@ impl_infra_semantics!(
     "thrift",
     &profiles::INFRA_TIER2_PROFILE,
     common_hooks::apply_thrift_uast_semantics
+);
+impl_infra_semantics!(
+    AvroSemantics,
+    "avro",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_avro_uast_semantics
 );
 impl_infra_semantics!(
     PrismaSemantics,
@@ -172,6 +180,12 @@ impl_infra_semantics!(
     "rego",
     &profiles::INFRA_TIER2_PROFILE,
     infra_hooks::apply_rego_uast_semantics
+);
+impl_infra_semantics!(
+    ReverseProxySemantics,
+    "reverse_proxy",
+    &LanguageSemanticProfile::EMPTY,
+    infra_hooks::apply_reverse_proxy_uast_semantics
 );
 impl_infra_semantics!(
     StarlarkSemantics,

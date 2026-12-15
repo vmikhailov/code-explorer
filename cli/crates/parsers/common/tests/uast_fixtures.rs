@@ -1,7 +1,8 @@
 //! Pure in-memory UAST fixture tests for `ce-parser-common` (zero `std::fs`).
 
 use ce_parser_common::{
-    CommonPlatform, FILE_PARSER_IDS, dotenv, graphql, make, prisma, proto, shell, thrift,
+    CommonPlatform, FILE_PARSER_IDS, avro, dotenv, graphql, jupyter, make, prisma, properties,
+    proto, shell, thrift,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::NodePayload;
@@ -17,7 +18,10 @@ fn common_platform_registers_all_file_parser_ids() {
         );
     }
     assert!(FILE_PARSER_IDS.contains(&dotenv::ID));
-    assert_eq!(FILE_PARSER_IDS.len(), 13);
+    assert!(FILE_PARSER_IDS.contains(&properties::ID));
+    assert!(FILE_PARSER_IDS.contains(&avro::ID));
+    assert!(FILE_PARSER_IDS.contains(&jupyter::ID));
+    assert_eq!(FILE_PARSER_IDS.len(), 16);
 }
 
 #[test]

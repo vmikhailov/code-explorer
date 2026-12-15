@@ -2,7 +2,7 @@
 
 use ce_parser_infra::{
     FILE_PARSER_IDS, InfraPlatform, ansible, ci_pipeline, cloudformation, docker, kubernetes, nix,
-    openapi, rego, starlark, terraform,
+    openapi, rego, reverse_proxy, starlark, terraform,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::SyntaxKind;
@@ -17,7 +17,8 @@ fn infra_platform_registers_all_file_parser_ids() {
             "missing parser registration for {id}"
         );
     }
-    assert_eq!(FILE_PARSER_IDS.len(), 10);
+    assert!(FILE_PARSER_IDS.contains(&reverse_proxy::ID));
+    assert_eq!(FILE_PARSER_IDS.len(), 11);
 }
 
 #[test]

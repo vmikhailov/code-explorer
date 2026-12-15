@@ -86,6 +86,10 @@ fn is_k8s_path(rel_path: &str) -> bool {
         || fname.contains("openapi")
         || fname.contains("swagger")
         || fname.contains("asyncapi")
+        || matches!(
+            fname,
+            "envoy.yaml" | "envoy.yml" | "traefik.yml" | "traefik.yaml"
+        )
     {
         return false;
     }
@@ -255,10 +259,115 @@ fn build_k8s_uast(source: &str) -> (UastArena, NodeId) {
             }
         }
 
-        // Standard K8s resource
+        // Standard K8s / Argo resource
         let Some(kind) = doc.get("kind").and_then(Value::as_str) else {
             continue;
         };
+        let api_ver = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
+
+        // Argo Workflows placed inside `k8s/` or `argocd/`: reuse CI DAG extractor so
+        // tasks emit `ci:job` + `ci:needs` (`Pipeline` + `DEPENDS_ON`).
+        if crate::ci_pipeline::is_argo_workflow_doc(doc) {
+            let mut job_nodes = Vec::new();
+            crate::ci_pipeline::emit_argo_workflow_tasks(
+                doc,
+                source,
+                &li,
+                &mut arena,
+                &mut doc_children,
+                &mut job_nodes,
+            );
+            doc_children.extend(job_nodes);
+            continue;
+        }
+
+        // ArgoCD GitOps `Application` / `ApplicationSet`
+        if api_ver.starts_with("argoproj.io/")
+            && matches!(kind, "Application" | "ApplicationSet")
+        {
+            let res_name = yaml_path(doc, &["metadata", "name"])
+                .and_then(Value::as_str)
+                .unwrap_or(kind);
+            let dest_ns = yaml_path(doc, &["spec", "destination", "namespace"])
+                .or_else(|| yaml_path(doc, &["spec", "template", "spec", "destination", "namespace"]))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (mut name_slice, res_span) = li.find_slice(source, res_name, 0);
+            if name_slice.is_empty() {
+                name_slice = arena.intern_str(res_name);
+            }
+            let mut anns = vec![make_tag_ann(
+                &mut arena,
+                res_span,
+                "k8s:argo_app",
+                &[kind, dest_ns],
+            )];
+            let mut sources: Vec<&Value> = Vec::new();
+            for path in [
+                &["spec", "source"][..],
+                &["spec", "template", "spec", "source"][..],
+            ] {
+                if let Some(s) = yaml_path(doc, path) {
+                    sources.push(s);
+                }
+            }
+            for path in [
+                &["spec", "sources"][..],
+                &["spec", "template", "spec", "sources"][..],
+            ] {
+                if let Some(seq) = yaml_path(doc, path).and_then(Value::as_sequence) {
+                    sources.extend(seq.iter());
+                }
+            }
+            for src_val in sources {
+                let repo = src_val.get("repoURL").and_then(Value::as_str).unwrap_or("");
+                let target_path = src_val
+                    .get("path")
+                    .or_else(|| src_val.get("chart"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !repo.is_empty() || !target_path.is_empty() {
+                    anns.push(make_tag_ann(
+                        &mut arena,
+                        res_span,
+                        "k8s:argo_source",
+                        &[repo, target_path],
+                    ));
+                }
+                if !repo.is_empty() {
+                    let (r_slice, r_span) = li.find_slice(source, repo, res_span.start_byte as usize);
+                    if !r_slice.is_empty() {
+                        doc_children.push(arena.alloc(
+                            r_span,
+                            NodePayload::ImportDeclaration {
+                                source: r_slice,
+                                alias: SourceSlice::EMPTY,
+                                modifiers: SyntaxModifiers::NONE,
+                                is_reexport: false,
+                                is_wildcard: false,
+                                specifiers: NodeRange::EMPTY,
+                            },
+                        ));
+                    }
+                }
+            }
+            let annotations = arena.push_children(&anns);
+            let tid = arena.alloc(
+                res_span,
+                NodePayload::TypeDeclaration {
+                    kind: TypeSyntaxKind::Struct,
+                    name: name_slice,
+                    modifiers: SyntaxModifiers::PUBLIC,
+                    annotations,
+                    base_types: NodeRange::EMPTY,
+                    members: NodeRange::EMPTY,
+                },
+            );
+            arena.set_parents(annotations, tid);
+            doc_children.push(tid);
+            continue;
+        }
+
         let res_name = yaml_path(doc, &["metadata", "name"])
             .and_then(Value::as_str)
             .unwrap_or(kind);
@@ -359,4 +468,46 @@ fn build_k8s_uast(source: &str) -> (UastArena, NodeId) {
     arena.set_parents(range, root);
     arena.root = Some(root);
     (arena, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argocd_application_and_workflow_emit_gitops_annotations() {
+        assert!(is_k8s_path("argocd/apps/orders.yaml"));
+        assert!(!is_k8s_path("deploy/envoy.yaml"));
+
+        let app_yaml = r#"
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orders-prod
+spec:
+  source:
+    repoURL: https://github.com/acme/orders-gitops.git
+    path: k8s/overlays/prod
+  destination:
+    namespace: orders
+"#;
+        let (arena, root) = build_k8s_uast(app_yaml);
+        let mut found_app = false;
+        let mut found_src = false;
+        arena.walk_preorder_pruning(root, |id| {
+            if let Some(n) = arena.get(id)
+                && let NodePayload::Annotation { name, .. } = &n.payload
+            {
+                let t = arena.slice_trimmed(*name, app_yaml);
+                if t == "k8s:argo_app" {
+                    found_app = true;
+                } else if t == "k8s:argo_source" {
+                    found_src = true;
+                }
+            }
+            true
+        });
+        assert!(found_app, "expected k8s:argo_app annotation");
+        assert!(found_src, "expected k8s:argo_source annotation");
+    }
 }

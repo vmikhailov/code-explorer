@@ -798,3 +798,127 @@ fn extract_http_method(args: &[&str]) -> Option<String> {
     }
     None
 }
+
+// ---------------------------------------------------------------------------
+// 7. Apache Avro (`avro` — .avsc / .avpr / .avdl)
+// ---------------------------------------------------------------------------
+
+pub fn apply_avro_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let project_name = ctx.project_name.unwrap_or(ctx.file_path);
+    let file_id = ids::file_id(ctx.file_path);
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
+        .parsed
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::TypeDeclaration {
+            name,
+            annotations,
+            members,
+            ..
+        } = &node.payload
+        {
+            let tname = arena.slice_trimmed(*name, src);
+            if tname.is_empty() {
+                return true;
+            }
+            let (sl, el) = node.span.line_range_1based();
+            if let Some(pargs) = ann_args(arena, *annotations, src, "avro:protocol").first() {
+                let ns = pargs.first().copied().unwrap_or("");
+                let proto_qual = if ns.is_empty() {
+                    tname.to_owned()
+                } else {
+                    format!("{ns}.{tname}")
+                };
+                for &mid in arena.children_of(*members) {
+                    let Some(mn) = arena.get(mid) else { continue };
+                    if let NodePayload::FunctionDeclaration {
+                        name: mname,
+                        annotations: manns,
+                        ..
+                    } = &mn.payload
+                        && has_ann(arena, *manns, src, "avro:message")
+                    {
+                        let msg_name = arena.slice_trimmed(*mname, src);
+                        if msg_name.is_empty() {
+                            continue;
+                        }
+                        let (msl, mel) = mn.span.line_range_1based();
+                        let route = format!("/{proto_qual}/{msg_name}");
+                        let contract_id = format!("contract:{project_name}:AVRO:{route}");
+                        if seen_nodes.insert(contract_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(
+                                    &contract_id,
+                                    NodeKind::ContractDeclaration,
+                                    &route,
+                                )
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_language("avro")
+                                .with_line_range(msl, mel)
+                                .with_prop("protocol", json!("rpc"))
+                                .with_prop("method", json!("RPC"))
+                                .with_prop("route", json!(&route))
+                                .with_prop("spec_format", json!("avro"))
+                                .with_prop("service_name", json!(&proto_qual))
+                                .with_prop("operation_id", json!(msg_name)),
+                            );
+                        }
+                        add_edge_once(
+                            &mut out.parsed,
+                            &mut seen_edges,
+                            &file_id,
+                            &contract_id,
+                            RelationshipKind::Declares,
+                        );
+                    }
+                }
+            } else if let Some(rargs) = ann_args(arena, *annotations, src, "avro:record").first() {
+                let ns = rargs.first().copied().unwrap_or("");
+                let fq = if ns.is_empty() {
+                    tname.to_owned()
+                } else {
+                    format!("{ns}.{tname}")
+                };
+                let route = format!("/avro/{fq}");
+                let contract_id = format!("contract:{project_name}:AVRO:{route}");
+                if seen_nodes.insert(contract_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&contract_id, NodeKind::ContractDeclaration, &fq)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("avro")
+                            .with_line_range(sl, el)
+                            .with_prop("protocol", json!("message"))
+                            .with_prop("method", json!("MSG"))
+                            .with_prop("route", json!(&route))
+                            .with_prop("spec_format", json!("avro"))
+                            .with_prop("operation_id", json!(&fq)),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &file_id,
+                    &contract_id,
+                    RelationshipKind::Declares,
+                );
+            }
+        }
+        true
+    });
+}

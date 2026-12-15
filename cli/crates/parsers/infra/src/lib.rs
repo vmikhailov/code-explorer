@@ -15,6 +15,7 @@ pub mod kubernetes;
 pub mod nix;
 pub mod openapi;
 pub mod rego;
+pub mod reverse_proxy;
 pub mod starlark;
 pub mod terraform;
 pub(crate) mod uast_util;
@@ -32,6 +33,7 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     openapi::ID,
     nix::ID,
     rego::ID,
+    reverse_proxy::ID,
     starlark::ID,
 ];
 
@@ -56,6 +58,7 @@ impl PlatformPlugin for InfraPlatform {
         registry.register_shared_file_parser(openapi::OpenApiParser);
         registry.register_shared_file_parser(nix::NixParser);
         registry.register_shared_file_parser(rego::RegoParser);
+        registry.register_shared_file_parser(reverse_proxy::ReverseProxyParser);
         registry.register_shared_file_parser(starlark::StarlarkParser);
     }
 }

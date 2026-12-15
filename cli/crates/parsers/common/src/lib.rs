@@ -5,12 +5,15 @@
 //! `thrift::ID`, `prisma::ID`, `shell::ID`, `make::ID`) reused across all platform crates
 //! without duplication. Zero dependency on `ce-ontology` or `ce-semantics`.
 
+pub mod avro;
 pub mod dotenv;
 pub mod graphql;
 pub mod json;
+pub mod jupyter;
 pub mod make;
 pub mod markdown;
 pub mod prisma;
+pub mod properties;
 pub mod proto;
 pub mod shell;
 pub mod sql;
@@ -81,6 +84,7 @@ pub(crate) fn is_app_config_file(ctx: &ExtractionContext<'_>) -> bool {
 /// Canonical list of all shared file parser IDs owned by `ce-parser-common`.
 pub const FILE_PARSER_IDS: &[ParserId] = &[
     dotenv::ID,
+    properties::ID,
     json::ID,
     xml::ID,
     yaml::ID,
@@ -90,7 +94,9 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     proto::ID,
     graphql::ID,
     thrift::ID,
+    avro::ID,
     prisma::ID,
+    jupyter::ID,
     shell::ID,
     make::ID,
 ];
@@ -106,6 +112,7 @@ impl PlatformPlugin for CommonPlatform {
 
     fn register(&self, registry: &mut ParserRegistry) {
         registry.register_shared_file_parser(dotenv::DotEnvParser);
+        registry.register_shared_file_parser(properties::PropertiesParser);
         registry.register_shared_file_parser(json::JsonParser);
         registry.register_shared_file_parser(xml::XmlParser);
         registry.register_shared_file_parser(yaml::YamlParser);
@@ -115,7 +122,9 @@ impl PlatformPlugin for CommonPlatform {
         registry.register_shared_file_parser(proto::ProtoParser);
         registry.register_shared_file_parser(graphql::GraphqlParser);
         registry.register_shared_file_parser(thrift::ThriftParser);
+        registry.register_shared_file_parser(avro::AvroParser);
         registry.register_shared_file_parser(prisma::PrismaParser);
+        registry.register_shared_file_parser(jupyter::JupyterParser);
         registry.register_shared_file_parser(shell::ShellParser);
         registry.register_shared_file_parser(make::MakeParser);
     }

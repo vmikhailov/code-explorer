@@ -24,8 +24,12 @@ pub fn apply_jvm_config_uast(
         .unwrap_or(file_path)
         .to_ascii_lowercase();
 
-    if (fname.starts_with("application") || fname.starts_with("bootstrap"))
-        && (fname.ends_with(".yml") || fname.ends_with(".yaml") || fname.ends_with(".json"))
+    if ((fname.starts_with("application") || fname.starts_with("bootstrap"))
+        && (fname.ends_with(".yml") || fname.ends_with(".yaml") || fname.ends_with(".json")))
+        || fname.ends_with(".properties")
+        || fname.ends_with(".ini")
+        || fname.ends_with(".cfg")
+        || fname.ends_with(".conf")
     {
         extract_spring_yaml_uast(arena, root, source, file_path, &file_id, pf);
         return;
@@ -172,20 +176,32 @@ fn inspect_config_value(
 }
 
 fn infer_jvm_db_engine(low: &str) -> Option<&'static str> {
-    if low.starts_with("jdbc:postgresql:") || low.starts_with("r2dbc:postgresql:") {
+    if low.starts_with("jdbc:postgresql:")
+        || low.starts_with("r2dbc:postgresql:")
+        || low.starts_with("postgres://")
+        || low.starts_with("postgresql://")
+        || low.starts_with("postgresql+")
+    {
         Some("postgresql")
     } else if low.starts_with("jdbc:mysql:")
         || low.starts_with("jdbc:mariadb:")
         || low.starts_with("r2dbc:mysql:")
+        || low.starts_with("mysql://")
+        || low.starts_with("mysql+")
+        || low.starts_with("mariadb://")
     {
         Some("mysql")
     } else if low.starts_with("jdbc:h2:") {
         Some("h2")
     } else if low.starts_with("jdbc:oracle:") {
         Some("oracle")
-    } else if low.starts_with("jdbc:sqlserver:") {
+    } else if low.starts_with("jdbc:sqlserver:")
+        || low.starts_with("mssql://")
+        || low.starts_with("mssql+")
+        || low.starts_with("sqlserver://")
+    {
         Some("sqlserver")
-    } else if low.starts_with("jdbc:sqlite:") {
+    } else if low.starts_with("jdbc:sqlite:") || low.starts_with("sqlite://") {
         Some("sqlite")
     } else if low.starts_with("mongodb://") || low.starts_with("mongodb+srv://") {
         Some("mongodb")

@@ -67,6 +67,7 @@ static ALL_PLATFORM_ADAPTERS: LazyLock<Vec<Arc<dyn LanguageSemantics>>> = LazyLo
         ParserId("yaml"),
         ParserId("toml"),
         ParserId("dotenv"),
+        ParserId("properties"),
     ] {
         adapters.push(Arc::new(ConfigFileSemantics(cfg_id)));
     }

@@ -269,6 +269,40 @@ pub fn apply_kubernetes_uast_semantics<'a>(
                         ));
                     }
                 }
+            } else if let Some(args) = ann_args(arena, *annotations, src, "k8s:argo_app").first() {
+                let kind = args.first().copied().unwrap_or("Application");
+                let dest_ns = args.get(1).copied().unwrap_or("");
+                let pid = ids::symbol_id(ctx.file_path, NodeKind::Pipeline, &format!("{kind}:{rname}"));
+                if seen_nodes.insert(pid.clone()) {
+                    let mut n = ExtractedNode::new(&pid, NodeKind::Pipeline, rname)
+                        .with_file_path(ctx.file_path)
+                        .with_language("kubernetes")
+                        .with_prop("provider", "argocd")
+                        .with_prop("k8s_kind", kind);
+                    if !dest_ns.is_empty() {
+                        n = n.with_prop("trigger", dest_ns);
+                    }
+                    out.parsed.add_node(n);
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &file_id,
+                    &pid,
+                    RelationshipKind::Contains,
+                );
+                for sargs in ann_args(arena, *annotations, src, "k8s:argo_source") {
+                    let repo = sargs.first().copied().unwrap_or("");
+                    let path = sargs.get(1).copied().unwrap_or("");
+                    let target = if !path.is_empty() { path } else { repo };
+                    if !target.is_empty() {
+                        out.parsed.add_unresolved(UnresolvedRef::new(
+                            &pid,
+                            target,
+                            RelationshipKind::Deploys,
+                        ));
+                    }
+                }
             } else if let Some(args) = ann_args(arena, *annotations, src, "k8s:resource").first() {
                 let kind = args.first().copied().unwrap_or("Resource");
                 let ns = args.get(1).copied().unwrap_or("");
@@ -333,6 +367,9 @@ pub fn apply_kubernetes_uast_semantics<'a>(
         }
         true
     });
+
+    // Also collect any Argo Workflows `ci:job` tasks embedded in K8s/Argo directories.
+    collect_ci_jobs_into_parsed(arena, root, ctx, out, &mut seen_nodes, &mut seen_edges);
 }
 
 // ---------------------------------------------------------------------------
@@ -631,8 +668,6 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
     ctx: &SemanticFileContext<'a>,
     out: &mut UastExtractOutput<'a>,
 ) {
-    let src = ctx.source;
-    let file_id = ctx.file_id();
     let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
     let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
         .parsed
@@ -640,7 +675,19 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
         .iter()
         .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
         .collect();
+    collect_ci_jobs_into_parsed(arena, root, ctx, out, &mut seen_nodes, &mut seen_edges);
+}
 
+fn collect_ci_jobs_into_parsed<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
     let mut job_ids: FxHashMap<String, String> = FxHashMap::default();
     let mut pending_needs: Vec<(String, String)> = Vec::new();
 
@@ -663,6 +710,10 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
                 "azure_pipelines_job" => "azure_pipelines",
                 "circleci_job" => "circleci",
                 "cloud_build_step" => "google_cloud_build",
+                "jenkins_stage" => "jenkins",
+                "bitbucket_step" => "bitbucket_pipelines",
+                "github_action_step" => "github_actions",
+                "argo_workflow_task" => "argo_workflows",
                 _ => "github_actions",
             };
             let runs_on = jargs.get(1).copied().unwrap_or("");
@@ -680,7 +731,7 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
             }
             add_edge_once(
                 &mut out.parsed,
-                &mut seen_edges,
+                seen_edges,
                 &file_id,
                 &jid,
                 RelationshipKind::Contains,
@@ -708,7 +759,7 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
         if let Some(to_id) = job_ids.get(&need) {
             add_edge_once(
                 &mut out.parsed,
-                &mut seen_edges,
+                seen_edges,
                 &from_id,
                 to_id,
                 RelationshipKind::DependsOn,
@@ -1165,6 +1216,310 @@ pub(crate) fn collect_kv_map<'a>(
 }
 
 // ---------------------------------------------------------------------------
+// 9b. Reverse Proxy / Gateway (`reverse_proxy` — Nginx, HAProxy, Envoy, Traefik)
+// ---------------------------------------------------------------------------
+
+pub fn apply_reverse_proxy_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
+        .parsed
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    // Pass 1: collect named upstream/backend/cluster definitions within this file.
+    let mut upstreams: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::TypeDeclaration {
+            name, annotations, ..
+        } = &node.payload
+            && has_ann(arena, *annotations, src, "proxy:upstream")
+        {
+            let uname = arena.slice_trimmed(*name, src);
+            if !uname.is_empty() {
+                let servers: Vec<String> = ann_args(arena, *annotations, src, "proxy:server")
+                    .into_iter()
+                    .filter_map(|args| args.first().copied())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                upstreams.insert(uname.to_ascii_lowercase(), (uname.to_owned(), servers));
+            }
+        }
+        true
+    });
+
+    // Pass 2: emit Ingress nodes for proxy routes (or server/listener fallback) + upstream links.
+    let mut route_seq = 0usize;
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        let NodePayload::TypeDeclaration {
+            name,
+            annotations,
+            members,
+            ..
+        } = &node.payload
+        else {
+            return true;
+        };
+        let Some(ing_args) = ann_args(arena, *annotations, src, "proxy:ingress").into_iter().next()
+        else {
+            return true;
+        };
+        let proxy_kind = ing_args.first().copied().unwrap_or("nginx");
+        let ing_host = ing_args.get(1).copied().unwrap_or("");
+        let ing_name = arena.slice_trimmed(*name, src);
+        let (ing_line, _) = node.span.line_range_1based();
+
+        let mut emitted_route = false;
+        for &mid in arena.children_of(*members) {
+            let Some(mnode) = arena.get(mid) else {
+                continue;
+            };
+            let NodePayload::FunctionDeclaration {
+                annotations: manns, ..
+            } = &mnode.payload
+            else {
+                continue;
+            };
+            let Some(rargs) = ann_args(arena, *manns, src, "proxy:route").into_iter().next() else {
+                continue;
+            };
+            emitted_route = true;
+            route_seq += 1;
+
+            let r_kind = rargs.first().copied().unwrap_or(proxy_kind);
+            let raw_path = rargs.get(1).copied().unwrap_or("/");
+            let target = rargs.get(2).copied().unwrap_or("");
+            let proto_raw = rargs.get(3).copied().unwrap_or("http");
+            let route_host = ann_args(arena, *manns, src, "proxy:host")
+                .into_iter()
+                .next()
+                .and_then(|v| v.first().copied())
+                .filter(|h| !h.is_empty())
+                .unwrap_or(ing_host);
+            let (r_line, _) = mnode.span.line_range_1based();
+
+            let norm_route = if raw_path.starts_with('/') {
+                normalize_http_route("", raw_path)
+            } else if raw_path.is_empty() {
+                "/".to_owned()
+            } else {
+                raw_path.to_owned()
+            };
+            let (protocol, verb) = match proto_raw {
+                "grpc" => ("GRPC", "GRPC"),
+                "ws" => ("WEBSOCKET", "WS"),
+                _ => ("REST", "ANY"),
+            };
+            let display_name = if !route_host.is_empty() && route_host != "_" && route_host != "*" {
+                format!("{route_host}{norm_route}")
+            } else {
+                norm_route.clone()
+            };
+            let ing_id = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Ingress,
+                &format!("{r_kind}:{route_seq}:{display_name}"),
+            );
+            if seen_nodes.insert(ing_id.clone()) {
+                let mut n = ExtractedNode::new(&ing_id, NodeKind::Ingress, &display_name)
+                    .with_file_path(ctx.file_path)
+                    .with_language("reverse_proxy")
+                    .with_prop("framework", r_kind)
+                    .with_prop("protocol", protocol)
+                    .with_prop("http_method", verb)
+                    .with_prop("route", norm_route.as_str())
+                    .with_prop("start_line", r_line);
+                if !target.is_empty() {
+                    n = n.with_prop("summary", format!("-> {target}"));
+                }
+                out.parsed.add_node(n);
+            }
+            add_edge_once(
+                &mut out.parsed,
+                &mut seen_edges,
+                &file_id,
+                &ing_id,
+                RelationshipKind::Contains,
+            );
+            emit_proxy_target_links(
+                target,
+                proto_raw,
+                protocol,
+                r_line,
+                &ing_id,
+                ctx.file_path,
+                &upstreams,
+                &mut out.parsed,
+                &mut seen_nodes,
+                &mut seen_edges,
+            );
+        }
+
+        if !emitted_route {
+            route_seq += 1;
+            let display = if !ing_host.is_empty() && ing_host != "_" && ing_host != "*" {
+                ing_host
+            } else if !ing_name.is_empty() {
+                ing_name
+            } else {
+                proxy_kind
+            };
+            let ing_id = ids::symbol_id(
+                ctx.file_path,
+                NodeKind::Ingress,
+                &format!("{proxy_kind}:{route_seq}:{display}"),
+            );
+            if seen_nodes.insert(ing_id.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&ing_id, NodeKind::Ingress, display)
+                        .with_file_path(ctx.file_path)
+                        .with_language("reverse_proxy")
+                        .with_prop("framework", proxy_kind)
+                        .with_prop("protocol", "REST")
+                        .with_prop("http_method", "ANY")
+                        .with_prop("route", "/")
+                        .with_prop("start_line", ing_line),
+                );
+            }
+            add_edge_once(
+                &mut out.parsed,
+                &mut seen_edges,
+                &file_id,
+                &ing_id,
+                RelationshipKind::Contains,
+            );
+            for sargs in ann_args(arena, *annotations, src, "proxy:server") {
+                if let Some(&srv) = sargs.first() {
+                    emit_proxy_target_links(
+                        srv,
+                        "http",
+                        "REST",
+                        ing_line,
+                        &ing_id,
+                        ctx.file_path,
+                        &upstreams,
+                        &mut out.parsed,
+                        &mut seen_nodes,
+                        &mut seen_edges,
+                    );
+                }
+            }
+        }
+        false
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_proxy_target_links(
+    raw_target: &str,
+    proto_raw: &str,
+    protocol: &str,
+    line: u32,
+    ing_id: &str,
+    file_path: &str,
+    upstreams: &FxHashMap<String, (String, Vec<String>)>,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty() || trimmed.starts_with('$') {
+        return;
+    }
+    let (scheme, host_only) = split_proxy_target(trimmed, proto_raw);
+    if host_only.is_empty() || host_only.starts_with('$') {
+        return;
+    }
+
+    let lookup_key = host_only.to_ascii_lowercase();
+    if let Some((canonical_upstream, servers)) = upstreams.get(&lookup_key) {
+        pf.add_unresolved(
+            UnresolvedRef::new(ing_id, canonical_upstream.as_str(), RelationshipKind::Exposes)
+                .with_line(line),
+        );
+        for srv in servers {
+            let (s_scheme, s_host) = split_proxy_target(srv, scheme);
+            if s_host.is_empty() || s_host.starts_with('$') {
+                continue;
+            }
+            add_proxy_external_service(
+                ing_id, file_path, srv, s_scheme, s_host, protocol, line, pf, seen_nodes, seen_edges,
+            );
+        }
+    } else {
+        add_proxy_external_service(
+            ing_id, file_path, trimmed, scheme, host_only, protocol, line, pf, seen_nodes,
+            seen_edges,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_proxy_external_service(
+    ing_id: &str,
+    file_path: &str,
+    raw_target: &str,
+    scheme: &str,
+    host_only: &str,
+    protocol: &str,
+    line: u32,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let ext_id = ids::external_service_id(scheme, host_only);
+    if seen_nodes.insert(ext_id.clone()) {
+        pf.add_node(
+            ExtractedNode::new(&ext_id, NodeKind::ExternalService, host_only)
+                .with_file_path(file_path)
+                .with_language("reverse_proxy")
+                .with_prop("protocol", protocol)
+                .with_prop("target", raw_target)
+                .with_prop("service_name", host_only)
+                .with_prop("start_line", line),
+        );
+    }
+    add_edge_once(pf, seen_edges, ing_id, &ext_id, RelationshipKind::ServiceCall);
+    pf.add_unresolved(
+        UnresolvedRef::new(ing_id, host_only, RelationshipKind::Exposes).with_line(line),
+    );
+}
+
+fn split_proxy_target<'a>(raw: &'a str, default_scheme: &'a str) -> (&'a str, &'a str) {
+    let (scheme, rest) = if let Some((s, r)) = raw.split_once("://") {
+        (s, r)
+    } else {
+        (default_scheme, raw)
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|end| &host_port[..=end])
+            .unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    (scheme, host.trim())
+}
+
+// ---------------------------------------------------------------------------
 // 10. Content-detected Infra / Contract YAML & JSON (`apply_infra_config_uast`)
 // ---------------------------------------------------------------------------
 
@@ -1588,6 +1943,8 @@ fn extract_k8s_from_uast_object(
     let node_kind = match k8s_kind {
         "Ingress" | "HTTPRoute" | "VirtualService" => NodeKind::Ingress,
         "CronJob" | "Job" => NodeKind::Job,
+        "Workflow" | "CronWorkflow" | "WorkflowTemplate" | "ClusterWorkflowTemplate"
+        | "Application" | "ApplicationSet" => NodeKind::Pipeline,
         _ => NodeKind::CloudResource,
     };
     let res_id = ids::symbol_id(file_path, node_kind, &format!("{k8s_kind}:{rname}"));
@@ -1596,6 +1953,14 @@ fn extract_k8s_from_uast_object(
             .with_file_path(file_path)
             .with_language("kubernetes")
             .with_prop("k8s_kind", k8s_kind);
+        if matches!(k8s_kind, "Application" | "ApplicationSet") {
+            n = n.with_prop("provider", "argocd");
+        } else if matches!(
+            k8s_kind,
+            "Workflow" | "CronWorkflow" | "WorkflowTemplate" | "ClusterWorkflowTemplate"
+        ) {
+            n = n.with_prop("provider", "argo_workflows");
+        }
         if !ns.is_empty() {
             n = n.with_prop("namespace", ns);
         }

@@ -595,6 +595,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_yaml",
+ "toml",
  "tree-sitter",
  "tree-sitter-nix",
  "tree-sitter-starlark",

@@ -45,7 +45,7 @@ pub struct UastExtractOutput<'a> {
 /// Extracts all Layer 3 syntactic nodes, edges, unresolved references, parameter/call-slice
 /// signals, and Layer 4 `FileSemantics` from a file-level [`UastArena`] in a single pass.
 pub fn extract_from_uast<'a, S: LanguageSemantics + ?Sized>(
-    arena: &UastArena,
+    arena: &'a UastArena,
     root: NodeId,
     ctx: &SemanticFileContext<'a>,
     semantics: &S,
@@ -104,7 +104,7 @@ pub fn extract_from_uast<'a, S: LanguageSemantics + ?Sized>(
 }
 
 struct UniversalUastExtractor<'a, 'b, S: LanguageSemantics + ?Sized> {
-    arena: &'b UastArena,
+    arena: &'a UastArena,
     ctx: &'b SemanticFileContext<'a>,
     semantics_spec: &'b S,
     lang: &'static str,
@@ -216,7 +216,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 children,
                 ..
             } => {
-                let ns = name.as_trimmed(src);
+                let ns = self.arena.slice_trimmed(*name, src);
                 let is_test_ns = ns == "tests"
                     || self.arena.children_of(*children).iter().any(|&cid| {
                         self.arena.get(cid).is_some_and(|cn| {
@@ -225,7 +225,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                                 arguments,
                             } = &cn.payload
                             {
-                                aname.as_trimmed(src) == "cfg"
+                                self.arena.slice_trimmed(*aname, src) == "cfg"
                                     && self.arena.children_of(*arguments).iter().any(|&aid| {
                                         self.arena.get(aid).is_some_and(|an| {
                                             an.span.slice().as_trimmed(src).contains("test")
@@ -261,7 +261,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 specifiers,
                 ..
             } => {
-                let target = unquote_uast_literal(source.as_trimmed(src));
+                let target = unquote_uast_literal(self.arena.slice_trimmed(*source, src));
                 if !target.is_empty() {
                     let (line, _) = node.span.start_pos_1based();
                     self.imports.push(target.to_owned());
@@ -287,7 +287,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 self.handle_type_decl(
                     node,
                     *kind,
-                    name.as_trimmed(src),
+                    self.arena.slice_trimmed(*name, src),
                     *modifiers,
                     *annotations,
                     *base_types,
@@ -303,8 +303,8 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 members,
                 ..
             } => {
-                let target = target_type.as_trimmed(src);
-                let tr = trait_type.as_trimmed(src);
+                let target = self.arena.slice_trimmed(*target_type, src);
+                let tr = self.arena.slice_trimmed(*trait_type, src);
                 let (line, _) = node.span.start_pos_1based();
                 let owner_id = self
                     .local_types
@@ -339,8 +339,8 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 self.handle_function_decl(
                     node,
                     *kind,
-                    name.as_trimmed(src),
-                    receiver_type.as_trimmed(src),
+                    self.arena.slice_trimmed(*name, src),
+                    self.arena.slice_trimmed(*receiver_type, src),
                     *modifiers,
                     *annotations,
                     *parameters,
@@ -362,7 +362,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 self.handle_member_decl(
                     node,
                     *kind,
-                    name.as_trimmed(src),
+                    self.arena.slice_trimmed(*name, src),
                     *modifiers,
                     *type_ref,
                     *initializer,
@@ -378,7 +378,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 initializer,
                 ..
             } => {
-                let vname = name.as_trimmed(src);
+                let vname = self.arena.slice_trimmed(*name, src);
                 if !vname.is_empty() {
                     if let Some(tr_id) = type_ref
                         && let Some(ty_name) = self.type_ref_name(*tr_id)
@@ -414,7 +414,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             }
             NodePayload::SqlStatement { raw_sql, .. } => {
                 if !in_test {
-                    let sql = raw_sql.as_trimmed(src);
+                    let sql = self.arena.slice_trimmed(*raw_sql, src);
                     let (line, _) = node.span.start_pos_1based();
                     self.try_emit_sql_query(sql, line, parent_id, enclosing_type);
                 }
@@ -610,7 +610,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             let NodePayload::ParameterDeclaration { name, type_ref, .. } = &pnode.payload else {
                 continue;
             };
-            let pname = name.as_trimmed(src);
+            let pname = self.arena.slice_trimmed(*name, src);
             if pname.is_empty() {
                 continue;
             }
@@ -816,7 +816,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             if let Some(p_node) = self.arena.get(p_id)
                 && let NodePayload::ParameterDeclaration { name, type_ref, .. } = &p_node.payload
             {
-                let pname = name.as_trimmed(src);
+                let pname = self.arena.slice_trimmed(*name, src);
                 let ptype = type_ref.and_then(|tr| self.type_ref_name(tr)).unwrap_or("");
                 let (pline, _) = p_node.span.start_pos_1based();
                 if !pname.is_empty() && !ptype.is_empty() {
@@ -904,7 +904,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                             ..
                         } = &dn.payload
                     {
-                        let n = dname.as_trimmed(self.ctx.source);
+                        let n = self.arena.slice_trimmed(*dname, self.ctx.source);
                         if !n.is_empty() {
                             self.emit_single_member(
                                 node,
@@ -1044,7 +1044,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 initializer,
                 ..
             } => {
-                let vname = name.as_trimmed(src);
+                let vname = self.arena.slice_trimmed(*name, src);
                 if !vname.is_empty() {
                     let declared_ty = type_ref
                         .and_then(|tr| self.type_ref_name(tr))
@@ -1072,7 +1072,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 value,
             } => {
                 if !in_test {
-                    let cleaned = unquote_uast_literal(value.as_trimmed(src));
+                    let cleaned = unquote_uast_literal(self.arena.slice_trimmed(*value, src));
                     let (line, _) = node.span.start_pos_1based();
                     self.try_emit_sql_query(cleaned, line, caller_id, enclosing_type);
                 }
@@ -1086,7 +1086,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             }
             NodePayload::SqlStatement { raw_sql, .. } => {
                 if !in_test {
-                    let sql = raw_sql.as_trimmed(src);
+                    let sql = self.arena.slice_trimmed(*raw_sql, src);
                     let (line, _) = node.span.start_pos_1based();
                     self.try_emit_sql_query(sql, line, caller_id, enclosing_type);
                 }
@@ -1099,8 +1099,8 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 arguments,
                 ..
             } => {
-                let recv_str = receiver.as_trimmed(src);
-                let meth_raw = method.as_trimmed(src);
+                let recv_str = self.arena.slice_trimmed(*receiver, src);
+                let meth_raw = self.arena.slice_trimmed(*method, src);
                 let (line, col) = node.span.start_pos_1based();
                 let call_args = self.extract_uast_call_args(*arguments, env);
 
@@ -1235,7 +1235,18 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             let Some(expr_node) = expr_node else {
                 continue;
             };
-            let raw = arg_node.span.slice().as_trimmed(src);
+            let mut raw = arg_node.span.slice().as_trimmed(src);
+            if raw.is_empty() {
+                raw = match &expr_node.payload {
+                    NodePayload::LiteralExpression { value, .. } => {
+                        self.arena.slice_trimmed(*value, src)
+                    }
+                    NodePayload::IdentifierExpression { name, .. } => {
+                        self.arena.slice_trimmed(*name, src)
+                    }
+                    _ => raw,
+                };
+            }
             let mut string_value: Option<String> = None;
             let mut is_numeric = false;
             match &expr_node.payload {
@@ -1243,8 +1254,9 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     LiteralSyntaxKind::String
                     | LiteralSyntaxKind::RawString
                     | LiteralSyntaxKind::Char => {
-                        string_value =
-                            Some(unquote_uast_literal(value.as_trimmed(src)).to_owned());
+                        string_value = Some(
+                            unquote_uast_literal(self.arena.slice_trimmed(*value, src)).to_owned(),
+                        );
                     }
                     LiteralSyntaxKind::Integer | LiteralSyntaxKind::Float => {
                         is_numeric = true;
@@ -1307,7 +1319,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             };
             let unq = match &lit_node.payload {
                 NodePayload::LiteralExpression { value, .. } => {
-                    unquote_uast_literal(value.as_trimmed(src))
+                    unquote_uast_literal(self.arena.slice_trimmed(*value, src))
                 }
                 _ => unquote_uast_literal(lit_node.span.slice().as_trimmed(src)),
             };
@@ -1389,7 +1401,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 method,
                 ..
             } => {
-                let m = method.as_trimmed(self.ctx.source);
+                let m = self.arena.slice_trimmed(*method, self.ctx.source);
                 (!m.is_empty()).then_some(m)
             }
             NodePayload::SyntaxList { items, .. } => {
@@ -1466,7 +1478,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 continue;
             };
             if let NodePayload::Annotation { name, arguments } = &anode.payload {
-                let aname = name.as_trimmed(src);
+                let aname = self.arena.slice_trimmed(*name, src);
                 if aname.is_empty() {
                     continue;
                 }
@@ -1495,7 +1507,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
         let src = self.ctx.source;
         match &node.payload {
             NodePayload::TypeReference { name, .. } => {
-                let n = name.as_trimmed(src);
+                let n = self.arena.slice_trimmed(*name, src);
                 if n.is_empty() { None } else { Some(n) }
             }
             _ => {

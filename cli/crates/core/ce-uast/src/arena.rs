@@ -548,6 +548,49 @@ impl UastArena {
             prefix_lines,
             target_line_offset,
             pool_base,
+            synthetic_source_base: None,
+        };
+        self.splice_node_rec(child, child_root, &rebase)
+    }
+
+    /// Splices a subtree parsed from a **synthetic** buffer `child_source` that is not a contiguous
+    /// byte slice of the host file (e.g. unescaped code cells inside a `.ipynb` Jupyter notebook).
+    ///
+    /// Copies `child_source` once into `self`'s internal string pool and rewrites every child
+    /// `SourceSlice` into an O(1) pooled slice while anchoring byte spans at `target_byte_offset`
+    /// and shifting 0-based line numbers by `target_line_offset`.
+    pub fn splice_from_synthetic(
+        &mut self,
+        child: &UastArena,
+        child_root: NodeId,
+        child_source: &str,
+        target_byte_offset: usize,
+        target_line_offset: u32,
+    ) -> NodeId {
+        let synthetic_source_base = self.strings.len();
+        self.strings.push_str(child_source);
+        let pool_base = if child.strings.is_empty() {
+            0
+        } else {
+            let base = self.strings.len();
+            self.strings.push_str(&child.strings);
+            base
+        };
+        for &(line, col, ref msg) in &child.syntax_errors {
+            let rebased_line = line.saturating_add(target_line_offset);
+            let entry = (rebased_line, col, msg.clone());
+            if !self.syntax_errors.contains(&entry) {
+                self.syntax_errors.push(entry);
+            }
+        }
+        let rebase = SpliceRebase {
+            prefix_bytes: 0,
+            max_child_bytes: child_source.len(),
+            target_byte_offset,
+            prefix_lines: 0,
+            target_line_offset,
+            pool_base,
+            synthetic_source_base: Some(synthetic_source_base),
         };
         self.splice_node_rec(child, child_root, &rebase)
     }
@@ -1017,6 +1060,7 @@ struct SpliceRebase {
     prefix_lines: u32,
     target_line_offset: u32,
     pool_base: usize,
+    synthetic_source_base: Option<usize>,
 }
 
 impl SpliceRebase {
@@ -1033,6 +1077,9 @@ impl SpliceRebase {
         if st < self.prefix_bytes || en > self.max_child_bytes || st > en {
             return SourceSlice::EMPTY;
         }
+        if let Some(syn_base) = self.synthetic_source_base {
+            return SourceSlice::new_pooled(syn_base + st, s.len as usize);
+        }
         SourceSlice::new(
             st - self.prefix_bytes + self.target_byte_offset,
             en - self.prefix_bytes + self.target_byte_offset,
@@ -1041,14 +1088,20 @@ impl SpliceRebase {
 
     #[inline]
     fn span(&self, sp: TextSpan) -> TextSpan {
-        let sb = (sp.start_byte as usize)
-            .clamp(self.prefix_bytes, self.max_child_bytes)
-            .saturating_sub(self.prefix_bytes)
-            + self.target_byte_offset;
-        let eb = (sp.end_byte as usize)
-            .clamp(self.prefix_bytes, self.max_child_bytes)
-            .saturating_sub(self.prefix_bytes)
-            + self.target_byte_offset;
+        let (sb, eb) = if self.synthetic_source_base.is_some() {
+            (self.target_byte_offset, self.target_byte_offset)
+        } else {
+            (
+                (sp.start_byte as usize)
+                    .clamp(self.prefix_bytes, self.max_child_bytes)
+                    .saturating_sub(self.prefix_bytes)
+                    + self.target_byte_offset,
+                (sp.end_byte as usize)
+                    .clamp(self.prefix_bytes, self.max_child_bytes)
+                    .saturating_sub(self.prefix_bytes)
+                    + self.target_byte_offset,
+            )
+        };
         TextSpan {
             start_byte: sb as u32,
             end_byte: eb as u32,
@@ -1062,6 +1115,78 @@ impl SpliceRebase {
                 .saturating_sub(self.prefix_lines)
                 .saturating_add(self.target_line_offset),
             end_col: sp.end_col,
+        }
+    }
+}
+
+#[cfg(test)]
+mod synthetic_splice_tests {
+    use super::*;
+    use crate::{FunctionSyntaxKind, SyntaxModifiers};
+
+    #[test]
+    fn splice_from_synthetic_pools_source_slices_and_rebases_lines() {
+        let host_src = "{\"cells\": []}";
+        let child_src = "def load_orders():\n    pass\n";
+
+        let mut child = UastArena::with_capacity(4);
+        let name_slice = SourceSlice::new(4, 15); // "load_orders"
+        let fn_span = TextSpan {
+            start_byte: 0,
+            end_byte: 18,
+            start_line: 0,
+            start_col: 0,
+            end_line: 1,
+            end_col: 8,
+        };
+        let child_fn = child.alloc(
+            fn_span,
+            NodePayload::FunctionDeclaration {
+                kind: FunctionSyntaxKind::Function,
+                name: name_slice,
+                receiver_type: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::PUBLIC,
+                annotations: NodeRange::EMPTY,
+                parameters: NodeRange::EMPTY,
+                return_type: None,
+                body: None,
+            },
+        );
+        let pooled_arg = child.intern_str("synthetic_tag");
+        let child_ann = child.alloc(
+            fn_span,
+            NodePayload::LiteralExpression {
+                kind: crate::LiteralSyntaxKind::String,
+                value: pooled_arg,
+            },
+        );
+        let kids = child.push_children(&[child_fn, child_ann]);
+        let child_root = child.alloc(fn_span, NodePayload::Document { children: kids });
+
+        let mut parent = UastArena::with_capacity(8);
+        let spliced_root = parent.splice_from_synthetic(&child, child_root, child_src, 10, 5);
+        let doc = parent.get(spliced_root).expect("spliced doc");
+        let NodePayload::Document { children } = doc.payload else {
+            panic!("expected Document");
+        };
+        let spliced_kids = parent.children_of(children);
+        assert_eq!(spliced_kids.len(), 2);
+
+        let fn_node = parent.get(spliced_kids[0]).expect("fn node");
+        assert_eq!(fn_node.span.start_line, 5);
+        assert_eq!(fn_node.span.end_line, 6);
+        assert_eq!(fn_node.span.start_byte, 10);
+        if let NodePayload::FunctionDeclaration { name, .. } = fn_node.payload {
+            assert_eq!(parent.slice_trimmed(name, host_src), "load_orders");
+        } else {
+            panic!("expected FunctionDeclaration");
+        }
+
+        let lit_node = parent.get(spliced_kids[1]).expect("lit node");
+        if let NodePayload::LiteralExpression { value, .. } = lit_node.payload {
+            assert_eq!(parent.slice_trimmed(value, host_src), "synthetic_tag");
+        } else {
+            panic!("expected LiteralExpression");
         }
     }
 }
