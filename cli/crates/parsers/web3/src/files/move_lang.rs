@@ -47,6 +47,7 @@ fn parse_move(source: &str) -> (UastArena, NodeId) {
     let mut current_module = String::new();
     type ActiveMoveFn = (String, TextSpan, Vec<NodeId>, Vec<NodeId>, i32);
     let mut active_fn: Option<ActiveMoveFn> = None;
+    let mut pending_fn_sig: Option<(String, TextSpan)> = None;
     let mut brace_depth = 0i32;
     let mut byte_off = 0usize;
 
@@ -117,14 +118,42 @@ fn parse_move(source: &str) -> (UastArena, NodeId) {
             continue;
         }
 
+        let full_fn_line: Option<(String, TextSpan)> = if active_fn.is_none() {
+            if let Some((mut buf, mut sig_span)) = pending_fn_sig.take() {
+                buf.push(' ');
+                buf.push_str(code);
+                sig_span.end_byte = span.end_byte;
+                sig_span.end_line = span.end_line;
+                if buf.contains('{') || buf.contains(';') {
+                    Some((buf, sig_span))
+                } else {
+                    pending_fn_sig = Some((buf, sig_span));
+                    brace_depth += delta;
+                    continue;
+                }
+            } else if parse_move_fn(code).is_some() && !code.contains('{') && !code.contains(';') {
+                pending_fn_sig = Some((code.to_owned(), span));
+                brace_depth += delta;
+                continue;
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (fn_sig_text, fn_sig_span) = match full_fn_line {
+            Some((ref s, sp)) => (s.as_str(), sp),
+            None => (code, span),
+        };
+
         if active_fn.is_none()
-            && let Some((fname, is_entry)) = parse_move_fn(code)
+            && let Some((fname, is_entry)) = parse_move_fn(fn_sig_text)
         {
             let mut anns = Vec::new();
             if is_entry {
                 let ms = arena.intern_str(&current_module);
                 let lit = arena.alloc(
-                    span,
+                    fn_sig_span,
                     NodePayload::LiteralExpression {
                         kind: LiteralSyntaxKind::String,
                         value: ms,
@@ -133,7 +162,7 @@ fn parse_move(source: &str) -> (UastArena, NodeId) {
                 let args = arena.push_children(&[lit]);
                 let tag = arena.intern_str("move:entry");
                 let ann = arena.alloc(
-                    span,
+                    fn_sig_span,
                     NodePayload::Annotation {
                         name: tag,
                         arguments: args,
@@ -144,10 +173,17 @@ fn parse_move(source: &str) -> (UastArena, NodeId) {
             }
             let enter_depth = brace_depth;
             brace_depth += delta;
-            if !code.contains('{') || brace_depth <= enter_depth {
-                emit_move_fn(&mut arena, fname, span, anns, Vec::new(), &mut doc_children);
+            if !fn_sig_text.contains('{') || brace_depth <= enter_depth {
+                emit_move_fn(
+                    &mut arena,
+                    fname,
+                    fn_sig_span,
+                    anns,
+                    Vec::new(),
+                    &mut doc_children,
+                );
             } else {
-                active_fn = Some((fname.to_owned(), span, anns, Vec::new(), enter_depth));
+                active_fn = Some((fname.to_owned(), fn_sig_span, anns, Vec::new(), enter_depth));
             }
             continue;
         }

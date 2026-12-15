@@ -55,6 +55,7 @@ impl ProjectParser for VcxprojProjectParser {
 
         let mut proj_name: Option<String> = None;
         let mut config_type: Option<String> = None;
+        let mut explicit_is_test = false;
         let mut proj_refs = Vec::new();
         let mut deps = Vec::new();
         let mut seen_refs = Vec::new();
@@ -75,6 +76,12 @@ impl ProjectParser for VcxprojProjectParser {
                 && let Some(val) = extract_xml_tag_text(line, "ConfigurationType")
             {
                 config_type = Some(val.to_owned());
+            }
+            if !explicit_is_test
+                && let Some(val) = extract_xml_tag_text(line, "IsTestProject")
+                && val.eq_ignore_ascii_case("true")
+            {
+                explicit_is_test = true;
             }
             if line.contains("<ProjectReference")
                 && let Some(inc) = extract_xml_attr(line, "Include")
@@ -137,7 +144,20 @@ impl ProjectParser for VcxprojProjectParser {
         }
 
         let name = proj_name.unwrap_or_else(|| ctx.file_stem().to_owned());
-        let is_test = name.to_ascii_lowercase().contains("test");
+        let has_test_framework = seen_deps.iter().any(|d| {
+            matches!(
+                d.to_ascii_lowercase().as_str(),
+                "gtest"
+                    | "gtest_main"
+                    | "gmock"
+                    | "gmock_main"
+                    | "catch2"
+                    | "doctest"
+                    | "cppunit"
+                    | "boost_unit_test_framework"
+            )
+        });
+        let is_test = explicit_is_test || has_test_framework;
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
         } else if config_type

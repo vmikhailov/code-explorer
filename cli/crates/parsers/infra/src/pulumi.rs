@@ -50,6 +50,10 @@ impl ProjectParser for PulumiProjectParser {
             || (low.starts_with("pulumi.") && (low.ends_with(".yaml") || low.ends_with(".yml")))
     }
 
+    fn manifest_is_also_source(&self, _file_name: &str) -> bool {
+        true
+    }
+
     fn ignore_dirs(&self) -> &'static [&'static str] {
         &[".pulumi"]
     }

@@ -68,6 +68,7 @@ fn parse_solidity(source: &str) -> (UastArena, NodeId) {
     let mut doc_children = Vec::new();
     let mut active_contract: Option<ActiveContract> = None;
     let mut active_fn: Option<ActiveFn> = None;
+    let mut pending_fn_sig: Option<(String, TextSpan)> = None;
     let mut brace_depth = 0i32;
     let mut in_block_comment = false;
     let mut byte_off = 0usize;
@@ -181,20 +182,58 @@ fn parse_solidity(source: &str) -> (UastArena, NodeId) {
                 brace_depth += delta;
                 continue;
             }
-            if let Some((fname, is_external, is_payable)) = parse_sol_fn(code) {
+            // Accumulate multi-line Solidity function headers (e.g. `function transfer(\n  address to\n) external returns (bool) {`)
+            let full_fn_line: Option<(String, TextSpan)> =
+                if let Some((mut buf, mut sig_span)) = pending_fn_sig.take() {
+                    buf.push(' ');
+                    buf.push_str(code);
+                    sig_span.end_byte = span.end_byte;
+                    sig_span.end_line = span.end_line;
+                    if buf.contains('{') || buf.contains(';') {
+                        Some((buf, sig_span))
+                    } else {
+                        pending_fn_sig = Some((buf, sig_span));
+                        brace_depth += delta;
+                        continue;
+                    }
+                } else if (code.starts_with("function ")
+                    || code.starts_with("modifier ")
+                    || code.starts_with("constructor(")
+                    || code.starts_with("constructor "))
+                    && !code.contains('{')
+                    && !code.contains(';')
+                {
+                    pending_fn_sig = Some((code.to_owned(), span));
+                    brace_depth += delta;
+                    continue;
+                } else {
+                    None
+                };
+
+            let (fn_sig_text, fn_sig_span) = match full_fn_line {
+                Some((ref s, sp)) => (s.as_str(), sp),
+                None => (code, span),
+            };
+
+            if let Some((fname, is_external, is_payable)) = parse_sol_fn(fn_sig_text) {
                 let mut anns = Vec::new();
                 if is_external {
-                    anns.push(make_tag_ann(&mut arena, span, "sol:external", &[&c.name]));
+                    anns.push(make_tag_ann(
+                        &mut arena,
+                        fn_sig_span,
+                        "sol:external",
+                        &[&c.name],
+                    ));
                 }
                 if is_payable {
-                    anns.push(make_tag_ann(&mut arena, span, "sol:payable", &[]));
+                    anns.push(make_tag_ann(&mut arena, fn_sig_span, "sol:payable", &[]));
                 }
                 let enter_depth = brace_depth;
                 brace_depth += delta;
-                if !code.contains('{') || brace_depth <= enter_depth {
+                if !fn_sig_text.contains('{') || brace_depth <= enter_depth {
                     let f = ActiveFn {
                         name: fname.to_owned(),
-                        span,
+                        span: fn_sig_span,
                         anns,
                         stmts: Vec::new(),
                         enter_depth,
@@ -203,7 +242,7 @@ fn parse_solidity(source: &str) -> (UastArena, NodeId) {
                 } else {
                     active_fn = Some(ActiveFn {
                         name: fname.to_owned(),
-                        span,
+                        span: fn_sig_span,
                         anns,
                         stmts: Vec::new(),
                         enter_depth,

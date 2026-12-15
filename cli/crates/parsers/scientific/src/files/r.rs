@@ -236,19 +236,28 @@ fn parse_r_script(source: &str) -> (UastArena, NodeId) {
             continue;
         }
 
-        // Function definition: `name <- function(...) {` or `name = function(...)`
-        if active_fn.is_none()
-            && let Some(fn_name) = parse_r_fn_decl(code)
-        {
+        // Function definition: `name <- function(...) {`, `name = function(...)`,
+        // or anonymous Plumber route handler `#* @get /route \n function(...) {`
+        let anon_plumber = active_fn.is_none()
+            && !pending_anns.is_empty()
+            && (code.starts_with("function(") || code.starts_with("function ("));
+        let parsed_fn_name = if active_fn.is_none() {
+            parse_r_fn_decl(code)
+                .map(str::to_owned)
+                .or_else(|| anon_plumber.then(|| format!("plumber_L{}", line0 + 1)))
+        } else {
+            None
+        };
+        if let Some(fn_name) = parsed_fn_name {
             let anns = std::mem::take(&mut pending_anns);
             let delta = brace_delta(code);
             let mut body_calls = Vec::new();
             collect_r_calls(code, span, &mut arena, &mut body_calls);
             if delta <= 0 && !code.contains('{') {
                 // Single-line function
-                emit_r_fn(&mut arena, fn_name, span, anns, body_calls, &mut doc_children);
+                emit_r_fn(&mut arena, &fn_name, span, anns, body_calls, &mut doc_children);
             } else {
-                active_fn = Some((fn_name.to_owned(), span, anns, body_calls, delta));
+                active_fn = Some((fn_name, span, anns, body_calls, delta));
             }
             continue;
         }

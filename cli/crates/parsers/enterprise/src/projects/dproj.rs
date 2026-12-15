@@ -59,6 +59,7 @@ impl ProjectParser for DelphiProjectParser {
         };
 
         let mut entries = Vec::new();
+        let mut has_dunit_ref = false;
         for line in source.lines() {
             let trimmed = line.trim();
             if trimmed.contains("<DCCReference")
@@ -68,6 +69,14 @@ impl ProjectParser for DelphiProjectParser {
                 if let Some(end) = rest.find('"') {
                     let path = rest[..end].replace('\\', "/");
                     if !path.is_empty() {
+                        let fname = path.rsplit('/').next().unwrap_or(&path);
+                        if fname.eq_ignore_ascii_case("DUnitX.TestFramework.pas")
+                            || fname.eq_ignore_ascii_case("TestFramework.pas")
+                            || fname.eq_ignore_ascii_case("GUITestRunner.pas")
+                            || fname.eq_ignore_ascii_case("TextTestRunner.pas")
+                        {
+                            has_dunit_ref = true;
+                        }
                         let ps = arena.intern_str(&path);
                         entries.push(arena.alloc(
                             doc_span,
@@ -93,8 +102,12 @@ impl ProjectParser for DelphiProjectParser {
                 package_name: name_s,
                 ecosystem: eco_s,
                 project_type: ptype_s,
-                role_hint: ProjectRoleHint::Application,
-                is_test: name.to_ascii_lowercase().contains("test"),
+                role_hint: if has_dunit_ref {
+                    ProjectRoleHint::TestSuite
+                } else {
+                    ProjectRoleHint::Application
+                },
+                is_test: has_dunit_ref,
                 dependencies: NodeRange::EMPTY,
                 project_refs: NodeRange::EMPTY,
                 properties: NodeRange::EMPTY,

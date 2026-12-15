@@ -49,6 +49,10 @@ impl ProjectParser for ServerlessProjectParser {
         is_serverless_filename(&file_name.to_ascii_lowercase())
     }
 
+    fn manifest_is_also_source(&self, _file_name: &str) -> bool {
+        true
+    }
+
     fn ignore_dirs(&self) -> &'static [&'static str] {
         &[".serverless", ".webpack", ".esbuild"]
     }

@@ -66,6 +66,44 @@ fn registry_contains_all_phase_1_2_3_parsers_without_collisions() {
             .as_str();
         assert_eq!(got, expected_id, "wrong FileParser for {path}");
     }
+
+    // Drift-proof invariant: every Phase 1/2/3 parser with an L4 UAST hook MUST be enabled
+    // in `typed_bridge::is_live_uast_hook_parser` so live `ce scan` actually runs its L4 hook!
+    for live_hook_id in [
+        "avro",
+        "jupyter",
+        "properties",
+        "reverse_proxy",
+        "pulumi",
+        "serverless",
+        "jinja",
+        "blade",
+        "twig",
+        "erb",
+        "gotemplate",
+        "js_template",
+        "r",
+        "julia",
+        "apex",
+        "delphi",
+        "solidity",
+        "move",
+    ] {
+        assert!(
+            ce_semantics::typed_bridge::is_live_uast_hook_parser(ce_parser_sdk::ParserId(
+                live_hook_id
+            )),
+            "Parser `{live_hook_id}` missing from typed_bridge::is_live_uast_hook_parser!"
+        );
+    }
+
+    // Dual manifest+source parsers must NOT be skipped by Layer 3/4!
+    for dual_manifest in ["Pulumi.yaml", "serverless.yml", "BUILD.bazel", "MODULE.bazel"] {
+        assert!(
+            reg.manifest_is_also_source(dual_manifest),
+            "Manifest `{dual_manifest}` must return manifest_is_also_source = true!"
+        );
+    }
 }
 
 // ===========================================================================
