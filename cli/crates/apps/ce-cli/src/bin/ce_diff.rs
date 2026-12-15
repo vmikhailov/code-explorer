@@ -268,11 +268,13 @@ fn load_db(
     let mut sig_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     {
+        let n_fp = ce_ontology::node_file_path_sql("n");
+        let n_path = ce_ontology::node_path_sql("n");
+        let nodes_sql = format!(
+            "SELECT n.nid, n.id, n.kind, n.name, {n_path}, {n_fp}, json(n.properties) FROM nodes n"
+        );
         let res = store
-            .execute_sql(
-                "SELECT nid, id, kind, name, path, file_path, json(properties) FROM nodes",
-                &empty_params,
-            )
+            .execute_sql(&nodes_sql, &empty_params)
             .map_err(|e| format!("Failed to query nodes in '{}': {e}", path.display()))?;
 
         for row in res.rows {

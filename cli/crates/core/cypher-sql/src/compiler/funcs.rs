@@ -715,7 +715,12 @@ impl<'a> Compiler<'a> {
                                                     node_id_expr
                                                 )));
                                             }
-                                            let prop_expr = if let Some(col) =
+                                            let prop_expr = if let Some(ref resolver) =
+                                                self.schema.node_prop_resolver
+                                                && let Some(expr) = resolver("_sn", prop_name.as_ref())
+                                            {
+                                                expr
+                                            } else if let Some(col) =
                                                 self.schema.node_promoted_props.get(prop_name.as_ref())
                                             {
                                                 format!("_sn.{}", col)

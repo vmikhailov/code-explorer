@@ -305,6 +305,11 @@ impl GraphStore {
             let mut has_fp_stmt = conn.prepare_cached(
                 "SELECT 1 FROM nodes WHERE kind = ?1 AND file_path IS NOT NULL LIMIT 1;",
             )?;
+            let mut has_defined_in_stmt = conn.prepare_cached(&format!(
+                "SELECT 1 FROM nodes n JOIN edges e ON e.from_id = n.nid \
+                 WHERE n.kind = ?1 AND e.kind = {} LIMIT 1;",
+                RelationshipKind::DeclaredIn.id()
+            ))?;
 
             for (kind_id, count) in node_counts {
                 let mut prop_set = BTreeSet::new();
@@ -334,7 +339,11 @@ impl GraphStore {
                 if !has_path && has_path_stmt.query([kind_id])?.next()?.is_some() {
                     has_path = true;
                 }
-                if !has_file_path && has_fp_stmt.query([kind_id])?.next()?.is_some() {
+                if !has_file_path
+                    && (kind_id == NodeKind::File.id()
+                        || has_fp_stmt.query([kind_id])?.next()?.is_some()
+                        || has_defined_in_stmt.query([kind_id])?.next()?.is_some())
+                {
                     has_file_path = true;
                 }
 
@@ -530,10 +539,11 @@ impl GraphStore {
             }
         }
 
+        let sym_path_sql = ce_ontology::node_file_path_sql("n");
         let select_cols = format!(
             "SELECT n.id, n.kind, \
                     COALESCE(NULLIF(n.name, ''), json_extract(n.properties, '$.route_template'), json_extract(n.properties, '$.symbol'), n.id) AS sym_name, \
-                    COALESCE(NULLIF(n.file_path, ''), NULLIF(n.path, '')) AS sym_path, \
+                    COALESCE(NULLIF({sym_path_sql}, ''), NULLIF(n.path, '')) AS sym_path, \
                     CAST(json_extract(n.properties, '$.start_line') AS INTEGER) AS start_line, \
                     (SELECT o.name FROM edges e JOIN nodes o ON o.nid = e.from_id \
                      WHERE e.to_id = n.nid AND e.kind IN ({has_method_id}, {has_member_id}) \

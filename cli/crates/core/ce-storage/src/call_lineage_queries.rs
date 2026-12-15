@@ -73,14 +73,15 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let type_id = NodeKind::Type.id();
+        let e_fp = ce_ontology::node_file_path_sql("e");
         let sql = format!(
-            "SELECT t.name, COALESCE(e.name, ''), COALESCE(e.file_path, e.path, '') \
+            "SELECT t.name, COALESCE(e.name, ''), COALESCE({e_fp}, e.path, '') \
              FROM edges r \
              JOIN nodes t ON r.from_id = t.nid \
              JOIN nodes e ON r.to_id = e.nid AND e.kind = {type_id} \
              WHERE t.nid IN ({in_list}) AND r.kind = {} \
              UNION \
-             SELECT t.name, COALESCE(e.name, ''), COALESCE(e.file_path, e.path, '') \
+             SELECT t.name, COALESCE(e.name, ''), COALESCE({e_fp}, e.path, '') \
              FROM edges r \
              JOIN nodes t ON r.to_id = t.nid \
              JOIN nodes e ON r.from_id = e.nid AND e.kind = {type_id} \
@@ -97,10 +98,11 @@ impl GraphStore {
             return Ok(QueryResult::default());
         }
         let in_list = join_i64_csv(table_nids);
+        let fn_fp = ce_ontology::node_file_path_sql("fn");
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
              COALESCE(json_extract(r.properties, '$.operation'), ''), \
-             COALESCE(fn.file_path, fn.path, json_extract(r.properties, '$.file_path'), ''), \
+             COALESCE({fn_fp}, fn.path, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(fn.properties, '$.start_line'), json_extract(r.properties, '$.line'), 0), \
              fn.nid \
              FROM edges r \
@@ -124,9 +126,10 @@ impl GraphStore {
             return Ok(QueryResult::default());
         }
         let in_list = join_i64_csv(table_nids);
+        let fn_fp = ce_ontology::node_file_path_sql("fn");
         let sql = format!(
             "SELECT t.name, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
-             COALESCE(fn.file_path, fn.path, ''), \
+             COALESCE({fn_fp}, fn.path, ''), \
              COALESCE(json_extract(fn.properties, '$.start_line'), 0), fn.nid \
              FROM edges r \
              JOIN nodes t ON r.from_id = t.nid \
@@ -149,10 +152,11 @@ impl GraphStore {
             return Ok(QueryResult::default());
         }
         let in_list = join_i64_csv(table_nids);
+        let q_fp = ce_ontology::node_file_path_sql("q");
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(q.name, ''), \
              COALESCE(json_extract(q.properties, '$.query_text'), ''), \
-             COALESCE(q.path, q.file_path, json_extract(r.properties, '$.file_path'), ''), \
+             COALESCE(q.path, {q_fp}, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(q.properties, '$.line'), json_extract(q.properties, '$.start_line'), 0), \
              COALESCE(fn.name, ''), COALESCE(owner.name, ''), COALESCE(fn.nid, 0) \
              FROM edges r \
@@ -180,9 +184,10 @@ impl GraphStore {
             return Ok(QueryResult::default());
         }
         let fn_in = join_i64_csv(fn_nids);
+        let c_fp = ce_ontology::node_file_path_sql("c");
         let sql = format!(
             "SELECT ec.to_id, COALESCE(c.name, ''), COALESCE(owner.name, ''), \
-             COALESCE(c.file_path, c.path, ''), \
+             COALESCE({c_fp}, c.path, ''), \
              COALESCE(json_extract(c.properties, '$.start_line'), 0) \
              FROM edges ec \
              JOIN nodes c ON ec.from_id = c.nid AND c.kind = {} \
@@ -267,11 +272,12 @@ impl GraphStore {
              JOIN nodes c ON e.from_id = c.nid \
              LEFT JOIN edges em ON em.to_id = c.nid AND em.kind = {} \
              LEFT JOIN nodes owner ON em.from_id = owner.nid AND owner.kind = {} \
-             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND e.kind IN ({rel_sql})",
             RelationshipKind::HasMethod.id(),
             NodeKind::Type.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );
@@ -302,11 +308,12 @@ impl GraphStore {
              JOIN nodes c ON ec.from_id = c.nid AND c.kind = {fn_kind} \
              LEFT JOIN edges em_c ON em_c.to_id = c.nid AND em_c.kind = {has_method} \
              LEFT JOIN nodes owner ON em_c.from_id = owner.nid AND owner.kind = {type_kind} \
-             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND t.kind = {type_kind} \
              AND NOT EXISTS (SELECT 1 FROM edges self_m WHERE self_m.from_id = t.nid AND self_m.to_id = c.nid AND self_m.kind = {has_method})",
             RelationshipKind::Calls.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );
@@ -337,11 +344,12 @@ impl GraphStore {
              JOIN nodes c ON e.to_id = c.nid \
              LEFT JOIN edges em ON em.to_id = c.nid AND em.kind = {} \
              LEFT JOIN nodes owner ON em.from_id = owner.nid AND owner.kind = {} \
-             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND e.kind IN ({rel_sql})",
             RelationshipKind::HasMethod.id(),
             NodeKind::Type.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );
@@ -480,9 +488,10 @@ impl GraphStore {
              COALESCE(n.path, n.file_path, f.path, ''), \
              COALESCE(json_extract(n.properties, '$.start_line'), 0) \
              FROM nodes n \
-             LEFT JOIN edges ed ON ed.from_id = n.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = n.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE n.nid IN ({in_list})",
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );

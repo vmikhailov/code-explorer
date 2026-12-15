@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use cypher_sql::{
-    sqlite_dialect, LabelResolver, LabelsExprResolver, RelTypeResolver, SchemaConfig,
-    DEFAULT_MAX_PATH_TRAVERSALS,
+    sqlite_dialect, LabelResolver, LabelsExprResolver, NodePropResolver, RelTypeResolver,
+    SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
 };
 
 use crate::codec::{expand_concrete_node_kinds, push_i32, MODULE_ONLY_ROLE_KINDS};
@@ -135,6 +135,48 @@ pub fn graph_db_rel_type_resolver() -> RelTypeResolver {
     Arc::clone(&GRAPH_DB_REL_TYPE_RESOLVER)
 }
 
+/// Returns a SQL expression resolving a node alias's effective `file_path`.
+///
+/// Falls back to `path` for `File` nodes and to the target `File.path` via `DEFINED_IN`
+/// for AST/symbol nodes whose `file_path` column is left `NULL` to avoid duplicating
+/// file paths across millions of rows.
+pub fn node_file_path_sql(alias: &str) -> String {
+    let file_kind = NodeKind::File.id();
+    let defined_in_kind = RelationshipKind::DeclaredIn.id();
+    format!(
+        "COALESCE({alias}.file_path, CASE WHEN {alias}.kind = {file_kind} THEN {alias}.path \
+         ELSE (SELECT __fp_f.path FROM edges __fp_e JOIN nodes __fp_f ON __fp_f.nid = __fp_e.to_id \
+               WHERE __fp_e.from_id = {alias}.nid AND __fp_e.kind = {defined_in_kind} LIMIT 1) END)"
+    )
+}
+
+/// Returns a SQL expression resolving a node alias's effective `path`.
+///
+/// Falls back to the target `File.path` via `DEFINED_IN` for symbol nodes whose
+/// redundant `path` column (equal to `file_path`) is omitted on disk.
+pub fn node_path_sql(alias: &str) -> String {
+    let defined_in_kind = RelationshipKind::DeclaredIn.id();
+    format!(
+        "COALESCE({alias}.path, \
+         (SELECT __fp_f.path FROM edges __fp_e JOIN nodes __fp_f ON __fp_f.nid = __fp_e.to_id \
+          WHERE __fp_e.from_id = {alias}.nid AND __fp_e.kind = {defined_in_kind} LIMIT 1))"
+    )
+}
+
+static GRAPH_DB_NODE_PROP_RESOLVER: LazyLock<NodePropResolver> = LazyLock::new(|| {
+    Arc::new(|node_alias: &str, prop_name: &str| match prop_name {
+        "file_path" => Some(node_file_path_sql(node_alias)),
+        "path" => Some(node_path_sql(node_alias)),
+        _ => None,
+    })
+});
+
+/// Returns the cached `NodePropResolver` for `graph.db` v7 (`file_path` / `path` via `DEFINED_IN`).
+#[inline]
+pub fn graph_db_node_prop_resolver() -> NodePropResolver {
+    Arc::clone(&GRAPH_DB_NODE_PROP_RESOLVER)
+}
+
 /// Returns the cached `LabelsExprResolver` for `graph.db` v7 (`labels(n)` hierarchy).
 #[inline]
 pub fn graph_db_labels_expr_resolver() -> LabelsExprResolver {
@@ -175,6 +217,7 @@ pub fn graph_db_schema_config() -> SchemaConfig {
         label_resolver: Some(graph_db_label_resolver()),
         rel_type_resolver: Some(graph_db_rel_type_resolver()),
         labels_expr_resolver: Some(graph_db_labels_expr_resolver()),
+        node_prop_resolver: Some(graph_db_node_prop_resolver()),
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: true,
     }

@@ -192,11 +192,12 @@ impl GraphStore {
         }
 
         // 3. Endpoints + handler + 1..3 hop downstream Tables / Topics / ExternalServices
+        let ep_fp = ce_ontology::node_file_path_sql("ep");
         let ep_sql = format!(
             "SELECT ep.nid, COALESCE(ep.name, ''), \
                     COALESCE(json_extract(ep.properties, '$.http_method'), COALESCE(json_extract(ep.properties, '$.httpMethod'), 'ANY')), \
                     COALESCE(json_extract(ep.properties, '$.route'), COALESCE(ep.path, '')), \
-                    COALESCE(ep.file_path, ''), \
+                    COALESCE({ep_fp}, ''), \
                     (SELECT h.name FROM edges eh JOIN nodes h ON h.nid = eh.from_id \
                      WHERE eh.to_id = ep.nid AND eh.kind IN ({}, {}) LIMIT 1) \
              FROM nodes ep WHERE ep.kind = {} ORDER BY ep.name",
@@ -272,11 +273,12 @@ impl GraphStore {
         }
 
         // 4. EntryPoints
+        let entry_fp = ce_ontology::node_file_path_sql("ep");
         let entry_sql = format!(
-            "SELECT COALESCE(name, ''), \
-                    COALESCE(json_extract(properties, '$.kind'), 'entrypoint'), \
-                    COALESCE(file_path, '') \
-             FROM nodes WHERE kind = {} ORDER BY name",
+            "SELECT COALESCE(ep.name, ''), \
+                    COALESCE(json_extract(ep.properties, '$.kind'), 'entrypoint'), \
+                    COALESCE({entry_fp}, '') \
+             FROM nodes ep WHERE ep.kind = {} ORDER BY ep.name",
             NodeKind::EntryPoint.id()
         );
         for row in self.execute_sql(&entry_sql, &empty)?.rows {
@@ -330,8 +332,9 @@ impl GraphStore {
         }
 
         // 6. Types & Functions (non-test) with complexity, parameter names, call_out, fan_in, fan_out
+        let sym_fp = ce_ontology::node_file_path_sql("n");
         let sym_sql = format!(
-            "SELECT n.nid, n.id, COALESCE(n.name, ''), n.kind, COALESCE(n.file_path, ''), \
+            "SELECT n.nid, n.id, COALESCE(n.name, ''), n.kind, COALESCE({sym_fp}, '') AS fp, \
                     COALESCE(json_extract(n.properties, '$.visibility'), 'public'), \
                     COALESCE(CAST(json_extract(n.properties, '$.cyclomatic_complexity') AS INTEGER), 1), \
                     COALESCE(CAST(json_extract(n.properties, '$.is_test') AS INTEGER), 0), \
@@ -340,7 +343,7 @@ impl GraphStore {
                     (SELECT COUNT(*) FROM edges eo WHERE eo.from_id = n.nid AND eo.kind IN ({calls}, {deps}, {inh}, {uses})) \
              FROM nodes n \
              WHERE n.kind IN ({ty}, {fn_k}) \
-             ORDER BY n.file_path, n.name",
+             ORDER BY fp, n.name",
             calls = RelationshipKind::Calls.id(),
             deps = RelationshipKind::DependsOn.id(),
             inh = RelationshipKind::InheritsFrom.id(),
@@ -369,8 +372,10 @@ impl GraphStore {
         }
 
         // Preload cross-file caller/callee links for spine hub detection
+        let s_fp = ce_ontology::node_file_path_sql("s");
+        let t_fp = ce_ontology::node_file_path_sql("t");
         let cross_sql = format!(
-            "SELECT e.from_id, e.to_id, COALESCE(s.file_path, ''), COALESCE(t.file_path, '') \
+            "SELECT e.from_id, e.to_id, COALESCE({s_fp}, ''), COALESCE({t_fp}, '') \
              FROM edges e \
              JOIN nodes s ON s.nid = e.from_id \
              JOIN nodes t ON t.nid = e.to_id \

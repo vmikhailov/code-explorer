@@ -80,7 +80,6 @@ fn test_all_required_indices_are_created() {
         "idx_nodes_kind_name",
         "idx_nodes_name_kind",
         "idx_nodes_kind_symbol",
-        "idx_nodes_kind_lower_path",
         "idx_edges_from_kind_to",
         "idx_edges_to_kind_from",
         "idx_edges_kind_from_to",
@@ -148,10 +147,6 @@ fn test_node_expression_indices_are_utilized_by_query_planner() {
         (
             "SELECT * FROM nodes WHERE kind = 27 AND json_extract(properties, '$.symbol') = 'MySym'",
             "idx_nodes_kind_symbol",
-        ),
-        (
-            "SELECT * FROM nodes WHERE kind = 1 AND lower(path) = 'baz'",
-            "idx_nodes_kind_lower_path",
         ),
     ];
 
@@ -454,4 +449,87 @@ fn test_sqlite_timeout_and_readonly_safety_configured() {
         .query_row("PRAGMA query_only;", [], |r| r.get(0))
         .expect("read query_only");
     assert_eq!(query_only, 1);
+}
+
+#[test]
+fn test_declared_in_resolves_omitted_file_path_and_omits_lower_path_index() {
+    let tmp = TempDb::new("declared_in_fp");
+    let nodes = vec![
+        IndexedNodeRecord {
+            nid: 1,
+            id: "file:src/orders.rs",
+            kind: NodeKind::File,
+            name: "orders.rs",
+            path: Some("src/orders.rs"),
+            file_path: None,
+            properties_json: "{}".to_owned(),
+        },
+        IndexedNodeRecord {
+            nid: 2,
+            id: "sym:src/orders.rs:Function:create_order",
+            kind: NodeKind::Function,
+            name: "create_order",
+            path: None,
+            file_path: None,
+            properties_json: r#"{"start_line":10}"#.to_owned(),
+        },
+    ];
+    let edges = vec![IndexedEdgeRecord {
+        from_nid: 2,
+        to_nid: 1,
+        kind: RelationshipKind::DeclaredIn,
+        properties_json: None,
+    }];
+    IndexedGraphWriter::write_atomic(&tmp.path, &tmp.dir, &nodes, &edges, &[], &[], false)
+        .expect("write_atomic");
+
+    let store = GraphStore::open_read_only(&tmp.path).expect("open_read_only");
+    let empty = BTreeMap::new();
+
+    // 1. Dead `idx_nodes_kind_lower_path` must not exist.
+    let idx_res = store
+        .execute_sql(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_nodes_kind_lower_path';",
+            &empty,
+        )
+        .expect("check index");
+    assert!(idx_res.rows.is_empty(), "idx_nodes_kind_lower_path must be removed");
+
+    // 2. Cypher resolves `f.file_path`, `f.path`, and `RETURN f` via DECLARED_IN -> File.path.
+    let cypher_res = store
+        .execute_cypher(
+            "MATCH (f:Function) WHERE f.file_path CONTAINS 'orders.rs' RETURN f.name, f.file_path, f.path",
+            &empty,
+        )
+        .expect("cypher file_path via DECLARED_IN");
+    assert_eq!(cypher_res.rows.len(), 1);
+    assert_eq!(str_val(&cypher_res.rows[0][0]), "create_order");
+    assert_eq!(str_val(&cypher_res.rows[0][1]), "src/orders.rs");
+    assert_eq!(str_val(&cypher_res.rows[0][2]), "src/orders.rs");
+
+    // 3. `File.file_path` resolves from `File.path`.
+    let file_res = store
+        .execute_cypher("MATCH (fl:File) RETURN fl.file_path", &empty)
+        .expect("cypher File.file_path");
+    assert_eq!(file_res.rows.len(), 1);
+    assert_eq!(str_val(&file_res.rows[0][0]), "src/orders.rs");
+
+    // 4. `find_symbols` and `get_schema_taxonomy` both preserve `file_path`.
+    let hits = store
+        .find_symbols("create_order", None, None, 10)
+        .expect("find_symbols");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].file_path.as_deref(), Some("src/orders.rs"));
+
+    let tax = store.get_taxonomy().expect("taxonomy");
+    let fn_stats = tax
+        .node_kinds
+        .iter()
+        .find(|k| k.kind == "Function")
+        .expect("Function taxonomy");
+    assert!(
+        fn_stats.sample_properties.iter().any(|p| p == "file_path"),
+        "Function taxonomy must still advertise file_path: {:?}",
+        fn_stats.sample_properties
+    );
 }

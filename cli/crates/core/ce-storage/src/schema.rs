@@ -97,7 +97,35 @@ pub fn create_v7_tables(conn: &Connection) -> Result<()> {
 
 /// Creates all `graph.db` v7 secondary indices (idempotent via `IF NOT EXISTS`).
 pub fn create_v7_indices(conn: &Connection) -> Result<()> {
-    conn.execute_batch(V7_INDICES_DDL)?;
+    create_v7_indices_with_progress(conn, None)
+}
+
+/// Callback invoked during SQLite index creation with `(fraction_0_to_1, index_name)`.
+pub type IndexProgressCallback<'a> = &'a dyn Fn(f32, &str);
+
+/// Creates all `graph.db` v7 secondary indices one by one, invoking `on_progress` with
+/// `(fraction_0_to_1, index_name)` after each index so large databases never appear frozen.
+pub fn create_v7_indices_with_progress(
+    conn: &Connection,
+    on_progress: Option<IndexProgressCallback<'_>>,
+) -> Result<()> {
+    let total_weight: f32 = V7_INDICES.iter().map(|&(_, w, _)| w).sum();
+    let mut done_weight = 0.0_f32;
+    for &(name, weight, ddl) in V7_INDICES {
+        if let Some(cb) = on_progress {
+            let frac = if total_weight > 0.0 {
+                done_weight / total_weight
+            } else {
+                0.0
+            };
+            cb(frac, name);
+        }
+        conn.execute_batch(ddl)?;
+        done_weight += weight;
+    }
+    if let Some(cb) = on_progress {
+        cb(1.0, "complete");
+    }
     Ok(())
 }
 
@@ -176,26 +204,93 @@ CREATE TABLE IF NOT EXISTS intents (
 );
 "#;
 
-const V7_INDICES_DDL: &str = r#"
-CREATE INDEX IF NOT EXISTS idx_file_registry_hash ON file_registry(content_hash);
-
-CREATE INDEX IF NOT EXISTS idx_intents_ws ON intents(workspace_id);
-CREATE INDEX IF NOT EXISTS idx_intents_file_id ON intents(file_id);
-CREATE INDEX IF NOT EXISTS idx_intents_file_path ON intents(file_path);
-CREATE INDEX IF NOT EXISTS idx_intents_domain ON intents(domain);
-CREATE INDEX IF NOT EXISTS idx_intents_hash ON intents(content_hash);
-CREATE INDEX IF NOT EXISTS idx_intents_errors ON intents(error_count);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_id ON nodes(id);
-CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
-CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(name, kind) WHERE name IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_nodes_kind_symbol ON nodes(kind, json_extract(properties, '$.symbol')) WHERE json_extract(properties, '$.symbol') IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_nodes_kind_lower_path ON nodes(kind, lower(path)) WHERE lower(path) IS NOT NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);
-CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);
-CREATE INDEX IF NOT EXISTS idx_edges_kind_from_to ON edges(kind, from_id, to_id);
-"#;
+/// Individual v7 secondary indices `(name, relative_build_weight, ddl)`.
+/// Weights reflect measured SQLite build times on multi-million row graphs (`edges` indices
+/// take ~3x each `nodes` index, while `file_registry`/`intents` indices are near-instant).
+const V7_INDICES: &[(&str, f32, &str)] = &[
+    (
+        "idx_file_registry_hash",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_file_registry_hash ON file_registry(content_hash);",
+    ),
+    (
+        "idx_intents_ws",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_ws ON intents(workspace_id);",
+    ),
+    (
+        "idx_intents_file_id",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_file_id ON intents(file_id);",
+    ),
+    (
+        "idx_intents_file_path",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_file_path ON intents(file_path);",
+    ),
+    (
+        "idx_intents_domain",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_domain ON intents(domain);",
+    ),
+    (
+        "idx_intents_hash",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_hash ON intents(content_hash);",
+    ),
+    (
+        "idx_intents_errors",
+        0.1,
+        "CREATE INDEX IF NOT EXISTS idx_intents_errors ON intents(error_count);",
+    ),
+    (
+        "idx_nodes_id",
+        1.5,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_id ON nodes(id);",
+    ),
+    (
+        "idx_nodes_kind",
+        1.0,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);",
+    ),
+    (
+        "idx_nodes_kind_path",
+        1.2,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind_path ON nodes(kind, path) WHERE path IS NOT NULL;",
+    ),
+    (
+        "idx_nodes_kind_file_path",
+        1.2,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind_file_path ON nodes(kind, file_path) WHERE file_path IS NOT NULL;",
+    ),
+    (
+        "idx_nodes_kind_name",
+        1.5,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind_name ON nodes(kind, name) WHERE name IS NOT NULL;",
+    ),
+    (
+        "idx_nodes_name_kind",
+        1.5,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_name_kind ON nodes(name, kind) WHERE name IS NOT NULL;",
+    ),
+    (
+        "idx_nodes_kind_symbol",
+        1.2,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_kind_symbol ON nodes(kind, json_extract(properties, '$.symbol')) WHERE json_extract(properties, '$.symbol') IS NOT NULL;",
+    ),
+    (
+        "idx_edges_from_kind_to",
+        3.5,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_from_kind_to ON edges(from_id, kind, to_id);",
+    ),
+    (
+        "idx_edges_to_kind_from",
+        3.5,
+        "CREATE INDEX IF NOT EXISTS idx_edges_to_kind_from ON edges(to_id, kind, from_id);",
+    ),
+    (
+        "idx_edges_kind_from_to",
+        3.5,
+        "CREATE INDEX IF NOT EXISTS idx_edges_kind_from_to ON edges(kind, from_id, to_id);",
+    ),
+];

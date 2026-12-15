@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::{Result, StorageError};
 use crate::schema::{
-    create_compact_fts, create_v7_indices, create_v7_tables, CURRENT_SCHEMA_VERSION,
+    create_compact_fts, create_v7_indices_with_progress, create_v7_tables, CURRENT_SCHEMA_VERSION,
     META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
 };
 use crate::types::{NodeKindStats, RelationshipKindStats, Taxonomy, TaxonomyTriple};
@@ -92,6 +92,9 @@ struct PreservedIntentRow {
     analyzed_at_utc: Option<String>,
 }
 
+/// Callback invoked during atomic SQLite persistence with `(fraction_0_to_1, message)`.
+pub type WriteProgressCallback<'a> = &'a dyn Fn(f32, &str);
+
 /// Atomic bulk writer and file-registry loader backed by v7-compatible SQLite tables.
 pub struct IndexedGraphWriter;
 
@@ -154,6 +157,31 @@ impl IndexedGraphWriter {
         extra_metadata: &[(&str, &str)],
         preserve_intents: bool,
     ) -> Result<WriteStats> {
+        Self::write_atomic_with_progress(
+            output_db,
+            workspace_root,
+            nodes,
+            edges,
+            file_registry,
+            extra_metadata,
+            preserve_intents,
+            None,
+        )
+    }
+
+    /// Atomically writes `graph.db` while streaming continuous `0.0..=1.0` sub-progress
+    /// across node inserts, edge inserts, index creation, FTS5 indexing, and atomic swap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_atomic_with_progress(
+        output_db: &Path,
+        workspace_root: &Path,
+        nodes: &[IndexedNodeRecord<'_>],
+        edges: &[IndexedEdgeRecord],
+        file_registry: &[FileRegistryEntry],
+        extra_metadata: &[(&str, &str)],
+        preserve_intents: bool,
+        on_progress: Option<WriteProgressCallback<'_>>,
+    ) -> Result<WriteStats> {
         if let Some(parent) = output_db.parent()
             && !parent.as_os_str().is_empty()
             && !parent.exists()
@@ -193,7 +221,11 @@ impl IndexedGraphWriter {
                 file_registry,
                 extra_metadata,
                 &preserved,
+                on_progress,
             )?;
+            if let Some(cb) = on_progress {
+                cb(0.96, "Checkpointing WAL and finalizing database...");
+            }
             conn.execute_batch(
                 "PRAGMA locking_mode = NORMAL;\n\
                  PRAGMA journal_mode = WAL;\n\
@@ -208,6 +240,9 @@ impl IndexedGraphWriter {
 
         match write_res {
             Ok(stats) => {
+                if let Some(cb) = on_progress {
+                    cb(0.99, "Swapping graph.db atomically...");
+                }
                 swap_temp_into_target(&tmp_path, output_db, file_name, pid, nanos)?;
                 Ok(stats)
             }
@@ -221,6 +256,7 @@ impl IndexedGraphWriter {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_into_connection(
     conn: &mut Connection,
     workspace_root: &Path,
@@ -229,6 +265,7 @@ fn write_into_connection(
     file_registry: &[FileRegistryEntry],
     extra_metadata: &[(&str, &str)],
     preserved_intents: &[PreservedIntentRow],
+    on_progress: Option<WriteProgressCallback<'_>>,
 ) -> Result<WriteStats> {
     conn.execute_batch(
         "PRAGMA page_size = 4096;\n\
@@ -248,6 +285,7 @@ fn write_into_connection(
 
     let t_nodes = Instant::now();
     {
+        let total_nodes = nodes.len();
         let mut stmt_props = tx.prepare_cached(
             "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, jsonb(?7))",
@@ -256,7 +294,14 @@ fn write_into_connection(
             "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
-        for node in nodes {
+        for (i, node) in nodes.iter().enumerate() {
+            if let Some(cb) = on_progress
+                && total_nodes > 0
+                && (i & 0x7FF) == 0
+            {
+                let frac = (i as f32 / total_nodes as f32) * 0.14;
+                cb(frac, &format!("Writing nodes to SQLite ({i}/{total_nodes})..."));
+            }
             if node.properties_json.is_empty() || node.properties_json == "{}" {
                 stmt_empty.execute(params![
                     node.nid,
@@ -284,13 +329,21 @@ fn write_into_connection(
 
     let t_edges = Instant::now();
     {
+        let total_edges = edges.len();
         let mut stmt_plain = tx.prepare_cached(
             "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, NULL)",
         )?;
         let mut stmt_props = tx.prepare_cached(
             "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, jsonb(?4))",
         )?;
-        for edge in edges {
+        for (i, edge) in edges.iter().enumerate() {
+            if let Some(cb) = on_progress
+                && total_edges > 0
+                && (i & 0xFFF) == 0
+            {
+                let frac = 0.14 + (i as f32 / total_edges as f32) * 0.14;
+                cb(frac, &format!("Writing edges to SQLite ({i}/{total_edges})..."));
+            }
             match edge.properties_json.as_deref() {
                 Some(json) if !json.is_empty() && json != "{}" => {
                     stmt_props.execute(params![
@@ -308,6 +361,9 @@ fn write_into_connection(
     }
     let edges_ms = t_edges.elapsed().as_millis() as u64;
 
+    if let Some(cb) = on_progress {
+        cb(0.29, "Writing file registry and metadata...");
+    }
     if !file_registry.is_empty() {
         let mut stmt_reg = tx.prepare_cached(
             "INSERT OR REPLACE INTO file_registry \
@@ -374,15 +430,32 @@ fn write_into_connection(
     tx.commit()?;
 
     let t_idx = Instant::now();
-    create_v7_indices(conn)?;
+    if let Some(cb) = on_progress {
+        let on_idx = |idx_frac: f32, idx_name: &str| {
+            let frac = 0.32 + idx_frac.clamp(0.0, 1.0) * 0.50;
+            cb(frac, &format!("Building SQLite index: {idx_name}..."));
+        };
+        create_v7_indices_with_progress(conn, Some(&on_idx))?;
+        cb(0.83, "Building identifier FTS5 search index...");
+    } else {
+        create_v7_indices_with_progress(conn, None)?;
+    }
     create_compact_fts(conn)?;
     {
+        let total_nodes = nodes.len();
         let fts_tx = conn.transaction()?;
         {
             let mut stmt_fts = fts_tx.prepare_cached(
                 "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, ?2)",
             )?;
-            for node in nodes {
+            for (i, node) in nodes.iter().enumerate() {
+                if let Some(cb) = on_progress
+                    && total_nodes > 0
+                    && (i & 0x7FF) == 0
+                {
+                    let frac = 0.83 + (i as f32 / total_nodes as f32) * 0.12;
+                    cb(frac, &format!("Indexing identifiers ({i}/{total_nodes})..."));
+                }
                 if !node.name.is_empty() && is_fts_indexed_kind(node.kind) {
                     stmt_fts.execute(params![node.nid, node.name])?;
                 }
@@ -623,7 +696,7 @@ fn build_cached_taxonomy(nodes: &[IndexedNodeRecord<'_>], edges: &[IndexedEdgeRe
         if node.path.is_some() {
             has_path[slot] = true;
         }
-        if node.file_path.is_some() {
+        if node.file_path.is_some() || node.kind == NodeKind::File {
             has_file_path[slot] = true;
         }
         if !node.properties_json.is_empty() && node.properties_json != "{}" {
@@ -680,11 +753,15 @@ fn build_cached_taxonomy(nodes: &[IndexedNodeRecord<'_>], edges: &[IndexedEdgeRe
     let mut triple_counts: FxHashMap<(i32, i32, i32), u64> = FxHashMap::default();
     let mut rel_props: BTreeSet<String> = BTreeSet::new();
 
+    let mut defined_in_kinds = [false; NodeKind::SLOT_COUNT];
     for edge in edges {
         let rel_id = edge.kind.id();
         *rel_counts.entry(rel_id).or_insert(0) += 1;
         if let (Some(from_k), Some(to_k)) = (resolve_kind(edge.from_nid), resolve_kind(edge.to_nid))
         {
+            if edge.kind == RelationshipKind::DeclaredIn && to_k == NodeKind::File {
+                defined_in_kinds[from_k.slot_index()] = true;
+            }
             *triple_counts
                 .entry((from_k.id(), rel_id, to_k.id()))
                 .or_insert(0) += 1;
@@ -694,6 +771,16 @@ fn build_cached_taxonomy(nodes: &[IndexedNodeRecord<'_>], edges: &[IndexedEdgeRe
             && json != "{}"
         {
             collect_json_object_keys(json, &mut rel_props);
+        }
+    }
+
+    for nk in &mut node_kinds {
+        if let Some(kind) = NodeKind::from_id(nk.kind_id)
+            && defined_in_kinds[kind.slot_index()]
+            && !nk.sample_properties.iter().any(|p| p == "file_path")
+        {
+            nk.sample_properties.push("file_path".to_owned());
+            nk.sample_properties.sort();
         }
     }
 

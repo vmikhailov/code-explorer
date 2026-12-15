@@ -821,6 +821,7 @@ fn try_load_project_map_data_indexed(
     }
 
     // 1. Single indexed range scan for all project-scoped nodes (Type, Function, File, Endpoint, EntryPoint, Query).
+    let def_in_k = RelationshipKind::DeclaredIn.id();
     let scope_nodes_sql = format!(
         "SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
                 json_extract(properties, '$.start_line'), \
@@ -836,7 +837,18 @@ fn try_load_project_map_data_indexed(
                 json_extract(properties, '$.is_test'), \
                 coalesce(json_extract(properties, '$.sub_kind'), json_extract(properties, '$.kind'), json_extract(properties, '$.type_kind'), ''), \
                 coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
-         FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi;"
+         FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi \
+         UNION \
+         SELECT n.nid, n.kind, n.id, coalesce(n.name, ''), coalesce(n.file_path, f.path, ''), coalesce(n.path, f.path, ''), \
+                json_extract(n.properties, '$.start_line'), \
+                coalesce(json_extract(n.properties, '$.line_count'), json_extract(n.properties, '$.loc')), \
+                json_extract(n.properties, '$.is_test'), \
+                coalesce(json_extract(n.properties, '$.sub_kind'), json_extract(n.properties, '$.kind'), json_extract(n.properties, '$.type_kind'), ''), \
+                coalesce(json_extract(n.properties, '$.protocol'), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
+         FROM nodes f \
+         JOIN edges df ON df.to_id = f.nid AND df.kind = {def_in_k} \
+         JOIN nodes n ON n.nid = df.from_id \
+         WHERE f.kind = {file_k} AND f.path >= @prefix AND f.path < @prefixHi AND n.kind IN ({scope_kinds_sql});"
     );
     let scope_rows = match store.execute_sql(&scope_nodes_sql, &range_params) {
         Ok(res) => res.rows,
@@ -949,6 +961,11 @@ fn try_load_project_map_data_indexed(
            SELECT nid FROM nodes WHERE kind IN ({scope_kinds_sql}) AND file_path >= @prefix AND file_path < @prefixHi \
            UNION \
            SELECT nid FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi \
+           UNION \
+           SELECT n.nid FROM nodes f \
+           JOIN edges df ON df.to_id = f.nid AND df.kind = {def_in_k} \
+           JOIN nodes n ON n.nid = df.from_id \
+           WHERE f.kind = {file_k} AND f.path >= @prefix AND f.path < @prefixHi AND n.kind IN ({scope_kinds_sql}) \
          ) \
          SELECT r.from_id, r.to_id, r.kind FROM pm \
          JOIN edges r ON r.from_id = pm.nid \
@@ -998,14 +1015,15 @@ fn try_load_project_map_data_indexed(
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
+        let n_fp = ce_ontology::node_file_path_sql("n");
         let sql = format!(
-            "SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
-                    json_extract(properties, '$.start_line'), \
-                    json_extract(properties, '$.is_test'), \
-                    coalesce(json_extract(properties, '$.project_name'), ''), \
-                    coalesce(json_extract(properties, '$.data_type'), ''), \
-                    coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
-             FROM nodes WHERE nid IN ({in_sql});"
+            "SELECT n.nid, n.kind, n.id, coalesce(n.name, ''), coalesce({n_fp}, n.path, ''), coalesce(n.path, ''), \
+                    json_extract(n.properties, '$.start_line'), \
+                    json_extract(n.properties, '$.is_test'), \
+                    coalesce(json_extract(n.properties, '$.project_name'), ''), \
+                    coalesce(json_extract(n.properties, '$.data_type'), ''), \
+                    coalesce(json_extract(n.properties, '$.protocol'), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
+             FROM nodes n WHERE n.nid IN ({in_sql});"
         );
         if let Ok(res) = store.execute_sql(&sql, &empty_params) {
             for r in res.rows {
@@ -1686,8 +1704,9 @@ fn try_load_project_map_data_indexed(
 }
 
 fn sql_node_path_matches_prefix(alias: &str) -> String {
+    let fp = ce_ontology::node_file_path_sql(alias);
     format!(
-        "(({alias}.file_path IS NOT NULL AND (substr({alias}.file_path, 1, length(@prefix)) = @prefix OR instr({alias}.file_path, @slashPrefix) > 0)) \
+        "(({fp} IS NOT NULL AND (substr({fp}, 1, length(@prefix)) = @prefix OR instr({fp}, @slashPrefix) > 0)) \
           OR ({alias}.path IS NOT NULL AND (substr({alias}.path, 1, length(@prefix)) = @prefix OR instr({alias}.path, @slashPrefix) > 0)))"
     )
 }

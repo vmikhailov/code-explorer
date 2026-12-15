@@ -215,12 +215,19 @@ impl<'a> Compiler<'a> {
     }
 
     pub(crate) fn node_prop_sql(&self, node_var: &str, prop_name: &str, numeric: bool) -> String {
-        if !self.node_props_source.contains_key(node_var)
-            && !self.schema.node_promoted_props.is_empty()
-            && let Some(col) = self.schema.node_promoted_props.get(prop_name)
-                && !col.is_empty() {
-                    return format!("{}.{}", self.escape_var(node_var), col);
-                }
+        if !self.node_props_source.contains_key(node_var) {
+            if let Some(ref resolver) = self.schema.node_prop_resolver
+                && let Some(expr) = resolver(&self.escape_var(node_var), prop_name)
+            {
+                return expr;
+            }
+            if !self.schema.node_promoted_props.is_empty()
+                && let Some(col) = self.schema.node_promoted_props.get(prop_name)
+                && !col.is_empty()
+            {
+                return format!("{}.{}", self.escape_var(node_var), col);
+            }
+        }
         let props_sql = self.get_node_props_sql(node_var);
         if numeric {
             self.schema.dialect.json_extract_number(&props_sql, prop_name)
@@ -1190,6 +1197,10 @@ impl<'a> Compiler<'a> {
                     }
                 } else if is_declared_node {
                     self.node_prop_sql(&raw_var, &elem.property_name, false)
+                } else if let Some(ref resolver) = self.schema.node_prop_resolver
+                    && let Some(expr) = resolver(&base_var, elem.property_name.as_ref())
+                {
+                    expr
                 } else if let Some(col) = self
                     .schema
                     .node_promoted_props

@@ -93,10 +93,11 @@ impl GraphStore {
             }
         }
 
+        let sym_path_sql = ce_ontology::node_file_path_sql("n");
         let select_cols = format!(
             "SELECT n.id, n.kind, \
                     COALESCE(NULLIF(n.name, ''), json_extract(n.properties, '$.route_template'), json_extract(n.properties, '$.symbol'), n.id) AS sym_name, \
-                    COALESCE(NULLIF(n.file_path, ''), NULLIF(n.path, '')) AS sym_path, \
+                    COALESCE(NULLIF({sym_path_sql}, ''), NULLIF(n.path, '')) AS sym_path, \
                     CAST(json_extract(n.properties, '$.start_line') AS INTEGER) AS start_line, \
                     (SELECT o.name FROM edges e JOIN nodes o ON o.nid = e.from_id \
                      WHERE e.to_id = n.nid AND e.kind IN ({has_method_id}, {has_member_id}) \

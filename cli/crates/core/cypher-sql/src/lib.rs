@@ -14,8 +14,8 @@ pub use compiler::{
     clickhouse_dialect, clickhouse_schema_config, default_schema_config, is_safe_identifier,
     postgres_dialect, postgres_schema_config, sqlite_dialect, validate_identifier,
     ClickHouseDialect, CompiledQuery, Dialect, KeyValuePair, LabelResolver, LabelsExprResolver,
-    ListCompModel, PostgresDialect, QuantifierModel, RelTypeResolver, SchemaConfig, SqliteDialect,
-    SubqueryModel, DEFAULT_MAX_PATH_TRAVERSALS,
+    ListCompModel, NodePropResolver, PostgresDialect, QuantifierModel, RelTypeResolver,
+    SchemaConfig, SqliteDialect, SubqueryModel, DEFAULT_MAX_PATH_TRAVERSALS,
 };
 pub use error::{CypherError, Result};
 pub use serde_json::Value;

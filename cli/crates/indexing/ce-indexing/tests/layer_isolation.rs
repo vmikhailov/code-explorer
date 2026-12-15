@@ -96,7 +96,7 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
     let full_store = GraphStore::open_read_only(&full_db).expect("open full db");
     let full_depth = full_store
         .execute_sql(
-            "SELECT json_extract(properties, '$.effective_loop_depth') FROM nodes WHERE id LIKE '%Core/Order.dcs:Function:OrderService.SaveOrder'",
+            "SELECT json_extract(properties, '$.effective_loop_depth') FROM nodes WHERE id LIKE '%:OrderService.SaveOrder'",
             &BTreeMap::new(),
         )
         .expect("full depth")
@@ -105,7 +105,7 @@ fn scan_profile_arch_omits_fine_grained_ast_nodes_without_losing_l5_edges() {
         .expect("full depth i64");
     let arch_depth = arch_store
         .execute_sql(
-            "SELECT json_extract(properties, '$.effective_loop_depth') FROM nodes WHERE id LIKE '%Core/Order.dcs:Function:OrderService.SaveOrder'",
+            "SELECT json_extract(properties, '$.effective_loop_depth') FROM nodes WHERE id LIKE '%:OrderService.SaveOrder'",
             &BTreeMap::new(),
         )
         .expect("arch depth")

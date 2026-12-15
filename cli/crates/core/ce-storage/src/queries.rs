@@ -111,11 +111,13 @@ impl GraphStore {
             let _ = write!(id_placeholders, "@{pname}");
             params.insert(pname, Value::String((*id).to_string()));
         }
+        let fp1 = ce_ontology::node_file_path_sql("n1");
+        let fp2 = ce_ontology::node_file_path_sql("n2");
         let sql = format!(
             "SELECT n1.id, COALESCE(NULLIF(n1.name, ''), n1.id), n1.kind, \
                     e.kind, \
                     n2.id, COALESCE(NULLIF(n2.name, ''), n2.id), n2.kind, \
-                    COALESCE(NULLIF(n1.file_path, ''), NULLIF(n2.file_path, '')) \
+                    COALESCE(NULLIF({fp1}, ''), NULLIF({fp2}, '')) \
              FROM edges e \
              JOIN nodes n1 ON n1.nid = e.from_id \
              JOIN nodes n2 ON n2.nid = e.to_id \

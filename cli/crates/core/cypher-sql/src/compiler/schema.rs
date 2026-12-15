@@ -17,6 +17,9 @@ pub type RelTypeResolver = Arc<dyn Fn(&str, &[&str]) -> Option<String> + Send + 
 /// Optional hook to compile `labels(n)` given `(kind_col_sql, props_col_sql)`.
 pub type LabelsExprResolver = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 
+/// Optional hook to override SQL expressions for node properties given `(table_alias, prop_name)`.
+pub type NodePropResolver = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
 /// Physical table and column mappings for Cypher-to-SQL compilation.
 #[derive(Clone)]
 pub struct SchemaConfig {
@@ -38,6 +41,7 @@ pub struct SchemaConfig {
     pub label_resolver: Option<LabelResolver>,
     pub rel_type_resolver: Option<RelTypeResolver>,
     pub labels_expr_resolver: Option<LabelsExprResolver>,
+    pub node_prop_resolver: Option<NodePropResolver>,
     pub max_path_traversals: i64,
     /// When true, allows variable-length traversals without a property anchor (still bounded by `max_path_traversals`).
     pub allow_unanchored_varlen: bool,
@@ -80,6 +84,7 @@ pub fn default_schema_config() -> SchemaConfig {
         label_resolver: None,
         rel_type_resolver: None,
         labels_expr_resolver: None,
+        node_prop_resolver: None,
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: false,
     }

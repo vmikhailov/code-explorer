@@ -56,8 +56,8 @@ pub use error::OntologyError;
 pub use node_kind::{NodeKind, MODULE_CONCRETE_KINDS, WORKLOAD_CONCRETE_KINDS};
 pub use rel_kind::RelationshipKind;
 pub use schema::{
-    graph_db_label_resolver, graph_db_rel_type_resolver, graph_db_schema_config,
-    GRAPH_DB_SCHEMA_VERSION,
+    graph_db_label_resolver, graph_db_node_prop_resolver, graph_db_rel_type_resolver,
+    graph_db_schema_config, node_file_path_sql, node_path_sql, GRAPH_DB_SCHEMA_VERSION,
 };
 pub use urn::Urn;
 

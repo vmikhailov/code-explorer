@@ -18,7 +18,7 @@ pub use dialect::{
 pub use result::CompiledQuery;
 pub use schema::{
     clickhouse_schema_config, default_schema_config, postgres_schema_config, LabelResolver,
-    LabelsExprResolver, RelTypeResolver, SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
+    LabelsExprResolver, NodePropResolver, RelTypeResolver, SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
 };
 pub use templates::{ListCompModel, QuantifierModel, SubqueryModel};
 pub use validation::{is_safe_identifier, sanitize_sql_literal, validate_identifier};

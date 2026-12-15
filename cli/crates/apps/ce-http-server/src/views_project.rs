@@ -984,16 +984,18 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         qparams.insert("pref_bs".into(), json!(format!("{pref_bs}\\%")));
         qparams.insert("eq_pref".into(), json!(&pref_low));
         qparams.insert("eq_pref_bs".into(), json!(&pref_bs));
+        let n_fp = ce_ontology::node_file_path_sql("n");
+        let n_fp_nn = format!("coalesce({n_fp}, n.path, '')");
         store
             .execute_sql(
                 &format!(
-                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes WHERE kind IN ({comp_kinds}) \
-                       AND (lower(coalesce(file_path, path, '')) LIKE @pref \
-                            OR lower(coalesce(file_path, path, '')) LIKE @pref_bs \
-                            OR lower(coalesce(file_path, path, '')) = @eq_pref \
-                            OR lower(coalesce(file_path, path, '')) = @eq_pref_bs) \
-                     ORDER BY lower(coalesce(name, id)) LIMIT {MAX_COMPONENT_NODES};"
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties) \
+                     FROM nodes n WHERE n.kind IN ({comp_kinds}) \
+                       AND (lower({n_fp_nn}) LIKE @pref \
+                            OR lower({n_fp_nn}) LIKE @pref_bs \
+                            OR lower({n_fp_nn}) = @eq_pref \
+                            OR lower({n_fp_nn}) = @eq_pref_bs) \
+                     ORDER BY lower(coalesce(n.name, n.id)) LIMIT {MAX_COMPONENT_NODES};"
                 ),
                 &qparams,
             )
@@ -1004,26 +1006,29 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         let mut qparams = BTreeMap::new();
         qparams.insert("sl".into(), json!(&sl));
         qparams.insert("sl_like".into(), json!(format!("%{sl}%")));
+        let n_fp = ce_ontology::node_file_path_sql("n");
+        let n_fp_nn = format!("coalesce({n_fp}, n.path, '')");
         store
             .execute_sql(
                 &format!(
-                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes WHERE kind IN ({comp_kinds}) \
-                       AND (lower(id) = @sl OR lower(coalesce(name, '')) = @sl \
-                            OR lower(coalesce(file_path, path, '')) LIKE @sl_like) \
-                     ORDER BY lower(coalesce(name, id)) LIMIT {MAX_COMPONENT_NODES};"
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties) \
+                     FROM nodes n WHERE n.kind IN ({comp_kinds}) \
+                       AND (lower(n.id) = @sl OR lower(coalesce(n.name, '')) = @sl \
+                            OR lower({n_fp_nn}) LIKE @sl_like) \
+                     ORDER BY lower(coalesce(n.name, n.id)) LIMIT {MAX_COMPONENT_NODES};"
                 ),
                 &qparams,
             )
             .map_err(|e| e.to_string())?
             .rows
     } else {
+        let n_fp = ce_ontology::node_file_path_sql("n");
         store
             .execute_sql(
                 &format!(
-                    "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes WHERE kind IN ({comp_kinds}) \
-                     ORDER BY lower(coalesce(name, id)) LIMIT 1000;"
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), coalesce({n_fp}, n.path, ''), json(n.properties) \
+                     FROM nodes n WHERE n.kind IN ({comp_kinds}) \
+                     ORDER BY lower(coalesce(n.name, n.id)) LIMIT 1000;"
                 ),
                 &empty,
             )

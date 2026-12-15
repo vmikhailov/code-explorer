@@ -104,32 +104,46 @@ pub fn package_id(ecosystem: &str, name: &str) -> String {
     format!("pkg:{ecosystem}:{}", name.to_ascii_lowercase())
 }
 
+/// Computes a deterministic 64-bit lowercase hex digest (16 chars) derived from SHA-256.
+/// Used in high-volume AST node IDs (`Type`, `Function`, `Member`, `Parameter`, `Scope`,
+/// `CallLiteral`, `CallArgument`, `Transaction`) so full workspace-relative file paths
+/// and long enclosing function URNs are not duplicated across millions of rows and `idx_nodes_id`.
+pub fn short_hash_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 pub fn type_id(file_path: &str, qualified_name: &str) -> String {
-    format!("sym:{file_path}:Type:{qualified_name}")
+    format!("ty:{}:{qualified_name}", short_hash_hex(file_path))
 }
 
 pub fn function_id(file_path: &str, qualified_name: &str) -> String {
-    format!("sym:{file_path}:Function:{qualified_name}")
+    format!("fn:{}:{qualified_name}", short_hash_hex(file_path))
 }
 
 pub fn member_id(file_path: &str, qualified_name: &str, line: u32) -> String {
-    format!("sym:{file_path}:Member:{qualified_name}@{line}")
+    format!("mb:{}:{qualified_name}@{line}", short_hash_hex(file_path))
 }
 
 pub fn parameter_id(fn_id: &str, position: u16, name: &str) -> String {
-    format!("{fn_id}:param:{position}:{name}")
+    format!("pm:{}:{position}:{name}", short_hash_hex(fn_id))
 }
 
 pub fn scope_id(fn_id: &str, kind: &str, start_line: u32, seq: u32) -> String {
-    format!("{fn_id}:scope:{kind}:{start_line}#{seq}")
+    format!("sc:{}:{kind}:{start_line}#{seq}", short_hash_hex(fn_id))
 }
 
 pub fn call_literal_id(file_path: &str, line: u32, col: u32, arg_index: u16) -> String {
-    format!("lit:{file_path}:{line}:{col}:{arg_index}")
+    format!("lit:{}:{line}:{col}:{arg_index}", short_hash_hex(file_path))
 }
 
 pub fn call_argument_id(file_path: &str, line: u32, col: u32, position: u16) -> String {
-    format!("arg:{file_path}:{line}:{col}:{position}")
+    format!("arg:{}:{line}:{col}:{position}", short_hash_hex(file_path))
 }
 
 pub fn endpoint_id(project_key: &str, verb: &str, route: &str) -> String {
@@ -192,7 +206,7 @@ pub fn cache_id(name: &str) -> String {
 }
 
 pub fn transaction_id(fn_id: &str, line: u32) -> String {
-    format!("tx:{fn_id}@{line}")
+    format!("tx:{}@{line}", short_hash_hex(fn_id))
 }
 
 pub fn policy_id(kind: &str, name: &str) -> String {

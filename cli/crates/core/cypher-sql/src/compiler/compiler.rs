@@ -945,7 +945,13 @@ impl<'a> Compiler<'a> {
                 {
                     continue;
                 }
-                pairs.push(format!("'{}', {}.{}", sanitize_sql_literal(prop_key), esc, col_name));
+                let value_sql = self
+                    .schema
+                    .node_prop_resolver
+                    .as_ref()
+                    .and_then(|r| r(&esc, prop_key))
+                    .unwrap_or_else(|| format!("{}.{}", esc, col_name));
+                pairs.push(format!("'{}', {}", sanitize_sql_literal(prop_key), value_sql));
             }
             if !pairs.is_empty() {
                 return format!(

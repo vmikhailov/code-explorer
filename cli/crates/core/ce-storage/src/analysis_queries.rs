@@ -153,15 +153,16 @@ impl GraphStore {
             return Ok(QueryResult::default());
         }
         let kinds_sql = join_i32_csv(kinds.iter().map(|k| k.id()));
+        let fp = ce_ontology::node_file_path_sql("n");
         let sql = format!(
-            "SELECT nid, id, kind, COALESCE(ce_node_kind(kind), ''), \
-             COALESCE(name, ''), \
-             COALESCE(json_extract(properties, '$.symbol'), ''), \
-             COALESCE(path, file_path, ''), \
-             COALESCE(json_extract(properties, '$.start_line'), 0), \
-             COALESCE(json_extract(properties, '$.is_test'), 0), \
-             COALESCE(json_extract(properties, '$.test_framework'), '') \
-             FROM nodes WHERE kind IN ({kinds_sql})"
+            "SELECT n.nid, n.id, n.kind, COALESCE(ce_node_kind(n.kind), ''), \
+             COALESCE(n.name, ''), \
+             COALESCE(json_extract(n.properties, '$.symbol'), ''), \
+             COALESCE(n.path, {fp}, ''), \
+             COALESCE(json_extract(n.properties, '$.start_line'), 0), \
+             COALESCE(json_extract(n.properties, '$.is_test'), 0), \
+             COALESCE(json_extract(n.properties, '$.test_framework'), '') \
+             FROM nodes n WHERE n.kind IN ({kinds_sql})"
         );
         self.execute_sql(&sql, &BTreeMap::new())
     }
@@ -177,11 +178,12 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(target_nids);
         let rel_sql = join_i32_csv(rel_kinds.iter().map(|k| k.id()));
+        let fn_fp = ce_ontology::node_file_path_sql("fn");
         let sql = format!(
             "SELECT fn.nid, e.to_id, fn.kind, COALESCE(ce_rel_kind(e.kind), ''), \
              COALESCE(fn.name, ''), \
              COALESCE(json_extract(fn.properties, '$.symbol'), ''), \
-             COALESCE(fn.path, fn.file_path, ''), \
+             COALESCE(fn.path, {fn_fp}, ''), \
              COALESCE(json_extract(fn.properties, '$.start_line'), 0), \
              COALESCE(json_extract(fn.properties, '$.is_test'), 0), \
              COALESCE(json_extract(fn.properties, '$.test_framework'), '') \
@@ -253,12 +255,13 @@ impl GraphStore {
              JOIN nodes d ON e.from_id = d.nid \
              LEFT JOIN edges eo ON eo.to_id = d.nid AND eo.kind IN ({}, {}) \
              LEFT JOIN nodes owner ON eo.from_id = owner.nid AND owner.kind = {} \
-             LEFT JOIN edges ed ON ed.from_id = d.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = d.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE e.to_id IN ({target_in}) AND e.kind IN ({rel_sql})",
             RelationshipKind::HasMethod.id(),
             RelationshipKind::HasMember.id(),
             NodeKind::Type.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );
@@ -289,11 +292,12 @@ impl GraphStore {
              JOIN nodes c ON ec.from_id = c.nid AND c.kind = {fn_kind} \
              LEFT JOIN edges em_c ON em_c.to_id = c.nid AND em_c.kind = {has_method} \
              LEFT JOIN nodes owner ON em_c.from_id = owner.nid AND owner.kind = {type_kind} \
-             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({target_in}) AND t.kind = {type_kind} \
              AND NOT EXISTS (SELECT 1 FROM edges self_m WHERE self_m.from_id = t.nid AND self_m.to_id = c.nid AND self_m.kind = {has_method})",
             RelationshipKind::Calls.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );
@@ -325,12 +329,13 @@ impl GraphStore {
              JOIN nodes d ON e.from_id = d.nid \
              LEFT JOIN edges eo ON eo.to_id = d.nid AND eo.kind = {} \
              LEFT JOIN nodes owner ON eo.from_id = owner.nid AND owner.kind = {} \
-             LEFT JOIN edges ed ON ed.from_id = d.nid AND ed.kind = {} \
+             LEFT JOIN edges ed ON ed.from_id = d.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE e.to_id IN ({frontier_in}) AND e.kind IN ({rel_sql}) \
              LIMIT {limit}",
             RelationshipKind::HasMethod.id(),
             NodeKind::Type.id(),
+            RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
             NodeKind::File.id(),
         );

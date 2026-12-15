@@ -1556,9 +1556,11 @@ fn load_topology_node_rows(
         String::new()
     };
 
+    let n_fp = ce_ontology::node_file_path_sql("n");
+    let n_path = ce_ontology::node_path_sql("n");
     let sql = format!(
-        "SELECT n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), \
-                json_patch(json(n.properties), json_object('name', n.name, 'path', n.path, 'file_path', n.file_path)), \
+        "SELECT n.id, n.kind, coalesce(n.name, ''), coalesce({n_path}, ''), \
+                json_patch(json(n.properties), json_object('name', n.name, 'path', {n_path}, 'file_path', {n_fp})), \
                 CAST(json_extract(n.properties, '$.is_build_orchestrator') AS TEXT) \
          FROM nodes n \
          WHERE n.kind IN ({base_kinds}) \

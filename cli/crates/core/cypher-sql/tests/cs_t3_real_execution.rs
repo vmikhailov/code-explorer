@@ -279,6 +279,7 @@ fn v7_schema_config() -> SchemaConfig {
         label_resolver: Some(label_resolver),
         rel_type_resolver: Some(rel_type_resolver),
         labels_expr_resolver: Some(labels_expr_resolver),
+        node_prop_resolver: None,
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: true,
     }
