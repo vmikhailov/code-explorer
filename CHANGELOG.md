@@ -5,6 +5,24 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-15
+
+### Added
+- **Phase 2 Build, Workspace & IaC Manifest Parsers (+10 Project Parsers & +2 IaC File Parsers)**:
+  - Added **Bazel / Buck2** (`MODULE.bazel`, `WORKSPACE*`, `BUILD*`, `BUCK`), **Pulumi** (`Pulumi.yaml` with Layer 4 `CloudResource`/`Database`/`Table`/`Topic` semantics), and **Serverless Framework** (`serverless.yml` with Layer 4 `Endpoint`, `Topic`, `Job`, and embedded CloudFormation resource semantics) in `ce-parser-infra`.
+  - Added C/C++ project & package parsers for **Visual Studio `.vcxproj`**, **Meson** (`meson.build`), **vcpkg** (`vcpkg.json`), and **Conan** (`conanfile.txt` / `conanfile.py`) in `ce-parser-cpp`.
+  - Added **Deno** (`deno.json` / `deno.jsonc` workspaces and `npm:`/`jsr:` imports) and **Rush** (`rush.json`) workspace parsers in `ce-parser-js`, plus **Conda** (`environment.yml` / `environment.yaml`) in `ce-parser-python`.
+- **Procedural SQL & 6 Server-Side HTML Template Engines**:
+  - Extended `SqlParser` to parse **Oracle PL/SQL, T-SQL, and PL/pgSQL** packages (`PACKAGE [BODY]`), procedures, functions, triggers, and dollar-quoted (`$$...$$`) / batch-delimited (`GO`, `/`) routines across `.pks`, `.pkb`, `.pls`, `.plsql`, `.prc`, `.fnc`, `.trg`, `.vw` with automatic `Table` read/write lineage.
+  - Added shared HTML template parsing (`html_template.rs`) and 6 native parsers for **Jinja2 / Django** (`.j2`, `.jinja*`, `templates/**/*.html`), **Laravel Blade** (`*.blade.php`), **Symfony Twig** (`.twig`), **Ruby ERB** (`.erb`, `.rhtml`), **Go HTML Templates** (`.tmpl`, `.gohtml`, `.gotmpl`), and **Handlebars / Mustache / EJS / Nunjucks** (`.hbs`, `.ejs`, `.mustache`, `.njk`), extracting template inheritance/includes, macros/blocks, `<form action>` & HTMX `hx-*` calls (`ExternalService` / `RelativeRoute`), and splicing inline `<script>` / host-language blocks into native UAST.
+- **4 New Polyglot Domain Parser Crates (9 Languages + 7 Project Manifests)**:
+  - **`ce-parser-scientific`**: **R & R Markdown** (`.r`, `.Rmd` with SQL chunk splicing, R6/S4 classes, Plumber API endpoints, `httr`/`DBI` semantics, `DESCRIPTION`), **Julia** (`.jl` with Genie routes, `HTTP`, `LibPQ`, `Project.toml`), and **Fortran** (`.f90`–`.f08`, `.f`, `.for`, `.fpp`, `fpm.toml`).
+  - **`ce-parser-enterprise`**: **Salesforce Apex** (`.cls`, `.trigger` with `@RestResource`/`@Http*` endpoints, trigger `EntryPoint` + `Table`, inline SOQL `[SELECT ...]`, `HttpRequest`, `EventBus`, `sfdx-project.json`) and **Delphi / Object Pascal** (`.pas`, `.dpr`, `.dpk`, `.pp`, `.lpr`, `*.dproj`, embedded SQL & HTTP semantics).
+  - **`ce-parser-web3`**: **Solidity** (`.sol` contracts/inheritance, `external` RPC endpoints, `event` topics, `foundry.toml`) and **Move** (`.move` Aptos/Sui modules, `entry fun` RPC endpoints, `Move.toml`).
+  - **`ce-parser-hdl`**: **SystemVerilog / Verilog** (`.sv`, `.v`, `.svh`, `.vh`) and **VHDL** (`.vhd`, `.vhdl`) module/entity hierarchies and hardware submodule instantiations.
+- **Updated Parser Registry Documentation**:
+  - Updated `README.md`, `docs/supported-languages.md`, `vscode-extension/README.md`, `gemini-extension.json`, and site catalogs to reflect the full **80 registered file parsers** and **46 project manifest parsers** across **26 modular platform crates**.
+
 ## [2.1.1] - 2026-12-15
 
 ### Added
