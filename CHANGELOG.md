@@ -5,6 +5,25 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-15
+
+### Added
+- **Reverse-Proxy & API Gateway Parser (`ReverseProxyParser`)**:
+  - Added pure-UAST parsing and Layer 4 `Ingress` + upstream `ExternalService` (`SERVICE_CALL` / `EXPOSES`) resolution for **Nginx** (`nginx.conf`, `*.nginx`, `conf.d/*.conf`, `sites-{available,enabled}/*`), **HAProxy** (`haproxy.cfg`), **Envoy** (`envoy.yaml`/`yml`), and **Traefik** (YAML & TOML routers/services), supporting REST, gRPC, WebSocket, and TCP upstream routes.
+- **Expanded CI/CD & GitOps Pipeline Coverage**:
+  - Added **Jenkinsfile** (Declarative & Scripted `stage`/`parallel`/`agent`/`sh`/`build job:`), **Bitbucket Pipelines** (`bitbucket-pipelines.yml`), **GitHub Composite & Reusable Actions** (`action.yml`/`action.yaml`), **Argo Workflows** (`Workflow`, `CronWorkflow`, `WorkflowTemplate` DAG `dependencies`/`depends` and `steps`), and **ArgoCD** (`Application`, `ApplicationSet` `Deploys` lineage).
+  - Moved `Jenkinsfile` ownership from `GroovyParser` to `CiPipelineParser` so JVM repositories emit structured `Pipeline` stage graphs.
+- **Apache Avro, Jupyter Notebooks & Properties/INI Parsers (`ce-parser-common`)**:
+  - Added **Avro** (`.avsc`, `.avpr`, `.avdl`) schema and protocol RPC `ContractDeclaration` extraction.
+  - Added **Jupyter Notebook** (`.ipynb`) parsing via `UastArena::splice_from_synthetic`, delegating code cells and cell magics (`%%sql`, `%%bigquery`, `%%bash`, `%%sh`, `%%ts`, etc.) to registered language parsers while neutralizing IPython line magics and reusing full Python Layer 4 semantics.
+  - Added **Properties / INI / CFG / CONF** (`PropertiesParser`) with declarative `ExtractionPolicy` filtering and removed the hardcoded `.properties` fallback in `ce-indexing`.
+
+### Fixed
+- **Pooled UAST Slices in `uast_extractor`**:
+  - Switched `ce-semantics` UAST extraction from `SourceSlice::as_trimmed(src)` to `arena.slice_trimmed(..., src)` so interned and synthetic-spliced `SourceSlice` values resolve cleanly across Layer 3 and Layer 4.
+- **Evidence Queries & Linux Test Isolation**:
+  - Resolved `file_path` via `DECLARED_IN` in HTTP server evidence queries (`ce-http-server`) and isolated `XDG_CONFIG_HOME` in VS Code MCP registration tests.
+
 ## [2.1.0] - 2026-12-15
 
 ### Added
