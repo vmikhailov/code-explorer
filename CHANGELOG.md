@@ -5,6 +5,38 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-15
+
+### Added
+- **First-Class `ContractDeclaration` & `Telemetry` Ontology Nodes**:
+  - Separated API contract schemas (`.proto`, OpenAPI YAML/JSON, GraphQL SDL) from runtime server `Endpoint` nodes via `NodeKind::ContractDeclaration` with `IMPLEMENTS_CONTRACT` and `USES_CONTRACT` relationships, and separated observability/tracing spans (OpenTelemetry `StartActivity`, etc.) from external network dependencies via `NodeKind::Telemetry` and `EMITS_TELEMETRY`.
+  - Moved Polly resilience policies to `Policy` (`GUARDED_BY`) and message consumers (`.NET` `IConsumer`/`IMessageHandler`/`IIntegrationEventHandler` and JVM `@Incoming`/`@KafkaListener`/`@RabbitListener`/`@JmsListener`/`@SqsListener`) to `EntryPoint(kind: "message-consumer")` + `Topic(SUBSCRIBES_TO)` instead of synthetic `Endpoint` nodes.
+- **Disambiguated `ce impact` / `ce callers` & Cross-Service Blast Radius**:
+  - Added `--file`, `--project`, `--all`, and scoped `Project::Symbol` / `path::Symbol` targeting (with `ambiguous_matches` reporting) across CLI and MCP tools.
+  - Extended `ce impact` to traverse cross-service `CALLS_ENDPOINT` and `PUBLISHES_TO -> Topic <- SUBSCRIBES_TO` boundaries.
+- **CI/CD Pipeline Map, Cloud Deployment Map & GCP Terraform/Cloud Build Rules**:
+  - Added `/api/view?view=cicd` and `/api/view?view=deployment` views with topological staging and expanded GCP Terraform/SDK/Cloud Build detectors.
+- **Unified `--diagnostics` / `--progress` Flags & Calibrated Phase Progress**:
+  - Added monotonic, empirically calibrated scan progress across discovery, L1–L5 passes, and SQLite persistence, plus unified `--diagnostics` timing telemetry.
+- **Declarative `ExtractionPolicy` & Anti-Hardcode Architectural Gates (`SIG-RS-C-004..006`)**:
+  - Added declarative `ExtractionPolicy` in `ce-parser-sdk` and replaced ad-hoc path/name string heuristics with explicit manifest descriptors and graph-topology checks.
+
+### Changed
+- **Major Indexing & Storage Performance Improvements**:
+  - Added `RestRouteTrie` route matching, parallel Layer 5 symbol resolution, zero-alloc cloud linking, `DECLARED_IN`-backed `file_path` resolution, and compact hashed AST node IDs (`ty:`, `fn:`, `mb:`, `pm:`, `sc:`, `lit:`, `arg:`).
+- **Strict Layer-Scoped Cypher Labels (`schema.rs`)**:
+  - Scoped `:Project` strictly to Layer 2 manifest projects and `:Service`/`:App`/`:Worker`/`:Library`/`:TestSuite` strictly to Layer 4/5 semantic roles, eliminating cross-layer double counting.
+
+### Fixed
+- **Declarative Client & Contract-First Binding Accuracy**:
+  - Fixed JVM declarative HTTP/gRPC clients (`@RegisterRestClient`, `@FeignClient`, `@HttpExchange`, `@Client`, `@GrpcClient`) to emit `ExternalService` rather than server `Endpoint`s, added `@GrpcService` server detection, fixed MicroProfile `@Channel` direction (`Emitter` vs `Multi`/`Publisher`), and added contract-first OpenAPI server `Endpoint` materialization with literal-over-param route specificity and per-caller HTTP verb matching.
+- **Strict Compile-Time Project Isolation, Outbox Pub/Sub & Scoped ORM Lineage**:
+  - Enforced manifest project dependency boundaries in `symbol_resolution` (while honoring explicit relative file and namespace imports and preserving cross-boundary `Project -[:DEPENDS_ON]-> Project` edges on subtree scans), added 1–2 hop outbox/wrapper `PUBLISHES_TO` propagation, scoped fallback `PERSISTED_IN` and `OWNS` strictly to owning projects, and removed cross-project global member table bleed.
+- **C# Raw String SQL, File-Scoped Namespaces & Minimal API Authorization**:
+  - Added C# raw string literal (`"""..."""`) and assignment SQL extraction, fixed `is_file_scoped` namespace propagation in `extract.rs`, propagated Minimal API `.RequireAuthorization()` onto mapped endpoints, filtered build wrappers (`mvnw`, `gradlew`) and EF snapshots, and flagged auto-generated source headers via `File.is_generated`.
+- **Cypher Compiler & CLI/MCP Quality Fixes**:
+  - Fixed `GROUP BY` promoted column alias ambiguity and `[:A|:B]` relationship alternation in `cypher-sql`, fixed `--data-dir` handling across CLI commands, fixed `ce contracts` scoping for dotted project folders, and deduplicated standalone `.sql` seed queries in `ce lineage`.
+
 ## [2.0.1] - 2026-12-14
 
 ### Changed
