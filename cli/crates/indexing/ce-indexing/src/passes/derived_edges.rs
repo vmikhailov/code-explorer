@@ -4,7 +4,7 @@ use ce_ontology::{EdgeData, NodeKind, RelationshipKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::NodeIdx;
-use crate::passes::{GraphPass, PassContext, PassStats};
+use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
 
 pub struct DerivedEdgesPass;
 
@@ -14,6 +14,14 @@ impl GraphPass for DerivedEdgesPass {
     }
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
+        self.run_with_progress(ctx, &PassProgress::noop())
+    }
+
+    fn run_with_progress(
+        &self,
+        ctx: &mut PassContext<'_>,
+        progress: &PassProgress<'_>,
+    ) -> PassStats {
         let mut stats = PassStats::default();
         let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
 
@@ -98,7 +106,18 @@ impl GraphPass for DerivedEdgesPass {
         }
 
         // 1. Canonical inverse edges + L4->L5 Workload (`Service`/`Worker`/`App`/`CliTool`) roll-ups.
-        for nidx in ctx.graph.alive_nodes() {
+        let alive_list: Vec<NodeIdx> = ctx.graph.alive_nodes().collect();
+        let total_alive = alive_list.len();
+        progress.report(0.15, || {
+            format!("Materializing derived edges ({total_alive} nodes)...")
+        });
+        for (i, nidx) in alive_list.into_iter().enumerate() {
+            if total_alive > 0 && (i & 0x1FF) == 0 {
+                let frac = 0.15 + (i as f32 / total_alive as f32) * 0.70;
+                progress.report(frac, || {
+                    format!("Materializing derived edges ({i}/{total_alive} nodes)...")
+                });
+            }
             let src_kind = ctx.graph.node(nidx).kind();
             let src_role_opt = if src_kind == NodeKind::Project {
                 proj_to_role.get(&nidx).copied()

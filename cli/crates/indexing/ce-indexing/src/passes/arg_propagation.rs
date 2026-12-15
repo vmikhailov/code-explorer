@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
-use crate::passes::{GraphPass, PassContext, PassStats};
+use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
 
 const MAX_PROPAGATION_ROUNDS: usize = 4;
 
@@ -20,7 +20,17 @@ impl GraphPass for ArgPropagationPass {
     }
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
+        self.run_with_progress(ctx, &PassProgress::noop())
+    }
+
+    fn run_with_progress(
+        &self,
+        ctx: &mut PassContext<'_>,
+        progress: &PassProgress<'_>,
+    ) -> PassStats {
         let mut stats = PassStats::default();
+        let prof = ctx.profile_enabled();
+        let t0 = std::time::Instant::now();
 
         // `(fn_idx, position) -> param_name`.
         let mut param_names: FxHashMap<(NodeIdx, u16), String> = FxHashMap::default();
@@ -98,15 +108,33 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        progress.report(0.08, || "Propagating inter-procedural call arguments...".to_owned());
+
+        let t_targets_ms = t0.elapsed().as_millis();
+        let t1 = std::time::Instant::now();
+        let mut const_rounds = 0usize;
         // `(callee_fn, param_name) -> unique constant value across call sites`.
         if !ctx.scratch.fn_params.is_empty() && !ctx.scratch.call_slices.is_empty() {
             let mut param_values: FxHashMap<(NodeIdx, String), Option<String>> =
                 FxHashMap::default();
+            let total_slices = ctx.scratch.call_slices.len();
 
-            for _ in 0..MAX_PROPAGATION_ROUNDS {
+            for round in 0..MAX_PROPAGATION_ROUNDS {
+                const_rounds += 1;
                 let mut changed = false;
+                let round_base = 0.08 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.22;
+                let round_span = 0.22 / MAX_PROPAGATION_ROUNDS as f32;
 
-                for cs in &ctx.scratch.call_slices {
+                for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
+                    if total_slices > 0 && (i & 0xFF) == 0 {
+                        let frac = round_base + (i as f32 / total_slices as f32) * round_span;
+                        progress.report(frac, || {
+                            format!(
+                                "Propagating call arguments (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices})...",
+                                round + 1
+                            )
+                        });
+                    }
                     let Some(ref val) = cs.resolved_value else {
                         continue;
                     };
@@ -159,6 +187,9 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        let t_const_prop_ms = t1.elapsed().as_millis();
+        let const_prop_resolved = stats.refs_resolved;
+        let t2 = std::time::Instant::now();
         // Lookup tables for constants, local member initializers, and existing `Table` nodes.
         let mut const_by_file: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
         for (&fidx, entries) in &ctx.scratch.const_tables {
@@ -233,10 +264,26 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        let t_aux_ms = t2.elapsed().as_millis();
+        let t3 = std::time::Instant::now();
+        let mut nat_rounds = 0usize;
         // Backward interprocedural ParameterNature propagation from sinks & call slices.
-        for _ in 0..MAX_PROPAGATION_ROUNDS {
+        let total_slices_bw = ctx.scratch.call_slices.len();
+        for round in 0..MAX_PROPAGATION_ROUNDS {
+            nat_rounds += 1;
             let mut changed = false;
-            for cs in &ctx.scratch.call_slices {
+            let round_base = 0.32 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.24;
+            let round_span = 0.24 / MAX_PROPAGATION_ROUNDS as f32;
+            for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
+                if total_slices_bw > 0 && (i & 0xFF) == 0 {
+                    let frac = round_base + (i as f32 / total_slices_bw as f32) * round_span;
+                    progress.report(frac, || {
+                        format!(
+                            "Inferring parameter natures (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices_bw})...",
+                            round + 1
+                        )
+                    });
+                }
                 let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
                     continue;
                 };
@@ -315,6 +362,8 @@ impl GraphPass for ArgPropagationPass {
                 pp.nature = Some(nature);
             }
         }
+        let t_nat_prop_ms = t3.elapsed().as_millis();
+        let t4 = std::time::Instant::now();
         type SliceInfoVal<'a> = (&'a str, Option<&'a str>);
         let mut slice_info: FxHashMap<(NodeIdx, u16, u32, String), SliceInfoVal<'_>> =
             FxHashMap::default();
@@ -328,7 +377,14 @@ impl GraphPass for ArgPropagationPass {
                 .is_some();
         let mut slices_by_fn_line: FxHashMap<(NodeIdx, u32), Vec<(u16, &str)>> =
             FxHashMap::default();
-        for cs in &ctx.scratch.call_slices {
+        let total_slices_idx = ctx.scratch.call_slices.len();
+        for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
+            if total_slices_idx > 0 && (i & 0x3FF) == 0 {
+                let frac = 0.58 + (i as f32 / total_slices_idx as f32) * 0.10;
+                progress.report(frac, || {
+                    format!("Indexing call slices ({i}/{total_slices_idx})...")
+                });
+            }
             slice_info
                 .entry((cs.caller, cs.arg_index, cs.line, cs.raw_expr.trim().to_owned()))
                 .or_insert((cs.callee_name.as_str(), cs.resolved_value.as_deref()));
@@ -350,7 +406,15 @@ impl GraphPass for ArgPropagationPass {
         let mut existing_arg_keys: rustc_hash::FxHashSet<(NodeIdx, u16, u32, String)> =
             rustc_hash::FxHashSet::default();
         let mut next_slot_by_line_pos: FxHashMap<(NodeIdx, u32, u16), u32> = FxHashMap::default();
-        for fn_idx in ctx.graph.collect_kind(NodeKind::Function) {
+        let fn_list = ctx.graph.collect_kind(NodeKind::Function);
+        let total_fns = fn_list.len();
+        for (fn_i, fn_idx) in fn_list.into_iter().enumerate() {
+            if total_fns > 0 && (fn_i & 0xFF) == 0 {
+                let frac = 0.68 + (fn_i as f32 / total_fns as f32) * 0.30;
+                progress.report(frac, || {
+                    format!("Grounding function argument sinks ({fn_i}/{total_fns})...")
+                });
+            }
             let owner_file = ctx.graph.owner_file(fn_idx);
             let fn_lang = fn_language(ctx.graph, fn_idx).to_owned();
             let fn_profile = ctx.semantics.profile_for_language(&fn_lang);
@@ -738,6 +802,8 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        let t_existing_args_ms = t4.elapsed().as_millis();
+        let t5 = std::time::Instant::now();
         // Materialize semantic sink CallArguments from `call_slices` skipped by L3 (e.g. SqlQuery/UrlOrRoute
         // options objects, composite URLs, and SQL wrapper arguments) — never logger or assertion noise.
         let mut full_callee_buf = String::new();
@@ -750,6 +816,7 @@ impl GraphPass for ArgPropagationPass {
                 )
                 || is_assertion_callee(&cs.callee_name)
                 || !ctx.graph.is_alive(cs.caller)
+                || is_test_caller(ctx.graph, cs.caller)
             {
                 continue;
             }
@@ -1124,6 +1191,11 @@ impl GraphPass for ArgPropagationPass {
                 stats.edges_added += 1;
             }
         }
+        let t_materialize_ms = t5.elapsed().as_millis();
+        let t6 = std::time::Instant::now();
+        let n_flows = flows.len();
+        let n_targeted = targeted.len();
+        let n_new_tables = new_table_links.len();
         for (tbl_name, arg_idx) in new_table_links {
             let low = tbl_name.to_ascii_lowercase();
             let tbl_idx = if let Some(&existing) = tables_by_name.get(&low) {
@@ -1169,6 +1241,29 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        if prof {
+            stats.push_sub_timing("call_targets", t_targets_ms as u64, None);
+            stats.push_sub_timing(
+                "const_prop",
+                t_const_prop_ms as u64,
+                Some(format!("{const_rounds} rounds, {const_prop_resolved} resolved")),
+            );
+            stats.push_sub_timing("aux_maps", t_aux_ms as u64, None);
+            stats.push_sub_timing(
+                "param_natures",
+                t_nat_prop_ms as u64,
+                Some(format!("{nat_rounds} rounds, {} natures", param_natures.len())),
+            );
+            stats.push_sub_timing("existing_args", t_existing_args_ms as u64, None);
+            stats.push_sub_timing("materialize_slices", t_materialize_ms as u64, None);
+            stats.push_sub_timing(
+                "finalize",
+                t6.elapsed().as_millis() as u64,
+                Some(format!(
+                    "flows={n_flows} targeted={n_targeted} new_tables={n_new_tables}"
+                )),
+            );
+        }
         stats
     }
 }
@@ -1203,7 +1298,7 @@ fn is_logging_slice(receiver: Option<&str>, callee: &str, raw_expr: &str) -> boo
     }
     let recv_low = receiver.unwrap_or("").to_ascii_lowercase();
     let cal_low = callee.to_ascii_lowercase();
-    recv_low.contains("log") && cal_low.starts_with("log")
+    recv_low.contains("log") && (cal_low.starts_with("log") || cal_low == "exception")
 }
 
 fn fn_language(graph: &WorkGraph, fn_idx: NodeIdx) -> &str {
@@ -1247,10 +1342,11 @@ fn resolve_call_sink_nature(
     if arg_pos == 0
         && profile.http_client_methods.iter().any(|m| {
             m.eq_ignore_ascii_case(callee)
-                || callee
-                    .split('.')
-                    .next()
-                    .is_some_and(|r| m.eq_ignore_ascii_case(r.trim()))
+                || (!is_bare_http_verb_name(m)
+                    && callee
+                        .split('.')
+                        .next()
+                        .is_some_and(|r| m.eq_ignore_ascii_case(r.trim())))
         })
     {
         return Some(ParameterNature::UrlOrRoute);
@@ -1272,6 +1368,24 @@ fn resolve_call_sink_nature(
         return Some(ParameterNature::UrlOrRoute);
     }
     None
+}
+
+fn is_bare_http_verb_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "get"
+            | "post"
+            | "put"
+            | "delete"
+            | "patch"
+            | "head"
+            | "options"
+            | "request"
+            | "send"
+            | "create"
+            | "open"
+            | "call"
+    )
 }
 
 fn is_file_log_sink(callee_low: &str) -> bool {
@@ -1754,6 +1868,35 @@ mod tests {
                     && a.nature == Some(ParameterNature::UrlOrRoute)
             }),
             "second same-line call must not be dropped: {args:?}"
+        );
+    }
+
+    #[test]
+    fn mock_patch_and_logger_exception_do_not_misclassify_as_http_or_non_logging() {
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let py_prof = semantics.profile_for_language("python");
+        assert_eq!(
+            resolve_call_sink_nature(py_prof, "patch.object", 0),
+            None,
+            "unittest.mock.patch.object must not match HTTP PATCH"
+        );
+        assert_eq!(
+            resolve_call_sink_nature(py_prof, "mock.patch", 0),
+            None,
+            "mock.patch must not match HTTP PATCH"
+        );
+        assert_eq!(
+            resolve_call_sink_nature(py_prof, "requests.patch", 0),
+            Some(ParameterNature::UrlOrRoute),
+            "requests.patch must still match HTTP PATCH"
+        );
+        assert!(
+            is_logging_slice(Some("logger"), "exception", "\"boom\""),
+            "logger.exception must be treated as logging"
+        );
+        assert!(
+            is_logging_slice(Some("logging"), "exception", "\"boom\""),
+            "logging.exception must be treated as logging"
         );
     }
 }

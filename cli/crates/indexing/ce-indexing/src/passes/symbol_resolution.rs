@@ -1,13 +1,16 @@
 //! Stage 5.3: Global symbol resolution (`SymbolTable`) with runtime-family isolation and
 //! `var_bindings` receiver disambiguation.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ce_ontology::{
     CallEdgeProps, DataAccessEdgeProps, EdgeData, NodeData, NodeKind, RelationshipKind, Visibility,
 };
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{NodeIdx, WorkGraph};
-use crate::passes::{GraphPass, PassContext, PassStats};
+use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
 
 pub struct SymbolResolutionPass;
 
@@ -17,17 +20,26 @@ impl GraphPass for SymbolResolutionPass {
     }
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
-        let mut stats = PassStats::default();
+        self.run_with_progress(ctx, &PassProgress::noop())
+    }
 
-        // Pass 0: Attach Rust `impl Type { fn ... }` and Go `func (r *Type) ...` receiver methods
-        // to their owning `Type` via `Type -[:HAS_METHOD]-> Function` BEFORE `SymbolIndex::build`,
-        // so `fn_owner_type` and `self`/`this` method dispatch work uniformly across all languages.
+    fn run_with_progress(
+        &self,
+        ctx: &mut PassContext<'_>,
+        progress: &PassProgress<'_>,
+    ) -> PassStats {
+        let mut stats = PassStats::default();
+        let prof = ctx.profile_enabled();
+        let t0 = std::time::Instant::now();
         stats.edges_added += attach_receiver_methods(ctx.graph, &ctx.scratch.fn_hints);
+        let t_attach = t0.elapsed().as_millis();
 
         if ctx.scratch.unresolved_refs.is_empty() {
             return stats;
         }
 
+        progress.report(0.05, || "Building global symbol table...".to_owned());
+        let t1 = std::time::Instant::now();
         let mut table = SymbolIndex::build(
             ctx.graph,
             &ctx.scratch.var_bindings,
@@ -36,10 +48,31 @@ impl GraphPass for SymbolResolutionPass {
             &ctx.scratch.call_slices,
             &ctx.scratch.const_tables,
         );
+        let t_build = t1.elapsed().as_millis();
 
-        let refs = ctx.scratch.unresolved_refs.clone();
+        let mut refs = std::mem::take(&mut ctx.scratch.unresolved_refs);
+        let t_p1 = std::time::Instant::now();
+        let total_refs = refs.len();
+        progress.report(0.20, || {
+            format!("Resolving {total_refs} cross-references (imports)...")
+        });
+
         // Pass 1: resolve file-level `DependsOn` imports first so call/type lookup can prefer imported files.
-        for uref in refs.iter().filter(|r| r.kind == RelationshipKind::DependsOn) {
+        let import_refs_total = refs
+            .iter()
+            .filter(|r| r.kind == RelationshipKind::DependsOn)
+            .count();
+        for (i, uref) in refs
+            .iter()
+            .filter(|r| r.kind == RelationshipKind::DependsOn)
+            .enumerate()
+        {
+            if import_refs_total > 0 && (i & 0xFF) == 0 {
+                let frac = 0.20 + (i as f32 / import_refs_total as f32) * 0.25;
+                progress.report(frac, || {
+                    format!("Resolving imports ({i}/{import_refs_total})...")
+                });
+            }
             if !ctx.graph.is_alive(uref.source) {
                 continue;
             }
@@ -70,205 +103,356 @@ impl GraphPass for SymbolResolutionPass {
                 }
             }
         }
+        let p1_ms = t_p1.elapsed().as_millis();
+        let p1_resolved = stats.refs_resolved;
+        let t_barrel = std::time::Instant::now();
         table.expand_barrel_imports(ctx.graph);
+        let barrel_ms = t_barrel.elapsed().as_millis();
 
-        // Pass 2: resolve type, inheritance, instantiation, render, and call references.
-        for uref in refs.iter().filter(|r| r.kind != RelationshipKind::DependsOn) {
-            if !ctx.graph.is_alive(uref.source) {
-                continue;
+        // Partition Pass 2 into:
+        //   2a: structural/type/instantiation refs (non-DependsOn, non-Calls) — resolved in parallel,
+        //       applied sequentially in exact ref order so `Instantiates` edges are present for Pass 2b.
+        //   2b: `Calls` refs — completely read-only over `ctx.graph` + `table`, resolved in parallel
+        //       and applied sequentially in exact ref order (100% deterministic).
+        let mut type_ref_indices: Vec<usize> = Vec::new();
+        let mut call_ref_indices: Vec<usize> = Vec::new();
+        for (idx, r) in refs.iter().enumerate() {
+            match r.kind {
+                RelationshipKind::DependsOn => {}
+                RelationshipKind::Calls => call_ref_indices.push(idx),
+                _ => type_ref_indices.push(idx),
             }
-            // For detached trait/interface impl blocks (`impl Trait for Struct` in Rust),
-            // resolve `uref.receiver` (`Struct`) as the true `Implements` source instead of `File`.
-            let effective_source = if uref.kind == RelationshipKind::Implements
-                && ctx.graph.node(uref.source).kind() == NodeKind::File
-                && let Some(ref recv_ty) = uref.receiver
-            {
-                match table.resolve(
-                    ctx.graph,
-                    uref.source,
-                    recv_ty,
-                    None,
-                    RelationshipKind::UsesType,
-                    uref.runtime_family,
-                ) {
-                    Some(ty_idx) => ty_idx,
-                    None => continue,
-                }
-            } else {
-                uref.source
-            };
-            // Canonical v1 `(Member)-[:ACCESSED_BY]->(Function)`: emitted when a method/operation
-            // is invoked on a receiver matching a `Member` of the caller's enclosing `Type`.
-            if uref.kind == RelationshipKind::Calls
-                && ctx.graph.node(effective_source).kind() == NodeKind::Function
-                && let Some(ref raw_recv) = uref.receiver
-                && let Some(&owner_ty) = table.fn_owner_type.get(&effective_source)
-            {
-                let stripped = raw_recv
-                    .strip_prefix("self.")
-                    .or_else(|| raw_recv.strip_prefix("this."))
-                    .unwrap_or(raw_recv);
-                let field_name = stripped.split('.').next().unwrap_or(stripped).trim();
-                if !field_name.is_empty()
-                    && let Some(&member_idx) = table
-                        .members_by_type
-                        .get(&(owner_ty, field_name.to_owned()))
-                {
-                    let access_data = EdgeData::DataAccess(DataAccessEdgeProps {
-                        operation: Some(uref.target_name.clone()),
-                        line: uref.line,
-                    });
-                    if ctx
-                        .graph
-                        .add_edge(member_idx, effective_source, RelationshipKind::AccessedBy, access_data)
-                        .is_some()
-                    {
-                        stats.edges_added += 1;
+        }
+        let type_refs_total = type_ref_indices.len();
+        let call_refs_total = call_ref_indices.len();
+        let pass2_total = type_refs_total + call_refs_total;
+        let done_counter = AtomicUsize::new(0);
+
+        struct Pass2Resolution {
+            ref_idx: usize,
+            effective_source: NodeIdx,
+            member_access: Option<NodeIdx>,
+            target: Option<NodeIdx>,
+        }
+
+        let t_p2a = std::time::Instant::now();
+        progress.report(0.48, || {
+            format!("Resolving types & calls (0/{pass2_total})...")
+        });
+        let p2a_hits: Vec<Pass2Resolution> = {
+            let graph_ref: &WorkGraph = &*ctx.graph;
+            let table_ref = &table;
+            type_ref_indices
+                .par_iter()
+                .filter_map(|&ref_idx| {
+                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    if pass2_total > 0 && (done & 0xFFF) == 0 {
+                        let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
+                        progress.report(frac, || {
+                            format!("Resolving types & calls ({done}/{pass2_total})...")
+                        });
                     }
-                }
-            }
-            let target = table.resolve(
-                ctx.graph,
-                effective_source,
-                &uref.target_name,
-                uref.receiver.as_deref(),
-                uref.kind,
-                uref.runtime_family,
-            );
-            if let Some(target_idx) = target {
-                if target_idx == effective_source {
-                    continue;
-                }
-                let data = if matches!(uref.kind, RelationshipKind::Calls | RelationshipKind::Instantiates) {
-                    if let Some(props) = ctx
-                        .scratch
-                        .call_site_props
-                        .get(&(uref.source, uref.line, uref.col, uref.target_name.clone()))
-                        .or_else(|| {
-                            ctx.scratch.call_site_props.get(&(
-                                effective_source,
-                                uref.line,
-                                uref.col,
-                                uref.target_name.clone(),
-                            ))
-                        })
+                    let uref = &refs[ref_idx];
+                    if !graph_ref.is_alive(uref.source) {
+                        return None;
+                    }
+                    let effective_source = if uref.kind == RelationshipKind::Implements
+                        && graph_ref.node(uref.source).kind() == NodeKind::File
+                        && let Some(ref recv_ty) = uref.receiver
                     {
-                        let mut cp = props.clone();
-                        if cp.line.is_none() {
-                            cp.line = uref.line;
-                        }
-                        if cp.col.is_none() {
-                            cp.col = uref.col;
-                        }
-                        EdgeData::Call(cp)
-                    } else if uref.line.is_some() || uref.col.is_some() {
-                        EdgeData::Call(CallEdgeProps {
-                            line: uref.line,
-                            col: uref.col,
-                            is_dynamic: false,
-                            ..Default::default()
-                        })
+                        table_ref.resolve(
+                            graph_ref,
+                            uref.source,
+                            recv_ty,
+                            None,
+                            RelationshipKind::UsesType,
+                            uref.runtime_family,
+                        )?
                     } else {
-                        EdgeData::None
+                        uref.source
+                    };
+                    let target = table_ref
+                        .resolve(
+                            graph_ref,
+                            effective_source,
+                            &uref.target_name,
+                            uref.receiver.as_deref(),
+                            uref.kind,
+                            uref.runtime_family,
+                        )
+                        .filter(|&t| t != effective_source);
+                    target.map(|t| Pass2Resolution {
+                        ref_idx,
+                        effective_source,
+                        member_access: None,
+                        target: Some(t),
+                    })
+                })
+                .collect()
+        };
+        let p2a_resolved_before = stats.refs_resolved;
+        for hit in p2a_hits {
+            let uref = &refs[hit.ref_idx];
+            let effective_source = hit.effective_source;
+            let Some(target_idx) = hit.target else {
+                continue;
+            };
+            let data = if uref.kind == RelationshipKind::Instantiates {
+                if let Some(props) = ctx
+                    .scratch
+                    .call_site_props
+                    .get(&(uref.source, uref.line, uref.col, uref.target_name.clone()))
+                    .or_else(|| {
+                        ctx.scratch.call_site_props.get(&(
+                            effective_source,
+                            uref.line,
+                            uref.col,
+                            uref.target_name.clone(),
+                        ))
+                    })
+                {
+                    let mut cp = props.clone();
+                    if cp.line.is_none() {
+                        cp.line = uref.line;
                     }
+                    if cp.col.is_none() {
+                        cp.col = uref.col;
+                    }
+                    EdgeData::Call(cp)
+                } else if uref.line.is_some() || uref.col.is_some() {
+                    EdgeData::Call(CallEdgeProps {
+                        line: uref.line,
+                        col: uref.col,
+                        is_dynamic: false,
+                        ..Default::default()
+                    })
                 } else {
                     EdgeData::None
-                };
-                stats.refs_resolved += 1;
-                let (edge_from, edge_to) = if uref.kind == RelationshipKind::Declares
-                    && ctx.graph.node(effective_source).kind() == NodeKind::Type
-                    && ctx.graph.node(target_idx).kind() == NodeKind::Type
-                {
-                    (target_idx, effective_source)
-                } else {
-                    (effective_source, target_idx)
-                };
+                }
+            } else {
+                EdgeData::None
+            };
+            stats.refs_resolved += 1;
+            let (edge_from, edge_to) = if uref.kind == RelationshipKind::Declares
+                && ctx.graph.node(effective_source).kind() == NodeKind::Type
+                && ctx.graph.node(target_idx).kind() == NodeKind::Type
+            {
+                (target_idx, effective_source)
+            } else {
+                (effective_source, target_idx)
+            };
+            if ctx
+                .graph
+                .add_edge(edge_from, edge_to, uref.kind, data)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            // MyBatis XML `Query -[:CALLED_BY]-> DAO.method` also projects `Function -[:QUERIES_DB]-> Query`
+            // so Stage 5.6f `DatabasesPass` materializes `Function -[:READS_FROM|WRITES_TO]-> Table`.
+            if uref.kind == RelationshipKind::CalledBy
+                && ctx.graph.node(effective_source).kind() == NodeKind::Query
+                && ctx.graph.node(target_idx).kind() == NodeKind::Function
+                && ctx
+                    .graph
+                    .add_edge(
+                        target_idx,
+                        effective_source,
+                        RelationshipKind::QueriesDb,
+                        EdgeData::None,
+                    )
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            // Canonical v1 C#/unified base-list projection: when a non-interface `Type`
+            // inherits from an `Interface`/`Trait` `Type`, also emit `Implements`.
+            if uref.kind == RelationshipKind::InheritsFrom
+                && matches!(
+                    ctx.graph.data(effective_source),
+                    NodeData::Type(sp)
+                        if !matches!(
+                            sp.kind,
+                            ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
+                        )
+                )
+                && matches!(
+                    ctx.graph.data(target_idx),
+                    NodeData::Type(tp)
+                        if matches!(
+                            tp.kind,
+                            ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
+                        )
+                )
+                && ctx
+                    .graph
+                    .add_edge(
+                        effective_source,
+                        target_idx,
+                        RelationshipKind::Implements,
+                        EdgeData::None,
+                    )
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            // Canonical v1 instantiation projections:
+            // `(Function)-[:INSTANTIATES]->(Type)` also emits `(Function)-[:CALLS]->(Type)`
+            // and `(Function)-[:INSTANTIATES]->(ConstructorFunction)` when a constructor exists.
+            if uref.kind == RelationshipKind::Instantiates
+                && ctx.graph.node(effective_source).kind() == NodeKind::Function
+                && ctx.graph.node(target_idx).kind() == NodeKind::Type
+            {
                 if ctx
                     .graph
-                    .add_edge(edge_from, edge_to, uref.kind, data)
+                    .add_edge(effective_source, target_idx, RelationshipKind::Calls, EdgeData::None)
                     .is_some()
                 {
                     stats.edges_added += 1;
                 }
-                // MyBatis XML `Query -[:CALLED_BY]-> DAO.method` also projects `Function -[:QUERIES_DB]-> Query`
-                // so Stage 5.6f `DatabasesPass` materializes `Function -[:READS_FROM|WRITES_TO]-> Table`.
-                if uref.kind == RelationshipKind::CalledBy
-                    && ctx.graph.node(effective_source).kind() == NodeKind::Query
-                    && ctx.graph.node(target_idx).kind() == NodeKind::Function
+                if let Some(&ctor_idx) = table.ctors_by_type.get(&target_idx)
+                    && ctor_idx != effective_source
                     && ctx
                         .graph
                         .add_edge(
-                            target_idx,
                             effective_source,
-                            RelationshipKind::QueriesDb,
+                            ctor_idx,
+                            RelationshipKind::Instantiates,
                             EdgeData::None,
                         )
                         .is_some()
                 {
                     stats.edges_added += 1;
-                }
-                // Canonical v1 C#/unified base-list projection: when a non-interface `Type`
-                // inherits from an `Interface`/`Trait` `Type`, also emit `Implements`.
-                if uref.kind == RelationshipKind::InheritsFrom
-                    && matches!(
-                        ctx.graph.data(effective_source),
-                        NodeData::Type(sp)
-                            if !matches!(
-                                sp.kind,
-                                ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
-                            )
-                    )
-                    && matches!(
-                        ctx.graph.data(target_idx),
-                        NodeData::Type(tp)
-                            if matches!(
-                                tp.kind,
-                                ce_ontology::TypeKind::Interface | ce_ontology::TypeKind::Trait
-                            )
-                    )
-                    && ctx
-                        .graph
-                        .add_edge(
-                            effective_source,
-                            target_idx,
-                            RelationshipKind::Implements,
-                            EdgeData::None,
-                        )
-                        .is_some()
-                {
-                    stats.edges_added += 1;
-                }
-                // Canonical v1 instantiation projections:
-                // `(Function)-[:INSTANTIATES]->(Type)` also emits `(Function)-[:CALLS]->(Type)`
-                // and `(Function)-[:INSTANTIATES]->(ConstructorFunction)` when a constructor exists.
-                if uref.kind == RelationshipKind::Instantiates
-                    && ctx.graph.node(effective_source).kind() == NodeKind::Function
-                    && ctx.graph.node(target_idx).kind() == NodeKind::Type
-                {
-                    if ctx
-                        .graph
-                        .add_edge(effective_source, target_idx, RelationshipKind::Calls, EdgeData::None)
-                        .is_some()
-                    {
-                        stats.edges_added += 1;
-                    }
-                    if let Some(&ctor_idx) = table.ctors_by_type.get(&target_idx)
-                        && ctor_idx != effective_source
-                        && ctx
-                            .graph
-                            .add_edge(
-                                effective_source,
-                                ctor_idx,
-                                RelationshipKind::Instantiates,
-                                EdgeData::None,
-                            )
-                            .is_some()
-                    {
-                        stats.edges_added += 1;
-                    }
                 }
             }
         }
+        let p2a_ms = t_p2a.elapsed().as_millis();
+        let p2a_resolved = stats.refs_resolved.saturating_sub(p2a_resolved_before);
+
+        let t_p2b = std::time::Instant::now();
+        let p2b_hits: Vec<Pass2Resolution> = {
+            let graph_ref: &WorkGraph = &*ctx.graph;
+            let table_ref = &table;
+            call_ref_indices
+                .par_iter()
+                .filter_map(|&ref_idx| {
+                    let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                    if pass2_total > 0 && (done & 0xFFF) == 0 {
+                        let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
+                        progress.report(frac, || {
+                            format!("Resolving types & calls ({done}/{pass2_total})...")
+                        });
+                    }
+                    let uref = &refs[ref_idx];
+                    if !graph_ref.is_alive(uref.source) {
+                        return None;
+                    }
+                    let effective_source = uref.source;
+                    // Canonical v1 `(Member)-[:ACCESSED_BY]->(Function)`: emitted when a method/operation
+                    // is invoked on a receiver matching a `Member` of the caller's enclosing `Type`.
+                    let member_access = if graph_ref.node(effective_source).kind() == NodeKind::Function
+                        && let Some(ref raw_recv) = uref.receiver
+                        && let Some(&owner_ty) = table_ref.fn_owner_type.get(&effective_source)
+                    {
+                        let stripped = raw_recv
+                            .strip_prefix("self.")
+                            .or_else(|| raw_recv.strip_prefix("this."))
+                            .unwrap_or(raw_recv);
+                        let field_name = stripped.split('.').next().unwrap_or(stripped).trim();
+                        if !field_name.is_empty() {
+                            table_ref
+                                .members_by_type
+                                .get(&(owner_ty, field_name.to_owned()))
+                                .copied()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let target = table_ref
+                        .resolve(
+                            graph_ref,
+                            effective_source,
+                            &uref.target_name,
+                            uref.receiver.as_deref(),
+                            uref.kind,
+                            uref.runtime_family,
+                        )
+                        .filter(|&t| t != effective_source);
+                    if member_access.is_some() || target.is_some() {
+                        Some(Pass2Resolution {
+                            ref_idx,
+                            effective_source,
+                            member_access,
+                            target,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let p2b_resolved_before = stats.refs_resolved;
+        for hit in p2b_hits {
+            let uref = &refs[hit.ref_idx];
+            let effective_source = hit.effective_source;
+            if let Some(member_idx) = hit.member_access {
+                let access_data = EdgeData::DataAccess(DataAccessEdgeProps {
+                    operation: Some(uref.target_name.clone()),
+                    line: uref.line,
+                });
+                if ctx
+                    .graph
+                    .add_edge(
+                        member_idx,
+                        effective_source,
+                        RelationshipKind::AccessedBy,
+                        access_data,
+                    )
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+            if let Some(target_idx) = hit.target {
+                let data = if let Some(props) = ctx
+                    .scratch
+                    .call_site_props
+                    .get(&(uref.source, uref.line, uref.col, uref.target_name.clone()))
+                {
+                    let mut cp = props.clone();
+                    if cp.line.is_none() {
+                        cp.line = uref.line;
+                    }
+                    if cp.col.is_none() {
+                        cp.col = uref.col;
+                    }
+                    EdgeData::Call(cp)
+                } else if uref.line.is_some() || uref.col.is_some() {
+                    EdgeData::Call(CallEdgeProps {
+                        line: uref.line,
+                        col: uref.col,
+                        is_dynamic: false,
+                        ..Default::default()
+                    })
+                } else {
+                    EdgeData::None
+                };
+                stats.refs_resolved += 1;
+                if ctx
+                    .graph
+                    .add_edge(effective_source, target_idx, uref.kind, data)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+        }
+        let p2b_ms = t_p2b.elapsed().as_millis();
+        let p2b_resolved = stats.refs_resolved.saturating_sub(p2b_resolved_before);
+        // Restore unresolved_refs (zero-cost move) for downstream passes (late_binding, caches).
+        std::mem::swap(&mut ctx.scratch.unresolved_refs, &mut refs);
         // Pass 3: Connect top-level `<module_init>` registration sites to file-owned `Endpoint`
         // handler/middleware functions (`Endpoint -[:TRIGGERS]-> Function`).
         let mut init_by_file: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
@@ -306,6 +490,26 @@ impl GraphPass for SymbolResolutionPass {
                     stats.edges_added += 1;
                 }
             }
+        }
+        if prof {
+            stats.push_sub_timing("attach_receivers", t_attach as u64, None);
+            stats.push_sub_timing("build_index", t_build as u64, None);
+            stats.push_sub_timing(
+                "pass1_imports",
+                p1_ms as u64,
+                Some(format!("{p1_resolved}/{import_refs_total}")),
+            );
+            stats.push_sub_timing("barrel_expand", barrel_ms as u64, None);
+            stats.push_sub_timing(
+                "pass2a_types",
+                p2a_ms as u64,
+                Some(format!("{p2a_resolved}/{type_refs_total}")),
+            );
+            stats.push_sub_timing(
+                "pass2b_calls",
+                p2b_ms as u64,
+                Some(format!("{p2b_resolved}/{call_refs_total}")),
+            );
         }
         stats
     }
@@ -385,9 +589,53 @@ fn attach_receiver_methods(
     added
 }
 
+const HOT_CANDIDATE_THRESHOLD: usize = 64;
+const MAX_BARREL_REEXPORTS: usize = 256;
+const MAX_IMPORTED_FILES_PER_FILE: usize = 512;
+
+/// Pre-partitioned file & project buckets for high-frequency symbol names (`len > 64`),
+/// turning `pick_best` from O(|candidates|) per call into O(1) for Tiers 4/3/2/1 and
+/// early-exit O(1) for Tier 0.
+struct ScopedCandidates {
+    by_file: FxHashMap<NodeIdx, Vec<NodeIdx>>,
+    by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>>,
+    is_sorted_by_id: bool,
+}
+
+impl ScopedCandidates {
+    fn build(graph: &WorkGraph, candidates: &[NodeIdx]) -> Self {
+        let mut by_file: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut is_sorted_by_id = true;
+        let mut prev_id: Option<u32> = None;
+        for &cand in candidates {
+            if let Some(p) = prev_id
+                && cand.0 < p
+            {
+                is_sorted_by_id = false;
+            }
+            prev_id = Some(cand.0);
+            if let Some(f) = graph.owner_file(cand) {
+                by_file.entry(f).or_default().push(cand);
+            }
+            if let Some(p) = graph.owner_project(cand) {
+                by_proj.entry(p).or_default().push(cand);
+            }
+        }
+        Self {
+            by_file,
+            by_proj,
+            is_sorted_by_id,
+        }
+    }
+}
+
 struct SymbolIndex {
     types_by_name: FxHashMap<String, Vec<NodeIdx>>,
     fns_by_name: FxHashMap<String, Vec<NodeIdx>>,
+    /// Keyed by `(slice.as_ptr() as usize, slice.len())` for immutable hot candidate lists
+    /// owned by `types_by_name`, `fns_by_name`, and `files_by_stem`.
+    hot_scoped: FxHashMap<(usize, usize), ScopedCandidates>,
     methods_by_type: FxHashMap<(String, String), Vec<NodeIdx>>,
     /// `type_name -> direct base class / interface simple names`.
     type_bases: FxHashMap<String, Vec<String>>,
@@ -733,9 +981,24 @@ impl SymbolIndex {
 
         let friend_projects = build_friend_projects(graph, config_kv, call_slices);
 
+        let mut hot_scoped: FxHashMap<(usize, usize), ScopedCandidates> = FxHashMap::default();
+        for cands in types_by_name
+            .values()
+            .chain(fns_by_name.values())
+            .chain(files_by_stem.values())
+        {
+            if cands.len() > HOT_CANDIDATE_THRESHOLD {
+                hot_scoped.insert(
+                    (cands.as_ptr() as usize, cands.len()),
+                    ScopedCandidates::build(graph, cands),
+                );
+            }
+        }
+
         Self {
             types_by_name,
             fns_by_name,
+            hot_scoped,
             methods_by_type,
             type_bases,
             type_impls,
@@ -772,16 +1035,30 @@ impl SymbolIndex {
         for _ in 0..4 {
             let mut additions: Vec<(NodeIdx, NodeIdx)> = Vec::new();
             for (&src, targets) in &self.imported_files {
+                if targets.len() >= MAX_IMPORTED_FILES_PER_FILE {
+                    continue;
+                }
+                let mut added_for_src = 0usize;
                 for &mid in targets {
                     if !self.barrel_files.contains(&mid) && !is_index_stem_file(graph, mid) {
                         continue;
                     }
                     if let Some(reexports) = self.imported_files.get(&mid) {
+                        if reexports.len() > MAX_BARREL_REEXPORTS {
+                            continue;
+                        }
                         for &dst in reexports {
                             if dst != src && !targets.contains(&dst) {
                                 additions.push((src, dst));
+                                added_for_src += 1;
+                                if targets.len() + added_for_src >= MAX_IMPORTED_FILES_PER_FILE {
+                                    break;
+                                }
                             }
                         }
+                    }
+                    if targets.len() + added_for_src >= MAX_IMPORTED_FILES_PER_FILE {
+                        break;
                     }
                 }
             }
@@ -1431,6 +1708,21 @@ impl SymbolIndex {
         src_family: u8,
         allow_overloads: bool,
     ) -> Option<NodeIdx> {
+        if candidates.len() > HOT_CANDIDATE_THRESHOLD
+            && let Some(scoped) = self.hot_scoped.get(&(candidates.as_ptr() as usize, candidates.len()))
+        {
+            return self.pick_best_scoped(
+                graph,
+                source,
+                candidates,
+                scoped,
+                src_file,
+                src_proj,
+                src_family,
+                allow_overloads,
+            );
+        }
+
         let imported = src_file.and_then(|f| self.imported_files.get(&f));
         let direct_deps = src_proj.and_then(|p| self.direct_proj_deps.get(&p));
 
@@ -1511,6 +1803,160 @@ impl SymbolIndex {
                 Some(idx)
             }
             _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_best_scoped(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        candidates: &[NodeIdx],
+        scoped: &ScopedCandidates,
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+        allow_overloads: bool,
+    ) -> Option<NodeIdx> {
+        let is_eligible = |cand: NodeIdx| -> bool {
+            if !graph.is_alive(cand) {
+                return false;
+            }
+            let cfam = graph.runtime_family(cand);
+            if src_family != 0 && cfam != 0 && src_family != cfam {
+                return false;
+            }
+            let cand_proj = graph.owner_project(cand);
+            if !self.allows_cross_project(graph, src_proj, cand_proj) {
+                return false;
+            }
+            let cand_file = graph.owner_file(cand);
+            self.is_symbol_visible(graph, source, cand, src_file, src_proj, cand_file, cand_proj)
+        };
+
+        // Tier 4: same source file (score 4 >= 2 -> always returns min cand.0).
+        if let Some(sf) = src_file
+            && let Some(cands) = scoped.by_file.get(&sf)
+        {
+            let mut best: Option<NodeIdx> = None;
+            for &cand in cands {
+                if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
+                    best = Some(cand);
+                    if scoped.is_sorted_by_id {
+                        return best;
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+
+        // Tier 3: explicitly imported file (score 3 >= 2 -> always returns min cand.0).
+        if let Some(imp_set) = src_file.and_then(|f| self.imported_files.get(&f)) {
+            let mut best: Option<NodeIdx> = None;
+            for &imp_f in imp_set {
+                if Some(imp_f) == src_file {
+                    continue;
+                }
+                if let Some(cands) = scoped.by_file.get(&imp_f) {
+                    for &cand in cands {
+                        if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
+                            best = Some(cand);
+                            if scoped.is_sorted_by_id {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+
+        // Tier 2: same project (score 2 >= 2 -> always returns min cand.0).
+        if let Some(sp) = src_proj
+            && let Some(cands) = scoped.by_proj.get(&sp)
+        {
+            let mut best: Option<NodeIdx> = None;
+            for &cand in cands {
+                if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
+                    best = Some(cand);
+                    if scoped.is_sorted_by_id {
+                        return best;
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+
+        // Tier 1: direct Layer 2 project dependencies.
+        if let Some(deps) = src_proj.and_then(|p| self.direct_proj_deps.get(&p)) {
+            let mut best: Option<NodeIdx> = None;
+            let mut count = 0usize;
+            let mut same_owner = true;
+            let mut owner_ty: Option<Option<NodeIdx>> = None;
+            for &dep_p in deps {
+                if Some(dep_p) == src_proj {
+                    continue;
+                }
+                if let Some(cands) = scoped.by_proj.get(&dep_p) {
+                    for &cand in cands {
+                        if !is_eligible(cand) {
+                            continue;
+                        }
+                        let ot = self.fn_owner_type.get(&cand).copied();
+                        if count == 0 {
+                            owner_ty = Some(ot);
+                        } else if owner_ty != Some(ot) {
+                            same_owner = false;
+                        }
+                        count += 1;
+                        if best.is_none_or(|cur| cand.0 < cur.0) {
+                            best = Some(cand);
+                        }
+                    }
+                }
+            }
+            if let Some(idx) = best {
+                if count == 1
+                    || allow_overloads
+                    || (same_owner && owner_ty.flatten().is_some())
+                {
+                    return Some(idx);
+                }
+                return None;
+            }
+        }
+
+        // Tier 0: transitive dependency or unowned workspace symbol.
+        // Tiers 4/3/2/1 had 0 eligible candidates, so any eligible candidate here is Tier 0.
+        let mut best: Option<NodeIdx> = None;
+        let mut count = 0usize;
+        for &cand in candidates {
+            if !is_eligible(cand) {
+                continue;
+            }
+            count += 1;
+            if best.is_none_or(|cur| cand.0 < cur.0) {
+                best = Some(cand);
+            }
+            if allow_overloads {
+                if scoped.is_sorted_by_id {
+                    return best;
+                }
+            } else if count >= 2 {
+                // Tier 0 with >= 2 eligible candidates and !allow_overloads always returns None.
+                return None;
+            }
+        }
+        if count == 1 || (count > 0 && allow_overloads) {
+            best
+        } else {
+            None
         }
     }
 
@@ -2156,9 +2602,7 @@ fn build_friend_projects(
     for (&file_idx, entries) in config_kv {
         let owner_proj = graph.owner_project(file_idx);
         for e in entries {
-            let key_low = e.key.to_ascii_lowercase();
-            let tail = key_low.rsplit(['.', ':']).next().unwrap_or(&key_low);
-            if tail == "internalsvisibleto" {
+            if tail_eq_internals_visible_to(&e.key) {
                 register(owner_proj, &e.value);
             }
         }
@@ -2168,15 +2612,25 @@ fn build_friend_projects(
         if cs.arg_index != 0 {
             continue;
         }
-        let callee_low = cs.callee_name.to_ascii_lowercase();
-        let tail = callee_low.rsplit(['.', ':']).next().unwrap_or(&callee_low);
-        if tail == "internalsvisibleto" {
+        if tail_eq_internals_visible_to(&cs.callee_name) {
             let val = cs.resolved_value.as_deref().unwrap_or(&cs.raw_expr);
             register(graph.owner_project(cs.caller), val);
         }
     }
 
     friends
+}
+
+#[inline]
+fn tail_eq_internals_visible_to(s: &str) -> bool {
+    const NEEDLE: &[u8] = b"internalsvisibleto";
+    let b = s.as_bytes();
+    if b.len() < NEEDLE.len() {
+        return false;
+    }
+    let start = b.len() - NEEDLE.len();
+    (start == 0 || matches!(b[start - 1], b'.' | b':'))
+        && b[start..].eq_ignore_ascii_case(NEEDLE)
 }
 
 #[cfg(test)]

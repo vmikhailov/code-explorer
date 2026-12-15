@@ -5,7 +5,7 @@ use ce_ontology::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::graph::{NodeIdx, WorkGraph};
+use crate::graph::NodeIdx;
 use crate::ids::normalize_route;
 use crate::passes::{GraphPass, PassContext, PassStats};
 
@@ -59,6 +59,52 @@ impl GraphPass for LateBindingPass {
         for ep in &endpoints {
             if let Some(p) = ep.proj {
                 projs_with_eps.insert(p);
+            }
+        }
+
+        // Precompute project-level SPA/generated-client/frontend flags once in O(V)
+        // instead of scanning all File/Type/Endpoint nodes per ExternalService (O(E * V)).
+        let mut projs_with_fe_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
+        for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+            if ctx.graph.out_edges(pidx).any(|e| {
+                e.kind == RelationshipKind::DependsOn
+                    && ctx.graph.node(e.to).kind() == NodeKind::Package
+                    && ce_semantics::typed_bridge::is_frontend_app_package(&ctx.graph.node(e.to).name)
+            }) {
+                projs_with_fe_pkg.insert(pidx);
+            }
+        }
+        let mut projs_with_gen_api_client: FxHashSet<NodeIdx> = FxHashSet::default();
+        for fidx in ctx.graph.nodes_of_kind(NodeKind::File) {
+            if let Some(pidx) = ctx.graph.owner_project(fidx)
+                && !projs_with_gen_api_client.contains(&pidx)
+                && ctx.graph.node(fidx).path.as_deref().is_some_and(|p| {
+                    let b = p.as_bytes();
+                    (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.ts"))
+                        || (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.js"))
+                })
+            {
+                projs_with_gen_api_client.insert(pidx);
+            }
+        }
+        let mut projs_with_component_type: FxHashSet<NodeIdx> = FxHashSet::default();
+        if !projs_with_fe_pkg.is_empty() {
+            for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+                if let Some(pidx) = ctx.graph.owner_project(tidx)
+                    && projs_with_fe_pkg.contains(&pidx)
+                    && !projs_with_component_type.contains(&pidx)
+                    && matches!(
+                        ctx.graph.data(tidx),
+                        NodeData::Type(tp)
+                            if tp.kind == ce_ontology::TypeKind::Component
+                                || tp
+                                    .attributes
+                                    .iter()
+                                    .any(|a| a.to_ascii_lowercase().contains("component"))
+                    )
+                {
+                    projs_with_component_type.insert(pidx);
+                }
             }
         }
 
@@ -120,31 +166,63 @@ impl GraphPass for LateBindingPass {
             })
             .collect();
 
-        // Collect called method names per file for bare RPC service bindings (e.g. @DubboReference).
+        let ext_nodes = ctx.graph.collect_kind(NodeKind::ExternalService);
+
+        // Collect called method names ONLY for files that actually own an RPC ExternalService,
+        // avoiding millions of string allocations over all workspace `unresolved_refs`.
+        let rpc_owner_files: FxHashSet<NodeIdx> = ext_nodes
+            .iter()
+            .filter_map(|&ext_idx| match ctx.graph.data(ext_idx) {
+                NodeData::ExternalService(es)
+                    if is_rpc_protocol(es.protocol) || is_rpc_scheme(&es.target) =>
+                {
+                    ctx.graph.owner_file(ext_idx)
+                }
+                _ => None,
+            })
+            .collect();
         let mut called_methods_by_file: FxHashMap<NodeIdx, FxHashSet<String>> = FxHashMap::default();
-        for uref in &ctx.scratch.unresolved_refs {
-            if let Some(fidx) = ctx.graph.owner_file(uref.source) {
-                let tail = uref
-                    .target_name
-                    .rsplit(['.', ':', '/'])
-                    .next()
-                    .unwrap_or(&uref.target_name)
-                    .to_ascii_lowercase();
-                if !tail.is_empty() {
-                    called_methods_by_file.entry(fidx).or_default().insert(tail);
+        if !rpc_owner_files.is_empty() {
+            for uref in &ctx.scratch.unresolved_refs {
+                if let Some(fidx) = ctx.graph.owner_file(uref.source)
+                    && rpc_owner_files.contains(&fidx)
+                {
+                    let tail = uref
+                        .target_name
+                        .rsplit(['.', ':', '/'])
+                        .next()
+                        .unwrap_or(&uref.target_name)
+                        .to_ascii_lowercase();
+                    if !tail.is_empty() {
+                        called_methods_by_file.entry(fidx).or_default().insert(tail);
+                    }
                 }
             }
-        }
-        for cs in &ctx.scratch.call_slices {
-            if let Some(fidx) = ctx.graph.owner_file(cs.caller) {
-                let m = cs.callee_name.to_ascii_lowercase();
-                if !m.is_empty() {
-                    called_methods_by_file.entry(fidx).or_default().insert(m);
+            for cs in &ctx.scratch.call_slices {
+                if let Some(fidx) = ctx.graph.owner_file(cs.caller)
+                    && rpc_owner_files.contains(&fidx)
+                {
+                    let m = cs.callee_name.to_ascii_lowercase();
+                    if !m.is_empty() {
+                        called_methods_by_file.entry(fidx).or_default().insert(m);
+                    }
                 }
             }
         }
 
-        let ext_nodes = ctx.graph.collect_kind(NodeKind::ExternalService);
+        let mut host_proj_cache: FxHashMap<String, Option<NodeIdx>> = FxHashMap::default();
+        let mut match_host_cached = |raw_host: &str| -> Option<NodeIdx> {
+            if let Some(&cached) = host_proj_cache.get(raw_host) {
+                return cached;
+            }
+            let res = match_host_to_project(raw_host, &projects);
+            host_proj_cache.insert(raw_host.to_owned(), res);
+            res
+        };
+        let rest_trie = RestRouteTrie::build(&endpoints);
+        let mut rest_match_cache: FxHashMap<(Option<EndpointVerb>, String), Vec<usize>> =
+            FxHashMap::default();
+
         let mut canonical_ext_by_host: FxHashMap<String, NodeIdx> = FxHashMap::default();
         for ext_idx in ext_nodes {
             let (raw_target, target_kind, raw_name, svc_name, verb, es_protocol) =
@@ -185,11 +263,11 @@ impl GraphPass for LateBindingPass {
 
             let leading_rel_proj = leading_rel_seg
                 .as_deref()
-                .and_then(|seg| match_host_to_project(seg, &projects));
+                .and_then(&mut match_host_cached);
 
             let explicit_proj = url_host
                 .as_deref()
-                .and_then(|h| match_host_to_project(h, &projects))
+                .and_then(&mut match_host_cached)
                 .or(leading_rel_proj);
 
             let target_path = extracted_route;
@@ -239,7 +317,11 @@ impl GraphPass for LateBindingPass {
                         if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
                             continue;
                         }
-                        let mut cands = match_rest_endpoints(&endpoints, verb, cand_route);
+                        let matched_indices = rest_match_cache
+                            .entry((verb, cand_route.to_owned()))
+                            .or_insert_with(|| rest_trie.match_endpoints(&endpoints, verb, cand_route));
+                        let mut cands: Vec<&EndpointCand> =
+                            matched_indices.iter().map(|&i| &endpoints[i]).collect();
                         if let Some(target_proj) = explicit_proj {
                             cands.retain(|ep| ep.proj == Some(target_proj));
                         } else {
@@ -319,8 +401,10 @@ impl GraphPass for LateBindingPass {
                 let keep_spa_relative = !bound_any_ep
                     && !bound_proj
                     && target_path.is_some()
-                    && (is_pure_client_spa_caller(ctx.graph, owner_proj)
-                        || has_generated_api_client(ctx.graph, owner_proj));
+                    && owner_proj.is_some_and(|p| {
+                        (projs_with_fe_pkg.contains(&p) && projs_with_component_type.contains(&p))
+                            || projs_with_gen_api_client.contains(&p)
+                    });
                 if !keep_spa_relative && ctx.graph.tombstone_node(ext_idx) {
                     stats.nodes_pruned += 1;
                 }
@@ -331,7 +415,7 @@ impl GraphPass for LateBindingPass {
             // to the matching internal `Project` via `SERVICE_CALL` (never `DependsOn`).
             let matched_target_proj = explicit_proj.or_else(|| {
                 let candidate_host = url_host.as_deref().unwrap_or(&raw_name);
-                match_host_to_project(candidate_host, &projects)
+                match_host_cached(candidate_host)
             });
             if let Some(target_proj) = matched_target_proj {
                 for &caller in &callers {
@@ -378,7 +462,9 @@ impl GraphPass for LateBindingPass {
                         && raw_target.contains('/')
                         && (raw_name.eq_ignore_ascii_case("unknown-service")
                             || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
-                        && has_frontend_pkg_without_server_endpoints(ctx.graph, spa_proj);
+                        && spa_proj.is_some_and(|p| {
+                            projs_with_fe_pkg.contains(&p) && !projs_with_eps.contains(&p)
+                        });
                     if !keep_spa_template && ctx.graph.tombstone_node(ext_idx) {
                         stats.nodes_pruned += 1;
                         continue;
@@ -439,57 +525,65 @@ impl GraphPass for LateBindingPass {
         }
 
         // Also late-bind newly folded/propagated HTTP client call slices that lacked a literal in L4.
-        let slices = ctx.scratch.call_slices.clone();
-        for cs in &slices {
-            let Some(ref val) = cs.resolved_value else {
-                continue;
-            };
-            if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
-                continue;
-            }
-            if !looks_like_http_call(&cs.callee_name) {
-                continue;
-            }
-            let (url_host, route_opt, leading_seg, stripped_route) =
-                extract_target_host_and_route(val, TargetRefKind::TemplateExpr);
-            let Some(route_path) = route_opt else {
-                continue;
-            };
-            let leading_proj = leading_seg
-                .as_deref()
-                .and_then(|s| match_host_to_project(s, &projects));
-            let explicit_proj = url_host
-                .as_deref()
-                .and_then(|h| match_host_to_project(h, &projects))
-                .or(leading_proj);
-            let cand_route = if let Some(ref sub) = stripped_route
-                && (leading_proj.is_some()
-                    || leading_seg
-                        .as_deref()
-                        .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
-            {
-                sub.as_str()
-            } else {
-                route_path.as_str()
-            };
-            if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
-                continue;
-            }
-            let cands: Vec<&EndpointCand> = endpoints
-                .iter()
-                .filter(|ep| ep.protocol.is_rest() && routes_match(&ep.route, cand_route))
-                .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
-                .collect();
-            let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
-            if cands.len() == 1 || (explicit_proj.is_some() && distinct.len() == 1) {
-                let ep_idx = cands[0].idx;
-                if ctx
-                    .graph
-                    .add_edge(cs.caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
-                    .is_some()
-                {
-                    stats.edges_added += 1;
+        let mut slice_ep_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+        let mut slice_route_cache: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        if !endpoints.is_empty() {
+            for cs in &ctx.scratch.call_slices {
+                let Some(ref val) = cs.resolved_value else {
+                    continue;
+                };
+                if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
+                    continue;
                 }
+                if !looks_like_http_call(&cs.callee_name) {
+                    continue;
+                }
+                let (url_host, route_opt, leading_seg, stripped_route) =
+                    extract_target_host_and_route(val, TargetRefKind::TemplateExpr);
+                let Some(route_path) = route_opt else {
+                    continue;
+                };
+                let leading_proj = leading_seg
+                    .as_deref()
+                    .and_then(&mut match_host_cached);
+                let explicit_proj = url_host
+                    .as_deref()
+                    .and_then(&mut match_host_cached)
+                    .or(leading_proj);
+                let cand_route = if let Some(ref sub) = stripped_route
+                    && (leading_proj.is_some()
+                        || leading_seg
+                            .as_deref()
+                            .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
+                {
+                    sub.as_str()
+                } else {
+                    route_path.as_str()
+                };
+                if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
+                    continue;
+                }
+                let matched_idx = slice_route_cache
+                    .entry(cand_route.to_owned())
+                    .or_insert_with(|| rest_trie.match_exact_any_verb(cand_route));
+                let cands: Vec<&EndpointCand> = matched_idx
+                    .iter()
+                    .map(|&i| &endpoints[i])
+                    .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
+                    .collect();
+                let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
+                if cands.len() == 1 || (explicit_proj.is_some() && distinct.len() == 1) {
+                    slice_ep_edges.push((cs.caller, cands[0].idx));
+                }
+            }
+        }
+        for (caller, ep_idx) in slice_ep_edges {
+            if ctx
+                .graph
+                .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
             }
         }
 
@@ -571,91 +665,226 @@ fn is_generic_host_token(tok: &str) -> bool {
     ) || matches!(tok, "127.0.0.1" | "0.0.0.0" | "::1")
 }
 
-fn has_generated_api_client(graph: &WorkGraph, proj_opt: Option<NodeIdx>) -> bool {
-    let Some(pidx) = proj_opt else {
-        return false;
-    };
-    graph.nodes_of_kind(NodeKind::File).any(|fidx| {
-        graph.owner_project(fidx) == Some(pidx)
-            && graph.node(fidx).path.as_deref().is_some_and(|p| {
-                let low = p.to_ascii_lowercase();
-                low.ends_with(".gen.ts") || low.ends_with(".gen.js")
+/// Segment Trie node with static lowercase segment branches and a `{param}` wildcard branch.
+#[derive(Default)]
+struct RouteTrieNode {
+    children: FxHashMap<String, usize>,
+    param_child: Option<usize>,
+    /// Indices into `endpoints: &[EndpointCand]` terminating at this node.
+    endpoints: Vec<usize>,
+}
+
+struct RouteTrie {
+    nodes: Vec<RouteTrieNode>,
+}
+
+impl RouteTrie {
+    fn new() -> Self {
+        Self {
+            nodes: vec![RouteTrieNode::default()],
+        }
+    }
+
+    fn insert<'a>(&mut self, segs: impl Iterator<Item = &'a str>, ep_idx: usize) {
+        let mut cur = 0usize;
+        for seg in segs {
+            if is_param_segment(seg) {
+                let next = match self.nodes[cur].param_child {
+                    Some(idx) => idx,
+                    None => {
+                        let idx = self.nodes.len();
+                        self.nodes.push(RouteTrieNode::default());
+                        self.nodes[cur].param_child = Some(idx);
+                        idx
+                    }
+                };
+                cur = next;
+            } else {
+                let key = seg.to_ascii_lowercase();
+                let next = if let Some(&idx) = self.nodes[cur].children.get(&key) {
+                    idx
+                } else {
+                    let idx = self.nodes.len();
+                    self.nodes.push(RouteTrieNode::default());
+                    self.nodes[cur].children.insert(key, idx);
+                    idx
+                };
+                cur = next;
+            }
+        }
+        self.nodes[cur].endpoints.push(ep_idx);
+    }
+
+    /// Walks `segs` collecting all matching endpoint indices.
+    /// If `collect_prefix_min_depth` is `Some(min_d)`, also collects endpoints terminating at
+    /// intermediate depths `d` where `min_d <= d < segs.len()` (used by the reversed trie for
+    /// trailing-suffix route matches).
+    fn query(
+        &self,
+        segs: &[&str],
+        collect_prefix_min_depth: Option<usize>,
+        out: &mut Vec<usize>,
+    ) {
+        let mut stack: Vec<(usize, usize)> = Vec::with_capacity(8);
+        stack.push((0, 0));
+        while let Some((node_idx, depth)) = stack.pop() {
+            let node = &self.nodes[node_idx];
+            if depth == segs.len() {
+                out.extend_from_slice(&node.endpoints);
+                continue;
+            }
+            if let Some(min_d) = collect_prefix_min_depth
+                && depth >= min_d
+                && !node.endpoints.is_empty()
+            {
+                out.extend_from_slice(&node.endpoints);
+            }
+            let seg = segs[depth];
+            if let Some(p_child) = node.param_child
+                && !seg.contains('*')
+            {
+                stack.push((p_child, depth + 1));
+            }
+            if !node.children.is_empty() {
+                let low = seg.to_ascii_lowercase();
+                if let Some(&s_child) = node.children.get(&low) {
+                    stack.push((s_child, depth + 1));
+                }
+            }
+        }
+    }
+}
+
+/// Template-aware REST endpoint index supporting exact, `{param}`/`:param`/`<param>`,
+/// `/api/vN`-stripped, trailing-suffix, and single-segment resource-prefix matching in O(depth).
+struct RestRouteTrie {
+    exact_raw: FxHashMap<String, Vec<usize>>,
+    full_trie: RouteTrie,
+    stripped_rev_trie: RouteTrie,
+    resource_prefix: FxHashMap<String, Vec<usize>>,
+}
+
+impl RestRouteTrie {
+    fn build(endpoints: &[EndpointCand]) -> Self {
+        let mut exact_raw: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+        let mut full_trie = RouteTrie::new();
+        let mut stripped_rev_trie = RouteTrie::new();
+        let mut resource_prefix: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+
+        for (i, ep) in endpoints.iter().enumerate() {
+            if !ep.protocol.is_rest() {
+                continue;
+            }
+            exact_raw
+                .entry(ep.route.to_ascii_lowercase())
+                .or_default()
+                .push(i);
+
+            let t_segs: Vec<&str> = ep
+                .route
+                .trim_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if t_segs.is_empty() || is_api_prefix_only(&t_segs) {
+                continue;
+            }
+            let t_stripped = strip_api_prefix(&t_segs);
+            if t_stripped.len() == 2 && !is_param_segment(t_stripped[0]) {
+                resource_prefix
+                    .entry(t_stripped[0].to_ascii_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+            if t_segs.iter().all(|s| is_param_segment(s))
+                || t_stripped.is_empty()
+                || t_stripped.iter().all(|s| is_param_segment(s))
+            {
+                continue;
+            }
+            full_trie.insert(t_segs.iter().copied(), i);
+            stripped_rev_trie.insert(t_stripped.iter().rev().copied(), i);
+        }
+
+        Self {
+            exact_raw,
+            full_trie,
+            stripped_rev_trie,
+            resource_prefix,
+        }
+    }
+
+    fn match_exact_any_verb(&self, candidate: &str) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        let cand_low = candidate.to_ascii_lowercase();
+        if let Some(hits) = self.exact_raw.get(&cand_low) {
+            out.extend_from_slice(hits);
+        }
+        let c_segs: Vec<&str> = candidate
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !c_segs.is_empty()
+            && !c_segs
+                .iter()
+                .all(|s| is_param_segment(s) || s.contains('$') || s.contains('{'))
+            && !c_segs.iter().any(|s| s.contains('*'))
+        {
+            let c_stripped = strip_api_prefix(&c_segs);
+            if !c_stripped.is_empty()
+                && !c_stripped
+                    .iter()
+                    .all(|s| is_param_segment(s) || s.contains('$') || s.contains('{'))
+            {
+                self.full_trie.query(&c_segs, None, &mut out);
+                let c_stripped_rev: Vec<&str> = c_stripped.iter().rev().copied().collect();
+                self.stripped_rev_trie
+                    .query(&c_stripped_rev, Some(2), &mut out);
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+        out
+    }
+
+    fn match_endpoints(
+        &self,
+        endpoints: &[EndpointCand],
+        verb: Option<EndpointVerb>,
+        cand_route: &str,
+    ) -> Vec<usize> {
+        let verb_ok = |i: usize| -> bool {
+            let ep = &endpoints[i];
+            verb.is_none_or(|v| {
+                v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
             })
-    })
-}
-
-fn has_frontend_pkg_without_server_endpoints(
-    graph: &WorkGraph,
-    proj_opt: Option<NodeIdx>,
-) -> bool {
-    let Some(pidx) = proj_opt else {
-        return false;
-    };
-    let has_fe_pkg = graph.out_edges(pidx).any(|e| {
-        e.kind == RelationshipKind::DependsOn
-            && graph.node(e.to).kind() == NodeKind::Package
-            && ce_semantics::typed_bridge::is_frontend_app_package(&graph.node(e.to).name)
-    });
-    if !has_fe_pkg {
-        return false;
+        };
+        let mut exact = self.match_exact_any_verb(cand_route);
+        exact.retain(|&i| verb_ok(i));
+        if !exact.is_empty() {
+            return exact;
+        }
+        let c_segs: Vec<&str> = cand_route
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        if c_segs.is_empty() || is_api_prefix_only(&c_segs) {
+            return Vec::new();
+        }
+        let c_stripped = strip_api_prefix(&c_segs);
+        if c_stripped.len() != 1 || is_param_segment(c_stripped[0]) {
+            return Vec::new();
+        }
+        let key = c_stripped[0].to_ascii_lowercase();
+        match self.resource_prefix.get(&key) {
+            Some(hits) => hits.iter().copied().filter(|&i| verb_ok(i)).collect(),
+            None => Vec::new(),
+        }
     }
-    !graph
-        .nodes_of_kind(NodeKind::Endpoint)
-        .any(|ep_idx| graph.owner_project(ep_idx) == Some(pidx))
-}
-
-fn is_pure_client_spa_caller(graph: &WorkGraph, proj_opt: Option<NodeIdx>) -> bool {
-    let Some(pidx) = proj_opt else {
-        return false;
-    };
-    let has_fe_pkg = graph.out_edges(pidx).any(|e| {
-        e.kind == RelationshipKind::DependsOn
-            && graph.node(e.to).kind() == NodeKind::Package
-            && ce_semantics::typed_bridge::is_frontend_app_package(&graph.node(e.to).name)
-    });
-    if !has_fe_pkg {
-        return false;
-    }
-    graph.nodes_of_kind(NodeKind::Type).any(|tidx| {
-        graph.owner_project(tidx) == Some(pidx)
-            && matches!(
-                graph.data(tidx),
-                NodeData::Type(tp)
-                    if tp.kind == ce_ontology::TypeKind::Component
-                        || tp
-                            .attributes
-                            .iter()
-                            .any(|a| a.to_ascii_lowercase().contains("component"))
-            )
-    })
-}
-
-fn match_rest_endpoints<'a>(
-    endpoints: &'a [EndpointCand],
-    verb: Option<EndpointVerb>,
-    cand_route: &str,
-) -> Vec<&'a EndpointCand> {
-    let exact: Vec<&EndpointCand> = endpoints
-        .iter()
-        .filter(|ep| ep.protocol.is_rest())
-        .filter(|ep| {
-            verb.is_none_or(|v| {
-                v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
-            }) && routes_match(&ep.route, cand_route)
-        })
-        .collect();
-    if !exact.is_empty() {
-        return exact;
-    }
-    endpoints
-        .iter()
-        .filter(|ep| ep.protocol.is_rest())
-        .filter(|ep| {
-            verb.is_none_or(|v| {
-                v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
-            }) && routes_match_resource_prefix(&ep.route, cand_route)
-        })
-        .collect()
 }
 
 fn normalize_template_route(raw_path: &str) -> String {
@@ -1079,6 +1308,7 @@ fn strip_api_prefix<'a>(segs: &'a [&'a str]) -> &'a [&'a str] {
     }
 }
 
+#[cfg(test)]
 fn routes_match_resource_prefix(template: &str, candidate: &str) -> bool {
     let t_segs: Vec<&str> = template
         .trim_matches('/')
@@ -1119,6 +1349,7 @@ fn is_api_prefix_only(segs: &[&str]) -> bool {
 
 /// Segment-aware route matcher supporting `/api`/`/api/v1` stripping, `{param}`, `:param`, `<param>`,
 /// and trailing-suffix matching (never wildcard `*` or prefix-only `/api`/`/api/v1` endpoints).
+#[cfg(test)]
 fn routes_match(template: &str, candidate: &str) -> bool {
     if template.eq_ignore_ascii_case(candidate) {
         return true;
@@ -1170,6 +1401,7 @@ fn routes_match(template: &str, candidate: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 fn segs_equal_params(t_segs: &[&str], c_segs: &[&str]) -> bool {
     t_segs.len() == c_segs.len()
         && t_segs.iter().zip(c_segs.iter()).all(|(&ts, &cs)| {
@@ -1256,5 +1488,94 @@ mod tests {
         assert_eq!(route.as_deref(), Some("/bff_service/balances"));
         assert_eq!(lead.as_deref(), Some("bff_service"));
         assert_eq!(stripped.as_deref(), Some("/balances"));
+    }
+
+    #[test]
+    fn rest_route_trie_matches_linear_oracle_exactly() {
+        let ep_routes = [
+            "/api/v1/users/{id}",
+            "/api/v2/orders/:orderId/items",
+            "/v1/catalog/products/<sku>",
+            "/payments/charge",
+            "/api/v1/{GLOBAL_PREFIX}",
+            "/api/v1/{GLOBAL_PREFIX}/{ENDPOINT}",
+            "/api/v1",
+            "/health",
+            "/invoices/{id}",
+        ];
+        let endpoints: Vec<EndpointCand> = ep_routes
+            .iter()
+            .enumerate()
+            .map(|(i, r)| EndpointCand {
+                idx: NodeIdx(i as u32 + 1),
+                protocol: EndpointProtocol::Rest,
+                verb: if i % 2 == 0 { EndpointVerb::Get } else { EndpointVerb::Post },
+                route: (*r).to_owned(),
+                proj: Some(NodeIdx(100)),
+            })
+            .collect();
+        let trie = RestRouteTrie::build(&endpoints);
+
+        let queries = [
+            "/api/v1/users/42",
+            "/users/42",
+            "/gateway/api/v1/users/42",
+            "/api/v2/orders/99/items",
+            "/svc/orders/99/items",
+            "/catalog/products/ABC-1",
+            "/payments/charge",
+            "/api/v1/payments/charge",
+            "/invoices",
+            "/api/v1/invoices",
+            "/api/v1/users",
+            "/api/v1",
+            "/api/v1/unknown",
+            "/api/v1/users/*",
+            "/health",
+        ];
+
+        for q in queries {
+            let mut expected_any: Vec<usize> = endpoints
+                .iter()
+                .enumerate()
+                .filter(|(_, ep)| routes_match(&ep.route, q))
+                .map(|(i, _)| i)
+                .collect();
+            expected_any.sort_unstable();
+            assert_eq!(
+                trie.match_exact_any_verb(q),
+                expected_any,
+                "match_exact_any_verb mismatch for query '{q}'"
+            );
+
+            for verb in [None, Some(EndpointVerb::Get), Some(EndpointVerb::Post)] {
+                let verb_ok = |ep: &EndpointCand| {
+                    verb.is_none_or(|v| {
+                        v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
+                    })
+                };
+                let mut exp: Vec<usize> = endpoints
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ep)| verb_ok(ep) && routes_match(&ep.route, q))
+                    .map(|(i, _)| i)
+                    .collect();
+                if exp.is_empty() {
+                    exp = endpoints
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ep)| verb_ok(ep) && routes_match_resource_prefix(&ep.route, q))
+                        .map(|(i, _)| i)
+                        .collect();
+                }
+                exp.sort_unstable();
+                let mut got = trie.match_endpoints(&endpoints, verb, q);
+                got.sort_unstable();
+                assert_eq!(
+                    got, exp,
+                    "match_endpoints mismatch for query '{q}' verb={verb:?}"
+                );
+            }
+        }
     }
 }

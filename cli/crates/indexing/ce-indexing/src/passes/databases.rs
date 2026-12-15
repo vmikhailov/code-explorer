@@ -18,10 +18,14 @@ impl GraphPass for DatabasesPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
+        let prof = ctx.profile_enabled();
+        let t0 = std::time::Instant::now();
 
         // 0. Normalize generic connection-key Database nodes (`DefaultConnection`, `*ConnectionString`)
         //    to their concrete DB names (`orders_db`, `billing_db`) and merge alias duplicates.
         normalize_and_merge_databases(ctx, &mut stats);
+        let d0 = t0.elapsed().as_millis();
+        let t1 = std::time::Instant::now();
 
         // 1. Deduplicate identical `Query` nodes by `sql_hash` using tombstone merge.
         let queries = ctx.graph.collect_kind(NodeKind::Query);
@@ -40,6 +44,8 @@ impl GraphPass for DatabasesPass {
             }
         }
 
+        let d1 = t1.elapsed().as_millis();
+        let t2 = std::time::Instant::now();
         // 2. Materialize `Database` nodes for non-test `DbContext` subclasses when their project
         // has no config/explicit `Database` linked yet.
         // (`DbSchema` nodes are materialized once in `link_tables_to_databases` so tables bound
@@ -450,28 +456,49 @@ impl GraphPass for DatabasesPass {
         //     via generic entity type bindings (`Member`/`Parameter` `Repository<Entity>` + `Type -[:PERSISTED_IN]-> Table`),
         //     reconcile cross-file entity-named Tables (`OrderEntity` -> `orders`), and propagate
         //     `Function -[:QUERIES_DB]-> Query -[:READS_FROM|WRITES_TO]-> Table`.
+        let d2 = t2.elapsed().as_millis();
+        let t3 = std::time::Instant::now();
         link_orm_queries_to_tables(ctx, &mut stats);
+        let d3 = t3.elapsed().as_millis();
+        let t4 = std::time::Instant::now();
         reconcile_entity_table_aliases(ctx, &mut stats);
+        let d4 = t4.elapsed().as_millis();
+        let t5 = std::time::Instant::now();
         link_entity_fk_references(ctx, &mut stats);
+        let d5 = t5.elapsed().as_millis();
+        let t6 = std::time::Instant::now();
         propagate_query_table_lineage(ctx, &mut stats);
+        let d6 = t6.elapsed().as_millis();
+        let t7 = std::time::Instant::now();
 
         // 4. Table ownership (`Project -[:OWNS]-> Table`) & canonical `Database -[:CONTAINS]-> DbSchema -[:CONTAINS]-> Table`.
         link_tables_to_databases(ctx, &dbs, &db_by_name, &proj_dbs, sem_struct, &mut stats);
+        let d7 = t7.elapsed().as_millis();
+        let t8 = std::time::Instant::now();
 
         // 5. Canonical cloud hosting (`Database -[:HOSTED_IN]-> Cloud`, `ExternalService -[:HOSTED_IN]-> Cloud`).
         link_cloud_providers(ctx, sem_struct, &mut stats);
+        let d8 = t8.elapsed().as_millis();
+
+        if prof {
+            stats.push_sub_timing("norm_merge", d0 as u64, None);
+            stats.push_sub_timing("dedup_queries", d1 as u64, None);
+            stats.push_sub_timing("dbctx_orm_sql", d2 as u64, None);
+            stats.push_sub_timing("link_orm", d3 as u64, None);
+            stats.push_sub_timing("reconcile_alias", d4 as u64, None);
+            stats.push_sub_timing("fk_refs", d5 as u64, None);
+            stats.push_sub_timing("prop_q_lineage", d6 as u64, None);
+            stats.push_sub_timing("link_tbl_db", d7 as u64, None);
+            stats.push_sub_timing("link_cloud", d8 as u64, None);
+        }
 
         stats
     }
 }
 
+#[inline]
 fn infer_cloud_with_conn(target: &str) -> Option<&'static str> {
-    ce_semantics::typed_bridge::infer_cloud_provider_for_external(target).or_else(|| {
-        target
-            .to_ascii_lowercase()
-            .contains("supabase")
-            .then_some("Supabase")
-    })
+    ce_semantics::typed_bridge::infer_cloud_provider_for_external(target)
 }
 
 fn link_cloud_providers(
@@ -561,6 +588,7 @@ fn link_cloud_providers(
             link_cloud(ctx.graph, cs_idx, None, &provider, stats);
         }
     }
+    let mut linked_cfg_clouds: FxHashSet<(NodeIdx, &'static str)> = FxHashSet::default();
     let mut cfg_files: Vec<NodeIdx> = ctx.scratch.config_kv.keys().copied().collect();
     cfg_files.sort_by_key(|n| n.0);
     for fidx in cfg_files {
@@ -570,11 +598,15 @@ fn link_cloud_providers(
         let target = ctx.graph.owner_project(fidx).unwrap_or(fidx);
         for entry in entries {
             let by_val = infer_cloud_with_conn(&entry.value);
-            let by_key = entry
-                .key
-                .split([':', '.'])
-                .find_map(|seg| infer_cloud_with_conn(seg.trim()));
-            if let Some(provider) = by_val.or(by_key) {
+            let provider = by_val.or_else(|| {
+                entry
+                    .key
+                    .split([':', '.'])
+                    .find_map(|seg| infer_cloud_with_conn(seg.trim()))
+            });
+            if let Some(provider) = provider
+                && linked_cfg_clouds.insert((target, provider))
+            {
                 link_cloud(ctx.graph, target, Some(fidx), provider, stats);
             }
         }

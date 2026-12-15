@@ -14,7 +14,7 @@ const MAX_FOLDED_LEN: usize = 4096;
 
 use crate::graph::NodeIdx;
 use crate::ids::{self, normalize_route};
-use crate::passes::{GraphPass, PassContext, PassStats};
+use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
 
 pub struct ConstantsPass;
 
@@ -24,8 +24,20 @@ impl GraphPass for ConstantsPass {
     }
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
+        self.run_with_progress(ctx, &PassProgress::noop())
+    }
+
+    fn run_with_progress(
+        &self,
+        ctx: &mut PassContext<'_>,
+        progress: &PassProgress<'_>,
+    ) -> PassStats {
         let mut stats = PassStats::default();
+        let prof = ctx.profile_enabled();
+        let t_build = std::time::Instant::now();
+        progress.report(0.05, || "Indexing workspace constants...".to_owned());
         let lookup = ConstLookup::build(ctx);
+        let build_ms = t_build.elapsed().as_millis();
         if lookup.is_empty() {
             for idx in ctx.graph.collect_kind(NodeKind::Topic) {
                 let (raw_ch, target_kind) = match ctx.graph.data(idx) {
@@ -50,8 +62,19 @@ impl GraphPass for ConstantsPass {
         }
 
         // 1. Fold unresolved `call_slices` and interpolated literals in `call_slices`.
+        let t_cs = std::time::Instant::now();
+        let total_slices = ctx.scratch.call_slices.len();
+        progress.report(0.15, || {
+            format!("Folding constants across {total_slices} call sites...")
+        });
         let mut resolved_updates: Vec<(usize, String)> = Vec::new();
         for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
+            if total_slices > 0 && (i & 0xFF) == 0 {
+                let frac = 0.15 + (i as f32 / total_slices as f32) * 0.60;
+                progress.report(frac, || {
+                    format!("Folding constants ({i}/{total_slices} call sites)...")
+                });
+            }
             let owner_file = ctx.graph.owner_file(cs.caller);
             let folded = match cs.resolved_value.as_deref() {
                 None => lookup.fold_expr_opts(owner_file, &cs.raw_expr, true),
@@ -65,14 +88,18 @@ impl GraphPass for ConstantsPass {
             }
         }
 
+        let cs_resolved = resolved_updates.len();
         for (i, val) in resolved_updates {
             ctx.scratch.call_slices[i].resolved_value = Some(val);
             stats.refs_resolved += 1;
         }
+        let cs_ms = t_cs.elapsed().as_millis();
+        let t_nodes = std::time::Instant::now();
 
         // 2. Fold unresolved `SymbolExpr` / `TemplateExpr` targets on `ExternalService` nodes.
         //    `Concrete` targets (any scheme: http, https, grpc, ws, amqp, bindings) and
         //    `RelativeRoute` targets are never touched by constant folding.
+        progress.report(0.78, || "Folding external service & endpoint constants...".to_owned());
         let ext_nodes = ctx.graph.collect_kind(NodeKind::ExternalService);
         for idx in ext_nodes {
             let owner_file = ctx.graph.owner_file(idx);
@@ -289,6 +316,33 @@ impl GraphPass for ConstantsPass {
             }
         }
 
+        if prof {
+            stats.push_sub_timing(
+                "build_lookup",
+                build_ms as u64,
+                Some(format!(
+                    "local={} dir={} proj={} global={} url_route={} config_full={} ({} rounds, {}ms)",
+                    lookup.local.len(),
+                    lookup.dir_local.len(),
+                    lookup.proj_local.len(),
+                    lookup.global.len(),
+                    lookup.url_route_globals.len(),
+                    lookup.config_full.len(),
+                    lookup.build_rounds,
+                    lookup.build_rounds_ms,
+                )),
+            );
+            stats.push_sub_timing(
+                "fold_call_slices",
+                cs_ms as u64,
+                Some(format!("{cs_resolved}/{total_slices} resolved")),
+            );
+            stats.push_sub_timing(
+                "fold_nodes",
+                t_nodes.elapsed().as_millis() as u64,
+                None,
+            );
+        }
         stats
     }
 }
@@ -308,10 +362,15 @@ struct ConstLookup {
     dir_local: FxHashMap<(String, String), Option<String>>,
     proj_local: FxHashMap<(NodeIdx, String), Option<String>>,
     global: FxHashMap<String, Option<String>>,
+    /// Pre-filtered `(key, leaf_lower, val)` subset of `global` where `val` is a URL or route,
+    /// avoiding O(|global|) full-table scans on every `resolve_heuristic_getter` miss.
+    url_route_globals: Vec<(String, String, String)>,
     call_local: FxHashMap<(NodeIdx, String), String>,
     call_proj: FxHashMap<(NodeIdx, String), Option<String>>,
     config_full: FxHashMap<String, String>,
     config_tail: FxHashMap<String, Option<String>>,
+    build_rounds_ms: u64,
+    build_rounds: usize,
 }
 
 impl ConstLookup {
@@ -708,10 +767,13 @@ impl ConstLookup {
             dir_local: FxHashMap::default(),
             proj_local: FxHashMap::default(),
             global,
+            url_route_globals: Vec::new(),
             call_local,
             call_proj,
             config_full,
             config_tail,
+            build_rounds_ms: 0,
+            build_rounds: 0,
         };
 
         // Multi-hop fixed-point folding across local constants, same-directory package constants,
@@ -723,7 +785,12 @@ impl ConstLookup {
             .filter(|&f| matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test))
             .collect();
 
+        lookup.rebuild_url_route_globals();
+
+        let t_rounds = std::time::Instant::now();
+        let mut rounds_run = 0usize;
         for _ in 0..6 {
+            rounds_run += 1;
             let mut changed = false;
 
             let local_updates: Vec<((NodeIdx, String), String)> = lookup
@@ -799,8 +866,11 @@ impl ConstLookup {
                         .map(|nv| (name.clone(), nv))
                 })
                 .collect();
-            for (k, v) in global_updates {
-                lookup.global.insert(k, Some(v));
+            if !global_updates.is_empty() {
+                for (k, v) in global_updates {
+                    lookup.global.insert(k, Some(v));
+                }
+                lookup.rebuild_url_route_globals();
                 changed = true;
             }
 
@@ -824,6 +894,8 @@ impl ConstLookup {
                 break;
             }
         }
+        lookup.build_rounds_ms = t_rounds.elapsed().as_millis() as u64;
+        lookup.build_rounds = rounds_run;
 
         lookup
     }
@@ -1021,7 +1093,24 @@ impl ConstLookup {
         self.resolve_heuristic_getter(trimmed)
     }
 
+    fn rebuild_url_route_globals(&mut self) {
+        self.url_route_globals.clear();
+        for (k, v_opt) in &self.global {
+            let Some(v) = v_opt.as_deref() else {
+                continue;
+            };
+            if !(v.contains("://") || v.starts_with('/')) {
+                continue;
+            }
+            let leaf = k.rsplit('.').next().unwrap_or(k).to_ascii_lowercase();
+            self.url_route_globals.push((k.clone(), leaf, v.to_owned()));
+        }
+    }
+
     fn resolve_heuristic_getter(&self, trimmed: &str) -> Option<String> {
+        if self.url_route_globals.is_empty() {
+            return None;
+        }
         let bare = trimmed
             .strip_suffix("()")
             .unwrap_or(trimmed)
@@ -1033,19 +1122,12 @@ impl ConstLookup {
         let words = split_camel_words(stem);
         let first_word = words.first()?;
         let mut best: Option<(u8, &str, &str)> = None;
-        for (k, v_opt) in &self.global {
-            let Some(v) = v_opt.as_deref() else {
-                continue;
-            };
-            if !(v.contains("://") || v.starts_with('/')) {
-                continue;
-            }
-            let leaf = k.rsplit('.').next().unwrap_or(k).to_ascii_lowercase();
-            let score = if singular_plural_eq(&leaf, first_word) {
+        for (k, leaf, v) in &self.url_route_globals {
+            let score = if singular_plural_eq(leaf, first_word) {
                 2
             } else if words
                 .iter()
-                .any(|w| w.len() >= 4 && singular_plural_eq(&leaf, w))
+                .any(|w| w.len() >= 4 && singular_plural_eq(leaf, w))
             {
                 1
             } else {
@@ -1056,7 +1138,7 @@ impl ConstLookup {
                     .as_ref()
                     .is_none_or(|(bs, bk, _)| score > *bs || (score == *bs && k.as_str() < *bk))
             {
-                best = Some((score, k.as_str(), v));
+                best = Some((score, k.as_str(), v.as_str()));
             }
         }
         best.map(|(_, _, v)| v.to_owned())
