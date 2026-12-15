@@ -19,6 +19,14 @@ impl FileParser for MarkdownParser {
         &["md", "mdx", "markdown"]
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::DOCS_ONLY
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let mut arena = UastArena::with_capacity((ctx.source.len() / 64).max(16));
         let mut kids = Vec::new();

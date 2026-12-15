@@ -48,6 +48,14 @@ impl FileParser for DockerParser {
         is_dockerfile_name(&fname) || is_compose_filename(&fname)
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let fname = ctx.file_name().to_ascii_lowercase();
         if is_compose_filename(&fname) {

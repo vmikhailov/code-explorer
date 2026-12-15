@@ -1,6 +1,9 @@
 //! Pure UAST XML / `.config` / `.resx` parser (`ce-parser-common`).
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, line_span, subslice_offset};
+use ce_parser_sdk::{
+    ExtractionContext, ExtractionPolicy, FileParser, ParseContext, ParseResult, ParserId,
+    line_span, subslice_offset,
+};
 use ce_uast::{LiteralSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice, TextSpan, UastArena};
 
 pub const ID: ParserId = ParserId("xml");
@@ -17,6 +20,15 @@ impl FileParser for XmlParser {
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
         &["xml", "config", "resx"]
+    }
+
+    #[inline]
+    fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
+        if ctx.is_test() {
+            ExtractionPolicy::NONE
+        } else {
+            ExtractionPolicy::SYMBOLS.union(ExtractionPolicy::CONFIG_KV)
+        }
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {

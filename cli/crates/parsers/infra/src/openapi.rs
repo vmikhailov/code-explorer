@@ -35,6 +35,14 @@ impl FileParser for OpenApiParser {
         is_openapi_path(rel_path)
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::CONTRACT_SPEC
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(build_openapi_uast(ctx.source))
     }

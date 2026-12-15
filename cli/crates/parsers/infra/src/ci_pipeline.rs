@@ -45,6 +45,14 @@ impl FileParser for CiPipelineParser {
         is_ci_path(rel_path)
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(build_ci_uast(ctx.source))
     }

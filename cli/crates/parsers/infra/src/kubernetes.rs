@@ -55,6 +55,14 @@ impl FileParser for KubernetesParser {
         is_k8s_path(rel_path)
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(build_k8s_uast(ctx.source))
     }

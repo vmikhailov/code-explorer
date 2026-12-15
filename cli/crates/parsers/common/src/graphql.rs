@@ -81,6 +81,14 @@ impl FileParser for GraphqlParser {
         &["graphql", "gql", "graphqls"]
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::CONTRACT_SPEC
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let masked = mask_template_interpolations(ctx.source);
         let tree = parse_tree(&GRAPHQL_LANGUAGE, &masked, "graphql")?;

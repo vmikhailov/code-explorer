@@ -108,6 +108,185 @@ impl<'a> ParseContext<'a> {
     }
 }
 
+/// Declarative per-file extraction capabilities bitmask telling Layer 3 which AST nodes
+/// and L5 scratch signals to collect (or skip) for a file parsed by a [`FileParser`].
+///
+/// When [`ExtractionPolicy::is_empty`] is `true`, Layer 3 short-circuits completely
+/// (skipping file read and parsing while keeping the Layer 1 `File` node intact).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ExtractionPolicy(u16);
+
+impl ExtractionPolicy {
+    /// Extract nothing on Layer 3 (short-circuit read & parse; keep Layer 1 `File` node only).
+    pub const NONE: Self = Self(0);
+    /// Core symbols (`Type`, `Function`, `Member`) and cross-reference edges (`CALLS`, `USES_TYPE`, `DEPENDS_ON`).
+    pub const SYMBOLS: Self = Self(1 << 0);
+    /// Inter-procedural call argument slices (`scratch.call_slices`).
+    pub const CALL_SLICES: Self = Self(1 << 1);
+    /// `CallLiteral` nodes & `PASSES_LITERAL` edges.
+    pub const CALL_LITERALS: Self = Self(1 << 2);
+    /// `CallArgument` nodes & `PASSES_ARGUMENT` edges.
+    pub const CALL_ARGUMENTS: Self = Self(1 << 3);
+    /// `Scope` nodes & `CONTAINS` edges.
+    pub const SCOPES: Self = Self(1 << 4);
+    /// `Parameter` nodes & `HAS_PARAMETER` edges.
+    pub const PARAMETERS: Self = Self(1 << 5);
+    /// Local & exported constant table entries (`scratch.const_tables`).
+    pub const CONST_TABLES: Self = Self(1 << 6);
+    /// Configuration key-value entries (`scratch.config_kv`).
+    pub const CONFIG_KV: Self = Self(1 << 7);
+    /// Local variable/parameter type bindings for receiver call resolution (`scratch.var_bindings`).
+    pub const VAR_BINDINGS: Self = Self(1 << 8);
+
+    /// Default policy for production source code parsers.
+    pub const CODE_DEFAULT: Self = Self(
+        Self::SYMBOLS.0
+            | Self::CALL_SLICES.0
+            | Self::CALL_LITERALS.0
+            | Self::CALL_ARGUMENTS.0
+            | Self::SCOPES.0
+            | Self::PARAMETERS.0
+            | Self::CONST_TABLES.0
+            | Self::VAR_BINDINGS.0,
+    );
+
+    /// Lean policy for any test context (test project, test file, or `@Test`/`#[test]` function):
+    /// keeps symbols, call edges, and receiver variable bindings needed for `get_affected_tests`
+    /// and coverage, while skipping fine-grained arguments, literals, scopes, parameters, and constants.
+    pub const TEST_MINIMAL: Self = Self(Self::SYMBOLS.0 | Self::VAR_BINDINGS.0);
+
+    /// Configuration-only policy (emits `config_kv` without code AST constructs).
+    pub const CONFIG_KV_ONLY: Self = Self(Self::CONFIG_KV.0);
+
+    /// Declarative infrastructure / CI parsers (`Terraform`, `Kubernetes`, `Docker`, `CiPipeline`,
+    /// `Ansible`, `CloudFormation`, `Bicep`): keeps structural symbols and semantic annotations
+    /// without emitting spurious code `CallLiteral`, `CallArgument`, `call_slices`, or `config_kv`.
+    pub const INFRA_DECLARATIVE: Self = Self(Self::SYMBOLS.0);
+
+    /// API / schema contract parsers (`OpenAPI`, `Proto`, `GraphQL`, `Thrift`, `Prisma`).
+    pub const CONTRACT_SPEC: Self = Self(Self::SYMBOLS.0);
+
+    /// Documentation parsers (`Markdown`).
+    pub const DOCS_ONLY: Self = Self(Self::SYMBOLS.0);
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    #[inline]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    #[inline]
+    pub const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Downgrades this policy when entering an inline test scope (`@Test`, `#[test]`, `#[cfg(test)]`).
+    #[inline]
+    pub const fn for_test_scope(self) -> Self {
+        self.intersection(Self::TEST_MINIMAL)
+    }
+}
+
+/// Lightweight file classification context passed to [`FileParser::extraction_policy`]
+/// before reading or parsing a file on Layer 3.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractionContext<'a> {
+    /// Forward-slash normalized relative path within the workspace.
+    pub rel_path: &'a str,
+    /// Lowercase or original file basename (e.g. `"application.yml"`).
+    pub file_name: &'a str,
+    /// True when the owning project was classified as a test suite by Layer 2.
+    pub is_test_project: bool,
+    /// True when [`FileParser::is_test_file`] classified this file as a test file.
+    pub is_test_file: bool,
+    /// True when any [`ProjectParser::is_config_file`] claimed this filename.
+    pub is_project_config: bool,
+}
+
+impl<'a> ExtractionContext<'a> {
+    /// Returns `true` when this file lives in any test context (test project or test file).
+    #[inline]
+    pub const fn is_test(&self) -> bool {
+        self.is_test_project || self.is_test_file
+    }
+
+    /// Returns `true` when this file is recognized as an application/service configuration file
+    /// either via an ecosystem [`ProjectParser::is_config_file`] or universal config conventions
+    /// (`application*.yml`, `appsettings*.json`, `config.*`, `settings.*`, `*.env*`, etc.).
+    pub fn is_app_config_file(&self) -> bool {
+        if self.is_project_config {
+            return true;
+        }
+        is_universal_app_config_filename(self.file_name)
+    }
+}
+
+/// Universal application/service configuration filename conventions shared across ecosystems
+/// (Spring/Quarkus/Micronaut `application*.yml`, .NET `appsettings*.json`, `config.*`,
+/// `settings.*`, `.env*`, gateway/ORM configs, etc.).
+pub fn is_universal_app_config_filename(file_name: &str) -> bool {
+    let low = file_name.to_ascii_lowercase();
+    if low == ".env"
+        || low.starts_with(".env.")
+        || low.ends_with(".env")
+        || low.ends_with(".env.example")
+        || low.ends_with(".env.sample")
+    {
+        return true;
+    }
+    let stem = low.rsplit_once('.').map(|(s, _)| s).unwrap_or(low.as_str());
+    matches!(
+        stem,
+        "application"
+            | "bootstrap"
+            | "appsettings"
+            | "config"
+            | "configuration"
+            | "settings"
+            | "database"
+            | "databases"
+            | "datasources"
+            | "connections"
+            | "ormconfig"
+            | "wrangler"
+            | "serverless"
+            | "ocelot"
+            | "yarp"
+            | "web"
+            | "app"
+    ) || stem.starts_with("application-")
+        || stem.starts_with("application.")
+        || stem.starts_with("bootstrap-")
+        || stem.starts_with("bootstrap.")
+        || stem.starts_with("appsettings.")
+        || stem.starts_with("appsettings_")
+        || stem.starts_with("config.")
+        || stem.starts_with("config-")
+        || stem.starts_with("settings.")
+        || stem.starts_with("settings-")
+        || stem.starts_with("ocelot.")
+        || stem.starts_with("yarp.")
+        || stem.starts_with("serverless.")
+        || stem.starts_with("wrangler.")
+        || stem.starts_with("dapr.")
+        || stem.ends_with(".config")
+        || stem.ends_with(".settings")
+}
+
 /// Pure, stateless single-file parser: `1 file (&str) -> ParseResult<(UastArena, NodeId)>`.
 ///
 /// Must perform zero disk I/O (`std::fs`) and drop all raw frontend ASTs before returning.
@@ -150,6 +329,20 @@ pub trait FileParser: Send + Sync {
     /// `3` = Go, `4` = .NET, `5` = JVM, `6` = Rust, `7` = PHP, ...).
     fn runtime_family(&self) -> u8 {
         0
+    }
+
+    /// Declarative extraction policy instructing Layer 3 which AST nodes and L5 scratch signals
+    /// to collect for this file (or [`ExtractionPolicy::NONE`] to short-circuit parsing entirely).
+    ///
+    /// Code parsers inherit the default (`CODE_DEFAULT` in production, `TEST_MINIMAL` in test
+    /// contexts). Non-code parsers (generic YAML/JSON/TOML, infra, OpenAPI, CI, Markdown)
+    /// override this to opt out of irrelevant constructs without hardcoded extractor checks.
+    fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
+        if ctx.is_test() {
+            ExtractionPolicy::TEST_MINIMAL
+        } else {
+            ExtractionPolicy::CODE_DEFAULT
+        }
     }
 
     /// The sole parsing method: lowers `ctx.source` into a canonical `(UastArena, NodeId)`.

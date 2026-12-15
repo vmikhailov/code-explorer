@@ -53,6 +53,14 @@ impl FileParser for BicepParser {
         is_test_file_path(rel_path)
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let tree = parse_tree(&BICEP_LANGUAGE, ctx.source, "bicep")?;
         let mut arena = UastArena::with_capacity((ctx.source.len() / 32).max(32));

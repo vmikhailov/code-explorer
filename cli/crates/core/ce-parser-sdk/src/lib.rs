@@ -15,8 +15,9 @@ pub use ce_uast;
 pub use error::{ParseError, ParseResult};
 pub use registry::ParserRegistry;
 pub use traits::{
-    FileParser, MAX_EMBED_DEPTH, ParseContext, ParserId, PlatformPlugin, ProjectParser,
-    is_default_skipped_file, is_generic_test_dir, is_test_file_path, line_span, strip_utf8_bom,
+    ExtractionContext, ExtractionPolicy, FileParser, MAX_EMBED_DEPTH, ParseContext, ParserId,
+    PlatformPlugin, ProjectParser, is_default_skipped_file, is_generic_test_dir,
+    is_test_file_path, is_universal_app_config_filename, line_span, strip_utf8_bom,
     subslice_offset,
 };
 #[cfg(feature = "tree-sitter")]

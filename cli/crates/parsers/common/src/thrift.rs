@@ -55,6 +55,14 @@ impl FileParser for ThriftParser {
         &["thrift"]
     }
 
+    #[inline]
+    fn extraction_policy(
+        &self,
+        _ctx: &ce_parser_sdk::ExtractionContext<'_>,
+    ) -> ce_parser_sdk::ExtractionPolicy {
+        ce_parser_sdk::ExtractionPolicy::CONTRACT_SPEC
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let tree = parse_tree(&THRIFT_LANGUAGE, ctx.source, "thrift")?;
         let mut arena = UastArena::with_capacity((ctx.source.len() / 24).max(32));

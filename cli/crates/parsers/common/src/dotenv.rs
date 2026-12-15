@@ -4,7 +4,10 @@
 //! single/double-quoted values) into `Document -> KeyValueExpression(key, LiteralExpression)`
 //! so `ce-indexing` populates `config_kv` for cross-file constant/topic/database folding.
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, line_span, subslice_offset};
+use ce_parser_sdk::{
+    ExtractionContext, ExtractionPolicy, FileParser, ParseContext, ParseResult, ParserId,
+    line_span, subslice_offset,
+};
 use ce_uast::{LiteralSyntaxKind, NodeId, NodePayload, SourceSlice, TextSpan, UastArena};
 
 pub const ID: ParserId = ParserId("dotenv");
@@ -21,6 +24,15 @@ impl FileParser for DotEnvParser {
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
         &["env"]
+    }
+
+    #[inline]
+    fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
+        if ctx.is_test() {
+            ExtractionPolicy::NONE
+        } else {
+            ExtractionPolicy::CONFIG_KV_ONLY
+        }
     }
 
     fn matches_path(&self, rel_path: &str) -> bool {

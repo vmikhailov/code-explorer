@@ -1,6 +1,8 @@
 //! Pure UAST YAML parser (`ce-parser-common`).
 
-use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId};
+use ce_parser_sdk::{
+    ExtractionContext, ExtractionPolicy, FileParser, ParseContext, ParseResult, ParserId,
+};
 use ce_uast::{
     CollectionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, TextSpan, UastArena,
 };
@@ -19,6 +21,15 @@ impl FileParser for YamlParser {
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
         &["yml", "yaml"]
+    }
+
+    #[inline]
+    fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
+        if !ctx.is_test() && ctx.is_app_config_file() {
+            ExtractionPolicy::CONFIG_KV_ONLY
+        } else {
+            ExtractionPolicy::NONE
+        }
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
