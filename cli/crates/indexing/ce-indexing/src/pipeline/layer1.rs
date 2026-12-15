@@ -138,6 +138,7 @@ pub fn build_layer1_topology(
                     size_bytes: df.size_bytes,
                     loc: 0,
                     is_test: ce_parser_sdk::is_test_file_path(&df.rel_path),
+                    is_generated: false,
                     namespace: None,
                     project_name: None,
                     directive: None,

@@ -225,6 +225,19 @@ pub struct CallerEntry {
     pub location: String,
 }
 
+/// One candidate returned when a bare symbol name matches declarations in multiple projects.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AmbiguousMatch {
+    pub symbol: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub project: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub file: String,
+    #[serde(skip_serializing_if = "is_zero_i64", default)]
+    pub line: i64,
+}
+
 /// Output of `get_callers`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallersReport {
@@ -233,6 +246,8 @@ pub struct CallersReport {
     pub total_callers: usize,
     pub more_callers: usize,
     pub callers: Vec<CallerEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub ambiguous_matches: Vec<AmbiguousMatch>,
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +281,8 @@ pub struct CodeImpactReport {
     pub impacted_files: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub impacted_projects: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub ambiguous_matches: Vec<AmbiguousMatch>,
 }
 
 // ---------------------------------------------------------------------------

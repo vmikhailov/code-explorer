@@ -30,7 +30,7 @@ pub(crate) fn apply_decorator_rules(
     }
 
     let mut query_seq: usize = 0;
-    let (class_prefixes, mut explicit_table_targets) =
+    let mut type_idx =
         collect_type_prefixes_and_explicit_tables(extensions, active, decorators, ctx, pf, seen_tables);
 
     apply_type_level_decorator_actions(
@@ -41,18 +41,25 @@ pub(crate) fn apply_decorator_rules(
         pf,
         seen_tables,
         seen_endpoints,
-        &mut explicit_table_targets,
+        &mut type_idx.explicit_table_targets,
         &mut query_seq,
     );
 
-    let consumed_sites =
-        apply_external_http_decorators(extensions, active, decorators, &class_prefixes, ctx, pf);
+    let consumed_sites = apply_external_http_decorators(
+        extensions,
+        active,
+        decorators,
+        &type_idx.class_prefixes,
+        ctx,
+        pf,
+    );
 
     apply_method_level_decorators(
         extensions,
         active,
         decorators,
-        &class_prefixes,
+        &type_idx.class_prefixes,
+        &type_idx.external_client_types,
         &consumed_sites,
         ctx,
         pf,
@@ -62,6 +69,12 @@ pub(crate) fn apply_decorator_rules(
     );
 }
 
+struct TypeDecoratorIndex {
+    class_prefixes: FxHashMap<String, String>,
+    explicit_table_targets: FxHashSet<String>,
+    external_client_types: FxHashMap<String, (String, String)>,
+}
+
 fn collect_type_prefixes_and_explicit_tables(
     extensions: &[DeclarativeExtension],
     active: &[bool],
@@ -69,9 +82,10 @@ fn collect_type_prefixes_and_explicit_tables(
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
     seen_tables: &mut FxHashSet<String>,
-) -> (FxHashMap<String, String>, FxHashSet<String>) {
+) -> TypeDecoratorIndex {
     let mut class_prefixes: FxHashMap<String, String> = FxHashMap::default();
     let mut explicit_table_targets: FxHashSet<String> = FxHashSet::default();
+    let mut external_client_types: FxHashMap<String, (String, String)> = FxHashMap::default();
 
     for dec in decorators {
         if !dec.is_type_level {
@@ -122,12 +136,29 @@ fn collect_type_prefixes_and_explicit_tables(
                             ));
                         }
                     }
+                    DecoratorAction::NamedExternalClient {
+                        service_arg_names,
+                        url_arg_names,
+                        ..
+                    } => {
+                        let svc = decorator_arg_by_names(dec, service_arg_names)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&dec.target_name);
+                        let url = decorator_arg_by_names(dec, url_arg_names).unwrap_or("");
+                        external_client_types
+                            .entry(dec.target_id.clone())
+                            .or_insert_with(|| (svc.to_owned(), url.to_owned()));
+                    }
                     _ => {}
                 }
             }
         }
     }
-    (class_prefixes, explicit_table_targets)
+    TypeDecoratorIndex {
+        class_prefixes,
+        explicit_table_targets,
+        external_client_types,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -339,6 +370,7 @@ fn apply_method_level_decorators(
     active: &[bool],
     decorators: &[DecoratorSite<'_>],
     class_prefixes: &FxHashMap<String, String>,
+    external_client_types: &FxHashMap<String, (String, String)>,
     consumed_sites: &FxHashSet<(String, u32)>,
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
@@ -395,6 +427,7 @@ fn apply_method_level_decorators(
                     rule.action,
                     dec,
                     class_prefixes,
+                    external_client_types,
                     &method_route_overrides,
                     &methods_with_explicit_verb,
                     ctx,
@@ -413,6 +446,7 @@ fn dispatch_single_method_decorator(
     action: DecoratorAction,
     dec: &DecoratorSite<'_>,
     class_prefixes: &FxHashMap<String, String>,
+    external_client_types: &FxHashMap<String, (String, String)>,
     method_route_overrides: &FxHashMap<&str, &str>,
     methods_with_explicit_verb: &FxHashSet<&str>,
     ctx: &SemanticContext<'_>,
@@ -445,6 +479,19 @@ fn dispatch_single_method_decorator(
                 let prefix = effective_route_prefix(dec, class_prefixes);
                 combine_method_routes(prefix, sub_route, &dec.target_name, action_token)
             };
+            if let Some((svc_name, base_url)) = external_client_types.get(&dec.owner_id) {
+                let target_url = compose_client_route_url(svc_name, base_url, &full_route);
+                emit_external_service_call(
+                    pf,
+                    ctx.file_path,
+                    &dec.target_id,
+                    svc_name,
+                    http_method,
+                    &target_url,
+                    dec.line,
+                );
+                return;
+            }
             let owner = if dec.owner_id.is_empty() {
                 &dec.target_id
             } else {
@@ -481,6 +528,19 @@ fn dispatch_single_method_decorator(
                 leading_slash_for_fallback,
             );
             if !full_route.is_empty() {
+                if let Some((svc_name, base_url)) = external_client_types.get(&dec.owner_id) {
+                    let target_url = compose_client_route_url(svc_name, base_url, &full_route);
+                    emit_external_service_call(
+                        pf,
+                        ctx.file_path,
+                        &dec.target_id,
+                        svc_name,
+                        http_method,
+                        &target_url,
+                        dec.line,
+                    );
+                    return;
+                }
                 let owner = if dec.owner_id.is_empty() {
                     &dec.target_id
                 } else {
@@ -570,6 +630,29 @@ fn dispatch_single_method_decorator(
             );
         }
         _ => {}
+    }
+}
+
+fn compose_client_route_url(svc_name: &str, base_url: &str, route: &str) -> String {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let trimmed_route = route.trim();
+    if trimmed_route.starts_with("http://") || trimmed_route.starts_with("https://") {
+        return trimmed_route.to_owned();
+    }
+    if trimmed_base.starts_with("http://") || trimmed_base.starts_with("https://") {
+        if trimmed_route.is_empty() || trimmed_route == "/" {
+            trimmed_base.to_owned()
+        } else if trimmed_route.starts_with('/') {
+            format!("{trimmed_base}{trimmed_route}")
+        } else {
+            format!("{trimmed_base}/{trimmed_route}")
+        }
+    } else if trimmed_route.is_empty() || trimmed_route == "/" {
+        format!("http://{svc_name}")
+    } else if trimmed_route.starts_with('/') {
+        format!("http://{svc_name}{trimmed_route}")
+    } else {
+        format!("http://{svc_name}/{trimmed_route}")
     }
 }
 

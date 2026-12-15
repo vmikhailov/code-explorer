@@ -19,7 +19,64 @@ pub mod toml;
 pub mod xml;
 pub mod yaml;
 
-use ce_parser_sdk::{ParserId, ParserRegistry, PlatformPlugin};
+use ce_parser_sdk::{ExtractionContext, ParserId, ParserRegistry, PlatformPlugin};
+
+/// Universal application/service configuration filename conventions shared across ecosystems
+/// (Spring/Quarkus/Micronaut `application*.yml`, .NET `appsettings*.json`, `config.*`,
+/// `settings.*`, `.env*`, gateway/ORM configs, etc.).
+pub fn is_universal_app_config_filename(file_name: &str) -> bool {
+    let low = file_name.to_ascii_lowercase();
+    if low == ".env"
+        || low.starts_with(".env.")
+        || low.ends_with(".env")
+        || low.ends_with(".env.example")
+        || low.ends_with(".env.sample")
+    {
+        return true;
+    }
+    let stem = low.rsplit_once('.').map(|(s, _)| s).unwrap_or(low.as_str());
+    matches!(
+        stem,
+        "application"
+            | "bootstrap"
+            | "appsettings"
+            | "config"
+            | "configuration"
+            | "settings"
+            | "database"
+            | "databases"
+            | "datasources"
+            | "connections"
+            | "ormconfig"
+            | "wrangler"
+            | "serverless"
+            | "ocelot"
+            | "yarp"
+            | "web"
+            | "app"
+    ) || stem.starts_with("application-")
+        || stem.starts_with("application.")
+        || stem.starts_with("bootstrap-")
+        || stem.starts_with("bootstrap.")
+        || stem.starts_with("appsettings.")
+        || stem.starts_with("appsettings_")
+        || stem.starts_with("config.")
+        || stem.starts_with("config-")
+        || stem.starts_with("settings.")
+        || stem.starts_with("settings-")
+        || stem.starts_with("ocelot.")
+        || stem.starts_with("yarp.")
+        || stem.starts_with("serverless.")
+        || stem.starts_with("wrangler.")
+        || stem.starts_with("dapr.")
+        || stem.ends_with(".config")
+        || stem.ends_with(".settings")
+}
+
+#[inline]
+pub(crate) fn is_app_config_file(ctx: &ExtractionContext<'_>) -> bool {
+    ctx.is_project_config || is_universal_app_config_filename(ctx.file_name)
+}
 
 /// Canonical list of all shared file parser IDs owned by `ce-parser-common`.
 pub const FILE_PARSER_IDS: &[ParserId] = &[

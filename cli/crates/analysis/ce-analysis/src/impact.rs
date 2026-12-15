@@ -8,7 +8,7 @@ use rustc_hash::FxHashSet;
 
 use crate::error::{AnalysisError, Result};
 use crate::helpers::{classify_risk_level, format_location, is_test_location, normalize_slashes};
-use crate::models::{CodeImpactReport, ImpactDependent};
+use crate::models::{AmbiguousMatch, CodeImpactReport, ImpactDependent};
 use crate::service::{val_bool, val_i64, val_str, AnalysisService};
 
 const DIRECT_IMPACT_RELS: &[RelationshipKind] = &[
@@ -33,6 +33,8 @@ const TRANSITIVE_IMPACT_RELS: &[RelationshipKind] = &[
     RelationshipKind::UsesType,
     RelationshipKind::Implements,
     RelationshipKind::InheritsFrom,
+    RelationshipKind::Triggers,
+    RelationshipKind::CallsEndpoint,
 ];
 
 impl<'a> AnalysisService<'a> {
@@ -45,6 +47,20 @@ impl<'a> AnalysisService<'a> {
         max_depth: usize,
         limit: usize,
     ) -> Result<CodeImpactReport> {
+        self.analyze_code_impact_scoped(symbol_name, None, None, false, max_depth, limit)
+    }
+
+    /// Scoped variant of [`Self::analyze_code_impact`] supporting `--file`, `--project`,
+    /// `Project::Symbol`, and cross-project disambiguation unless `allow_all` is set.
+    pub fn analyze_code_impact_scoped(
+        &self,
+        symbol_name: &str,
+        file: Option<&str>,
+        project: Option<&str>,
+        allow_all: bool,
+        max_depth: usize,
+        limit: usize,
+    ) -> Result<CodeImpactReport> {
         let trimmed = symbol_name.trim();
         if trimmed.is_empty() {
             return Err(AnalysisError::InvalidArgument(
@@ -54,8 +70,8 @@ impl<'a> AnalysisService<'a> {
 
         let depth_cap = max_depth.clamp(1, 5);
         let effective_limit = limit.clamp(1, 500);
-        let mut target_nids = self.resolve_target_nids(trimmed)?;
-        if target_nids.is_empty() {
+        let candidates = self.resolve_target_candidates(trimmed, file, project)?;
+        if candidates.is_empty() {
             return Ok(CodeImpactReport {
                 symbol: trimmed.to_string(),
                 risk_level: "NONE".to_string(),
@@ -65,8 +81,46 @@ impl<'a> AnalysisService<'a> {
                 transitive_dependents: Vec::new(),
                 impacted_files: Vec::new(),
                 impacted_projects: Vec::new(),
+                ambiguous_matches: Vec::new(),
             });
         }
+        if !allow_all {
+            let distinct_projects: BTreeSet<&str> = candidates
+                .iter()
+                .filter(|c| !c.project.is_empty())
+                .map(|c| c.project.as_str())
+                .collect();
+            if distinct_projects.len() > 1 {
+                let mut matches: Vec<AmbiguousMatch> = candidates
+                    .into_iter()
+                    .map(|c| AmbiguousMatch {
+                        symbol: c.name,
+                        kind: c.kind,
+                        project: c.project,
+                        file: c.file_path,
+                        line: c.line,
+                    })
+                    .collect();
+                matches.sort_by(|a, b| {
+                    a.project
+                        .cmp(&b.project)
+                        .then_with(|| a.file.cmp(&b.file))
+                        .then_with(|| a.line.cmp(&b.line))
+                });
+                return Ok(CodeImpactReport {
+                    symbol: trimmed.to_string(),
+                    risk_level: "AMBIGUOUS".to_string(),
+                    total_dependents: 0,
+                    more_dependents: 0,
+                    direct_dependents: Vec::new(),
+                    transitive_dependents: Vec::new(),
+                    impacted_files: Vec::new(),
+                    impacted_projects: Vec::new(),
+                    ambiguous_matches: matches,
+                });
+            }
+        }
+        let mut target_nids: Vec<i64> = candidates.into_iter().map(|c| c.nid).collect();
 
         // Expand Endpoint targets via TRIGGERS -> handler Function (e.g. GraphQL `*.resolve`)
         // so callers/consumers targeting the endpoint's triggered handler are included in blast radius.
@@ -91,6 +145,7 @@ impl<'a> AnalysisService<'a> {
         let type_kind = NodeKind::Type.id();
         let fn_kind = NodeKind::Function.id();
         let member_kind = NodeKind::Member.id();
+        let ep_kind = NodeKind::Endpoint.id();
 
         let mut direct_items: Vec<ImpactDependent> = Vec::new();
         let mut transitive_items: Vec<ImpactDependent> = Vec::new();
@@ -158,7 +213,9 @@ impl<'a> AnalysisService<'a> {
                 });
             }
 
-            if visited.insert(dep_nid) && (raw_kind_id == fn_kind || raw_kind_id == type_kind) {
+            if visited.insert(dep_nid)
+                && (raw_kind_id == fn_kind || raw_kind_id == type_kind || raw_kind_id == ep_kind)
+            {
                 frontier.push(dep_nid);
             }
         }
@@ -185,10 +242,17 @@ impl<'a> AnalysisService<'a> {
                 let sub_kind = val_str(&row[3]);
                 let raw_name = val_str(&row[4]);
                 let owner_name = val_str(&row[5]);
+                let raw_rel = val_str(&row[6]);
                 let project_name = val_str(&row[7]);
                 let file_path = val_str(&row[8]);
                 let start_line = val_i64(&row[9]);
                 let is_test_flag = val_bool(&row[10]);
+
+                let hop_rel = if raw_rel == "CALLS_ENDPOINT" || raw_rel == "TRIGGERS" {
+                    raw_rel
+                } else {
+                    "TRANSITIVE_CALLS"
+                };
 
                 let (dep_type, dep_name, _) = format_dependent(
                     raw_kind_id,
@@ -196,7 +260,7 @@ impl<'a> AnalysisService<'a> {
                     sub_kind,
                     raw_name,
                     owner_name,
-                    "TRANSITIVE_CALLS",
+                    hop_rel,
                     type_kind,
                     fn_kind,
                     member_kind,
@@ -219,7 +283,7 @@ impl<'a> AnalysisService<'a> {
                     transitive_items.push(ImpactDependent {
                         dependent_type: dep_type,
                         dependent_name: dep_name,
-                        relationship: "TRANSITIVE_CALLS".to_string(),
+                        relationship: hop_rel.to_string(),
                         hop,
                         is_test,
                         project_name: project_name.to_string(),
@@ -227,12 +291,73 @@ impl<'a> AnalysisService<'a> {
                     });
                 }
 
-                if raw_kind_id == fn_kind || raw_kind_id == type_kind {
+                if raw_kind_id == fn_kind || raw_kind_id == type_kind || raw_kind_id == ep_kind {
                     next_frontier.push(dep_nid);
                 }
             }
 
             frontier = next_frontier;
+        }
+
+        // Cross-service messaging propagation: if any impacted publisher function/type publishes
+        // to a Topic, include downstream subscribers (`(pub)-[:PUBLISHES_TO]->(Topic)<-[:SUBSCRIBES_TO]-(sub)`).
+        let pub_nids: Vec<i64> = visited.iter().copied().take(80).collect();
+        if !pub_nids.is_empty() {
+            let pub_csv = join_nid_csv(&pub_nids);
+            let msg_q = format!(
+                "MATCH (pub)-[:PUBLISHES_TO]->(t:Topic)<-[:SUBSCRIBES_TO]-(sub) \
+                 WHERE pub.nid IN [{pub_csv}] \
+                   AND (sub:Function OR sub:Type) \
+                 RETURN DISTINCT sub.nid, labels(sub)[0], coalesce(sub.name, ''), \
+                        coalesce(sub.project_name, sub.project, ''), \
+                        coalesce(sub.file_path, sub.path, ''), \
+                        coalesce(sub.start_line, 0), \
+                        coalesce(sub.is_test, false), \
+                        coalesce(t.name, '') \
+                 LIMIT 60"
+            );
+            if let Ok(msg_res) = self.store.execute_cypher(&msg_q, &BTreeMap::new()) {
+                for row in &msg_res.rows {
+                    let sub_nid = val_i64(&row[0]);
+                    if sub_nid <= 0 || !visited.insert(sub_nid) {
+                        continue;
+                    }
+                    let dep_type = val_str(&row[1]).to_string();
+                    let dep_name = val_str(&row[2]).to_string();
+                    if dep_name.is_empty() {
+                        continue;
+                    }
+                    let project_name = val_str(&row[3]);
+                    let file_path = val_str(&row[4]);
+                    let start_line = val_i64(&row[5]);
+                    let is_test =
+                        val_bool(&row[6]) || is_test_location(file_path, project_name);
+                    let topic_name = val_str(&row[7]);
+                    let location = format_location(file_path, start_line);
+                    if !file_path.is_empty() {
+                        impacted_files.insert(normalize_slashes(file_path).into_owned());
+                    }
+                    if !project_name.is_empty() {
+                        impacted_projects.insert(project_name.to_string());
+                    }
+                    let rel_label = if topic_name.is_empty() {
+                        "SUBSCRIBES_TO_EVENT".to_string()
+                    } else {
+                        format!("SUBSCRIBES_TO:{topic_name}")
+                    };
+                    if seen_keys.insert((dep_type.clone(), dep_name.clone(), location.clone())) {
+                        transitive_items.push(ImpactDependent {
+                            dependent_type: dep_type,
+                            dependent_name: dep_name,
+                            relationship: rel_label,
+                            hop: depth_cap.min(3),
+                            is_test,
+                            project_name: project_name.to_string(),
+                            location,
+                        });
+                    }
+                }
+            }
         }
 
         let sort_fn = |a: &ImpactDependent, b: &ImpactDependent| {
@@ -268,6 +393,7 @@ impl<'a> AnalysisService<'a> {
             transitive_dependents: transitive_items,
             impacted_files: impacted_files.into_iter().collect(),
             impacted_projects: impacted_projects.into_iter().collect(),
+            ambiguous_matches: Vec::new(),
         })
     }
 }

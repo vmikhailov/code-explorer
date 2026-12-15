@@ -1245,6 +1245,7 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
             size_bytes: prop_u64(node, "size_bytes").unwrap_or(0),
             loc: prop_u32(node, "loc").unwrap_or(0),
             is_test: prop_bool(node, "is_test").unwrap_or(false),
+            is_generated: prop_bool(node, "is_generated").unwrap_or(false),
             namespace: prop_str(node, "namespace").map(str::to_owned),
             project_name: prop_str(node, "project_name").map(str::to_owned),
             directive: prop_str(node, "directive").map(str::to_owned),
@@ -1316,6 +1317,10 @@ pub fn convert_extracted_node(node: &ExtractedNode) -> Option<GraphNode> {
                 .map(str::to_owned),
             is_workspace_inherited: prop_bool(node, "is_workspace_inherited").unwrap_or(false),
         }),
+        NodeKind::ContractDeclaration => {
+            NodeData::ContractDeclaration(build_contract_declaration_props(node))
+        }
+        NodeKind::Telemetry => NodeData::Telemetry(build_telemetry_props(node)),
         NodeKind::CallLiteral => NodeData::CallLiteral(build_call_literal_props(node)),
         NodeKind::Project => NodeData::Project(build_project_props(
             node,
@@ -1765,6 +1770,40 @@ fn build_endpoint_props(node: &ExtractedNode) -> EndpointProps {
         summary: prop_str(node, "summary").map(str::to_owned),
         required_roles: prop_str(node, "required_roles").map(str::to_owned),
         is_anonymous: prop_bool(node, "is_anonymous").unwrap_or(false),
+    }
+}
+
+fn build_contract_declaration_props(node: &ExtractedNode) -> ce_ontology::ContractDeclarationProps {
+    let ep = build_endpoint_props(node);
+    ce_ontology::ContractDeclarationProps {
+        protocol: ep.protocol,
+        http_method: ep.http_method,
+        route: ep.route,
+        spec_format: prop_str(node, "spec_format")
+            .or_else(|| prop_str(node, "language"))
+            .map(str::to_owned),
+        operation_id: prop_str(node, "operation_id").map(str::to_owned),
+        service_name: prop_str(node, "service_name").map(str::to_owned),
+        project_name: ep.project_name,
+        request_type: ep.request_type,
+        response_type: ep.response_type,
+        line: ep.line,
+    }
+}
+
+fn build_telemetry_props(node: &ExtractedNode) -> ce_ontology::TelemetryProps {
+    ce_ontology::TelemetryProps {
+        kind: prop_str(node, "telemetry_kind")
+            .or_else(|| prop_str(node, "kind"))
+            .unwrap_or("span")
+            .to_owned(),
+        framework: prop_str(node, "framework").map(str::to_owned),
+        operation: prop_str(node, "operation")
+            .or(Some(node.name.as_str()))
+            .map(str::to_owned),
+        line: prop_u32(node, "start_line")
+            .or_else(|| prop_u32(node, "line"))
+            .unwrap_or(1),
     }
 }
 
@@ -2811,6 +2850,17 @@ pub fn is_worker_package(pkg_name: &str) -> bool {
 /// Returns `true` when a dependency package name is an explicit HTTP/web-server framework.
 pub fn is_web_service_package(pkg_name: &str) -> bool {
     let low = pkg_name.to_ascii_lowercase();
+    is_standalone_web_service_package(pkg_name)
+        || low.contains("spring-boot-starter-web")
+        || low.contains("spring-boot-starter-webflux")
+}
+
+/// Returns `true` when a web framework package by itself promotes a manifest-`Library` project
+/// (such as legacy ASP.NET Framework or PHP Laravel/Symfony) to `Service` even without an
+/// explicit server plugin or entry point. Excludes `spring-boot-starter-web*` because JVM
+/// multi-module helper libraries routinely depend on it without applying the Spring Boot plugin.
+pub fn is_standalone_web_service_package(pkg_name: &str) -> bool {
+    let low = pkg_name.to_ascii_lowercase();
     low.starts_with("microsoft.aspnet.webapi")
         || low.starts_with("microsoft.aspnet.mvc")
         || low == "microsoft.aspnetcore.app"
@@ -2819,8 +2869,6 @@ pub fn is_web_service_package(pkg_name: &str) -> bool {
         || low == "symfony/symfony"
         || low == "symfony/framework-bundle"
         || low == "laravel/framework"
-        || low.contains("spring-boot-starter-web")
-        || low.contains("spring-boot-starter-webflux")
 }
 
 /// Returns `true` when a manifest parser emitted a generic placeholder project name
@@ -2953,6 +3001,10 @@ pub fn normalize_service_stem(raw: &str) -> String {
         "internal_",
         "service-",
         "service_",
+        "rest-",
+        "rest_",
+        "grpc-",
+        "grpc_",
     ] {
         if let Some(rest) = s.strip_prefix(pref)
             && !rest.is_empty()
@@ -2984,6 +3036,8 @@ pub fn normalize_service_stem(raw: &str) -> String {
             "-api",
             "_endpoint",
             "-endpoint",
+            "_client",
+            "-client",
             "_base",
             "-base",
         ] {
@@ -3074,6 +3128,83 @@ pub fn has_explicit_service_affix(raw: &str) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when a bare method name is a generic HTTP/client verb (`get`, `post`, `send`, etc.)
+/// that should not be treated as a domain-specific URL/route parameter sink without a receiver.
+pub fn is_bare_http_verb_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "get"
+            | "post"
+            | "put"
+            | "delete"
+            | "patch"
+            | "head"
+            | "options"
+            | "request"
+            | "send"
+            | "create"
+            | "open"
+            | "call"
+    )
+}
+
+/// Returns `true` when a short base type/interface name designates an integration or domain event.
+pub fn is_event_base_type_name(short: &str) -> bool {
+    matches!(
+        short,
+        "IntegrationEvent"
+            | "IIntegrationEvent"
+            | "DomainEvent"
+            | "IDomainEvent"
+            | "IEvent"
+            | "Event"
+    )
+}
+
+/// Returns `true` when a message/type name conventionally denotes an event.
+pub fn is_event_type_name(name: &str) -> bool {
+    name.ends_with("Event")
+}
+
+/// Returns `true` when a method name on or calling a publisher service signals event/outbox publishing.
+pub fn is_event_publisher_wrapper_method(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("event")
+        || low.contains("publish")
+        || low.contains("emit")
+        || low.contains("dispatch")
+        || low.contains("enqueue")
+        || low.contains("outbox")
+}
+
+/// Detects standard auto-generated source file markers in the leading header (first 512 bytes).
+pub fn is_generated_source_header(source: &str) -> bool {
+    let mut end = source.len().min(512);
+    while end > 0 && !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = source[..end].to_ascii_lowercase();
+    head.contains("<auto-generated")
+        || head.contains("code generated by")
+        || head.contains("do not edit")
+        || head.contains("generated by the protocol buffer compiler")
+}
+
+/// Returns `true` when a file path denotes a generated TypeScript/JavaScript API client.
+pub fn is_generated_api_client_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.ts"))
+        || (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.js"))
+}
+
+/// Returns `true` when a project's canonical role string represents a network-callable service/worker
+/// rather than a passive library, client app, or CLI tool.
+pub fn is_callable_project_role(role: &str) -> bool {
+    !role.eq_ignore_ascii_case("Library")
+        && !role.eq_ignore_ascii_case("App")
+        && !role.eq_ignore_ascii_case("CliTool")
 }
 
 #[cfg(test)]

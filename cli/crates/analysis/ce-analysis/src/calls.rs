@@ -8,7 +8,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::{AnalysisError, Result};
 use crate::helpers::{format_location, is_test_location, normalize_slashes};
-use crate::models::{CallChainNode, CallChainPath, CallChainReport, CallerEntry, CallersReport};
+use crate::models::{
+    AmbiguousMatch, CallChainNode, CallChainPath, CallChainReport, CallerEntry, CallersReport,
+};
 use crate::service::{val_bool, val_i64, val_str, AnalysisService};
 
 const MAX_CHAINS_RETURNED: usize = 20;
@@ -194,6 +196,20 @@ impl<'a> AnalysisService<'a> {
         include_tests: bool,
         limit: usize,
     ) -> Result<CallersReport> {
+        self.callers_scoped(target, None, None, false, include_tests, limit)
+    }
+
+    /// Scoped variant of [`Self::callers`] supporting `--file`, `--project`, `Project::Symbol`,
+    /// and cross-project ambiguity reporting unless `allow_all` is set.
+    pub fn callers_scoped(
+        &self,
+        target: &str,
+        file: Option<&str>,
+        project: Option<&str>,
+        allow_all: bool,
+        include_tests: bool,
+        limit: usize,
+    ) -> Result<CallersReport> {
         let trimmed = target.trim();
         if trimmed.is_empty() {
             return Err(AnalysisError::InvalidArgument(
@@ -202,16 +218,51 @@ impl<'a> AnalysisService<'a> {
         }
 
         let effective_limit = limit.clamp(1, 500);
-        let target_nids = self.resolve_target_nids(trimmed)?;
-        if target_nids.is_empty() {
+        let candidates = self.resolve_target_candidates(trimmed, file, project)?;
+        if candidates.is_empty() {
             return Ok(CallersReport {
                 target: trimmed.to_string(),
                 include_tests,
                 total_callers: 0,
                 more_callers: 0,
                 callers: Vec::new(),
+                ambiguous_matches: Vec::new(),
             });
         }
+        if !allow_all {
+            let distinct_projects: std::collections::BTreeSet<&str> = candidates
+                .iter()
+                .filter(|c| !c.project.is_empty())
+                .map(|c| c.project.as_str())
+                .collect();
+            if distinct_projects.len() > 1 {
+                let mut matches: Vec<AmbiguousMatch> = candidates
+                    .into_iter()
+                    .map(|c| AmbiguousMatch {
+                        symbol: c.name,
+                        kind: c.kind,
+                        project: c.project,
+                        file: c.file_path,
+                        line: c.line,
+                    })
+                    .collect();
+                matches.sort_by(|a, b| {
+                    a.project
+                        .cmp(&b.project)
+                        .then_with(|| a.file.cmp(&b.file))
+                        .then_with(|| a.line.cmp(&b.line))
+                });
+                return Ok(CallersReport {
+                    target: trimmed.to_string(),
+                    include_tests,
+                    total_callers: 0,
+                    more_callers: 0,
+                    callers: Vec::new(),
+                    ambiguous_matches: matches,
+                });
+            }
+        }
+        let target_nids: Vec<i64> = candidates.into_iter().map(|c| c.nid).collect();
 
         // 1. Direct inbound edges: (caller)-[r]->(target)
         let direct_res = self
@@ -337,6 +388,7 @@ impl<'a> AnalysisService<'a> {
             total_callers,
             more_callers,
             callers,
+            ambiguous_matches: Vec::new(),
         })
     }
 
@@ -345,9 +397,17 @@ impl<'a> AnalysisService<'a> {
         Ok(self.store.resolve_function_nids(identifier)?)
     }
 
-    /// Resolve a general caller target (function, type, project, table, topic, external service) to `nid`s.
-    pub(crate) fn resolve_target_nids(&self, target: &str) -> Result<Vec<i64>> {
-        Ok(self.store.resolve_target_nids(target)?)
+    /// Resolve a general caller target with optional `--file`/`--project`/`Qualifier::Symbol` scoping.
+    pub(crate) fn resolve_target_candidates(
+        &self,
+        target: &str,
+        file: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<Vec<ce_storage::TargetCandidate>> {
+        Ok(self.store.resolve_target_candidates(
+            target,
+            &ce_storage::TargetScope { file, project },
+        )?)
     }
 
     fn load_function_nodes(&self, nids: &[i64]) -> Result<FxHashMap<i64, CallChainNode>> {

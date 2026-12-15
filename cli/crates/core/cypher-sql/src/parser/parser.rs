@@ -532,6 +532,9 @@ impl<'a> Parser<'a> {
                 rel.types.push(self.parse_name()?);
                 if self.current.ty == TokenType::Pipe {
                     self.next_token();
+                    if self.current.ty == TokenType::Colon {
+                        self.next_token();
+                    }
                 } else {
                     break;
                 }

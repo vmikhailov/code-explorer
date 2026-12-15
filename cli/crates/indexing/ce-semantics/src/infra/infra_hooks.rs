@@ -749,17 +749,20 @@ pub fn apply_openapi_uast_semantics<'a>(
                     let op_id = op_args.get(2).copied().unwrap_or("");
                     let norm = normalize_http_route("", raw_path);
                     let ep_name = format!("{verb} {norm}");
-                    let ep_id = ids::endpoint_id("", verb, &norm);
+                    let ep_id = format!(
+                        "contract:{}:{verb}:{norm}",
+                        ctx.project_name.unwrap_or("root")
+                    );
                     if seen_nodes.insert(ep_id.clone()) {
-                        let mut n = ExtractedNode::new(&ep_id, NodeKind::Endpoint, &ep_name)
+                        let mut n = ExtractedNode::new(&ep_id, NodeKind::ContractDeclaration, &ep_name)
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
                             .with_language("openapi")
                             .with_prop("http_method", verb)
                             .with_prop("method", verb)
                             .with_prop("route", norm.as_str())
-                            .with_prop("spec_contract", true)
-                            .with_prop("is_spec_contract", true);
+                            .with_prop("protocol", "REST")
+                            .with_prop("spec_format", "openapi");
                         if !op_id.is_empty() {
                             n = n.with_prop("operation_id", op_id);
                         }
@@ -770,7 +773,7 @@ pub fn apply_openapi_uast_semantics<'a>(
                         &mut seen_edges,
                         &file_id,
                         &ep_id,
-                        RelationshipKind::Exposes,
+                        RelationshipKind::Declares,
                     );
                     for rargs in ann_args(arena, *annotations, src, "openapi:ref") {
                         if let Some(&sname) = rargs.first() {
@@ -1515,26 +1518,26 @@ fn extract_openapi_from_uast_object(
                 let verb = method.to_ascii_uppercase();
                 let norm = normalize_http_route("", raw_path);
                 let ep_name = format!("{verb} {norm}");
-                let ep_id = ids::endpoint_id("", &verb, &norm);
+                let ep_id = format!("contract:{file_path}:{verb}:{norm}");
                 let op_id = uast_object_entries_of(arena, op_val_id, src)
                     .and_then(|m| m.get("operationId").copied())
                     .and_then(|oid| uast_literal_str(arena, oid, src));
                 if seen_nodes.insert(ep_id.clone()) {
-                    let mut n = ExtractedNode::new(&ep_id, NodeKind::Endpoint, &ep_name)
+                    let mut n = ExtractedNode::new(&ep_id, NodeKind::ContractDeclaration, &ep_name)
                         .with_path(file_path)
                         .with_file_path(file_path)
                         .with_language("openapi")
                         .with_prop("http_method", verb.as_str())
                         .with_prop("method", verb.as_str())
                         .with_prop("route", norm.as_str())
-                        .with_prop("spec_contract", true)
-                        .with_prop("is_spec_contract", true);
+                        .with_prop("protocol", "REST")
+                        .with_prop("spec_format", "openapi");
                     if let Some(oid) = op_id {
                         n = n.with_prop("operation_id", oid);
                     }
                     pf.add_node(n);
                 }
-                add_edge_once(pf, seen_edges, file_id, &ep_id, RelationshipKind::Exposes);
+                add_edge_once(pf, seen_edges, file_id, &ep_id, RelationshipKind::Declares);
             }
         }
     }
@@ -1778,9 +1781,9 @@ mod tests {
         let mut pf = crate::ParsedFile::new("api/spec.yaml", "yaml");
         apply_infra_config_uast(&arena, root, "", "api/spec.yaml", &mut pf);
 
-        assert!(pf
-            .nodes
-            .iter()
-            .any(|n| n.kind == NodeKind::Endpoint && n.name == "GET /lists/{listId}/items"));
+        assert!(pf.nodes.iter().any(|n| {
+            n.kind == NodeKind::ContractDeclaration && n.name == "GET /lists/{listId}/items"
+        }));
+        assert!(!pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint));
     }
 }

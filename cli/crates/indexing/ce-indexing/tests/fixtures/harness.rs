@@ -553,7 +553,13 @@ impl FileParser for DemoJsonParser {
         &self,
         ctx: &ce_parser_sdk::ExtractionContext<'_>,
     ) -> ce_parser_sdk::ExtractionPolicy {
-        if !ctx.is_test() && ctx.is_app_config_file() {
+        let low = ctx.file_name.to_ascii_lowercase();
+        if !ctx.is_test()
+            && (ctx.is_project_config
+                || low.starts_with("appsettings")
+                || low.starts_with("config")
+                || low == "settings.json")
+        {
             ce_parser_sdk::ExtractionPolicy::CONFIG_KV_ONLY
         } else {
             ce_parser_sdk::ExtractionPolicy::NONE

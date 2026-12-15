@@ -108,15 +108,12 @@ static GRAPH_DB_LABELS_EXPR_RESOLVER: LazyLock<LabelsExprResolver> = LazyLock::n
         }
         push_i32(&mut module_only_ids, k.id());
     }
-    let project_id = NodeKind::Project.id();
 
-    Arc::new(move |kind_sql: &str, props_sql: &str| {
+    Arc::new(move |kind_sql: &str, _props_sql: &str| {
         format!(
             "CASE \
-             WHEN {kind_sql} IN ({workload_ids}) THEN json_array(ce_node_kind({kind_sql}), 'Workload', 'Module', 'Project') \
-             WHEN {kind_sql} IN ({module_only_ids}) THEN json_array(ce_node_kind({kind_sql}), 'Module', 'Project') \
-             WHEN {kind_sql} = {project_id} AND json_extract({props_sql}, '$.kind') IS NOT NULL THEN json_array('Project', json_extract({props_sql}, '$.kind')) \
-             WHEN {kind_sql} = {project_id} AND json_extract({props_sql}, '$.role') IS NOT NULL THEN json_array('Project', json_extract({props_sql}, '$.role')) \
+             WHEN {kind_sql} IN ({workload_ids}) THEN json_array(ce_node_kind({kind_sql}), 'Workload', 'Module') \
+             WHEN {kind_sql} IN ({module_only_ids}) THEN json_array(ce_node_kind({kind_sql}), 'Module') \
              ELSE json_array(ce_node_kind({kind_sql})) END"
         )
     })

@@ -252,6 +252,7 @@ impl<'a> AnalysisService<'a> {
         readers_by_tbl: &mut FxHashMap<String, Vec<(bool, String)>>,
         queries_by_tbl: &mut FxHashMap<String, Vec<LineageQueryEntry>>,
     ) -> Result<()> {
+        let mut seen_standalone_sql: FxHashSet<(String, String, String)> = FxHashSet::default();
         for row in &self.store.query_table_query_nodes(nids)?.rows {
             let tbl = val_str(&row[0]);
             let rkind = val_i64(&row[1]) as i32;
@@ -268,6 +269,19 @@ impl<'a> AnalysisService<'a> {
                     .entry(fn_nid)
                     .or_default()
                     .push(tbl.to_string());
+            }
+
+            // Deduplicate repetitive standalone SQL statements (e.g. 100+ seed `INSERT Query`
+            // rows in `import.sql` / `initialize-tables.sql`) to one entry per `(table, op, file)`
+            // so application code writers/readers are never drowned out.
+            if fn_name.is_empty()
+                && !seen_standalone_sql.insert((
+                    tbl.to_string(),
+                    qname.to_string(),
+                    qpath.to_string(),
+                ))
+            {
+                continue;
             }
 
             let acc_name = if !fn_name.is_empty() { fn_name } else { qname };

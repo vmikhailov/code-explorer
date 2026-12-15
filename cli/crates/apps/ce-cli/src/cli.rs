@@ -730,11 +730,20 @@ pub enum Command {
     /// Find inbound callers or resolve interface implementations
     #[command(display_order = HelpGroup::Navigation.order(5))]
     Callers {
-        /// Target symbol, service, table, or topic
+        /// Target symbol, service, table, or topic (supports `Project::Symbol` or `path::Symbol`)
         target: String,
         /// Optional interface/abstract method name
         #[arg(short = 'm', long)]
         method: Option<String>,
+        /// Optional file path substring to disambiguate identically named symbols
+        #[arg(long)]
+        file: Option<String>,
+        /// Optional project name to disambiguate identically named symbols
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Merge callers across all matching projects when a bare symbol name is ambiguous
+        #[arg(long, default_value_t = false)]
+        all: bool,
         /// Include callers from test projects
         #[arg(long = "include-tests", default_value_t = false)]
         include_tests: bool,
@@ -767,8 +776,17 @@ pub enum Command {
     /// Analyze multi-hop refactoring blast radius for a symbol
     #[command(display_order = HelpGroup::Navigation.order(7))]
     Impact {
-        /// Symbol, service, or table name
+        /// Symbol, service, or table name (supports `Project::Symbol` or `path::Symbol`)
         symbol: String,
+        /// Optional file path substring to disambiguate identically named symbols
+        #[arg(long)]
+        file: Option<String>,
+        /// Optional project name to disambiguate identically named symbols
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Merge blast radius across all matching projects when a bare symbol name is ambiguous
+        #[arg(long, default_value_t = false)]
+        all: bool,
         /// Path to workspace directory
         #[arg(long, short = 'd')]
         dir: Option<PathBuf>,

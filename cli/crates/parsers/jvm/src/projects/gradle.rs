@@ -376,10 +376,12 @@ fn parse_build_gradle(
     let is_java_library = source.contains("java-library")
         || source.contains("com.android.library")
         || has_disabled_boot_jar(source);
+    let has_spring_boot_plugin = source.lines().any(|raw_line| {
+        let line = raw_line.split("//").next().unwrap_or("");
+        line.contains("org.springframework.boot") && !line.contains("org.springframework.boot:")
+    });
     let is_web = !is_java_library
-        && (source.contains("spring-boot-starter-web")
-            || source.contains("spring-boot-starter-webflux")
-            || source.contains("org.springframework.boot")
+        && (has_spring_boot_plugin
             || source.contains("io.ktor.plugin")
             || source.contains("ktor-server")
             || source.contains("quarkus-resteasy")

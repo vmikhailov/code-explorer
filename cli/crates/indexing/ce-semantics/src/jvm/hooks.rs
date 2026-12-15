@@ -167,6 +167,10 @@ pub fn apply_java_uast_semantics<'a>(
             let mut class_is_anonymous = false;
             let mut explicit_table_name: Option<String> = None;
             let mut is_entity = false;
+            let mut is_external_client = false;
+            let mut client_service_name: Option<String> = None;
+            let mut client_base_uri: Option<String> = None;
+            let mut is_grpc_service = false;
             let mut dubbo_proto: Option<String> = None;
             let mut dubbo_iface: Option<String> = None;
 
@@ -266,6 +270,43 @@ pub fn apply_java_uast_semantics<'a>(
                                 ));
                             }
                         }
+                    }
+                    "RegisterRestClient" | "FeignClient" | "HttpExchange" | "Client" => {
+                        is_external_client = true;
+                        if client_service_name.is_none() {
+                            client_service_name = resolve_java_ann_arg(
+                                arena,
+                                *arguments,
+                                src,
+                                &env,
+                                &["configKey", "name", "id", "value"],
+                            );
+                        }
+                        if client_base_uri.is_none() {
+                            client_base_uri = resolve_java_ann_arg(
+                                arena,
+                                *arguments,
+                                src,
+                                &env,
+                                &["baseUri", "url"],
+                            );
+                        }
+                        if simple == "HttpExchange"
+                            && class_route_prefix.is_empty()
+                            && let Some(p) = resolve_java_ann_arg(
+                                arena,
+                                *arguments,
+                                src,
+                                &env,
+                                &["value", "url", "path"],
+                            )
+                            && p.starts_with('/')
+                        {
+                            class_route_prefix = p;
+                        }
+                    }
+                    "GrpcService" => {
+                        is_grpc_service = true;
                     }
                     "DubboService" | "Service"
                         if simple == "DubboService" || has_dubbo_import =>
@@ -376,7 +417,50 @@ pub fn apply_java_uast_semantics<'a>(
                                     );
                                 }
                             }
-                            if simple == "DubboReference"
+                            if simple == "GrpcClient" {
+                                let svc_arg = resolve_java_ann_arg(
+                                    arena,
+                                    *arguments,
+                                    src,
+                                    &env,
+                                    &["value", "name"],
+                                );
+                                let clean_ty = clean_jvm_type_leaf(field_type);
+                                let contract_svc = clean_ty
+                                    .strip_suffix("BlockingStub")
+                                    .or_else(|| clean_ty.strip_suffix("FutureStub"))
+                                    .or_else(|| clean_ty.strip_suffix("Stub"))
+                                    .or_else(|| clean_ty.strip_suffix("Client"))
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(clean_ty);
+                                let svc_name = svc_arg
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| (!contract_svc.is_empty()).then_some(contract_svc))
+                                    .unwrap_or(field_name);
+                                if !svc_name.is_empty() {
+                                    let url = format!("grpc://{svc_name}");
+                                    let caller = if tid.is_empty() { &file_id } else { &tid };
+                                    if let Some(eid) = crate::emit_external_service_call(
+                                        &mut out.parsed,
+                                        ctx.file_path,
+                                        caller,
+                                        svc_name,
+                                        "GRPC",
+                                        &url,
+                                        mline,
+                                    ) && !contract_svc.is_empty()
+                                        && let Some(ext_node) = out
+                                            .parsed
+                                            .nodes
+                                            .iter_mut()
+                                            .rev()
+                                            .find(|n| n.id == eid)
+                                    {
+                                        ext_node.set_prop("contract", contract_svc);
+                                    }
+                                }
+                            } else if simple == "DubboReference"
                                 || (simple == "Reference" && has_dubbo_import)
                             {
                                 let simple_svc =
@@ -410,6 +494,7 @@ pub fn apply_java_uast_semantics<'a>(
                                     &["value"],
                                 )
                             {
+                                let is_pub = is_jvm_channel_emitter(field_type);
                                 emit_java_topic(
                                     &mut out.parsed,
                                     &mut seen_nodes,
@@ -418,7 +503,7 @@ pub fn apply_java_uast_semantics<'a>(
                                     &file_id,
                                     "smallrye",
                                     &ch,
-                                    true,
+                                    is_pub,
                                     false,
                                     mline,
                                     None,
@@ -499,6 +584,57 @@ pub fn apply_java_uast_semantics<'a>(
                                             "PathVariable" | "RequestParam" | "RequestHeader" | "CookieValue"
                                         ) {
                                             has_skip_body_ann = true;
+                                        } else if p_ann_simple == "GrpcClient" {
+                                            let svc_arg = resolve_java_ann_arg(
+                                                arena,
+                                                *arguments,
+                                                src,
+                                                &env,
+                                                &["value", "name"],
+                                            );
+                                            let contract_svc = ptype_clean
+                                                .strip_suffix("BlockingStub")
+                                                .or_else(|| ptype_clean.strip_suffix("FutureStub"))
+                                                .or_else(|| ptype_clean.strip_suffix("Stub"))
+                                                .or_else(|| ptype_clean.strip_suffix("Client"))
+                                                .filter(|s| !s.is_empty())
+                                                .unwrap_or(ptype_clean);
+                                            let svc_name = svc_arg
+                                                .as_deref()
+                                                .filter(|s| !s.is_empty())
+                                                .or_else(|| {
+                                                    (!contract_svc.is_empty())
+                                                        .then_some(contract_svc)
+                                                })
+                                                .unwrap_or(pname);
+                                            if !svc_name.is_empty() {
+                                                let url = format!("grpc://{svc_name}");
+                                                let caller = if !fn_id.is_empty() {
+                                                    &fn_id
+                                                } else if !tid.is_empty() {
+                                                    &tid
+                                                } else {
+                                                    &file_id
+                                                };
+                                                if let Some(eid) = crate::emit_external_service_call(
+                                                    &mut out.parsed,
+                                                    ctx.file_path,
+                                                    caller,
+                                                    svc_name,
+                                                    "GRPC",
+                                                    &url,
+                                                    pline,
+                                                ) && !contract_svc.is_empty()
+                                                    && let Some(ext_node) = out
+                                                        .parsed
+                                                        .nodes
+                                                        .iter_mut()
+                                                        .rev()
+                                                        .find(|n| n.id == eid)
+                                                {
+                                                    ext_node.set_prop("contract", contract_svc);
+                                                }
+                                            }
                                         } else if p_ann_simple == "Channel"
                                             && let Some(ch) = resolve_java_ann_arg(
                                                 arena,
@@ -508,6 +644,7 @@ pub fn apply_java_uast_semantics<'a>(
                                                 &["value"],
                                             )
                                         {
+                                            let is_pub = is_jvm_channel_emitter(ptype_raw);
                                             emit_java_topic(
                                                 &mut out.parsed,
                                                 &mut seen_nodes,
@@ -516,7 +653,7 @@ pub fn apply_java_uast_semantics<'a>(
                                                 &file_id,
                                                 "smallrye",
                                                 &ch,
-                                                true,
+                                                is_pub,
                                                 false,
                                                 pline,
                                                 None,
@@ -598,6 +735,52 @@ pub fn apply_java_uast_semantics<'a>(
                                         .with_line(fn_sl),
                                 );
                             }
+                        }
+
+                        // gRPC server method endpoints for `@GrpcService` classes
+                        if is_grpc_service && !fn_name.is_empty() && fn_name != tname {
+                            let raw_iface = out
+                                .semantics
+                                .base_types
+                                .iter()
+                                .find(|bt| bt.type_name == tname)
+                                .map(|bt| bt.base_simple)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(tname);
+                            let svc_iface = raw_iface
+                                .strip_suffix("CoroutineImplBase")
+                                .or_else(|| raw_iface.strip_suffix("ImplBase"))
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(raw_iface);
+                            let m_route = format!("/{svc_iface}/{fn_name}");
+                            let ep_id = ids::endpoint_id(project_key, "GRPC", &m_route);
+                            if seen_nodes.insert(ep_id.clone()) {
+                                out.parsed.add_node(
+                                    ExtractedNode::new(
+                                        &ep_id,
+                                        NodeKind::Endpoint,
+                                        format!("GRPC:{m_route}"),
+                                    )
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("java")
+                                    .with_line_range(fn_sl, fn_sl)
+                                    .with_prop("http_method", "GRPC")
+                                    .with_prop("route", m_route.as_str())
+                                    .with_prop("protocol", "GRPC")
+                                    .with_prop("framework", "grpc"),
+                                );
+                            }
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &file_id,
+                                &ep_id,
+                                RelationshipKind::Exposes,
+                            ));
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &ep_id,
+                                &fn_id,
+                                RelationshipKind::Triggers,
+                            ));
                         }
 
                         // Dubbo method-level RPC endpoints
@@ -1165,6 +1348,35 @@ pub fn apply_java_uast_semantics<'a>(
 
                         for (verb, sub_path, vline) in spring_routes {
                             let composed = normalize_http_route(&class_route_prefix, &sub_path);
+                            if is_external_client {
+                                let svc = client_service_name
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(tname);
+                                let url = compose_jvm_client_url(
+                                    svc,
+                                    client_base_uri.as_deref(),
+                                    &composed,
+                                );
+                                if let Some(eid) = crate::emit_external_service_call(
+                                    &mut out.parsed,
+                                    ctx.file_path,
+                                    &fn_id,
+                                    svc,
+                                    verb,
+                                    &url,
+                                    vline,
+                                ) && let Some(ext_node) = out
+                                    .parsed
+                                    .nodes
+                                    .iter_mut()
+                                    .rev()
+                                    .find(|n| n.id == eid)
+                                {
+                                    ext_node.set_prop("path", composed.as_str());
+                                }
+                                continue;
+                            }
                             let ep_id = ids::endpoint_id(project_key, verb, &composed);
                             if let Some(existing) = out.parsed.nodes.iter_mut().find(|n| n.id == ep_id)
                             {
@@ -1287,6 +1499,35 @@ pub fn apply_java_uast_semantics<'a>(
                                 method_sub_path.as_deref().unwrap_or(""),
                             );
                             for (verb, vline) in method_http_verbs {
+                                if is_external_client {
+                                    let svc = client_service_name
+                                        .as_deref()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(tname);
+                                    let url = compose_jvm_client_url(
+                                        svc,
+                                        client_base_uri.as_deref(),
+                                        &composed,
+                                    );
+                                    if let Some(eid) = crate::emit_external_service_call(
+                                        &mut out.parsed,
+                                        ctx.file_path,
+                                        &fn_id,
+                                        svc,
+                                        verb,
+                                        &url,
+                                        vline,
+                                    ) && let Some(ext_node) = out
+                                        .parsed
+                                        .nodes
+                                        .iter_mut()
+                                        .rev()
+                                        .find(|n| n.id == eid)
+                                    {
+                                        ext_node.set_prop("path", composed.as_str());
+                                    }
+                                    continue;
+                                }
                                 let ep_id = ids::endpoint_id(project_key, verb, &composed);
                                 if seen_nodes.insert(ep_id.clone()) {
                                     let mut ep = ExtractedNode::new(
@@ -1664,6 +1905,111 @@ pub fn apply_kotlin_uast_semantics<'a>(
                     &ep_id,
                     RelationshipKind::ExposesEndpoint,
                 ));
+            }
+        }
+
+        // Emit canonical `GRPC:/<Service>/<method>` (or `GRPC:/<Service>`) endpoints for `@GrpcService` Kotlin classes
+        for dec in &out.semantics.decorators {
+            if !dec.is_type_level {
+                continue;
+            }
+            if annotation_simple_name(dec.name) != "GrpcService" {
+                continue;
+            }
+            let raw_iface = out
+                .semantics
+                .base_types
+                .iter()
+                .find(|bt| bt.type_id == dec.target_id)
+                .map(|bt| bt.base_simple)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dec.target_name);
+            let svc_name = raw_iface
+                .strip_suffix("CoroutineImplBase")
+                .or_else(|| raw_iface.strip_suffix("ImplBase"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(raw_iface);
+            let method_nodes: Vec<(String, String, u32)> = out
+                .parsed
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == NodeKind::Function
+                        && !n.name.is_empty()
+                        && n.name != dec.target_name
+                        && out.parsed.edges.iter().any(|e| {
+                            e.from_id == dec.target_id
+                                && e.to_id == n.id
+                                && e.kind == RelationshipKind::HasMethod
+                        })
+                })
+                .map(|n| {
+                    let fline = n
+                        .prop("start_line")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as u32)
+                        .unwrap_or(dec.line);
+                    (n.id.clone(), n.name.clone(), fline)
+                })
+                .collect();
+            if method_nodes.is_empty() {
+                let route = format!("/{svc_name}");
+                let ep_id = ids::endpoint_id(project_key, "GRPC", &route);
+                if seen_nodes.insert(ep_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("GRPC:{route}"))
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("kotlin")
+                            .with_line_range(dec.line, dec.line)
+                            .with_prop("http_method", "GRPC")
+                            .with_prop("route", route.as_str())
+                            .with_prop("framework", "grpc-kotlin")
+                            .with_prop("protocol", "GRPC"),
+                    );
+                }
+                out.parsed.add_edge(ExtractedEdge::new(
+                    &dec.target_id,
+                    &ep_id,
+                    RelationshipKind::Exposes,
+                ));
+                out.parsed.add_edge(ExtractedEdge::new(
+                    &dec.target_id,
+                    &ep_id,
+                    RelationshipKind::ExposesEndpoint,
+                ));
+            } else {
+                for (fn_id, fn_name, fline) in method_nodes {
+                    let route = format!("/{svc_name}/{fn_name}");
+                    let ep_id = ids::endpoint_id(project_key, "GRPC", &route);
+                    if seen_nodes.insert(ep_id.clone()) {
+                        out.parsed.add_node(
+                            ExtractedNode::new(
+                                &ep_id,
+                                NodeKind::Endpoint,
+                                format!("GRPC:{route}"),
+                            )
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("kotlin")
+                            .with_line_range(fline, fline)
+                            .with_prop("http_method", "GRPC")
+                            .with_prop("route", route.as_str())
+                            .with_prop("framework", "grpc-kotlin")
+                            .with_prop("protocol", "GRPC"),
+                        );
+                    }
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &file_id,
+                        &ep_id,
+                        RelationshipKind::Exposes,
+                    ));
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        &fn_id,
+                        RelationshipKind::Triggers,
+                    ));
+                }
             }
         }
     }
@@ -2610,16 +2956,13 @@ fn find_java_repo_entity(base_types: &[crate::BaseTypeSite<'_>], type_name: &str
         );
         if is_repo
             && let Some(lt) = bt.base_raw.find('<')
-            && let Some(gt) = bt.base_raw.rfind('>')
-            && lt + 1 < gt
+            && let Some(end) = bt.base_raw[lt + 1..].find([',', '>', '<'])
         {
-            let first_arg = bt.base_raw[lt + 1..gt]
-                .split(',')
-                .next()
-                .unwrap_or("")
-                .trim();
+            let first_arg = bt.base_raw[lt + 1..lt + 1 + end].trim();
             let clean = first_arg.rsplit('.').next().unwrap_or(first_arg).trim();
-            if !clean.is_empty() {
+            if !clean.is_empty()
+                && !clean.contains(['<', '>', ' ', '\t', '(', ')', '[', ']', '?'])
+            {
                 return Some(clean.to_owned());
             }
         }
@@ -2690,31 +3033,79 @@ fn emit_java_topic(
     pf.add_edge(ExtractedEdge::new(enclosing_id, &tid, rel));
 
     if emit_entrypoint_ep && let Some((proj_key, fn_name)) = handler {
-        let route = format!("/{clean}");
-        let ep_id = ids::endpoint_id(proj_key, "SUB", &route);
+        let ep_id = ids::entrypoint_id(proj_key, "message-consumer", clean);
         if seen_nodes.insert(ep_id.clone()) {
             pf.add_node(
-                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("SUB:{clean}"))
+                ExtractedNode::new(&ep_id, NodeKind::EntryPoint, format!("{broker}:{clean}"))
                     .with_path(file_path)
                     .with_file_path(file_path)
                     .with_language("java")
                     .with_line_range(line_no, line_no)
-                    .with_prop("http_method", "SUB")
-                    .with_prop("route", route.as_str())
-                    .with_prop("protocol", broker)
+                    .with_prop("entrypoint_kind", "message-consumer")
                     .with_prop("handler", fn_name),
             );
         }
         pf.add_edge(ExtractedEdge::new(
             file_id,
             &ep_id,
-            RelationshipKind::Exposes,
+            RelationshipKind::HasEntrypoint,
         ));
         pf.add_edge(ExtractedEdge::new(
             &ep_id,
             enclosing_id,
-            RelationshipKind::Triggers,
+            RelationshipKind::ImplementedBy,
         ));
+    }
+}
+
+/// Per MicroProfile Reactive Messaging spec, `@Channel` on `Emitter`/`MutinyEmitter` is a
+/// producer, while `@Channel` on `Multi`/`Publisher`/`Flow.Publisher`/`Message` is a consumer.
+fn is_jvm_channel_emitter(raw_type: &str) -> bool {
+    let head = raw_type
+        .split('<')
+        .next()
+        .unwrap_or(raw_type)
+        .rsplit('.')
+        .next()
+        .unwrap_or(raw_type)
+        .trim();
+    if head.is_empty() {
+        return true;
+    }
+    let low = head.to_ascii_lowercase();
+    if low.contains("emitter") || low.contains("sink") || low.contains("producer") {
+        return true;
+    }
+    if matches!(
+        low.as_str(),
+        "multi" | "publisher" | "publisherbuilder" | "flow" | "message" | "stream" | "flux"
+    ) {
+        return false;
+    }
+    true
+}
+
+fn compose_jvm_client_url(svc_name: &str, base_uri: Option<&str>, route: &str) -> String {
+    let trimmed_route = route.trim();
+    if trimmed_route.starts_with("http://") || trimmed_route.starts_with("https://") {
+        return trimmed_route.to_owned();
+    }
+    if let Some(base) = base_uri.map(str::trim).filter(|b| !b.is_empty()) {
+        let base_clean = base.trim_end_matches('/');
+        if trimmed_route.is_empty() || trimmed_route == "/" {
+            return base_clean.to_owned();
+        }
+        if trimmed_route.starts_with('/') {
+            return format!("{base_clean}{trimmed_route}");
+        }
+        return format!("{base_clean}/{trimmed_route}");
+    }
+    if trimmed_route.is_empty() || trimmed_route == "/" {
+        format!("http://{svc_name}")
+    } else if trimmed_route.starts_with('/') {
+        format!("http://{svc_name}{trimmed_route}")
+    } else {
+        format!("http://{svc_name}/{trimmed_route}")
     }
 }
 

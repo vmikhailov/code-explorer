@@ -77,33 +77,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
-            base_type_rules: &[
-                BaseTypeRule {
-                    base_names: &[
-                        "IRequestHandler",
-                        "INotificationHandler",
-                        "IStreamRequestHandler",
-                        "ICommandHandler",
-                        "IQueryHandler",
-                    ],
-                    target: BaseTypeTarget::ConsumesTopic {
-                        broker: "mediatr",
-                        use_type_name_if_no_generic: false,
-                    },
-                    require_import: false,
+            base_type_rules: &[BaseTypeRule {
+                base_names: &[
+                    "IRequestHandler",
+                    "INotificationHandler",
+                    "IStreamRequestHandler",
+                    "ICommandHandler",
+                    "IQueryHandler",
+                ],
+                target: BaseTypeTarget::ConsumesTopic {
+                    broker: "mediatr",
+                    use_type_name_if_no_generic: false,
                 },
-                BaseTypeRule {
-                    base_names: &["IRequest", "IQuery", "ICommand", "IBaseRequest"],
-                    target: BaseTypeTarget::CqrsEndpoint {
-                        framework: "mediatr",
-                        protocol: "cqrs",
-                        default_prefix: "REQUEST",
-                        base_name_prefixes: &[("IQuery", "QUERY"), ("ICommand", "COMMAND")],
-                        type_suffix_prefixes: &[("Query", "QUERY"), ("Command", "COMMAND")],
-                    },
-                    require_import: false,
-                },
-            ],
+                require_import: false,
+            }],
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
@@ -739,21 +726,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[],
-            outbound_http_rules: &[OutboundHttpRule {
-                methods: &[
-                    "WaitAndRetryAsync",
-                    "WaitAndRetry",
-                    "RetryAsync",
-                    "Retry",
-                    "CircuitBreakerAsync",
-                    "CircuitBreaker",
-                    "AddStandardResilienceHandler",
-                    "AddResilienceHandler",
-                ],
-                receiver_hints: &["policy", "polly", "pipeline", "builder"],
-                url_arg_index: 0,
-                service_label: "polly:resilience",
-            }],
+            outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
@@ -770,10 +743,10 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             data_store_rules: &[],
             messaging_rules: &[],
             outbound_http_rules: &[OutboundHttpRule {
-                methods: &["StartActivity", "AddOpenTelemetry", "AddOtlpExporter"],
-                receiver_hints: &["activitysource", "otel", "telemetry", "services", "builder"],
+                methods: &["AddOtlpExporter"],
+                receiver_hints: &["otel", "telemetry", "tracing", "metrics", "builder"],
                 url_arg_index: 0,
-                service_label: "otel:telemetry",
+                service_label: "otel:otlp-exporter",
             }],
             sql_sink_rules: &[],
             http_route_rules: &[],
@@ -825,8 +798,8 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             data_store_rules: &[],
             messaging_rules: &[],
             outbound_http_rules: &[OutboundHttpRule {
-                methods: &["RequestClientCredentialsTokenAsync", "GetDiscoveryDocumentAsync", "EnforceAsync", "Enforce"],
-                receiver_hints: &["identity", "oidc", "enforcer", "casbin", "client"],
+                methods: &["RequestClientCredentialsTokenAsync", "GetDiscoveryDocumentAsync"],
+                receiver_hints: &["identity", "oidc", "client"],
                 url_arg_index: 0,
                 service_label: "auth:identity",
             }],

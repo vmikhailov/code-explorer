@@ -11,6 +11,26 @@ use crate::error::Result;
 use crate::store::GraphStore;
 use crate::types::QueryResult;
 
+/// Metadata for a resolved symbol/resource target candidate used to support `--file`, `--project`,
+/// `Project::Symbol`, and ambiguity reporting in `analyze_code_impact` and `get_callers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetCandidate {
+    pub nid: i64,
+    pub kind_id: i32,
+    pub kind: String,
+    pub name: String,
+    pub project: String,
+    pub file_path: String,
+    pub line: i64,
+}
+
+/// Optional scoping filters applied during target resolution.
+#[derive(Debug, Clone, Default)]
+pub struct TargetScope<'a> {
+    pub file: Option<&'a str>,
+    pub project: Option<&'a str>,
+}
+
 fn join_i32_csv(ids: impl Iterator<Item = i32>) -> String {
     let mut s = String::with_capacity(32);
     for (idx, id) in ids.enumerate() {
@@ -474,6 +494,139 @@ impl GraphStore {
              LIMIT 15";
         let r_fb = self.execute_sql(sql_fb, &lp)?;
         Ok(collect_nids(&r_fb))
+    }
+
+    /// Resolves a target with optional `--file`, `--project`, or `Qualifier::Symbol` scoping and
+    /// returns hydrated [`TargetCandidate`] rows so callers can detect cross-project ambiguity.
+    pub fn resolve_target_candidates(
+        &self,
+        raw_target: &str,
+        scope: &TargetScope<'_>,
+    ) -> Result<Vec<TargetCandidate>> {
+        let trimmed = raw_target.trim();
+        let (inline_proj, inline_file, bare_target) =
+            if let Some((qual, sym)) = trimmed.rsplit_once("::") {
+                let q = qual.trim();
+                let s = sym.trim();
+                if !q.is_empty() && !s.is_empty() {
+                    let looks_like_file = q.contains('/')
+                        || q.contains('\\')
+                        || matches!(
+                            q.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref(),
+                            Some(
+                                "cs" | "java"
+                                    | "kt"
+                                    | "ts"
+                                    | "tsx"
+                                    | "js"
+                                    | "jsx"
+                                    | "rs"
+                                    | "go"
+                                    | "py"
+                                    | "rb"
+                                    | "php"
+                                    | "cpp"
+                                    | "c"
+                                    | "h"
+                                    | "swift"
+                                    | "proto"
+                                    | "sql"
+                            )
+                        );
+                    if looks_like_file {
+                        (None, Some(q), s)
+                    } else {
+                        (Some(q), None, s)
+                    }
+                } else {
+                    (None, None, trimmed)
+                }
+            } else {
+                (None, None, trimmed)
+            };
+
+        let nids = self.resolve_target_nids(bare_target)?;
+        if nids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let in_list = join_i64_csv(&nids);
+        let n_fp = ce_ontology::node_file_path_sql("n");
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let contains = RelationshipKind::Contains.id();
+        let file_kind = NodeKind::File.id();
+        let proj_kind = NodeKind::Project.id();
+        let sql = format!(
+            "SELECT n.nid, n.kind, COALESCE(n.name, ''), \
+             COALESCE(NULLIF(json_extract(n.properties, '$.project_name'), ''), \
+                      NULLIF(json_extract(n.properties, '$.project'), ''), \
+                      p.name, ''), \
+             COALESCE(NULLIF({n_fp}, ''), NULLIF(n.path, ''), f.path, ''), \
+             COALESCE(json_extract(n.properties, '$.start_line'), json_extract(n.properties, '$.line'), 0) \
+             FROM nodes n \
+             LEFT JOIN edges ed ON ed.from_id = n.nid AND ed.kind = {decl_in} \
+             LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {file_kind} \
+             LEFT JOIN edges ep ON ep.to_id = COALESCE(f.nid, n.nid) AND ep.kind = {contains} \
+             LEFT JOIN nodes p ON ep.from_id = p.nid AND p.kind = {proj_kind} \
+             WHERE n.nid IN ({in_list}) \
+             GROUP BY n.nid"
+        );
+        let res = self.execute_sql(&sql, &BTreeMap::new())?;
+
+        let file_filter = scope
+            .file
+            .or(inline_file)
+            .map(|f| f.trim().replace('\\', "/").to_ascii_lowercase())
+            .filter(|f| !f.is_empty());
+        let proj_filter = scope
+            .project
+            .or(inline_proj)
+            .map(|p| p.trim().replace('\\', "/").to_ascii_lowercase())
+            .filter(|p| !p.is_empty());
+
+        let mut out = Vec::with_capacity(res.rows.len());
+        for row in &res.rows {
+            let nid = row.first().and_then(|v| v.as_i64()).unwrap_or(0);
+            if nid <= 0 {
+                continue;
+            }
+            let kind_id = row.get(1).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let kind = NodeKind::from_id(kind_id)
+                .map(|k| k.label().to_owned())
+                .unwrap_or_else(|| kind_id.to_string());
+            let name = row.get(2).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let project = row.get(3).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let file_path = row
+                .get(4)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('\\', "/");
+            let line = row.get(5).and_then(|v| v.as_i64()).unwrap_or(0);
+
+            if let Some(ref ff) = file_filter
+                && !file_path.to_ascii_lowercase().contains(ff.as_str())
+            {
+                continue;
+            }
+            if let Some(ref pf) = proj_filter {
+                let proj_low = project.to_ascii_lowercase();
+                let fp_low = file_path.to_ascii_lowercase();
+                if proj_low != *pf && !proj_low.contains(pf.as_str()) && !fp_low.contains(pf.as_str())
+                {
+                    continue;
+                }
+            }
+            out.push(TargetCandidate {
+                nid,
+                kind_id,
+                kind,
+                name,
+                project,
+                file_path,
+                line,
+            });
+        }
+        Ok(out)
     }
 
     /// Loads function node metadata `(nid, id, name, symbol, file_path, start_line)` for `nids`.

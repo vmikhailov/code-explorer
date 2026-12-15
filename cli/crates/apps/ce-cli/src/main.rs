@@ -260,12 +260,18 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Callers {
             target,
             method,
+            file,
+            project,
+            all,
             include_tests,
             dir,
             db,
         } => commands_extended::cmd_callers(
             &target,
             method.as_deref(),
+            file.as_deref(),
+            project.as_deref(),
+            all,
             include_tests,
             dir.as_deref(),
             db.as_deref(),
@@ -277,9 +283,21 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             dir,
             db,
         } => commands_extended::cmd_trace(&start, &end, max_depth, dir.as_deref(), db.as_deref()),
-        Command::Impact { symbol, dir, db } => {
-            commands_extended::cmd_impact(&symbol, dir.as_deref(), db.as_deref())
-        }
+        Command::Impact {
+            symbol,
+            file,
+            project,
+            all,
+            dir,
+            db,
+        } => commands_extended::cmd_impact(
+            &symbol,
+            file.as_deref(),
+            project.as_deref(),
+            all,
+            dir.as_deref(),
+            db.as_deref(),
+        ),
         Command::Lineage { table, dir, db } => {
             commands_extended::cmd_lineage(&table, dir.as_deref(), db.as_deref())
         }
@@ -669,7 +687,9 @@ fn cmd_map(
     include_libs: bool,
     format: MapOutputFormat,
 ) -> Result<ExitCode, String> {
-    let (_, store) = open_store(db, dir)?;
+    let (resolved_paths, store) = open_store(db, dir)?;
+    let resolved_dir = Some(resolved_paths.root.clone());
+    let resolved_db_path = Some(resolved_paths.db_path.clone());
     let svc = AnalysisService::new(&store);
     match format {
         MapOutputFormat::Mermaid | MapOutputFormat::C4 => {
@@ -686,8 +706,8 @@ fn cmd_map(
                 json!(if format == MapOutputFormat::C4 { "c4" } else { "mermaid" }),
             );
             let disp = CodeExplorerDispatcher::new(
-                dir.map(Path::to_path_buf),
-                db.map(Path::to_path_buf),
+                resolved_dir,
+                resolved_db_path,
                 std::sync::Arc::new(ParserRegistry::new()),
             );
             let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));
@@ -727,8 +747,8 @@ fn cmd_map(
                 json!(if out_fmt == OutputFormat::Json { "json" } else { "yaml" }),
             );
             let disp = CodeExplorerDispatcher::new(
-                dir.map(Path::to_path_buf),
-                db.map(Path::to_path_buf),
+                resolved_dir,
+                resolved_db_path,
                 std::sync::Arc::new(ParserRegistry::new()),
             );
             let res = ce_server::ToolDispatcher::call_tool(&disp, "get_architecture_map", &Value::Object(args));

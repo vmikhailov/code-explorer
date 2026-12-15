@@ -55,8 +55,8 @@ impl OntologyLayer {
 }
 
 impl NodeKind {
-    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=58`).
-    pub const SLOT_COUNT: usize = 59;
+    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=60`).
+    pub const SLOT_COUNT: usize = 61;
 
     /// Returns the dense array slot index (`self as usize`, always `< Self::SLOT_COUNT`).
     #[inline]
@@ -120,7 +120,9 @@ impl NodeKind {
             | Self::Container
             | Self::Pipeline
             | Self::Document
-            | Self::Counter => OntologyLayer::L4,
+            | Self::Counter
+            | Self::ContractDeclaration
+            | Self::Telemetry => OntologyLayer::L4,
 
             Self::LogicalStructure
             | Self::Domain
@@ -183,7 +185,8 @@ impl RelationshipKind {
             | Self::Configures
             | Self::Deploys
             | Self::DeployedBy
-            | Self::Documents => OntologyLayer::L4,
+            | Self::Documents
+            | Self::EmitsTelemetry => OntologyLayer::L4,
             Self::Calls
             | Self::CalledBy
             | Self::TransitivelyCalls
@@ -218,7 +221,9 @@ impl RelationshipKind {
             | Self::BelongsToDomain
             | Self::ExposesDomain
             | Self::SubdomainOf
-            | Self::Related => OntologyLayer::L5,
+            | Self::Related
+            | Self::ImplementsContract
+            | Self::UsesContract => OntologyLayer::L5,
         }
     }
 }

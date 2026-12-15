@@ -99,33 +99,34 @@ pub fn apply_proto_uast_semantics<'a>(
                     }
                     let (sl, el) = mn.span.line_range_1based();
                     let route = format!("/{svc_qual}/{rpc_name}");
-                    let ep_id = ids::endpoint_id(project_name, "GRPC", &route);
-                    let fn_id = out
-                        .parsed
-                        .nodes
-                        .iter()
-                        .find(|n| n.kind == NodeKind::Function && n.name == rpc_name)
-                        .map(|n| n.id.clone())
-                        .unwrap_or_else(|| ids::function_id(ctx.file_path, rpc_name));
+                    let contract_id = format!("contract:{project_name}:GRPC:{route}");
+                    let file_id = ids::file_id(ctx.file_path);
 
-                    if seen_nodes.insert(ep_id.clone()) {
+                    if seen_nodes.insert(contract_id.clone()) {
                         out.parsed.add_node(
-                            ExtractedNode::new(&ep_id, NodeKind::Endpoint, &route)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("proto")
-                                .with_line_range(sl, el)
-                                .with_prop("protocol", json!("grpc"))
-                                .with_prop("method", json!("GRPC"))
-                                .with_prop("route", json!(&route)),
+                            ExtractedNode::new(
+                                &contract_id,
+                                NodeKind::ContractDeclaration,
+                                &route,
+                            )
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("proto")
+                            .with_line_range(sl, el)
+                            .with_prop("protocol", json!("grpc"))
+                            .with_prop("method", json!("GRPC"))
+                            .with_prop("route", json!(&route))
+                            .with_prop("spec_format", json!("protobuf"))
+                            .with_prop("service_name", json!(&svc_qual))
+                            .with_prop("operation_id", json!(rpc_name)),
                         );
                     }
                     add_edge_once(
                         &mut out.parsed,
                         &mut seen_edges,
-                        &fn_id,
-                        &ep_id,
-                        RelationshipKind::ExposesEndpoint,
+                        &file_id,
+                        &contract_id,
+                        RelationshipKind::Declares,
                     );
                 }
             }
@@ -176,33 +177,33 @@ pub fn apply_graphql_uast_semantics<'a>(
                     let (sl, el) = mn.span.line_range_1based();
                     let full_name = format!("{owner_name}.{field_name}");
                     let route = format!("/graphql/{owner_name}/{field_name}");
-                    let ep_id = ids::endpoint_id(project_name, op_verb, &route);
-                    let fn_id = out
-                        .parsed
-                        .nodes
-                        .iter()
-                        .find(|n| n.kind == NodeKind::Function && n.name == field_name)
-                        .map(|n| n.id.clone())
-                        .unwrap_or_else(|| ids::function_id(ctx.file_path, &full_name));
+                    let contract_id = format!("contract:{project_name}:{op_verb}:{route}");
+                    let file_id = ids::file_id(ctx.file_path);
 
-                    if seen_nodes.insert(ep_id.clone()) {
+                    if seen_nodes.insert(contract_id.clone()) {
                         out.parsed.add_node(
-                            ExtractedNode::new(&ep_id, NodeKind::Endpoint, &full_name)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("graphql")
-                                .with_line_range(sl, el)
-                                .with_prop("protocol", json!("graphql"))
-                                .with_prop("method", json!(op_verb))
-                                .with_prop("route", json!(&route)),
+                            ExtractedNode::new(
+                                &contract_id,
+                                NodeKind::ContractDeclaration,
+                                &full_name,
+                            )
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("graphql")
+                            .with_line_range(sl, el)
+                            .with_prop("protocol", json!("graphql"))
+                            .with_prop("method", json!(op_verb))
+                            .with_prop("route", json!(&route))
+                            .with_prop("spec_format", json!("graphql"))
+                            .with_prop("operation_id", json!(&full_name)),
                         );
                     }
                     add_edge_once(
                         &mut out.parsed,
                         &mut seen_edges,
-                        &fn_id,
-                        &ep_id,
-                        RelationshipKind::ExposesEndpoint,
+                        &file_id,
+                        &contract_id,
+                        RelationshipKind::Declares,
                     );
                 }
             }

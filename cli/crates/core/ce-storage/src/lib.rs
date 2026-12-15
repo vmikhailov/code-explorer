@@ -20,6 +20,7 @@ pub use blueprint_queries::{
     BlueprintGraphSnapshot, RawDataNodeRow, RawEndpointRow, RawEntryPointRow, RawProjectRow,
     RawSymbolRow,
 };
+pub use call_lineage_queries::{TargetCandidate, TargetScope};
 pub use error::{Result, StorageError};
 pub use schema::CURRENT_SCHEMA_VERSION;
 pub use store::{normalize_symbol_path, GraphStore};

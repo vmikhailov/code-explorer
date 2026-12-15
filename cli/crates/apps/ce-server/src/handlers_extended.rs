@@ -225,13 +225,43 @@ pub fn get_service_contracts(
         .map(|s| {
             let norm = s.replace('\\', "/");
             let trimmed = norm.trim_end_matches('/');
-            // If `p.path` points to a manifest file (e.g. `bff/package.json`), strip the file name
-            // so `path_matches_any` matches sibling source files under `bff/...`.
-            let looks_like_file = trimmed
-                .rsplit('/')
-                .next()
-                .is_some_and(|seg| seg.contains('.'));
-            if looks_like_file {
+            // If `p.path` points to a manifest file (e.g. `bff/package.json` or `src/App/App.csproj`),
+            // strip only genuine manifest filenames — never strip dotted project directory names
+            // like `src/Basket.API` or `src/Ordering.Domain`.
+            let looks_like_manifest_file = trimmed.rsplit('/').next().is_some_and(|seg| {
+                let low = seg.to_ascii_lowercase();
+                matches!(
+                    low.rsplit_once('.').map(|(_, ext)| ext),
+                    Some(
+                        "csproj"
+                            | "fsproj"
+                            | "vbproj"
+                            | "sln"
+                            | "slnx"
+                            | "xml"
+                            | "json"
+                            | "toml"
+                            | "gradle"
+                            | "kts"
+                            | "yaml"
+                            | "yml"
+                            | "mod"
+                            | "sbt"
+                            | "cabal"
+                            | "exs"
+                            | "gemspec"
+                            | "podspec"
+                            | "rockspec"
+                            | "cmake"
+                            | "props"
+                            | "targets"
+                    )
+                ) || matches!(
+                    low.as_str(),
+                    "makefile" | "cmakelists.txt" | "gemfile" | "podfile" | "dockerfile"
+                )
+            });
+            if looks_like_manifest_file {
                 trimmed
                     .rsplit_once('/')
                     .map_or("", |(dir, _)| dir)
@@ -296,8 +326,9 @@ pub fn get_service_contracts(
         }
 
         let entry_q = "MATCH (ep:EntryPoint) RETURN ep.name AS name, \
-                       coalesce(ep.entry_type, '') AS entry_type, \
-                       coalesce(ep.file_path, ep.path, '') AS file, ep.start_line AS line LIMIT 200";
+                       coalesce(ep.kind, ep.entry_type, '') AS entry_type, \
+                       coalesce(ep.file_path, ep.path, '') AS file, \
+                       coalesce(ep.start_line, ep.line, 0) AS line LIMIT 200";
         if let Ok(r) = store.execute_cypher(entry_q, &empty_params) {
             for row in r.rows {
                 let file = row.get(2).and_then(Value::as_str).unwrap_or("");

@@ -626,7 +626,8 @@ fn sample_behavior_full_polyglot_workspace_scan() {
     let get = |k: &str| counts.get(k).copied().unwrap_or(0);
     assert!(get("Project") >= 50, "expected >=50 projects across SampleProjects, got {}", get("Project"));
     assert!(get("File") >= 145, "expected >=145 files across SampleProjects, got {}", get("File"));
-    assert!(get("Endpoint") >= 24, "expected >=24 endpoints across SampleProjects, got {}", get("Endpoint"));
+    assert!(get("Endpoint") >= 22, "expected >=22 endpoints across SampleProjects, got {}", get("Endpoint"));
+    assert!(get("EntryPoint") >= 2, "expected >=2 entry points across SampleProjects, got {}", get("EntryPoint"));
     assert!(get("Table") >= 15, "expected >=15 tables across SampleProjects, got {}", get("Table"));
     assert!(get("Topic") >= 10, "expected >=10 topics across SampleProjects, got {}", get("Topic"));
     assert!(get("Job") >= 2, "expected >=2 jobs across SampleProjects, got {}", get("Job"));

@@ -211,7 +211,7 @@ paths:
             .nodes
             .iter()
             .filter_map(|n| match &n.data {
-                NodeData::Endpoint(ep) => Some((ep.http_method, ep.route.as_str())),
+                NodeData::ContractDeclaration(cd) => Some((cd.http_method, cd.route.as_str())),
                 _ => None,
             })
             .collect();
@@ -319,14 +319,14 @@ message GetOrderRequest {
     let proto_delta = parse_typed_l4("proto/orders.proto", proto);
     assert!(
         proto_delta.nodes.iter().any(|n| match &n.data {
-            NodeData::Endpoint(ep) => {
-                ep.protocol == EndpointProtocol::Grpc
-                    && ep.route.contains("OrderService")
-                    && ep.route.contains("GetOrder")
+            NodeData::ContractDeclaration(cd) => {
+                cd.protocol == EndpointProtocol::Grpc
+                    && cd.route.contains("OrderService")
+                    && cd.route.contains("GetOrder")
             }
             _ => false,
         }),
-        "expected Protobuf gRPC Endpoint; got {:?}",
+        "expected Protobuf gRPC ContractDeclaration; got {:?}",
         proto_delta.nodes
     );
 
@@ -347,22 +347,22 @@ type Order {
     let gql_delta = parse_typed_l4("schema/orders.graphql", gql);
     assert!(
         gql_delta.nodes.iter().any(|n| match &n.data {
-            NodeData::Endpoint(ep) => {
-                ep.protocol == EndpointProtocol::GraphQl && ep.route.contains("orderById")
+            NodeData::ContractDeclaration(cd) => {
+                cd.protocol == EndpointProtocol::GraphQl && cd.route.contains("orderById")
             }
             _ => false,
         }),
-        "expected GraphQL Query endpoint; got {:?}",
+        "expected GraphQL Query ContractDeclaration; got {:?}",
         gql_delta.nodes
     );
     assert!(
         gql_delta.nodes.iter().any(|n| match &n.data {
-            NodeData::Endpoint(ep) => {
-                ep.protocol == EndpointProtocol::GraphQl && ep.route.contains("cancelOrder")
+            NodeData::ContractDeclaration(cd) => {
+                cd.protocol == EndpointProtocol::GraphQl && cd.route.contains("cancelOrder")
             }
             _ => false,
         }),
-        "expected GraphQL Mutation endpoint; got {:?}",
+        "expected GraphQL Mutation ContractDeclaration; got {:?}",
         gql_delta.nodes
     );
 

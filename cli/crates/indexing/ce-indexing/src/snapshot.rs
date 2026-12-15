@@ -168,6 +168,8 @@ pub struct Layer3FilePayload {
     pub file_namespace: Option<String>,
     pub file_loc: u32,
     pub is_test: bool,
+    #[serde(default)]
+    pub is_generated: bool,
     pub runtime_family: u8,
     /// Layer 3 nodes starting at `LocalNodeIdx(1)` (`LocalNodeIdx(0)` = owning Layer 1 `File`).
     pub nodes: Vec<GraphNode>,

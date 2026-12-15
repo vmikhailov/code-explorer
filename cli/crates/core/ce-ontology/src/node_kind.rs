@@ -69,6 +69,8 @@ pub enum NodeKind {
     Document = 56,
     Pipeline = 57,
     Container = 58,
+    ContractDeclaration = 59,
+    Telemetry = 60,
 }
 
 /// Concrete node kinds expanded from abstract `NodeKind::Workload`.
@@ -151,6 +153,8 @@ impl NodeKind {
         NodeKind::Document,
         NodeKind::Pipeline,
         NodeKind::Container,
+        NodeKind::ContractDeclaration,
+        NodeKind::Telemetry,
     ];
 
     /// Integer ID stored in `nodes.kind` in `graph.db` v7.
@@ -221,6 +225,8 @@ impl NodeKind {
             56 => Some(Self::Document),
             57 => Some(Self::Pipeline),
             58 => Some(Self::Container),
+            59 => Some(Self::ContractDeclaration),
+            60 => Some(Self::Telemetry),
             _ => None,
         }
     }
@@ -287,6 +293,8 @@ impl NodeKind {
             Self::Document => "Document",
             Self::Pipeline => "Pipeline",
             Self::Container => "Container",
+            Self::ContractDeclaration => "ContractDeclaration",
+            Self::Telemetry => "Telemetry",
         }
     }
 
@@ -363,6 +371,10 @@ impl NodeKind {
             b"document" | b"doc" | b"doc_section" | b"adr" => Some(Self::Document),
             b"pipeline" | b"ci_pipeline" | b"workflow" => Some(Self::Pipeline),
             b"container" | b"docker_container" | b"docker_stage" => Some(Self::Container),
+            b"contractdeclaration" | b"contract_declaration" | b"contract" | b"apicontract" | b"api_contract" => {
+                Some(Self::ContractDeclaration)
+            }
+            b"telemetry" | b"observability" | b"span" | b"telemetry_span" => Some(Self::Telemetry),
             _ => None,
         }
     }
@@ -436,6 +448,8 @@ impl NodeKind {
             Self::Document => &[Self::Document],
             Self::Pipeline => &[Self::Pipeline],
             Self::Container => &[Self::Container],
+            Self::ContractDeclaration => &[Self::ContractDeclaration],
+            Self::Telemetry => &[Self::Telemetry],
         }
     }
 

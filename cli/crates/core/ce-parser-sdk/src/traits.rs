@@ -223,68 +223,6 @@ impl<'a> ExtractionContext<'a> {
     pub const fn is_test(&self) -> bool {
         self.is_test_project || self.is_test_file
     }
-
-    /// Returns `true` when this file is recognized as an application/service configuration file
-    /// either via an ecosystem [`ProjectParser::is_config_file`] or universal config conventions
-    /// (`application*.yml`, `appsettings*.json`, `config.*`, `settings.*`, `*.env*`, etc.).
-    pub fn is_app_config_file(&self) -> bool {
-        if self.is_project_config {
-            return true;
-        }
-        is_universal_app_config_filename(self.file_name)
-    }
-}
-
-/// Universal application/service configuration filename conventions shared across ecosystems
-/// (Spring/Quarkus/Micronaut `application*.yml`, .NET `appsettings*.json`, `config.*`,
-/// `settings.*`, `.env*`, gateway/ORM configs, etc.).
-pub fn is_universal_app_config_filename(file_name: &str) -> bool {
-    let low = file_name.to_ascii_lowercase();
-    if low == ".env"
-        || low.starts_with(".env.")
-        || low.ends_with(".env")
-        || low.ends_with(".env.example")
-        || low.ends_with(".env.sample")
-    {
-        return true;
-    }
-    let stem = low.rsplit_once('.').map(|(s, _)| s).unwrap_or(low.as_str());
-    matches!(
-        stem,
-        "application"
-            | "bootstrap"
-            | "appsettings"
-            | "config"
-            | "configuration"
-            | "settings"
-            | "database"
-            | "databases"
-            | "datasources"
-            | "connections"
-            | "ormconfig"
-            | "wrangler"
-            | "serverless"
-            | "ocelot"
-            | "yarp"
-            | "web"
-            | "app"
-    ) || stem.starts_with("application-")
-        || stem.starts_with("application.")
-        || stem.starts_with("bootstrap-")
-        || stem.starts_with("bootstrap.")
-        || stem.starts_with("appsettings.")
-        || stem.starts_with("appsettings_")
-        || stem.starts_with("config.")
-        || stem.starts_with("config-")
-        || stem.starts_with("settings.")
-        || stem.starts_with("settings-")
-        || stem.starts_with("ocelot.")
-        || stem.starts_with("yarp.")
-        || stem.starts_with("serverless.")
-        || stem.starts_with("wrangler.")
-        || stem.starts_with("dapr.")
-        || stem.ends_with(".config")
-        || stem.ends_with(".settings")
 }
 
 /// Pure, stateless single-file parser: `1 file (&str) -> ParseResult<(UastArena, NodeId)>`.

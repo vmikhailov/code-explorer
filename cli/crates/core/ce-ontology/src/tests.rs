@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn node_kind_round_trip_all_ids_and_labels() {
-    assert_eq!(NodeKind::ALL.len(), 57);
+    assert_eq!(NodeKind::ALL.len(), 59);
     assert_eq!(NodeKind::from_id(0), Some(NodeKind::Unspecified));
     assert_eq!(NodeKind::from_id(31), None);
-    assert_eq!(NodeKind::from_id(59), None);
+    assert_eq!(NodeKind::from_id(61), None);
     assert_eq!(NodeKind::from_id(-1), None);
     assert_eq!(decode_node_kind(0), None);
     assert_eq!(decode_node_kind(31), None);
@@ -99,10 +99,10 @@ fn node_kind_aliases_and_case_insensitivity() {
 
 #[test]
 fn relationship_kind_round_trip_all_ids_and_labels() {
-    assert_eq!(RelationshipKind::ALL.len(), 83);
+    assert_eq!(RelationshipKind::ALL.len(), 86);
     assert_eq!(RelationshipKind::from_id(0), Some(RelationshipKind::Unspecified));
     assert_eq!(RelationshipKind::from_id(15), None);
-    assert_eq!(RelationshipKind::from_id(85), None);
+    assert_eq!(RelationshipKind::from_id(88), None);
     assert_eq!(RelationshipKind::from_id(-1), None);
     assert_eq!(decode_rel_kind(0), None);
     assert_eq!(decode_rel_kind(15), None);

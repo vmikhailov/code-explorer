@@ -642,14 +642,28 @@ public class CloudWorker
         cs.unresolved_refs
     );
     assert!(
-        has_ref(&cs, RelationshipKind::Calls, "polly:WaitAndRetryAsync"),
-        "cs refs: {:?}",
-        cs.unresolved_refs
+        cs.nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Policy && n.name == "polly:WaitAndRetryAsync")
+            && cs
+                .edges
+                .iter()
+                .any(|e| e.kind == RelationshipKind::GuardedBy),
+        "expected Polly Policy + GuardedBy edge, got nodes={:?}, edges={:?}",
+        cs.nodes,
+        cs.edges
     );
     assert!(
-        has_ref(&cs, RelationshipKind::Calls, "otel:StartActivity"),
-        "cs refs: {:?}",
-        cs.unresolved_refs
+        cs.nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Telemetry && n.name == "otel:StartActivity")
+            && cs
+                .edges
+                .iter()
+                .any(|e| e.kind == RelationshipKind::EmitsTelemetry),
+        "expected OpenTelemetry Telemetry + EmitsTelemetry edge, got nodes={:?}, edges={:?}",
+        cs.nodes,
+        cs.edges
     );
 
     let py = parse_via_uast(

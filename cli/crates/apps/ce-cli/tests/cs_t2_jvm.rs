@@ -292,10 +292,20 @@ public class WarehouseJmsHandler {
     );
 
     let store = ws.scan();
+    let entry_points = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN coalesce(ep.kind, ''), ep.name",
+    );
+    assert!(
+        entry_points
+            .iter()
+            .any(|(k, n)| k == "message-consumer" && n.contains("orders.inbound.queue")),
+        "expected JMS listener message-consumer EntryPoint for orders.inbound.queue, got: {entry_points:?}"
+    );
     let endpoints = query_strings(&store, "MATCH (ep:Endpoint) RETURN ep.name");
     assert!(
-        endpoints.iter().any(|n| n.contains("orders.inbound.queue")),
-        "expected JMS listener Endpoint for orders.inbound.queue, got: {endpoints:?}"
+        endpoints.is_empty(),
+        "JMS listener must not emit fake HTTP/MSG Endpoint nodes, got: {endpoints:?}"
     );
 
     let subs = query_strings(

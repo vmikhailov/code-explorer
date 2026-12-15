@@ -473,10 +473,15 @@ public class OrderConsumer {
     );
 
     let store = ws.scan();
-    let endpoints = query_strings(&store, "MATCH (ep:Endpoint) RETURN ep.name");
+    let entry_points = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN coalesce(ep.kind, ''), ep.name",
+    );
     assert!(
-        endpoints.iter().any(|n| n.contains("orders-topic")),
-        "expected Kafka Endpoint for orders-topic, got: {endpoints:?}"
+        entry_points
+            .iter()
+            .any(|(k, n)| k == "message-consumer" && n.contains("orders-topic")),
+        "expected Kafka message-consumer EntryPoint for orders-topic, got: {entry_points:?}"
     );
 
     let subs = query_strings(
@@ -499,11 +504,11 @@ public class OrderConsumer {
 
     let triggers = query_pairs(
         &store,
-        "MATCH (ep:Endpoint)-[:TRIGGERS]->(fn:Function) RETURN ep.name, fn.name",
+        "MATCH (ep:EntryPoint)-[:TRIGGERS]->(fn:Function) RETURN ep.name, fn.name",
     );
     assert!(
         triggers.iter().any(|(_, f)| f == "handleOrder"),
-        "expected TRIGGERS handleOrder, got: {triggers:?}"
+        "expected EntryPoint -[:TRIGGERS]-> handleOrder, got: {triggers:?}"
     );
 }
 
@@ -537,10 +542,15 @@ public class OrderRabbitConsumer {
     );
 
     let store = ws.scan();
-    let endpoints = query_strings(&store, "MATCH (ep:Endpoint) RETURN ep.name");
+    let entry_points = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN coalesce(ep.kind, ''), ep.name",
+    );
     assert!(
-        endpoints.iter().any(|n| n.contains("incoming-orders-queue")),
-        "expected RabbitMQ Endpoint for incoming-orders-queue, got: {endpoints:?}"
+        entry_points
+            .iter()
+            .any(|(k, n)| k == "message-consumer" && n.contains("incoming-orders-queue")),
+        "expected RabbitMQ message-consumer EntryPoint for incoming-orders-queue, got: {entry_points:?}"
     );
 
     let subs = query_strings(
@@ -563,11 +573,11 @@ public class OrderRabbitConsumer {
 
     let triggers = query_pairs(
         &store,
-        "MATCH (ep:Endpoint)-[:TRIGGERS]->(fn:Function) RETURN ep.name, fn.name",
+        "MATCH (ep:EntryPoint)-[:TRIGGERS]->(fn:Function) RETURN ep.name, fn.name",
     );
     assert!(
         triggers.iter().any(|(_, f)| f == "onOrder"),
-        "expected TRIGGERS onOrder, got: {triggers:?}"
+        "expected EntryPoint -[:TRIGGERS]-> onOrder, got: {triggers:?}"
     );
 }
 
@@ -1290,14 +1300,14 @@ paths:
     ws.write("openapi.yml", sample_openapi);
     let store = ws.scan();
 
-    let eps = query_pairs(
+    let contracts = query_pairs(
         &store,
-        "MATCH (e:Endpoint) RETURN coalesce(e.http_method, ''), coalesce(e.route, '')",
+        "MATCH (c:ContractDeclaration) RETURN coalesce(c.http_method, ''), coalesce(c.route, '')",
     );
-    assert_eq!(eps.len(), 3, "expected 3 OpenAPI endpoints, got: {eps:?}");
-    assert!(eps.iter().any(|(m, r)| m == "GET" && r == "/api/fights"), "eps={eps:?}");
-    assert!(eps.iter().any(|(m, r)| m == "POST" && r == "/api/fights"), "eps={eps:?}");
-    assert!(eps.iter().any(|(m, r)| m == "GET" && r == "/api/fights/random"), "eps={eps:?}");
+    assert_eq!(contracts.len(), 3, "expected 3 OpenAPI ContractDeclarations, got: {contracts:?}");
+    assert!(contracts.iter().any(|(m, r)| m == "GET" && r == "/api/fights"), "contracts={contracts:?}");
+    assert!(contracts.iter().any(|(m, r)| m == "POST" && r == "/api/fights"), "contracts={contracts:?}");
+    assert!(contracts.iter().any(|(m, r)| m == "GET" && r == "/api/fights/random"), "contracts={contracts:?}");
 
     let fns = query_strings(&store, "MATCH (f:Function) RETURN f.name");
     assert!(fns.contains(&"getAllFights".to_string()), "fns={fns:?}");

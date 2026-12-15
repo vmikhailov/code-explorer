@@ -612,14 +612,15 @@ pub(crate) fn ensure_table_node(
 fn parse_generic_wrapper(type_raw: &str) -> Option<(&str, &str)> {
     let trimmed = type_raw.trim();
     let lt = trimmed.find('<')?;
-    let gt = trimmed.rfind('>')?;
-    if gt <= lt + 1 {
-        return None;
-    }
+    let rest = &trimmed[lt + 1..];
+    let end = rest.find([',', '>', '<'])?;
     let outer = last_segment(trimmed[..lt].trim());
-    let inner = trimmed[lt + 1..gt].split(',').next()?.trim();
+    let inner = rest[..end].trim();
     let entity = last_segment(strip_generic_args(inner));
-    if outer.is_empty() || entity.is_empty() {
+    if outer.is_empty()
+        || entity.is_empty()
+        || entity.contains(['<', '>', ' ', '\t', '(', ')', '[', ']', '?'])
+    {
         return None;
     }
     Some((outer, entity))

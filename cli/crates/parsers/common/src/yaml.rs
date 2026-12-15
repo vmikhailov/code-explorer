@@ -25,7 +25,7 @@ impl FileParser for YamlParser {
 
     #[inline]
     fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
-        if !ctx.is_test() && ctx.is_app_config_file() {
+        if !ctx.is_test() && crate::is_app_config_file(ctx) {
             ExtractionPolicy::CONFIG_KV_ONLY
         } else {
             ExtractionPolicy::NONE

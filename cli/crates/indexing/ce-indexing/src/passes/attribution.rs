@@ -101,6 +101,22 @@ impl GraphPass for AttributionPass {
                 projs_with_owned_code.insert(p);
             }
         }
+        let mut projs_with_test_fns: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        let mut projs_with_prod_fns: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            rustc_hash::FxHashSet::default();
+        for fidx in ctx.graph.nodes_of_kind(NodeKind::Function) {
+            if let NodeData::Function(fp) = ctx.graph.data(fidx)
+                && !fp.is_module_init
+                && let Some(p) = ctx.graph.owner_project(fidx)
+            {
+                if fp.is_test {
+                    projs_with_test_fns.insert(p);
+                } else {
+                    projs_with_prod_fns.insert(p);
+                }
+            }
+        }
 
         for pidx in projects {
             let proj_path = ctx
@@ -128,9 +144,19 @@ impl GraphPass for AttributionPass {
             {
                 stats.edges_added += 1;
             }
-            let is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test);
+            let has_non_test_dependents = ctx.graph.in_edges(pidx).any(|e| {
+                e.kind == RelationshipKind::DependsOn
+                    && matches!(ctx.graph.data(e.from), NodeData::Project(pp) if !pp.is_test)
+            });
+            let only_test_code = projs_with_test_fns.contains(&pidx)
+                && !projs_with_prod_fns.contains(&pidx)
+                && !projs_with_endpoints.contains(&pidx)
+                && !has_non_test_dependents;
+            let is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
+                || only_test_code;
             if is_test {
                 if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
+                    p.is_test = true;
                     p.layer = Some(ProjectLayer::Tests);
                 }
                 if let Some(ss) = sem_struct
@@ -185,6 +211,7 @@ impl GraphPass for AttributionPass {
             let mut has_worker_activity = false;
             let mut has_worker_pkg = false;
             let mut has_web_pkg = false;
+            let mut has_standalone_web_pkg = false;
             let mut has_job_node = false;
             let mut has_frontend_pkg = false;
             let mut uses_db = false;
@@ -249,6 +276,10 @@ impl GraphPass for AttributionPass {
                             }
                             if ce_semantics::typed_bridge::is_web_service_package(pkg_nm) {
                                 has_web_pkg = true;
+                            }
+                            if ce_semantics::typed_bridge::is_standalone_web_service_package(pkg_nm)
+                            {
+                                has_standalone_web_pkg = true;
                             }
                         }
                     }
@@ -332,7 +363,7 @@ impl GraphPass for AttributionPass {
                     }
                     "Worker" => NodeKind::Worker,
                     "Library" => {
-                        if in_proj_deps == 0 && has_web_pkg {
+                        if in_proj_deps == 0 && has_standalone_web_pkg {
                             NodeKind::Service
                         } else if in_proj_deps == 0 && has_exec_entrypoint {
                             if has_http_endpoints || has_service_bootstrap {

@@ -625,12 +625,26 @@ fn synthesize_structural_projects(
         }
     }
 
-    // 2. Standalone `AndroidManifest.xml` without an owning Gradle/Maven manifest.
+    // 2. Standalone `AndroidManifest.xml` without an owning Gradle/Maven/MAUI manifest.
     let owned_dirs: rustc_hash::FxHashSet<String> = snapshots
         .iter()
         .filter(|s| s.declarations.iter().any(|d| !d.is_aggregator))
         .map(|s| s.rel_dir.trim_matches('/').to_ascii_lowercase())
         .collect();
+    let has_enclosing_owner = |norm_dir: &str| -> bool {
+        let mut cur = norm_dir.to_ascii_lowercase();
+        loop {
+            if owned_dirs.contains(&cur) {
+                return true;
+            }
+            match cur.rsplit_once('/') {
+                Some((parent, _)) => cur = parent.to_owned(),
+                None => {
+                    return !cur.is_empty() && owned_dirs.contains("");
+                }
+            }
+        }
+    };
     for df in &discovery.files {
         if df.file_name.eq_ignore_ascii_case("AndroidManifest.xml") {
             let app_dir = df
@@ -639,7 +653,7 @@ fn synthesize_structural_projects(
                 .or_else(|| (df.rel_dir == "src/main").then_some(""))
                 .unwrap_or(&df.rel_dir);
             let norm_dir = app_dir.trim_matches('/');
-            if owned_dirs.contains(&norm_dir.to_ascii_lowercase()) {
+            if has_enclosing_owner(norm_dir) {
                 continue;
             }
             let app_name = norm_dir

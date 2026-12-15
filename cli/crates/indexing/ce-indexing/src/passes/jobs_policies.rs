@@ -361,6 +361,57 @@ impl GraphPass for JobsPoliciesPass {
                 }
             }
         }
+        // 1c. Propagate `(Policy)-[:ENFORCED_BY]->(HelperFunction)` (e.g. Minimal API
+        //     `orders.MapOrdersApiV1().RequireAuthorization()`) onto every `Endpoint` declared
+        //     inside that route-mapping helper function's file and line range.
+        let policy_enforced_helpers: Vec<(NodeIdx, NodeIdx)> = ctx
+            .graph
+            .nodes_of_kind(NodeKind::Policy)
+            .flat_map(|pidx| {
+                ctx.graph
+                    .out_edges(pidx)
+                    .filter(|e| {
+                        e.kind == RelationshipKind::EnforcedBy
+                            && ctx.graph.node(e.to).kind() == NodeKind::Function
+                    })
+                    .map(move |e| (pidx, e.to))
+            })
+            .collect();
+        if !policy_enforced_helpers.is_empty() {
+            let mut eps_by_file: FxHashMap<NodeIdx, Vec<(NodeIdx, u32)>> = FxHashMap::default();
+            for ep_idx in ctx.graph.nodes_of_kind(NodeKind::Endpoint) {
+                if let Some(fidx) = ctx.graph.owner_file(ep_idx) {
+                    let line = match ctx.graph.data(ep_idx) {
+                        NodeData::Endpoint(ep) => ep.line,
+                        _ => 0,
+                    };
+                    eps_by_file.entry(fidx).or_default().push((ep_idx, line));
+                }
+            }
+            for (pidx, helper_fn) in policy_enforced_helpers {
+                let Some(helper_file) = ctx.graph.owner_file(helper_fn) else {
+                    continue;
+                };
+                let (fn_start, fn_end) = match ctx.graph.data(helper_fn) {
+                    NodeData::Function(fp) => (fp.start_line, fp.end_line),
+                    _ => continue,
+                };
+                if let Some(file_eps) = eps_by_file.get(&helper_file) {
+                    for &(ep_idx, ep_line) in file_eps {
+                        let in_span = fn_end == 0
+                            || (ep_line >= fn_start && ep_line <= fn_end);
+                        if in_span
+                            && ctx
+                                .graph
+                                .add_edge(ep_idx, pidx, RelationshipKind::GuardedBy, EdgeData::None)
+                                .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                    }
+                }
+            }
+        }
         for ep_idx in ctx.graph.collect_kind(NodeKind::Endpoint) {
             let policies: Vec<(String, String, Option<String>)> = ctx
                 .graph

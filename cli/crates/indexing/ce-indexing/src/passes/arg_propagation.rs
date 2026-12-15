@@ -1370,22 +1370,9 @@ fn resolve_call_sink_nature(
     None
 }
 
+#[inline]
 fn is_bare_http_verb_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "get"
-            | "post"
-            | "put"
-            | "delete"
-            | "patch"
-            | "head"
-            | "options"
-            | "request"
-            | "send"
-            | "create"
-            | "open"
-            | "call"
-    )
+    ce_semantics::typed_bridge::is_bare_http_verb_name(name)
 }
 
 fn is_file_log_sink(callee_low: &str) -> bool {

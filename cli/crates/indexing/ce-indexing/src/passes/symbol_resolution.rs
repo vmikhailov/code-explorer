@@ -76,6 +76,12 @@ impl GraphPass for SymbolResolutionPass {
             if !ctx.graph.is_alive(uref.source) {
                 continue;
             }
+            let src_file_for_ns = ctx.graph.owner_file(uref.source).or_else(|| {
+                (ctx.graph.node(uref.source).kind() == NodeKind::File).then_some(uref.source)
+            });
+            if let Some(sf) = src_file_for_ns {
+                table.record_namespace_import(sf, &uref.target_name);
+            }
             if let Some(target_idx) = table.resolve(
                 ctx.graph,
                 uref.source,
@@ -564,7 +570,10 @@ fn attach_receiver_methods(
             .copied()
             .filter(|&tidx| {
                 let tf = graph.runtime_family(tidx);
-                fn_family == 0 || tf == 0 || tf == fn_family
+                let fam_ok = fn_family == 0 || tf == 0 || tf == fn_family;
+                let tp = graph.owner_project(tidx);
+                let proj_ok = fn_proj.is_none() || tp.is_none() || fn_proj == tp;
+                fam_ok && proj_ok
             })
             .max_by_key(|&tidx| {
                 let same_file = usize::from(fn_file.is_some() && graph.owner_file(tidx) == fn_file);
@@ -652,6 +661,8 @@ struct SymbolIndex {
     project_packages: FxHashMap<(NodeIdx, String), NodeIdx>,
     /// `src_file -> explicitly imported target files` populated during Pass 1.
     imported_files: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
+    /// `src_file -> explicitly imported namespace names (lowercase)` populated during Pass 1.
+    imported_namespaces: FxHashMap<NodeIdx, FxHashSet<String>>,
     /// `(scope_node_idx, var_name) -> type_name`.
     var_types: FxHashMap<(NodeIdx, String), String>,
     /// `fn_idx -> owner_type_idx` (including nested lambdas/local functions inside methods).
@@ -1008,6 +1019,7 @@ impl SymbolIndex {
             files_by_dir_index,
             project_packages,
             imported_files: FxHashMap::default(),
+            imported_namespaces: FxHashMap::default(),
             var_types,
             fn_owner_type,
             type_owner_type,
@@ -1029,6 +1041,56 @@ impl SymbolIndex {
 
     fn record_file_import(&mut self, src_file: NodeIdx, dst_file: NodeIdx) {
         self.imported_files.entry(src_file).or_default().insert(dst_file);
+    }
+
+    fn record_namespace_import(&mut self, src_file: NodeIdx, raw_spec: &str) {
+        let trimmed = raw_spec
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\'' | '<' | '>' | ';'));
+        if trimmed.is_empty() || matches!(trimmed.as_bytes().first(), Some(b'.' | b'/')) {
+            return;
+        }
+        let clean = trimmed
+            .strip_suffix(".*")
+            .or_else(|| trimmed.strip_suffix("::*"))
+            .unwrap_or(trimmed);
+        if !clean.is_empty() {
+            self.imported_namespaces
+                .entry(src_file)
+                .or_default()
+                .insert(clean.to_ascii_lowercase());
+        }
+    }
+
+    fn matches_imported_namespace(
+        &self,
+        graph: &WorkGraph,
+        src_file: Option<NodeIdx>,
+        cand: NodeIdx,
+    ) -> bool {
+        let Some(sf) = src_file else {
+            return false;
+        };
+        let Some(ns_set) = self.imported_namespaces.get(&sf) else {
+            return false;
+        };
+        let cand_ns = match graph.data(cand) {
+            NodeData::Type(tp) => tp.namespace.as_deref(),
+            NodeData::Function(fp) => fp.namespace.as_deref().or_else(|| {
+                self.fn_owner_type.get(&cand).and_then(|&owner_ty| {
+                    if let NodeData::Type(tp) = graph.data(owner_ty) {
+                        tp.namespace.as_deref()
+                    } else {
+                        None
+                    }
+                })
+            }),
+            _ => None,
+        };
+        let Some(ns) = cand_ns.filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        ns_set.contains(&ns.to_ascii_lowercase())
     }
 
     fn expand_barrel_imports(&mut self, graph: &WorkGraph) {
@@ -1146,22 +1208,42 @@ impl SymbolIndex {
         graph: &WorkGraph,
         src_proj: Option<NodeIdx>,
         dst_proj: Option<NodeIdx>,
+        explicitly_imported_file: bool,
+        explicitly_imported_ns: bool,
     ) -> bool {
+        if explicitly_imported_file {
+            return true;
+        }
         let (Some(sp), Some(dp)) = (src_proj, dst_proj) else {
             return true;
         };
         if sp == dp {
             return true;
         }
+        if self
+            .reachable_projects
+            .get(&sp)
+            .is_some_and(|set| set.contains(&dp))
+        {
+            return true;
+        }
         let Some(eco) = project_ecosystem(graph, sp) else {
             return true;
         };
-        if !self.strict_ecosystems.contains(&eco.to_ascii_lowercase()) {
+        let eco_low = eco.to_ascii_lowercase();
+        if self.strict_ecosystems.contains(&eco_low) {
+            return false;
+        }
+        if explicitly_imported_ns {
             return true;
         }
-        self.reachable_projects
-            .get(&sp)
-            .is_some_and(|set| set.contains(&dp))
+        // Manifest-backed projects define their compile-time dependency boundary explicitly;
+        // independent microservices with 0 inter-project `DEPENDS_ON` edges must never resolve
+        // each other's symbols across project boundaries without an explicit import.
+        matches!(
+            eco_low.as_str(),
+            "directory" | "workspace" | "unknown" | "generic"
+        )
     }
 
     fn resolve(
@@ -1253,7 +1335,7 @@ impl SymbolIndex {
                 }
                 Some(hit)
             }
-            RelationshipKind::CalledBy => {
+            RelationshipKind::CalledBy | RelationshipKind::EnforcedBy => {
                 if let Some(recv) = receiver {
                     let short_ty = clean_type_name(recv);
                     if !short_ty.is_empty()
@@ -1741,10 +1823,21 @@ impl SymbolIndex {
                 continue;
             }
             let cand_proj = graph.owner_project(cand);
-            if !self.allows_cross_project(graph, src_proj, cand_proj) {
+            let cand_file = graph.owner_file(cand);
+            let explicitly_imported_file = imported
+                .zip(cand_file)
+                .is_some_and(|(imp_set, cf)| imp_set.contains(&cf));
+            let explicitly_imported_ns =
+                !explicitly_imported_file && self.matches_imported_namespace(graph, src_file, cand);
+            if !self.allows_cross_project(
+                graph,
+                src_proj,
+                cand_proj,
+                explicitly_imported_file,
+                explicitly_imported_ns,
+            ) {
                 continue;
             }
-            let cand_file = graph.owner_file(cand);
             if !self.is_symbol_visible(graph, source, cand, src_file, src_proj, cand_file, cand_proj) {
                 continue;
             }
@@ -1818,6 +1911,7 @@ impl SymbolIndex {
         src_family: u8,
         allow_overloads: bool,
     ) -> Option<NodeIdx> {
+        let imported = src_file.and_then(|f| self.imported_files.get(&f));
         let is_eligible = |cand: NodeIdx| -> bool {
             if !graph.is_alive(cand) {
                 return false;
@@ -1827,10 +1921,21 @@ impl SymbolIndex {
                 return false;
             }
             let cand_proj = graph.owner_project(cand);
-            if !self.allows_cross_project(graph, src_proj, cand_proj) {
+            let cand_file = graph.owner_file(cand);
+            let explicitly_imported_file = imported
+                .zip(cand_file)
+                .is_some_and(|(imp_set, cf)| imp_set.contains(&cf));
+            let explicitly_imported_ns =
+                !explicitly_imported_file && self.matches_imported_namespace(graph, src_file, cand);
+            if !self.allows_cross_project(
+                graph,
+                src_proj,
+                cand_proj,
+                explicitly_imported_file,
+                explicitly_imported_ns,
+            ) {
                 return false;
             }
-            let cand_file = graph.owner_file(cand);
             self.is_symbol_visible(graph, source, cand, src_file, src_proj, cand_file, cand_proj)
         };
 
@@ -1977,6 +2082,21 @@ impl SymbolIndex {
         let src_path = src_file.and_then(|f| graph.node(f).path.as_deref()).unwrap_or("");
 
         // 1. Relative file imports (`./foo`, `../bar/baz`) resolved against importer's directory.
+        //    Relative paths explicitly name a file on disk, so they must resolve across sibling
+        //    project boundaries (e.g. monorepo workers sharing relative helper files).
+        let pick_relative_file = |cands: &[NodeIdx]| -> Option<NodeIdx> {
+            cands
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    graph.is_alive(c) && {
+                        let cf = graph.runtime_family(c);
+                        src_family == 0 || cf == 0 || cf == src_family
+                    }
+                })
+                .min_by_key(|c| c.0)
+                .or_else(|| cands.iter().copied().filter(|&c| graph.is_alive(c)).min_by_key(|c| c.0))
+        };
         if (spec_slash.starts_with("./") || spec_slash.starts_with("../"))
             && let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash)
         {
@@ -1985,12 +2105,12 @@ impl SymbolIndex {
                 return Some(hit);
             }
             if let Some(cands) = self.files_by_stem.get(&low)
-                && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+                && let Some(hit) = pick_relative_file(cands)
             {
                 return Some(hit);
             }
             if let Some(cands) = self.files_by_dir_index.get(&low)
-                && let Some(hit) = self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
+                && let Some(hit) = pick_relative_file(cands)
             {
                 return Some(hit);
             }

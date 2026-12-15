@@ -265,6 +265,21 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                         "default": null,
                         "description": "Optional interface or abstract method name to resolve concrete implementations."
                     },
+                    "file": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional file path substring to disambiguate identically named symbols."
+                    },
+                    "project": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional project name to disambiguate identically named symbols."
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Merge callers across all matching projects when a bare symbol name is ambiguous."
+                    },
                     "workspacePath": {
                         "type": ["string", "null"],
                         "default": null,
@@ -284,7 +299,22 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "symbolName": {
                         "type": "string",
-                        "description": "Required name of the symbol, service, or database table being modified."
+                        "description": "Required name of the symbol, service, or database table being modified (supports `Project::Symbol` or `path::Symbol`)."
+                    },
+                    "file": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional file path substring to disambiguate identically named symbols."
+                    },
+                    "project": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional project name to disambiguate identically named symbols."
+                    },
+                    "all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Merge blast radius across all matching projects when a bare symbol name is ambiguous."
                     },
                     "workspacePath": {
                         "type": ["string", "null"],

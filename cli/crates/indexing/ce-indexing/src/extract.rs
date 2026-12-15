@@ -306,11 +306,18 @@ impl<'a> Extractor<'a> {
         let span = node.span;
         match &node.payload {
             NodePayload::Document { children } => {
+                let ns_depth = self.namespace_stack.len();
                 for &c in self.arena.children_of(*children) {
                     self.visit_top(c, parent, enclosing_type, enclosing_is_test, depth + 1);
                 }
+                self.namespace_stack.truncate(ns_depth);
             }
-            NodePayload::NamespaceDeclaration { name, children, .. } => {
+            NodePayload::NamespaceDeclaration {
+                name,
+                is_file_scoped,
+                children,
+                ..
+            } => {
                 let ns = self.arena.slice_trimmed(*name, self.source);
                 let pushed = if !ns.is_empty() {
                     self.namespace_stack.push(ns.to_owned());
@@ -325,7 +332,7 @@ impl<'a> Extractor<'a> {
                 for &c in self.arena.children_of(*children) {
                     self.visit_top(c, parent, enclosing_type, ns_is_test, depth + 1);
                 }
-                if pushed {
+                if pushed && !*is_file_scoped {
                     self.namespace_stack.pop();
                 }
             }
@@ -1651,11 +1658,23 @@ impl<'a> Extractor<'a> {
                     .contains(ExtractionPolicy::CONST_TABLES)
                 {
                     let lhs_text = self.expr_text(*lhs);
+                    let rhs_str = self.eval_string_literal(*rhs);
+                    if !enclosing_is_test
+                        && let Some(ref val) = rhs_str
+                        && looks_like_sql(val)
+                    {
+                        self.out.semantics.sql_sites.push(CachedSqlSite {
+                            enclosing,
+                            operation: sql_op_verb(val).to_owned(),
+                            raw_sql: val.clone(),
+                            line: span.start_line.saturating_add(1),
+                        });
+                    }
                     if !lhs_text.is_empty()
                         && lhs_text
                             .chars()
                             .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        && let Some(val) = self.eval_string_literal(*rhs)
+                        && let Some(val) = rhs_str
                     {
                         self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
                     } else if enclosing == FILE_LOCAL
@@ -3760,9 +3779,18 @@ fn sql_op_verb(raw: &str) -> &'static str {
 
 fn unquote_literal(raw: &str) -> String {
     let trimmed = raw
+        .trim()
         .trim_start_matches(['@', 'r', 'b', 'f', '$'])
         .trim_start_matches('#');
-    for delim in ["\"\"\"", "'''", "\"", "'", "`"] {
+    // Handle raw string literals with 3+ quotes (e.g. C# `"""..."""` / `""""...""""`, Python/Java `"""..."""`).
+    let leading_dq = trimmed.bytes().take_while(|&b| b == b'"').count();
+    if leading_dq >= 3 && trimmed.len() >= leading_dq * 2 {
+        let trailing_dq = trimmed.bytes().rev().take_while(|&b| b == b'"').count();
+        if trailing_dq >= leading_dq {
+            return trimmed[leading_dq..trimmed.len() - leading_dq].to_owned();
+        }
+    }
+    for delim in ["'''", "\"", "'", "`"] {
         if let Some(inner) = trimmed
             .strip_prefix(delim)
             .and_then(|s| s.strip_suffix(delim))

@@ -1243,8 +1243,26 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
                     member_table_map
                         .get(&(type_idx, low.clone()))
                         .copied()
-                        .or_else(|| global_member_table.get(&low).copied().flatten())
-                        .or_else(|| global_table_by_name.get(&low).copied().flatten())
+                        .or_else(|| {
+                            global_member_table
+                                .get(&low)
+                                .copied()
+                                .flatten()
+                                .filter(|&tidx| {
+                                    let tproj = ctx.graph.owner_project(tidx);
+                                    fn_proj.is_none() || tproj.is_none() || fn_proj == tproj
+                                })
+                        })
+                        .or_else(|| {
+                            global_table_by_name
+                                .get(&low)
+                                .copied()
+                                .flatten()
+                                .filter(|&tidx| {
+                                    let tproj = ctx.graph.owner_project(tidx);
+                                    fn_proj.is_none() || tproj.is_none() || fn_proj == tproj
+                                })
+                        })
                 })
                 .or_else(|| {
                     ctx.graph.out_edges(q_idx).find_map(|qe| {
@@ -1331,6 +1349,8 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
 
     // 5. Fallback for direct repository member method calls (e.g. `repo.save(...)`,
     //    `this.invoiceRepository.update(...)`) captured in `call_slices`.
+    //    Strictly scoped to typed repository/DbSet members declared on `type_idx` itself so local
+    //    in-memory collections (e.g. `subscriptions.Remove(...)`) never link to unrelated DB tables.
     let mut fn_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
     for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
         for e in ctx.graph.out_edges(tidx) {
@@ -1350,10 +1370,7 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
             continue;
         };
         let recv_low = recv_raw.rsplit('.').next().unwrap_or(recv_raw).trim().to_ascii_lowercase();
-        let Some(&tidx) = member_table_map
-            .get(&(type_idx, recv_low.clone()))
-            .or_else(|| global_member_table.get(&recv_low).and_then(|o| o.as_ref()))
-        else {
+        let Some(&tidx) = member_table_map.get(&(type_idx, recv_low)) else {
             continue;
         };
         if let Some(rel) = classify_orm_repo_call(&cs.callee_name) {
@@ -1508,17 +1525,17 @@ fn link_tables_to_databases(
             _ => (None, None),
         };
         let mut owner_projects: Vec<NodeIdx> = Vec::new();
-        if let Some(p) = ctx.graph.owner_project(tidx) {
-            owner_projects.push(p);
-        }
         for e in ctx.graph.in_edges(tidx) {
-            if matches!(
-                e.kind,
-                RelationshipKind::PersistedIn | RelationshipKind::WritesTo
-            ) && let Some(p) = ctx.graph.owner_project(e.from)
+            if e.kind == RelationshipKind::PersistedIn
+                && let Some(p) = ctx.graph.owner_project(e.from)
             {
                 owner_projects.push(p);
             }
+        }
+        if owner_projects.is_empty()
+            && let Some(p) = ctx.graph.owner_project(tidx)
+        {
+            owner_projects.push(p);
         }
         owner_projects.sort_by_key(|n| n.0);
         owner_projects.dedup();
@@ -1540,7 +1557,7 @@ fn link_tables_to_databases(
                     pick_relational_db(ctx.graph, list)
                 })
             })
-            .or_else(|| pick_relational_db(ctx.graph, dbs));
+            .or_else(|| (dbs.len() == 1).then(|| pick_relational_db(ctx.graph, dbs)).flatten());
         if let Some(db_idx) = matched_db {
             let db_name = ctx.graph.node(db_idx).name.clone();
             let schema_name = schema_hint.clone().unwrap_or_else(|| "default".to_owned());
@@ -1888,7 +1905,9 @@ fn extract_first_generic_type_arg(dt: &str) -> Option<&str> {
     let end = rest.find([',', '>', '<'])?;
     let arg = rest[..end].trim();
     let short = arg.rsplit(['.', ':']).next().unwrap_or(arg).trim();
-    (!short.is_empty()).then_some(short)
+    (!short.is_empty()
+        && !short.contains(['<', '>', ' ', '\t', '(', ')', '[', ']', '?']))
+    .then_some(short)
 }
 
 /// Extracts the receiver member identifier from an ORM query label such as

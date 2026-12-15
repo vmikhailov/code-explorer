@@ -36,7 +36,7 @@ impl GraphPass for LateBindingPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
-        let endpoints: Vec<EndpointCand> = ctx
+        let mut endpoints: Vec<EndpointCand> = ctx
             .graph
             .nodes_of_kind(NodeKind::Endpoint)
             .filter_map(|idx| match ctx.graph.data(idx) {
@@ -54,6 +54,13 @@ impl GraphPass for LateBindingPass {
                 _ => None,
             })
             .collect();
+
+        // Contract-first server materialization: when a REST OpenAPI `ContractDeclaration`
+        // declares an `operation_id` and its owning project contains a unique concrete non-test
+        // implementing `Function` (e.g. OpenAPI Generator / Quarkus / Spring codegen interface
+        // implementation) with no code-annotated `Endpoint` yet, materialize the server `Endpoint`
+        // BEFORE client late-binding so outbound clients resolve directly onto it.
+        materialize_contract_first_endpoints(ctx, &mut endpoints, &mut stats);
 
         let mut projs_with_eps: FxHashSet<NodeIdx> = FxHashSet::default();
         for ep in &endpoints {
@@ -78,11 +85,12 @@ impl GraphPass for LateBindingPass {
         for fidx in ctx.graph.nodes_of_kind(NodeKind::File) {
             if let Some(pidx) = ctx.graph.owner_project(fidx)
                 && !projs_with_gen_api_client.contains(&pidx)
-                && ctx.graph.node(fidx).path.as_deref().is_some_and(|p| {
-                    let b = p.as_bytes();
-                    (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.ts"))
-                        || (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.js"))
-                })
+                && ctx
+                    .graph
+                    .node(fidx)
+                    .path
+                    .as_deref()
+                    .is_some_and(ce_semantics::typed_bridge::is_generated_api_client_path)
             {
                 projs_with_gen_api_client.insert(pidx);
             }
@@ -150,9 +158,7 @@ impl GraphPass for LateBindingPass {
                     .unwrap_or_default();
                 let has_eps = projs_with_eps.contains(&pidx);
                 let callable = has_eps
-                    || (!p.role.eq_ignore_ascii_case("Library")
-                        && !p.role.eq_ignore_ascii_case("App")
-                        && !p.role.eq_ignore_ascii_case("CliTool"))
+                    || ce_semantics::typed_bridge::is_callable_project_role(&p.role)
                     || ce_semantics::typed_bridge::is_worker_project_type(&p.project_type);
                 Some(ProjectMeta {
                     idx: pidx,
@@ -283,7 +289,7 @@ impl GraphPass for LateBindingPass {
                     .and_then(|f| called_methods_by_file.get(&f));
                 endpoints
                     .iter()
-                    .filter(|ep| is_rpc_protocol(ep.protocol) || ep.route.starts_with('/'))
+                    .filter(|ep| is_rpc_protocol(ep.protocol))
                     .filter(|ep| {
                         rpc_routes_match(
                             &ep.route,
@@ -342,28 +348,168 @@ impl GraphPass for LateBindingPass {
                 Vec::new()
             };
 
-            let bound_any_ep = !matched_eps.is_empty();
-            let callers: Vec<NodeIdx> = ctx
+            let caller_edges: Vec<(NodeIdx, Option<EndpointVerb>, Option<String>)> = ctx
                 .graph
                 .in_edges(ext_idx)
                 .filter(|e| e.kind == RelationshipKind::ServiceCall)
-                .map(|e| e.from)
+                .map(|e| {
+                    let (ev, eu) = match &e.data {
+                        EdgeData::ServiceCall(sc) => (
+                            sc.http_method
+                                .as_deref()
+                                .and_then(EndpointVerb::from_token_ci)
+                                .filter(|v| !matches!(v, EndpointVerb::Any | EndpointVerb::All)),
+                            sc.url
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|u| !u.is_empty())
+                                .map(str::to_owned),
+                        ),
+                        _ => (None, None),
+                    };
+                    (e.from, ev, eu)
+                })
                 .collect();
-            for ep_idx in matched_eps {
-                if ctx
-                    .graph
-                    .add_edge(ext_idx, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
-                    .is_some()
-                {
-                    stats.edges_added += 1;
+            let callers: Vec<NodeIdx> = caller_edges.iter().map(|(c, _, _)| *c).collect();
+
+            let mut bound_any_ep = false;
+            if !is_rpc && !endpoints.is_empty() {
+                for &(caller, edge_verb, ref edge_url) in &caller_edges {
+                    let eff_verb = edge_verb.or(verb);
+                    let eff_url = edge_url.as_deref().unwrap_or(&raw_target);
+                    let (c_host_opt, c_route_opt, c_lead_seg, c_stripped_route) =
+                        extract_target_host_and_route(eff_url, target_kind);
+                    let c_host = c_host_opt.or_else(|| url_host.clone());
+                    let c_lead_proj = c_lead_seg.as_deref().and_then(&mut match_host_cached);
+                    let c_explicit_proj = c_host
+                        .as_deref()
+                        .and_then(&mut match_host_cached)
+                        .or(c_lead_proj)
+                        .or(explicit_proj);
+                    let Some(tp) = c_route_opt.as_deref() else {
+                        continue;
+                    };
+                    let third_party_unmatched = c_host.as_deref().is_some_and(|h| {
+                        c_explicit_proj.is_none() && is_public_third_party_domain(h)
+                    });
+                    if third_party_unmatched {
+                        continue;
+                    }
+                    let mut route_variants: Vec<&str> = Vec::with_capacity(2);
+                    if let Some(sub) = c_stripped_route.as_deref()
+                        && (c_lead_proj.is_some()
+                            || c_lead_seg
+                                .as_deref()
+                                .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
+                    {
+                        route_variants.push(sub);
+                    }
+                    route_variants.push(tp);
+
+                    let mut caller_eps: Vec<NodeIdx> = Vec::new();
+                    for cand_route in route_variants {
+                        if c_explicit_proj.is_none() && is_generic_probe_route(cand_route) {
+                            continue;
+                        }
+                        let matched_indices = rest_match_cache
+                            .entry((eff_verb, cand_route.to_owned()))
+                            .or_insert_with(|| {
+                                rest_trie.match_endpoints(&endpoints, eff_verb, cand_route)
+                            });
+                        let mut cands: Vec<&EndpointCand> =
+                            matched_indices.iter().map(|&i| &endpoints[i]).collect();
+                        if let Some(target_proj) = c_explicit_proj {
+                            cands.retain(|ep| ep.proj == Some(target_proj));
+                        } else {
+                            let distinct_projs: FxHashSet<Option<NodeIdx>> =
+                                cands.iter().map(|ep| ep.proj).collect();
+                            if distinct_projs.len() > 1 {
+                                cands.clear();
+                            }
+                        }
+                        if !cands.is_empty() {
+                            caller_eps = cands.into_iter().map(|ep| ep.idx).collect();
+                            break;
+                        }
+                    }
+                    for ep_idx in caller_eps {
+                        bound_any_ep = true;
+                        if ctx
+                            .graph
+                            .add_edge(
+                                ext_idx,
+                                ep_idx,
+                                RelationshipKind::CallsEndpoint,
+                                EdgeData::None,
+                            )
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                        if ctx
+                            .graph
+                            .add_edge(
+                                caller,
+                                ep_idx,
+                                RelationshipKind::CallsEndpoint,
+                                EdgeData::None,
+                            )
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                        if let Some(caller_proj) = ctx.graph.owner_project(caller)
+                            && let Some(ep_proj) = ctx.graph.owner_project(ep_idx)
+                            && caller_proj != ep_proj
+                            && ctx
+                                .graph
+                                .add_edge(
+                                    caller_proj,
+                                    ep_proj,
+                                    RelationshipKind::ServiceCall,
+                                    EdgeData::None,
+                                )
+                                .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                    }
                 }
-                for &caller in &callers {
+            }
+            if !matched_eps.is_empty() && (is_rpc || !bound_any_ep) {
+                bound_any_ep = true;
+                for ep_idx in matched_eps {
+                    let ep_verb = match ctx.graph.data(ep_idx) {
+                        NodeData::Endpoint(ep) => ep.http_method,
+                        _ => EndpointVerb::Any,
+                    };
                     if ctx
                         .graph
-                        .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
+                        .add_edge(ext_idx, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
                         .is_some()
                     {
                         stats.edges_added += 1;
+                    }
+                    for &(caller, edge_verb, _) in &caller_edges {
+                        if let Some(ev) = edge_verb
+                            && !is_rpc
+                            && ev != ep_verb
+                            && !matches!(ep_verb, EndpointVerb::Any | EndpointVerb::All)
+                        {
+                            continue;
+                        }
+                        if ctx
+                            .graph
+                            .add_edge(
+                                caller,
+                                ep_idx,
+                                RelationshipKind::CallsEndpoint,
+                                EdgeData::None,
+                            )
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
                     }
                 }
             }
@@ -563,6 +709,7 @@ impl GraphPass for LateBindingPass {
                 if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
                     continue;
                 }
+                let slice_verb = infer_slice_http_verb(&cs.callee_name);
                 let matched_idx = slice_route_cache
                     .entry(cand_route.to_owned())
                     .or_insert_with(|| rest_trie.match_exact_any_verb(cand_route));
@@ -570,9 +717,20 @@ impl GraphPass for LateBindingPass {
                     .iter()
                     .map(|&i| &endpoints[i])
                     .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
+                    .filter(|ep| {
+                        slice_verb.is_none_or(|v| {
+                            v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
+                        })
+                    })
                     .collect();
                 let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
-                if cands.len() == 1 || (explicit_proj.is_some() && distinct.len() == 1) {
+                let distinct_verbs: FxHashSet<EndpointVerb> =
+                    cands.iter().map(|e| e.verb).collect();
+                if cands.len() == 1
+                    || (explicit_proj.is_some()
+                        && distinct.len() == 1
+                        && (slice_verb.is_some() || distinct_verbs.len() == 1))
+                {
                     slice_ep_edges.push((cs.caller, cands[0].idx));
                 }
             }
@@ -587,7 +745,625 @@ impl GraphPass for LateBindingPass {
             }
         }
 
+        // Bind declarative `ContractDeclaration` nodes (.proto, OpenAPI, GraphQL) to server
+        // `Endpoint` implementations (`IMPLEMENTS_CONTRACT`) and client `ExternalService` callers
+        // (`USES_CONTRACT` + contract-mediated `CALLS_ENDPOINT` / `SERVICE_CALL`).
+        bind_contract_declarations(ctx, &endpoints, &mut stats);
+
         stats
+    }
+}
+
+fn materialize_contract_first_endpoints(
+    ctx: &mut PassContext<'_>,
+    endpoints: &mut Vec<EndpointCand>,
+    stats: &mut PassStats,
+) {
+    struct PendingContract {
+        cd_idx: NodeIdx,
+        proj: NodeIdx,
+        verb: EndpointVerb,
+        route: String,
+        op_id_low: String,
+        request_type: Option<String>,
+        response_type: Option<String>,
+    }
+
+    let mut existing_ep_keys: FxHashSet<(NodeIdx, EndpointVerb, String)> = FxHashSet::default();
+    for ep in endpoints.iter() {
+        if let Some(p) = ep.proj {
+            existing_ep_keys.insert((p, ep.verb, ep.route.to_ascii_lowercase()));
+        }
+    }
+
+    let pending: Vec<PendingContract> = ctx
+        .graph
+        .nodes_of_kind(NodeKind::ContractDeclaration)
+        .filter_map(|cd_idx| {
+            let NodeData::ContractDeclaration(cd) = ctx.graph.data(cd_idx) else {
+                return None;
+            };
+            if !cd.protocol.is_rest()
+                || matches!(cd.http_method, EndpointVerb::Any | EndpointVerb::All)
+            {
+                return None;
+            }
+            let op_id = cd.operation_id.as_deref()?.trim();
+            if op_id.is_empty() || cd.route.trim().is_empty() {
+                return None;
+            }
+            let proj = ctx.graph.owner_project(cd_idx)?;
+            let route = normalize_route("", &cd.route);
+            if existing_ep_keys.contains(&(proj, cd.http_method, route.to_ascii_lowercase())) {
+                return None;
+            }
+            Some(PendingContract {
+                cd_idx,
+                proj,
+                verb: cd.http_method,
+                route,
+                op_id_low: op_id.to_ascii_lowercase(),
+                request_type: cd.request_type.clone(),
+                response_type: cd.response_type.clone(),
+            })
+        })
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+
+    // Index non-test concrete server methods by `(project, lowercase_name)`, excluding client stub
+    // types (interfaces or types carrying `ServiceCall` edges).
+    let mut client_types: FxHashSet<NodeIdx> = FxHashSet::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+        let is_iface = matches!(
+            ctx.graph.data(tidx),
+            NodeData::Type(tp)
+                if tp.is_test
+                    || matches!(
+                        tp.kind,
+                        ce_ontology::TypeKind::Interface
+                            | ce_ontology::TypeKind::Enum
+                            | ce_ontology::TypeKind::Annotation
+                    )
+        );
+        let is_client = is_iface
+            || ctx
+                .graph
+                .out_edges(tidx)
+                .any(|e| e.kind == RelationshipKind::ServiceCall);
+        if is_client {
+            client_types.insert(tidx);
+        }
+    }
+
+    let mut fns_by_proj_name: FxHashMap<(NodeIdx, String), Vec<NodeIdx>> = FxHashMap::default();
+    for fidx in ctx.graph.nodes_of_kind(NodeKind::Function) {
+        let is_test = matches!(
+            ctx.graph.data(fidx),
+            NodeData::Function(fp) | NodeData::Test(fp) if fp.is_test
+        );
+        if is_test {
+            continue;
+        }
+        let Some(proj) = ctx.graph.owner_project(fidx) else {
+            continue;
+        };
+        let is_source_file = ctx.graph.owner_file(fidx).is_none_or(|file_idx| {
+            matches!(
+                ctx.graph.data(file_idx),
+                NodeData::File(fp)
+                    if fp.artifact_role == ce_ontology::ArtifactRole::Source && !fp.is_test
+            )
+        });
+        if !is_source_file {
+            continue;
+        }
+        let owned_by_client = ctx.graph.in_edges(fidx).any(|e| {
+            e.kind == RelationshipKind::HasMethod && client_types.contains(&e.from)
+        });
+        let direct_client = ctx
+            .graph
+            .out_edges(fidx)
+            .any(|e| e.kind == RelationshipKind::ServiceCall);
+        if owned_by_client || direct_client {
+            continue;
+        }
+        let name_low = ctx.graph.node(fidx).name.to_ascii_lowercase();
+        if !name_low.is_empty() {
+            fns_by_proj_name.entry((proj, name_low)).or_default().push(fidx);
+        }
+    }
+
+    let sem_struct = ctx.graph.get_by_id(crate::ids::SEMANTIC_STRUCT_ID);
+    let mut materialized_owner_types: FxHashSet<NodeIdx> = FxHashSet::default();
+    for item in pending {
+        let Some(cands) = fns_by_proj_name.get(&(item.proj, item.op_id_low)) else {
+            continue;
+        };
+        let fn_idx = if cands.len() == 1 {
+            cands[0]
+        } else {
+            // In layered architectures (Resource -> Service -> Client/Repo), the outermost
+            // entrypoint is not called by any other candidate with the same `operationId`.
+            let cand_set: FxHashSet<NodeIdx> = cands.iter().copied().collect();
+            let roots: Vec<NodeIdx> = cands
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    !ctx.graph.in_edges(c).any(|e| {
+                        e.kind == RelationshipKind::Calls && cand_set.contains(&e.from)
+                    })
+                })
+                .collect();
+            if roots.len() == 1 {
+                roots[0]
+            } else {
+                let pool = if roots.is_empty() { cands.as_slice() } else { roots.as_slice() };
+                let by_override_or_owner: Vec<NodeIdx> = pool
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        let has_override = matches!(
+                            ctx.graph.data(c),
+                            NodeData::Function(fp)
+                                if fp.attributes.iter().any(|a| a.eq_ignore_ascii_case("Override") || a.eq_ignore_ascii_case("@Override"))
+                        );
+                        let owner_already_ep = ctx.graph.in_edges(c).any(|e| {
+                            e.kind == RelationshipKind::HasMethod
+                                && materialized_owner_types.contains(&e.from)
+                        });
+                        has_override || owner_already_ep
+                    })
+                    .collect();
+                if by_override_or_owner.len() == 1 {
+                    by_override_or_owner[0]
+                } else {
+                    continue;
+                }
+            }
+        };
+        for e in ctx.graph.in_edges(fn_idx) {
+            if e.kind == RelationshipKind::HasMethod
+                && ctx.graph.node(e.from).kind() == NodeKind::Type
+            {
+                materialized_owner_types.insert(e.from);
+            }
+        }
+        let fn_file = ctx.graph.owner_file(fn_idx);
+        let fn_fp = ctx.graph.node(fn_idx).file_path.clone();
+        let fn_line = match ctx.graph.data(fn_idx) {
+            NodeData::Function(fp) => fp.start_line,
+            _ => 0,
+        };
+        let proj_name = ctx.graph.node(item.proj).name.clone();
+        let verb_str = item.verb.as_str();
+        let ep_id = crate::ids::endpoint_id(&proj_name, verb_str, &item.route);
+        let ep_name = format!("{verb_str}:{}", item.route);
+        let mut ep_node = ce_ontology::GraphNode::new(
+            ep_id,
+            ep_name,
+            NodeData::Endpoint(ce_ontology::EndpointProps {
+                http_method: item.verb,
+                route: item.route.clone(),
+                protocol: EndpointProtocol::Rest,
+                framework: Some("openapi-contract".to_owned()),
+                request_type: item.request_type,
+                response_type: item.response_type,
+                line: fn_line,
+                ..Default::default()
+            }),
+        );
+        ep_node.file_path = fn_fp;
+        let (ep_idx, inserted) = ctx.graph.add_node_or_get(ep_node);
+        if inserted {
+            ctx.graph.set_owner(ep_idx, fn_file, Some(item.proj), 0);
+            stats.nodes_added += 1;
+            if let Some(ss) = sem_struct
+                && ctx
+                    .graph
+                    .add_edge(ss, ep_idx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(fidx) = fn_file {
+                if ctx
+                    .graph
+                    .add_edge(fidx, ep_idx, RelationshipKind::Exposes, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+                if ctx
+                    .graph
+                    .add_edge(ep_idx, fidx, RelationshipKind::DeclaredIn, EdgeData::None)
+                    .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+            if ctx
+                .graph
+                .add_edge(ep_idx, fn_idx, RelationshipKind::Triggers, EdgeData::None)
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if ctx
+                .graph
+                .add_edge(
+                    ep_idx,
+                    item.cd_idx,
+                    RelationshipKind::ImplementsContract,
+                    EdgeData::None,
+                )
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            endpoints.push(EndpointCand {
+                idx: ep_idx,
+                protocol: EndpointProtocol::Rest,
+                verb: item.verb,
+                route: item.route,
+                proj: Some(item.proj),
+            });
+        }
+    }
+}
+
+fn infer_slice_http_verb(callee: &str) -> Option<EndpointVerb> {
+    let lower = callee.to_ascii_lowercase();
+    let stem = lower.strip_suffix("async").unwrap_or(&lower);
+    if stem == "del" {
+        return Some(EndpointVerb::Delete);
+    }
+    if let Some(
+        v @ (EndpointVerb::Get
+        | EndpointVerb::Post
+        | EndpointVerb::Put
+        | EndpointVerb::Delete
+        | EndpointVerb::Patch
+        | EndpointVerb::Head
+        | EndpointVerb::Options),
+    ) = EndpointVerb::from_token_ci(stem)
+    {
+        return Some(v);
+    }
+    const PREFIXES: &[(&str, EndpointVerb)] = &[
+        ("delete", EndpointVerb::Delete),
+        ("options", EndpointVerb::Options),
+        ("patch", EndpointVerb::Patch),
+        ("post", EndpointVerb::Post),
+        ("head", EndpointVerb::Head),
+        ("get", EndpointVerb::Get),
+        ("put", EndpointVerb::Put),
+    ];
+    for &(pref, verb) in PREFIXES {
+        if lower.starts_with(pref) && callee.len() > pref.len() {
+            let next = callee.as_bytes()[pref.len()];
+            if next.is_ascii_uppercase() || next == b'_' {
+                return Some(verb);
+            }
+        }
+    }
+    None
+}
+
+fn bind_contract_declarations(
+    ctx: &mut PassContext<'_>,
+    endpoints: &[EndpointCand],
+    stats: &mut PassStats,
+) {
+    struct ContractEntry {
+        idx: NodeIdx,
+        protocol: EndpointProtocol,
+        verb: Option<EndpointVerb>,
+        route: Option<String>,
+        service: Option<String>,
+        service_stem: Option<String>,
+        operation: Option<String>,
+        request_type: Option<String>,
+        response_type: Option<String>,
+        proj: Option<NodeIdx>,
+    }
+
+    let contracts: Vec<ContractEntry> = ctx
+        .graph
+        .nodes_of_kind(NodeKind::ContractDeclaration)
+        .filter_map(|idx| {
+            let NodeData::ContractDeclaration(cd) = ctx.graph.data(idx) else {
+                return None;
+            };
+            let route = (!cd.route.trim().is_empty()).then(|| normalize_route("", &cd.route));
+            let service = route
+                .as_deref()
+                .and_then(|r| r.trim_matches('/').split('/').next())
+                .map(|s| s.rsplit('.').next().unwrap_or(s))
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let service_stem = service
+                .as_deref()
+                .map(ce_semantics::typed_bridge::normalize_service_stem)
+                .filter(|s| !s.is_empty());
+            let verb = (!matches!(cd.http_method, EndpointVerb::Any | EndpointVerb::All))
+                .then_some(cd.http_method);
+            Some(ContractEntry {
+                idx,
+                protocol: cd.protocol,
+                verb,
+                route,
+                service,
+                service_stem,
+                operation: cd.operation_id.clone(),
+                request_type: cd.request_type.clone(),
+                response_type: cd.response_type.clone(),
+                proj: ctx.graph.owner_project(idx),
+            })
+        })
+        .collect();
+    if contracts.is_empty() {
+        return;
+    }
+
+    let mut contract_implementors: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    let mut ep_contracts: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+
+    // 1. Server `Endpoint -[:IMPLEMENTS_CONTRACT]-> ContractDeclaration`
+    for ep in endpoints {
+        let ep_segs: Vec<&str> = ep
+            .route
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        for cd in &contracts {
+            let proto_match = (ep.protocol == EndpointProtocol::Grpc
+                && cd.protocol == EndpointProtocol::Grpc)
+                || (ep.protocol.is_rest() && cd.protocol.is_rest())
+                || (ep.protocol == EndpointProtocol::GraphQl
+                    && cd.protocol == EndpointProtocol::GraphQl);
+            if !proto_match {
+                continue;
+            }
+            let matched = if ep.protocol == EndpointProtocol::Grpc {
+                if let Some(ref cd_route) = cd.route {
+                    if ep.route.eq_ignore_ascii_case(cd_route) {
+                        true
+                    } else {
+                        let cd_segs: Vec<&str> = cd_route
+                            .trim_matches('/')
+                            .split('/')
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        match (ep_segs.as_slice(), cd_segs.as_slice()) {
+                            ([esvc], [csvc, _]) => {
+                                let csvc_short = csvc.rsplit('.').next().unwrap_or(csvc);
+                                esvc.eq_ignore_ascii_case(csvc_short)
+                            }
+                            ([esvc, em], [csvc, cm]) => {
+                                let csvc_short = csvc.rsplit('.').next().unwrap_or(csvc);
+                                esvc.eq_ignore_ascii_case(csvc_short) && em.eq_ignore_ascii_case(cm)
+                            }
+                            _ => false,
+                        }
+                    }
+                } else {
+                    false
+                }
+            } else if ep.protocol.is_rest() {
+                let verb_ok = cd.verb.is_none_or(|v| {
+                    v == ep.verb || matches!(ep.verb, EndpointVerb::Any | EndpointVerb::All)
+                });
+                verb_ok
+                    && cd
+                        .route
+                        .as_deref()
+                        .is_some_and(|r| ep.route.eq_ignore_ascii_case(r))
+            } else {
+                cd.operation
+                    .as_deref()
+                    .or(cd.route.as_deref())
+                    .is_some_and(|op| {
+                        ep.route
+                            .trim_start_matches('/')
+                            .eq_ignore_ascii_case(op.trim_start_matches('/'))
+                    })
+            };
+            if !matched {
+                continue;
+            }
+            // Prefer same-project contract if endpoint's project declares its own contract,
+            // otherwise allow shared contract module (e.g. proto/openapi shared library).
+            if ep.protocol.is_rest()
+                && cd.proj.is_some()
+                && ep.proj.is_some()
+                && cd.proj != ep.proj
+            {
+                let same_proj_exists = contracts.iter().any(|other| {
+                    other.proj == ep.proj
+                        && other.protocol == cd.protocol
+                        && other.verb == cd.verb
+                        && other.route == cd.route
+                });
+                if same_proj_exists {
+                    continue;
+                }
+            }
+            if ctx
+                .graph
+                .add_edge(
+                    ep.idx,
+                    cd.idx,
+                    RelationshipKind::ImplementsContract,
+                    EdgeData::None,
+                )
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let NodeData::Endpoint(ep_props) = ctx.graph.data_mut(ep.idx) {
+                if ep_props.request_type.is_none() && cd.request_type.is_some() {
+                    ep_props.request_type = cd.request_type.clone();
+                }
+                if ep_props.response_type.is_none() && cd.response_type.is_some() {
+                    ep_props.response_type = cd.response_type.clone();
+                }
+            }
+            contract_implementors
+                .entry(cd.idx)
+                .or_default()
+                .push(ep.idx);
+            ep_contracts.entry(ep.idx).or_default().push(cd.idx);
+        }
+    }
+
+    // 2. Client `ExternalService -[:USES_CONTRACT]-> ContractDeclaration` + contract-mediated
+    //    `CALLS_ENDPOINT` & `SERVICE_CALL`.
+    let ext_nodes = ctx.graph.collect_kind(NodeKind::ExternalService);
+    for ext_idx in ext_nodes {
+        let (ext_name, ext_svc, ext_target, ext_proto) = match ctx.graph.data(ext_idx) {
+            NodeData::ExternalService(es) => (
+                ctx.graph.node(ext_idx).name.clone(),
+                es.service_name.clone(),
+                es.target.clone(),
+                es.protocol,
+            ),
+            _ => continue,
+        };
+        let ext_proj = ctx.graph.owner_project(ext_idx);
+        let callers: Vec<NodeIdx> = ctx
+            .graph
+            .in_edges(ext_idx)
+            .filter(|e| e.kind == RelationshipKind::ServiceCall)
+            .map(|e| e.from)
+            .collect();
+
+        // 2a. REST ExternalServices already bound to an Endpoint inherit its ContractDeclaration.
+        let already_bound_eps: Vec<NodeIdx> = ctx
+            .graph
+            .out_edges(ext_idx)
+            .filter(|e| e.kind == RelationshipKind::CallsEndpoint)
+            .map(|e| e.to)
+            .collect();
+        for ep_idx in &already_bound_eps {
+            if let Some(cds) = ep_contracts.get(ep_idx) {
+                for &cd_idx in cds {
+                    if ctx
+                        .graph
+                        .add_edge(
+                            ext_idx,
+                            cd_idx,
+                            RelationshipKind::UsesContract,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                }
+            }
+        }
+
+        // 2b. gRPC ExternalServices bind to matching gRPC ContractDeclarations and resolve
+        //     directly to implementing server `Endpoint`s across projects.
+        let is_grpc = ext_proto == EndpointProtocol::Grpc
+            || ext_target
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("grpc://");
+        if !is_grpc {
+            continue;
+        }
+        let host_tok = extract_host_from_url(&ext_target)
+            .or(ext_svc)
+            .unwrap_or(ext_name);
+        let host_low = host_tok
+            .split(':')
+            .next()
+            .unwrap_or(&host_tok)
+            .to_ascii_lowercase();
+        let host_stem = ce_semantics::typed_bridge::normalize_service_stem(&host_low);
+
+        for cd in &contracts {
+            if cd.protocol != EndpointProtocol::Grpc {
+                continue;
+            }
+            let svc_matches = cd
+                .service
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&host_low))
+                || (!host_stem.is_empty()
+                    && cd
+                        .service_stem
+                        .as_deref()
+                        .is_some_and(|st| st == host_stem));
+            if !svc_matches {
+                continue;
+            }
+            if ctx
+                .graph
+                .add_edge(
+                    ext_idx,
+                    cd.idx,
+                    RelationshipKind::UsesContract,
+                    EdgeData::None,
+                )
+                .is_some()
+            {
+                stats.edges_added += 1;
+            }
+            if let Some(impl_eps) = contract_implementors.get(&cd.idx) {
+                for &ep_idx in impl_eps {
+                    let ep_proj = ctx.graph.owner_project(ep_idx);
+                    if ext_proj.is_some() && ep_proj == ext_proj {
+                        continue;
+                    }
+                    if ctx
+                        .graph
+                        .add_edge(
+                            ext_idx,
+                            ep_idx,
+                            RelationshipKind::CallsEndpoint,
+                            EdgeData::None,
+                        )
+                        .is_some()
+                    {
+                        stats.edges_added += 1;
+                    }
+                    for &caller in &callers {
+                        if ctx
+                            .graph
+                            .add_edge(
+                                caller,
+                                ep_idx,
+                                RelationshipKind::CallsEndpoint,
+                                EdgeData::None,
+                            )
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                        if let Some(caller_proj) = ctx.graph.owner_project(caller)
+                            && let Some(target_proj) = ep_proj
+                            && caller_proj != target_proj
+                            && ctx
+                                .graph
+                                .add_edge(
+                                    caller_proj,
+                                    target_proj,
+                                    RelationshipKind::ServiceCall,
+                                    EdgeData::None,
+                                )
+                                .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -865,6 +1641,23 @@ impl RestRouteTrie {
         let mut exact = self.match_exact_any_verb(cand_route);
         exact.retain(|&i| verb_ok(i));
         if !exact.is_empty() {
+            // Standard HTTP router specificity: literal routes (e.g. `/api/heroes/random`)
+            // always beat parameterized templates (e.g. `/api/heroes/{id}`) when both match.
+            if exact.len() > 1 {
+                let min_params = exact
+                    .iter()
+                    .map(|&i| count_param_segments(&endpoints[i].route))
+                    .min()
+                    .unwrap_or(0);
+                exact.retain(|&i| count_param_segments(&endpoints[i].route) == min_params);
+            }
+            if verb.is_none() && exact.len() > 1 {
+                let distinct_verbs: FxHashSet<EndpointVerb> =
+                    exact.iter().map(|&i| endpoints[i].verb).collect();
+                if distinct_verbs.len() > 1 {
+                    return Vec::new();
+                }
+            }
             return exact;
         }
         let c_segs: Vec<&str> = cand_route
@@ -881,10 +1674,28 @@ impl RestRouteTrie {
         }
         let key = c_stripped[0].to_ascii_lowercase();
         match self.resource_prefix.get(&key) {
-            Some(hits) => hits.iter().copied().filter(|&i| verb_ok(i)).collect(),
+            Some(hits) => {
+                let filtered: Vec<usize> = hits.iter().copied().filter(|&i| verb_ok(i)).collect();
+                if verb.is_none() && filtered.len() > 1 {
+                    let distinct_verbs: FxHashSet<EndpointVerb> =
+                        filtered.iter().map(|&i| endpoints[i].verb).collect();
+                    if distinct_verbs.len() > 1 {
+                        return Vec::new();
+                    }
+                }
+                filtered
+            }
             None => Vec::new(),
         }
     }
+}
+
+fn count_param_segments(route: &str) -> usize {
+    route
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty() && is_param_segment(s))
+        .count()
 }
 
 fn normalize_template_route(raw_path: &str) -> String {
@@ -1071,7 +1882,10 @@ fn match_host_to_project(raw_host: &str, projects: &[ProjectMeta]) -> Option<Nod
             if stem.len() < 3 || ce_semantics::typed_bridge::is_generic_service_stem(&stem) {
                 continue;
             }
-            let stem_sing = stem.trim_end_matches('s');
+            let stem_sing = stem
+            .strip_suffix("es")
+            .unwrap_or(&stem)
+            .trim_end_matches('s');
             let allow_prefix = label.contains('-') || label.contains('_');
             for p in projects {
                 if !p.callable {
@@ -1143,7 +1957,10 @@ fn match_host_to_project(raw_host: &str, projects: &[ProjectMeta]) -> Option<Nod
         if stem.len() < 3 || ce_semantics::typed_bridge::is_generic_service_stem(&stem) {
             continue;
         }
-        let stem_sing = stem.trim_end_matches('s');
+        let stem_sing = stem
+            .strip_suffix("es")
+            .unwrap_or(&stem)
+            .trim_end_matches('s');
         let allow_prefix = !is_public_domain && (label.contains('-') || label.contains('_'));
         for p in projects {
             if !p.callable {
@@ -1205,7 +2022,12 @@ fn score_project_for_label(
     }
     if stem_sing.len() >= 4 {
         let sing_match = [&p.name_stem, &p.dir_stem, &p.pkg_stem].iter().any(|ps| {
-            !ps.is_empty() && ps.trim_end_matches('s') == stem_sing
+            !ps.is_empty()
+                && ps
+                    .strip_suffix("es")
+                    .unwrap_or(ps)
+                    .trim_end_matches('s')
+                    == stem_sing
         });
         if sing_match {
             return 88;

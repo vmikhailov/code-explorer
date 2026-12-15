@@ -95,6 +95,9 @@ pub enum RelationshipKind {
     Owns = 82,
     Documents = 83,
     Renders = 84,
+    ImplementsContract = 85,
+    UsesContract = 86,
+    EmitsTelemetry = 87,
 }
 
 impl RelationshipKind {
@@ -183,6 +186,9 @@ impl RelationshipKind {
         RelationshipKind::Owns,
         RelationshipKind::Documents,
         RelationshipKind::Renders,
+        RelationshipKind::ImplementsContract,
+        RelationshipKind::UsesContract,
+        RelationshipKind::EmitsTelemetry,
     ];
 
     /// Integer ID stored in `edges.kind` in `graph.db` v7.
@@ -279,6 +285,9 @@ impl RelationshipKind {
             82 => Some(Self::Owns),
             83 => Some(Self::Documents),
             84 => Some(Self::Renders),
+            85 => Some(Self::ImplementsContract),
+            86 => Some(Self::UsesContract),
+            87 => Some(Self::EmitsTelemetry),
             _ => None,
         }
     }
@@ -371,6 +380,9 @@ impl RelationshipKind {
             Self::Owns => "OWNS",
             Self::Documents => "DOCUMENTS",
             Self::Renders => "RENDERS",
+            Self::ImplementsContract => "IMPLEMENTS_CONTRACT",
+            Self::UsesContract => "USES_CONTRACT",
+            Self::EmitsTelemetry => "EMITS_TELEMETRY",
         }
     }
 
@@ -479,6 +491,9 @@ impl RelationshipKind {
             b"owns" => Some(Self::Owns),
             b"documents" | b"mentions" => Some(Self::Documents),
             b"renders" => Some(Self::Renders),
+            b"implementscontract" => Some(Self::ImplementsContract),
+            b"usescontract" => Some(Self::UsesContract),
+            b"emitstelemetry" => Some(Self::EmitsTelemetry),
             _ => None,
         }
     }

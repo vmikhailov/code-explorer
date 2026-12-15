@@ -6,7 +6,7 @@ use ce_server::{CodeExplorerDispatcher, ToolDispatcher, resolve_workspace};
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::cli::OutputFormat;
@@ -17,9 +17,29 @@ fn invoke_mcp_tool(
     dir: Option<&Path>,
     db: Option<&Path>,
 ) -> Result<ExitCode, String> {
+    let resolved_db: Option<PathBuf> = db.map(Path::to_path_buf).or_else(|| {
+        ce_storage::custom_ce_data_dir_override().map(|custom| {
+            if custom.is_absolute() {
+                custom.join(ce_storage::GRAPH_DB_FILE)
+            } else {
+                let base = dir
+                    .map(Path::to_path_buf)
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                base.join(custom).join(ce_storage::GRAPH_DB_FILE)
+            }
+        })
+    });
+    let resolved_dir: Option<PathBuf> = dir.map(Path::to_path_buf).or_else(|| {
+        if resolved_db.is_none() {
+            std::env::current_dir().ok()
+        } else {
+            None
+        }
+    });
     let dispatcher = CodeExplorerDispatcher::new(
-        dir.map(Path::to_path_buf),
-        db.map(Path::to_path_buf),
+        resolved_dir,
+        resolved_db,
         std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     );
     let result = dispatcher.call_tool(tool_name, &Value::Object(args));
@@ -100,9 +120,13 @@ pub fn cmd_snippets(
     invoke_mcp_tool("fetch_code_snippets", args, dir, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_callers(
     target: &str,
     method: Option<&str>,
+    file: Option<&str>,
+    project: Option<&str>,
+    all: bool,
     include_tests: bool,
     dir: Option<&Path>,
     db: Option<&Path>,
@@ -112,6 +136,15 @@ pub fn cmd_callers(
     args.insert("includeTests".into(), json!(include_tests));
     if let Some(m) = method {
         args.insert("methodName".into(), json!(m));
+    }
+    if let Some(f) = file {
+        args.insert("file".into(), json!(f));
+    }
+    if let Some(p) = project {
+        args.insert("project".into(), json!(p));
+    }
+    if all {
+        args.insert("all".into(), json!(true));
     }
     invoke_mcp_tool("get_callers", args, dir, db)
 }
@@ -130,9 +163,25 @@ pub fn cmd_trace(
     invoke_mcp_tool("get_call_chain", args, dir, db)
 }
 
-pub fn cmd_impact(symbol: &str, dir: Option<&Path>, db: Option<&Path>) -> Result<ExitCode, String> {
+pub fn cmd_impact(
+    symbol: &str,
+    file: Option<&str>,
+    project: Option<&str>,
+    all: bool,
+    dir: Option<&Path>,
+    db: Option<&Path>,
+) -> Result<ExitCode, String> {
     let mut args = Map::new();
     args.insert("symbolName".into(), json!(symbol));
+    if let Some(f) = file {
+        args.insert("file".into(), json!(f));
+    }
+    if let Some(p) = project {
+        args.insert("project".into(), json!(p));
+    }
+    if all {
+        args.insert("all".into(), json!(true));
+    }
     invoke_mcp_tool("analyze_code_impact", args, dir, db)
 }
 

@@ -478,7 +478,10 @@ fn process_one_file(
     let owner = owner_pair.map(|(_, p)| p);
     let project_path = owner.map(|p| p.rel_dir.clone()).unwrap_or_default();
 
-    if df.is_oversized || (owner.is_none() && has_projects && !options.index_unowned_files) {
+    if df.is_oversized
+        || is_non_semantic_artifact(&df.rel_path, &df.file_name)
+        || (owner.is_none() && has_projects && !options.index_unowned_files)
+    {
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
             tombstone_file: false,
@@ -611,7 +614,7 @@ fn process_one_file(
     }
 
     // Full single-pass parse -> UastArena -> Layer 3 (+ Layer 4) -> drop UastArena immediately.
-    parse_fresh_file(
+    let mut outcome = parse_fresh_file(
         df,
         discovery,
         &source,
@@ -627,7 +630,15 @@ fn process_one_file(
         is_test,
         policy,
         run_l4,
-    )
+    );
+    if let FileWorkOutcome::Ready {
+        ref mut snapshot, ..
+    } = outcome
+        && is_generated_source_header(&source)
+    {
+        snapshot.layer3.is_generated = true;
+    }
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,12 +783,13 @@ fn merge_file_snapshot(
     let l3 = snap.layer3;
     let family = l3.runtime_family;
 
-    // Enrich typed Layer 1 `FileProps` with language, loc, namespace, test & owner project.
+    // Enrich typed Layer 1 `FileProps` with language, loc, namespace, test, generated & owner project.
     if let NodeData::File(fp) = graph.data_mut(file_node_idx) {
         fp.language = l3.file_language.clone();
         fp.loc = l3.file_loc;
         fp.namespace = l3.file_namespace.clone();
         fp.is_test = l3.is_test;
+        fp.is_generated = l3.is_generated;
         fp.project_name = owner_proj.map(|p| p.name.clone());
     }
     graph.set_owner(file_node_idx, Some(file_node_idx), owner_proj_node, family);
@@ -1268,6 +1280,26 @@ fn untracked_entry(df: &DiscoveredFile, project_path: String) -> FileRegistryEnt
         size_bytes: df.size_bytes as i64,
         project_path,
     }
+}
+
+/// Returns `true` for build-tool wrapper scripts (`mvnw`, `gradlew`) and EF Core
+/// migration snapshot / designer files that should keep their Layer 1 `File` node
+/// while skipping noisy AST and Layer 4 semantic extraction.
+fn is_non_semantic_artifact(_rel_path: &str, file_name: &str) -> bool {
+    let fname_low = file_name.to_ascii_lowercase();
+    if matches!(
+        fname_low.as_str(),
+        "mvnw" | "mvnw.cmd" | "gradlew" | "gradlew.bat"
+    ) {
+        return true;
+    }
+    fname_low.ends_with(".designer.cs") || fname_low.ends_with("modelsnapshot.cs")
+}
+
+/// Detects standard auto-generated source file markers in the leading header (first 512 bytes).
+#[inline]
+fn is_generated_source_header(source: &str) -> bool {
+    ce_semantics::typed_bridge::is_generated_source_header(source)
 }
 
 /// Groups projects into deterministic topological dependency waves (dependencies in earlier

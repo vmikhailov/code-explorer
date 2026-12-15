@@ -1614,7 +1614,7 @@ fn receiver_matches(recv_lower: &str, hints: &[&str]) -> bool {
         .any(|h| recv_lower.contains(&h.to_ascii_lowercase()))
 }
 
-fn infer_http_method(method: &str) -> &'static str {
+pub(crate) fn infer_http_method(method: &str) -> &'static str {
     let lower = method.to_ascii_lowercase();
     let stem = lower
         .strip_suffix("async")
@@ -1623,18 +1623,39 @@ fn infer_http_method(method: &str) -> &'static str {
     if stem == "del" {
         return ce_ontology::EndpointVerb::Delete.as_str();
     }
-    match ce_ontology::EndpointVerb::from_token_ci(stem) {
-        Some(
-            v @ (ce_ontology::EndpointVerb::Get
-            | ce_ontology::EndpointVerb::Post
-            | ce_ontology::EndpointVerb::Put
-            | ce_ontology::EndpointVerb::Delete
-            | ce_ontology::EndpointVerb::Patch
-            | ce_ontology::EndpointVerb::Head
-            | ce_ontology::EndpointVerb::Options),
-        ) => v.as_str(),
-        _ => "REQUEST",
+    if let Some(
+        v @ (ce_ontology::EndpointVerb::Get
+        | ce_ontology::EndpointVerb::Post
+        | ce_ontology::EndpointVerb::Put
+        | ce_ontology::EndpointVerb::Delete
+        | ce_ontology::EndpointVerb::Patch
+        | ce_ontology::EndpointVerb::Head
+        | ce_ontology::EndpointVerb::Options),
+    ) = ce_ontology::EndpointVerb::from_token_ci(stem)
+    {
+        return v.as_str();
     }
+    // Match leading HTTP verb token at a CamelCase or underscore boundary, e.g.
+    // `GetFromJsonAsync`, `PostAsJsonAsync`, `PutAsJsonAsync`, `DeleteFromJsonAsync`,
+    // `getForObject`, `postForEntity`, `get_json`.
+    const PREFIX_VERBS: &[(&str, &str)] = &[
+        ("delete", "DELETE"),
+        ("options", "OPTIONS"),
+        ("patch", "PATCH"),
+        ("post", "POST"),
+        ("head", "HEAD"),
+        ("get", "GET"),
+        ("put", "PUT"),
+    ];
+    for &(prefix, verb) in PREFIX_VERBS {
+        if lower.starts_with(prefix) && method.len() > prefix.len() {
+            let next = method.as_bytes()[prefix.len()];
+            if next.is_ascii_uppercase() || next == b'_' {
+                return verb;
+            }
+        }
+    }
+    "REQUEST"
 }
 
 enum OutboundTarget {
@@ -1892,8 +1913,11 @@ fn split_fluent_chain<'a>(expr: &'a str) -> (&'a str, Vec<FluentChainHop<'a>>) {
         };
         let (method, generic_arg) = match head.find('<') {
             Some(lt) => {
-                let gt = head.rfind('>').filter(|&g| g > lt);
-                let gen_arg = gt.map(|g| head[lt + 1..g].trim()).filter(|s| !s.is_empty());
+                let rest = &head[lt + 1..];
+                let end = rest.find(['>', '<', ',']);
+                let gen_arg = end
+                    .map(|e| rest[..e].trim())
+                    .filter(|s| !s.is_empty());
                 (head[..lt].trim(), gen_arg)
             }
             None => (head.trim(), None),
@@ -2098,7 +2122,9 @@ fn is_valid_fluent_table_name(name: &str) -> bool {
         && t.len() <= 80
         && !t.starts_with('/')
         && !t.contains("://")
-        && !t.contains([' ', '\t', '\n', '\r', '(', ')', ';', ','])
+        && !t.contains([
+            ' ', '\t', '\n', '\r', '(', ')', ';', ',', '<', '>', '[', ']', '{', '}', '?', '!',
+        ])
         && t.len() > 1
         && !matches!(
             t,

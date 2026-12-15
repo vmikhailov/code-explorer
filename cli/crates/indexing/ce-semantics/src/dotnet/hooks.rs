@@ -603,8 +603,10 @@ fn apply_csharp_minimal_api_map_groups<'a>(
         }
     }
 
-    // 2. Collect chained `.RequireAuthorization("Policy")` attached to Minimal API endpoint calls.
+    // 2. Collect chained `.RequireAuthorization("Policy")` attached to Minimal API endpoint calls
+    //    OR chained on route-group helper methods (e.g. `orders.MapOrdersApiV1().RequireAuthorization()`).
     let mut call_auth_policies: FxHashMap<NodeId, Vec<(String, u32)>> = FxHashMap::default();
+    let mut helper_auth_policies: Vec<(String, String, u32)> = Vec::new();
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
             return false;
@@ -616,7 +618,6 @@ fn apply_csharp_minimal_api_map_groups<'a>(
             ..
         } = &node.payload
             && arena.slice_trimmed(*method, src) == "RequireAuthorization"
-            && let Some(target_call) = find_inner_map_endpoint_call(arena, *callee, src)
         {
             let (line, _) = node.span.start_pos_1based();
             let line = line.max(1);
@@ -631,13 +632,40 @@ fn apply_csharp_minimal_api_map_groups<'a>(
             if pols.is_empty() {
                 pols.push(("RequireAuthorization".to_owned(), line));
             }
-            call_auth_policies
-                .entry(target_call)
-                .or_default()
-                .extend(pols);
+            if let Some(target_call) = find_inner_map_endpoint_call(arena, *callee, src) {
+                call_auth_policies
+                    .entry(target_call)
+                    .or_default()
+                    .extend(pols);
+            } else if let Some(helper_name) = find_inner_map_helper_name(arena, *callee, src) {
+                for (pol_name, pline) in pols {
+                    helper_auth_policies.push((helper_name.to_owned(), pol_name, pline));
+                }
+            }
         }
         true
     });
+
+    for (helper_name, pol_name, pline) in helper_auth_policies {
+        let pol_id = ids::symbol_id(ctx.file_path, NodeKind::Policy, &pol_name);
+        if seen_nodes.insert(pol_id.clone()) {
+            out.parsed.add_node(
+                ExtractedNode::new(&pol_id, NodeKind::Policy, pol_name.as_str())
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language("csharp")
+                    .with_line_range(pline, pline)
+                    .with_prop("policy_kind", json!("policy"))
+                    .with_prop("expression", json!(pol_name)),
+            );
+            out.parsed
+                .add_edge(ExtractedEdge::new(file_id, &pol_id, RelationshipKind::Contains));
+        }
+        out.parsed.add_unresolved(
+            UnresolvedRef::new(&pol_id, &helper_name, RelationshipKind::EnforcedBy)
+                .with_line(pline),
+        );
+    }
 
     // 3. Emit composed `Endpoint`s for grouped Minimal API calls and suppress duplicate unprefixed CallSites.
     let mut composed_sites: FxHashSet<(u32, String)> = FxHashSet::default();
@@ -920,6 +948,43 @@ fn find_inner_map_endpoint_call(
             let m = arena.slice_trimmed(*method, src);
             if map_minimal_api_verb(m).is_some() {
                 return Some(*obj_id);
+            }
+            cur_callee = (*inner_callee)?;
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn find_inner_map_helper_name<'a>(
+    arena: &'a UastArena,
+    callee: Option<NodeId>,
+    src: &'a str,
+) -> Option<&'a str> {
+    let mut cur_callee = callee?;
+    for _ in 0..8 {
+        let cn = arena.get(cur_callee)?;
+        let NodePayload::MemberAccessExpression {
+            object: Some(obj_id),
+            ..
+        } = &cn.payload
+        else {
+            return None;
+        };
+        let on = arena.get(*obj_id)?;
+        if let NodePayload::CallExpression {
+            callee: inner_callee,
+            method,
+            ..
+        } = &on.payload
+        {
+            let m = arena.slice_trimmed(*method, src);
+            if m.starts_with("Map")
+                && m != "MapGroup"
+                && map_minimal_api_verb(m).is_none()
+            {
+                return Some(m);
             }
             cur_callee = (*inner_callee)?;
         } else {

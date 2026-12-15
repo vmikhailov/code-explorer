@@ -425,6 +425,9 @@ struct HydratedSubtreeLinks {
     projects: Vec<NodeIdx>,
     project_syntaxes: Vec<NodeIdx>,
     semantic_children: Vec<NodeIdx>,
+    /// Preserved Layer 2 `Project -[:DEPENDS_ON]-> Project` edges crossing the subtree boundary
+    /// `(from_project_id, to_project_id, edge_data)` replayed after Phase 2 creates subtree projects.
+    cross_proj_deps: Vec<(String, String, EdgeData)>,
 }
 
 fn resolve_effective_scan_scope(
@@ -594,6 +597,8 @@ fn hydrate_non_subtree_graph(
         rustc_hash::FxHashMap::default();
     let mut structural_nids: rustc_hash::FxHashMap<i64, NodeKind> =
         rustc_hash::FxHashMap::default();
+    let mut subtree_proj_ids: rustc_hash::FxHashMap<i64, String> =
+        rustc_hash::FxHashMap::default();
 
     for row in &nres.rows {
         let Some(nid) = row[0].as_i64() else { continue };
@@ -635,6 +640,9 @@ fn hydrate_non_subtree_graph(
         if (!fp_rebased.is_empty() && path_in_subtree(&fp_rebased, subtree_rel))
             || (!path_rebased.is_empty() && path_in_subtree(&path_rebased, subtree_rel))
         {
+            if kind == NodeKind::Project && !id.is_empty() {
+                subtree_proj_ids.insert(nid, id.to_owned());
+            }
             continue;
         }
 
@@ -703,6 +711,25 @@ fn hydrate_non_subtree_graph(
                 .map(|v| deserialize_edge_data(ekind, v))
                 .unwrap_or(EdgeData::None);
             graph.add_edge(from_idx, to_idx, ekind, edata);
+        } else if ekind == RelationshipKind::DependsOn {
+            let from_proj_id = subtree_proj_ids.get(&from_nid).cloned().or_else(|| {
+                nid_to_idx.get(&from_nid).and_then(|&idx| {
+                    (graph.node(idx).kind() == NodeKind::Project)
+                        .then(|| graph.node(idx).id.clone())
+                })
+            });
+            let to_proj_id = subtree_proj_ids.get(&to_nid).cloned().or_else(|| {
+                nid_to_idx.get(&to_nid).and_then(|&idx| {
+                    (graph.node(idx).kind() == NodeKind::Project)
+                        .then(|| graph.node(idx).id.clone())
+                })
+            });
+            if let (Some(fid), Some(tid)) = (from_proj_id, to_proj_id) {
+                let edata = props_val
+                    .map(|v| deserialize_edge_data(ekind, v))
+                    .unwrap_or(EdgeData::None);
+                links.cross_proj_deps.push((fid, tid, edata));
+            }
         }
     }
 
@@ -749,6 +776,11 @@ fn attach_hydrated_structural_edges(
     if let Some(sem_idx) = graph.get_by_id(crate::ids::SEMANTIC_STRUCT_ID) {
         for &sc in &links.semantic_children {
             graph.add_edge(sem_idx, sc, RelationshipKind::Contains, EdgeData::None);
+        }
+    }
+    for (fid, tid, edata) in &links.cross_proj_deps {
+        if let (Some(from_idx), Some(to_idx)) = (graph.get_by_id(fid), graph.get_by_id(tid)) {
+            graph.add_edge(from_idx, to_idx, RelationshipKind::DependsOn, edata.clone());
         }
     }
 }
@@ -853,6 +885,10 @@ fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> Option<Node
         NodeKind::Container => deserialize_props::<ContainerProps>(val).map(NodeData::Container),
         NodeKind::Pipeline => deserialize_props::<PipelineProps>(val).map(NodeData::Pipeline),
         NodeKind::Document => deserialize_props::<DocumentProps>(val).map(NodeData::Document),
+        NodeKind::ContractDeclaration => {
+            deserialize_props::<ContractDeclarationProps>(val).map(NodeData::ContractDeclaration)
+        }
+        NodeKind::Telemetry => deserialize_props::<TelemetryProps>(val).map(NodeData::Telemetry),
         NodeKind::DbSchema => deserialize_props::<DbSchemaProps>(val).map(NodeData::DbSchema),
         NodeKind::Message => deserialize_props::<MessageProps>(val).map(NodeData::Message),
         NodeKind::Cache => deserialize_props::<CacheProps>(val).map(NodeData::Cache),

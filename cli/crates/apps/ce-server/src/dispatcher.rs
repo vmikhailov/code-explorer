@@ -374,12 +374,15 @@ impl CodeExplorerDispatcher {
             _ => target.to_owned(),
         };
         let include_tests = bool_arg(args, "includeTests", false);
+        let file = str_arg(args, "file");
+        let project = str_arg(args, "project");
+        let allow_all = bool_arg(args, "all", false);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
         let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
-        match svc.callers(&effective_target, include_tests, limit) {
+        match svc.callers_scoped(&effective_target, file, project, allow_all, include_tests, limit) {
             Ok(report) => format_analysis(&report, OutputFormat::Yaml),
             Err(e) => CallToolResult::error(e.to_string()),
         }
@@ -389,13 +392,16 @@ impl CodeExplorerDispatcher {
         let Some(symbol) = str_arg(args, "symbolName") else {
             return CallToolResult::error("Missing 'symbolName' argument.");
         };
+        let file = str_arg(args, "file");
+        let project = str_arg(args, "project");
+        let allow_all = bool_arg(args, "all", false);
         let max_depth = usize_arg(args, "maxDepth", 5, 1, 10);
         let limit = usize_arg(args, "limit", 100, 1, 500);
 
         let (_, store) = require_store!(self, args);
 
         let svc = AnalysisService::new(&store);
-        match svc.analyze_code_impact(symbol, max_depth, limit) {
+        match svc.analyze_code_impact_scoped(symbol, file, project, allow_all, max_depth, limit) {
             Ok(report) => format_analysis(&report, OutputFormat::Yaml),
             Err(e) => CallToolResult::error(e.to_string()),
         }

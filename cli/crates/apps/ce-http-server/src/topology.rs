@@ -5002,9 +5002,12 @@ fn refine_tiers_layers(graph: &mut TopoGraph) {
     }
     let mut calls_ext: HashSet<String> = HashSet::new();
     let mut uses_db: HashSet<String> = HashSet::new();
+    let mut calls_internal_service: HashSet<String> = HashSet::new();
+    let mut called_by_workload: HashSet<String> = HashSet::new();
     for e in &graph.edges {
         let s_low = e.source.to_ascii_lowercase();
         let t_low = e.target.to_ascii_lowercase();
+        let src_kind = node_kinds.get(&s_low).map(String::as_str).unwrap_or("");
         let tgt_kind = node_kinds.get(&t_low).map(String::as_str).unwrap_or("");
         if matches!(tgt_kind, "ExternalService" | "CloudService" | "Cloud")
             || e.kind == "USES_CLOUD"
@@ -5012,7 +5015,14 @@ fn refine_tiers_layers(graph: &mut TopoGraph) {
             calls_ext.insert(s_low.clone());
         }
         if tgt_kind == "Database" || e.kind == "USES_DB" || e.category == "database" {
-            uses_db.insert(s_low);
+            uses_db.insert(s_low.clone());
+        }
+        if s_low != t_low
+            && matches!(src_kind, "Service" | "App" | "Ingress" | "Worker" | "CliTool")
+            && tgt_kind == "Service"
+        {
+            calls_internal_service.insert(s_low);
+            called_by_workload.insert(t_low);
         }
     }
 
@@ -5028,7 +5038,19 @@ fn refine_tiers_layers(graph: &mut TopoGraph) {
         }
         let low = n.id.to_ascii_lowercase();
         let calls_external_only = calls_ext.contains(&low) && !uses_db.contains(&low);
-        let spec = classify_project_tiers_layer(n, calls_external_only);
+        let mut spec = classify_project_tiers_layer(n, calls_external_only);
+        // Pure graph-topological ingress promotion: an edge Service (0 inbound workload edges)
+        // that fronts downstream internal Services without owning a direct database acts as an
+        // entry gateway / BFF in the tiers layout.
+        if spec.id == LAYER_COMPONENTS.id
+            && n.kind == "Service"
+            && !calls_external_only
+            && !uses_db.contains(&low)
+            && !called_by_workload.contains(&low)
+            && calls_internal_service.contains(&low)
+        {
+            spec = &LAYER_INGRESS;
+        }
         set_tiers_layer_props(&mut n.props, spec, true);
     }
 }

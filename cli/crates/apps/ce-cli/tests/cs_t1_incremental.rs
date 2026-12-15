@@ -132,7 +132,7 @@ fn query_rows(store: &GraphStore, cypher: &str) -> Vec<Vec<serde_json::Value>> {
 }
 
 fn strip_line_suffix(id: &str) -> String {
-    if id.contains(":Member:")
+    if (id.starts_with("mb:") || id.contains(":Member:"))
         && let Some((head, tail)) = id.rsplit_once('@')
         && tail.chars().all(|c| c.is_ascii_digit())
     {

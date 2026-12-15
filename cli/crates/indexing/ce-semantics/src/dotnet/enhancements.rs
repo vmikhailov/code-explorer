@@ -698,7 +698,16 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
     // 3. Emit resolved ExternalService nodes for `AddHttpClient(..., BaseAddress = new("..."))`,
     //    `SendAsync(requestMessage)`, and `GetFromJsonAsync($"{uri}&...")` / field refs,
     //    and prune handled/false-positive calls from `out.semantics.calls` BEFORE ExtensionRegistry runs.
-    let mut resolved_hits: Vec<(String, String, String, Option<String>, String, u32)> = Vec::new();
+    struct ResolvedHttpHit {
+        enclosing_id: String,
+        host: String,
+        proto: String,
+        http_verb: &'static str,
+        path_opt: Option<String>,
+        url: String,
+        line: u32,
+    }
+    let mut resolved_hits: Vec<ResolvedHttpHit> = Vec::new();
     let mut suppress_call_lines: FxHashSet<u32> = FxHashSet::default();
     for c in &out.semantics.calls {
         let line = c.line;
@@ -717,14 +726,15 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
             for arg in &c.args {
                 if let Some(url) = extract_quoted_url(arg.raw) {
                     let (host, proto, path_opt) = split_url_host_proto_path(url);
-                    resolved_hits.push((
-                        c.enclosing_id.clone(),
+                    resolved_hits.push(ResolvedHttpHit {
+                        enclosing_id: c.enclosing_id.clone(),
                         host,
                         proto,
+                        http_verb: "REQUEST",
                         path_opt,
-                        url.to_owned(),
+                        url: url.to_owned(),
                         line,
-                    ));
+                    });
                 }
                 if arg.raw.contains("=>") {
                     suppress_call_lines.insert(line);
@@ -740,10 +750,16 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
                 | "PatchAsync"
                 | "GetFromJsonAsync"
                 | "PostAsJsonAsync"
+                | "PutAsJsonAsync"
+                | "PatchAsJsonAsync"
+                | "GetStringAsync"
+                | "GetStreamAsync"
+                | "GetByteArrayAsync"
         ) {
             let Some(arg0) = c.args.first() else {
                 continue;
             };
+            let http_verb = crate::semantics::infer_http_method(c.method);
             let raw0 = arg0.raw.trim();
             let recv_short = c.receiver.rsplit('.').next().unwrap_or(c.receiver).trim();
             if let Some(svc_name) = http_client_bindings.get(recv_short) {
@@ -770,14 +786,15 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
                     format!("http://{svc_name}/{route_raw}")
                 };
                 let (_, _, path_opt) = split_url_host_proto_path(&target_url);
-                resolved_hits.push((
-                    c.enclosing_id.clone(),
-                    svc_name.clone(),
-                    "http".to_owned(),
+                resolved_hits.push(ResolvedHttpHit {
+                    enclosing_id: c.enclosing_id.clone(),
+                    host: svc_name.clone(),
+                    proto: "http".to_owned(),
+                    http_verb,
                     path_opt,
-                    target_url,
+                    url: target_url,
                     line,
-                ));
+                });
                 suppress_call_lines.insert(line);
                 continue;
             }
@@ -787,14 +804,15 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
                 .or_else(|| string_vars.get(raw0))
             {
                 let (host, proto, path_opt) = split_url_host_proto_path(resolved_url);
-                resolved_hits.push((
-                    c.enclosing_id.clone(),
+                resolved_hits.push(ResolvedHttpHit {
+                    enclosing_id: c.enclosing_id.clone(),
                     host,
                     proto,
+                    http_verb,
                     path_opt,
-                    resolved_url.clone(),
+                    url: resolved_url.clone(),
                     line,
-                ));
+                });
                 suppress_call_lines.insert(line);
             } else if raw0.starts_with("$\"") || raw0.starts_with("$@\"") {
                 // e.g. `$"{uri}&api-version=2.0"` -> resolve `{uri}` from `string_vars`
@@ -805,14 +823,15 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
                     let var = raw0[open + 1..open + 1 + close].trim();
                     if let Some(resolved) = string_vars.get(var) {
                         let (host, proto, path_opt) = split_url_host_proto_path(resolved);
-                        resolved_hits.push((
-                            c.enclosing_id.clone(),
+                        resolved_hits.push(ResolvedHttpHit {
+                            enclosing_id: c.enclosing_id.clone(),
                             host,
                             proto,
+                            http_verb,
                             path_opt,
-                            resolved.clone(),
+                            url: resolved.clone(),
                             line,
-                        ));
+                        });
                     }
                 }
             }
@@ -823,16 +842,17 @@ fn apply_httpclient_resolution_and_cleanup<'a>(
             .calls
             .retain(|c| !suppress_call_lines.contains(&c.line));
     }
-    for (enclosing_id, host, proto, path_opt, url, line) in resolved_hits {
+    for hit in resolved_hits {
         emit_resolved_ext(
             out,
             ctx.file_path,
-            &enclosing_id,
-            &host,
-            &proto,
-            path_opt.as_deref(),
-            &url,
-            line,
+            &hit.enclosing_id,
+            &hit.host,
+            &hit.proto,
+            hit.http_verb,
+            hit.path_opt.as_deref(),
+            &hit.url,
+            hit.line,
         );
     }
 
@@ -856,6 +876,7 @@ fn emit_resolved_ext(
     enclosing_id: &str,
     host: &str,
     proto: &str,
+    http_verb: &str,
     path_opt: Option<&str>,
     target: &str,
     line: u32,
@@ -865,7 +886,7 @@ fn emit_resolved_ext(
         file_path,
         enclosing_id,
         host,
-        proto,
+        http_verb,
         target,
         line,
     );
@@ -1044,25 +1065,23 @@ fn apply_csharp_library_expansion_enhancements<'a>(
     }
     let proj_key = ctx.project_name.unwrap_or("default");
     for (type_id, broker, msg_ty, line) in msg_endpoints {
-        let route = format!("/{msg_ty}");
-        let ep_id = ids::endpoint_id(proj_key, "MSG", &route);
+        let ep_id = ids::entrypoint_id(proj_key, "message-consumer", &msg_ty);
         if !out.parsed.nodes.iter().any(|n| n.id == ep_id) {
             out.parsed.add_node(
-                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("MSG:{route}"))
+                ExtractedNode::new(&ep_id, NodeKind::EntryPoint, format!("{broker}:{msg_ty}"))
                     .with_path(ctx.file_path)
                     .with_file_path(ctx.file_path)
                     .with_language("csharp")
                     .with_line_range(line.max(1), line.max(1))
-                    .with_prop("http_method", json!("MSG"))
-                    .with_prop("protocol", json!("MSG"))
-                    .with_prop("route", json!(route))
+                    .with_prop("entrypoint_kind", json!("message-consumer"))
                     .with_prop("framework", json!(broker)),
             );
         }
         out.parsed
-            .add_edge(ExtractedEdge::new(&type_id, &ep_id, RelationshipKind::Exposes));
+            .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::HasEntrypoint));
+        out.parsed
+            .add_edge(ExtractedEdge::new(&ep_id, &type_id, RelationshipKind::ImplementedBy));
         emit_topic_edge(out, &type_id, broker, &msg_ty, false);
-        emit_topic_edge(out, &ep_id, broker, &msg_ty, false);
     }
     let mut type_id_by_name: FxHashMap<String, String> = FxHashMap::default();
     for bt in &out.semantics.base_types {
@@ -1287,6 +1306,8 @@ fn apply_csharp_library_expansion_enhancements<'a>(
     let mut new_datasets: Vec<(String, &'static str, String)> = Vec::new();
     let mut new_tables: Vec<(String, &'static str, String, u32)> = Vec::new();
 
+    let mut new_policies: Vec<(String, String, String, u32)> = Vec::new();
+    let mut new_telemetry: Vec<(String, String, String, u32)> = Vec::new();
     for c in &out.semantics.calls {
         let recv_low = c.receiver.to_ascii_lowercase();
         if has_wolverine
@@ -1418,23 +1439,29 @@ fn apply_csharp_library_expansion_enhancements<'a>(
             suppress_call_lines.insert(c.line);
         }
         if has_polly
-            && matches!(c.method, "WaitAndRetryAsync" | "WaitAndRetry" | "RetryAsync" | "Retry")
+            && matches!(
+                c.method,
+                "WaitAndRetryAsync"
+                    | "WaitAndRetry"
+                    | "RetryAsync"
+                    | "Retry"
+                    | "CircuitBreakerAsync"
+                    | "CircuitBreaker"
+            )
         {
-            let svc: &'static str = match c.method {
-                "WaitAndRetryAsync" => "polly:WaitAndRetryAsync",
-                "WaitAndRetry" => "polly:WaitAndRetry",
-                "RetryAsync" => "polly:RetryAsync",
-                _ => "polly:Retry",
-            };
-            new_ext_calls.push((c.enclosing_id.clone(), svc, "CALL", svc.to_owned(), c.line));
+            new_policies.push((
+                c.enclosing_id.clone(),
+                format!("polly:{}", c.method),
+                "resilience".to_owned(),
+                c.line,
+            ));
             suppress_call_lines.insert(c.line);
         }
         if has_otel && c.method == "StartActivity" {
-            new_ext_calls.push((
+            new_telemetry.push((
                 c.enclosing_id.clone(),
-                "otel:StartActivity",
-                "CALL",
                 "otel:StartActivity".to_owned(),
+                "span".to_owned(),
                 c.line,
             ));
             suppress_call_lines.insert(c.line);
@@ -1445,6 +1472,35 @@ fn apply_csharp_library_expansion_enhancements<'a>(
         out.semantics
             .calls
             .retain(|c| !suppress_call_lines.contains(&c.line));
+    }
+    for (owner, pol_name, pol_kind, line) in new_policies {
+        let pid = ids::symbol_id(ctx.file_path, NodeKind::Policy, &pol_name);
+        out.parsed.add_node(
+            ExtractedNode::new(&pid, NodeKind::Policy, &pol_name)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_line_range(line, line)
+                .with_prop("kind", pol_kind.as_str()),
+        );
+        out.parsed
+            .add_edge(ExtractedEdge::new(&owner, &pid, RelationshipKind::GuardedBy));
+    }
+    for (owner, op_name, tel_kind, line) in new_telemetry {
+        let tid = ids::symbol_id(ctx.file_path, NodeKind::Telemetry, &op_name);
+        out.parsed.add_node(
+            ExtractedNode::new(&tid, NodeKind::Telemetry, &op_name)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_line_range(line, line)
+                .with_prop("telemetry_kind", tel_kind.as_str())
+                .with_prop("framework", "opentelemetry")
+                .with_prop("operation", op_name.as_str()),
+        );
+        out.parsed.add_edge(ExtractedEdge::new(
+            &owner,
+            &tid,
+            RelationshipKind::EmitsTelemetry,
+        ));
     }
     for (owner, broker, topic, is_pub) in new_topics {
         emit_topic_edge(out, &owner, broker, &topic, is_pub);

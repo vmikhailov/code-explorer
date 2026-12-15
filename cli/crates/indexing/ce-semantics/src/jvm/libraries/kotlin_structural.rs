@@ -202,12 +202,12 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 },
                 // Declarative HTTP client class annotations
                 DecoratorRule {
-                    names: &["Client", "FeignClient", "HttpExchange"],
+                    names: &["Client", "FeignClient", "HttpExchange", "RegisterRestClient"],
                     is_type_level: true,
                     action: DecoratorAction::NamedExternalClient {
                         http_method: "HTTP",
-                        service_arg_names: &["name", "id"],
-                        url_arg_names: &["url", "value"],
+                        service_arg_names: &["name", "id", "configKey", "value"],
+                        url_arg_names: &["url", "baseUri", "value"],
                     },
                     require_import: false,
                 },

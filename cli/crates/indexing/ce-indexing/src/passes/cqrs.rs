@@ -467,9 +467,13 @@ impl GraphPass for CqrsPass {
         }
 
         // 5. Normalize `Topic` broker edges (`Publishes`/`Produces` -> `PublishesTo`,
-        //    `Consumes`/`Subscribes` -> `SubscribesTo`) so downstream `Triggers` and
-        //    `PublishedBy`/`SubscribedBy` derived passes light up uniformly.
+        // 5. Bridge messaging topic edges (`Publishes`/`Produces` -> `PublishesTo`,
+        //    `Consumes`/`Subscribes` -> `SubscribesTo`) and propagate `PublishesTo` across
+        //    1-2 hop thin publisher / transactional outbox wrappers so domain/API handlers that
+        //    instantiate an event and pass it to an outbox/event-service wrapper are linked to
+        //    the canonical `Topic` & `Message`.
         bridge_topic_edges(ctx.graph, &mut stats);
+        propagate_wrapper_publishes(ctx.graph, &ctx.scratch.type_hints, &mut stats);
 
         stats
     }
@@ -561,6 +565,277 @@ fn bridge_topic_edges(graph: &mut WorkGraph, stats: &mut PassStats) {
     }
     for (from, to, kind) in to_add {
         if graph.add_edge(from, to, kind, EdgeData::None).is_some() {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+/// Propagates `PUBLISHES_TO` across 1-2 hop thin publisher / transactional outbox wrappers.
+///
+/// When a non-test `Function` `F`:
+/// 1. Instantiates a known integration/domain event `Type` `E` (either already registered as a
+///    `Message` or implementing an event base type / matching an existing `Topic`), AND
+/// 2. Calls (within 1-2 `CALLS` hops, including through interface implementations) a wrapper
+///    method whose owning type or call chain publishes to a `Topic` / event bus,
+///
+/// we link `F -[:PUBLISHES_TO]-> Topic(E)` (reusing any existing `Topic` node for `E` so
+/// publishers and subscribers converge on the exact same `Topic`).
+fn propagate_wrapper_publishes(
+    graph: &mut WorkGraph,
+    type_hints: &FxHashMap<NodeIdx, crate::graph::scratch::TypeScratchHints>,
+    stats: &mut PassStats,
+) {
+    // 1. Index existing Topic nodes by lowercase name so we reuse subscriber topics verbatim.
+    let mut topic_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for tidx in graph.nodes_of_kind(NodeKind::Topic) {
+        topic_by_name
+            .entry(graph.node(tidx).name.to_ascii_lowercase())
+            .or_insert(tidx);
+    }
+
+    // 2. Index existing Message nodes by lowercase name and collect known event Type indices.
+    let mut message_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    let mut event_types: FxHashMap<NodeIdx, String> = FxHashMap::default();
+    for midx in graph.nodes_of_kind(NodeKind::Message) {
+        let mname = graph.node(midx).name.clone();
+        let low = mname.to_ascii_lowercase();
+        message_by_name.entry(low).or_insert(midx);
+        let is_event = matches!(
+            graph.data(midx),
+            NodeData::Message(mp) if mp.role == Some(CqrsMessageRole::Event)
+        ) || ce_semantics::typed_bridge::is_event_type_name(&mname);
+        if is_event {
+            for e in graph.out_edges(midx) {
+                if e.kind == RelationshipKind::ImplementedBy
+                    && graph.node(e.to).kind() == NodeKind::Type
+                {
+                    event_types.insert(e.to, mname.clone());
+                }
+            }
+        }
+    }
+    for tidx in graph.nodes_of_kind(NodeKind::Type) {
+        if event_types.contains_key(&tidx) || is_test_node(graph, tidx) {
+            continue;
+        }
+        let tname = &graph.node(tidx).name;
+        let has_event_base = type_hints.get(&tidx).is_some_and(|h| {
+            h.base_types
+                .iter()
+                .any(|b| ce_semantics::typed_bridge::is_event_base_type_name(clean_type_name(b)))
+        });
+        let matches_topic = topic_by_name.contains_key(&tname.to_ascii_lowercase());
+        if has_event_base || matches_topic {
+            event_types.insert(tidx, tname.clone());
+        }
+    }
+    if event_types.is_empty() {
+        return;
+    }
+
+    // 3. Identify publisher / outbox wrapper functions:
+    //    - Any function that directly has `PublishesTo` / `Publishes` / `Produces`
+    //    - Any method on a Type that contains a direct publisher method (covers outbox classes
+    //      like `AddAndSaveEventAsync` + `PublishEventsThroughEventBusAsync` on the same service)
+    //    - Any interface method implemented by a publisher Type (via `Implements`)
+    //    - Plus 1-hop callers of those wrapper functions whose name signals event publishing/saving
+    let mut publisher_types: FxHashSet<NodeIdx> = FxHashSet::default();
+    let mut publisher_fns: FxHashSet<NodeIdx> = FxHashSet::default();
+    for fidx in graph.nodes_of_kind(NodeKind::Function) {
+        if is_test_node(graph, fidx) {
+            continue;
+        }
+        let direct_pub = graph.out_edges(fidx).any(|e| {
+            matches!(
+                e.kind,
+                RelationshipKind::PublishesTo
+                    | RelationshipKind::Publishes
+                    | RelationshipKind::Produces
+            ) && matches!(
+                graph.node(e.to).kind(),
+                NodeKind::Topic | NodeKind::Message
+            )
+        });
+        if direct_pub {
+            publisher_fns.insert(fidx);
+            for e in graph.in_edges(fidx) {
+                if e.kind == RelationshipKind::HasMethod
+                    && graph.node(e.from).kind() == NodeKind::Type
+                {
+                    publisher_types.insert(e.from);
+                }
+            }
+        }
+    }
+    if publisher_fns.is_empty() {
+        return;
+    }
+
+    // Expand publisher_fns 1 step through interface methods (`impl_type -[:IMPLEMENTS]-> iface`
+    // where `iface` declares a same-named method) and 1 step to direct callers (e.g. an outbox
+    // service `PublishEventsThroughEventBusAsync` calling `IEventBus.PublishAsync`).
+    let mut iface_pub_fns: Vec<NodeIdx> = Vec::new();
+    for &pfn in &publisher_fns {
+        let pfn_name = graph.node(pfn).name.as_str();
+        for e_owner in graph.in_edges(pfn) {
+            if e_owner.kind == RelationshipKind::HasMethod
+                && graph.node(e_owner.from).kind() == NodeKind::Type
+            {
+                for e_impl in graph.out_edges(e_owner.from) {
+                    if e_impl.kind == RelationshipKind::Implements
+                        && graph.node(e_impl.to).kind() == NodeKind::Type
+                    {
+                        for e_im in graph.out_edges(e_impl.to) {
+                            if e_im.kind == RelationshipKind::HasMethod
+                                && graph.node(e_im.to).kind() == NodeKind::Function
+                                && graph.node(e_im.to).name.eq_ignore_ascii_case(pfn_name)
+                            {
+                                iface_pub_fns.push(e_im.to);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for f in iface_pub_fns {
+        publisher_fns.insert(f);
+    }
+
+    let mut wrapper_callers: Vec<NodeIdx> = Vec::new();
+    for &pfn in &publisher_fns {
+        for e_in in graph.in_edges(pfn) {
+            if e_in.kind == RelationshipKind::Calls
+                && graph.node(e_in.from).kind() == NodeKind::Function
+                && !is_test_node(graph, e_in.from)
+                && ce_semantics::typed_bridge::is_event_publisher_wrapper_method(
+                    &graph.node(e_in.from).name,
+                )
+            {
+                wrapper_callers.push(e_in.from);
+            }
+        }
+    }
+    for wfn in wrapper_callers {
+        publisher_fns.insert(wfn);
+        for e in graph.in_edges(wfn) {
+            if e.kind == RelationshipKind::HasMethod
+                && graph.node(e.from).kind() == NodeKind::Type
+            {
+                publisher_types.insert(e.from);
+            }
+        }
+    }
+
+    // Include interfaces implemented by publisher types (`impl_type -[:IMPLEMENTS]-> iface`).
+    let impl_types: Vec<NodeIdx> = publisher_types.iter().copied().collect();
+    for tidx in impl_types {
+        for e in graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::Implements
+                && graph.node(e.to).kind() == NodeKind::Type
+            {
+                publisher_types.insert(e.to);
+            }
+        }
+    }
+    for &tidx in &publisher_types {
+        for e in graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::HasMethod
+                && graph.node(e.to).kind() == NodeKind::Function
+                && ce_semantics::typed_bridge::is_event_publisher_wrapper_method(
+                    &graph.node(e.to).name,
+                )
+            {
+                publisher_fns.insert(e.to);
+            }
+        }
+    }
+
+    // 4. For each non-test function `F` that instantiates an event type `E` and calls a
+    //    `publisher_fn` within 1-2 `CALLS` hops, emit `F -[:PUBLISHES_TO]-> Topic(E)`.
+    let mut additions: Vec<(NodeIdx, String, Option<NodeIdx>)> = Vec::new();
+    for fidx in graph.nodes_of_kind(NodeKind::Function) {
+        if is_test_node(graph, fidx) || publisher_fns.contains(&fidx) {
+            continue;
+        }
+        let mut inst_events: Vec<(NodeIdx, String)> = Vec::new();
+        for e in graph.out_edges(fidx) {
+            if e.kind == RelationshipKind::Instantiates
+                && let Some(ev_name) = event_types.get(&e.to)
+            {
+                inst_events.push((e.to, ev_name.clone()));
+            }
+        }
+        if inst_events.is_empty() {
+            continue;
+        }
+
+        // Check 1-hop or 2-hop `CALLS` reachability into `publisher_fns`.
+        let mut reaches_pub = false;
+        'hop: for e1 in graph.out_edges(fidx) {
+            if e1.kind != RelationshipKind::Calls {
+                continue;
+            }
+            if publisher_fns.contains(&e1.to) {
+                reaches_pub = true;
+                break;
+            }
+            if graph.node(e1.to).kind() == NodeKind::Function {
+                for e2 in graph.out_edges(e1.to) {
+                    if e2.kind == RelationshipKind::Calls && publisher_fns.contains(&e2.to) {
+                        reaches_pub = true;
+                        break 'hop;
+                    }
+                }
+            }
+        }
+        if !reaches_pub {
+            continue;
+        }
+        for (_, ev_name) in inst_events {
+            let msg_idx = message_by_name.get(&ev_name.to_ascii_lowercase()).copied();
+            additions.push((fidx, ev_name, msg_idx));
+        }
+    }
+
+    let sem_struct = graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
+    for (fidx, ev_name, msg_idx) in additions {
+        let low = ev_name.to_ascii_lowercase();
+        let topic_idx = if let Some(&existing) = topic_by_name.get(&low) {
+            existing
+        } else {
+            let mut tnode = GraphNode::new(
+                ids::topic_id(&ev_name),
+                ev_name.clone(),
+                NodeData::Topic(ce_ontology::TopicProps::default()),
+            );
+            tnode.file_path = graph.node(fidx).file_path.clone();
+            let (tidx, inserted) = graph.add_node_or_get(tnode);
+            if inserted {
+                graph.set_owner(tidx, graph.owner_file(fidx), graph.owner_project(fidx), 0);
+                stats.nodes_added += 1;
+                if let Some(ss) = sem_struct
+                    && graph
+                        .add_edge(ss, tidx, RelationshipKind::Contains, EdgeData::None)
+                        .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+            topic_by_name.insert(low, tidx);
+            tidx
+        };
+        if graph
+            .add_edge(fidx, topic_idx, RelationshipKind::PublishesTo, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+        if let Some(midx) = msg_idx
+            && graph
+                .add_edge(fidx, midx, RelationshipKind::Publishes, EdgeData::None)
+                .is_some()
+        {
             stats.edges_added += 1;
         }
     }

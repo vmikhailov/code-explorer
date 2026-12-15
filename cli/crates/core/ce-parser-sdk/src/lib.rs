@@ -17,8 +17,7 @@ pub use registry::ParserRegistry;
 pub use traits::{
     ExtractionContext, ExtractionPolicy, FileParser, MAX_EMBED_DEPTH, ParseContext, ParserId,
     PlatformPlugin, ProjectParser, is_default_skipped_file, is_generic_test_dir,
-    is_test_file_path, is_universal_app_config_filename, line_span, strip_utf8_bom,
-    subslice_offset,
+    is_test_file_path, line_span, strip_utf8_bom, subslice_offset,
 };
 #[cfg(feature = "tree-sitter")]
 pub use ts_helpers::{

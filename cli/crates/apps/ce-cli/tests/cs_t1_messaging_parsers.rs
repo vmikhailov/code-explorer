@@ -143,10 +143,18 @@ public class SubmitOrderConsumer : IConsumer<SubmitOrder>
         "MATCH (e:Endpoint) RETURN e.name, e.protocol",
     );
     assert!(
-        endpoints
+        !endpoints.iter().any(|(_, p)| p.eq_ignore_ascii_case("MESSAGE")),
+        "Message consumers must not emit duplicate Endpoint(protocol=MESSAGE), got: {endpoints:?}"
+    );
+    let entrypoints = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN ep.name, coalesce(ep.kind, '')",
+    );
+    assert!(
+        entrypoints
             .iter()
-            .any(|(n, p)| p.eq_ignore_ascii_case("MESSAGE") && n.contains("SubmitOrder")),
-        "Expected MassTransit MESSAGE Endpoint for SubmitOrder, got: {endpoints:?}"
+            .any(|(n, k)| k == "message-consumer" && n.contains("SubmitOrder")),
+        "Expected MassTransit message-consumer EntryPoint for SubmitOrder, got: {entrypoints:?}"
     );
 
     let sub_targets = query_strings(
@@ -265,10 +273,18 @@ public class OrderDirectiveHandler : IMessageHandler<OrderDirectiveMessage>
 
     let endpoints = query_pairs(&store, "MATCH (e:Endpoint) RETURN e.name, e.protocol");
     assert!(
-        endpoints
+        !endpoints.iter().any(|(_, p)| p.eq_ignore_ascii_case("MESSAGE")),
+        "Message consumers must not emit duplicate Endpoint(protocol=MESSAGE), got: {endpoints:?}"
+    );
+    let entrypoints = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN ep.name, coalesce(ep.kind, '')",
+    );
+    assert!(
+        entrypoints
             .iter()
-            .any(|(n, p)| p.eq_ignore_ascii_case("MESSAGE") && n.contains("OrderDirectiveMessage")),
-        "Expected KafkaFlow MESSAGE Endpoint for OrderDirectiveMessage, got: {endpoints:?}"
+            .any(|(n, k)| k == "message-consumer" && n.contains("OrderDirectiveMessage")),
+        "Expected KafkaFlow message-consumer EntryPoint for OrderDirectiveMessage, got: {entrypoints:?}"
     );
 
     let sub_targets = query_strings(
@@ -718,10 +734,18 @@ public class OrderStartedIntegrationEventHandler : IIntegrationEventHandler<Orde
 
     let endpoints = query_pairs(&store, "MATCH (e:Endpoint) RETURN e.name, e.protocol");
     assert!(
-        endpoints
+        !endpoints.iter().any(|(_, p)| p.eq_ignore_ascii_case("MESSAGE")),
+        "Message consumers must not emit duplicate Endpoint(protocol=MESSAGE), got: {endpoints:?}"
+    );
+    let entrypoints = query_pairs(
+        &store,
+        "MATCH (ep:EntryPoint) RETURN ep.name, coalesce(ep.kind, '')",
+    );
+    assert!(
+        entrypoints
             .iter()
-            .any(|(n, p)| p.eq_ignore_ascii_case("MESSAGE") && n.contains("OrderStartedIntegrationEvent")),
-        "Expected EventBus MESSAGE Endpoint for OrderStartedIntegrationEvent, got: {endpoints:?}"
+            .any(|(n, k)| k == "message-consumer" && n.contains("OrderStartedIntegrationEvent")),
+        "Expected EventBus message-consumer EntryPoint for OrderStartedIntegrationEvent, got: {entrypoints:?}"
     );
 
     let sub_targets = query_strings(

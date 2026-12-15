@@ -340,6 +340,8 @@ pub enum NodeData {
     Pipeline(PipelineProps),
     Document(DocumentProps),
     Counter(CounterProps),
+    ContractDeclaration(ContractDeclarationProps),
+    Telemetry(TelemetryProps),
 
     // --- Layer 5: Global / Logical / Operational ---
     DbSchema(DbSchemaProps),
@@ -398,6 +400,8 @@ impl NodeData {
             Self::Pipeline(_) => NodeKind::Pipeline,
             Self::Document(_) => NodeKind::Document,
             Self::Counter(_) => NodeKind::Counter,
+            Self::ContractDeclaration(_) => NodeKind::ContractDeclaration,
+            Self::Telemetry(_) => NodeKind::Telemetry,
             Self::DbSchema(_) => NodeKind::DbSchema,
             Self::Message(_) => NodeKind::Message,
             Self::Cache(_) => NodeKind::Cache,
@@ -461,6 +465,8 @@ impl Serialize for FlatNodeProperties<'_> {
             NodeData::Pipeline(p) => p.serialize(serializer),
             NodeData::Document(p) => p.serialize(serializer),
             NodeData::Counter(p) => p.serialize(serializer),
+            NodeData::ContractDeclaration(p) => p.serialize(serializer),
+            NodeData::Telemetry(p) => p.serialize(serializer),
             NodeData::DbSchema(p) => p.serialize(serializer),
             NodeData::Message(p) => p.serialize(serializer),
             NodeData::Cache(p) => p.serialize(serializer),
@@ -499,6 +505,8 @@ pub struct FileProps {
     pub loc: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_test: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_generated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1083,6 +1091,56 @@ pub struct PolicyProps {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
+}
+
+/// Declarative API/RPC/schema contract operation declared in `.proto`, OpenAPI, GraphQL, or Avro files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractDeclarationProps {
+    pub protocol: EndpointProtocol,
+    #[serde(with = "verb_serde")]
+    pub http_method: EndpointVerb,
+    pub route: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_type: Option<String>,
+    pub line: u32,
+}
+
+impl Default for ContractDeclarationProps {
+    fn default() -> Self {
+        Self {
+            protocol: EndpointProtocol::Rest,
+            http_method: EndpointVerb::Get,
+            route: "/".to_owned(),
+            spec_format: None,
+            operation_id: None,
+            service_name: None,
+            project_name: None,
+            request_type: None,
+            response_type: None,
+            line: 1,
+        }
+    }
+}
+
+/// In-process telemetry/observability signal (OpenTelemetry span, metric, or trace activity).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TelemetryProps {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framework: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

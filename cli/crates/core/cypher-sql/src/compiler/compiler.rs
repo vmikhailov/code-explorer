@@ -2831,12 +2831,27 @@ impl<'a> Compiler<'a> {
             lower.as_str(),
             "id" | "kind" | "properties" | "from_id" | "to_id" | "rowid"
         ) || lower == self.schema.node_id_col.to_ascii_lowercase()
+            || self
+                .schema
+                .node_external_id_col
+                .as_deref()
+                .is_some_and(|c| lower == c.to_ascii_lowercase())
             || lower == self.schema.node_kind_col.to_ascii_lowercase()
             || lower == self.schema.node_props_col.to_ascii_lowercase()
             || lower == self.schema.edge_from_col.to_ascii_lowercase()
             || lower == self.schema.edge_to_col.to_ascii_lowercase()
             || lower == self.schema.edge_kind_col.to_ascii_lowercase()
             || lower == self.schema.edge_props_col.to_ascii_lowercase()
+            || self
+                .schema
+                .node_promoted_props
+                .values()
+                .any(|c| lower == c.to_ascii_lowercase())
+            || self
+                .schema
+                .edge_promoted_props
+                .values()
+                .any(|c| lower == c.to_ascii_lowercase())
     }
 
     fn populate_return_group_by(
