@@ -1,6 +1,7 @@
 //! Pure UAST parser for CI/CD pipelines:
 //! GitHub Actions (`.github/workflows/*.yml/yaml`), GitLab CI (`.gitlab-ci.yml`),
-//! Azure Pipelines (`azure-pipelines.yml/yaml`), and CircleCI (`.circleci/config.yml`).
+//! Azure Pipelines (`azure-pipelines.yml/yaml`), CircleCI (`.circleci/config.yml`),
+//! and Google Cloud Build (`cloudbuild*.yml/yaml`).
 
 use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId};
 use ce_uast::{
@@ -35,6 +36,8 @@ impl FileParser for CiPipelineParser {
             ".gitlab-ci.yaml",
             "azure-pipelines.yml",
             "azure-pipelines.yaml",
+            "cloudbuild.yml",
+            "cloudbuild.yaml",
         ]
     }
 
@@ -52,8 +55,18 @@ fn is_ci_path(rel_path: &str) -> bool {
     let fname = lower.rsplit('/').next().unwrap_or(&lower);
     if matches!(
         fname,
-        ".gitlab-ci.yml" | ".gitlab-ci.yaml" | "azure-pipelines.yml" | "azure-pipelines.yaml"
+        ".gitlab-ci.yml"
+            | ".gitlab-ci.yaml"
+            | "azure-pipelines.yml"
+            | "azure-pipelines.yaml"
+            | "cloudbuild.yml"
+            | "cloudbuild.yaml"
     ) {
+        return true;
+    }
+    if fname.starts_with("cloudbuild")
+        && (fname.ends_with(".yml") || fname.ends_with(".yaml"))
+    {
         return true;
     }
     if (lower.contains(".github/workflows/") || lower.starts_with("workflows/"))
@@ -211,6 +224,79 @@ fn build_ci_uast(source: &str) -> (UastArena, NodeId) {
                 }
                 job_nodes.push(fid);
             }
+        } else if let Some(steps) = doc.get("steps").and_then(Value::as_sequence) {
+            // Google Cloud Build (`cloudbuild*.yaml`): top-level `steps:` sequence with
+            // `id`, `name` (builder image), and `waitFor` (explicit DAG or sequential default).
+            let mut prev_step_id: Option<String> = None;
+            let mut search_offset: usize = 0;
+            for step in steps {
+                let builder = step.get("name").and_then(Value::as_str).unwrap_or("");
+                let raw_id = step.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let fallback_leaf = builder
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(builder)
+                    .split(':')
+                    .next()
+                    .unwrap_or("");
+                let step_label = raw_id.unwrap_or(fallback_leaf);
+                if step_label.is_empty() {
+                    continue;
+                }
+                let (j_slice, j_span) = li.find_slice(source, step_label, search_offset);
+                search_offset = (j_span.end_byte as usize).min(source.len());
+                let mut anns = vec![make_tag_ann(
+                    &mut arena,
+                    j_span,
+                    "ci:job",
+                    &["cloud_build_step", builder],
+                )];
+                if !builder.is_empty() {
+                    let (b_slice, b_span) = li.find_slice(source, builder, j_span.start_byte as usize);
+                    anns.push(make_tag_ann(&mut arena, b_span, "ci:uses", &[builder]));
+                    doc_children.push(arena.alloc(
+                        b_span,
+                        NodePayload::ImportDeclaration {
+                            source: b_slice,
+                            alias: SourceSlice::EMPTY,
+                            modifiers: SyntaxModifiers::NONE,
+                            is_reexport: false,
+                            is_wildcard: false,
+                            specifiers: NodeRange::EMPTY,
+                        },
+                    ));
+                }
+                if let Some(wait_for) = step.get("waitFor").and_then(Value::as_sequence) {
+                    for dep in wait_for {
+                        if let Some(dep_id) = dep.as_str()
+                            && !dep_id.is_empty()
+                            && dep_id != "-"
+                        {
+                            let (_, n_span) = li.find_slice(source, dep_id, j_span.start_byte as usize);
+                            anns.push(make_tag_ann(&mut arena, n_span, "ci:needs", &[dep_id]));
+                        }
+                    }
+                } else if let Some(ref prev) = prev_step_id {
+                    anns.push(make_tag_ann(&mut arena, j_span, "ci:needs", &[prev]));
+                }
+                let annotations = arena.push_children(&anns);
+                let fid = arena.alloc(
+                    j_span,
+                    NodePayload::FunctionDeclaration {
+                        kind: FunctionSyntaxKind::Function,
+                        name: j_slice,
+                        receiver_type: SourceSlice::EMPTY,
+                        modifiers: SyntaxModifiers::PUBLIC,
+                        annotations,
+                        parameters: NodeRange::EMPTY,
+                        return_type: None,
+                        body: None,
+                    },
+                );
+                arena.set_parents(annotations, fid);
+                job_nodes.push(fid);
+                prev_step_id = Some(step_label.to_owned());
+            }
         } else if let Some(map) = doc.as_mapping() {
             for (k, v) in map {
                 let Some(job_id) = k.as_str() else {
@@ -269,4 +355,54 @@ fn build_ci_uast(source: &str) -> (UastArena, NodeId) {
     arena.set_parents(range, root);
     arena.root = Some(root);
     (arena, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloudbuild_yaml_matches_and_emits_steps_and_wait_for_deps() {
+        assert!(is_ci_path("cloudbuild.yaml"));
+        assert!(is_ci_path("infra/cloudbuild-prod.yml"));
+
+        let yaml = r#"
+steps:
+  - id: test
+    name: gcr.io/cloud-builders/npm
+    args: ['test']
+    waitFor: ['-']
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args: ['build', '-t', 'gcr.io/proj/app', '.']
+    waitFor: ['test']
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    args: ['gcloud', 'run', 'deploy']
+"#;
+        let (arena, root) = build_ci_uast(yaml);
+        let mut jobs = Vec::new();
+        let mut needs = Vec::new();
+        arena.walk_preorder_pruning(root, |id| {
+            let Some(node) = arena.get(id) else {
+                return false;
+            };
+            if let NodePayload::FunctionDeclaration { name, .. } = &node.payload {
+                jobs.push(arena.slice_trimmed(*name, yaml).to_owned());
+            } else if let NodePayload::Annotation {
+                name, arguments, ..
+            } = &node.payload
+                && arena.slice_trimmed(*name, yaml) == "ci:needs"
+                && let Some(&arg) = arena.children_of(*arguments).first()
+                && let Some(an) = arena.get(arg)
+                && let NodePayload::LiteralExpression { value, .. } = &an.payload
+            {
+                needs.push(arena.slice_trimmed(*value, yaml).to_owned());
+            }
+            true
+        });
+
+        assert_eq!(jobs, vec!["test", "build", "deploy"]);
+        assert_eq!(needs, vec!["test", "build"]);
+    }
 }

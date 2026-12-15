@@ -4,7 +4,7 @@
 
 **✓ Live Architecture Map in VS Code** • **✓ Surgical MCP Context (7.5× Faster, 40× Fewer Tokens)** • **✓ CI Architecture Gates** • **✓ 100% Local SQLite Graph**
 
-CodeExplorer indexes polyglot repositories, microservices, and monorepos into a single local SQLite graph database (`.codeexplorer/graph.db`) powered by an **OpenCypher query compiler**, **Semantic Invariant Gates (SIG)** with ratchet baselines, a **17-tool Model Context Protocol (MCP) server**, and an **interactive VS Code architecture cockpit**.
+CodeExplorer indexes polyglot repositories, microservices, and monorepos into a single local SQLite graph database (`.ce/graph.db`) powered by a **Cypher-to-SQL query compiler**, **Semantic Invariant Gates (SIG)** with ratchet baselines, an **18-tool Model Context Protocol (MCP) server**, and an **interactive VS Code architecture cockpit**.
 
 It runs **100% locally** via a bundled native engine (`ce`) with zero cloud dependencies, zero containers, and zero telemetry.
 
@@ -21,7 +21,7 @@ It runs **100% locally** via a bundled native engine (`ce`) with zero cloud depe
 
 As codebases grow past ~150k LOC, AI coding agents hit a context saturation wall: they run dozens of blind `grep` searches, burn millions of tokens, hallucinate boundaries, and cut architectural corners in 1,000-line PRs.
 
-CodeExplorer replaces blind text search with a **deterministic 38-entity, 56-relationship architectural knowledge graph** across **54 languages and infrastructure formats**, paired with **executable architectural gates**.
+CodeExplorer replaces blind text search with a **deterministic architectural knowledge graph** across **59 file parsers and 29 project manifest formats**, paired with **executable architectural gates**.
 
 ### Enterprise Benchmark (324 Microservices, ~14,000 Files)
 
@@ -46,7 +46,7 @@ When you run **`CodeExplorer: Initialize & Scan Workspace`**, the extension auto
 | `inspect_data_lineage` | Traces every service, ORM entity (EF Core, Dapper, Prisma, JPA, SQLAlchemy), and raw SQL query reading or writing a database table. |
 | `get_call_chain` | End-to-end call graph across methods, controllers, gRPC handlers, and background consumers. |
 | `get_project_dependencies` | Inbound and outbound project references, Cargo/npm/NuGet/Maven/Go/PyPI packages, and layer dependencies. |
-| `execute_custom_read_cypher` | Executes read-only **Cypher** queries (`MATCH (s:Service)-[:WRITES_TO]->(t:Table) RETURN s.name, t.name`) or saved `.codeexplorer/queries/` templates directly over SQLite. |
+| `execute_custom_read_cypher` | Executes read-only **Cypher** queries (`MATCH (s:Service)-[:WRITES_TO]->(t:Table) RETURN s.name, t.name`) or saved `.ce/queries/` templates directly over SQLite. |
 
 ---
 
@@ -85,18 +85,16 @@ query: |
 
 ## 3. Interactive Architecture Cockpit in VS Code
 
-* **Multiple Topology Projections**:
-  * **Domain Microservice Map**: 2D interactive graph with Concentric Orbits, Swimlanes, Domain Islands, Hive Plot, Grid, and Dependency Matrix layouts.
-  * **Architecture Tiers**: Automatic Clean/Hexagonal layering into Presentation, Application, Domain, and Infrastructure tiers.
+* **Multiple Topology & Infrastructure Projections**:
+  * **Architecture Map**: 2D interactive graph with Concentric Orbits, Swimlanes, Dependency Matrix, and **Mermaid** (Dagre / ELK Layered / ELK Force) layouts.
   * **Project Flow & C1 Context**: Focused upstream/downstream dependency columns for any selected service or library, surfacing HTTP/gRPC endpoints, databases, external APIs, and message topics.
-  * **Bounded Context Map**: Visualizes domain boundaries, capabilities, and domain entities.
-* **Unified Right-Hand Dock Panel**:
-  * **Info**: Inspects inbound/outbound calls, SQL table lineage, message topics, and exact file/line references.
-  * **Orbits**: Drag-and-drop concentric ring ordering and tier visibility toggles.
-  * **Hidden**: Searchable list of filtered nodes with one-click restore.
-  * **Gates**: Live evaluation of Semantic Invariant Gates, new vs. baselined violation diffs, one-click ratchet baseline updates, and click-to-source navigation.
-* **Transitive Broker Contraction**: When intermediate Kafka/RabbitMQ/SQS broker nodes are hidden, CodeExplorer synthesizes dashed producer-to-consumer edges so async event flows stay visible.
-* **OpenCypher Query Bar**: Filter and highlight live subgraphs using OpenCypher queries directly from the cockpit toolbar.
+  * **Deployment & Infrastructure Map**: Nested cloud zones for AWS, Google Cloud (GCP), Azure, Cloudflare, Kubernetes/Helm, and Docker Compose organized into Edge & Ingress, Workloads & Compute, Data & Messaging, and Storage & Secrets layers with click-to-trace highlighting.
+  * **CI/CD Pipeline Map**: Execution DAGs across GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, and Google Cloud Build (`cloudbuild.yaml`).
+  * **Ontology Explorer**: Live interactive browser of your workspace's active node kinds, relationship types, and counts.
+* **Contextual Inspector Sidebar**:
+  * Automatically adapts to the active view (**Architecture**, **CI/CD & Deployment Flow**, or **Ontology**) to inspect inbound/outbound calls, SQL table lineage, message topics, cloud descriptors, and direct source jumps — plus **Orbits**, **Hidden**, and **Gates** panels.
+* **Transitive Broker Contraction**: When intermediate Kafka/RabbitMQ/SQS/Pub/Sub broker nodes are hidden, CodeExplorer synthesizes dashed producer-to-consumer edges so async event flows stay visible.
+* **Cypher Query Bar**: Filter and highlight live subgraphs using Cypher queries directly from the cockpit toolbar.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/docs/project_flow.png" alt="Project Flow, Service Cards & C1 Context" width="100%" />
@@ -111,26 +109,26 @@ query: |
 
 1. Open any workspace folder in VS Code, Cursor, Windsurf, or VSCodium.
 2. Open the **CodeExplorer** view from the Activity Bar or click **`Code Graph`** in the status bar.
-3. Click **`Initialize & Scan Workspace`** — CodeExplorer bundles the native `ce` binary for Windows (`x64`/`arm64`), macOS (`arm64`/`x64`), and Linux (`x64`/`arm64`), builds `.codeexplorer/graph.db`, and configures MCP for your AI agents.
+3. Click **`Initialize & Scan Workspace`** — CodeExplorer bundles the native `ce` binary for Windows (`x64`/`arm64`), macOS (`arm64`/`x64`), and Linux (`x64`/`arm64`), builds `.ce/graph.db`, and configures MCP for your AI agents.
 4. Explore interactive diagrams under **Architecture Diagrams** or enforce architectural rules under **Semantic Invariant Gates**.
 
 ---
 
 ## Polyglot Language & Framework Coverage
 
-* **C# / .NET** (`.cs`, `.csproj`, `.sln`, `.slnx`): Tree-sitter CST & UAST, ASP.NET Core, Minimal APIs, gRPC, EF Core, Dapper, MassTransit, MediatR, Azure Functions
-* **TypeScript / JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`): NestJS, Express, Next.js, React, Vue, Angular, Svelte, Prisma, TypeORM, Drizzle, AWS/Azure SDKs
-* **Java** (`.java`, `pom.xml`, `build.gradle`): Spring Boot, Spring Cloud, Feign, Kafka, RabbitMQ, Hibernate/JPA, JDBC
-* **Kotlin & Android** (`.kt`, `.kts`, `AndroidManifest.xml`): Spring Boot, Ktor, Android Components & Intents, Retrofit, Room, gRPC, Hilt/Koin, Jetpack Compose
-* **Python** (`.py`, `pyproject.toml`, `requirements.txt`): FastAPI, Flask, Django, SQLAlchemy, Celery, `requests`, `httpx`, `aiohttp`
-* **Go** (`.go`, `go.mod`): Gin, Fiber, Echo, Chi, `net/http`, gRPC, `database/sql`, `pgx`, GORM
-* **Rust** (`.rs`, `Cargo.toml`): Axum, Actix Web, Tonic gRPC, Reqwest, SQLx, SeaORM, Diesel, Tokio
-* **PHP** (`.php`, `.phtml`, `.inc`, `composer.json`): Symfony, Zend Framework 1, Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig
+* **C# / .NET** (`.cs`, `.csproj`, `.sln`, `.slnx`): Tree-sitter CST & UAST, ASP.NET Core, Minimal APIs, gRPC, EF Core, Dapper, MassTransit, MediatR, Azure/AWS/GCP SDKs
+* **TypeScript / JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `package.json`, `wrangler.*`): NestJS, Express, Next.js, React, Vue, Angular, Svelte, Prisma, TypeORM, Drizzle, Cloudflare/GCP/AWS/Azure SDKs
+* **Java** (`.java`, `pom.xml`, `build.gradle`): Spring Boot, Spring Cloud, Feign, Kafka, RabbitMQ, Hibernate/JPA, JDBC, GCP/AWS/Azure SDKs
+* **Kotlin & Android** (`.kt`, `.kts`, `AndroidManifest.xml`): Spring Boot, Ktor, Android Components & Intents, Retrofit, Room, gRPC, Hilt/Koin, Jetpack Compose, GCP SDKs
+* **Python** (`.py`, `pyproject.toml`, `requirements.txt`): FastAPI, Flask, Django, SQLAlchemy, Celery, `requests`, `httpx`, `aiohttp`, GCP/AWS/Azure & Vertex AI SDKs
+* **Go** (`.go`, `go.mod`): Gin, Fiber, Echo, Chi, `net/http`, gRPC, `database/sql`, `pgx`, GORM, GCP/AWS/Azure/Cloudflare SDKs
+* **Rust** (`.rs`, `Cargo.toml`): Axum, Actix Web, Tonic gRPC, Reqwest, SQLx, SeaORM, Diesel, Tokio, GCP/AWS/Azure SDKs
+* **PHP** (`.php`, `.phtml`, `.inc`, `composer.json`): Symfony, Laravel, Zend Framework 1, Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, Google Cloud PHP SDK
 * **Perl** (`.pl`, `.pm`, `.t`, `cpanfile`): Packages, cron/CLI entrypoints, `DBI` SQL lineage, `Switch`, `LWP::UserAgent`, `Mail::Sendmail`
-* **Terraform / HCL** (`.tf`, `.tfvars`, `terragrunt.hcl`): Resources, modules, variables, data sources, outputs, Terragrunt links
+* **Terraform / HCL** (`.tf`, `.tofu`, `.tfvars`, `terragrunt.hcl`): Full AWS, Google Cloud (Cloud SQL, AlloyDB, Spanner, BigQuery, Pub/Sub, Cloud Tasks, Eventarc, Cloud Run, GKE, LB/Armor, IAM, KMS, Secret Manager, Vertex AI), Azure, Cloudflare & Kubernetes/Helm catalog
 * **SQL & Data Lineage** (`.sql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle, ClickHouse, BigQuery
-* **ColdFusion / CFML** (`.cfc`, `.cfm`): Components, `cfquery` SQL lineage, `cfhttp`, wirebox DI
-* **+ 42 Additional Languages & Infrastructure Formats** ([full 54-parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++, COBOL, ABAP, Ruby, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro SFCs, Protobuf/gRPC, GraphQL, Thrift, OpenAPI/AsyncAPI, Prisma, Bicep, CloudFormation/SAM, Kubernetes/Helm, Ansible, Docker/Compose, GitHub/GitLab/Azure CI, Nix, CMake, Make, Bazel/Starlark, OPA Rego, Bash/PowerShell, Android XML, Markdown
+* **ColdFusion / CFML** (`.cfc`, `.cfm`, `box.json`): Components, `cfquery` SQL lineage, `cfhttp`, wirebox DI
+* **+ 47 Additional File & Manifest Parsers** ([full 59-file / 29-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++, COBOL, ABAP, Ruby, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro SFCs, Protobuf/gRPC, GraphQL, Thrift, OpenAPI/AsyncAPI, Prisma, Bicep, CloudFormation/SAM, Kubernetes/Helm, Ansible, Docker/Compose, GitHub/GitLab/Azure/CircleCI/Google Cloud Build CI, Nix, CMake, Make, Bazel/Starlark, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, JSON, TOML, YAML, XML, dbt
 
 ---
 
@@ -147,7 +145,7 @@ query: |
 ## Links & Documentation
 
 * **Website & Interactive Playground**: [https://code-explorer.app](https://code-explorer.app)
-* **Supported Languages & Formats (54 Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
+* **Supported Languages & Formats (59 File / 29 Project Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
 * **GitHub Repository & Benchmarks**: [https://github.com/vmikhailov/code-explorer](https://github.com/vmikhailov/code-explorer)
 * **Homebrew Tap (macOS & Linux)**: [`vmikhailov/tap/ce`](https://github.com/vmikhailov/homebrew-tap)
 * **License**: MIT

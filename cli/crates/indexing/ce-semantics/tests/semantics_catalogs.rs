@@ -873,3 +873,152 @@ fn callback_route_groups_compose_nested_prefixes_in_fluent_chains() {
         pf.nodes
     );
 }
+
+#[test]
+fn gcp_sdk_rules_detect_secrets_tasks_kms_and_vertex_across_languages() {
+    // TypeScript: Secret Manager + KMS + Vertex AI
+    let ts_sem = FileSemantics {
+        calls: vec![
+            CallSite {
+                receiver: "secretClient",
+                method: "accessSecretVersion",
+                full_callee: "secretClient.accessSecretVersion",
+                args: vec![str_arg("projects/p/secrets/db-pass/versions/latest")],
+                line: 5,
+                col: 5,
+                enclosing_id: "fn:load".to_owned(),
+            },
+            CallSite {
+                receiver: "kmsClient",
+                method: "encrypt",
+                full_callee: "kmsClient.encrypt",
+                args: vec![str_arg("projects/p/locations/global/keyRings/r/cryptoKeys/k")],
+                line: 6,
+                col: 5,
+                enclosing_id: "fn:load".to_owned(),
+            },
+            CallSite {
+                receiver: "vertexModel",
+                method: "generateContent",
+                full_callee: "vertexModel.generateContent",
+                args: vec![str_arg("hello")],
+                line: 7,
+                col: 5,
+                enclosing_id: "fn:load".to_owned(),
+            },
+        ],
+        ..Default::default()
+    };
+    let ts_pf = run_registry(
+        ts_extension_registry(),
+        "src/gcp.ts",
+        "typescript",
+        &["@google-cloud/secret-manager", "@google-cloud/kms", "@google-cloud/vertexai"],
+        &[],
+        false,
+        ts_sem,
+    );
+    assert!(
+        ts_pf.nodes.iter().any(|n| n.name.contains("gcp_secret_manager")),
+        "expected TS Secret Manager datastore node; got {:?}",
+        ts_pf.nodes
+    );
+    assert!(
+        ts_pf.nodes.iter().any(|n| {
+            n.name.contains("gcp:kms")
+                || n.properties
+                    .iter()
+                    .any(|(k, v)| k == "service" && v.as_str() == Some("gcp:kms"))
+        }),
+        "expected TS KMS outbound call; got {:?}",
+        ts_pf.nodes
+    );
+
+    // Python: Secret Manager + Cloud Tasks + Spanner
+    let py_sem = FileSemantics {
+        calls: vec![
+            CallSite {
+                receiver: "sm",
+                method: "access_secret_version",
+                full_callee: "sm.access_secret_version",
+                args: vec![str_arg("projects/p/secrets/s/versions/latest")],
+                line: 4,
+                col: 5,
+                enclosing_id: "fn:fetch".to_owned(),
+            },
+            CallSite {
+                receiver: "tasks_client",
+                method: "create_task",
+                full_callee: "tasks_client.create_task",
+                args: vec![str_arg("billing-queue")],
+                line: 5,
+                col: 5,
+                enclosing_id: "fn:fetch".to_owned(),
+            },
+        ],
+        ..Default::default()
+    };
+    let py_pf = run_registry(
+        python_extension_registry(),
+        "app/gcp.py",
+        "python",
+        &["google.cloud.secretmanager", "google.cloud.tasks_v2"],
+        &[],
+        false,
+        py_sem,
+    );
+    assert!(
+        py_pf.nodes.iter().any(|n| n.name.contains("gcp:secret-manager")),
+        "expected Python Secret Manager node; got {:?}",
+        py_pf.nodes
+    );
+    assert!(
+        py_pf.nodes.iter().any(|n| n.kind == NodeKind::Topic),
+        "expected Python Cloud Tasks topic node; got {:?}",
+        py_pf.nodes
+    );
+
+    // PHP: Google Cloud Storage + Pub/Sub
+    let php_sem = FileSemantics {
+        calls: vec![
+            CallSite {
+                receiver: "storage",
+                method: "bucket",
+                full_callee: "storage->bucket",
+                args: vec![str_arg("assets")],
+                line: 8,
+                col: 5,
+                enclosing_id: "fn:upload".to_owned(),
+            },
+            CallSite {
+                receiver: "pubsub",
+                method: "publish",
+                full_callee: "pubsub->publish",
+                args: vec![str_arg("orders-topic")],
+                line: 9,
+                col: 5,
+                enclosing_id: "fn:upload".to_owned(),
+            },
+        ],
+        ..Default::default()
+    };
+    let php_pf = run_registry(
+        php_extension_registry(),
+        "src/GcpService.php",
+        "php",
+        &["Google\\Cloud\\Storage\\StorageClient", "Google\\Cloud\\PubSub\\PubSubClient"],
+        &[],
+        false,
+        php_sem,
+    );
+    assert!(
+        php_pf.nodes.iter().any(|n| n.name.contains("gcp:storage")),
+        "expected PHP GCS node; got {:?}",
+        php_pf.nodes
+    );
+    assert!(
+        php_pf.nodes.iter().any(|n| n.kind == NodeKind::Topic),
+        "expected PHP Pub/Sub topic node; got {:?}",
+        php_pf.nodes
+    );
+}

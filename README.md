@@ -172,7 +172,7 @@ When legacy violations are removed, re-running `ce gate ratchet --update` tighte
   <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/selected_services.png" alt="Focused Sub-Graph and Inspector in VS Code" width="100%" />
 </p>
 
-The VS Code webview renders concentric service orbits, architectural tiers, upstream/downstream project flows, dependency matrices, and bounded context maps. Intermediate pass-through services or message brokers (Kafka, RabbitMQ, SQS) can be collapsed while keeping dashed producer-to-consumer links intact. Clicking any node opens its inbound/outbound calls, SQL tables, and topics with direct jumps to source lines, and the sidebar gate runner separates `[NEW]` violations from `[TOL]` baselined items.
+The VS Code webview renders concentric service orbits, architectural tiers, upstream/downstream **Project Flow** graphs, **Cloud Deployment & Infrastructure Maps** (nested AWS, Google Cloud, Azure, Cloudflare, Kubernetes, and Docker Compose zones), **CI/CD Pipeline Maps** (GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, Google Cloud Build), **Mermaid** diagrams (with Dagre and ELK layouts), dependency matrices, and an interactive **Ontology Explorer**. Intermediate pass-through services or message brokers (Kafka, RabbitMQ, SQS, Pub/Sub) can be collapsed while keeping dashed producer-to-consumer links intact. A shared **Contextual Inspector** sidebar adapts automatically to the active view (Architecture, CI/CD & Deployment flows, or Ontology) with direct jumps to source lines, and the gate runner separates `[NEW]` violations from `[TOL]` baselined items.
 
 ---
 
@@ -192,23 +192,24 @@ Every entity in `.ce/graph.db` belongs to a 5-layer schema (interactive referenc
   </a>
 </p>
 
-Pre-resolved `u16` Tree-sitter CST grammars, SQL/HCL/YAML parsers, and framework analyzers extract architectural semantics across **54 registered languages and infrastructure formats** (full registry in [`docs/supported-languages.md`](./docs/supported-languages.md) and [code-explorer.app/architectures](https://code-explorer.app/architectures)):
+Pre-resolved `u16` Tree-sitter CST grammars, SQL/HCL/YAML/config parsers, and declarative framework & cloud SDK catalogs extract architectural semantics across **59 registered file parsers and 29 project manifest parsers** organized into 22 modular platform crates (full registry in [`docs/supported-languages.md`](./docs/supported-languages.md) and [code-explorer.app/architectures](https://code-explorer.app/architectures)):
 
 | Language | Maturity | Files & Manifests | Representative Frameworks & Semantics |
 | :--- | :--- | :--- | :--- |
-| **C# / .NET** | Stable | `.cs`, `.csproj`, `.sln`, `.slnx` | ASP.NET Core, Minimal APIs, gRPC, HttpClient, EF Core, Dapper, MassTransit, Wolverine, Hangfire, MediatR |
-| **TypeScript / JS** | Stable | `.ts`, `.tsx`, `.js`, `.jsx`, `package.json` | NestJS (REST, GraphQL, DI, `@Module` cycles), Next.js, Express, Fastify, Hono, tRPC, Prisma, TypeORM, Kysely, BullMQ |
-| **Go** | Stable | `.go`, `go.mod` | Gin, Fiber, Echo, `net/http`, gRPC, Watermill, Asynq, Kafka-Go, GORM, `sqlx`, `sqlc`, Ent |
-| **Java & Groovy** | Stable | `.java`, `.groovy`, `.xhtml`, `.gwt.xml`, `.ui.xml`, `pom.xml`, `build.gradle` | Spring Boot/Cloud, Quarkus, Micronaut, JBoss Seam 2, JSF/Facelets, GWT/UiBinder, JPA/Hibernate, Liquibase, MyBatis, jOOQ, Kafka, OpenFeign |
-| **Kotlin & Android** | Stable | `.kt`, `.kts`, `AndroidManifest.xml` | Spring, Ktor, Exposed, Room, SQLDelight, Coroutines, Retrofit/OkHttp, Hilt/Koin, Jetpack Compose |
-| **Python** | Stable | `.py`, `pyproject.toml`, `requirements.txt` | FastAPI, Litestar, Django, Flask, SQLAlchemy, Celery, Dramatiq, FastStream, Temporal |
-| **Rust** | Stable | `.rs`, `Cargo.toml` | Axum, Actix Web, Tonic gRPC, Reqwest, SQLx, SeaORM, Diesel, Tokio |
-| **PHP** | Stable | `.php`, `.phtml`, `.inc`, `composer.json` | Symfony, Zend Framework 1 (PSR-0 & PSR-4), Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, PHP 8 upgrade risk markers |
+| **C# / .NET** | Stable | `.cs`, `.csproj`, `.sln`, `.slnx` | ASP.NET Core, Minimal APIs, gRPC, HttpClient, EF Core, Dapper, MassTransit, Wolverine, Hangfire, MediatR, AWS/GCP/Azure SDKs |
+| **TypeScript / JS** | Stable | `.ts`, `.tsx`, `.js`, `.jsx`, `package.json`, `tsconfig.json`, `wrangler.*` | NestJS (REST, GraphQL, DI, `@Module` cycles), Next.js, Express, Fastify, Hono, tRPC, Prisma, TypeORM, Kysely, BullMQ, Cloudflare/GCP/AWS/Azure SDKs |
+| **Go** | Stable | `.go`, `go.mod` | Gin, Fiber, Echo, `net/http`, gRPC, Watermill, Asynq, Kafka-Go, GORM, `sqlx`, `sqlc`, Ent, GCP/AWS/Azure/Cloudflare SDKs |
+| **Java & Groovy** | Stable | `.java`, `.groovy`, `.xhtml`, `.gwt.xml`, `.ui.xml`, `pom.xml`, `build.gradle` | Spring Boot/Cloud, Quarkus, Micronaut, JBoss Seam 2, JSF/Facelets, GWT/UiBinder, JPA/Hibernate, Liquibase, MyBatis, jOOQ, Kafka, OpenFeign, GCP/AWS/Azure SDKs |
+| **Kotlin & Android** | Stable | `.kt`, `.kts`, `AndroidManifest.xml` | Spring, Ktor, Exposed, Room, SQLDelight, Coroutines, Retrofit/OkHttp, Hilt/Koin, Jetpack Compose, GCP SDKs |
+| **Python** | Stable | `.py`, `pyproject.toml`, `requirements.txt` | FastAPI, Litestar, Django, Flask, SQLAlchemy, Celery, Dramatiq, FastStream, Temporal, GCP/AWS/Azure & AI/Vertex SDKs |
+| **Rust** | Stable | `.rs`, `Cargo.toml` | Axum, Actix Web, Tonic gRPC, Reqwest, SQLx, SeaORM, Diesel, Tokio, GCP/AWS/Azure SDKs |
+| **PHP** | Stable | `.php`, `.phtml`, `.inc`, `composer.json` | Symfony, Laravel, Zend Framework 1 (PSR-0 & PSR-4), Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, Google Cloud PHP SDK |
 | **Perl** | Stable | `.pl`, `.pm`, `.t`, `cpanfile`, `Makefile.PL` | Packages, cron/CLI entrypoints, `DBI` SQL & heredoc lineage, `Switch`, `LWP::UserAgent`, `Mail::Sendmail` |
 | **SQL** | Stable | `.sql` & embedded SQL strings | PostgreSQL, T-SQL, MySQL, SQLite, ClickHouse, BigQuery DDL & `READS_FROM` / `WRITES_TO` lineage |
-| **Terraform / HCL** | Stable | `.tf`, `.tfvars`, `terragrunt.hcl` | Resources, modules, variables, data sources, outputs, Terragrunt hierarchy, provider & infrastructure links |
-| **ColdFusion** | Stable | `.cfc`, `.cfm` | Components, functions, `cfquery` SQL lineage, outbound HTTP calls |
-| **+ 42 Additional Parsers** | Stable | C, C++, COBOL, ABAP, Ruby, Swift, Dart, Scala, Elixir, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, ObjC, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro, Proto, GraphQL, Thrift, OpenAPI, Prisma, Bicep, CloudFormation, K8s/Helm, Ansible, Docker, CI/CD, Nix, CMake, Make, Bazel, Rego, Shell, Android XML, Markdown | Full table in [`docs/supported-languages.md`](./docs/supported-languages.md) |
+| **Terraform / HCL** | Stable | `.tf`, `.tofu`, `.tfvars`, `terragrunt.hcl` | Full AWS, Google Cloud (Cloud SQL, AlloyDB, Spanner, BigQuery, Pub/Sub, Cloud Tasks, Eventarc, Cloud Run, GKE, LB/Armor, IAM, KMS, Secret Manager, Vertex AI), Azure, Cloudflare & Kubernetes/Helm catalog |
+| **CI/CD & Containers** | Stable | `.github/workflows/*`, `.gitlab-ci.yml`, `azure-pipelines.yml`, `.circleci/config.yml`, `cloudbuild*.yml`, `Dockerfile*`, `docker-compose*` | Job/step execution DAGs (`needs` / `waitFor`), container workloads, image classification, deploy targets |
+| **ColdFusion** | Stable | `.cfc`, `.cfm`, `box.json` | Components, functions, `cfquery` SQL lineage, outbound HTTP calls |
+| **+ 45 Additional Parsers** | Stable | C, C++, COBOL, ABAP, Ruby, Swift, Dart, Scala, Elixir, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, ObjC, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro, Proto, GraphQL, Thrift, OpenAPI, Prisma, Bicep, CloudFormation, K8s/Helm, Ansible, Nix, CMake, Make, Bazel, Rego, Shell, Android XML, Markdown, DotEnv, JSON, TOML, YAML, XML, dbt | Full 59-file / 29-project parser registry in [`docs/supported-languages.md`](./docs/supported-languages.md) |
 
 ### Pluggable YAML Detectors & Coverage Diagnostics (`ce doctor` & `ce detector`)
 

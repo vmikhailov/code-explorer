@@ -312,7 +312,68 @@ fn build_php_extensions() -> ExtensionRegistry {
             ],
             ..DeclarativeExtension::EMPTY
         },
-        // 9. PHPUnit & Pest
+        // 9. Google Cloud PHP SDK
+        DeclarativeExtension {
+            id: "google-cloud-php",
+            name: "Google Cloud PHP SDK",
+            supported_patterns: &["google/cloud*", "google\\cloud*"],
+            is_built_in: false,
+            data_store_rules: &[
+                DataStoreRule {
+                    methods: &["bucket", "object", "upload", "downloadAsString", "downloadToFile", "delete"],
+                    receiver_hints: &["storage", "gcs", "bucket", "client"],
+                    db_engine: "Gcs",
+                    static_target: Some("gcp:storage"),
+                    is_write_methods: &["upload", "delete"],
+                    emit_query: false,
+                    emit_dataset: true,
+                },
+                DataStoreRule {
+                    methods: &["runQuery", "query", "insertRows", "collection", "document", "set", "update", "execute", "insert", "upsert"],
+                    receiver_hints: &["bigquery", "bq", "firestore", "spanner", "datastore", "bigtable"],
+                    db_engine: "GCP",
+                    static_target: Some("gcp:datastore"),
+                    is_write_methods: &["insertRows", "set", "update", "insert", "upsert"],
+                    emit_query: true,
+                    emit_dataset: true,
+                },
+                DataStoreRule {
+                    methods: &["accessSecretVersion", "addSecretVersion", "createSecret"],
+                    receiver_hints: &["secret", "secrets", "secretmanager", "client"],
+                    db_engine: "GcpSecretManager",
+                    static_target: Some("gcp:secret-manager"),
+                    is_write_methods: &["addSecretVersion", "createSecret"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
+            ],
+            messaging_rules: &[
+                MessagingRule {
+                    broker: "gcp-pubsub",
+                    publish_methods: &["publish", "publishBatch"],
+                    subscribe_methods: &["pull", "subscription"],
+                    receiver_hints: &["pubsub", "topic", "subscription"],
+                    topic_arg_index: 0,
+                    static_topic: Some("gcp:pubsub"),
+                },
+                MessagingRule {
+                    broker: "gcp-tasks",
+                    publish_methods: &["createTask", "createExecution", "runJob"],
+                    subscribe_methods: &[],
+                    receiver_hints: &["tasks", "workflows", "scheduler"],
+                    topic_arg_index: 0,
+                    static_topic: Some("gcp:cloud-tasks"),
+                },
+            ],
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["encrypt", "decrypt", "asymmetricSign"],
+                receiver_hints: &["kms", "keymanagement"],
+                url_arg_index: 0,
+                service_label: "gcp:kms",
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 10. PHPUnit & Pest
         DeclarativeExtension {
             id: "php-test",
             name: "PHPUnit & Pest",

@@ -153,10 +153,17 @@ fn lookup_database(lower: &str) -> Option<(&'static str, &'static str)> {
         "google_sql_database_instance"
         | "google_sql_database"
         | "google_spanner_instance"
-        | "google_spanner_database" => Some(("relational", "gcp")),
-        "google_bigtable_instance" => Some(("keyvalue", "gcp")),
-        "google_firestore_database" => Some(("document", "gcp")),
-        "google_redis_instance" | "google_memcache_instance" => Some(("cache", "gcp")),
+        | "google_spanner_database"
+        | "google_alloydb_cluster"
+        | "google_alloydb_instance" => Some(("relational", "gcp")),
+        "google_bigtable_instance"
+        | "google_bigtable_table"
+        | "google_datastore_index" => Some(("keyvalue", "gcp")),
+        "google_firestore_database" | "google_firestore_document" => Some(("document", "gcp")),
+        "google_redis_instance"
+        | "google_redis_cluster"
+        | "google_memcache_instance"
+        | "google_memorystore_instance" => Some(("cache", "gcp")),
 
         // Azure
         "azurerm_mssql_server"
@@ -199,7 +206,12 @@ fn lookup_topic(lower: &str) -> Option<(&'static str, &'static str)> {
         "aws_cloudwatch_event_bus" => Some(("eventgrid", "aws")),
 
         // GCP
-        "google_pubsub_topic" | "google_pubsub_subscription" => Some(("pubsub", "gcp")),
+        "google_pubsub_topic"
+        | "google_pubsub_subscription"
+        | "google_pubsub_lite_topic"
+        | "google_pubsub_lite_subscription" => Some(("pubsub", "gcp")),
+        "google_cloud_tasks_queue" => Some(("cloud_tasks", "gcp")),
+        "google_eventarc_trigger" | "google_eventarc_channel" => Some(("eventarc", "gcp")),
 
         // Azure
         "azurerm_servicebus_namespace"
@@ -231,7 +243,20 @@ fn is_endpoint_resource(lower: &str) -> bool {
             | "aws_apigatewayv2_api"
             | "aws_apigatewayv2_route"
             | "google_api_gateway_api"
+            | "google_api_gateway_gateway"
+            | "google_api_gateway_api_config"
+            | "google_apigee_organization"
+            | "google_apigee_instance"
             | "google_endpoints_service"
+            | "google_compute_url_map"
+            | "google_compute_region_url_map"
+            | "google_compute_backend_service"
+            | "google_compute_region_backend_service"
+            | "google_compute_backend_bucket"
+            | "google_compute_global_forwarding_rule"
+            | "google_compute_forwarding_rule"
+            | "google_compute_target_https_proxy"
+            | "google_compute_target_http_proxy"
             | "azurerm_api_management_api"
             | "kubernetes_ingress"
             | "kubernetes_ingress_v1"
@@ -246,6 +271,13 @@ fn is_job_resource(lower: &str) -> bool {
         "cloudflare_worker_cron_trigger"
             | "cloudflare_workers_cron_trigger"
             | "google_cloud_scheduler_job"
+            | "google_cloud_run_v2_job"
+            | "google_dataflow_job"
+            | "google_dataflow_flex_template_job"
+            | "google_dataproc_job"
+            | "google_workflows_workflow"
+            | "google_cloudbuild_trigger"
+            | "google_batch_job"
             | "kubernetes_cron_job"
             | "kubernetes_cron_job_v1"
             | "kubernetes_job"
@@ -268,6 +300,20 @@ fn is_policy_resource(lower: &str) -> bool {
             | "cloudflare_ruleset"
             | "google_project_iam_policy"
             | "google_project_iam_binding"
+            | "google_project_iam_member"
+            | "google_folder_iam_policy"
+            | "google_folder_iam_binding"
+            | "google_organization_iam_policy"
+            | "google_organization_iam_binding"
+            | "google_service_account_iam_policy"
+            | "google_service_account_iam_binding"
+            | "google_service_account_iam_member"
+            | "google_storage_bucket_iam_binding"
+            | "google_storage_bucket_iam_member"
+            | "google_compute_security_policy"
+            | "google_org_policy_policy"
+            | "google_binary_authorization_policy"
+            | "google_iap_web_iam_binding"
             | "azurerm_role_assignment"
             | "kubernetes_network_policy"
             | "kubernetes_network_policy_v1"
@@ -357,6 +403,17 @@ pub fn resolve_cloud_provider(raw: &str) -> CloudProviderInfo {
 
 /// Infers semantic role (`storage`, `compute`, `network`, `secrets`, `identity`, etc.).
 pub fn infer_resource_role(lower: &str) -> &'static str {
+    if lower.contains("_iam_")
+        || lower.contains("cognito")
+        || lower.contains("identity")
+        || lower.contains("role_assignment")
+        || lower.contains("service_account")
+        || lower.starts_with("google_iap_")
+        || lower.starts_with("google_beyondcorp_")
+    {
+        return "identity";
+    }
+
     if lower.contains("_s3_")
         || lower.contains("storage_bucket")
         || lower.contains("storage_account")
@@ -364,6 +421,10 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("_efs_")
         || lower.contains("r2_bucket")
         || lower.contains("persistent_volume")
+        || lower.contains("filestore")
+        || lower.contains("compute_disk")
+        || lower.contains("compute_region_disk")
+        || lower.starts_with("google_backup_dr_")
     {
         return "storage";
     }
@@ -372,6 +433,7 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("key_vault")
         || lower.contains("_kms_")
         || lower.contains("ssm_parameter")
+        || lower.contains("certificate")
         || lower == "random_password"
         || lower == "random_bytes"
         || lower == "random_string"
@@ -381,17 +443,24 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         return "secrets";
     }
 
-    if lower.contains("_iam_")
-        || lower.contains("cognito")
-        || lower.contains("identity")
-        || lower.contains("role_assignment")
-        || lower.contains("service_account")
+    if lower.contains("_sql_")
+        || lower.contains("alloydb")
+        || lower.contains("spanner")
+        || lower.contains("firestore")
+        || lower.contains("bigtable")
+        || lower.contains("datastore")
+        || lower.contains("memorystore")
+        || lower.ends_with("_database")
     {
-        return "identity";
+        return "database";
     }
 
-    if lower.contains("_sql_") || lower.ends_with("_database") {
-        return "database";
+    if lower.contains("bigquery")
+        || lower.contains("dataform")
+        || lower.contains("dataplex")
+        || lower.contains("looker")
+    {
+        return "analytics";
     }
 
     if lower.contains("waf")
@@ -399,6 +468,11 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("guardduty")
         || lower.contains("ruleset")
         || lower.contains("access_policy")
+        || lower.contains("security_policy")
+        || lower.contains("org_policy")
+        || lower.contains("binary_authorization")
+        || lower.contains("recaptcha")
+        || lower.starts_with("google_scc_")
     {
         return "security";
     }
@@ -414,10 +488,21 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("_aks_")
         || lower.contains("_gke_")
         || lower.contains("container_cluster")
+        || lower.contains("container_node_pool")
         || lower.contains("kubernetes_deployment")
         || lower.contains("kubernetes_stateful_set")
         || lower.contains("kubernetes_daemonset")
         || lower.contains("helm_release")
+        || lower.contains("app_engine")
+        || lower.contains("cloudbuild")
+        || lower.contains("cloud_deploy")
+        || lower.contains("workflows_")
+        || lower.contains("composer_")
+        || lower.contains("dataproc")
+        || lower.contains("dataflow")
+        || lower.contains("vertex_ai")
+        || lower.contains("notebooks_")
+        || lower.contains("batch_job")
         || lower.contains("instance")
         || lower.contains("app_service")
         || lower.contains("linux_web_app")
@@ -446,8 +531,19 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("alb")
         || lower.contains("api_gateway")
         || lower.contains("apigateway")
+        || lower.contains("apigee")
+        || lower.contains("endpoints_service")
         || lower.contains("ingress")
         || lower.contains("firewall")
+        || lower.contains("forwarding_rule")
+        || lower.contains("url_map")
+        || lower.contains("backend_service")
+        || lower.contains("backend_bucket")
+        || lower.contains("target_https_proxy")
+        || lower.contains("target_http_proxy")
+        || lower.contains("compute_router")
+        || lower.contains("compute_address")
+        || lower.contains("compute_global_address")
         || lower.contains("worker_route")
         || lower.contains("workers_route")
         || lower.contains("tunnel")
@@ -467,6 +563,9 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
     if lower.contains("cloudwatch")
         || lower.contains("monitor")
         || lower.contains("log_")
+        || lower.contains("logging_")
+        || lower.contains("cloud_trace")
+        || lower.contains("error_reporting")
         || lower.starts_with("datadog_")
     {
         return "monitoring";
@@ -496,7 +595,7 @@ pub fn infer_database_engine<'a>(
 }
 
 fn infer_engine_from_text(lower: &str) -> Option<&'static str> {
-    if lower.contains("postgres") {
+    if lower.contains("postgres") || lower.contains("alloydb") {
         return Some("postgres");
     }
     if lower.contains("mysql") || lower.contains("mariadb") {
@@ -557,4 +656,56 @@ pub fn is_local_module_source(source: &str) -> bool {
         || s.starts_with("../")
         || s.starts_with(".\\")
         || s.starts_with("..\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gcp_terraform_catalog_covers_core_service_families() {
+        let cases = [
+            ("google_sql_database", InfraCategory::Database, "database"),
+            ("google_sql_user", InfraCategory::CloudResource, "database"),
+            ("google_alloydb_cluster", InfraCategory::Database, "database"),
+            ("google_memorystore_instance", InfraCategory::Database, "database"),
+            ("google_spanner_database", InfraCategory::Database, "database"),
+            ("google_bigtable_table", InfraCategory::Database, "database"),
+            ("google_firestore_database", InfraCategory::Database, "database"),
+            ("google_bigquery_dataset", InfraCategory::DataSet, "analytics"),
+            ("google_bigquery_table", InfraCategory::Table, "analytics"),
+            ("google_pubsub_topic", InfraCategory::Topic, "messaging"),
+            ("google_cloud_tasks_queue", InfraCategory::Topic, "messaging"),
+            ("google_eventarc_trigger", InfraCategory::Topic, "messaging"),
+            ("google_compute_url_map", InfraCategory::Endpoint, "network"),
+            ("google_compute_backend_service", InfraCategory::Endpoint, "network"),
+            ("google_compute_global_forwarding_rule", InfraCategory::Endpoint, "network"),
+            ("google_cloud_run_v2_job", InfraCategory::Job, "compute"),
+            ("google_dataflow_job", InfraCategory::Job, "compute"),
+            ("google_workflows_workflow", InfraCategory::Job, "compute"),
+            ("google_cloudbuild_trigger", InfraCategory::Job, "compute"),
+            ("google_compute_security_policy", InfraCategory::Policy, "security"),
+            ("google_storage_bucket_iam_binding", InfraCategory::Policy, "identity"),
+            ("google_service_account_iam_binding", InfraCategory::Policy, "identity"),
+            ("google_storage_bucket", InfraCategory::CloudResource, "storage"),
+            ("google_filestore_instance", InfraCategory::CloudResource, "storage"),
+            ("google_secret_manager_secret", InfraCategory::CloudResource, "secrets"),
+            ("google_kms_crypto_key", InfraCategory::CloudResource, "secrets"),
+            ("google_vertex_ai_endpoint", InfraCategory::CloudResource, "compute"),
+            ("google_artifact_registry_repository", InfraCategory::CloudResource, "container"),
+            ("google_logging_project_sink", InfraCategory::CloudResource, "monitoring"),
+            ("google_dns_record_set", InfraCategory::CloudResource, "dns"),
+        ];
+
+        for (res_type, expected_cat, expected_role) in cases {
+            let c = classify_resource(res_type);
+            assert_eq!(c.provider, "gcp", "provider mismatch for {res_type}");
+            assert_eq!(c.category, expected_cat, "category mismatch for {res_type}");
+            assert_eq!(c.resource_role, expected_role, "role mismatch for {res_type}");
+        }
+        assert_eq!(
+            infer_database_engine("google_alloydb_cluster", None).as_deref(),
+            Some("postgres")
+        );
+    }
 }

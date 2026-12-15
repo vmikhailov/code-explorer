@@ -662,6 +662,7 @@ pub fn apply_ci_pipeline_uast_semantics<'a>(
                 "gitlab_ci_job" => "gitlab_ci",
                 "azure_pipelines_job" => "azure_pipelines",
                 "circleci_job" => "circleci",
+                "cloud_build_step" => "google_cloud_build",
                 _ => "github_actions",
             };
             let runs_on = jargs.get(1).copied().unwrap_or("");
