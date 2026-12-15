@@ -65,8 +65,12 @@ test('getVsCodeUserMcpPath: resolves OS-specific user mcp.json paths', () => {
     path.join('/Users/dev', 'Library', 'Application Support', 'Code - Insiders', 'User', 'mcp.json')
   );
   assert.equal(
-    getVsCodeUserMcpPath(false, 'linux', '/home/dev'),
+    getVsCodeUserMcpPath(false, 'linux', '/home/dev', undefined, ''),
     path.join('/home/dev', '.config', 'Code', 'User', 'mcp.json')
+  );
+  assert.equal(
+    getVsCodeUserMcpPath(false, 'linux', '/home/dev', undefined, '/home/dev/.xdg'),
+    path.join('/home/dev/.xdg', 'Code', 'User', 'mcp.json')
   );
 });
 

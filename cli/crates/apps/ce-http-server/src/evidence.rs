@@ -131,9 +131,10 @@ fn build_relationship_nodes_response(
         .unwrap_or(0)
         .max(0) as usize;
 
+    let src_fp = resolved_fp_sql("src");
     let page_sql = format!(
         "SELECT coalesce(src.name, src.id), coalesce(tgt.name, tgt.id), e.kind, \
-                coalesce(src.file_path, src.path, ''), json(src.properties) \
+                {src_fp}, json(src.properties) \
          FROM edges e \
          JOIN nodes src ON src.nid = e.from_id \
          JOIN nodes tgt ON tgt.nid = e.to_id \
@@ -270,15 +271,15 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
         }
     };
 
+    let n_fp = resolved_fp_sql("n");
     let mut params = BTreeMap::new();
     let mut where_clauses = vec![kind_pred];
 
     if !search.is_empty() {
         params.insert("q".into(), json!(format!("%{}%", search.to_ascii_lowercase())));
-        where_clauses.push(
-            "(lower(coalesce(n.name, '')) LIKE @q OR lower(coalesce(n.file_path, n.path, '')) LIKE @q OR lower(n.id) LIKE @q)"
-                .to_owned(),
-        );
+        where_clauses.push(format!(
+            "(lower(coalesce(n.name, '')) LIKE @q OR lower({n_fp}) LIKE @q OR lower(n.id) LIKE @q)"
+        ));
     }
     if !service.is_empty() {
         let svc_prefix = resolve_unit_path_prefix(&store, service);
@@ -288,8 +289,8 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
             json!(format!("{}%", svc_prefix.to_ascii_lowercase())),
         );
         params.insert("svc_name".into(), json!(clean_svc));
-        where_clauses.push(
-            "(lower(coalesce(n.file_path, n.path, '')) LIKE @sp \
+        where_clauses.push(format!(
+            "(lower({n_fp}) LIKE @sp \
               OR n.nid IN ( \
                 SELECT e.to_id FROM edges e JOIN nodes s ON s.nid = e.from_id \
                 WHERE lower(coalesce(s.name, '')) = @svc_name OR lower(s.id) = @svc_name \
@@ -297,8 +298,7 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
                 SELECT e.from_id FROM edges e JOIN nodes s ON s.nid = e.to_id \
                 WHERE lower(coalesce(s.name, '')) = @svc_name OR lower(s.id) = @svc_name \
               ))"
-                .to_owned(),
-        );
+        ));
     }
 
     let where_sql = where_clauses.join(" AND ");
@@ -311,7 +311,7 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
         .max(0) as usize;
 
     let page_sql = format!(
-        "SELECT n.id, n.kind, coalesce(n.name, n.id), coalesce(n.file_path, n.path, ''), json(n.properties) \
+        "SELECT n.id, n.kind, coalesce(n.name, n.id), {n_fp}, json(n.properties) \
          FROM nodes n WHERE {where_sql} \
          ORDER BY n.kind ASC, lower(coalesce(n.name, n.id)) ASC \
          LIMIT {limit} OFFSET {offset};"
@@ -407,17 +407,20 @@ pub fn build_node_usages_response(req: &HttpRequest, ctx: &ServerContext) -> Res
     let mut warnings: Vec<String> = Vec::new();
     let mut qparams = BTreeMap::new();
     qparams.insert("nid".into(), json!(target_nid));
+    let peer_fp = resolved_fp_sql("peer");
     let edge_rows = match store.execute_sql(
-        "SELECT peer.id, peer.kind, coalesce(peer.name, peer.id), e.kind, \
-                coalesce(peer.file_path, peer.path, ''), json(peer.properties) \
-         FROM ( \
-             SELECT from_id AS peer_nid, kind FROM edges WHERE to_id = @nid \
-             UNION ALL \
-             SELECT to_id AS peer_nid, kind FROM edges WHERE from_id = @nid \
-         ) e \
-         JOIN nodes peer ON peer.nid = e.peer_nid \
-         WHERE peer.nid != @nid \
-         LIMIT 150;",
+        &format!(
+            "SELECT peer.id, peer.kind, coalesce(peer.name, peer.id), e.kind, \
+                    {peer_fp}, json(peer.properties) \
+             FROM ( \
+                 SELECT from_id AS peer_nid, kind FROM edges WHERE to_id = @nid \
+                 UNION ALL \
+                 SELECT to_id AS peer_nid, kind FROM edges WHERE from_id = @nid \
+             ) e \
+             JOIN nodes peer ON peer.nid = e.peer_nid \
+             WHERE peer.nid != @nid \
+             LIMIT 150;"
+        ),
         &qparams,
     ) {
         Ok(r) => r.rows,
@@ -746,27 +749,29 @@ fn collect_direct_pair_evidence(
               AND coalesce(CAST(json_extract(b.properties, '$.is_test') AS TEXT), '') NOT IN ('1', 'true')"
         )
     };
+    let a_fp = resolved_fp_sql("a");
+    let b_fp = resolved_fp_sql("b");
     let sql = format!(
-        "SELECT a.id, coalesce(a.name, a.id), coalesce(a.file_path, a.path, ''), json(a.properties), \
+        "SELECT a.id, coalesce(a.name, a.id), {a_fp}, json(a.properties), \
                 e.kind, coalesce(b.name, b.id), b.kind, json(b.properties), json(e.properties), \
-                coalesce(b.file_path, b.path, '') \
+                {b_fp} \
          FROM edges e \
          JOIN nodes a ON a.nid = e.from_id \
          JOIN nodes b ON b.nid = e.to_id \
-         WHERE (lower(coalesce(a.file_path, a.path, '')) LIKE @sp \
-                OR lower(coalesce(a.file_path, a.path, '')) LIKE @sp_bs \
-                OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp \
-                OR lower(coalesce(a.file_path, a.path, '')) = @eq_sp_bs \
+         WHERE (lower({a_fp}) LIKE @sp \
+                OR lower({a_fp}) LIKE @sp_bs \
+                OR lower({a_fp}) = @eq_sp \
+                OR lower({a_fp}) = @eq_sp_bs \
                 OR lower(coalesce(a.name, '')) = @sn \
                 OR lower(a.id) = @raw_s) \
-           AND (lower(coalesce(b.file_path, b.path, '')) LIKE @tp \
-                OR lower(coalesce(b.file_path, b.path, '')) LIKE @tp_bs \
-                OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp \
-                OR lower(coalesce(b.file_path, b.path, '')) = @eq_tp_bs \
+           AND (lower({b_fp}) LIKE @tp \
+                OR lower({b_fp}) LIKE @tp_bs \
+                OR lower({b_fp}) = @eq_tp \
+                OR lower({b_fp}) = @eq_tp_bs \
                 OR lower(coalesce(b.name, '')) = @tn \
                 OR lower(b.id) = @raw_t) \
            AND a.nid != b.nid{test_filter_sql} \
-         ORDER BY a.file_path IS NULL ASC, a.kind DESC \
+         ORDER BY ({a_fp} = '') ASC, a.kind DESC \
          LIMIT 100;"
     );
     let rows = store.execute_sql(&sql, &params).map(|r| r.rows).unwrap_or_default();
@@ -914,25 +919,26 @@ fn collect_topic_reverse_evidence(
     let sub_by = RelationshipKind::SubscribedBy.id();
     let pub_to = RelationshipKind::PublishesTo.id();
     let sub_to = RelationshipKind::SubscribesTo.id();
+    let sym_fp = resolved_fp_sql("sym");
     let sql = format!(
-        "SELECT sym.id, coalesce(sym.name, sym.id), coalesce(sym.file_path, sym.path, ''), \
+        "SELECT sym.id, coalesce(sym.name, sym.id), {sym_fp}, \
                 json(sym.properties), e.kind, coalesce(t.name, t.id) \
          FROM edges e \
          JOIN nodes t ON t.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.from_id ELSE e.to_id END \
          JOIN nodes sym ON sym.nid = CASE WHEN e.kind IN ({pub_by}, {sub_by}) THEN e.to_id ELSE e.from_id END \
          WHERE t.kind = {topic_kind} AND e.kind IN ({pub_by}, {sub_by}, {pub_to}, {sub_to}) \
            AND ( \
-             ((lower(coalesce(sym.file_path, sym.path, '')) LIKE @sp \
-               OR lower(coalesce(sym.file_path, sym.path, '')) LIKE @sp_bs \
-               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_sp \
-               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_sp_bs \
+             ((lower({sym_fp}) LIKE @sp \
+               OR lower({sym_fp}) LIKE @sp_bs \
+               OR lower({sym_fp}) = @eq_sp \
+               OR lower({sym_fp}) = @eq_sp_bs \
                OR lower(coalesce(sym.name, '')) = @sn OR lower(sym.id) = @raw_s) \
                AND (lower(coalesce(t.name, '')) = @tn OR lower(t.id) = @raw_t)) \
              OR \
-             ((lower(coalesce(sym.file_path, sym.path, '')) LIKE @tp \
-               OR lower(coalesce(sym.file_path, sym.path, '')) LIKE @tp_bs \
-               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_tp \
-               OR lower(coalesce(sym.file_path, sym.path, '')) = @eq_tp_bs \
+             ((lower({sym_fp}) LIKE @tp \
+               OR lower({sym_fp}) LIKE @tp_bs \
+               OR lower({sym_fp}) = @eq_tp \
+               OR lower({sym_fp}) = @eq_tp_bs \
                OR lower(coalesce(sym.name, '')) = @tn OR lower(sym.id) = @raw_t) \
                AND (lower(coalesce(t.name, '')) = @sn OR lower(t.id) = @raw_s)) \
            ) \
@@ -1137,14 +1143,15 @@ fn build_node_evidence(
             primary_node_kind = Some(node_kind.clone());
         }
 
+        let child_fp = resolved_fp_sql("n");
         let child_rows = store
             .execute_sql(
                 &format!(
-                    "SELECT id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes \
-                     WHERE kind IN ({ep_kinds}) \
-                       AND (lower(coalesce(file_path, path, '')) LIKE @pref \
-                            OR lower(coalesce(file_path, path, '')) = @exact_pref) \
+                    "SELECT n.id, n.kind, coalesce(n.name, n.id), {child_fp}, json(n.properties) \
+                     FROM nodes n \
+                     WHERE n.kind IN ({ep_kinds}) \
+                       AND (lower({child_fp}) LIKE @pref \
+                            OR lower({child_fp}) = @exact_pref) \
                      LIMIT 100;"
                 ),
                 &params,
@@ -1188,17 +1195,18 @@ fn build_node_evidence(
 
         // ORM entity persistence evidence (`Type -[:PERSISTED_IN]-> Table`) under node scope
         let persisted_id = RelationshipKind::PersistedIn.id();
+        let t_fp = resolved_fp_sql("t");
         let orm_rows = store
             .execute_sql(
                 &format!(
-                    "SELECT t.id, coalesce(t.name, t.id), coalesce(t.file_path, t.path, ''), json(t.properties), \
+                    "SELECT t.id, coalesce(t.name, t.id), {t_fp}, json(t.properties), \
                             coalesce(tbl.name, tbl.id) \
                      FROM edges e \
                      JOIN nodes t ON t.nid = e.from_id \
                      JOIN nodes tbl ON tbl.nid = e.to_id \
                      WHERE e.kind = {persisted_id} AND t.kind = {} AND tbl.kind = {} \
-                       AND (lower(coalesce(t.file_path, t.path, '')) LIKE @pref \
-                            OR lower(coalesce(t.file_path, t.path, '')) = @exact_pref) \
+                       AND (lower({t_fp}) LIKE @pref \
+                            OR lower({t_fp}) = @exact_pref) \
                      LIMIT 100;",
                     NodeKind::Type.id(),
                     NodeKind::Table.id()
@@ -1314,9 +1322,10 @@ fn build_database_evidence(
         RelationshipKind::DependsOn,
         RelationshipKind::BelongsTo,
     ]);
+    let src_fp = resolved_fp_sql("src");
     let sql = format!(
         "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
-                coalesce(src.file_path, src.path, ''), json(src.properties), \
+                {src_fp}, json(src.properties), \
                 coalesce(tgt.name, tgt.id), e.kind, json(e.properties) \
          FROM nodes tgt \
          JOIN edges e ON (e.to_id = tgt.nid OR e.from_id = tgt.nid) \
@@ -1332,7 +1341,7 @@ fn build_database_evidence(
     // 2-hop accesses: Type/Function -> Table/Procedure -> Database (via CONTAINS/DEPENDS_ON/BELONGS_TO)
     let hop_sql = format!(
         "SELECT DISTINCT src.id, src.kind, coalesce(src.name, src.id), \
-                coalesce(src.file_path, src.path, ''), json(src.properties), \
+                {src_fp}, json(src.properties), \
                 coalesce(mid.name, mid.id), e1.kind, json(e1.properties) \
          FROM nodes tgt \
          JOIN edges e2 ON ((e2.from_id = tgt.nid AND e2.kind = {}) OR (e2.to_id = tgt.nid AND e2.kind IN ({}))) \
@@ -1440,12 +1449,13 @@ fn build_database_evidence(
     }
 
     if items.is_empty() {
+        let q_fp = resolved_fp_sql("q");
         let direct = store
             .execute_sql(
                 &format!(
-                    "SELECT id, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
-                     FROM nodes WHERE kind IN ({q_kinds}) \
-                       AND (lower(id) = @raw OR lower(id) = @exact OR lower(coalesce(name, '')) = @exact OR lower(coalesce(name, '')) = @short) \
+                    "SELECT q.id, coalesce(q.name, q.id), {q_fp}, json(q.properties) \
+                     FROM nodes q WHERE q.kind IN ({q_kinds}) \
+                       AND (lower(q.id) = @raw OR lower(q.id) = @exact OR lower(coalesce(q.name, '')) = @exact OR lower(coalesce(q.name, '')) = @short) \
                      LIMIT 50;"
                 ),
                 &params,
@@ -1616,6 +1626,13 @@ fn resolve_unit_prefix_and_test(store: &GraphStore, raw_unit: &str) -> (String, 
         _ => false,
     };
     (prefix, kind_is_test || prop_is_test)
+}
+
+fn resolved_fp_sql(alias: &str) -> String {
+    format!(
+        "coalesce({}, {alias}.path, '')",
+        ce_ontology::node_file_path_sql(alias)
+    )
 }
 
 pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> String {
