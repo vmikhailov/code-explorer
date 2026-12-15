@@ -49,9 +49,7 @@ scratch/
 .ce/*.db
 .ce/*.db-*
 .ce/*.lock
-.codeexplorer/*.db
-.codeexplorer/*.db-*
-.codeexplorer/*.lock
+.codeexplorer/
 .codepassport/
 
 # --- Node.js & VS Code Extension ---
