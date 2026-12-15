@@ -28,6 +28,7 @@ import { GateEditorView } from './components/GateEditorView';
 import { ProjectMapView } from './components/ProjectMapView';
 import { ProjectDependenciesView } from './components/ProjectDependenciesView';
 import { CicdPipelineView } from './components/CicdPipelineView';
+import { DeploymentMapView } from './components/DeploymentMapView';
 import { OntologyExplorerView } from './components/OntologyExplorerView';
 import { IconLegendView } from './components/IconLegendView';
 import {
@@ -1476,7 +1477,7 @@ export const App: React.FC = () => {
   return (
     <CommandProvider manager={commandManager}>
       <div id="app">
-        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
+        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
           <Toolbar
             viewMode={viewMode}
             onSwitchViewMode={(m) => handleViewModeChange(m)}
@@ -1647,7 +1648,7 @@ export const App: React.FC = () => {
             (viewMode === 'layers' && !layersGraph && !fullGraph) ||
             ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
             (viewMode === 'c1' && !c1Graph && !fullGraph) ||
-            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
+            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
             connectionStatus !== 'error' &&
             connectionStatus !== 'disconnected' &&
             activeError?.code !== 'SCHEMA_OUTDATED' && (
@@ -1748,6 +1749,13 @@ export const App: React.FC = () => {
                 serverHttpUrl={serverHttpUrl}
                 onOpenFile={handleOpenFile}
                 onSelectNode={handleSelectDrawerNode}
+              />
+            )}
+
+            {viewMode === 'infrastructure' && (
+              <DeploymentMapView
+                serverHttpUrl={serverHttpUrl}
+                onOpenFile={handleOpenFile}
               />
             )}
 
@@ -1898,7 +1906,7 @@ export const App: React.FC = () => {
         </main>
 
         {/* Slide-out drawer for node inspection across all views (suppressed in semantic domain view, settings, gate editor, ontology map, and project-dependencies) */}
-        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && (
+        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && (
           <aside className="drawer" role="complementary" aria-label="Node Inspector">
             <div className="drawer-header">
               <span className={`badge badge-${(selectedDrawerNode.kind || '').toLowerCase()}`}>

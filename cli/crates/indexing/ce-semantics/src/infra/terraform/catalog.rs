@@ -173,10 +173,10 @@ fn lookup_database(lower: &str) -> Option<(&'static str, &'static str)> {
         "azurerm_search_service" => Some(("search", "azure")),
 
         // Cloudflare
-        "cloudflare_d1_database" | "cloudflare_hyperdrive_config" => {
+        "cloudflare_d1_database" | "cloudflare_hyperdrive_config" | "d1_database" => {
             Some(("relational", "cloudflare"))
         }
-        "cloudflare_workers_kv_namespace" | "cloudflare_workers_kv" => {
+        "cloudflare_workers_kv_namespace" | "cloudflare_workers_kv" | "kv_namespace" => {
             Some(("keyvalue", "cloudflare"))
         }
 
@@ -209,7 +209,9 @@ fn lookup_topic(lower: &str) -> Option<(&'static str, &'static str)> {
         "azurerm_eventgrid_topic" | "azurerm_eventgrid_domain" => Some(("eventgrid", "azure")),
 
         // Cloudflare
-        "cloudflare_queue" | "cloudflare_queue_consumer" => Some(("cloudflare_queues", "cloudflare")),
+        "cloudflare_queue" | "cloudflare_queue_consumer" | "queue" => {
+            Some(("cloudflare_queues", "cloudflare"))
+        }
 
         _ => None,
     }
@@ -361,6 +363,7 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("storage_container")
         || lower.contains("_efs_")
         || lower.contains("r2_bucket")
+        || lower.contains("persistent_volume")
     {
         return "storage";
     }
@@ -369,6 +372,11 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("key_vault")
         || lower.contains("_kms_")
         || lower.contains("ssm_parameter")
+        || lower == "random_password"
+        || lower == "random_bytes"
+        || lower == "random_string"
+        || lower == "kubernetes_config_map"
+        || lower == "kubernetes_namespace"
     {
         return "secrets";
     }
@@ -380,6 +388,10 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("service_account")
     {
         return "identity";
+    }
+
+    if lower.contains("_sql_") || lower.ends_with("_database") {
+        return "database";
     }
 
     if lower.contains("waf")
@@ -421,6 +433,7 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("dns")
         || lower == "cloudflare_record"
         || lower == "cloudflare_zone"
+        || lower == "cloudflare_zones"
     {
         return "dns";
     }
@@ -438,6 +451,8 @@ pub fn infer_resource_role(lower: &str) -> &'static str {
         || lower.contains("worker_route")
         || lower.contains("workers_route")
         || lower.contains("tunnel")
+        || lower == "kubernetes_service"
+        || lower == "kubernetes_service_v1"
     {
         return "network";
     }

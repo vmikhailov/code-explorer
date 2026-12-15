@@ -402,6 +402,7 @@ dependencies = [
  "ce-parser-common",
  "ce-parser-dotnet",
  "ce-parser-sdk",
+ "ce-semantics",
  "ce-server",
  "ce-storage",
  "serde",

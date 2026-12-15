@@ -14,6 +14,12 @@ import {
 import { GraphNode } from '../../../../proto/types';
 import { ProjectCardNode, ProjectCardData, ProjectCardProtocolRow } from './ProjectCardNode';
 import { EdgeCategory, getEdgeVisuals } from './flowEdgeRenderer';
+import {
+  FlowInspectorSyncedState,
+  FlowInspectorAction,
+  FlowInspectorConnectionRef,
+} from './inspector/inspectorContext';
+import { useInspectorSync, focusInspectorSidebar } from './inspector/useInspectorSync';
 
 export interface FlowEdgeTypeDef {
   id: EdgeCategory;
@@ -48,6 +54,8 @@ export interface FlowCardSpec {
 
 export interface FlowGraphViewProps {
   hudLabel: string;
+  groupsLabel?: string;
+  overviewIcon?: string;
   emptyTitle: string;
   emptyDescription: string;
   loading?: boolean;
@@ -292,10 +300,15 @@ function targetHandleForCategory(category: EdgeCategory, expanded: boolean): str
 interface FlowCanvasInnerProps {
   hudLabel: string;
   hudTitle: string;
+  groupsLabel: string;
+  overviewIcon: string;
   activeFilePath?: string;
   nodes: GraphNode[];
   edges: FlowGraphEdgeInput[];
   edgeTypes: FlowEdgeTypeDef[];
+  groups?: FlowScopeGroup[];
+  selectedGroupId?: string;
+  onSelectGroup?: (groupId: string) => void;
   buildCardSpec: FlowGraphViewProps['buildCardSpec'];
   defaultExpanded: boolean;
   allowTransitiveReduction: boolean;
@@ -311,10 +324,15 @@ interface FlowCanvasInnerProps {
 const FlowCanvasInner: React.FC<FlowCanvasInnerProps> = ({
   hudLabel,
   hudTitle,
+  groupsLabel,
+  overviewIcon,
   activeFilePath,
   nodes: rawNodes,
   edges: rawEdges,
   edgeTypes,
+  groups,
+  selectedGroupId,
+  onSelectGroup,
   buildCardSpec,
   defaultExpanded,
   allowTransitiveReduction,
@@ -422,6 +440,159 @@ const FlowCanvasInner: React.FC<FlowCanvasInnerProps> = ({
     () => computeChainHighlight(filteredEdges, focusId),
     [filteredEdges, focusId]
   );
+
+  // Build contextual Flow Inspector state synced to VS Code Graph Inspector sidebar
+  const inspectorState = useMemo<FlowInspectorSyncedState>(() => {
+    const nodeById = new Map(rawNodes.map((n) => [n.id, n]));
+    const selNode = pinnedId ? nodeById.get(pinnedId) || null : null;
+    const selSpec = selNode ? cardSpecs.get(selNode.id) : undefined;
+
+    const toConnRef = (nodeId: string, relationLabel: string): FlowInspectorConnectionRef | null => {
+      const n = nodeById.get(nodeId);
+      if (!n) return null;
+      const sp = cardSpecs.get(nodeId);
+      return {
+        id: n.id,
+        name: (n as any).displayName || n.name || n.id,
+        badgeLabel: sp?.badgeLabel || n.kind || 'Node',
+        badgeColor: sp?.badgeColor || '#38bdf8',
+        relationLabel,
+      };
+    };
+
+    const upstream: FlowInspectorConnectionRef[] = [];
+    const downstream: FlowInspectorConnectionRef[] = [];
+    if (selNode) {
+      for (const e of filteredEdges) {
+        if (e.target === selNode.id) {
+          const ref = toConnRef(e.source, e.label || e.category);
+          if (ref) upstream.push(ref);
+        } else if (e.source === selNode.id) {
+          const ref = toConnRef(e.target, e.label || e.category);
+          if (ref) downstream.push(ref);
+        }
+      }
+    }
+
+    const selProps: Array<{ key: string; value: string }> = [];
+    if (selNode?.properties) {
+      for (const [k, v] of Object.entries(selNode.properties)) {
+        if (v === undefined || v === null || v === '') continue;
+        if (k === 'file_path' || k === 'name') continue;
+        const str = typeof v === 'string' ? v : JSON.stringify(v);
+        if (str.length <= 160) {
+          selProps.push({ key: k, value: str });
+        }
+      }
+    }
+
+    const stageCount = new Set(Array.from(ranks.values())).size;
+    return {
+      contextKind: 'flow',
+      hudLabel,
+      hudTitle,
+      groupsLabel,
+      overview: {
+        title: hudTitle,
+        subtitle: activeFilePath || hudLabel,
+        icon: overviewIcon,
+        metrics: [
+          { label: 'Nodes', value: rawNodes.length, color: '#38bdf8' },
+          { label: 'Edges', value: filteredEdges.length, color: '#a78bfa' },
+          { label: 'Stages', value: stageCount, color: '#34d399' },
+          ...(groups && groups.length > 0
+            ? [{ label: groupsLabel, value: groups.length, color: '#fbbf24' }]
+            : []),
+        ],
+      },
+      selectedNode: selNode
+        ? {
+            id: selNode.id,
+            name: (selNode as any).displayName || selNode.name || selNode.id,
+            kind: selNode.kind || 'Node',
+            badgeLabel: selSpec?.badgeLabel || selNode.kind || 'Node',
+            badgeColor: selSpec?.badgeColor || '#38bdf8',
+            secondaryBadge: selSpec?.secondaryBadge,
+            filePath: selNode.filePath,
+            lineStart: selNode.lineStart,
+            properties: selProps,
+          }
+        : null,
+      upstream,
+      downstream,
+      groups: (groups || []).map((g) => ({
+        id: g.id,
+        label: g.label,
+        sublabel: g.sublabel,
+        badge: g.badge,
+        active: g.id === selectedGroupId,
+      })),
+      filters: edgeTypes.map((et) => ({
+        id: et.id,
+        label: et.label,
+        color: getEdgeVisuals(et.id).stroke,
+        active: visibleEdgeTypes[et.id] !== false,
+      })),
+      allowTransitiveReduction,
+      hideTransitive,
+      allCardsExpanded: rawNodes.length > 0 && expandedCards.size >= rawNodes.length,
+    };
+  }, [
+    rawNodes,
+    pinnedId,
+    cardSpecs,
+    filteredEdges,
+    ranks,
+    hudLabel,
+    hudTitle,
+    groupsLabel,
+    overviewIcon,
+    activeFilePath,
+    groups,
+    selectedGroupId,
+    edgeTypes,
+    visibleEdgeTypes,
+    allowTransitiveReduction,
+    hideTransitive,
+    expandedCards.size,
+  ]);
+
+  const handleInspectorAction = useCallback(
+    (action: FlowInspectorAction) => {
+      switch (action.type) {
+        case 'FLOW_SELECT_NODE':
+          setPinnedId(action.nodeId);
+          break;
+        case 'FLOW_SELECT_GROUP':
+          onSelectGroup?.(action.groupId);
+          break;
+        case 'FLOW_TOGGLE_EDGE_TYPE':
+          setVisibleEdgeTypes((prev) => ({
+            ...prev,
+            [action.category]: prev[action.category] === false,
+          }));
+          break;
+        case 'FLOW_TOGGLE_TRANSITIVE':
+          setHideTransitive((v) => !v);
+          break;
+        case 'FLOW_SET_ALL_EXPANDED':
+          setExpandedCards(action.expanded ? new Set(rawNodes.map((n) => n.id)) : new Set());
+          break;
+        case 'FLOW_OPEN_FILE':
+          onOpenFile?.(action.filePath, action.lineStart);
+          break;
+        case 'FLOW_FIT_VIEW':
+          fitView({ padding: 0.25, duration: 250 });
+          break;
+        case 'FLOW_REFRESH':
+          onRefresh?.();
+          break;
+      }
+    },
+    [onSelectGroup, rawNodes, onOpenFile, fitView, onRefresh]
+  );
+
+  useInspectorSync(inspectorState, handleInspectorAction);
 
   useEffect(() => {
     const nextNodes: Node[] = rawNodes.map((n) => {
@@ -567,6 +738,13 @@ const FlowCanvasInner: React.FC<FlowCanvasInnerProps> = ({
                 Refresh
               </button>
             )}
+            <button
+              className="hud-action-btn"
+              onClick={() => focusInspectorSidebar(false)}
+              title="Open Contextual Inspector sidebar"
+            >
+              Inspector
+            </button>
           </div>
         </div>
 
@@ -670,6 +848,8 @@ const FlowCanvasInner: React.FC<FlowCanvasInnerProps> = ({
 
 export const FlowGraphView: React.FC<FlowGraphViewProps> = ({
   hudLabel,
+  groupsLabel = 'Items',
+  overviewIcon = '🔀',
   emptyTitle,
   emptyDescription,
   loading,
@@ -960,10 +1140,15 @@ export const FlowGraphView: React.FC<FlowGraphViewProps> = ({
           <FlowCanvasInner
             hudLabel={hudLabel}
             hudTitle={activeGroup ? activeGroup.label : hudLabel}
+            groupsLabel={groupsLabel}
+            overviewIcon={overviewIcon}
             activeFilePath={activeGroup?.filePath}
             nodes={scopedData.nodes}
             edges={scopedData.edges}
             edgeTypes={edgeTypes}
+            groups={groups}
+            selectedGroupId={activeGroup?.id}
+            onSelectGroup={onSelectGroup}
             buildCardSpec={buildCardSpec}
             defaultExpanded={defaultExpanded}
             allowTransitiveReduction={allowTransitiveReduction}

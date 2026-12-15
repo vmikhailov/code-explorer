@@ -2,6 +2,20 @@ import React, { memo, useState, useRef, useEffect, useLayoutEffect, useMemo } fr
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { GraphNode } from '../../../../proto/types';
 import type { EdgeCategory } from './ProjectFlowView';
+import {
+  ZapIcon,
+  MailIcon,
+  DatabaseIcon,
+  BookOpenIcon,
+  PackageIcon,
+  FileTextIcon,
+  CrosshairIcon,
+  ChevronUpIcon,
+  ChevronDownIcon,
+  XIcon,
+  ArrowDownLeftIcon,
+  ArrowUpRightIcon,
+} from './Icons';
 
 export interface NodeCommsSummary {
   callsOut: Array<{ id: string; name: string; type?: string; filePath?: string }>;
@@ -18,7 +32,7 @@ export interface ProjectCardProtocolRow {
   id: string;
   categoryType: EdgeCategory;
   protocol: string;
-  icon: string;
+  icon: React.ReactNode;
   left: {
     hasHandle: boolean;
     handleId: string;
@@ -154,7 +168,7 @@ export const ProjectCardNode = memo((props: any) => {
       id: 'row-api',
       categoryType: 'service_call' as EdgeCategory,
       protocol: 'API',
-      icon: '⚡',
+      icon: <ZapIcon size={11} />,
       left: {
         hasHandle: true,
         handleId: 'target-calls',
@@ -178,7 +192,7 @@ export const ProjectCardNode = memo((props: any) => {
       id: 'row-messages',
       categoryType: 'messaging' as EdgeCategory,
       protocol: 'Messages',
-      icon: '📨',
+      icon: <MailIcon size={11} />,
       left: {
         hasHandle: true,
         handleId: 'target-events',
@@ -202,7 +216,7 @@ export const ProjectCardNode = memo((props: any) => {
       id: 'row-db',
       categoryType: 'database' as EdgeCategory,
       protocol: 'DB',
-      icon: '🗄️',
+      icon: <DatabaseIcon size={11} />,
       left: {
         hasHandle: false,
         handleId: 'target-none',
@@ -226,7 +240,7 @@ export const ProjectCardNode = memo((props: any) => {
       id: 'row-libraries',
       categoryType: 'library' as EdgeCategory,
       protocol: 'Libraries',
-      icon: '📚',
+      icon: <BookOpenIcon size={11} />,
       left: {
         hasHandle: true,
         handleId: 'target-libs',
@@ -422,12 +436,13 @@ export const ProjectCardNode = memo((props: any) => {
                 }}
                 title={isCardExpanded ? 'Collapse packages list' : 'Expand packages list'}
               >
-                {isCardExpanded ? '▴' : '▾'}
+                {isCardExpanded ? <ChevronUpIcon size={12} /> : <ChevronDownIcon size={12} />}
               </button>
             </div>
           </div>
-          <div className="project-card-title">
-            📦 {graphNode.name}
+          <div className="project-card-title" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <PackageIcon size={13} />
+            <span>{graphNode.name}</span>
           </div>
         </div>
 
@@ -604,7 +619,7 @@ export const ProjectCardNode = memo((props: any) => {
               }}
               title={isCardExpanded ? 'Collapse connection details' : 'Expand connection details'}
             >
-              {isCardExpanded ? '▴' : '▾'}
+              {isCardExpanded ? <ChevronUpIcon size={12} /> : <ChevronDownIcon size={12} />}
             </button>
           )}
           {totalCommsCount > 0 && !isPackage && (
@@ -616,7 +631,7 @@ export const ProjectCardNode = memo((props: any) => {
               }}
               title={`View all communications (${totalCommsCount})`}
             >
-              ⚡
+              <ZapIcon size={12} />
             </button>
           )}
           {graphNode.filePath && (
@@ -625,7 +640,7 @@ export const ProjectCardNode = memo((props: any) => {
               onClick={handleOpenClick}
               title={`Open code: ${graphNode.filePath}`}
             >
-              📄
+              <FileTextIcon size={12} />
             </button>
           )}
           {!isCenter && !isPackage && (
@@ -634,7 +649,7 @@ export const ProjectCardNode = memo((props: any) => {
               onClick={handleTitleClick}
               title={`Center focus on ${graphNode.name}`}
             >
-              🎯
+              <CrosshairIcon size={12} />
             </button>
           )}
         </div>
@@ -645,8 +660,11 @@ export const ProjectCardNode = memo((props: any) => {
         className={`project-card-title ${!isCenter && !isPackage ? 'clickable-title' : ''}`}
         onClick={handleTitleClick}
         title={!isCenter && !isPackage ? `Click to center focus on ${graphNode.name}` : (graphNode.displayName || graphNode.name)}
+        style={(isTopic || isDatabase) ? { display: 'flex', alignItems: 'center', gap: 5 } : undefined}
       >
-        {isTopic ? '📨 ' : ''}{isDatabase ? '🗄️ ' : ''}{graphNode.displayName || graphNode.name}
+        {isTopic && <MailIcon size={13} />}
+        {isDatabase && <DatabaseIcon size={13} />}
+        <span>{graphNode.displayName || graphNode.name}</span>
       </div>
     </div>
 
@@ -660,13 +678,15 @@ export const ProjectCardNode = memo((props: any) => {
               onClick={() => setShowCommsPopover(false)}
               title="Close"
             >
-              ✕
+              <XIcon size={12} />
             </button>
           </div>
           <div className="comms-popover-body">
             {comms.callsOut.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label calls">⚡ Calls Services ({comms.callsOut.length})</div>
+                <div className="comms-section-label calls" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <ZapIcon size={11} /> Calls Services ({comms.callsOut.length})
+                </div>
                 <div className="comms-chips-wrap">
                   {comms.callsOut.map((c) => (
                     <span
@@ -685,8 +705,9 @@ export const ProjectCardNode = memo((props: any) => {
             )}
             {comms.acceptsIn.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label accepts">
-                  {isDatabase ? '📥 Connected Services' : '📥 Accepts Inbound'} ({comms.acceptsIn.length})
+                <div className="comms-section-label accepts" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <ArrowDownLeftIcon size={11} />
+                  {isDatabase ? 'Connected Services' : 'Accepts Inbound'} ({comms.acceptsIn.length})
                 </div>
                 <div className="comms-chips-wrap">
                   {comms.acceptsIn.map((c) => (
@@ -706,7 +727,9 @@ export const ProjectCardNode = memo((props: any) => {
             )}
             {comms.dbOut.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label db">🗄️ Databases ({comms.dbOut.length})</div>
+                <div className="comms-section-label db" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <DatabaseIcon size={11} /> Databases ({comms.dbOut.length})
+                </div>
                 <div className="comms-chips-wrap">
                   {comms.dbOut.map((d) => (
                     <span key={d.id} className="comms-item-badge db" title={`${d.name} (${d.dbType || 'Database'})`}>
@@ -718,7 +741,9 @@ export const ProjectCardNode = memo((props: any) => {
             )}
             {comms.messagesOut.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label msg">📨 Sends Messages ({comms.messagesOut.length})</div>
+                <div className="comms-section-label msg" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <MailIcon size={11} /> Sends Messages ({comms.messagesOut.length})
+                </div>
                 <div className="comms-chips-wrap">
                   {comms.messagesOut.map((m) => (
                     <span key={m.id} className="comms-item-badge msg" title={m.name}>
@@ -742,7 +767,9 @@ export const ProjectCardNode = memo((props: any) => {
             )}
             {comms.libsOut.length > 0 && (
               <div className="comms-section">
-                <div className="comms-section-label lib">📚 Libraries Used ({comms.libsOut.length})</div>
+                <div className="comms-section-label lib" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <BookOpenIcon size={11} /> Libraries Used ({comms.libsOut.length})
+                </div>
                 <div className="comms-chips-wrap">
                   {comms.libsOut.map((l) => (
                     <span
@@ -988,9 +1015,9 @@ export const ProjectCardNode = memo((props: any) => {
                 }}
                 title={`Click to focus on ${svc.name}`}
               >
-                <span className="database-service-icon">⚡</span>
+                <span className="database-service-icon"><ZapIcon size={11} /></span>
                 <span className="database-service-name">{svc.name}</span>
-                <span className="database-service-action" title="Focus service">🎯</span>
+                <span className="database-service-action" title="Focus service"><CrosshairIcon size={11} /></span>
               </div>
             ))}
             {(!comms?.acceptsIn || comms.acceptsIn.length === 0) && (
@@ -1061,7 +1088,9 @@ export const ProjectCardNode = memo((props: any) => {
               }}
               title="Click to toggle connected services on diagram"
             >
-              <span className="database-toggle-label" style={{ color: '#fbbf24' }}>📨 Connected Services</span>
+              <span className="database-toggle-label" style={{ color: '#fbbf24', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <MailIcon size={12} /> Connected Services
+              </span>
               <span className="database-count-badge" style={{ backgroundColor: 'rgba(251, 191, 36, 0.2)', color: '#fde68a', borderColor: 'rgba(251, 191, 36, 0.4)' }}>
                 {inboundEventsCount + messagesOutCount}
               </span>
@@ -1082,9 +1111,9 @@ export const ProjectCardNode = memo((props: any) => {
                 }}
                 title={`Publisher: Click to focus on ${svc.name}`}
               >
-                <span className="database-service-icon">📤</span>
+                <span className="database-service-icon"><ArrowUpRightIcon size={11} /></span>
                 <span className="database-service-name">{svc.name}</span>
-                <span className="database-service-action" title="Focus service">🎯</span>
+                <span className="database-service-action" title="Focus service"><CrosshairIcon size={11} /></span>
               </div>
             ))}
             {(comms?.messagesOut || []).map((svc) => (
@@ -1097,9 +1126,9 @@ export const ProjectCardNode = memo((props: any) => {
                 }}
                 title={`Subscriber: Click to focus on ${svc.name}`}
               >
-                <span className="database-service-icon">📥</span>
+                <span className="database-service-icon"><ArrowDownLeftIcon size={11} /></span>
                 <span className="database-service-name">{svc.name}</span>
-                <span className="database-service-action" title="Focus service">🎯</span>
+                <span className="database-service-action" title="Focus service"><CrosshairIcon size={11} /></span>
               </div>
             ))}
           </div>
@@ -1130,7 +1159,9 @@ export const ProjectCardNode = memo((props: any) => {
           }}
           title={isCardExpanded ? 'Click to collapse connection points' : 'Click to expand all connection points'}
         >
-          <span className="trigger-arrow">{isCardExpanded ? '▴' : '▾'}</span>
+          <span className="trigger-arrow">
+            {isCardExpanded ? <ChevronUpIcon size={12} /> : <ChevronDownIcon size={12} />}
+          </span>
         </div>
       )}
     </div>

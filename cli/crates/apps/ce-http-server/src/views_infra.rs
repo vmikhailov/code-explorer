@@ -1,6 +1,7 @@
 //! Infrastructure, Delivery & Lineage `GraphDataDto` views:
 //! - `cicd` (CI/CD Pipeline Map: Workflow → Pipeline/Job DAG → Target Containers/Projects/Cloud)
-//! - (upcoming) `infrastructure` and `data_lineage`
+//! - `infrastructure` / `deployment` (Cloud Deployment Map: Zones → Edge/Workloads/Data/Storage)
+//! - (upcoming) `data_lineage`
 
 use crate::evidence::parse_props_obj;
 use crate::routes::ServerContext;
@@ -62,12 +63,13 @@ pub fn build_cicd_pipeline_map_dto(
     let empty = BTreeMap::new();
 
     let ci_kinds_sql = node_kinds_in_sql(&[NodeKind::Pipeline, NodeKind::Job]);
+    let n_fp = ce_ontology::node_file_path_sql("n");
     let ci_rows = store
         .execute_sql(
             &format!(
-                "SELECT nid, id, kind, coalesce(name, ''), coalesce(file_path, path, ''), properties \
-                 FROM nodes WHERE kind IN ({ci_kinds_sql}) \
-                 ORDER BY coalesce(file_path, path, ''), name;"
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce({n_fp}, n.path, '') AS eff_fp, json(n.properties) \
+                 FROM nodes n WHERE n.kind IN ({ci_kinds_sql}) \
+                 ORDER BY eff_fp, n.name;"
             ),
             &empty,
         )
@@ -91,6 +93,11 @@ pub fn build_cicd_pipeline_map_dto(
             .replace('\\', "/");
         let props = parse_props_obj(row.get(5));
         if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        // Skip intermediate multi-stage Dockerfile build stages (`stage == "docker_stage"`);
+        // Deployment Map shows deployed runtime services (`compose_service`, K8s, Cloud).
+        if kind == NodeKind::Container && prop_str(&props, "stage") == "docker_stage" {
             continue;
         }
         let wf_label = if file_path.is_empty() {
@@ -415,6 +422,685 @@ fn is_ci_target_kind(kind: NodeKind) -> bool {
     )
 }
 
+struct InfraNodeRow {
+    nid: i64,
+    id: String,
+    kind: NodeKind,
+    name: String,
+    file_path: String,
+    props: Map<String, Value>,
+}
+
+#[derive(Clone)]
+struct ZoneMeta {
+    id: String,
+    title: String,
+    subtitle: String,
+    provider: String,
+    icon: String,
+}
+
+fn prop_str<'a>(props: &'a Map<String, Value>, key: &str) -> &'a str {
+    props.get(key).and_then(Value::as_str).unwrap_or("").trim()
+}
+
+fn dir_group_label(file_path: &str) -> String {
+    let norm = file_path.replace('\\', "/");
+    match norm.rsplit_once('/') {
+        Some((dir, _)) if !dir.is_empty() => dir.to_owned(),
+        _ => norm,
+    }
+}
+
+fn classify_infra_zone(node: &InfraNodeRow) -> ZoneMeta {
+    let provider = prop_str(&node.props, "provider").to_ascii_lowercase();
+    let res_type = prop_str(&node.props, "resource_type").to_ascii_lowercase();
+    let dir = dir_group_label(&node.file_path);
+    let ns_prefix = node
+        .name
+        .split('.')
+        .next()
+        .and_then(|head| head.split('_').next())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let resolved_provider = if !provider.is_empty() {
+        provider.as_str()
+    } else if res_type == "r2_bucket" || res_type == "kv_namespace" {
+        "cloudflare"
+    } else if res_type == "helm_chart" {
+        "helm"
+    } else {
+        ns_prefix.as_str()
+    };
+
+    match resolved_provider {
+        "cloudflare" => ZoneMeta {
+            id: "zone:cloudflare".to_owned(),
+            title: "Cloudflare Edge".to_owned(),
+            subtitle: if dir.is_empty() { "wrangler".to_owned() } else { dir },
+            provider: "cloudflare".to_owned(),
+            icon: "cloudflare".to_owned(),
+        },
+        "aws" => ZoneMeta {
+            id: "zone:aws".to_owned(),
+            title: "AWS Cloud".to_owned(),
+            subtitle: if dir.is_empty() { "Terraform / AWS".to_owned() } else { dir },
+            provider: "aws".to_owned(),
+            icon: "cloud".to_owned(),
+        },
+        "gcp" | "google" => ZoneMeta {
+            id: "zone:gcp".to_owned(),
+            title: "Google Cloud".to_owned(),
+            subtitle: if dir.is_empty() { "Terraform / GCP".to_owned() } else { dir },
+            provider: "gcp".to_owned(),
+            icon: "cloud".to_owned(),
+        },
+        "azure" | "azurerm" => ZoneMeta {
+            id: "zone:azure".to_owned(),
+            title: "Azure Cloud".to_owned(),
+            subtitle: if dir.is_empty() { "Bicep / Terraform".to_owned() } else { dir },
+            provider: "azure".to_owned(),
+            icon: "cloud".to_owned(),
+        },
+        "helm" => ZoneMeta {
+            id: "zone:helm".to_owned(),
+            title: "Kubernetes · Helm".to_owned(),
+            subtitle: dir,
+            provider: "helm".to_owned(),
+            icon: "k8s".to_owned(),
+        },
+        "random" => ZoneMeta {
+            id: "zone:k8s-terraform".to_owned(),
+            title: "Kubernetes · Terraform".to_owned(),
+            subtitle: dir,
+            provider: "kubernetes".to_owned(),
+            icon: "k8s".to_owned(),
+        },
+        _ if node.kind == NodeKind::Container => ZoneMeta {
+            id: "zone:docker-compose".to_owned(),
+            title: "Local Dev · Docker Compose".to_owned(),
+            subtitle: "docker-compose services".to_owned(),
+            provider: "docker".to_owned(),
+            icon: "docker".to_owned(),
+        },
+        "kubernetes" if node.kind == NodeKind::CloudResource || node.kind == NodeKind::Ingress => {
+            ZoneMeta {
+                id: "zone:k8s-terraform".to_owned(),
+                title: "Kubernetes · Terraform".to_owned(),
+                subtitle: dir,
+                provider: "kubernetes".to_owned(),
+                icon: "k8s".to_owned(),
+            }
+        }
+        _ if node.kind == NodeKind::CloudResource || node.kind == NodeKind::Ingress => ZoneMeta {
+            id: "zone:k8s".to_owned(),
+            title: "Kubernetes / Cloud Resources".to_owned(),
+            subtitle: dir,
+            provider: "kubernetes".to_owned(),
+            icon: "k8s".to_owned(),
+        },
+        _ if node.kind == NodeKind::CloudService => ZoneMeta {
+            id: "zone:cloud-services".to_owned(),
+            title: "Managed Cloud Services".to_owned(),
+            subtitle: if provider.is_empty() { "Cloud".to_owned() } else { provider.clone() },
+            provider: if provider.is_empty() { "cloud".to_owned() } else { provider },
+            icon: "cloud".to_owned(),
+        },
+        _ => ZoneMeta {
+            id: "zone:workloads".to_owned(),
+            title: "Application Workloads & Backing Stores".to_owned(),
+            subtitle: "Connected Services, Databases & Queues".to_owned(),
+            provider: "runtime".to_owned(),
+            icon: "server".to_owned(),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfraLayer {
+    Edge,
+    Workloads,
+    Data,
+    Storage,
+}
+
+impl InfraLayer {
+    const fn index(self) -> usize {
+        match self {
+            Self::Edge => 0,
+            Self::Workloads => 1,
+            Self::Data => 2,
+            Self::Storage => 3,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Edge => "Edge & Ingress",
+            Self::Workloads => "Workloads & Compute",
+            Self::Data => "Data & Messaging",
+            Self::Storage => "Storage & Secrets",
+        }
+    }
+}
+
+/// Returns `(layer_index, layer_label, icon_kind)` using typed `NodeKind` and
+/// the canonical `ce_semantics::infra::terraform::catalog` classification.
+fn classify_infra_role(node: &InfraNodeRow) -> (usize, &'static str, &'static str) {
+    let (layer, icon) = match node.kind {
+        NodeKind::Ingress => (InfraLayer::Edge, "ingress"),
+        NodeKind::App => (InfraLayer::Edge, "server"),
+        NodeKind::Service | NodeKind::Worker | NodeKind::CliTool => {
+            (InfraLayer::Workloads, "server")
+        }
+        NodeKind::Database => (InfraLayer::Data, "postgres"),
+        NodeKind::Cache => (InfraLayer::Data, "redis"),
+        NodeKind::Topic => (InfraLayer::Data, "queue"),
+        NodeKind::CloudService => (InfraLayer::Data, "cloud"),
+        NodeKind::Container => return classify_container_role(node),
+        _ => classify_iac_resource_role(node),
+    };
+    (layer.index(), layer.label(), icon)
+}
+
+fn classify_container_role(node: &InfraNodeRow) -> (usize, &'static str, &'static str) {
+    let raw_img = prop_str(&node.props, "base_image");
+    let img = if raw_img.is_empty() {
+        prop_str(&node.props, "image").to_ascii_lowercase()
+    } else {
+        raw_img.to_ascii_lowercase()
+    };
+    let img_repo = img.split(':').next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let (layer, icon) = if matches!(img_repo, "nginx" | "traefik" | "caddy" | "haproxy" | "envoy") {
+        (InfraLayer::Edge, "ingress")
+    } else if matches!(img_repo, "postgres" | "mysql" | "mariadb" | "mongo" | "clickhouse-server") {
+        (InfraLayer::Data, "postgres")
+    } else if matches!(img_repo, "rabbitmq" | "kafka" | "nats" | "redpanda") {
+        (InfraLayer::Data, "queue")
+    } else if matches!(img_repo, "redis" | "valkey" | "memcached") {
+        (InfraLayer::Data, "redis")
+    } else {
+        (InfraLayer::Workloads, "docker")
+    };
+    (layer.index(), layer.label(), icon)
+}
+
+fn classify_iac_resource_role(node: &InfraNodeRow) -> (InfraLayer, &'static str) {
+    let res_type = prop_str(&node.props, "resource_type").to_ascii_lowercase();
+    let fallback_prefix = node
+        .name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let key = if res_type.is_empty() {
+        fallback_prefix.as_str()
+    } else {
+        res_type.as_str()
+    };
+
+    let catalog = ce_semantics::infra::terraform::catalog::classify_resource(key);
+    let stored_role = prop_str(&node.props, "resource_role");
+    let role = if stored_role.is_empty() {
+        catalog.resource_role
+    } else {
+        stored_role
+    };
+    let stored_provider = prop_str(&node.props, "provider");
+    let provider = if stored_provider.is_empty() {
+        catalog.provider.as_str()
+    } else {
+        stored_provider
+    };
+
+    if matches!(role, "dns" | "cdn" | "network") {
+        let icon = if provider.eq_ignore_ascii_case("cloudflare") {
+            "cloudflare"
+        } else {
+            "ingress"
+        };
+        return (InfraLayer::Edge, icon);
+    }
+
+    if matches!(role, "database" | "analytics" | "messaging") {
+        return (InfraLayer::Data, pick_data_icon(role, catalog.db_system));
+    }
+
+    if matches!(role, "storage" | "secrets" | "identity" | "security") {
+        return (InfraLayer::Storage, pick_storage_icon(role, provider));
+    }
+
+    (InfraLayer::Workloads, pick_workload_icon(key, provider))
+}
+
+fn pick_data_icon(role: &str, db_system: Option<&str>) -> &'static str {
+    if role == "messaging" {
+        return "queue";
+    }
+    match db_system {
+        Some("cache") => "redis",
+        Some("keyvalue") => "kv",
+        _ => "postgres",
+    }
+}
+
+fn pick_storage_icon(role: &str, provider: &str) -> &'static str {
+    if role != "storage" {
+        return "secret";
+    }
+    if provider.eq_ignore_ascii_case("kubernetes") {
+        "storage"
+    } else {
+        "s3"
+    }
+}
+
+fn pick_workload_icon(key: &str, provider: &str) -> &'static str {
+    if key == "helm_release" || key == "helm_chart" {
+        return "k8s";
+    }
+    if matches!(provider.to_ascii_lowercase().as_str(), "kubernetes" | "helm") {
+        return "pod";
+    }
+    "cloud"
+}
+
+fn classify_infra_edge_layer(rel: RelationshipKind, target_layer: usize) -> &'static str {
+    if matches!(
+        rel,
+        RelationshipKind::UsesDb
+            | RelationshipKind::ReadsCache
+            | RelationshipKind::WritesCache
+            | RelationshipKind::InvalidatesCache
+            | RelationshipKind::Publishes
+            | RelationshipKind::PublishesTo
+            | RelationshipKind::Subscribes
+            | RelationshipKind::SubscribesTo
+    ) || target_layer == 2
+    {
+        return "data";
+    }
+    if matches!(rel, RelationshipKind::Configures) || target_layer == 3 {
+        return "config";
+    }
+    "traffic"
+}
+
+/// `GET /api/view?view=infrastructure[&scope=<zoneId>]` (also aliased as `deployment`, `infra`).
+///
+/// Builds a Cloud Deployment Map grouping real `Container`, `CloudResource`, `CloudService`,
+/// `Ingress`, and directly linked workloads/databases/caches into nested Provider/Cluster Zones
+/// with deployment layers (`Edge & Ingress`, `Workloads & Compute`, `Data & Messaging`, `Storage & Secrets`).
+pub fn build_infrastructure_map_dto(
+    ctx: &ServerContext,
+    scope: Option<&str>,
+) -> Result<Value, String> {
+    let store = ctx.open_store()?;
+    let empty = BTreeMap::new();
+
+    let infra_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Container,
+        NodeKind::CloudResource,
+        NodeKind::CloudService,
+        NodeKind::Ingress,
+    ]);
+
+    let n_fp = ce_ontology::node_file_path_sql("n");
+    let primary_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce({n_fp}, n.path, '') AS eff_fp, json(n.properties) \
+                 FROM nodes n WHERE n.kind IN ({infra_kinds_sql}) \
+                 ORDER BY n.kind, eff_fp, n.name;"
+            ),
+            &empty,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+
+    let mut nodes_by_nid: BTreeMap<i64, InfraNodeRow> = BTreeMap::new();
+    for row in primary_rows {
+        let nid = row.first().and_then(Value::as_i64).unwrap_or(0);
+        let id = row.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kind_id = row.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kind = NodeKind::from_id(kind_id).unwrap_or(NodeKind::CloudResource);
+        let name = row.get(3).and_then(Value::as_str).unwrap_or("").to_owned();
+        let file_path = row
+            .get(4)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .replace('\\', "/");
+        let props = parse_props_obj(row.get(5));
+        if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        // Skip intermediate multi-stage Dockerfile build stages (`stage == "docker_stage"`);
+        // Deployment Map shows deployed runtime services (`compose_service`, K8s, Cloud).
+        if kind == NodeKind::Container && prop_str(&props, "stage") == "docker_stage" {
+            continue;
+        }
+        nodes_by_nid.insert(
+            nid,
+            InfraNodeRow {
+                nid,
+                id,
+                kind,
+                name,
+                file_path,
+                props,
+            },
+        );
+    }
+
+    if nodes_by_nid.is_empty() {
+        return Ok(json!({
+            "nodes": [],
+            "edges": [],
+            "metadata": {
+                "view": "infrastructure",
+                "title": "Deployment & Infrastructure Map",
+                "zones": [],
+                "selectedZone": scope.unwrap_or(""),
+                "stats": {
+                    "zones": 0,
+                    "resources": 0,
+                    "containers": 0,
+                    "edges": 0
+                }
+            }
+        }));
+    }
+
+    let seed_nids_sql = nodes_by_nid
+        .keys()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let rel_sql = rel_kinds_in_sql(&[
+        RelationshipKind::DependsOn,
+        RelationshipKind::HostedIn,
+        RelationshipKind::Deploys,
+        RelationshipKind::UsesCloud,
+        RelationshipKind::Configures,
+        RelationshipKind::UsesDb,
+        RelationshipKind::ReadsCache,
+        RelationshipKind::WritesCache,
+        RelationshipKind::Publishes,
+        RelationshipKind::PublishesTo,
+        RelationshipKind::Subscribes,
+        RelationshipKind::SubscribesTo,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::CallsEndpoint,
+    ]);
+
+    let edge_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT e.from_id, e.to_id, e.kind, \
+                        fn_n.id, fn_n.kind, coalesce(fn_n.name, ''), coalesce(fn_n.file_path, fn_n.path, ''), json(fn_n.properties), \
+                        tn_n.id, tn_n.kind, coalesce(tn_n.name, ''), coalesce(tn_n.file_path, tn_n.path, ''), json(tn_n.properties) \
+                 FROM edges e \
+                 JOIN nodes fn_n ON fn_n.nid = e.from_id \
+                 JOIN nodes tn_n ON tn_n.nid = e.to_id \
+                 WHERE e.kind IN ({rel_sql}) \
+                   AND (e.from_id IN ({seed_nids_sql}) OR e.to_id IN ({seed_nids_sql}));"
+            ),
+            &empty,
+        )
+        .map(|r| r.rows)
+        .unwrap_or_default();
+
+    let mut raw_edges: Vec<(i64, i64, RelationshipKind)> = Vec::new();
+    for row in edge_rows {
+        let fnid = row.first().and_then(Value::as_i64).unwrap_or(0);
+        let tnid = row.get(1).and_then(Value::as_i64).unwrap_or(0);
+        let rel_id = row.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let Some(rel) = RelationshipKind::from_id(rel_id) else {
+            continue;
+        };
+        if fnid == tnid {
+            continue;
+        }
+
+        let maybe_insert_neighbor = |map: &mut BTreeMap<i64, InfraNodeRow>, nid: i64, base: usize| {
+            if map.contains_key(&nid) {
+                return true;
+            }
+            let kid = row.get(base + 1).and_then(Value::as_i64).unwrap_or(0) as i32;
+            let kind = NodeKind::from_id(kid).unwrap_or(NodeKind::Unspecified);
+            if !is_infra_neighbor_kind(kind) {
+                return false;
+            }
+            let id = row.get(base).and_then(Value::as_str).unwrap_or("").to_owned();
+            let name = row.get(base + 2).and_then(Value::as_str).unwrap_or("").to_owned();
+            if id.is_empty() || name.is_empty() {
+                return false;
+            }
+            let fp = row
+                .get(base + 3)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .replace('\\', "/");
+            let props = parse_props_obj(row.get(base + 4));
+            map.insert(
+                nid,
+                InfraNodeRow {
+                    nid,
+                    id,
+                    kind,
+                    name,
+                    file_path: fp,
+                    props,
+                },
+            );
+            true
+        };
+
+        let ok_from = maybe_insert_neighbor(&mut nodes_by_nid, fnid, 3);
+        let ok_to = maybe_insert_neighbor(&mut nodes_by_nid, tnid, 8);
+        if ok_from && ok_to {
+            raw_edges.push((fnid, tnid, rel));
+        }
+    }
+
+    // Build zones and classified nodes
+    let mut zones_map: BTreeMap<String, ZoneMeta> = BTreeMap::new();
+    let mut node_meta: HashMap<i64, (String, usize, &'static str, &'static str)> = HashMap::new();
+
+    for node in nodes_by_nid.values() {
+        let zone = classify_infra_zone(node);
+        let (layer_idx, layer_label, icon_kind) = classify_infra_role(node);
+        zones_map.entry(zone.id.clone()).or_insert_with(|| zone.clone());
+        node_meta.insert(node.nid, (zone.id, layer_idx, layer_label, icon_kind));
+    }
+
+    let scope_clean = scope
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+
+    let included_nids: HashSet<i64> = if let Some(sc) = scope_clean {
+        let sc_low = sc.to_ascii_lowercase();
+        let mut set: HashSet<i64> = nodes_by_nid
+            .values()
+            .filter(|n| {
+                node_meta
+                    .get(&n.nid)
+                    .is_some_and(|(zid, ..)| zid.to_ascii_lowercase() == sc_low)
+            })
+            .map(|n| n.nid)
+            .collect();
+        // Pull direct cross-zone neighbors so cross-zone edges remain visible
+        for &(u, v, _) in &raw_edges {
+            if set.contains(&u) {
+                set.insert(v);
+            } else if set.contains(&v) {
+                set.insert(u);
+            }
+        }
+        set
+    } else {
+        nodes_by_nid.keys().copied().collect()
+    };
+
+    let mut container_name_counts: HashMap<String, usize> = HashMap::new();
+    for node in nodes_by_nid.values() {
+        if included_nids.contains(&node.nid) && node.kind == NodeKind::Container {
+            *container_name_counts
+                .entry(node.name.to_ascii_lowercase())
+                .or_insert(0) += 1;
+        }
+    }
+
+    let mut out_nodes: Vec<Value> = Vec::with_capacity(included_nids.len());
+    let mut container_count = 0usize;
+    let mut active_zone_ids: HashSet<String> = HashSet::new();
+
+    for node in nodes_by_nid.values() {
+        if !included_nids.contains(&node.nid) {
+            continue;
+        }
+        let Some((zone_id, layer_idx, layer_label, icon_kind)) = node_meta.get(&node.nid) else {
+            continue;
+        };
+        active_zone_ids.insert(zone_id.clone());
+        if node.kind == NodeKind::Container {
+            container_count += 1;
+        }
+
+        let mut props = node.props.clone();
+        props.insert("zoneId".to_owned(), Value::String(zone_id.clone()));
+        props.insert("layerLabel".to_owned(), Value::String((*layer_label).to_owned()));
+        props.insert("iconKind".to_owned(), Value::String((*icon_kind).to_owned()));
+
+        let is_dup_container = node.kind == NodeKind::Container
+            && container_name_counts
+                .get(&node.name.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+        let display_name = qualify_duplicate_container_name(node, is_dup_container);
+
+        out_nodes.push(json!({
+            "id": node.id,
+            "name": node.name,
+            "displayName": display_name,
+            "kind": node.kind.to_string(),
+            "filePath": node.file_path,
+            "tier": *layer_idx,
+            "domain": zone_id,
+            "properties": Value::Object(props),
+        }));
+    }
+
+    let mut seen_edges: HashSet<(String, String, String)> = HashSet::new();
+    let mut out_edges: Vec<Value> = Vec::new();
+    for (u, v, rel) in raw_edges {
+        if !included_nids.contains(&u) || !included_nids.contains(&v) {
+            continue;
+        }
+        let Some(src) = nodes_by_nid.get(&u) else { continue };
+        let Some(dst) = nodes_by_nid.get(&v) else { continue };
+        let dst_layer = node_meta.get(&v).map(|m| m.1).unwrap_or(1);
+        let rel_str = rel.to_string();
+        if !seen_edges.insert((src.id.clone(), dst.id.clone(), rel_str.clone())) {
+            continue;
+        }
+        let edge_layer = classify_infra_edge_layer(rel, dst_layer);
+        out_edges.push(json!({
+            "id": format!("edge:{}->{}:{}", src.id, dst.id, rel_str),
+            "source": src.id,
+            "target": dst.id,
+            "kind": rel_str,
+            "label": rel_str.to_ascii_lowercase().replace('_', " "),
+            "properties": {
+                "edgeLayer": edge_layer
+            }
+        }));
+    }
+
+    let mut zones_sorted: Vec<&ZoneMeta> = zones_map
+        .values()
+        .filter(|z| scope_clean.is_none() || active_zone_ids.contains(&z.id))
+        .collect();
+    zones_sorted.sort_by_key(|z| (zone_display_order(&z.provider), z.title.as_str()));
+
+    let zones_json: Vec<Value> = zones_sorted
+        .into_iter()
+        .map(|z| {
+            let count = out_nodes
+                .iter()
+                .filter(|n| n["domain"].as_str() == Some(z.id.as_str()))
+                .count();
+            json!({
+                "id": z.id,
+                "title": z.title,
+                "subtitle": z.subtitle,
+                "provider": z.provider,
+                "icon": z.icon,
+                "count": count,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "nodes": out_nodes,
+        "edges": out_edges,
+        "metadata": {
+            "view": "infrastructure",
+            "title": "Deployment & Infrastructure Map",
+            "zones": zones_json,
+            "selectedZone": scope_clean.unwrap_or(""),
+            "stats": {
+                "zones": zones_json.len(),
+                "resources": out_nodes.len(),
+                "containers": container_count,
+                "edges": out_edges.len()
+            }
+        }
+    }))
+}
+
+fn zone_display_order(provider: &str) -> u8 {
+    match provider {
+        "cloudflare" => 0,
+        "aws" | "gcp" | "azure" => 1,
+        "kubernetes" | "helm" => 2,
+        "cloud" => 3,
+        "runtime" => 4,
+        "docker" => 5,
+        _ => 6,
+    }
+}
+
+fn qualify_duplicate_container_name(node: &InfraNodeRow, is_duplicate: bool) -> String {
+    if is_duplicate
+        && let Some(parent) = node.file_path.rsplit('/').nth(1)
+        && !parent.is_empty()
+    {
+        return format!("{parent}/{name}", name = node.name);
+    }
+    node.name.clone()
+}
+
+fn is_infra_neighbor_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Service
+            | NodeKind::App
+            | NodeKind::Worker
+            | NodeKind::CliTool
+            | NodeKind::Database
+            | NodeKind::Cache
+            | NodeKind::Topic
+            | NodeKind::Container
+            | NodeKind::CloudResource
+            | NodeKind::CloudService
+            | NodeKind::Ingress
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +1215,137 @@ mod tests {
         let scoped = build_cicd_pipeline_map_dto(&ctx, Some("release.yml")).expect("scoped");
         let scoped_nodes = scoped["nodes"].as_array().expect("scoped nodes");
         assert!(scoped_nodes.iter().all(|n| n["id"].as_str() != Some(p3_id)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn infrastructure_map_groups_cloud_zones_layers_and_edges() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("ce_infra_test_{nanos}"));
+        let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
+
+        let nodes = vec![
+            IndexedNodeRecord {
+                nid: 1,
+                id: "ws:sym:wrangler:CloudResource:cache-prod",
+                kind: NodeKind::CloudResource,
+                name: "twenty-website-cache-prod",
+                path: None,
+                file_path: Some("packages/web/wrangler.jsonc"),
+                properties_json: r#"{"provider":"cloudflare","resource_type":"r2_bucket"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 2,
+                id: "ws:sym:tf:CloudResource:ingress",
+                kind: NodeKind::CloudResource,
+                name: "kubernetes_ingress.app",
+                path: None,
+                file_path: Some("infra/k8s/ingress.tf"),
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 3,
+                id: "ws:sym:dc:Container:server",
+                kind: NodeKind::Container,
+                name: "server",
+                path: None,
+                file_path: Some("docker-compose.yml"),
+                properties_json: "{}".to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 4,
+                id: "ws:sym:dc:Container:db",
+                kind: NodeKind::Container,
+                name: "db",
+                path: None,
+                file_path: Some("docker-compose.yml"),
+                properties_json: r#"{"image":"postgres:16"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 5,
+                id: "ws:sym:tf:CloudResource:google_sql_database.keycloak",
+                kind: NodeKind::CloudResource,
+                name: "google_sql_database.keycloak",
+                path: None,
+                file_path: Some("infra/gcp/keycloak.tf"),
+                properties_json: r#"{"provider":"gcp","resource_type":"google_sql_database"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 6,
+                id: "ws:sym:tf:CloudResource:google_sql_user.keycloak",
+                kind: NodeKind::CloudResource,
+                name: "google_sql_user.keycloak",
+                path: None,
+                file_path: Some("infra/gcp/keycloak.tf"),
+                properties_json: r#"{"provider":"gcp","resource_type":"google_sql_user"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 7,
+                id: "ws:sym:tf:CloudResource:google_project_iam_binding.keda",
+                kind: NodeKind::CloudResource,
+                name: "google_project_iam_binding.keda",
+                path: None,
+                file_path: Some("infra/gcp/keda.tf"),
+                properties_json: r#"{"provider":"gcp","resource_type":"google_project_iam_binding"}"#.to_owned(),
+            },
+            IndexedNodeRecord {
+                nid: 8,
+                id: "ws:sym:tf:CloudResource:cloudflare_record.mci",
+                kind: NodeKind::CloudResource,
+                name: "cloudflare_record.mci",
+                path: None,
+                file_path: Some("infra/cf/dns.tf"),
+                properties_json: r#"{"provider":"cloudflare","resource_type":"cloudflare_record"}"#.to_owned(),
+            },
+        ];
+        let edges = vec![IndexedEdgeRecord {
+            from_nid: 3,
+            to_nid: 4,
+            kind: RelationshipKind::DependsOn,
+            properties_json: Some("{}".to_owned()),
+        }];
+
+        IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+            .expect("write test graph");
+
+        let ctx = ServerContext {
+            workspace_root: dir.clone(),
+            db_path: Some(db_path),
+            version: "test".to_owned(),
+            parsers: Arc::new(ParserRegistry::new()),
+        };
+
+        let dto = build_infrastructure_map_dto(&ctx, None).expect("infra dto");
+        let dto_nodes = dto["nodes"].as_array().expect("nodes");
+        let dto_edges = dto["edges"].as_array().expect("edges");
+        let zones = dto["metadata"]["zones"].as_array().expect("zones");
+
+        assert_eq!(dto_nodes.len(), 8);
+        assert_eq!(dto_edges.len(), 1);
+        assert_eq!(dto_edges[0]["properties"]["edgeLayer"].as_str(), Some("data"));
+        assert!(zones.iter().any(|z| z["id"].as_str() == Some("zone:cloudflare")));
+        assert!(zones.iter().any(|z| z["id"].as_str() == Some("zone:docker-compose")));
+        assert!(zones.iter().any(|z| z["id"].as_str() == Some("zone:k8s-terraform")));
+        assert!(zones.iter().any(|z| z["id"].as_str() == Some("zone:gcp")));
+
+        let layer_of = |name: &str| -> (u64, &str) {
+            let n = dto_nodes
+                .iter()
+                .find(|n| n["name"].as_str() == Some(name))
+                .expect("node");
+            (
+                n["tier"].as_u64().unwrap_or(99),
+                n["properties"]["iconKind"].as_str().unwrap_or(""),
+            )
+        };
+        assert_eq!(layer_of("google_sql_database.keycloak"), (2, "postgres"));
+        assert_eq!(layer_of("google_sql_user.keycloak"), (2, "postgres"));
+        assert_eq!(layer_of("google_project_iam_binding.keda"), (3, "secret"));
+        assert_eq!(layer_of("cloudflare_record.mci"), (0, "cloudflare"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

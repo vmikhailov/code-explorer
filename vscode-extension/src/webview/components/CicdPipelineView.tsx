@@ -10,6 +10,7 @@ import {
 } from './FlowGraphView';
 import { ProjectCardProtocolRow } from './ProjectCardNode';
 import { EdgeCategory } from './flowEdgeRenderer';
+import { ZapIcon, PackageIcon } from './Icons';
 
 export interface CicdPipelineViewProps {
   serverHttpUrl?: string;
@@ -96,7 +97,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
         source: e.source,
         target: e.target,
         category: isFlow ? 'service_call' : 'library',
-        label: e.label,
+        label: (e as any).label || e.kind,
       };
     });
 
@@ -187,7 +188,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
           id: 'row-targets',
           categoryType: 'library',
           protocol: 'Target',
-          icon: '📦',
+          icon: <PackageIcon size={11} />,
           left: {
             hasHandle: true,
             handleId: 'target-libs',
@@ -212,7 +213,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
           id: 'row-stage',
           categoryType: 'service_call',
           protocol: 'Flow',
-          icon: '⚡',
+          icon: <ZapIcon size={11} />,
           left: {
             hasHandle: !isWorkflow,
             handleId: 'target-calls',
@@ -237,7 +238,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
             id: 'row-targets',
             categoryType: 'library',
             protocol: 'Targets',
-            icon: '📦',
+            icon: <PackageIcon size={11} />,
             left: {
               hasHandle: false,
               handleId: 'target-none',
@@ -279,6 +280,8 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
   return (
     <FlowGraphView
       hudLabel="CI/CD Pipeline"
+      groupsLabel="Workflows"
+      overviewIcon="🚀"
       emptyTitle="No CI/CD Workflows Found"
       emptyDescription="Supports GitHub Actions (.github/workflows/*.yml), GitLab CI, Azure Pipelines, and CircleCI."
       loading={loading}

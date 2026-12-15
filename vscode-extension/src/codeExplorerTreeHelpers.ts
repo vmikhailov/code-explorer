@@ -559,6 +559,13 @@ export function buildDiagramItems(): CodeExplorerTreeItem[] {
       tooltip: 'CI/CD Pipeline Map — Workflows, job execution stages (needs DAG), and deployment targets',
     },
     {
+      mode: 'infrastructure',
+      label: 'Deployment Map',
+      desc: 'Cloud zones, K8s, Docker & IaC resources',
+      icon: 'cloud',
+      tooltip: 'Deployment & Infrastructure Map — Cloud providers, Kubernetes namespaces, containers, storage, and IaC topology',
+    },
+    {
       mode: 'ontology',
       label: 'Ontology Map',
       desc: '4-layer schema, properties & edges',

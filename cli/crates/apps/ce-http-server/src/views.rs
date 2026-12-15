@@ -98,6 +98,9 @@ pub fn build_view_graph_with_opts(
         "cicd" | "ci-cd" | "pipelines" | "pipeline-map" => {
             crate::views_infra::build_cicd_pipeline_map_dto(ctx, opts.scope)
         }
+        "infrastructure" | "infra" | "deployment" | "deployment-map" => {
+            crate::views_infra::build_infrastructure_map_dto(ctx, opts.scope)
+        }
         _ => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,

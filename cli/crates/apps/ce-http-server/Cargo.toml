@@ -11,6 +11,7 @@ ce-indexing = { path = "../../indexing/ce-indexing" }
 ce-intent = { path = "../../analysis/ce-intent" }
 ce-ontology = { path = "../../core/ce-ontology" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk" }
+ce-semantics = { path = "../../indexing/ce-semantics" }
 ce-server = { path = "../ce-server" }
 ce-storage = { path = "../../core/ce-storage" }
 serde.workspace = true
