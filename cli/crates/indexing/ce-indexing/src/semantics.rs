@@ -1187,10 +1187,8 @@ pub(crate) fn apply_config_kv_semantics(
     l3: &Layer3FilePayload,
     l4: &mut Layer4FilePayload,
 ) {
-    let low_rel = ctx.rel_path.to_ascii_lowercase();
     if ctx.file_name.eq_ignore_ascii_case("podman-compose.yml")
         || ctx.file_name.eq_ignore_ascii_case("podman-compose.yaml")
-        || low_rel.contains("/templates/")
     {
         return;
     }

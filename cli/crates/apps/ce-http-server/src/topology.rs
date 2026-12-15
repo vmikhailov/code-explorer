@@ -250,23 +250,6 @@ const MERGE_PROJ_KEYS: &[&str] = &[
     "is_build_orchestrator",
 ];
 
-const INGRESS_KEYWORDS: &[&str] = &[
-    "admin",
-    "app",
-    "ui",
-    "fe",
-    "gateway",
-    "bff",
-    "portal",
-    "web",
-    "client-app",
-    "landing",
-];
-
-const INGRESS_FRAMEWORKS: &[&str] = &[
-    "angular", "react", "vue", "svelte", "next", "vite", "blazor", "express", "fastify",
-];
-
 const SERVICE_PREFIXES: &[&str] = &[
     "service-",
     "srv-",
@@ -3345,7 +3328,6 @@ fn prune_orphan_or_test_only_databases(graph: &mut TopoGraph) {
                     .props
                     .get("entity_kind")
                     .is_some_and(|v| v.eq_ignore_ascii_case("Test"))
-                && !is_test_file_path(n.file_path.as_deref())
         })
         .map(|n| n.id.to_ascii_lowercase())
         .collect();
@@ -4115,7 +4097,8 @@ pub fn extract_domain_key(
     if let Some(cfg_dom) = configured {
         let clean = to_pascal_case(&cfg_dom);
         let is_ing = !is_aspire
-            && (INGRESS_KEYWORDS.iter().any(|kw| lower_name.contains(kw))
+            && (is_app_node
+                || node.kind == "Ingress"
                 || node
                     .props
                     .get("layer")
@@ -4131,11 +4114,6 @@ pub fn extract_domain_key(
         );
     }
 
-    let fw = node
-        .props
-        .get("framework")
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
     let is_ingress = !is_aspire
         && (matches!(node.kind.as_str(), "App" | "Ingress")
             || role.eq_ignore_ascii_case("FrontendApp")
@@ -4147,9 +4125,7 @@ pub fn extract_domain_key(
             || node
                 .props
                 .get("layerId")
-                .is_some_and(|l| l.eq_ignore_ascii_case(LAYER_INGRESS.id))
-            || INGRESS_KEYWORDS.iter().any(|kw| lower_name.contains(kw))
-            || INGRESS_FRAMEWORKS.iter().any(|k| fw.contains(k)));
+                .is_some_and(|l| l.eq_ignore_ascii_case(LAYER_INGRESS.id)));
 
     let clean_svc = normalize_service_name(name);
     let svc_pascal = to_pascal_case(&clean_svc);
@@ -4306,130 +4282,24 @@ fn is_aspire_orchestrator(name: &str) -> bool {
 
 fn is_test_or_docs_project_or_domain(
     node: &TopoNode,
-    domain_key: &str,
-    domain_disp: &str,
+    _domain_key: &str,
+    _domain_disp: &str,
 ) -> bool {
-    let dk = domain_key.trim().to_ascii_lowercase();
-    for bad in [
-        ":testinginfrastructure",
-        ":developertooling",
-        ":telemetrydocs",
-        ":tests",
-        ":test",
-        ":homebrew",
-        ":scripts",
-        ":site",
-        ":.agents",
-        ":agents",
-    ] {
-        if dk.ends_with(bad) {
-            return true;
-        }
-    }
-    if dk.contains("testinginfrastructure")
-        || dk.contains("telemetrydocs")
-        || dk.contains("tests")
-        || dk.contains("homebrew")
-        || dk.contains(".agents")
-    {
+    if node.kind.eq_ignore_ascii_case("TestSuite") {
         return true;
     }
-
-    let disp = domain_disp.trim().to_ascii_lowercase();
-    if matches!(
-        disp.as_str(),
-        "testing infrastructure"
-            | "developer tooling"
-            | "telemetry docs"
-            | "homebrew"
-            | "scripts"
-            | "site"
-            | "agents"
-            | ".agents"
-    ) || disp.contains("tests")
-        || disp.contains("testing")
-        || disp.ends_with("docs")
-        || disp.ends_with("documentation")
-    {
-        return true;
-    }
-
     if node
         .props
-        .get("role")
-        .is_some_and(|r| r.eq_ignore_ascii_case("ScriptProject"))
+        .get("is_test")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
     {
         return true;
     }
-
-    let nm = node.name.trim().to_ascii_lowercase();
-    let raw_fp = node
-        .file_path
-        .as_deref()
-        .unwrap_or("")
-        .replace('\\', "/")
-        .trim()
-        .to_ascii_lowercase();
-    let path_base = raw_fp
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("");
-    let path_no_ext = path_base
-        .strip_suffix(".csproj")
-        .or_else(|| path_base.strip_suffix(".fsproj"))
-        .or_else(|| path_base.strip_suffix(".json"))
-        .unwrap_or(path_base);
-
-    for suf in [
-        "-docs",
-        "_docs",
-        "docs",
-        "test",
-        "tests",
-        "tracetesting",
-        "loadgenerator",
-        "benchmark",
-        "benchmarks",
-        "homebrew",
-        "scripts",
-        "site",
-        ".agents",
-    ] {
-        if nm == suf || nm.ends_with(suf) || path_no_ext == suf || path_no_ext.ends_with(suf) {
-            return true;
-        }
-    }
-    nm.contains("tracetesting")
-        || nm.contains("loadgenerator")
-        || nm.contains("benchmark")
-        || [
-            "/tracetesting/",
-            "/loadgenerator/",
-            "/benchmarks/",
-            "/test/",
-            "/tests/",
-            "/docs/",
-            "/homebrew/",
-            "/scripts/",
-            "/site/",
-            "/.agents/",
-        ]
-        .iter()
-        .any(|seg| raw_fp.contains(seg))
-}
-
-fn is_test_file_path(fp: Option<&str>) -> bool {
-    let Some(p) = fp else {
-        return false;
-    };
-    let low = p.replace('\\', "/").to_ascii_lowercase();
-    low.contains("/test/")
-        || low.contains("/tests/")
-        || low.contains("/__tests__/")
-        || low.ends_with(".spec.ts")
-        || low.ends_with(".test.ts")
-        || low.ends_with("_test.go")
+    node.props.get("role").is_some_and(|r| {
+        r.eq_ignore_ascii_case("TestSuite")
+            || r.eq_ignore_ascii_case("ScriptProject")
+            || r.eq_ignore_ascii_case("Docs")
+    })
 }
 
 fn parse_secondary_roles(raw: Option<&str>) -> Vec<String> {
@@ -5101,28 +4971,6 @@ fn classify_project_tiers_layer(node: &TopoNode, calls_external_only: bool) -> &
         return &LAYER_COMPONENTS;
     }
 
-    let name_low = node.name.to_ascii_lowercase();
-    let fp_low = node
-        .file_path
-        .as_deref()
-        .unwrap_or("")
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    let fw = node
-        .props
-        .get("framework")
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let is_egress_kw = name_low.starts_with("egress-")
-        || name_low.ends_with("-adapter")
-        || name_low.ends_with("_adapter")
-        || name_low.ends_with("adapter")
-        || name_low.contains("egress")
-        || fp_low.contains("/adapters/")
-        || fp_low.starts_with("adapters/")
-        || fp_low.contains("/egress/");
-
     let is_cli = node.kind == "CliTool"
         || role.eq_ignore_ascii_case("CliTool")
         || role.eq_ignore_ascii_case("ScriptProject")
@@ -5133,33 +4981,12 @@ fn classify_project_tiers_layer(node: &TopoNode, calls_external_only: bool) -> &
         || role.eq_ignore_ascii_case("App")
         || ek.eq_ignore_ascii_case("App")
         || ek.eq_ignore_ascii_case("FrontendApp");
-    let has_ui_fw = [
-        "angular", "react", "vue", "svelte", "next", "nuxt", "vite", "blazor", "astro", "remix",
-        "solid", "gatsby",
-    ]
-    .iter()
-    .any(|k| fw.contains(k));
-    let is_ingress_kw = !is_egress_kw
-        && (name_low == "bff"
-            || name_low.ends_with("-bff")
-            || name_low.ends_with("_bff")
-            || name_low.contains("gateway")
-            || name_low.contains("ingress")
-            || name_low.contains("portal")
-            || name_low.contains("frontend")
-            || name_low == "ui"
-            || name_low.ends_with("-ui")
-            || name_low.starts_with("ui-")
-            || fp_low.contains("/ui/")
-            || fp_low.starts_with("ui/")
-            || fp_low.contains("/frontend/")
-            || fp_low.starts_with("frontend/"));
 
-    if is_app || is_cli || has_ui_fw || is_ingress_kw {
+    if is_app || is_cli {
         return &LAYER_INGRESS;
     }
 
-    if is_egress_kw || calls_external_only {
+    if calls_external_only {
         return &LAYER_EGRESS;
     }
 

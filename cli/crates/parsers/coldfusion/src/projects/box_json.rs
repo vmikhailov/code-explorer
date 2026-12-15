@@ -162,8 +162,7 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     } else {
         ProjectRoleHint::Application
     };
-    let is_test = has_test_dep
-        && name_str.to_ascii_lowercase().contains("test");
+    let is_test = has_test_dep && !has_web && matches!(role_hint, ProjectRoleHint::TestSuite);
 
     let name_slice = arena.intern_str(name_str);
     let pkg_slice = arena.intern_str(pkg_str);

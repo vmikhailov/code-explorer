@@ -550,17 +550,7 @@ fn split_pep508_spec(spec: &str) -> Option<(&str, Option<&str>)> {
     Some((pkg, ver))
 }
 
-fn classify_python_role(name: &str, file_path: &str, source: &str) -> (ProjectRoleHint, bool) {
-    let low_name = name.to_ascii_lowercase();
-    let low_path = format!("/{}/", file_path.replace('\\', "/").to_ascii_lowercase());
-    if low_path.contains("/tests/")
-        || low_path.contains("/test/")
-        || low_name.ends_with("-tests")
-        || low_name.ends_with("_tests")
-    {
-        return (ProjectRoleHint::TestSuite, true);
-    }
-
+fn classify_python_role(_name: &str, _file_path: &str, source: &str) -> (ProjectRoleHint, bool) {
     let low = source.to_ascii_lowercase();
     if low.contains("fastapi")
         || low.contains("flask")

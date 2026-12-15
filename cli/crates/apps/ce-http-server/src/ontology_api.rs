@@ -399,127 +399,7 @@ fn resolve_domain_icon_bc(domain_name: &str) -> &'static str {
     if domain_name.trim().is_empty() {
         return "🎯";
     }
-    let lower = domain_name.to_ascii_lowercase();
-    if lower.contains("billing") || lower.contains("payment") || lower.contains("finance") {
-        "💳"
-    } else if lower.contains("advert") || lower.contains("marketing") || lower.contains("partner") {
-        "📢"
-    } else if lower.contains("campaign") || lower.contains("offer") {
-        "🎯"
-    } else if lower.contains("traffic") || lower.contains("routing") || lower.contains("gateway") {
-        "🌐"
-    } else if lower.contains("domain") || lower.contains("dns") {
-        "🏷️"
-    } else if lower.contains("config") || lower.contains("setting") {
-        "⚙️"
-    } else if lower.contains("analytic")
-        || lower.contains("stat")
-        || lower.contains("metric")
-        || lower.contains("report")
-        || lower.contains("log")
-    {
-        "📊"
-    } else if lower.contains("operation")
-        || lower.contains("workflow")
-        || lower.contains("schedule")
-        || lower.contains("process")
-    {
-        "🔄"
-    } else if lower.contains("ident")
-        || lower.contains("auth")
-        || lower.contains("user")
-        || lower.contains("security")
-    {
-        "🔒"
-    } else if lower.contains("ui")
-        || lower.contains("interface")
-        || lower.contains("presentation")
-        || lower.contains("frontend")
-    {
-        "🖥️"
-    } else if lower.contains("shared")
-        || lower.contains("kernel")
-        || lower.contains("common")
-        || lower.contains("library")
-    {
-        "📚"
-    } else if lower.contains("tool") || lower.contains("cli") || lower.contains("dev") {
-        "🛠️"
-    } else if lower.contains("test") || lower.contains("fixture") {
-        "🧪"
-    } else {
-        GENERIC_ICONS[(fnv1a_u32(domain_name) as usize) % GENERIC_ICONS.len()]
-    }
-}
-
-fn is_test_or_docs_project_bc(name: &str, rel_path: &str) -> bool {
-    let n = name.trim().to_ascii_lowercase();
-    let p = rel_path.replace('\\', "/").trim().to_ascii_lowercase();
-    let tail = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    for s in [
-        "-docs",
-        "_docs",
-        "docs",
-        "test",
-        "tests",
-        "tracetesting",
-        "loadgenerator",
-        "benchmark",
-        "benchmarks",
-        "homebrew",
-        "scripts",
-        "site",
-        ".agents",
-    ] {
-        if n == s || n.ends_with(s) || tail == s || tail.ends_with(s) {
-            return true;
-        }
-    }
-    n.contains("tracetesting")
-        || n.contains("loadgenerator")
-        || n.contains("benchmark")
-        || p.contains("/test/")
-        || p.contains("/tests/")
-        || p.contains("/docs/")
-        || p.contains("/benchmarks/")
-        || p.contains("/scripts/")
-        || p.contains("/site/")
-        || p.contains("/.agents/")
-}
-
-fn is_domain_type_signal(lower_path: &str, lower_name: &str) -> bool {
-    if lower_path.contains("test")
-        || lower_path.contains("mock")
-        || lower_path.contains("fake")
-        || lower_path.contains("benchmark")
-        || lower_name.ends_with("tests")
-        || lower_name.ends_with("test")
-        || lower_name.ends_with("fixture")
-        || lower_name.ends_with("mock")
-    {
-        return false;
-    }
-    lower_path.contains("domain")
-        || lower_path.contains("entities")
-        || lower_path.contains("models")
-        || lower_path.contains("aggregates")
-        || lower_path.contains("services")
-        || lower_path.contains("contracts")
-        || lower_path.contains("core")
-        || lower_name.ends_with("entity")
-        || lower_name.ends_with("model")
-        || lower_name.ends_with("aggregate")
-        || lower_name.ends_with("repository")
-        || lower_name.ends_with("service")
-        || lower_name.ends_with("handler")
-        || lower_name.ends_with("calculator")
-        || lower_name.ends_with("rule")
-        || lower_name.ends_with("policy")
-        || lower_name.ends_with("manager")
-        || lower_name.ends_with("engine")
-        || lower_name.ends_with("dto")
-        || lower_name.ends_with("record")
-        || lower_name.ends_with("config")
+    GENERIC_ICONS[(fnv1a_u32(domain_name) as usize) % GENERIC_ICONS.len()]
 }
 
 /// `GET /api/ontology/bounded-contexts` and WS `GET_BOUNDED_CONTEXTS_REQUEST`,
@@ -544,7 +424,8 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
             &format!(
                 "SELECT id, coalesce(name, ''), coalesce(path, file_path, ''), \
                  coalesce(json_extract(properties, '$.role'), json_extract(properties, '$.primary_role'), ''), \
-                 coalesce(json_extract(properties, '$.is_library'), 'false'), kind \
+                 coalesce(json_extract(properties, '$.is_library'), 'false'), \
+                 coalesce(json_extract(properties, '$.is_test'), 'false'), kind \
                  FROM nodes WHERE kind IN ({wk_bc_sql}) \
                  ORDER BY CASE WHEN kind = {} THEN 0 ELSE 1 END, length(coalesce(path, file_path, '')) DESC;",
                 NodeKind::Project.id()
@@ -560,6 +441,7 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
         dir_low: String,
         role: String,
         is_lib: bool,
+        is_test: bool,
     }
     let mut projects: Vec<ProjSig> = Vec::with_capacity(proj_rows.len());
     let mut seen_proj_names: HashSet<String> = HashSet::new();
@@ -572,6 +454,7 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
         let role = r.get(3).and_then(Value::as_str).unwrap_or("").to_owned();
         let is_lib =
             json_val_is_true(r.get(4)) || matches!(role.as_str(), "SharedLibrary" | "Library");
+        let is_test = json_val_is_true(r.get(5));
         let name_low = name.to_ascii_lowercase();
         if !seen_proj_names.insert(name_low.clone()) {
             continue;
@@ -586,6 +469,7 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
             dir_low,
             role,
             is_lib,
+            is_test,
         });
     }
     projects.sort_by(|a, b| b.dir_low.len().cmp(&a.dir_low.len()).then_with(|| a.name_low.cmp(&b.name_low)));
@@ -596,7 +480,8 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
         .execute_sql(
             &format!(
                 "SELECT kind, coalesce(name, ''), coalesce(path, file_path, ''), \
-                 coalesce(json_extract(properties, '$.method'), '') \
+                 coalesce(json_extract(properties, '$.method'), ''), \
+                 coalesce(json_extract(properties, '$.is_test'), 'false') \
                  FROM nodes WHERE kind IN ({arch_kinds});"
             ),
             &empty,
@@ -646,8 +531,9 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
                 .entry(name.to_ascii_lowercase())
                 .or_insert_with(|| name.to_owned());
         } else if kind_id == NodeKind::Type.id() {
+            let is_test_type = json_val_is_true(r.get(4));
             let lower_name = name.to_ascii_lowercase();
-            if is_domain_type_signal(&path_low, &lower_name)
+            if !is_test_type
                 && types_seen_by_proj
                     .entry(matched_proj.to_owned())
                     .or_default()
@@ -732,8 +618,11 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
     let mut proj_to_ctx_key: HashMap<String, String> = HashMap::new();
 
     for p in &projects {
-        if matches!(p.role.as_str(), "Test" | "TestSuite")
-            || is_test_or_docs_project_bc(&p.name, &p.dir_low)
+        if p.is_test
+            || matches!(
+                p.role.as_str(),
+                "Test" | "TestSuite" | "ScriptProject" | "Docs"
+            )
         {
             continue;
         }
@@ -1459,12 +1348,10 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
         let is_lib = json_val_is_true(props.get("is_library"))
             || matches!(role_str, "Library" | "SharedLibrary")
             || matches!(kind_id, k if k == NodeKind::Library.id() || k == NodeKind::SharedLibrary.id());
-        let is_test = matches!(role_str, "Test" | "TestSuite")
+        let is_test = json_val_is_true(props.get("is_test"))
+            || matches!(role_str, "Test" | "TestSuite" | "ScriptProject" | "Docs")
             || matches!(kind_id, k if k == NodeKind::Test.id() || k == NodeKind::TestSuite.id());
         if is_lib || is_test {
-            continue;
-        }
-        if kind_id == NodeKind::Project.id() && is_test_or_docs_project_bc(&name, path) {
             continue;
         }
         if !seen_names.insert(name_low.clone()) {
@@ -2283,12 +2170,16 @@ fn query_service_peer_workloads(
                         .or_else(|| props.get("primary_role"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    let is_lib = props
+                    let is_excluded = props
                         .get("is_library")
                         .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
                         .unwrap_or(false)
-                        || matches!(role, "Library" | "SharedLibrary" | "Test" | "TestSuite");
-                    if is_lib || (kid == NodeKind::Project.id() && is_test_or_docs_project_bc(name, fp)) {
+                        || json_val_is_true(props.get("is_test"))
+                        || matches!(
+                            role,
+                            "Library" | "SharedLibrary" | "Test" | "TestSuite" | "ScriptProject" | "Docs"
+                        );
+                    if is_excluded {
                         return None;
                     }
                     if !seen_names.insert(name.to_ascii_lowercase()) {

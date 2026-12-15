@@ -136,11 +136,7 @@ impl ProjectParser for CmakeProjectParser {
         let eco_slice = arena.intern_str("cmake");
         let ptype_slice = arena.intern_str("cmake");
 
-        let low_name = name_str.to_ascii_lowercase();
-        let is_test = (has_test && !has_exec)
-            || low_name.ends_with("_test")
-            || low_name.ends_with("_tests")
-            || low_name.ends_with("tests");
+        let is_test = has_test && !has_exec;
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
         } else if has_exec {

@@ -194,26 +194,6 @@ fn parse_package_json_manifest(ctx: &ParseContext<'_>) -> ParseResult<(UastArena
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    // Ignore nested scaffold/template manifests inside `src/` or `templates/` directories.
-    let norm_fp = format!("/{}", ctx.file_path.replace('\\', "/").to_ascii_lowercase());
-    let is_nested_template = norm_fp.contains("/templates/")
-        || norm_fp.contains("/package-template/")
-        || (norm_fp.contains("/src/")
-            && raw_name.is_some_and(|n| {
-                let low = n.to_ascii_lowercase();
-                low == "package-template" || low.ends_with("-template")
-            }));
-    if is_nested_template {
-        let doc = arena.alloc(
-            doc_span,
-            NodePayload::Document {
-                children: NodeRange::EMPTY,
-            },
-        );
-        arena.root = Some(doc);
-        return Ok((arena, doc));
-    }
-
     let unscoped_name = raw_name.map(|n| {
         if let Some(rest) = n.strip_prefix('@')
             && let Some((_, pkg)) = rest.split_once('/')
@@ -520,19 +500,7 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         .next()
         .unwrap_or(name)
         .to_ascii_lowercase();
-    let norm = format!("/{}/", file_path.replace('\\', "/").to_ascii_lowercase());
-
-    let is_test_path = norm.contains("/test/")
-        || norm.contains("/tests/")
-        || norm.contains("/spec/")
-        || norm.contains("/__tests__/")
-        || norm.contains("/e2e/");
-    let is_test_name = short.ends_with("-e2e")
-        || short.ends_with("-tests")
-        || short.ends_with("-test")
-        || short.ends_with(".tests")
-        || short.ends_with(".test")
-        || short.starts_with("suite-");
+    let _ = file_path;
 
     let has_frontend = has_any_dep(val, &["dependencies", "devDependencies"], FRONTEND_DEPS);
     let has_web = has_any_dep(val, &["dependencies"], WEB_DEPS);
@@ -543,9 +511,7 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         .and_then(Value::as_object)
         .is_some_and(|m| !m.is_empty());
 
-    if is_test_path
-        || is_test_name
-        || (has_e2e && !has_web && !has_frontend)
+    if (has_e2e && !has_web && !has_frontend)
         || (has_test_fw
             && !has_web
             && !has_frontend
@@ -585,16 +551,17 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         return (ProjectRoleHint::Library, false);
     }
 
+    let has_app_run_script = val
+        .get("scripts")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key("start") || m.contains_key("dev") || m.contains_key("serve"));
+
     let has_lib_contract = val.get("peerDependencies").is_some()
         || val.get("publishConfig").is_some()
         || val.get("ngPackage").is_some()
-        || ((val.get("exports").is_some() || val.get("types").is_some())
-            && !val
-                .get("scripts")
-                .and_then(|s| s.as_object())
-                .is_some_and(|m| m.contains_key("start") || m.contains_key("serve")));
+        || ((val.get("exports").is_some() || val.get("types").is_some()) && !has_app_run_script);
 
-    if has_lib_contract && !has_frontend {
+    if has_lib_contract && !has_app_run_script {
         return (ProjectRoleHint::Library, false);
     }
     if has_web {
@@ -723,18 +690,15 @@ mod tests {
         });
         assert_eq!(suite_role, Some((ProjectRoleHint::TestSuite, true)));
 
-        let tpl = r#"{"name": "package-template"}"#;
-        let (ta, _) = PackageJsonParser
-            .parse_manifest_to_uast(&ParseContext::new(
-                "packages/twenty-server/src/engine/workspace-manager/package-template/package.json",
-                tpl,
-            ))
-            .expect("tpl");
-        assert!(
-            !ta.nodes
-                .iter()
-                .any(|n| matches!(n.payload, NodePayload::ProjectDeclaration { .. }))
-        );
+        let ui_lib = r#"{"name": "twenty-ui", "publishConfig": {"access": "public"}, "main": "dist/index.cjs", "devDependencies": {"react": "^19.0.0", "vite": "^8.0.0"}}"#;
+        let (ua, _) = PackageJsonParser
+            .parse_manifest_to_uast(&ParseContext::new("packages/twenty-ui/package.json", ui_lib))
+            .expect("ui_lib");
+        let ui_role = ua.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration { role_hint, .. } => Some(*role_hint),
+            _ => None,
+        });
+        assert_eq!(ui_role, Some(ProjectRoleHint::Library));
 
         let ng_lib = r#"{"name": "@myorg/ui-components", "version": "1.0.0", "ngPackage": "./ng-package.json"}"#;
         let (na, _) = PackageJsonParser

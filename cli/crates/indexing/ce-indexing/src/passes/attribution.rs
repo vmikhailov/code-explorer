@@ -321,7 +321,6 @@ impl GraphPass for AttributionPass {
                     ce_semantics::typed_bridge::is_worker_project_type(&props.project_type);
                 let is_infra_svc =
                     ce_semantics::typed_bridge::is_infra_service_ecosystem(&props.ecosystem);
-                let is_core_path = is_core_module_path(ctx.graph.node(pidx).path.as_deref());
                 let role_kind = match manifest_role {
                     "App" => NodeKind::App,
                     "CliTool" => {
@@ -348,15 +347,7 @@ impl GraphPass for AttributionPass {
                         }
                     }
                     "Service" => {
-                        if is_core_path
-                            && !has_http_endpoints
-                            && !has_service_bootstrap
-                            && !has_exec_entrypoint
-                            && !has_ui_renders
-                            && !is_worker_type
-                        {
-                            NodeKind::Library
-                        } else if is_worker_type
+                        if is_worker_type
                             || ((has_job_node || has_worker_pkg || has_worker_activity)
                                 && !has_http_endpoints
                                 && !has_service_bootstrap
@@ -377,7 +368,14 @@ impl GraphPass for AttributionPass {
                         }
                     }
                     _ => {
-                        if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
+                        if in_proj_deps > 0
+                            && !has_exec_entrypoint
+                            && !has_http_endpoints
+                            && !has_service_bootstrap
+                            && !has_web_pkg
+                        {
+                            NodeKind::Library
+                        } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
                             NodeKind::App
                         } else if has_http_endpoints
                             || has_service_bootstrap
@@ -456,19 +454,9 @@ fn is_sourceless_meta_project(
     if has_owned_code || exposes_endpoints || has_entrypoint || uses_db {
         return false;
     }
-    let has_out_proj_deps = graph.out_edges(pidx).any(|e| {
+    graph.out_edges(pidx).any(|e| {
         e.kind == RelationshipKind::DependsOn && graph.node(e.to).kind() == NodeKind::Project
-    });
-    let is_template_manifest = graph
-        .node(pidx)
-        .path
-        .as_deref()
-        .unwrap_or("")
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("/templates/")
-        || graph.node(pidx).name.to_ascii_lowercase().ends_with("-template");
-    has_out_proj_deps || is_template_manifest
+    })
 }
 
 fn role_prefix(kind: NodeKind) -> &'static str {
@@ -479,14 +467,6 @@ fn role_prefix(kind: NodeKind) -> &'static str {
         NodeKind::Library => "ws:lib",
         _ => "ws:s",
     }
-}
-
-fn is_core_module_path(path: Option<&str>) -> bool {
-    let Some(p) = path else {
-        return false;
-    };
-    let norm = p.replace('\\', "/").to_ascii_lowercase();
-    norm.starts_with("core/") || norm.contains("/core/")
 }
 
 #[allow(clippy::too_many_arguments)]

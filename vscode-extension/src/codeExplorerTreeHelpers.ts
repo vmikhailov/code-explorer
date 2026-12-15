@@ -552,6 +552,13 @@ export function buildDiagramItems(): CodeExplorerTreeItem[] {
       tooltip: 'Project Flow — Topological dependency columns, call chains, and message flows',
     },
     {
+      mode: 'cicd',
+      label: 'CI/CD Pipelines',
+      desc: 'Workflows, job DAG & deploy targets',
+      icon: 'rocket',
+      tooltip: 'CI/CD Pipeline Map — Workflows, job execution stages (needs DAG), and deployment targets',
+    },
+    {
       mode: 'ontology',
       label: 'Ontology Map',
       desc: '4-layer schema, properties & edges',

@@ -228,13 +228,7 @@ impl ProjectParser for CsprojParser {
                 _ => "dotnet",
             };
             let ptype_slice = arena.intern_str(ptype);
-            let low_name = proj_name.to_ascii_lowercase();
-            let is_test = is_test_prop
-                || has_test_pkg
-                || sdk_is_test
-                || low_name.ends_with(".tests")
-                || low_name.ends_with(".test")
-                || low_name.ends_with("tests");
+            let is_test = is_test_prop || has_test_pkg || sdk_is_test;
             let role_hint = if is_test {
                 ProjectRoleHint::TestSuite
             } else if is_aspire_apphost {

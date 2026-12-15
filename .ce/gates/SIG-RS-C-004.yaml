@@ -1,0 +1,32 @@
+id: SIG-RS-C-004
+name: Disallow String-Matching Heuristic Chains in Indexing & HTTP Server
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Production functions in `ce-indexing/src/` and `ce-http-server/src/` must not accumulate
+  inline string-matching heuristic chains (>= 4 distinct string literals passed to `.contains`,
+  `.starts_with`, `.ends_with`, or `.eq_ignore_ascii_case`). Such chains indicate fragile
+  name/path guessing instead of reading explicit project descriptors or graph topology.
+remediation: >
+  Replace substring/prefix/suffix heuristic chains with typed ontology enums, explicit project
+  manifest descriptors (`is_test`, `role`, workspace `members`), or graph-topology queries.
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-RS-C-004.json
+query: |
+  MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
+  WHERE (fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/apps/ce-http-server/src/')
+    AND NOT fn.file_path ENDS WITH 'tests.rs'
+    AND NOT coalesce(fn.is_test, false)
+    AND (lit.callee CONTAINS '.contains'
+      OR lit.callee CONTAINS '.starts_with'
+      OR lit.callee CONTAINS '.ends_with'
+      OR lit.callee CONTAINS '.eq_ignore_ascii_case')
+    AND NOT lit.callee CONTAINS '.contains_key'
+  WITH fn, count(DISTINCT lit.value) AS lit_count
+  WHERE lit_count >= 4
+  RETURN fn.file_path AS file, fn.start_line AS line, fn.name AS symbol, lit_count AS target
+  ORDER BY lit_count DESC

@@ -546,7 +546,7 @@ fn build_domain_architecture_excludes_test_and_docs_projects() {
     let nodes = vec![
         node("ws:svc:ord", NodeKind::Service, "orders", "services/orders", json!({})),
         node("ws:ts:ord", NodeKind::TestSuite, "Orders.Tests", "tests/orders", json!({})),
-        node("ws:p:doc", NodeKind::Project, "telemetry-docs", "docs/telemetry", json!({})),
+        node("ws:p:doc", NodeKind::Project, "telemetry-docs", "docs/telemetry", json!({ "role": "Docs" })),
     ];
     ws.write_graph(&nodes, &[]);
 

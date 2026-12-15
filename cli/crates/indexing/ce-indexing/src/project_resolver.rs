@@ -668,9 +668,62 @@ pub fn resolve_projects_into_graph(
     let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
 
+    // Collect explicit workspace member declarations (e.g. package.json `workspaces`, pnpm-workspace.yaml, Cargo `[workspace].members`)
+    // so non-member manifests inside a workspace root (such as fixtures, templates, or standalone samples) are excluded strictly by descriptor.
+    struct WorkspaceMemberScope {
+        ecosystem: String,
+        ws_dir: String,
+        member_patterns: Vec<String>,
+    }
+    let mut ws_scopes: Vec<WorkspaceMemberScope> = Vec::new();
+    for snap in snapshots {
+        let ws_dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        for decl in &snap.declarations {
+            if decl.kind != ManifestKind::Workspace || snap.parser_id == "jvm.gradle" {
+                continue;
+            }
+            let pats: Vec<String> = decl
+                .project_refs
+                .iter()
+                .filter(|r| r.is_workspace_member && !r.target_path.trim().is_empty())
+                .map(|r| {
+                    let raw = r.target_path.replace('\\', "/");
+                    let trimmed = raw.trim().trim_matches('/');
+                    if ws_dir_low.is_empty() {
+                        trimmed.to_ascii_lowercase()
+                    } else {
+                        format!("{ws_dir_low}/{}", trimmed.to_ascii_lowercase())
+                    }
+                })
+                .filter(|p| !p.is_empty())
+                .collect();
+            if pats.is_empty() {
+                continue;
+            }
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            // Only activate member filtering when at least one discovered project matches a declared member pattern.
+            let any_match = snapshots.iter().any(|s| {
+                let sdir = s.rel_dir.trim_matches('/').to_ascii_lowercase();
+                sdir != ws_dir_low
+                    && s.declarations.iter().any(|d| {
+                        d.kind == ManifestKind::Project
+                            && d.ecosystem.eq_ignore_ascii_case(&eco_low)
+                    })
+                    && pats.iter().any(|pat| workspace_member_glob_matches(pat, &sdir))
+            });
+            if any_match {
+                ws_scopes.push(WorkspaceMemberScope {
+                    ecosystem: eco_low,
+                    ws_dir: ws_dir_low.clone(),
+                    member_patterns: pats,
+                });
+            }
+        }
+    }
+
     let ws_name = graph.node(ws_idx).name.clone();
     for snap in snapshots {
-        let snap_dir_low = snap.rel_dir.to_ascii_lowercase();
+        let snap_dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
         let is_absorbed_wrangler = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs).is_some();
         for decl in &snap.declarations {
             if decl.kind == ManifestKind::PropertySheet {
@@ -679,6 +732,25 @@ pub fn resolve_projects_into_graph(
             // Gradle `settings.gradle*` WorkspaceDeclaration only links subprojects and provides catalog metadata.
             if decl.kind == ManifestKind::Workspace && snap.parser_id == "jvm.gradle" {
                 continue;
+            }
+            // Respect explicit workspace `members` descriptor: skip non-member child manifests of the same ecosystem.
+            if decl.kind == ManifestKind::Project && !decl.is_aggregator {
+                let eco_low = decl.ecosystem.to_ascii_lowercase();
+                let excluded_by_ws = ws_scopes.iter().any(|ws| {
+                    if ws.ecosystem != eco_low || snap_dir_low == ws.ws_dir {
+                        return false;
+                    }
+                    let inside_ws = ws.ws_dir.is_empty()
+                        || snap_dir_low.starts_with(&format!("{}/", ws.ws_dir));
+                    inside_ws
+                        && !ws
+                            .member_patterns
+                            .iter()
+                            .any(|pat| workspace_member_glob_matches(pat, &snap_dir_low))
+                });
+                if excluded_by_ws {
+                    continue;
+                }
             }
             if decl.ecosystem.eq_ignore_ascii_case("js") && is_absorbed_wrangler {
                 continue;
@@ -744,8 +816,7 @@ pub fn resolve_projects_into_graph(
             } else {
                 base_name
             };
-            let eff_is_test = decl.is_test
-                || ce_semantics::typed_bridge::is_test_project_hint(&raw_effective_name, &snap.rel_dir);
+            let eff_is_test = decl.is_test;
             let is_published_extension_or_pkg = decl.properties.iter().any(|(k, _)| {
                 k.eq_ignore_ascii_case("publisher") || k.eq_ignore_ascii_case("is_vscode_extension")
             });
@@ -1381,6 +1452,33 @@ pub fn join_relative_path(base_dir: &str, rel_ref: &str) -> String {
         }
     }
     normalize_rel_path(&parts.join("/"))
+}
+
+fn workspace_member_glob_matches(pattern: &str, dir_path: &str) -> bool {
+    let pat_segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let dir_segs: Vec<&str> = dir_path.split('/').filter(|s| !s.is_empty()).collect();
+    fn rec(p: &[&str], d: &[&str]) -> bool {
+        match (p.first(), d.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => {
+                rec(&p[1..], d) || (!d.is_empty() && rec(p, &d[1..]))
+            }
+            (Some(&ps), Some(&ds)) => {
+                let seg_ok = if ps == "*" {
+                    true
+                } else if let Some(prefix) = ps.strip_suffix('*') {
+                    ds.starts_with(prefix)
+                } else if let Some(suffix) = ps.strip_prefix('*') {
+                    ds.ends_with(suffix)
+                } else {
+                    ps == ds
+                };
+                seg_ok && rec(&p[1..], &d[1..])
+            }
+            _ => false,
+        }
+    }
+    rec(&pat_segs, &dir_segs)
 }
 
 fn map_role_hint(hint: ProjectRoleHint, is_test: bool) -> NodeKind {

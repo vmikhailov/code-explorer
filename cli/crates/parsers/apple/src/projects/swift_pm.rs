@@ -393,13 +393,8 @@ fn finalize_apple_project(
     let eco_slice = arena.intern_str(ecosystem);
     let ptype_slice = arena.intern_str(project_type);
 
-    let low_name = name_str.to_ascii_lowercase();
-    let is_test = low_name.ends_with("tests") || low_name.ends_with("test");
-    let final_role = if is_test {
-        ProjectRoleHint::TestSuite
-    } else {
-        role_hint
-    };
+    let is_test = matches!(role_hint, ProjectRoleHint::TestSuite);
+    let final_role = role_hint;
 
     let dep_range = arena.push_children(&deps);
     let prop_range = arena.push_children(&props);

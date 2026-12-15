@@ -1,0 +1,27 @@
+id: SIG-RS-C-006
+name: Disallow Hardcoded String Dispatch & Lookup Tables in HTTP Server
+category: Architectural
+platform: rust
+scope: Method
+severity: error
+description: >
+  Functions and `const`/`static` members in `cli/crates/apps/ce-http-server/src/` must not embed
+  large hardcoded string `match` dispatch tables (`string_match_arms >= 6`) or large string
+  lookup arrays (`string_literal_count >= 10`), preventing ad-hoc stop-word and classifier tables
+  from accumulating in the projection layer.
+remediation: >
+  Move classification into typed ontology/descriptor fields during indexing or into external
+  configuration rather than adding hardcoded string lookup tables in `ce-http-server`.
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-RS-C-006.json
+query: |
+  MATCH (n)
+  WHERE (n:Function OR n:Member)
+    AND n.file_path STARTS WITH 'cli/crates/apps/ce-http-server/src/'
+    AND NOT n.file_path ENDS WITH 'tests.rs'
+    AND NOT coalesce(n.is_test, false)
+    AND (coalesce(n.string_match_arms, 0) >= 6 OR coalesce(n.string_literal_count, 0) >= 10)
+  RETURN n.file_path AS file, n.start_line AS line, n.name AS symbol,
+         coalesce(n.string_literal_count, n.string_match_arms) AS target
+  ORDER BY target DESC

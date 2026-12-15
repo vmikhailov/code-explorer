@@ -1,0 +1,176 @@
+{
+  "gateId": "SIG-RS-C-006",
+  "allowedViolations": 17,
+  "entries": [
+    {
+      "fingerprint": "4af0e74db6624e86c883504eb7d93487587cfd3ec265c191f2d61ac8629b4039",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 157,
+      "column": 0,
+      "symbol": "STOP_DOMAIN_TOKENS",
+      "target": "82",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "59b11a8bbfdd49e84be6bf8353495548c16fa05b991c8664832438c4a2272c03",
+      "file": "cli/crates/apps/ce-http-server/src/ontology_api.rs",
+      "line": 104,
+      "column": 0,
+      "symbol": "LAYER_4_CATS",
+      "target": "63",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "605f9f117fbadba07edafec7d4ac8729ecf49cb0cb884c75ba4029de1049ae38",
+      "file": "cli/crates/apps/ce-http-server/src/project_map.rs",
+      "line": 72,
+      "column": 0,
+      "symbol": "BUILD_TOOL_SCRIPTS",
+      "target": "54",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "cfba7f6b805a41a441a36f92439b5a74c244888f03784a6ea7460575643ea366",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 111,
+      "column": 0,
+      "symbol": "GENERIC_UNQUALIFIED_TABLES",
+      "target": "32",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "4b77a6a7c25a0c70f31dd82eb3febc2cf308e69bcc14b4d20b7c0c19575ce29d",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 293,
+      "column": 0,
+      "symbol": "ABSTRACT_ENGINE_NAMES",
+      "target": "24",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "1bbb754c21966ef0b7e10cece58acaa68cbea4af047033b15e79b93d9a38696a",
+      "file": "cli/crates/apps/ce-http-server/src/project_map.rs",
+      "line": 46,
+      "column": 0,
+      "symbol": "NON_CODE_EXTENSIONS",
+      "target": "24",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "f25c523ed517df93cfeb9c2cc0f6438c02f5955c3f3d6b8cacd8432728f92b54",
+      "file": "cli/crates/apps/ce-http-server/src/topology.rs",
+      "line": 275,
+      "column": 0,
+      "symbol": "TECHNICAL_LAYER_SUFFIXES",
+      "target": "22",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "1ffa3f4ff24d7a24eb09e21a90536b2e572ddff670f1cf51111534c5dbb0a4fb",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 77,
+      "column": 0,
+      "symbol": "MONOREPO_BUCKET_FOLDERS",
+      "target": "21",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "95aaf5e90dd6486d5b99bbdfc3505872c3d320f302ff98e98ca783a27195c172",
+      "file": "cli/crates/apps/ce-http-server/src/ontology_api.rs",
+      "line": 95,
+      "column": 0,
+      "symbol": "LAYER_3_CATS",
+      "target": "21",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "8152db5368fcd5037a295137302071e6ca086af54a30ec3f362b0c0c164de9ab",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 270,
+      "column": 0,
+      "symbol": "SYSTEM_CATALOG_TABLES",
+      "target": "20",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "0f3980c2e7762e8efe17d3fd17de3ba3466c1c68a8674d746079e4e9202552b8",
+      "file": "cli/crates/apps/ce-http-server/src/ontology_api.rs",
+      "line": 152,
+      "column": 0,
+      "symbol": "ONTOLOGY_LAYERS",
+      "target": "20",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "b13fd01549c010d49cd470a7175357a9f7cf4a8eddbfb12415fed2915374632a",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 33,
+      "column": 0,
+      "symbol": "LAYER_SLICE_SUFFIXES",
+      "target": "17",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "41328f3ca8bf307af3f00419125ff3fea23ce60269092237da1243476e54be65",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 242,
+      "column": 0,
+      "symbol": "CONNECTOR_STEM_KEYWORDS",
+      "target": "15",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "c5f80b4c05de62ba980ac3d581d7fa45a92322cabadd4251a96fd7e6c390638b",
+      "file": "cli/crates/apps/ce-http-server/src/ontology_api.rs",
+      "line": 84,
+      "column": 0,
+      "symbol": "LAYER_1_CATS",
+      "target": "12",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "ae18c2d6321f6294b847c00baf5a16bd9508cef3012436384530274ae1667be6",
+      "file": "cli/crates/apps/ce-http-server/src/topology.rs",
+      "line": 238,
+      "column": 0,
+      "symbol": "MERGE_PROJ_KEYS",
+      "target": "12",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "238c67604cbe9014196ea265a963296ec156c596e069a05093d4c6acfbf2b36f",
+      "file": "cli/crates/apps/ce-http-server/src/cluster_projector.rs",
+      "line": 64,
+      "column": 0,
+      "symbol": "NON_CALLABLE_LANGUAGES",
+      "target": "10",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    },
+    {
+      "fingerprint": "c0f73db06fed1871b9aae0c6921455ca638c3c5ce439c035b0525fbb646a4df3",
+      "file": "cli/crates/apps/ce-http-server/src/topology.rs",
+      "line": 223,
+      "column": 0,
+      "symbol": "BASE_NODE_PROP_KEYS",
+      "target": "10",
+      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
+      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
+    }
+  ]
+}

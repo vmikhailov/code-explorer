@@ -14,6 +14,31 @@ export interface NodeCommsSummary {
   messagesIn: Array<{ id: string; name: string }>;
 }
 
+export interface ProjectCardProtocolRow {
+  id: string;
+  categoryType: EdgeCategory;
+  protocol: string;
+  icon: string;
+  left: {
+    hasHandle: boolean;
+    handleId: string;
+    category: string;
+    verb: string;
+    count: number;
+    color: string;
+    active: boolean;
+  };
+  right: {
+    hasHandle: boolean;
+    handleId: string;
+    category: string;
+    verb: string;
+    count: number;
+    color: string;
+    active: boolean;
+  };
+}
+
 export interface ProjectCardData {
   graphNode: GraphNode;
   level: number;
@@ -30,6 +55,13 @@ export interface ProjectCardData {
   visibleEdgeTypes?: Record<EdgeCategory, boolean>;
   onSelectNode?: (node: GraphNode) => void;
   isSelected?: boolean;
+  /** Optional overrides for generalized Flow views (CI/CD, Infrastructure, Data Lineage) */
+  customBadgeLabel?: string;
+  customBadgeColor?: string;
+  customSecondaryBadge?: string;
+  customCommRows?: ProjectCardProtocolRow[];
+  isDimmed?: boolean;
+  isHighlighted?: boolean;
 }
 
 export const ProjectCardNode = memo((props: any) => {
@@ -50,6 +82,12 @@ export const ProjectCardNode = memo((props: any) => {
     visibleEdgeTypes,
     onSelectNode,
     isSelected,
+    customBadgeLabel,
+    customBadgeColor,
+    customSecondaryBadge,
+    customCommRows,
+    isDimmed,
+    isHighlighted,
   } = nodeData;
 
   const [showCommsPopover, setShowCommsPopover] = useState(false);
@@ -221,11 +259,12 @@ export const ProjectCardNode = memo((props: any) => {
 
   // Generic filtering: when a connection type is hidden in the legend, omit its row from all cards
   const visibleCommRows = useMemo(() => {
-    return commRows.filter((row) => {
+    const sourceRows = customCommRows ?? commRows;
+    return sourceRows.filter((row) => {
       if (!visibleEdgeTypes) return true;
       return visibleEdgeTypes[row.categoryType] !== false;
     });
-  }, [commRows, visibleEdgeTypes]);
+  }, [customCommRows, commRows, visibleEdgeTypes]);
 
   const updateNodeInternals = useUpdateNodeInternals();
   useLayoutEffect(() => {
@@ -244,7 +283,7 @@ export const ProjectCardNode = memo((props: any) => {
     }
   };
 
-  const rawFramework = graphNode.properties?.framework || graphNode.properties?.frameworks || '';
+  const rawFramework = customSecondaryBadge ?? graphNode.properties?.framework ?? graphNode.properties?.frameworks ?? '';
   const framework = Array.isArray(rawFramework) ? rawFramework.join(', ') : String(rawFramework || '');
 
   const handleTitleClick = (e: React.MouseEvent) => {
@@ -316,6 +355,13 @@ export const ProjectCardNode = memo((props: any) => {
     badgeLabel = 'SQL';
   } else if (framework) {
     badgeLabel = framework;
+  }
+
+  if (customBadgeLabel) {
+    badgeLabel = customBadgeLabel;
+  }
+  if (customBadgeColor) {
+    badgeColor = customBadgeColor;
   }
 
   if (isExternalRefs) {
@@ -421,6 +467,12 @@ export const ProjectCardNode = memo((props: any) => {
     <div
       ref={cardRef}
       className={`project-card ${isCenter ? 'center-hero' : ''} ${isCardExpanded ? 'is-expanded' : 'is-compact'} ${showCommsPopover ? 'has-open-popover' : ''} ${isSelected ? 'is-selected' : ''}`}
+      style={{
+        opacity: isDimmed ? 0.25 : 1,
+        borderColor: isHighlighted ? '#38bdf8' : undefined,
+        boxShadow: isHighlighted ? '0 0 16px rgba(56, 189, 248, 0.35)' : undefined,
+        transition: 'opacity 0.14s ease, border-color 0.2s ease, box-shadow 0.2s ease',
+      }}
       onClick={(e) => {
         e.stopPropagation();
         onSelectNode?.(graphNode);

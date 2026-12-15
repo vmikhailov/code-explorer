@@ -153,13 +153,8 @@ impl ProjectParser for ComposerParser {
         let fallback_name = parent_dir_basename(ctx.file_path).unwrap_or("php-app");
         let full_pkg = pkg_name_opt.as_deref().unwrap_or(fallback_name);
         let short_name = full_pkg.rsplit('/').next().unwrap_or(full_pkg);
-        let low_name = short_name.to_ascii_lowercase();
-        let is_test = low_name.ends_with("-tests")
-            || low_name.ends_with("-test")
-            || low_name.ends_with("tests");
-        let role_hint = if is_test {
-            ProjectRoleHint::TestSuite
-        } else if is_web_framework {
+        let is_test = false;
+        let role_hint = if is_web_framework {
             ProjectRoleHint::Service
         } else if comp_type_opt.as_deref() == Some("project") {
             ProjectRoleHint::Application

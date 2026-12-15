@@ -27,6 +27,7 @@ import { SettingsView, AiSettings, ModelDescriptor, ModelStatus } from './compon
 import { GateEditorView } from './components/GateEditorView';
 import { ProjectMapView } from './components/ProjectMapView';
 import { ProjectDependenciesView } from './components/ProjectDependenciesView';
+import { CicdPipelineView } from './components/CicdPipelineView';
 import { OntologyExplorerView } from './components/OntologyExplorerView';
 import { IconLegendView } from './components/IconLegendView';
 import {
@@ -1475,7 +1476,7 @@ export const App: React.FC = () => {
   return (
     <CommandProvider manager={commandManager}>
       <div id="app">
-        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
+        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
           <Toolbar
             viewMode={viewMode}
             onSwitchViewMode={(m) => handleViewModeChange(m)}
@@ -1646,7 +1647,7 @@ export const App: React.FC = () => {
             (viewMode === 'layers' && !layersGraph && !fullGraph) ||
             ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
             (viewMode === 'c1' && !c1Graph && !fullGraph) ||
-            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
+            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
             connectionStatus !== 'error' &&
             connectionStatus !== 'disconnected' &&
             activeError?.code !== 'SCHEMA_OUTDATED' && (
@@ -1739,6 +1740,14 @@ export const App: React.FC = () => {
                 onScopeChange={handleProjectMapProjectChange}
                 onOpenProjectMap={handleOpenProjectMap}
                 onOpenFile={handleOpenFile}
+              />
+            )}
+
+            {viewMode === 'cicd' && (
+              <CicdPipelineView
+                serverHttpUrl={serverHttpUrl}
+                onOpenFile={handleOpenFile}
+                onSelectNode={handleSelectDrawerNode}
               />
             )}
 

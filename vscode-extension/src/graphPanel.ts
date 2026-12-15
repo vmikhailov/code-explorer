@@ -18,6 +18,8 @@ export function getViewTitle(viewMode?: string): string {
       return 'CodeExplorer: Project Map';
     case 'project-dependencies':
       return 'CodeExplorer: Project Dependencies';
+    case 'cicd':
+      return 'CodeExplorer: CI/CD Pipelines';
     case 'contexts':
       return 'CodeExplorer: Bounded Contexts';
     case 'layers':
@@ -51,6 +53,7 @@ export class GraphPanel {
     'matrix',
     'project',
     'project-dependencies',
+    'cicd',
     'contexts',
     'layers',
     'c1',

@@ -16,6 +16,7 @@ pub mod project_map;
 pub mod routes;
 pub mod topology;
 pub mod views;
+pub mod views_infra;
 pub mod views_project;
 pub mod websocket;
 
