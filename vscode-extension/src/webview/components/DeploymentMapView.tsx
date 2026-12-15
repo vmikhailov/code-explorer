@@ -860,10 +860,11 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
             const activeLayersInZone = LAYER_META.filter((lm) =>
               zoneNodes.some((n) => Number((n as any).tier ?? 1) === lm.id)
             );
-            const isWideZone =
-              visibleZones.length === 1 ||
-              activeLayersInZone.length >= 3 ||
-              zoneNodes.length >= 8;
+            const totalSubCols = activeLayersInZone.reduce((acc, lm) => {
+              const cnt = zoneNodes.filter((n) => Number((n as any).tier ?? 1) === lm.id).length;
+              return acc + (cnt >= 10 ? 3 : cnt >= 5 ? 2 : 1);
+            }, 0);
+            const isWideZone = visibleZones.length === 1 || totalSubCols >= 4;
 
             return (
               <section
@@ -872,6 +873,8 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
                   position: 'relative',
                   zIndex: 1,
                   gridColumn: isWideZone ? '1 / -1' : undefined,
+                  justifySelf: 'start',
+                  width: 'fit-content',
                   borderRadius: 12,
                   border: `1.5px dashed ${accent}66`,
                   background: 'rgba(28, 28, 36, 0.55)',
@@ -881,7 +884,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
                   gap: 12,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 18 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{ color: accent }}>
                       <CloudServiceIcon kind={zone.icon} size={18} />
