@@ -335,7 +335,7 @@ impl GraphStore {
         let sym_fp = ce_ontology::node_file_path_sql("n");
         let sym_sql = format!(
             "SELECT n.nid, n.id, COALESCE(n.name, ''), n.kind, COALESCE({sym_fp}, '') AS fp, \
-                    COALESCE(json_extract(n.properties, '$.visibility'), 'public'), \
+                    COALESCE(ce_enum_decode('Visibility', json_extract(n.properties, '$.visibility')), 'public'), \
                     COALESCE(CAST(json_extract(n.properties, '$.cyclomatic_complexity') AS INTEGER), 1), \
                     (CASE WHEN n.kind IN ({test_k}, {test_suite_k}) \
                             OR COALESCE(CAST(json_extract(n.properties, '$.is_test') AS INTEGER), 0) != 0 \

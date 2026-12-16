@@ -1,6 +1,12 @@
 # Proposal: Numeric Enum Storage in `properties` & Typed Enum Constants in Cypher (`graph.db` v8)
 
-**Status:** ⚪ Proposed (Open — `graph.db` currently on `v7`).
+**Status:** ✅ **Completed** (`graph.db` v8, `PRAGMA user_version = 8`).
+
+> **Implementation Summary (`graph.db` v8):**
+> - **12 closed ontology enums** persisted as append-only `#[repr(u8)]` integers in `nodes.properties` and `edges.properties` (`ce-ontology/src/codec.rs`, `v8_enum_serde` / `v8_opt_enum_serde`): `LiteralRole` (`CallLiteralRole`), `ParameterNature`, `ScopeKind`, `Visibility`, `TypeKind`, `FunctionKind`, `MemberKind`, `LiteralKind`, `ArtifactRole`, `IssueSeverity`, `DataSensitivity`, and `EndpointProtocol`.
+> - **`language` intentionally kept open-ended** as a free-form string to preserve pure-ontology isolation (`SIG-RS-B-008`) across 90 pluggable file parsers; project role already uses concrete `NodeKind` codes in `nodes.kind`.
+> - **`cypher-sql`** resolves typed constants (`LiteralRole.Business`, `ScopeKind.Catch`, `Visibility.Public`, etc.) with compile-time typo and enum-mismatch errors, coerces legacy string predicates (`=`, `!=`, `IN`, `coalesce(...)`, `toLower(...)`, inline `{prop: val}`, and variable-length CTE seed pushdowns), and decodes integer codes back to canonical strings on `RETURN` projections and full node/edge JSON via SQLite UDFs (`ce_enum_decode`, `ce_node_prop_decode`, `ce_decode_node_props`, `ce_decode_edge_props`).
+> - Verified end-to-end in [`ce-storage/tests/v8_numeric_enums.rs`](../../cli/crates/core/ce-storage/tests/v8_numeric_enums.rs) and [`cypher-sql/tests/enum_constants.rs`](../../cli/crates/core/cypher-sql/tests/enum_constants.rs).
 
 ## Problem
 
@@ -73,7 +79,7 @@ RETURN f.name, s.line_start
 
 ## Rollout Plan (`graph.db` v8)
 
-1. **Phase 1 (`ce-ontology`)**: Add `#[repr(u8)]` enums (`LiteralRole`, `ParameterNature`, `ScopeKind`, `Language`, `Visibility`) with stable codes and `from_str`/`as_str` helpers.
-2. **Phase 2 (`cypher-sql-rs`)**: Add `enum_constants` and `property_enums` to `GraphSchema`; resolve `EnumName.Variant` in `compiler/expr.rs` with compile-time typo diagnostics and string-literal compatibility for migrated properties.
-3. **Phase 3 (`ce-indexing` + `ce-storage`)**: Bump `graph.db` schema version `7 -> 8`, persist enum properties as `u8` integers in `nodes.properties`, and wire `ce-storage` to register ontology enums in `GraphSchema` and decode them on `RETURN` where appropriate.
-4. **Phase 4 (Gates & Tests)**: Migrate built-in SIG gates to `LiteralRole.*` / `ScopeKind.*` / `ProjectKind.*`, keeping compatibility tests verifying legacy string predicates still resolve cleanly.
+1. ✅ **Phase 1 (`ce-ontology`)**: Added stable append-only `#[repr(u8)]` discriminants (`code()`, `from_code()`, `as_str()`, `from_label()`) and backwards-compatible `v8_enum_serde` / `v8_opt_enum_serde` codecs across all 12 closed ontology enums (`language` intentionally kept open-ended for pure-ontology pluggability).
+2. ✅ **Phase 2 (`cypher-sql`)**: Added `EnumSchema` / `property_enums` / decode UDF hooks to `SchemaConfig`; resolved `EnumName.Variant` in `compiler/expr.rs` + `varlen.rs` with compile-time typo & mismatch diagnostics, legacy string coercion, and automatic `RETURN` string decoding.
+3. ✅ **Phase 3 (`ce-indexing` + `ce-storage` + `ce-http-server`)**: Bumped `graph.db` schema version `7 -> 8`, persisted enum properties as compact `u8` integers, registered all 4 deterministic SQLite decode UDFs, and updated raw SQL readers.
+4. ✅ **Phase 4 (Verification & Compatibility)**: All 14 self-hosting SIG gates and full workspace + E2E test suites pass with zero regressions on both typed enum constants and legacy string queries.

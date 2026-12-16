@@ -115,7 +115,7 @@ pub struct DependencyEdgeProps {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiteralArgEdgeProps {
     pub arg_index: u16,
-    #[serde(with = "call_literal_role_serde")]
+    #[serde(with = "crate::codec::v8_enum_serde")]
     pub role: CallLiteralRole,
 }
 
@@ -142,19 +142,4 @@ const fn is_false(b: &bool) -> bool {
 #[inline]
 const fn is_zero_u16(n: &u16) -> bool {
     *n == 0
-}
-
-mod call_literal_role_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::CallLiteralRole;
-
-    pub fn serialize<S: Serializer>(val: &CallLiteralRole, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(val.as_str())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CallLiteralRole, D::Error> {
-        let raw = String::deserialize(d)?;
-        Ok(CallLiteralRole::from_label(&raw))
-    }
 }

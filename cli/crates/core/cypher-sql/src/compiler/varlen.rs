@@ -501,7 +501,7 @@ impl<'a> Compiler<'a> {
             }
         }
         for conj in self.collect_non_optional_where_conjuncts() {
-            if references_only_var(conj, var_name) {
+            if self.references_only_var(conj, var_name) {
                 score += self.score_where_expr_selectivity(conj);
             }
         }
@@ -711,7 +711,7 @@ impl<'a> Compiler<'a> {
         let conjuncts = self.collect_non_optional_where_conjuncts();
         let mut res = Vec::new();
         for conj in conjuncts {
-            if references_only_var(conj, var_name) {
+            if self.references_only_var(conj, var_name) {
                 let prev_alias = self
                     .var_aliases
                     .insert(var_name.to_string(), seed_alias.to_string());
@@ -745,6 +745,21 @@ impl<'a> Compiler<'a> {
         }
         res
     }
+
+    fn references_only_var(&self, expr: &Expr<'_>, target_var: &str) -> bool {
+        let vars = collect_expr_vars(expr);
+        let mut saw_target = false;
+        for v in vars {
+            if v == target_var {
+                saw_target = true;
+            } else if !self.is_bound_variable(v) && self.schema.find_enum(v).is_some() {
+                continue;
+            } else {
+                return false;
+            }
+        }
+        saw_target
+    }
 }
 
 fn extract_property_name(expr: &Expr<'_>) -> Option<String> {
@@ -774,11 +789,6 @@ pub(crate) fn flatten_and<'b, 'a>(expr: &'b Expr<'a>) -> Vec<&'b Expr<'a>> {
     } else {
         vec![expr]
     }
-}
-
-fn references_only_var(expr: &Expr<'_>, target_var: &str) -> bool {
-    let vars = collect_expr_vars(expr);
-    !vars.is_empty() && vars.iter().all(|v| *v == target_var)
 }
 
 fn collect_expr_vars<'b>(expr: &'b Expr<'b>) -> Vec<&'b str> {

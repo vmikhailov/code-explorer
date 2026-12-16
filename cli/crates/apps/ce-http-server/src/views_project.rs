@@ -985,7 +985,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         "EXISTS(SELECT 1 FROM edges de JOIN nodes df ON df.nid = de.to_id \
          WHERE de.from_id = n.nid AND de.kind = {declared_in_kind} \
          AND (df.kind IN ({}) OR lower(coalesce(json_extract(df.properties, '$.is_test'), '')) IN ('1', 'true') \
-              OR lower(coalesce(json_extract(df.properties, '$.artifact_role'), '')) = 'test'))",
+              OR lower(coalesce(ce_enum_decode('ArtifactRole', json_extract(df.properties, '$.artifact_role')), '')) = 'test'))",
         node_kinds_in_sql(&[NodeKind::TestSuite, NodeKind::Test]),
     );
     let pref_low = dir_prefix.to_ascii_lowercase();

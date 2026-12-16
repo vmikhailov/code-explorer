@@ -1,4 +1,4 @@
-//! SQLite `graph.db` v7 storage engine, Cypher query runner, taxonomy, and symbol search.
+//! SQLite `graph.db` v8 storage engine, Cypher query runner, taxonomy, and symbol search.
 
 pub mod analysis_queries;
 pub mod blueprint_queries;

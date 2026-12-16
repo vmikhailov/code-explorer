@@ -1,6 +1,9 @@
 use std::cell::RefCell;
 
-use ce_ontology::{NodeKind, RelationshipKind};
+use ce_ontology::{
+    decode_node_kind_prop, decode_ontology_enum, edge_kind_enum_props, node_kind_enum_props,
+    NodeKind, RelationshipKind,
+};
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
@@ -97,6 +100,84 @@ pub fn register_cypher_functions(conn: &Connection) -> Result<()> {
             ValueRef::Blob(_) => None,
         };
         Ok(out)
+    })?;
+
+    // --- v8 numeric enum property decode functions ---
+    conn.create_scalar_function("ce_enum_decode", 2, det, |ctx| {
+        let enum_name: Option<String> = ctx.get(0)?;
+        let Some(enum_name) = enum_name else {
+            return Ok(None::<String>);
+        };
+        let out: Option<String> = match ctx.get_raw(1) {
+            ValueRef::Null => None,
+            ValueRef::Integer(i) => decode_ontology_enum(&enum_name, i)
+                .map(str::to_owned)
+                .or_else(|| Some(i.to_string())),
+            ValueRef::Real(f) => decode_ontology_enum(&enum_name, f as i64)
+                .map(str::to_owned)
+                .or_else(|| Some((f as i64).to_string())),
+            ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            ValueRef::Blob(_) => None,
+        };
+        Ok(out)
+    })?;
+
+    conn.create_scalar_function("ce_node_prop_decode", 3, det, |ctx| {
+        let kind_id: i32 = match ctx.get_raw(0) {
+            ValueRef::Integer(i) => i as i32,
+            ValueRef::Real(f) => f as i32,
+            _ => 0,
+        };
+        let prop_name: Option<String> = ctx.get(1)?;
+        let Some(prop_name) = prop_name else {
+            return Ok(None::<String>);
+        };
+        let out: Option<String> = match ctx.get_raw(2) {
+            ValueRef::Null => None,
+            ValueRef::Integer(i) => decode_node_kind_prop(kind_id, &prop_name, i)
+                .map(str::to_owned)
+                .or_else(|| Some(i.to_string())),
+            ValueRef::Real(f) => decode_node_kind_prop(kind_id, &prop_name, f as i64)
+                .map(str::to_owned)
+                .or_else(|| Some((f as i64).to_string())),
+            ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            ValueRef::Blob(_) => None,
+        };
+        Ok(out)
+    })?;
+
+    conn.create_scalar_function("ce_decode_node_props", 2, det, |ctx| {
+        let kind_id: i32 = match ctx.get_raw(0) {
+            ValueRef::Integer(i) => i as i32,
+            ValueRef::Real(f) => f as i32,
+            _ => 0,
+        };
+        let raw: Option<String> = ctx.get(1)?;
+        let Some(raw) = raw else {
+            return Ok(Some("{}".to_owned()));
+        };
+        let enum_props = node_kind_enum_props(kind_id);
+        if enum_props.is_empty() {
+            return Ok(Some(raw));
+        }
+        Ok(Some(decode_json_enum_fields(&raw, enum_props)))
+    })?;
+
+    conn.create_scalar_function("ce_decode_edge_props", 2, det, |ctx| {
+        let kind_id: i32 = match ctx.get_raw(0) {
+            ValueRef::Integer(i) => i as i32,
+            ValueRef::Real(f) => f as i32,
+            _ => 0,
+        };
+        let raw: Option<String> = ctx.get(1)?;
+        let Some(raw) = raw else {
+            return Ok(Some("{}".to_owned()));
+        };
+        let enum_props = edge_kind_enum_props(kind_id);
+        if enum_props.is_empty() {
+            return Ok(Some(raw));
+        }
+        Ok(Some(decode_json_enum_fields(&raw, enum_props)))
     })?;
 
     // --- Math functions ---
@@ -271,4 +352,28 @@ fn generate_range_json(start: i64, end: i64, step: i64) -> String {
         }
     }
     serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn decode_json_enum_fields(raw_json: &str, enum_props: &[(&str, &str)]) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw_json) else {
+        return raw_json.to_owned();
+    };
+    let Some(map) = val.as_object_mut() else {
+        return raw_json.to_owned();
+    };
+    let mut changed = false;
+    for &(prop_key, enum_name) in enum_props {
+        if let Some(entry) = map.get_mut(prop_key)
+            && let Some(code) = entry.as_i64()
+            && let Some(decoded) = decode_ontology_enum(enum_name, code)
+        {
+            *entry = Value::String(decoded.to_owned());
+            changed = true;
+        }
+    }
+    if changed {
+        serde_json::to_string(&val).unwrap_or_else(|_| raw_json.to_owned())
+    } else {
+        raw_json.to_owned()
+    }
 }

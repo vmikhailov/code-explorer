@@ -2,8 +2,8 @@ use rusqlite::Connection;
 
 use crate::error::{Result, StorageError};
 
-/// Expected SQLite `PRAGMA user_version` for CodeExplorer `graph.db` v7.
-pub const CURRENT_SCHEMA_VERSION: i32 = 7;
+/// Expected SQLite `PRAGMA user_version` for CodeExplorer `graph.db` v8.
+pub const CURRENT_SCHEMA_VERSION: i32 = ce_ontology::GRAPH_DB_SCHEMA_VERSION;
 
 #[cfg(target_pointer_width = "64")]
 const MMAP_SIZE: i64 = 2_147_483_648;

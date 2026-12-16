@@ -89,6 +89,8 @@ pub struct Compiler<'a> {
     pub(crate) params: BTreeMap<String, Value>,
     pub(crate) declared_nodes: FxHashSet<String>,
     pub(crate) declared_rels: FxHashSet<String>,
+    pub(crate) node_labels: FxHashMap<String, Vec<String>>,
+    pub(crate) rel_types: FxHashMap<String, Vec<String>>,
     pub(crate) var_len_rels: FxHashSet<String>,
     pub(crate) with_aliases: FxHashMap<String, String>,
     pub(crate) string_aliases: FxHashSet<String>,
@@ -121,6 +123,8 @@ pub struct Compiler<'a> {
     pub(crate) param_order: Vec<String>,
     pub(crate) has_stage_split: bool,
     pub(crate) last_with_distinct: bool,
+    pub(crate) in_return_projection: bool,
+    pub(crate) deferred_error: Option<crate::error::CypherError>,
 }
 
 impl<'a> Compiler<'a> {
@@ -171,6 +175,8 @@ impl<'a> Compiler<'a> {
             params: BTreeMap::new(),
             declared_nodes: FxHashSet::default(),
             declared_rels: FxHashSet::default(),
+            node_labels: FxHashMap::default(),
+            rel_types: FxHashMap::default(),
             var_len_rels: FxHashSet::default(),
             with_aliases: FxHashMap::default(),
             string_aliases: FxHashSet::default(),
@@ -203,6 +209,52 @@ impl<'a> Compiler<'a> {
             param_order: Vec::new(),
             has_stage_split: false,
             last_with_distinct: false,
+            in_return_projection: false,
+            deferred_error: None,
+        }
+    }
+
+    pub(crate) fn record_node_labels(&mut self, var: &str, labels: &[Cow<'a, str>]) {
+        if var.is_empty() || labels.is_empty() {
+            return;
+        }
+        let entry = self.node_labels.entry(var.to_string()).or_default();
+        for l in labels {
+            let s = l.as_ref();
+            if !entry.iter().any(|existing| existing == s) {
+                entry.push(s.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn record_rel_types(&mut self, var: &str, types: &[Cow<'a, str>]) {
+        if var.is_empty() || types.is_empty() {
+            return;
+        }
+        let entry = self.rel_types.entry(var.to_string()).or_default();
+        for t in types {
+            let s = t.as_ref();
+            if !entry.iter().any(|existing| existing == s) {
+                entry.push(s.to_string());
+            }
+        }
+    }
+
+    fn collect_declared_labels(&mut self, query: &'a Query<'a>) {
+        if self.schema.property_enums.is_empty() {
+            return;
+        }
+        for m in &query.matches {
+            for p in &m.paths {
+                self.record_node_labels(p.head.variable.as_ref(), &p.head.labels);
+                for elem in &p.chain {
+                    self.record_rel_types(
+                        elem.relationship.variable.as_ref(),
+                        &elem.relationship.types,
+                    );
+                    self.record_node_labels(elem.target.variable.as_ref(), &elem.target.labels);
+                }
+            }
         }
     }
 
@@ -222,6 +274,7 @@ impl<'a> Compiler<'a> {
 
     pub fn compile(&mut self) -> Result<CompiledQuery> {
         validate_query(&self.schema, self.query)?;
+        self.collect_declared_labels(self.query);
 
         for (k, v) in &self.initial_params {
             self.params.insert(k.clone(), v.clone());
@@ -332,6 +385,10 @@ impl<'a> Compiler<'a> {
         self.populate_return_group_by(&self.query.return_clause, &mut group_by_columns);
 
         let select_columns = self.build_select_columns(&self.query.return_clause)?;
+
+        if let Some(err) = self.deferred_error.take() {
+            return Err(err);
+        }
 
         let sql = self.assemble_query_sql(
             select_columns,
@@ -927,6 +984,14 @@ impl<'a> Compiler<'a> {
 
     pub(crate) fn render_node_properties_sql(&self, var_name: &str) -> String {
         let props_sql = self.get_node_props_sql(var_name);
+        let decoded_props_sql = if self.schema.dialect.name() == "sqlite"
+            && let Some(ref decode_fn) = self.schema.node_props_decode_fn
+        {
+            let kind_sql = self.get_node_kind_sql(var_name);
+            format!("json({}({}, json({})))", decode_fn, kind_sql, props_sql)
+        } else {
+            format!("json({})", props_sql)
+        };
         if !self.node_props_source.contains_key(var_name)
             && self.schema.dialect.name() == "sqlite"
             && !self.schema.node_promoted_props.is_empty()
@@ -955,13 +1020,42 @@ impl<'a> Compiler<'a> {
             }
             if !pairs.is_empty() {
                 return format!(
-                    "json_patch(json({}), json_object({}))",
-                    props_sql,
+                    "json_patch({}, json_object({}))",
+                    decoded_props_sql,
                     pairs.join(", ")
                 );
             }
         }
+        if self.schema.dialect.name() == "sqlite" && self.schema.node_props_decode_fn.is_some() {
+            return decoded_props_sql;
+        }
         self.render_entity_properties(&props_sql)
+    }
+
+    pub(crate) fn render_edge_properties_sql(
+        &self,
+        rel_var: &str,
+        escaped_rel: &str,
+        props_sql: &str,
+    ) -> String {
+        let base = self.render_entity_properties(props_sql);
+        if self.schema.dialect.name() == "sqlite"
+            && let Some(ref decode_fn) = self.schema.edge_props_decode_fn
+        {
+            let resolved = self
+                .var_aliases
+                .get(rel_var)
+                .map(String::as_str)
+                .unwrap_or(rel_var);
+            let kind_sql = self
+                .rel_kind_source
+                .get(rel_var)
+                .or_else(|| self.rel_kind_source.get(resolved))
+                .cloned()
+                .unwrap_or_else(|| format!("{}.{}", escaped_rel, self.schema.edge_kind_col));
+            return format!("json({}({}, {}))", decode_fn, kind_sql, base);
+        }
+        base
     }
 
     #[inline]
@@ -1406,36 +1500,73 @@ impl<'a> Compiler<'a> {
             rel_on_conds.push(pred);
         }
 
+        if !rel.variable.is_empty() {
+            self.record_rel_types(rel.variable.as_ref(), &rel.types);
+        }
+        let rel_labels: Vec<String> = rel.types.iter().map(|t| t.to_string()).collect();
+
         for (k, v) in &rel.properties {
-            if let Ok(val_sql) = self.visit_expression(v) {
-                let lower_k = k.to_ascii_lowercase();
-                if lower_k == self.schema.edge_kind_col.to_ascii_lowercase()
-                    || lower_k == "kind"
-                    || lower_k == "type"
-                {
-                    rel_on_conds.push(format!(
-                        "{}.{} = {}",
-                        esc_rel, self.schema.edge_kind_col, val_sql
-                    ));
-                } else if lower_k == self.schema.edge_from_col.to_ascii_lowercase()
-                    || lower_k == "from"
-                    || lower_k == "from_id"
-                {
-                    rel_on_conds.push(format!(
-                        "{}.{} = {}",
-                        esc_rel, self.schema.edge_from_col, val_sql
-                    ));
-                } else if lower_k == self.schema.edge_to_col.to_ascii_lowercase()
-                    || lower_k == "to"
-                    || lower_k == "to_id"
-                {
-                    rel_on_conds.push(format!(
-                        "{}.{} = {}",
-                        esc_rel, self.schema.edge_to_col, val_sql
-                    ));
-                } else {
-                    let prop_sql = self.edge_prop_sql(esc_rel, k, self.is_numeric_expr(v));
-                    rel_on_conds.push(format!("{} = {}", prop_sql, val_sql));
+            let lower_k = k.to_ascii_lowercase();
+            if lower_k != self.schema.edge_kind_col.to_ascii_lowercase()
+                && lower_k != "kind"
+                && lower_k != "type"
+                && lower_k != self.schema.edge_from_col.to_ascii_lowercase()
+                && lower_k != "from"
+                && lower_k != "from_id"
+                && lower_k != self.schema.edge_to_col.to_ascii_lowercase()
+                && lower_k != "to"
+                && lower_k != "to_id"
+            {
+                let prop_sql = self.edge_prop_sql(esc_rel, k, false);
+                match self.try_compile_inline_enum_filter(&prop_sql, &rel_labels, k, v) {
+                    Ok(Some(cond)) => {
+                        rel_on_conds.push(cond);
+                        continue;
+                    }
+                    Err(e) => {
+                        if self.deferred_error.is_none() {
+                            self.deferred_error = Some(e);
+                        }
+                        continue;
+                    }
+                    Ok(None) => {}
+                }
+            }
+            match self.visit_expression(v) {
+                Ok(val_sql) => {
+                    if lower_k == self.schema.edge_kind_col.to_ascii_lowercase()
+                        || lower_k == "kind"
+                        || lower_k == "type"
+                    {
+                        rel_on_conds.push(format!(
+                            "{}.{} = {}",
+                            esc_rel, self.schema.edge_kind_col, val_sql
+                        ));
+                    } else if lower_k == self.schema.edge_from_col.to_ascii_lowercase()
+                        || lower_k == "from"
+                        || lower_k == "from_id"
+                    {
+                        rel_on_conds.push(format!(
+                            "{}.{} = {}",
+                            esc_rel, self.schema.edge_from_col, val_sql
+                        ));
+                    } else if lower_k == self.schema.edge_to_col.to_ascii_lowercase()
+                        || lower_k == "to"
+                        || lower_k == "to_id"
+                    {
+                        rel_on_conds.push(format!(
+                            "{}.{} = {}",
+                            esc_rel, self.schema.edge_to_col, val_sql
+                        ));
+                    } else {
+                        let prop_sql = self.edge_prop_sql(esc_rel, k, self.is_numeric_expr(v));
+                        rel_on_conds.push(format!("{} = {}", prop_sql, val_sql));
+                    }
+                }
+                Err(e) => {
+                    if self.deferred_error.is_none() {
+                        self.deferred_error = Some(e);
+                    }
                 }
             }
         }
@@ -1465,30 +1596,62 @@ impl<'a> Compiler<'a> {
     ) {
         let id_sql = self.get_node_id_sql(node_var);
 
+        self.record_node_labels(node_var, &node.labels);
+        let node_labels: Vec<String> = node.labels.iter().map(|l| l.to_string()).collect();
+
         for label in &node.labels {
             conditions.push(self.compile_node_var_label_predicate(node_var, label));
         }
 
         for (k, v) in &node.properties {
-            if let Ok(val_sql) = self.visit_expression(v) {
-                let lower_k = k.to_ascii_lowercase();
-                if lower_k == "id" {
-                    let ext_id_sql = self.get_node_external_id_sql(node_var);
-                    conditions.push(format!("{} = {}", ext_id_sql, val_sql));
-                } else if lower_k == self.schema.node_id_col.to_ascii_lowercase() {
-                    conditions.push(format!("{} = {}", id_sql, val_sql));
-                } else if lower_k == "kind" && self.schema.node_kind_decode_fn.is_some() {
+            let lower_k = k.to_ascii_lowercase();
+            if lower_k != "id" && lower_k != self.schema.node_id_col.to_ascii_lowercase() {
+                let prop_sql = if lower_k == "kind" && self.schema.node_kind_decode_fn.is_some() {
                     let dec_kind = self.get_decoded_node_kind_sql(node_var);
-                    let json_kind = self.node_prop_sql(node_var, k, self.is_numeric_expr(v));
-                    conditions.push(format!("COALESCE({}, {}) = {}", json_kind, dec_kind, val_sql));
-                } else if lower_k == self.schema.node_kind_col.to_ascii_lowercase()
-                    || lower_k == "kind"
-                {
-                    let dec_kind = self.get_decoded_node_kind_sql(node_var);
-                    conditions.push(format!("{} = {}", dec_kind, val_sql));
+                    let json_kind = self.node_prop_sql(node_var, k, false);
+                    format!("COALESCE({}, {})", json_kind, dec_kind)
                 } else {
-                    let prop_sql = self.node_prop_sql(node_var, k, self.is_numeric_expr(v));
-                    conditions.push(format!("{} = {}", prop_sql, val_sql));
+                    self.node_prop_sql(node_var, k, false)
+                };
+                match self.try_compile_inline_enum_filter(&prop_sql, &node_labels, k, v) {
+                    Ok(Some(cond)) => {
+                        conditions.push(cond);
+                        continue;
+                    }
+                    Err(e) => {
+                        if self.deferred_error.is_none() {
+                            self.deferred_error = Some(e);
+                        }
+                        continue;
+                    }
+                    Ok(None) => {}
+                }
+            }
+            match self.visit_expression(v) {
+                Ok(val_sql) => {
+                    if lower_k == "id" {
+                        let ext_id_sql = self.get_node_external_id_sql(node_var);
+                        conditions.push(format!("{} = {}", ext_id_sql, val_sql));
+                    } else if lower_k == self.schema.node_id_col.to_ascii_lowercase() {
+                        conditions.push(format!("{} = {}", id_sql, val_sql));
+                    } else if lower_k == "kind" && self.schema.node_kind_decode_fn.is_some() {
+                        let dec_kind = self.get_decoded_node_kind_sql(node_var);
+                        let json_kind = self.node_prop_sql(node_var, k, self.is_numeric_expr(v));
+                        conditions.push(format!("COALESCE({}, {}) = {}", json_kind, dec_kind, val_sql));
+                    } else if lower_k == self.schema.node_kind_col.to_ascii_lowercase()
+                        || lower_k == "kind"
+                    {
+                        let dec_kind = self.get_decoded_node_kind_sql(node_var);
+                        conditions.push(format!("{} = {}", dec_kind, val_sql));
+                    } else {
+                        let prop_sql = self.node_prop_sql(node_var, k, self.is_numeric_expr(v));
+                        conditions.push(format!("{} = {}", prop_sql, val_sql));
+                    }
+                }
+                Err(e) => {
+                    if self.deferred_error.is_none() {
+                        self.deferred_error = Some(e);
+                    }
                 }
             }
         }
@@ -1908,7 +2071,10 @@ impl<'a> Compiler<'a> {
                     _ => false,
                 };
                 if !is_direct_entity {
-                    let expr_sql = self.visit_expression(&item.expression)?;
+                    self.in_return_projection = true;
+            let expr_res = self.visit_expression(&item.expression);
+            self.in_return_projection = false;
+            let expr_sql = expr_res?;
                     self.with_aliases.insert(alias.clone(), expr_sql);
                     if self.is_string_expr(&item.expression) {
                         self.string_aliases.insert(alias.clone());
@@ -2148,7 +2314,10 @@ impl<'a> Compiler<'a> {
                         _ => false,
                     };
                     if !is_direct_entity {
-                        let expr_sql = self.visit_expression(&item.expression)?;
+                        self.in_return_projection = true;
+            let expr_res = self.visit_expression(&item.expression);
+            self.in_return_projection = false;
+            let expr_sql = expr_res?;
                         self.with_aliases.insert(alias.clone(), expr_sql);
                     }
                     if self.has_aggregation(&item.expression) {
@@ -2874,6 +3043,8 @@ impl<'a> Compiler<'a> {
             }
             if let Some(kind_col) = self.try_indexable_kind_group_key(&item.expression) {
                 group_by_columns.push(kind_col);
+            } else if let Some(raw_enum_col) = self.try_raw_enum_group_key(&item.expression) {
+                group_by_columns.push(raw_enum_col);
             } else if let Expr::Identifier(ref name) = item.expression {
                 if self.declared_nodes.contains(name.as_ref()) {
                     group_by_columns.push(self.get_node_id_sql(name));
@@ -2960,6 +3131,29 @@ impl<'a> Compiler<'a> {
         None
     }
 
+    /// When a `GROUP BY` key is an enum property decoded only for display in `SELECT`
+    /// (`ce_enum_decode(...) AS alias`), group by the raw underlying property expression so
+    /// SQLite invokes the Rust decode UDF once per distinct group rather than once per row.
+    fn try_raw_enum_group_key(&self, expr: &Expr<'_>) -> Option<String> {
+        if self.schema.dialect.name() != "sqlite" || self.schema.enum_decode_fn.is_none() {
+            return None;
+        }
+        let Expr::PropertyAccess { variable, property } = expr else {
+            return None;
+        };
+        if !self.is_bound_variable(variable)
+            || self.unwind_variables.contains(variable.as_ref())
+            || self.with_aliases.contains_key(variable.as_ref())
+            || self.var_len_rels.contains(variable.as_ref())
+        {
+            return None;
+        }
+        self.resolve_var_property_enum(variable, property)?;
+        // `in_return_projection` is false during `populate_return_group_by`, so
+        // `visit_property_access` emits the undecoded raw column / `json_extract(...)`.
+        Some(self.visit_property_access(variable, property))
+    }
+
     fn format_default_column_alias(expr: &Expr<'_>) -> Option<String> {
         match expr {
             Expr::Identifier(name) => Some(name.to_string()),
@@ -3036,7 +3230,10 @@ impl<'a> Compiler<'a> {
                 cols.push("*".to_string());
                 continue;
             }
-            let expr_sql = self.visit_expression(&item.expression)?;
+            self.in_return_projection = true;
+            let expr_res = self.visit_expression(&item.expression);
+            self.in_return_projection = false;
+            let expr_sql = expr_res?;
             let alias: Cow<'_, str> = if !item.alias.is_empty() {
                 Cow::Borrowed(item.alias.as_ref())
             } else if let Some(def) = Self::format_default_column_alias(&item.expression) {

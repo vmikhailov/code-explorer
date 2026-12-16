@@ -149,17 +149,20 @@ fn full_pipeline_and_incremental_equivalence() {
             assert!(cnt >= 1, "expected at least one {label} node");
         }
 
-        let sens = store
+        let sens_row = store
             .execute_sql(
-                "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
+                "SELECT json_extract(properties, '$.sensitivity'), \
+                        ce_enum_decode('DataSensitivity', json_extract(properties, '$.sensitivity')) \
+                 FROM nodes WHERE id = 'tbl:billing.orders'",
                 &empty,
             )
-            .expect("query sensitivity")
-            .rows[0][0]
-            .as_str()
-            .expect("sensitivity str")
-            .to_owned();
-        assert_eq!(sens, "pii");
+            .expect("query sensitivity");
+        assert_eq!(
+            sens_row.rows[0][0].as_i64(),
+            Some(i64::from(ce_ontology::DataSensitivity::Pii.code())),
+            "graph.db v8 stores sensitivity as compact u8 code"
+        );
+        assert_eq!(sens_row.rows[0][1].as_str(), Some("pii"));
 
         // Topic must NOT exist yet because `acme.messaging` is not in Api.dproj packages!
         let topic_cnt = store
@@ -251,17 +254,20 @@ fn full_pipeline_and_incremental_equivalence() {
 
     // Confirm upgraded sensitivity from `Email` (pii) -> `PasswordHash` (secret) propagated accurately.
     let store = GraphStore::open_read_only(&inc_db).expect("open inc db");
-    let sens = store
+    let sens_row = store
         .execute_sql(
-            "SELECT json_extract(properties, '$.sensitivity') FROM nodes WHERE id = 'tbl:billing.orders'",
+            "SELECT json_extract(properties, '$.sensitivity'), \
+                    ce_enum_decode('DataSensitivity', json_extract(properties, '$.sensitivity')) \
+             FROM nodes WHERE id = 'tbl:billing.orders'",
             &BTreeMap::new(),
         )
-        .expect("query upgraded sensitivity")
-        .rows[0][0]
-        .as_str()
-        .expect("upgraded sensitivity str")
-        .to_owned();
-    assert_eq!(sens, "secret");
+        .expect("query upgraded sensitivity");
+    assert_eq!(
+        sens_row.rows[0][0].as_i64(),
+        Some(i64::from(ce_ontology::DataSensitivity::Secret.code())),
+        "graph.db v8 stores upgraded sensitivity as compact u8 code"
+    );
+    assert_eq!(sens_row.rows[0][1].as_str(), Some("secret"));
 }
 
 #[test]

@@ -244,7 +244,7 @@ impl GraphStore {
         let rel_sql = join_i32_csv(direct_rels.iter().map(|k| k.id()));
         let sql = format!(
             "SELECT d.nid, d.kind, COALESCE(ce_node_kind(d.kind), ''), \
-             COALESCE(json_extract(d.properties, '$.kind'), ''), \
+             COALESCE(ce_node_prop_decode(d.kind, 'kind', json_extract(d.properties, '$.kind')), ''), \
              COALESCE(d.name, ''), COALESCE(owner.name, ''), \
              COALESCE(ce_rel_kind(e.kind), ''), \
              COALESCE(json_extract(d.properties, '$.project_name'), json_extract(d.properties, '$.project'), ''), \
@@ -318,7 +318,7 @@ impl GraphStore {
         let rel_sql = join_i32_csv(transitive_rels.iter().map(|k| k.id()));
         let sql = format!(
             "SELECT d.nid, d.kind, COALESCE(ce_node_kind(d.kind), ''), \
-             COALESCE(json_extract(d.properties, '$.kind'), ''), \
+             COALESCE(ce_node_prop_decode(d.kind, 'kind', json_extract(d.properties, '$.kind')), ''), \
              COALESCE(d.name, ''), COALESCE(owner.name, ''), \
              COALESCE(ce_rel_kind(e.kind), ''), \
              COALESCE(json_extract(d.properties, '$.project_name'), json_extract(d.properties, '$.project'), ''), \

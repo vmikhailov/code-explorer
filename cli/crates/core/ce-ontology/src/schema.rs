@@ -3,19 +3,21 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use cypher_sql::{
-    sqlite_dialect, LabelResolver, LabelsExprResolver, NodePropResolver, RelTypeResolver,
-    SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
+    sqlite_dialect, EnumSchema, LabelResolver, LabelsExprResolver, NodePropResolver,
+    RelTypeResolver, SchemaConfig, DEFAULT_MAX_PATH_TRAVERSALS,
 };
 
 use crate::codec::{expand_concrete_node_kinds, push_i32, MODULE_ONLY_ROLE_KINDS};
 use crate::node_kind::NodeKindUiMeta;
 use crate::{
-    DatabaseCategoryKind, DatabaseEngineKind, NodeKind, OntologyLayer, RelationshipKind,
+    ArtifactRole, CallLiteralRole, DataSensitivity, DatabaseCategoryKind, DatabaseEngineKind,
+    EndpointProtocol, FunctionKind, IssueSeverity, LiteralKind, MemberKind, NodeKind,
+    OntologyLayer, ParameterNature, RelationshipKind, ScopeKind, TypeKind, Visibility,
     WORKLOAD_CONCRETE_KINDS,
 };
 
 /// Current SQLite `PRAGMA user_version` for CodeExplorer `graph.db`.
-pub const GRAPH_DB_SCHEMA_VERSION: i32 = 7;
+pub const GRAPH_DB_SCHEMA_VERSION: i32 = 8;
 
 static GRAPH_DB_LABEL_RESOLVER: LazyLock<LabelResolver> = LazyLock::new(|| {
     Arc::new(|node_alias: &str, label: &str| {
@@ -123,14 +125,14 @@ static GRAPH_DB_LABELS_EXPR_RESOLVER: LazyLock<LabelsExprResolver> = LazyLock::n
     })
 });
 
-/// Returns the cached `LabelResolver` for `graph.db` v7 (`nodes.kind` integer codec
+/// Returns the cached `LabelResolver` for `graph.db` v8 (`nodes.kind` integer codec
 /// with abstract `Module` / `Workload` expansion).
 #[inline]
 pub fn graph_db_label_resolver() -> LabelResolver {
     Arc::clone(&GRAPH_DB_LABEL_RESOLVER)
 }
 
-/// Returns the cached `RelTypeResolver` for `graph.db` v7 (`edges.kind` integer codec).
+/// Returns the cached `RelTypeResolver` for `graph.db` v8 (`edges.kind` integer codec).
 #[inline]
 pub fn graph_db_rel_type_resolver() -> RelTypeResolver {
     Arc::clone(&GRAPH_DB_REL_TYPE_RESOLVER)
@@ -172,19 +174,256 @@ static GRAPH_DB_NODE_PROP_RESOLVER: LazyLock<NodePropResolver> = LazyLock::new(|
     })
 });
 
-/// Returns the cached `NodePropResolver` for `graph.db` v7 (`file_path` / `path` via `DEFINED_IN`).
+/// Returns the cached `NodePropResolver` for `graph.db` v8 (`file_path` / `path` via `DEFINED_IN`).
 #[inline]
 pub fn graph_db_node_prop_resolver() -> NodePropResolver {
     Arc::clone(&GRAPH_DB_NODE_PROP_RESOLVER)
 }
 
-/// Returns the cached `LabelsExprResolver` for `graph.db` v7 (`labels(n)` hierarchy).
+/// Returns the cached `LabelsExprResolver` for `graph.db` v8 (`labels(n)` hierarchy).
 #[inline]
 pub fn graph_db_labels_expr_resolver() -> LabelsExprResolver {
     Arc::clone(&GRAPH_DB_LABELS_EXPR_RESOLVER)
 }
 
-/// Returns the `cypher_sql::SchemaConfig` wired to CodeExplorer `graph.db` v7:
+fn build_enum_schema(
+    name: &'static str,
+    aliases: &[&'static str],
+    entries: &[(&'static str, u8, &'static str, &[&'static str])],
+) -> EnumSchema {
+    let mut variants = BTreeMap::new();
+    let mut string_aliases = BTreeMap::new();
+    let mut canonical_names = BTreeMap::new();
+    for &(variant, code, canonical, extra) in entries {
+        let code_i64 = i64::from(code);
+        variants.insert(variant.to_owned(), code_i64);
+        canonical_names.entry(code_i64).or_insert_with(|| canonical.to_owned());
+        string_aliases.insert(variant.to_ascii_lowercase(), code_i64);
+        if !canonical.is_empty() {
+            string_aliases.insert(canonical.to_ascii_lowercase(), code_i64);
+        }
+        for &a in extra {
+            variants.entry(a.to_owned()).or_insert(code_i64);
+            string_aliases.insert(a.to_ascii_lowercase(), code_i64);
+        }
+    }
+    EnumSchema {
+        name: Cow::Borrowed(name),
+        aliases: aliases.iter().map(|&a| Cow::Borrowed(a)).collect(),
+        variants,
+        string_aliases,
+        canonical_names,
+    }
+}
+
+static GRAPH_DB_ENUM_SCHEMAS: LazyLock<Vec<EnumSchema>> = LazyLock::new(|| {
+    vec![
+        build_enum_schema(
+            "LiteralRole",
+            &["CallLiteralRole"],
+            &[
+                ("Logging", CallLiteralRole::Logging.code(), "Logging", &[]),
+                ("Assertion", CallLiteralRole::Assertion.code(), "Assertion", &[]),
+                ("Exception", CallLiteralRole::Exception.code(), "Exception", &[]),
+                ("Config", CallLiteralRole::Config.code(), "Config", &[]),
+                ("Routing", CallLiteralRole::Routing.code(), "Routing", &[]),
+                ("QueryBuilder", CallLiteralRole::QueryBuilder.code(), "QueryBuilder", &[]),
+                ("Formatting", CallLiteralRole::Formatting.code(), "Formatting", &[]),
+                ("Reflection", CallLiteralRole::Reflection.code(), "Reflection", &[]),
+                ("Numeric", CallLiteralRole::Numeric.code(), "Numeric", &[]),
+                ("Business", CallLiteralRole::Business.code(), "Business", &[]),
+                ("ParamBinding", CallLiteralRole::ParamBinding.code(), "ParamBinding", &[]),
+                ("FormAccess", CallLiteralRole::FormAccess.code(), "FormAccess", &[]),
+                ("Storage", CallLiteralRole::Storage.code(), "Storage", &[]),
+                ("WebAPI", CallLiteralRole::WebAPI.code(), "WebAPI", &["WebApi"]),
+                ("TestIdentifier", CallLiteralRole::TestIdentifier.code(), "TestIdentifier", &[]),
+                ("State", CallLiteralRole::State.code(), "State", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "ParameterNature",
+            &[],
+            &[
+                ("SqlQuery", ParameterNature::SqlQuery.code(), "SqlQuery", &["sql_query"]),
+                ("GraphQuery", ParameterNature::GraphQuery.code(), "GraphQuery", &["graph_query"]),
+                ("UrlOrRoute", ParameterNature::UrlOrRoute.code(), "UrlOrRoute", &["url_or_route"]),
+                ("ConnectionString", ParameterNature::ConnectionString.code(), "ConnectionString", &["connection_string"]),
+                ("FilePath", ParameterNature::FilePath.code(), "FilePath", &["file_path"]),
+                ("CommandOrScript", ParameterNature::CommandOrScript.code(), "CommandOrScript", &["command_or_script"]),
+                ("TopicOrQueue", ParameterNature::TopicOrQueue.code(), "TopicOrQueue", &["topic_or_queue"]),
+                ("SecretOrHeader", ParameterNature::SecretOrHeader.code(), "SecretOrHeader", &["secret_or_header"]),
+                ("CacheKey", ParameterNature::CacheKey.code(), "CacheKey", &["cache_key"]),
+                ("GenericSink", ParameterNature::GenericSink.code(), "GenericSink", &["generic_sink"]),
+            ],
+        ),
+        build_enum_schema(
+            "ScopeKind",
+            &[],
+            &[
+                ("Block", ScopeKind::Block.code(), "block", &[]),
+                ("Loop", ScopeKind::Loop.code(), "loop", &[]),
+                ("Conditional", ScopeKind::Conditional.code(), "conditional", &["Branch", "If"]),
+                ("Switch", ScopeKind::Switch.code(), "switch", &["Match"]),
+                ("Try", ScopeKind::Try.code(), "try", &[]),
+                ("Catch", ScopeKind::Catch.code(), "catch", &["Except"]),
+                ("Finally", ScopeKind::Finally.code(), "finally", &[]),
+                ("Lambda", ScopeKind::Lambda.code(), "lambda", &[]),
+                ("Using", ScopeKind::Using.code(), "using", &["Resource", "With", "Defer"]),
+                ("Lock", ScopeKind::Lock.code(), "lock", &[]),
+                ("Unsafe", ScopeKind::Unsafe.code(), "unsafe", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "Visibility",
+            &[],
+            &[
+                ("Public", Visibility::Public.code(), "public", &[]),
+                ("Internal", Visibility::Internal.code(), "internal", &[]),
+                ("Protected", Visibility::Protected.code(), "protected", &[]),
+                ("Private", Visibility::Private.code(), "private", &[]),
+                ("Unknown", Visibility::Unknown.code(), "unknown", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "TypeKind",
+            &[],
+            &[
+                ("Class", TypeKind::Class.code(), "class", &[]),
+                ("Interface", TypeKind::Interface.code(), "interface", &[]),
+                ("Struct", TypeKind::Struct.code(), "struct", &[]),
+                ("Record", TypeKind::Record.code(), "record", &[]),
+                ("Enum", TypeKind::Enum.code(), "enum", &[]),
+                ("Trait", TypeKind::Trait.code(), "trait", &[]),
+                ("Union", TypeKind::Union.code(), "union", &[]),
+                ("TypeAlias", TypeKind::TypeAlias.code(), "type_alias", &[]),
+                ("Module", TypeKind::Module.code(), "module", &[]),
+                ("Component", TypeKind::Component.code(), "component", &[]),
+                ("View", TypeKind::View.code(), "view", &[]),
+                ("Delegate", TypeKind::Delegate.code(), "delegate", &[]),
+                ("Annotation", TypeKind::Annotation.code(), "annotation", &[]),
+                ("Other", TypeKind::Other.code(), "other", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "FunctionKind",
+            &[],
+            &[
+                ("Function", FunctionKind::Function.code(), "function", &[]),
+                ("Method", FunctionKind::Method.code(), "method", &[]),
+                ("Constructor", FunctionKind::Constructor.code(), "constructor", &[]),
+                ("Destructor", FunctionKind::Destructor.code(), "destructor", &[]),
+                ("PropertyAccessor", FunctionKind::PropertyAccessor.code(), "property_accessor", &[]),
+                ("Operator", FunctionKind::Operator.code(), "operator", &[]),
+                ("LocalFunction", FunctionKind::LocalFunction.code(), "local_function", &[]),
+                ("Lambda", FunctionKind::Lambda.code(), "lambda", &[]),
+                ("ModuleInit", FunctionKind::ModuleInit.code(), "module_init", &[]),
+                ("Macro", FunctionKind::Macro.code(), "macro", &[]),
+                ("Procedure", FunctionKind::Procedure.code(), "procedure", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "MemberKind",
+            &[],
+            &[
+                ("Field", MemberKind::Field.code(), "field", &[]),
+                ("Property", MemberKind::Property.code(), "property", &[]),
+                ("Event", MemberKind::Event.code(), "event", &[]),
+                ("Constant", MemberKind::Constant.code(), "constant", &[]),
+                ("EnumMember", MemberKind::EnumMember.code(), "enum_member", &[]),
+                ("Variable", MemberKind::Variable.code(), "variable", &[]),
+                ("Indexer", MemberKind::Indexer.code(), "indexer", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "LiteralKind",
+            &[],
+            &[
+                ("String", LiteralKind::String.code(), "string", &[]),
+                ("Number", LiteralKind::Number.code(), "number", &[]),
+                ("Boolean", LiteralKind::Boolean.code(), "boolean", &["Bool"]),
+                ("Null", LiteralKind::Null.code(), "null", &[]),
+                ("Char", LiteralKind::Char.code(), "char", &[]),
+                ("Regex", LiteralKind::Regex.code(), "regex", &[]),
+                ("Interpolated", LiteralKind::Interpolated.code(), "interpolated", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "ArtifactRole",
+            &[],
+            &[
+                ("Source", ArtifactRole::Source.code(), "source", &[]),
+                ("Test", ArtifactRole::Test.code(), "test", &[]),
+                ("Manifest", ArtifactRole::Manifest.code(), "manifest", &[]),
+                ("Config", ArtifactRole::Config.code(), "config", &[]),
+                ("Infra", ArtifactRole::Infra.code(), "infra", &[]),
+                ("Contract", ArtifactRole::Contract.code(), "contract", &[]),
+                ("Documentation", ArtifactRole::Documentation.code(), "documentation", &["Docs"]),
+                ("Asset", ArtifactRole::Asset.code(), "asset", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "IssueSeverity",
+            &[],
+            &[
+                ("Warning", IssueSeverity::Warning.code(), "warning", &[]),
+                ("Error", IssueSeverity::Error.code(), "error", &[]),
+                ("Info", IssueSeverity::Info.code(), "info", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "DataSensitivity",
+            &[],
+            &[
+                ("Unspecified", DataSensitivity::Unspecified.code(), "", &["None"]),
+                ("Pii", DataSensitivity::Pii.code(), "pii", &["PII"]),
+                ("Pci", DataSensitivity::Pci.code(), "pci", &["PCI"]),
+                ("Secret", DataSensitivity::Secret.code(), "secret", &[]),
+            ],
+        ),
+        build_enum_schema(
+            "EndpointProtocol",
+            &[],
+            &[
+                ("Rest", EndpointProtocol::Rest.code(), "REST", &["REST"]),
+                ("Grpc", EndpointProtocol::Grpc.code(), "GRPC", &["GRPC", "gRPC"]),
+                ("GraphQl", EndpointProtocol::GraphQl.code(), "GRAPHQL", &["GraphQL", "GRAPHQL"]),
+                ("WebSocket", EndpointProtocol::WebSocket.code(), "WEBSOCKET", &["WEBSOCKET", "Ws", "WS"]),
+                ("Rpc", EndpointProtocol::Rpc.code(), "RPC", &["RPC"]),
+                ("Dubbo", EndpointProtocol::Dubbo.code(), "DUBBO", &["DUBBO"]),
+                ("Tri", EndpointProtocol::Tri.code(), "TRI", &["TRI"]),
+                ("DeepLink", EndpointProtocol::DeepLink.code(), "DEEPLINK", &["DEEPLINK"]),
+                ("Message", EndpointProtocol::Message.code(), "MESSAGE", &["MESSAGE", "Msg"]),
+                ("Cli", EndpointProtocol::Cli.code(), "CLI", &["CLI"]),
+            ],
+        ),
+    ]
+});
+
+static GRAPH_DB_PROPERTY_ENUMS: LazyLock<BTreeMap<(Option<String>, String), String>> =
+    LazyLock::new(|| {
+        let mut m = BTreeMap::new();
+        // Label-scoped `role` / `kind` properties
+        m.insert((Some("CallLiteral".into()), "role".into()), "LiteralRole".into());
+        m.insert((Some("PASSES_LITERAL".into()), "role".into()), "LiteralRole".into());
+        m.insert((Some("Scope".into()), "kind".into()), "ScopeKind".into());
+        m.insert((Some("Scope".into()), "scope_kind".into()), "ScopeKind".into());
+        m.insert((Some("Type".into()), "kind".into()), "TypeKind".into());
+        m.insert((Some("Type".into()), "type_kind".into()), "TypeKind".into());
+        m.insert((Some("Function".into()), "kind".into()), "FunctionKind".into());
+        m.insert((Some("Member".into()), "kind".into()), "MemberKind".into());
+        m.insert((Some("Member".into()), "member_kind".into()), "MemberKind".into());
+        m.insert((Some("CallLiteral".into()), "kind".into()), "LiteralKind".into());
+        // Globally unambiguous ontology enum properties
+        m.insert((None, "nature".into()), "ParameterNature".into());
+        m.insert((None, "visibility".into()), "Visibility".into());
+        m.insert((None, "artifact_role".into()), "ArtifactRole".into());
+        m.insert((None, "severity".into()), "IssueSeverity".into());
+        m.insert((None, "sensitivity".into()), "DataSensitivity".into());
+        m.insert((None, "protocol".into()), "EndpointProtocol".into());
+        m
+    });
+
+/// Returns the `cypher_sql::SchemaConfig` wired to CodeExplorer `graph.db` v8:
 ///
 /// - `nodes(nid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind INTEGER NOT NULL, name TEXT, path TEXT, file_path TEXT, properties JSONB NOT NULL)`
 /// - `edges(from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, kind INTEGER NOT NULL, properties JSONB NOT NULL)`
@@ -192,6 +431,7 @@ pub fn graph_db_labels_expr_resolver() -> LabelsExprResolver {
 /// - Promoted node columns: `name`, `path`, `file_path`, `nid`
 /// - `label_resolver` translating `NodeKind` labels (including aliases & abstract `Module` / `Workload`) to integer `kind` predicates.
 /// - `rel_type_resolver` translating `RelationshipKind` types (including aliases) to integer `kind` predicates.
+/// - Numeric enum constants & backwards-compatible string coercion across 12 closed ontology enums (`LiteralRole`, `ParameterNature`, `ScopeKind`, `Visibility`, `TypeKind`, `FunctionKind`, `MemberKind`, `LiteralKind`, `ArtifactRole`, `IssueSeverity`, `DataSensitivity`, `EndpointProtocol`).
 pub fn graph_db_schema_config() -> SchemaConfig {
     let mut node_promoted_props = BTreeMap::new();
     node_promoted_props.insert("name".to_owned(), "name".to_owned());
@@ -219,6 +459,12 @@ pub fn graph_db_schema_config() -> SchemaConfig {
         rel_type_resolver: Some(graph_db_rel_type_resolver()),
         labels_expr_resolver: Some(graph_db_labels_expr_resolver()),
         node_prop_resolver: Some(graph_db_node_prop_resolver()),
+        enum_schemas: GRAPH_DB_ENUM_SCHEMAS.clone(),
+        property_enums: GRAPH_DB_PROPERTY_ENUMS.clone(),
+        enum_decode_fn: Some(Cow::Borrowed("ce_enum_decode")),
+        node_prop_decode_fn: Some(Cow::Borrowed("ce_node_prop_decode")),
+        node_props_decode_fn: Some(Cow::Borrowed("ce_decode_node_props")),
+        edge_props_decode_fn: Some(Cow::Borrowed("ce_decode_edge_props")),
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: true,
     }

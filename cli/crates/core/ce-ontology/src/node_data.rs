@@ -65,18 +65,38 @@ impl GraphNode {
 }
 
 /// Canonical visibility level across languages.
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
-    Public,
-    Internal,
-    Protected,
-    Private,
+    Public = 0,
+    Internal = 1,
+    Protected = 2,
+    Private = 3,
     #[default]
-    Unknown,
+    Unknown = 4,
 }
 
 impl Visibility {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Public),
+            1 => Some(Self::Internal),
+            2 => Some(Self::Protected),
+            3 => Some(Self::Private),
+            4 => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub const fn is_unknown(&self) -> bool {
         matches!(self, Self::Unknown)
@@ -92,128 +112,528 @@ impl Visibility {
             Self::Unknown => "unknown",
         }
     }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "public" => Self::Public,
+            "internal" => Self::Internal,
+            "protected" => Self::Protected,
+            "private" => Self::Private,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// High-level physical file classification (`File.artifact_role`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactRole {
     #[default]
-    Source,
-    Test,
-    Manifest,
-    Config,
-    Infra,
-    Contract,
-    Documentation,
-    Asset,
+    Source = 0,
+    Test = 1,
+    Manifest = 2,
+    Config = 3,
+    Infra = 4,
+    Contract = 5,
+    Documentation = 6,
+    Asset = 7,
+}
+
+impl ArtifactRole {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Source),
+            1 => Some(Self::Test),
+            2 => Some(Self::Manifest),
+            3 => Some(Self::Config),
+            4 => Some(Self::Infra),
+            5 => Some(Self::Contract),
+            6 => Some(Self::Documentation),
+            7 => Some(Self::Asset),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Test => "test",
+            Self::Manifest => "manifest",
+            Self::Config => "config",
+            Self::Infra => "infra",
+            Self::Contract => "contract",
+            Self::Documentation => "documentation",
+            Self::Asset => "asset",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "test" => Self::Test,
+            "manifest" => Self::Manifest,
+            "config" => Self::Config,
+            "infra" => Self::Infra,
+            "contract" => Self::Contract,
+            "documentation" | "docs" => Self::Documentation,
+            "asset" => Self::Asset,
+            _ => Self::Source,
+        }
+    }
 }
 
 /// Diagnostic severity for `ScanIssue` nodes.
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueSeverity {
     #[default]
-    Warning,
-    Error,
-    Info,
+    Warning = 0,
+    Error = 1,
+    Info = 2,
+}
+
+impl IssueSeverity {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Warning),
+            1 => Some(Self::Error),
+            2 => Some(Self::Info),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Info => "info",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "error" => Self::Error,
+            "info" => Self::Info,
+            _ => Self::Warning,
+        }
+    }
 }
 
 /// Canonical `Type` declaration kind (`Type.kind`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeKind {
     #[default]
-    Class,
-    Interface,
-    Struct,
-    Record,
-    Enum,
-    Trait,
-    Union,
-    TypeAlias,
-    Module,
-    Component,
-    View,
-    Delegate,
-    Annotation,
-    Other,
+    Class = 0,
+    Interface = 1,
+    Struct = 2,
+    Record = 3,
+    Enum = 4,
+    Trait = 5,
+    Union = 6,
+    TypeAlias = 7,
+    Module = 8,
+    Component = 9,
+    View = 10,
+    Delegate = 11,
+    Annotation = 12,
+    Other = 13,
+}
+
+impl TypeKind {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Class),
+            1 => Some(Self::Interface),
+            2 => Some(Self::Struct),
+            3 => Some(Self::Record),
+            4 => Some(Self::Enum),
+            5 => Some(Self::Trait),
+            6 => Some(Self::Union),
+            7 => Some(Self::TypeAlias),
+            8 => Some(Self::Module),
+            9 => Some(Self::Component),
+            10 => Some(Self::View),
+            11 => Some(Self::Delegate),
+            12 => Some(Self::Annotation),
+            13 => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::Interface => "interface",
+            Self::Struct => "struct",
+            Self::Record => "record",
+            Self::Enum => "enum",
+            Self::Trait => "trait",
+            Self::Union => "union",
+            Self::TypeAlias => "type_alias",
+            Self::Module => "module",
+            Self::Component => "component",
+            Self::View => "view",
+            Self::Delegate => "delegate",
+            Self::Annotation => "annotation",
+            Self::Other => "other",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "class" => Self::Class,
+            "interface" => Self::Interface,
+            "struct" => Self::Struct,
+            "record" => Self::Record,
+            "enum" => Self::Enum,
+            "trait" => Self::Trait,
+            "union" => Self::Union,
+            "type_alias" | "typealias" => Self::TypeAlias,
+            "module" => Self::Module,
+            "component" => Self::Component,
+            "view" => Self::View,
+            "delegate" => Self::Delegate,
+            "annotation" => Self::Annotation,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Canonical `Function` declaration kind (`Function.kind`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FunctionKind {
     #[default]
-    Function,
-    Method,
-    Constructor,
-    Destructor,
-    PropertyAccessor,
-    Operator,
-    LocalFunction,
-    Lambda,
-    ModuleInit,
-    Macro,
-    Procedure,
+    Function = 0,
+    Method = 1,
+    Constructor = 2,
+    Destructor = 3,
+    PropertyAccessor = 4,
+    Operator = 5,
+    LocalFunction = 6,
+    Lambda = 7,
+    ModuleInit = 8,
+    Macro = 9,
+    Procedure = 10,
+}
+
+impl FunctionKind {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Function),
+            1 => Some(Self::Method),
+            2 => Some(Self::Constructor),
+            3 => Some(Self::Destructor),
+            4 => Some(Self::PropertyAccessor),
+            5 => Some(Self::Operator),
+            6 => Some(Self::LocalFunction),
+            7 => Some(Self::Lambda),
+            8 => Some(Self::ModuleInit),
+            9 => Some(Self::Macro),
+            10 => Some(Self::Procedure),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Method => "method",
+            Self::Constructor => "constructor",
+            Self::Destructor => "destructor",
+            Self::PropertyAccessor => "property_accessor",
+            Self::Operator => "operator",
+            Self::LocalFunction => "local_function",
+            Self::Lambda => "lambda",
+            Self::ModuleInit => "module_init",
+            Self::Macro => "macro",
+            Self::Procedure => "procedure",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "method" => Self::Method,
+            "constructor" => Self::Constructor,
+            "destructor" => Self::Destructor,
+            "property_accessor" | "propertyaccessor" => Self::PropertyAccessor,
+            "operator" => Self::Operator,
+            "local_function" | "localfunction" => Self::LocalFunction,
+            "lambda" => Self::Lambda,
+            "module_init" | "moduleinit" => Self::ModuleInit,
+            "macro" => Self::Macro,
+            "procedure" => Self::Procedure,
+            _ => Self::Function,
+        }
+    }
 }
 
 /// Canonical `Member` declaration kind (`Member.kind`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberKind {
     #[default]
-    Field,
-    Property,
-    Event,
-    Constant,
-    EnumMember,
-    Variable,
-    Indexer,
+    Field = 0,
+    Property = 1,
+    Event = 2,
+    Constant = 3,
+    EnumMember = 4,
+    Variable = 5,
+    Indexer = 6,
+}
+
+impl MemberKind {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Field),
+            1 => Some(Self::Property),
+            2 => Some(Self::Event),
+            3 => Some(Self::Constant),
+            4 => Some(Self::EnumMember),
+            5 => Some(Self::Variable),
+            6 => Some(Self::Indexer),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::Property => "property",
+            Self::Event => "event",
+            Self::Constant => "constant",
+            Self::EnumMember => "enum_member",
+            Self::Variable => "variable",
+            Self::Indexer => "indexer",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "property" => Self::Property,
+            "event" => Self::Event,
+            "constant" => Self::Constant,
+            "enum_member" | "enummember" => Self::EnumMember,
+            "variable" => Self::Variable,
+            "indexer" => Self::Indexer,
+            _ => Self::Field,
+        }
+    }
 }
 
 /// Canonical `Scope` kind (`Scope.kind`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
     #[default]
-    Block,
-    Loop,
-    Conditional,
-    Switch,
-    Try,
-    Catch,
-    Finally,
-    Lambda,
-    Using,
-    Lock,
-    Unsafe,
+    Block = 0,
+    Loop = 1,
+    Conditional = 2,
+    Switch = 3,
+    Try = 4,
+    Catch = 5,
+    Finally = 6,
+    Lambda = 7,
+    Using = 8,
+    Lock = 9,
+    Unsafe = 10,
+}
+
+impl ScopeKind {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Block),
+            1 => Some(Self::Loop),
+            2 => Some(Self::Conditional),
+            3 => Some(Self::Switch),
+            4 => Some(Self::Try),
+            5 => Some(Self::Catch),
+            6 => Some(Self::Finally),
+            7 => Some(Self::Lambda),
+            8 => Some(Self::Using),
+            9 => Some(Self::Lock),
+            10 => Some(Self::Unsafe),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Loop => "loop",
+            Self::Conditional => "conditional",
+            Self::Switch => "switch",
+            Self::Try => "try",
+            Self::Catch => "catch",
+            Self::Finally => "finally",
+            Self::Lambda => "lambda",
+            Self::Using => "using",
+            Self::Lock => "lock",
+            Self::Unsafe => "unsafe",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "loop" => Self::Loop,
+            "conditional" | "branch" | "if" => Self::Conditional,
+            "switch" | "match" => Self::Switch,
+            "try" => Self::Try,
+            "catch" | "except" => Self::Catch,
+            "finally" => Self::Finally,
+            "lambda" => Self::Lambda,
+            "using" | "resource" | "with" | "defer" => Self::Using,
+            "lock" => Self::Lock,
+            "unsafe" => Self::Unsafe,
+            _ => Self::Block,
+        }
+    }
 }
 
 /// Canonical `CallLiteral` kind (`CallLiteral.kind`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiteralKind {
     #[default]
-    String,
-    Number,
-    Boolean,
-    Null,
-    Char,
-    Regex,
-    Interpolated,
+    String = 0,
+    Number = 1,
+    Boolean = 2,
+    Null = 3,
+    Char = 4,
+    Regex = 5,
+    Interpolated = 6,
+}
+
+impl LiteralKind {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::String),
+            1 => Some(Self::Number),
+            2 => Some(Self::Boolean),
+            3 => Some(Self::Null),
+            4 => Some(Self::Char),
+            5 => Some(Self::Regex),
+            6 => Some(Self::Interpolated),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::Null => "null",
+            Self::Char => "char",
+            Self::Regex => "regex",
+            Self::Interpolated => "interpolated",
+        }
+    }
+
+    #[inline]
+    pub fn from_label(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "number" => Self::Number,
+            "boolean" | "bool" => Self::Boolean,
+            "null" => Self::Null,
+            "char" => Self::Char,
+            "regex" => Self::Regex,
+            "interpolated" => Self::Interpolated,
+            _ => Self::String,
+        }
+    }
 }
 
 /// Canonical `Endpoint` transport protocol (`Endpoint.protocol`).
+///
+/// Discriminants are append-only (`graph.db` v8 integer codes).
+#[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EndpointProtocol {
     #[default]
     #[serde(rename = "REST", alias = "rest", alias = "Rest")]
-    Rest,
+    Rest = 0,
     #[serde(rename = "GRPC", alias = "gRPC", alias = "grpc")]
-    Grpc,
+    Grpc = 1,
     #[serde(rename = "GRAPHQL", alias = "GraphQL", alias = "graphql")]
-    GraphQl,
+    GraphQl = 2,
     #[serde(
         rename = "WEBSOCKET",
         alias = "WS",
@@ -224,27 +644,48 @@ pub enum EndpointProtocol {
         alias = "SignalR",
         alias = "signalr"
     )]
-    WebSocket,
+    WebSocket = 3,
     #[serde(rename = "RPC", alias = "rpc")]
-    Rpc,
+    Rpc = 4,
     #[serde(rename = "DUBBO", alias = "dubbo", alias = "Dubbo")]
-    Dubbo,
+    Dubbo = 5,
     #[serde(rename = "TRI", alias = "tri", alias = "Tri", alias = "triple")]
-    Tri,
+    Tri = 6,
     #[serde(
         rename = "DEEPLINK",
         alias = "DeepLink",
         alias = "deeplink",
         alias = "deep_link"
     )]
-    DeepLink,
+    DeepLink = 7,
     #[serde(rename = "MESSAGE", alias = "MSG", alias = "message", alias = "msg")]
-    Message,
+    Message = 8,
     #[serde(rename = "CLI", alias = "cli")]
-    Cli,
+    Cli = 9,
 }
 
 impl EndpointProtocol {
+    #[inline]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Rest),
+            1 => Some(Self::Grpc),
+            2 => Some(Self::GraphQl),
+            3 => Some(Self::WebSocket),
+            4 => Some(Self::Rpc),
+            5 => Some(Self::Dubbo),
+            6 => Some(Self::Tri),
+            7 => Some(Self::DeepLink),
+            8 => Some(Self::Message),
+            9 => Some(Self::Cli),
+            _ => None,
+        }
+    }
     #[inline]
     pub const fn is_rest(self) -> bool {
         matches!(self, Self::Rest)
@@ -498,6 +939,7 @@ pub struct FileProps {
     pub full_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub artifact_role: ArtifactRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
@@ -527,6 +969,7 @@ pub struct GitSettingsProps {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanIssueProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub severity: IssueSeverity,
     pub code: String,
     pub message: String,
@@ -583,6 +1026,7 @@ pub struct ProjectSyntaxProps {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TypeProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub kind: TypeKind,
     pub symbol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -591,7 +1035,7 @@ pub struct TypeProps {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Visibility::is_unknown")]
+    #[serde(default, with = "crate::codec::v8_enum_serde", skip_serializing_if = "Visibility::is_unknown")]
     pub visibility: Visibility,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_exported: bool,
@@ -618,6 +1062,7 @@ pub struct TypeProps {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FunctionProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub kind: FunctionKind,
     pub symbol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,7 +1071,7 @@ pub struct FunctionProps {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Visibility::is_unknown")]
+    #[serde(default, with = "crate::codec::v8_enum_serde", skip_serializing_if = "Visibility::is_unknown")]
     pub visibility: Visibility,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_exported: bool,
@@ -734,13 +1179,14 @@ impl Default for FunctionProps {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemberProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub kind: MemberKind,
     pub symbol: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Visibility::is_unknown")]
+    #[serde(default, with = "crate::codec::v8_enum_serde", skip_serializing_if = "Visibility::is_unknown")]
     pub visibility: Visibility,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_type: Option<String>,
@@ -772,7 +1218,7 @@ pub struct ParameterProps {
     pub passing_mode: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_default: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, with = "crate::codec::v8_opt_enum_serde", skip_serializing_if = "Option::is_none")]
     pub nature: Option<ParameterNature>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
@@ -780,6 +1226,7 @@ pub struct ParameterProps {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScopeProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub kind: ScopeKind,
     pub depth: u16,
     pub start_line: u32,
@@ -805,8 +1252,9 @@ pub struct ScopeProps {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallLiteralProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub kind: LiteralKind,
-    #[serde(with = "role_serde")]
+    #[serde(with = "crate::codec::v8_enum_serde")]
     pub role: CallLiteralRole,
     pub value: String,
     pub line: u32,
@@ -845,7 +1293,7 @@ pub struct CallArgumentProps {
     pub line: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callee: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, with = "crate::codec::v8_opt_enum_serde", skip_serializing_if = "Option::is_none")]
     pub nature: Option<ParameterNature>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_kind: Option<String>,
@@ -863,6 +1311,7 @@ pub struct CallArgumentProps {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EndpointProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub protocol: EndpointProtocol,
     #[serde(with = "verb_serde")]
     pub http_method: EndpointVerb,
@@ -973,6 +1422,7 @@ impl TargetRefKind {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ExternalServiceProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub protocol: EndpointProtocol,
     #[serde(default, with = "opt_verb_serde", skip_serializing_if = "Option::is_none")]
     pub http_method: Option<EndpointVerb>,
@@ -1007,7 +1457,7 @@ pub struct DbSchemaProps {
 pub struct TableProps {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
-    #[serde(default, with = "sensitivity_serde", skip_serializing_if = "is_unspecified_sensitivity")]
+    #[serde(default, with = "crate::codec::v8_enum_serde", skip_serializing_if = "is_unspecified_sensitivity")]
     pub sensitivity: DataSensitivity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_name: Option<String>,
@@ -1096,6 +1546,7 @@ pub struct PolicyProps {
 /// Declarative API/RPC/schema contract operation declared in `.proto`, OpenAPI, GraphQL, or Avro files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractDeclarationProps {
+    #[serde(default, with = "crate::codec::v8_enum_serde")]
     pub protocol: EndpointProtocol,
     #[serde(with = "verb_serde")]
     pub http_method: EndpointVerb,
@@ -1248,36 +1699,6 @@ mod opt_verb_serde {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<EndpointVerb>, D::Error> {
         let opt = Option::<String>::deserialize(d)?;
         Ok(opt.and_then(|raw| EndpointVerb::from_token_ci(&raw)))
-    }
-}
-
-mod role_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::CallLiteralRole;
-
-    pub fn serialize<S: Serializer>(val: &CallLiteralRole, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(val.as_str())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<CallLiteralRole, D::Error> {
-        let raw = String::deserialize(d)?;
-        Ok(CallLiteralRole::from_label(&raw))
-    }
-}
-
-mod sensitivity_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::DataSensitivity;
-
-    pub fn serialize<S: Serializer>(val: &DataSensitivity, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(val.as_str())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DataSensitivity, D::Error> {
-        let raw = String::deserialize(d)?;
-        Ok(DataSensitivity::from_label(&raw))
     }
 }
 

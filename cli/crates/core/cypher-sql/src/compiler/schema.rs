@@ -20,6 +20,47 @@ pub type LabelsExprResolver = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 /// Optional hook to override SQL expressions for node properties given `(table_alias, prop_name)`.
 pub type NodePropResolver = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
 
+/// Descriptor for a numeric enum type persisted as compact integers in JSON `properties`.
+///
+/// Enables compile-time typed Cypher constants (e.g. `LiteralRole.Business -> 9`),
+/// backwards-compatible string literal coercion (`WHERE lit.role = 'Business'`),
+/// and optional SQLite scalar decoding on `RETURN` projections.
+#[derive(Debug, Clone)]
+pub struct EnumSchema {
+    /// Canonical Cypher enum type name (e.g. `"LiteralRole"`, `"ScopeKind"`).
+    pub name: Cow<'static, str>,
+    /// Additional Cypher enum type name aliases (e.g. `"CallLiteralRole"`).
+    pub aliases: Vec<Cow<'static, str>>,
+    /// Exact Cypher variant name -> integer code (e.g. `"Business" -> 9`).
+    pub variants: BTreeMap<String, i64>,
+    /// Lowercase string literal -> integer code (for backwards-compatible string coercion).
+    pub string_aliases: BTreeMap<String, i64>,
+    /// Integer code -> canonical display string (for dual integer/string predicates).
+    pub canonical_names: BTreeMap<i64, String>,
+}
+
+impl EnumSchema {
+    /// Resolves an exact Cypher enum constant variant name (e.g. `"Business"`).
+    #[inline]
+    pub fn resolve_variant(&self, variant: &str) -> Option<i64> {
+        self.variants.get(variant).copied()
+    }
+
+    /// Resolves a string literal case-insensitively (e.g. `"business"` or `"catch"`).
+    #[inline]
+    pub fn resolve_string_literal(&self, raw: &str) -> Option<i64> {
+        self.string_aliases
+            .get(&raw.trim().to_ascii_lowercase())
+            .copied()
+    }
+
+    /// Returns the canonical display string for a numeric code, if registered.
+    #[inline]
+    pub fn canonical_name(&self, code: i64) -> Option<&str> {
+        self.canonical_names.get(&code).map(String::as_str)
+    }
+}
+
 /// Physical table and column mappings for Cypher-to-SQL compilation.
 #[derive(Clone)]
 pub struct SchemaConfig {
@@ -42,9 +83,51 @@ pub struct SchemaConfig {
     pub rel_type_resolver: Option<RelTypeResolver>,
     pub labels_expr_resolver: Option<LabelsExprResolver>,
     pub node_prop_resolver: Option<NodePropResolver>,
+    /// Registered numeric enum types for compile-time `Enum.Variant` constants & coercion.
+    pub enum_schemas: Vec<EnumSchema>,
+    /// Maps `(optional_label, property_name)` -> canonical `EnumSchema.name`.
+    pub property_enums: BTreeMap<(Option<String>, String), String>,
+    /// Optional scalar SQL function `fn(enum_name, val)` used to decode enum codes on `RETURN`.
+    pub enum_decode_fn: Option<Cow<'static, str>>,
+    /// Optional scalar SQL function `fn(node_kind_id, prop_name, val)` for unlabeled node `kind` decode on `RETURN`.
+    pub node_prop_decode_fn: Option<Cow<'static, str>>,
+    /// Optional scalar SQL function `fn(node_kind_id, json_props)` to decode full node JSON objects on `RETURN n`.
+    pub node_props_decode_fn: Option<Cow<'static, str>>,
+    /// Optional scalar SQL function `fn(edge_kind_id, json_props)` to decode full edge JSON objects on `RETURN r`.
+    pub edge_props_decode_fn: Option<Cow<'static, str>>,
     pub max_path_traversals: i64,
     /// When true, allows variable-length traversals without a property anchor (still bounded by `max_path_traversals`).
     pub allow_unanchored_varlen: bool,
+}
+
+impl SchemaConfig {
+    /// Finds a registered enum schema by canonical name or alias.
+    pub fn find_enum(&self, name: &str) -> Option<&EnumSchema> {
+        self.enum_schemas
+            .iter()
+            .find(|e| e.name.as_ref() == name || e.aliases.iter().any(|a| a.as_ref() == name))
+    }
+
+    /// Resolves the registered enum schema for a property on a variable with optional labels.
+    ///
+    /// Checks label-scoped entries `(Some(label), prop)` first, then falls back to unscoped `(None, prop)`.
+    pub fn find_property_enum(&self, labels: &[String], prop: &str) -> Option<&EnumSchema> {
+        if self.property_enums.is_empty() {
+            return None;
+        }
+        let prop_key = prop.to_owned();
+        for label in labels {
+            if let Some(enum_name) = self.property_enums.get(&(Some(label.clone()), prop_key.clone()))
+                && let Some(es) = self.find_enum(enum_name)
+            {
+                return Some(es);
+            }
+        }
+        if let Some(enum_name) = self.property_enums.get(&(None, prop_key)) {
+            return self.find_enum(enum_name);
+        }
+        None
+    }
 }
 
 impl fmt::Debug for SchemaConfig {
@@ -85,6 +168,12 @@ pub fn default_schema_config() -> SchemaConfig {
         rel_type_resolver: None,
         labels_expr_resolver: None,
         node_prop_resolver: None,
+        enum_schemas: Vec::new(),
+        property_enums: BTreeMap::new(),
+        enum_decode_fn: None,
+        node_prop_decode_fn: None,
+        node_props_decode_fn: None,
+        edge_props_decode_fn: None,
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: false,
     }

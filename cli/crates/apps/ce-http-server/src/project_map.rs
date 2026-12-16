@@ -757,24 +757,24 @@ fn try_load_project_map_data_indexed(
                 json_extract(properties, '$.start_line'), \
                 coalesce(json_extract(properties, '$.line_count'), json_extract(properties, '$.loc')), \
                 json_extract(properties, '$.is_test'), \
-                coalesce(json_extract(properties, '$.sub_kind'), json_extract(properties, '$.kind'), json_extract(properties, '$.type_kind'), ''), \
-                coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
+                coalesce(json_extract(properties, '$.sub_kind'), ce_node_prop_decode(kind, 'kind', json_extract(properties, '$.kind')), json_extract(properties, '$.type_kind'), ''), \
+                coalesce(ce_enum_decode('EndpointProtocol', json_extract(properties, '$.protocol')), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
          FROM nodes WHERE kind IN ({scope_kinds_sql}) AND file_path >= @prefix AND file_path < @prefixHi \
          UNION \
          SELECT nid, kind, id, coalesce(name, ''), coalesce(file_path, path, ''), coalesce(path, ''), \
                 json_extract(properties, '$.start_line'), \
                 coalesce(json_extract(properties, '$.line_count'), json_extract(properties, '$.loc')), \
                 json_extract(properties, '$.is_test'), \
-                coalesce(json_extract(properties, '$.sub_kind'), json_extract(properties, '$.kind'), json_extract(properties, '$.type_kind'), ''), \
-                coalesce(json_extract(properties, '$.protocol'), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
+                coalesce(json_extract(properties, '$.sub_kind'), ce_node_prop_decode(kind, 'kind', json_extract(properties, '$.kind')), json_extract(properties, '$.type_kind'), ''), \
+                coalesce(ce_enum_decode('EndpointProtocol', json_extract(properties, '$.protocol')), json_extract(properties, '$.entry_type'), json_extract(properties, '$.http_method'), '') \
          FROM nodes WHERE kind IN ({scope_kinds_sql}) AND path >= @prefix AND path < @prefixHi \
          UNION \
          SELECT n.nid, n.kind, n.id, coalesce(n.name, ''), coalesce(n.file_path, f.path, ''), coalesce(n.path, f.path, ''), \
                 json_extract(n.properties, '$.start_line'), \
                 coalesce(json_extract(n.properties, '$.line_count'), json_extract(n.properties, '$.loc')), \
                 json_extract(n.properties, '$.is_test'), \
-                coalesce(json_extract(n.properties, '$.sub_kind'), json_extract(n.properties, '$.kind'), json_extract(n.properties, '$.type_kind'), ''), \
-                coalesce(json_extract(n.properties, '$.protocol'), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
+                coalesce(json_extract(n.properties, '$.sub_kind'), ce_node_prop_decode(n.kind, 'kind', json_extract(n.properties, '$.kind')), json_extract(n.properties, '$.type_kind'), ''), \
+                coalesce(ce_enum_decode('EndpointProtocol', json_extract(n.properties, '$.protocol')), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
          FROM nodes f \
          JOIN edges df ON df.to_id = f.nid AND df.kind = {def_in_k} \
          JOIN nodes n ON n.nid = df.from_id \
@@ -952,7 +952,7 @@ fn try_load_project_map_data_indexed(
                     json_extract(n.properties, '$.is_test'), \
                     coalesce(json_extract(n.properties, '$.project_name'), ''), \
                     coalesce(json_extract(n.properties, '$.data_type'), ''), \
-                    coalesce(json_extract(n.properties, '$.protocol'), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
+                    coalesce(ce_enum_decode('EndpointProtocol', json_extract(n.properties, '$.protocol')), json_extract(n.properties, '$.entry_type'), json_extract(n.properties, '$.http_method'), '') \
              FROM nodes n WHERE n.nid IN ({in_sql});"
         );
         if let Ok(res) = store.execute_sql(&sql, &empty_params) {
@@ -1691,7 +1691,7 @@ fn load_project_map_files(
     let sql1 = format!(
         "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
                 coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
-                json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
+                json_extract(f.properties, '$.is_generated'), ce_enum_decode('ArtifactRole', json_extract(f.properties, '$.artifact_role')) \
          FROM nodes p \
          JOIN edges r ON r.from_id = p.nid AND r.kind = {contains_r} \
          JOIN nodes f ON f.nid = r.to_id AND f.kind = {file_k} \
@@ -1710,7 +1710,7 @@ fn load_project_map_files(
         let sql2 = format!(
             "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
                     coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
-                    json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
+                    json_extract(f.properties, '$.is_generated'), ce_enum_decode('ArtifactRole', json_extract(f.properties, '$.artifact_role')) \
              FROM nodes f \
              WHERE f.kind = {file_k} AND json_extract(f.properties, '$.project_name') = @pname;"
         );
@@ -1730,7 +1730,7 @@ fn load_project_map_files(
         let sql3 = format!(
             "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
                     coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
-                    json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
+                    json_extract(f.properties, '$.is_generated'), ce_enum_decode('ArtifactRole', json_extract(f.properties, '$.artifact_role')) \
              FROM nodes f \
              WHERE f.kind = {file_k} AND f.path IS NOT NULL AND substr(f.path, 1, length(@prefix)) = @prefix;"
         );
@@ -1864,7 +1864,7 @@ fn load_types_and_functions(
 
     let sql_types = format!(
         "SELECT t.id, coalesce(t.name, ''), \
-                coalesce(json_extract(t.properties, '$.sub_kind'), json_extract(t.properties, '$.kind'), json_extract(t.properties, '$.type_kind'), 'Type'), \
+                coalesce(json_extract(t.properties, '$.sub_kind'), ce_enum_decode('TypeKind', json_extract(t.properties, '$.kind')), json_extract(t.properties, '$.type_kind'), 'Type'), \
                 coalesce(t.file_path, t.path, ''), coalesce(t.path, ''), \
                 json_extract(t.properties, '$.start_line'), \
                 coalesce(json_extract(t.properties, '$.line_count'), json_extract(t.properties, '$.loc')), \
@@ -2422,7 +2422,7 @@ fn load_entry_points(
     let in_rels_sql = rel_kinds_in_sql(&[RelationshipKind::Implements, RelationshipKind::Exposes]);
     let match_s = sql_node_path_matches_prefix("s");
     let match_e = sql_node_path_matches_prefix("e");
-    let sub_kind_expr = "coalesce(json_extract(e.properties, '$.protocol'), json_extract(e.properties, '$.entry_type'), json_extract(e.properties, '$.http_method'), '')";
+    let sub_kind_expr = "coalesce(ce_enum_decode('EndpointProtocol', json_extract(e.properties, '$.protocol')), json_extract(e.properties, '$.entry_type'), json_extract(e.properties, '$.http_method'), '')";
 
     let sql_out = format!(
         "SELECT e.id, coalesce(e.name, ''), e.kind, {sub_kind_expr}, \

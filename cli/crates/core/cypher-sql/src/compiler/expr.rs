@@ -3,10 +3,11 @@ use std::borrow::Cow;
 use rustc_hash::FxHashSet;
 
 use crate::ast::*;
-use crate::error::Result;
+use crate::error::{CypherError, Result};
 
 use super::compiler::Compiler;
 use super::dialect::KeyValuePair;
+use super::schema::EnumSchema;
 use super::templates::{
     render_count_subquery, render_exists_subquery, ListCompModel, QuantifierModel, SubqueryModel,
 };
@@ -43,6 +44,48 @@ fn escape_like_pattern(s: &str) -> String {
     out
 }
 
+fn format_enum_in_predicate(
+    lhs_sql: &str,
+    codes: &[i64],
+    strs: &[String],
+    negated: bool,
+    is_to_lower: bool,
+) -> String {
+    if is_to_lower {
+        let mut items: Vec<String> = Vec::with_capacity(codes.len() + strs.len());
+        for c in codes {
+            items.push(format!("'{c}'"));
+        }
+        for s in strs {
+            let low = format!("'{}'", sanitize_sql_literal(&s.to_ascii_lowercase()));
+            if !items.contains(&low) {
+                items.push(low);
+            }
+        }
+        if negated {
+            format!("(LOWER({lhs_sql}) NOT IN ({}))", items.join(", "))
+        } else {
+            format!("(LOWER({lhs_sql}) IN ({}))", items.join(", "))
+        }
+    } else {
+        let mut items: Vec<String> = Vec::with_capacity(codes.len() + strs.len());
+        for c in codes {
+            items.push(c.to_string());
+        }
+        for s in strs {
+            let lit = format!("'{}'", sanitize_sql_literal(s));
+            if !items.contains(&lit) {
+                items.push(lit);
+            }
+        }
+        if negated {
+            format!("({lhs_sql} NOT IN ({}))", items.join(", "))
+        } else {
+            format!("({lhs_sql} IN ({}))", items.join(", "))
+        }
+    }
+}
+
 impl<'a> Compiler<'a> {
     pub(crate) fn visit_expression(&mut self, expr: &Expr<'a>) -> Result<String> {
         if let Some(lifted) = self.lifted_agg_ptrs.get(&(expr as *const Expr<'_> as usize)) {
@@ -51,6 +94,10 @@ impl<'a> Compiler<'a> {
         match expr {
             Expr::Identifier(name) => Ok(self.visit_identifier(name)),
             Expr::PropertyAccess { variable, property } => {
+                if let Some(res) = self.try_resolve_enum_constant(variable, property) {
+                    let (_, code, _) = res?;
+                    return Ok(code.to_string());
+                }
                 Ok(self.visit_property_access(variable, property))
             }
             Expr::Literal(lit) => Ok(self.visit_literal(lit)),
@@ -207,7 +254,7 @@ impl<'a> Compiler<'a> {
                 },
                 KeyValuePair {
                     key: "properties".to_string(),
-                    value: self.render_entity_properties(&props),
+                    value: self.render_edge_properties_sql(name, &escaped, &props),
                 },
             ]);
         }
@@ -346,16 +393,32 @@ impl<'a> Compiler<'a> {
                 }
                 "properties" => {
                     if let Some(src) = self.rel_props_source.get(variable) {
-                        self.render_entity_properties(src)
+                        self.render_edge_properties_sql(variable, &v, src)
                     } else {
-                        self.render_entity_properties(&format!("{}.{}", v, self.schema.edge_props_col))
+                        let p = format!("{}.{}", v, self.schema.edge_props_col);
+                        self.render_edge_properties_sql(variable, &v, &p)
                     }
                 }
                 _ => {
-                    if let Some(src) = self.rel_props_source.get(variable) {
+                    let raw = if let Some(src) = self.rel_props_source.get(variable) {
                         extract(src, prop_name)
                     } else {
                         self.edge_prop_sql(&v, prop_name, numeric)
+                    };
+                    if self.in_return_projection
+                        && !numeric
+                        && self.schema.dialect.name() == "sqlite"
+                        && let Some(ref decode_fn) = self.schema.enum_decode_fn
+                        && let Some(es) = self.resolve_var_property_enum(variable, prop_name)
+                    {
+                        format!(
+                            "{}('{}', {})",
+                            decode_fn,
+                            sanitize_sql_literal(es.name.as_ref()),
+                            raw
+                        )
+                    } else {
+                        raw
                     }
                 }
             };
@@ -366,15 +429,365 @@ impl<'a> Compiler<'a> {
             "kind" => {
                 let props_sql = self.get_node_props_sql(variable);
                 let kind_sql = self.get_decoded_node_kind_sql(variable);
-                format!(
-                    "COALESCE({}, {})",
-                    self.schema.dialect.json_extract(&props_sql, "kind"),
-                    kind_sql
-                )
+                let raw_json_kind = self.schema.dialect.json_extract(&props_sql, "kind");
+                let prop_kind = if self.in_return_projection
+                    && !numeric
+                    && self.schema.dialect.name() == "sqlite"
+                {
+                    if let Some(ref decode_fn) = self.schema.enum_decode_fn
+                        && let Some(es) = self.resolve_var_property_enum(variable, "kind")
+                    {
+                        format!(
+                            "{}('{}', {})",
+                            decode_fn,
+                            sanitize_sql_literal(es.name.as_ref()),
+                            raw_json_kind
+                        )
+                    } else if let Some(ref prop_decode_fn) = self.schema.node_prop_decode_fn {
+                        format!(
+                            "{}({}, 'kind', {})",
+                            prop_decode_fn,
+                            self.get_node_kind_sql(variable),
+                            raw_json_kind
+                        )
+                    } else {
+                        raw_json_kind
+                    }
+                } else {
+                    raw_json_kind
+                };
+                format!("COALESCE({}, {})", prop_kind, kind_sql)
             }
             "properties" => self.render_node_properties_sql(variable),
-            _ => self.node_prop_sql(variable, prop_name, numeric),
+            _ => {
+                let raw = self.node_prop_sql(variable, prop_name, numeric);
+                if self.in_return_projection
+                    && !numeric
+                    && self.schema.dialect.name() == "sqlite"
+                    && let Some(ref decode_fn) = self.schema.enum_decode_fn
+                    && let Some(es) = self.resolve_var_property_enum(variable, prop_name)
+                {
+                    format!(
+                        "{}('{}', {})",
+                        decode_fn,
+                        sanitize_sql_literal(es.name.as_ref()),
+                        raw
+                    )
+                } else {
+                    raw
+                }
+            }
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_bound_variable(&self, name: &str) -> bool {
+        self.declared_nodes.contains(name)
+            || self.declared_rels.contains(name)
+            || self.var_len_rels.contains(name)
+            || self.with_aliases.contains_key(name)
+            || self.unwind_variables.contains(name)
+            || self.node_labels.contains_key(name)
+            || self.rel_types.contains_key(name)
+            || self.var_aliases.contains_key(name)
+    }
+
+    pub(crate) fn resolve_var_property_enum(
+        &self,
+        variable: &str,
+        prop_name: &str,
+    ) -> Option<&EnumSchema> {
+        if self.schema.property_enums.is_empty() {
+            return None;
+        }
+        let resolved = self
+            .var_aliases
+            .get(variable)
+            .map(String::as_str)
+            .unwrap_or(variable);
+        let empty: &[String] = &[];
+        let labels = if self.declared_rels.contains(variable)
+            || self.declared_rels.contains(resolved)
+        {
+            self.rel_types
+                .get(variable)
+                .or_else(|| self.rel_types.get(resolved))
+                .map(Vec::as_slice)
+                .unwrap_or(empty)
+        } else {
+            self.node_labels
+                .get(variable)
+                .or_else(|| self.node_labels.get(resolved))
+                .map(Vec::as_slice)
+                .unwrap_or(empty)
+        };
+        self.schema.find_property_enum(labels, prop_name)
+    }
+
+    /// Resolves `EnumName.Variant` when `variable` is not a bound graph variable and matches
+    /// a registered `EnumSchema`. Returns `Some(Err(...))` on unknown variants.
+    pub(crate) fn try_resolve_enum_constant(
+        &self,
+        variable: &str,
+        property: &str,
+    ) -> Option<Result<(String, i64, Option<String>)>> {
+        if self.schema.enum_schemas.is_empty() || self.is_bound_variable(variable) {
+            return None;
+        }
+        let es = self.schema.find_enum(variable)?;
+        match es.resolve_variant(property) {
+            Some(code) => Some(Ok((
+                es.name.to_string(),
+                code,
+                es.canonical_name(code).map(str::to_owned),
+            ))),
+            None => Some(Err(CypherError::Compile(format!(
+                "Unknown variant '{}' for enum '{}'",
+                property, variable
+            )))),
+        }
+    }
+
+    /// Compiles an inline `{prop: val}` property filter on a node or edge pattern when `prop`
+    /// is a registered enum property and `val` is an enum constant or string literal.
+    pub(crate) fn try_compile_inline_enum_filter(
+        &self,
+        prop_sql: &str,
+        labels: &[String],
+        prop_name: &str,
+        val: &Expr<'a>,
+    ) -> Result<Option<String>> {
+        let Some(es) = self.schema.find_property_enum(labels, prop_name) else {
+            return Ok(None);
+        };
+        let Some((code, str_vals)) = self.resolve_enum_rhs_item(val, es)? else {
+            return Ok(None);
+        };
+        Ok(Some(format_enum_in_predicate(
+            prop_sql,
+            &[code],
+            &str_vals,
+            false,
+            false,
+        )))
+    }
+
+    fn extract_enum_expr_info(&self, expr: &Expr<'a>) -> Option<(String, bool)> {
+        if self.schema.property_enums.is_empty() {
+            return None;
+        }
+        match expr {
+            Expr::PropertyAccess { variable, property }
+                if self.is_bound_variable(variable) =>
+            {
+                self.resolve_var_property_enum(variable, property)
+                    .map(|es| (es.name.to_string(), false))
+            }
+            Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("coalesce") => {
+                for arg in args {
+                    if let Some((enum_name, is_lower)) = self.extract_enum_expr_info(arg) {
+                        return Some((enum_name, is_lower));
+                    }
+                }
+                None
+            }
+            Expr::FunctionCall { name, args, .. }
+                if name.eq_ignore_ascii_case("tolower") && args.len() == 1 =>
+            {
+                self.extract_enum_expr_info(&args[0])
+                    .map(|(enum_name, _)| (enum_name, true))
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_enum_rhs_item(
+        &self,
+        expr: &Expr<'a>,
+        es: &EnumSchema,
+    ) -> Result<Option<(i64, Vec<String>)>> {
+        match expr {
+            Expr::PropertyAccess { variable, property } => {
+                if let Some(res) = self.try_resolve_enum_constant(variable, property) {
+                    let (const_enum, code, canonical) = res?;
+                    if const_enum != es.name.as_ref() {
+                        return Err(CypherError::Compile(format!(
+                            "Enum mismatch: expected '{}', got '{}.{}'",
+                            es.name, variable, property
+                        )));
+                    }
+                    let mut strs = Vec::new();
+                    if let Some(c) = canonical {
+                        strs.push(c);
+                    }
+                    return Ok(Some((code, strs)));
+                }
+                Ok(None)
+            }
+            Expr::Literal(lit) if lit.kind == LiteralKind::String => {
+                let raw = lit.str_val.as_ref();
+                let Some(code) = es.resolve_string_literal(raw) else {
+                    return Ok(None);
+                };
+                let mut strs = vec![raw.to_string()];
+                if let Some(c) = es.canonical_name(code)
+                    && !strs.iter().any(|s| s == c)
+                {
+                    strs.push(c.to_string());
+                }
+                Ok(Some((code, strs)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn compile_enum_lhs(&mut self, expr: &Expr<'a>, enum_name: &str) -> Result<String> {
+        let prev = self.in_return_projection;
+        self.in_return_projection = false;
+        let res = match expr {
+            Expr::FunctionCall { name, args, .. }
+                if name.eq_ignore_ascii_case("tolower") && args.len() == 1 =>
+            {
+                self.compile_enum_lhs(&args[0], enum_name)
+            }
+            Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("coalesce") => {
+                let mut compiled_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    if let Expr::Literal(lit) = arg
+                        && lit.kind == LiteralKind::String
+                        && let Some(es) = self.schema.find_enum(enum_name)
+                        && let Some(code) = es.resolve_string_literal(&lit.str_val)
+                    {
+                        compiled_args.push(code.to_string());
+                        continue;
+                    }
+                    compiled_args.push(self.visit_expression(arg)?);
+                }
+                Ok(format!("COALESCE({})", compiled_args.join(", ")))
+            }
+            _ => self.visit_expression(expr),
+        };
+        self.in_return_projection = prev;
+        res
+    }
+
+    fn try_compile_enum_binary(
+        &mut self,
+        left: &Expr<'a>,
+        op: BinaryOp,
+        right: &Expr<'a>,
+    ) -> Option<Result<String>> {
+        if self.schema.enum_schemas.is_empty()
+            || !matches!(op, BinaryOp::Eq | BinaryOp::Neq | BinaryOp::In)
+        {
+            return None;
+        }
+
+        // Determine (lhs_expr, rhs_expr, enum_name, is_to_lower).
+        let (lhs_expr, rhs_expr, enum_name, is_to_lower) =
+            if let Some((ename, is_low)) = self.extract_enum_expr_info(left) {
+                (left, right, ename, is_low)
+            } else if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                && let Some((ename, is_low)) = self.extract_enum_expr_info(right)
+            {
+                (right, left, ename, is_low)
+            } else if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                && let Expr::PropertyAccess { variable, property } = right
+                && let Some(res) = self.try_resolve_enum_constant(variable, property)
+            {
+                match res {
+                    Ok((ename, _, _)) => (left, right, ename, false),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if matches!(op, BinaryOp::Eq | BinaryOp::Neq)
+                && let Expr::PropertyAccess { variable, property } = left
+                && let Some(res) = self.try_resolve_enum_constant(variable, property)
+            {
+                match res {
+                    Ok((ename, _, _)) => (right, left, ename, false),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else if op == BinaryOp::In
+                && let Expr::List(items) = right
+                && let Some(Expr::PropertyAccess { variable, property }) = items.first()
+                && let Some(res) = self.try_resolve_enum_constant(variable, property)
+            {
+                match res {
+                    Ok((ename, _, _)) => (left, right, ename, false),
+                    Err(e) => return Some(Err(e)),
+                }
+            } else {
+                return None;
+            };
+
+        let es = self.schema.find_enum(&enum_name)?.clone();
+        let mut codes: Vec<i64> = Vec::new();
+        let mut strs: Vec<String> = Vec::new();
+
+        match op {
+            BinaryOp::Eq | BinaryOp::Neq => {
+                match self.resolve_enum_rhs_item(rhs_expr, &es) {
+                    Ok(Some((code, svals))) => {
+                        codes.push(code);
+                        strs.extend(svals);
+                    }
+                    Ok(None) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            BinaryOp::In => {
+                let Expr::List(items) = rhs_expr else {
+                    return None;
+                };
+                if items.is_empty() {
+                    return None;
+                }
+                for it in items {
+                    match self.resolve_enum_rhs_item(it, &es) {
+                        Ok(Some((code, svals))) => {
+                            if !codes.contains(&code) {
+                                codes.push(code);
+                            }
+                            for s in svals {
+                                if !strs.contains(&s) {
+                                    strs.push(s);
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            if let Expr::Literal(lit) = it
+                                && lit.kind == LiteralKind::String
+                            {
+                                let raw = lit.str_val.to_string();
+                                if !strs.contains(&raw) {
+                                    strs.push(raw);
+                                }
+                            } else {
+                                return None;
+                            }
+                        }
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                if codes.is_empty() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+
+        let lhs_sql = match self.compile_enum_lhs(lhs_expr, &enum_name) {
+            Ok(s) => s,
+            Err(e) => return Some(Err(e)),
+        };
+
+        Some(Ok(format_enum_in_predicate(
+            &lhs_sql,
+            &codes,
+            &strs,
+            op == BinaryOp::Neq,
+            is_to_lower,
+        )))
     }
 
     pub(crate) fn is_numeric_expr(&self, expr: &Expr<'_>) -> bool {
@@ -720,11 +1133,24 @@ impl<'a> Compiler<'a> {
     }
 
     fn visit_binary(&mut self, left: &Expr<'a>, op: BinaryOp, right: &Expr<'a>) -> Result<String> {
+        let prev_in_return = self.in_return_projection;
+        if op != BinaryOp::Add {
+            self.in_return_projection = false;
+        }
+        let res = self.visit_binary_inner(left, op, right);
+        self.in_return_projection = prev_in_return;
+        res
+    }
+
+    fn visit_binary_inner(&mut self, left: &Expr<'a>, op: BinaryOp, right: &Expr<'a>) -> Result<String> {
         if let Some(fast) = self.try_compile_fast_rel_kind_binary(left, op, right) {
             return Ok(fast);
         }
         if let Some(fast) = self.try_compile_fast_node_kind_binary(left, op, right) {
             return Ok(fast);
+        }
+        if let Some(fast) = self.try_compile_enum_binary(left, op, right) {
+            return fast;
         }
 
         if matches!(op, BinaryOp::Is | BinaryOp::IsNot)
@@ -1124,14 +1550,22 @@ impl<'a> Compiler<'a> {
         when_branches: &[CaseWhen<'a>],
         else_expr: Option<&Expr<'a>>,
     ) -> Result<String> {
+        let prev_in_return = self.in_return_projection;
         let mut out = String::from("CASE");
-        if let Some(t) = test
-            && let Ok(t_sql) = self.visit_expression(t) {
+        if let Some(t) = test {
+            self.in_return_projection = false;
+            let t_res = self.visit_expression(t);
+            self.in_return_projection = prev_in_return;
+            if let Ok(t_sql) = t_res {
                 out.push(' ');
                 out.push_str(&t_sql);
             }
+        }
         for branch in when_branches {
-            let w_sql = self.visit_expression(&branch.when)?;
+            self.in_return_projection = false;
+            let w_res = self.visit_expression(&branch.when);
+            self.in_return_projection = prev_in_return;
+            let w_sql = w_res?;
             let t_sql = self.visit_expression(&branch.then)?;
             out.push_str(" WHEN ");
             out.push_str(&w_sql);

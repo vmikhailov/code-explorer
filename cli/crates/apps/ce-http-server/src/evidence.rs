@@ -1667,11 +1667,20 @@ pub(crate) fn resolve_unit_path_prefix(store: &GraphStore, raw_unit: &str) -> St
 }
 
 pub(crate) fn parse_props_obj(val: Option<&Value>) -> Map<String, Value> {
-    match val {
+    let mut map = match val {
         Some(Value::Object(map)) => map.clone(),
         Some(Value::String(s)) => serde_json::from_str::<Map<String, Value>>(s).unwrap_or_default(),
         _ => Map::new(),
+    };
+    for &(prop_key, enum_name) in ce_ontology::GLOBAL_ENUM_PROPS {
+        if let Some(entry) = map.get_mut(prop_key)
+            && let Some(code) = entry.as_i64()
+            && let Some(decoded) = ce_ontology::decode_ontology_enum(enum_name, code)
+        {
+            *entry = Value::String(decoded.to_owned());
+        }
     }
+    map
 }
 
 pub(crate) fn extract_i64(props: &Map<String, Value>, key: &str) -> Option<i64> {

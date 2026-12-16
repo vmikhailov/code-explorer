@@ -182,6 +182,7 @@ fn v7_schema_config() -> SchemaConfig {
         node_prop_resolver: None,
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: true,
+        ..SchemaConfig::default()
     }
 }
 
