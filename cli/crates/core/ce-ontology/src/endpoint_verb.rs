@@ -123,7 +123,8 @@ impl EndpointVerb {
         if trimmed.eq_ignore_ascii_case("del") {
             return Some(Self::Delete);
         }
-        if trimmed.len() > 3 && trimmed[..3].eq_ignore_ascii_case("map") {
+        let bytes = trimmed.as_bytes();
+        if bytes.len() > 3 && bytes[..3].eq_ignore_ascii_case(b"map") {
             let rest = &trimmed[3..];
             let stem = rest.strip_prefix('_').unwrap_or(rest);
             if let Some(v) = Self::from_token_ci(stem).filter(|v| v.is_http_verb()) {
@@ -139,14 +140,13 @@ impl EndpointVerb {
             ("get", EndpointVerb::Get),
             ("put", EndpointVerb::Put),
         ];
-        let bytes = trimmed.as_bytes();
         for &(prefix, verb) in PREFIXES {
             let plen = prefix.len();
-            if bytes.len() > plen && trimmed[..plen].eq_ignore_ascii_case(prefix) {
+            if bytes.len() > plen && bytes[..plen].eq_ignore_ascii_case(prefix.as_bytes()) {
                 let next = bytes[plen];
                 if next.is_ascii_uppercase()
                     || next == b'_'
-                    || trimmed[plen..].eq_ignore_ascii_case("async")
+                    || bytes[plen..].eq_ignore_ascii_case(b"async")
                 {
                     return Some(verb);
                 }
@@ -232,5 +232,9 @@ mod tests {
         assert_eq!(EndpointVerb::from_method_prefix("heading"), None);
         assert_eq!(EndpointVerb::from_method_prefix("patchwork"), None);
         assert_eq!(EndpointVerb::from_method_prefix("queryUsers"), None);
+        // Multi-byte UTF-8 characters crossing byte offsets 3..7 must never panic.
+        assert_eq!(EndpointVerb::from_method_prefix("a—b"), None);
+        assert_eq!(EndpointVerb::from_method_prefix("запрос"), None);
+        assert_eq!(EndpointVerb::from_method_prefix("get—data"), None);
     }
 }

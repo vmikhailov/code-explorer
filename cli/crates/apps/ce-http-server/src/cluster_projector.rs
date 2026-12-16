@@ -1980,9 +1980,10 @@ fn project_clustered_graph(
         if clean.is_empty() {
             continue;
         }
-        if clean.len() > 8 && clean[..8].eq_ignore_ascii_case("cluster:") {
+        let bytes = clean.as_bytes();
+        if bytes.len() > 8 && bytes[..8].eq_ignore_ascii_case(b"cluster:") {
             clean = &clean[8..];
-        } else if clean.len() > 11 && clean[..11].eq_ignore_ascii_case("subcluster:") {
+        } else if bytes.len() > 11 && bytes[..11].eq_ignore_ascii_case(b"subcluster:") {
             clean = &clean[11..];
         }
         expanded_set.insert(clean.to_ascii_lowercase());

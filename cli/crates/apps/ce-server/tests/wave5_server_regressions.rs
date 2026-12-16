@@ -193,6 +193,59 @@ fn check_structural_anomalies_is_injection_safe_supports_optional_project_and_v2
 }
 
 #[test]
+fn dead_code_anomaly_excludes_ci_action_steps_module_init_and_triggered_entrypoints() {
+    let store = GraphStore::open_in_memory().expect("in-memory store");
+    let proj = NodeKind::Project.id();
+    let file = NodeKind::File.id();
+    let func = NodeKind::Function.id();
+    let ep = NodeKind::EntryPoint.id();
+    let contains = RelationshipKind::Contains.id();
+    let declared_in = RelationshipKind::DeclaredIn.id();
+    let triggers = RelationshipKind::Triggers.id();
+
+    let sql = format!(
+        "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
+          (1, 'proj:ci', {proj}, '.github', '.github', '.github', jsonb('{{}}')),
+          (2, 'file:action', {file}, 'action.yml', '.github/actions/setup/action.yml', '.github/actions/setup/action.yml', jsonb('{{\"language\":\"ci_pipeline\"}}')),
+          (3, 'fn:step', {func}, 'install_deps', '.github/actions/setup/action.yml', '.github/actions/setup/action.yml', jsonb('{{\"language\":\"ci_pipeline\",\"start_line\":12,\"is_test\":false}}')),
+          (4, 'file:script', {file}, 'release.py', '.github/scripts/release.py', '.github/scripts/release.py', jsonb('{{\"language\":\"python\"}}')),
+          (5, 'fn:init', {func}, '<module_init>', '.github/scripts/release.py', '.github/scripts/release.py', jsonb('{{\"language\":\"python\",\"start_line\":1,\"is_module_init\":true}}')),
+          (6, 'fn:main', {func}, 'main', '.github/scripts/release.py', '.github/scripts/release.py', jsonb('{{\"language\":\"python\",\"start_line\":10}}')),
+          (7, 'ep:main', {ep}, 'main', '.github/scripts/release.py', '.github/scripts/release.py', jsonb('{{}}')),
+          (8, 'fn:dead', {func}, 'stale_helper', '.github/scripts/release.py', '.github/scripts/release.py', jsonb('{{\"language\":\"python\",\"start_line\":40}}'));
+         INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+          (1, 2, {contains}, jsonb('{{}}')),
+          (1, 4, {contains}, jsonb('{{}}')),
+          (3, 2, {declared_in}, jsonb('{{}}')),
+          (5, 4, {declared_in}, jsonb('{{}}')),
+          (6, 4, {declared_in}, jsonb('{{}}')),
+          (7, 6, {triggers}, jsonb('{{}}')),
+          (8, 4, {declared_in}, jsonb('{{}}'));"
+    );
+    store.seed_test_sql(&sql).expect("seed ci dead_code graph");
+
+    let res = check_structural_anomalies(&store, "dead_code", Some(".github"), 50);
+    assert!(!res.is_error, "res={res:?}");
+    let ContentBlock::Text { text } = &res.content[0];
+    assert!(
+        !text.contains("install_deps"),
+        "GitHub action.yml step must not be flagged as dead_code:\n{text}"
+    );
+    assert!(
+        !text.contains("<module_init>"),
+        "<module_init> must not be flagged as dead_code:\n{text}"
+    );
+    assert!(
+        !text.contains("symbol: main"),
+        "EntryPoint-triggered main must not be flagged as dead_code:\n{text}"
+    );
+    assert!(
+        text.contains("stale_helper"),
+        "genuinely unreferenced Python helper must still be flagged as dead_code:\n{text}"
+    );
+}
+
+#[test]
 fn workspace_ignores_legacy_codeexplorer_and_standby_dispatcher_guards_scan_and_blueprint() {
     let legacy_ws = TempDir::new("legacy_only");
     let legacy_dir = legacy_ws.path.join(".codeexplorer");

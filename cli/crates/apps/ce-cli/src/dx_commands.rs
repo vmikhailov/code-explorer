@@ -32,57 +32,62 @@ pub fn cmd_doctor(
     let store = GraphStore::open_read_only(&paths.db_path)
         .map_err(|e| format!("Failed to open {}: {e}", paths.db_path.display()))?;
 
-    let (total_nodes, total_edges) = store.get_graph_counts().map_err(|e| e.to_string())?;
-    let empty_params = BTreeMap::new();
-
-    let total_issues_count = store
-        .execute_cypher("MATCH (i:ScanIssue) RETURN count(i)", &empty_params)
-        .ok()
-        .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_u64))
-        .unwrap_or(0) as usize;
-
-    let issues_res = store
-        .execute_cypher(
-            "MATCH (i:ScanIssue) OPTIONAL MATCH (f:File)-[:CONTAINS]->(i) RETURN coalesce(i.path, i.file_path, ''), coalesce(i.severity, 'warning'), coalesce(f.language, ''), coalesce(i.message, ''), coalesce(i.line, 0) ORDER BY coalesce(i.path, i.file_path, ''), coalesce(i.line, 0) LIMIT 100",
-            &empty_params,
-        )
-        .map(|r| r.rows)
-        .unwrap_or_default();
-
-    let scan_issues: Vec<Value> = issues_res
-        .into_iter()
-        .map(|r| {
-            json!({
-                "path": r.first().and_then(Value::as_str).unwrap_or(""),
-                "severity": r.get(1).and_then(Value::as_str).unwrap_or("warning"),
-                "language": r.get(2).and_then(Value::as_str).unwrap_or(""),
-                "message": r.get(3).and_then(Value::as_str).unwrap_or(""),
-                "line": r.get(4).and_then(Value::as_i64).unwrap_or(0),
-            })
-        })
-        .collect();
-
-    let reg = crate::platform_wiring::build_sdk_registry();
-    let unindexed_exts = scan_unindexed_extensions(&paths.root, &reg);
-
     let mut report = Map::new();
     report.insert(
         "workspace".into(),
         json!(paths.root.display().to_string()),
     );
     report.insert("db_path".into(), json!(paths.db_path.display().to_string()));
+
     if !issues_only && !gaps_only {
+        let (total_nodes, total_edges) = store.get_graph_counts().map_err(|e| e.to_string())?;
         report.insert("total_nodes".into(), json!(total_nodes));
         report.insert("total_edges".into(), json!(total_edges));
     }
+
     if !gaps_only {
+        let empty_params = BTreeMap::new();
+        let total_issues_count = store
+            .execute_cypher("MATCH (i:ScanIssue) RETURN count(i)", &empty_params)
+            .ok()
+            .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_u64))
+            .unwrap_or(0) as usize;
+
+        let scan_issues: Vec<Value> = if total_issues_count > 0 {
+            let issues_res = store
+                .execute_cypher(
+                    "MATCH (i:ScanIssue) OPTIONAL MATCH (f:File)-[:CONTAINS]->(i) RETURN coalesce(i.path, i.file_path, ''), coalesce(i.severity, 'warning'), coalesce(f.language, ''), coalesce(i.message, ''), coalesce(i.line, 0) ORDER BY coalesce(i.path, i.file_path, ''), coalesce(i.line, 0) LIMIT 100",
+                    &empty_params,
+                )
+                .map(|r| r.rows)
+                .unwrap_or_default();
+
+            issues_res
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "path": r.first().and_then(Value::as_str).unwrap_or(""),
+                        "severity": r.get(1).and_then(Value::as_str).unwrap_or("warning"),
+                        "language": r.get(2).and_then(Value::as_str).unwrap_or(""),
+                        "message": r.get(3).and_then(Value::as_str).unwrap_or(""),
+                        "line": r.get(4).and_then(Value::as_i64).unwrap_or(0),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         report.insert(
             "scan_issues_count".into(),
             json!(total_issues_count.max(scan_issues.len())),
         );
         report.insert("scan_issues".into(), json!(scan_issues));
     }
+
     if !issues_only {
+        let reg = crate::platform_wiring::build_sdk_registry();
+        let unindexed_exts = scan_unindexed_extensions(&paths.root, &reg);
         report.insert("unindexed_extensions".into(), json!(unindexed_exts));
     }
 

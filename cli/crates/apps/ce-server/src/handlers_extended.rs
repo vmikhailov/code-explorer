@@ -658,7 +658,16 @@ pub fn check_structural_anomalies(
         let q = format!(
             "MATCH (p:Project)-[:CONTAINS]->(file:File)<-[:DECLARED_IN]-(f:Function) \
              WHERE {proj_where}NOT coalesce(f.is_test, false) \
-               AND NOT ()-[:CALLS]->(f) \
+               AND NOT coalesce(file.is_test, false) \
+               AND f.name <> '<module_init>' \
+               AND NOT coalesce(f.is_module_init, false) \
+               AND NOT coalesce(f.language, file.language, '') IN [\
+                   'ci_pipeline', 'docker', 'ansible', 'systemd', 'reverse_proxy', \
+                   'openapi', 'graphql', 'proto', 'thrift', 'avro', 'wsdl', \
+                   'gherkin', 'http_file', 'make', 'helm_tpl'\
+               ] \
+               AND NOT ()-[:CALLS|TRIGGERS|EXPOSED_BY|IMPLEMENTED_BY]->(f) \
+               AND NOT (f)-[:HANDLES|HANDLES_COMMAND|HANDLES_QUERY|HANDLES_EVENT]->() \
              RETURN coalesce(f.file_path, file.file_path) AS file, \
                     f.start_line AS line, f.name AS symbol LIMIT {limit}"
         );
