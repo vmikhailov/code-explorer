@@ -77,9 +77,9 @@ jobs:
       - name: Cache Cargo Dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            cli -> target
-            cli/crates/core/cypher-sql -> target
+          workspaces: "cli -> target"
+          shared-key: rust-ci
+          add-job-id-key: false
           save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       - name: Lint Rust Workspace (Clippy)
@@ -87,23 +87,44 @@ jobs:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
-      - name: Build Fast CI Native CLI & Verify Semantic Invariant Gates
+      - name: Build Native CLI & Verify Semantic Invariant Gates
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: |
-          cargo build --profile ci --manifest-path cli/Cargo.toml -p ce-cli --bin ce
-          ./cli/target/ci/ce scan . --clear
-          if ! ./cli/target/ci/ce gate check; then
-            ./cli/target/ci/ce gate details
+          cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+          ./cli/target/debug/ce scan . --clear --progress quiet
+          if ! ./cli/target/debug/ce gate check; then
+            ./cli/target/debug/ce gate details
             exit 1
           fi
 
-      - name: Run Rust Workspace & Cypher-SQL Test Suites
+      - name: Run Rust Workspace Test Suite
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
-        run: |
-          cargo test --manifest-path cli/Cargo.toml --workspace
-          cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
+        run: cargo test --manifest-path cli/Cargo.toml --workspace
+
+  verify-cypher-sql:
+    name: Verify Cypher-SQL Tests
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cli/crates/core/cypher-sql -> target"
+          shared-key: cypher-sql
+          add-job-id-key: false
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Run Cypher-SQL Test Suite
+        run: cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
 
   build-matrix:
     name: Build ${{ matrix.rid }}
@@ -210,7 +231,7 @@ jobs:
 
   create-release:
     name: Create GitHub Release & Update Homebrew
-    needs: [resolve-tag, verify, build-matrix]
+    needs: [resolve-tag, verify, verify-cypher-sql, build-matrix]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

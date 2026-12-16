@@ -126,6 +126,17 @@ debug = 0
 # Skip debuginfo for external crates and bundled C grammars (tree-sitter-*, arborium-*, rusqlite).
 debug = 0
 
+# Optimize the 3 hot external runtime crates in dev/test builds (compiled once & cached):
+# keeps debug `ce scan`, `ce gate check`, and `cargo test` fast without slowing down C grammar builds.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
+[profile.dev.package.tree-sitter]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 16
@@ -136,3 +147,6 @@ inherits = "release"
 lto = "off"
 codegen-units = 16
 strip = false
+
+[profile.ci.package."*"]
+opt-level = 1

@@ -42,22 +42,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "cli -> target"
+          shared-key: rust-ci
+          add-job-id-key: false
 
       - name: Lint Rust Workspace (Clippy)
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
         run: cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
-      - name: Build Fast CI Native CLI
+      - name: Build Native CLI (Shared Dev Target)
         env:
           RUSTFLAGS: -C link-arg=-fuse-ld=lld
-        run: cargo build --profile ci --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+        run: cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
 
       - name: Verify Semantic Invariant Gates (Dogfooding)
         run: |
-          ./cli/target/ci/ce scan . --clear
-          if ! ./cli/target/ci/ce gate check; then
-            ./cli/target/ci/ce gate details
+          ./cli/target/debug/ce scan . --clear --progress quiet
+          if ! ./cli/target/debug/ce gate check; then
+            ./cli/target/debug/ce gate details
             exit 1
           fi
 
@@ -69,7 +71,7 @@ jobs:
       - name: Test VS Code Extension (Including Live Native Engine E2E)
         working-directory: ./vscode-extension
         env:
-          RUST_CE_BIN: ${{ github.workspace }}/cli/target/ci/ce
+          RUST_CE_BIN: ${{ github.workspace }}/cli/target/debug/ce
         run: |
           npm ci
           npm run typecheck
@@ -90,7 +92,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "cli/crates/core/cypher-sql -> target"
-          key: cypher-sql
+          shared-key: cypher-sql
+          add-job-id-key: false
 
       - name: Run Cypher-SQL Test Suite
         run: cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml

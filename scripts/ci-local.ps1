@@ -32,14 +32,14 @@ try {
     cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "`n[2/6] Building fast CI binary (--profile ci)..." -ForegroundColor Cyan
-    cargo build --profile ci --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+    Write-Host "`n[2/6] Building native CLI (shared dev target)..." -ForegroundColor Cyan
+    cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $ceBin = if ($IsWindows -or $env:OS -eq 'Windows_NT') {
-        Join-Path $root 'cli\target\ci\ce.exe'
+        Join-Path $root 'cli\target\debug\ce.exe'
     } else {
-        Join-Path $root 'cli/target/ci/ce'
+        Join-Path $root 'cli/target/debug/ce'
     }
 
     Write-Host "`n[3/6] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..." -ForegroundColor Cyan
