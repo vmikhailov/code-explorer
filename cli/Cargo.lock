@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "ce-analysis"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "ce-storage",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "ce-blueprint"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-gates",
  "ce-ontology",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "ce-cli"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-analysis",
  "ce-blueprint",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "ce-gates"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "ce-storage",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "ce-http-server"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-analysis",
  "ce-gates",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "ce-indexing"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "ce-parser-sdk",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "ce-intent"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "ce-storage",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "ce-ontology"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "cypher-sql",
  "rustc-hash",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-abap"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-apple"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-objc",
  "ce-parser-common",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-beam"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-elixir",
  "arborium-erlang",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-cobol"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-cobol",
  "ce-parser-common",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-coldfusion"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-common"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-thrift",
  "ce-parser-sdk",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-cpp"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-dart"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-dart",
  "ce-parser-common",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-dotnet"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-fsharp",
  "arborium-vb",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-enterprise"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-go"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-haskell"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-haskell",
  "ce-parser-common",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-hdl"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-sdk",
  "ce-uast",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-infra"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-rego",
  "ce-parser-sdk",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-js"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-jvm"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-clojure",
  "arborium-groovy",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-lua"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-lua",
  "ce-parser-common",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-ocaml"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-ocaml",
  "ce-parser-common",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-perl"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-php"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-python"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-ruby"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-rust"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-scientific"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-sdk"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-uast",
  "rustc-hash",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-web3"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-parser-common",
  "ce-parser-sdk",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "ce-parser-zig"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "arborium-zig",
  "ce-parser-common",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "ce-semantics"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "ce-parser-sdk",
@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "ce-server"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-analysis",
  "ce-blueprint",
@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "ce-storage"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "ce-ontology",
  "cypher-sql",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "ce-uast"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "rustc-hash",
  "serde",

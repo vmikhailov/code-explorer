@@ -5,6 +5,34 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-16
+
+### Added
+- **Expanded Parser Extension Coverage**:
+  - Mapped `.json5` (`JsonParser`), `.bats` (`ShellParser`), `.sq` / `.pgsql` / `.mysql` (`SqlParser`), and `.podspec` (`RubyParser`).
+  - Expanded `KnownUnparsedExtensions` (`known_extensions.txt`) with common build, media, lock, font, and archive extensions, cutting `ce doctor --gaps` noise by 61% across the 955-repo archive without masking real languages.
+
+### Changed
+- **Upgraded Tree-sitter Grammars Across 4 Languages (C#, TypeScript/TSX, Kotlin, Java)**:
+  - **C#**: Upgraded `tree-sitter-c-sharp` with C# 13–15 constructs (`ref partial struct`, `scoped params`, contextual `async`/`await`/`and`/`or`/`not`, NUL char literal, and LINQ discard range variables `from _ in ...` / `let _ = ...` / `join _ in ...`).
+  - **TypeScript / TSX**: Upgraded `tree-sitter-typescript` (regenerated on `tree-sitter-javascript@0.25.0`) with TS 5.0 `export type *` / `export type * as`, `const in out` variance annotations, object-type ASI, template literal escapes, reserved tuple labels, and ES2025 `using` / `await using` declarations.
+  - **Kotlin**: Migrated from frozen `tree-sitter-kotlin-ng` to `fwcd/tree-sitter-kotlin` with updated UAST node mappings.
+  - **Java**: Upgraded `tree-sitter-java` with varargs type-use annotations, qualified record patterns, and JEP 513 flexible constructor bodies.
+  - Validated across the full 955-repository archive: **955/955 clean scans (0 crashes or timeouts)** and **−94% total `ScanIssue`s**.
+- **Parallel Workspace Discovery & Milestone Progress**:
+  - Parallelized `discover_workspace` using `ignore::WalkBuilder::build_parallel()` and removed blanket `.mdx` scanning outside Markdown doc directories (fixing pathological cold-disk scans on large Mintlify doc repos).
+  - Refined `ce scan` and SQLite writer progress reporting with cleaner milestone summaries.
+- **Simplified VS Code Extension Binary Resolution**:
+  - Streamlined binary discovery in `vscode-extension` to resolve strictly the bundled VSIX `bin/ce` binary (with explicit `codeExplorer.executablePath` override), removing legacy PATH/monorepo fallback complexity.
+
+### Fixed
+- **Razor & Server-Side HTML Template Parsing**:
+  - Hardened Razor and HTML template parsers against malformed directive/tag edge cases and improved embedded C# splicing accuracy.
+- **Lazy `ce doctor` Execution, `dead_code` Exclusions & UTF-8 Safety**:
+  - Made `ce doctor --issues` and `ce doctor --gaps` skip unrelated DB/filesystem work.
+  - Excluded CI action steps, `<module_init>`, and `EntryPoint`-triggered or handler-bound functions from `dead_code` anomaly false positives.
+  - Replaced byte-index string slicing with byte-slice ASCII checks in `EndpointVerb` and `cluster_projector` to prevent UTF-8 boundary panics on non-ASCII inputs.
+
 ## [2.2.0] - 2026-12-16
 
 ### Added
