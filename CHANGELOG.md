@@ -5,6 +5,33 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-16
+
+### Added
+- **+10 New Native File Parsers (90 Registered File Parsers / 46 Project Parsers)**:
+  - **`ce-parser-common`**: Added **WSDL & XML Schema (XSD)** (`.wsdl`, `.xsd` — SOAP `ContractDeclaration`, `ExternalService` from `<soap:address>`, message/complexType schemas), **OpenCypher** (`.cypher` powered by our native `cypher-sql` AST with label/relationship/parameter metadata), **KQL** (`.kql` Azure Kusto queries & `Table` lineage), **Gherkin / BDD** (`.feature` test specs), and **HTTP Request Files** (`.http`, `.rest` with `@var` interpolation & outbound calls). Extended `JsonParser` with `.webmanifest`.
+  - **`ce-parser-dotnet`**: Added **T4 Text Templates** (`.tt`, `.t4`, `.ttinclude` with C# `<#+ ... #>` block splicing), extended `CsprojParser` with `.dcproj`, `.shproj`, `.projitems`, and `.njsproj`, and extended `RazorParser` with ASP.NET SOAP/WebForms/Classic ASP (`.asmx`, `.asax`, `.ashx`, `.svc`, `.asp`) emitting SOAP `Endpoint` and `Global.asax` `EntryPoint` nodes.
+  - **`ce-parser-jvm`**: Added **Spring Boot SPI Descriptors** (`.imports` for `AutoConfiguration.imports` and `.factories` for `spring.factories` with multiline continuations) linking registered auto-configuration classes as `EntryPoint`s.
+  - **`ce-parser-infra`**: Added **Systemd Units** (`.service`, `.timer`, `.socket` -> `Container` / `Job` / `EntryPoint` / `DEPENDS_ON`), **Helm Named Templates** (`.tpl` -> `define` / `include` / `template`), and **Jsonnet** (`.jsonnet`, `.libsonnet`).
+- **Top-3 Cloud Parity (AWS, Microsoft Azure & Google Cloud)**:
+  - Expanded the Terraform resource catalog (`aws_*`, `azurerm_*`, `azuread_*`) to parity with GCP across databases, analytics datasets/tables, messaging, API gateways, batch/workflow jobs, and IAM/WAF policies.
+  - Added unified `Microsoft.*` and `AWS::*` classifiers powering **Azure Bicep**, **Azure ARM JSON templates** (`deploymentTemplate.json`), and **AWS CloudFormation / SAM** (YAML & JSON).
+  - Added **AWS CDK** recognition (`aws-cdk-lib`, `aws_cdk`, `software.amazon.awscdk`, `Amazon.CDK`, `aws-cdk-go`) and expanded AWS & Azure SDK catalogs across all 8 languages (including `azure-sdk-kotlin` and `aws-sdk-php` / `azure-sdk-php`).
+- **O(1) `KnownUnparsedExtensions` Registry & Graph-Aware `ce doctor`**:
+  - Added centralized `LazyLock<FxHashMap>` `KnownUnparsedExtensions` registry in `ce-semantics` (reused by Layer 1 artifact classification and `ce doctor --gaps`) and upgraded `ce doctor` to respect `.gitignore`/`.ceignore`, skip binary files, and report accurate `ScanIssue` line numbers, languages, and single-line syntax snippets.
+
+### Changed
+- **Zero-Debt Architectural Gates (`14 / 14` Gates Passing with `0` Violations)**:
+  - Eliminated all remaining baselined string-matching and path-heuristic violations across `SIG-RS-C-004`, `SIG-RS-C-005`, and `SIG-RS-C-006` via externalized lexicon tables (`semantic_lexicon.txt`, `sql_lexicon.txt`, `cloud_catalog.txt`, `known_extensions.txt`, `generic_test_dirs.txt`, `modifier_tokens.txt`) and typed enum dispatch across indexing, HTTP server, and VS Code extension views.
+- **Updated Documentation**:
+  - Updated `README.md`, `docs/supported-languages.md`, `docs/architecture/parser-architecture.md`, `vscode-extension/README.md`, and `gemini-extension.json` for the 90-file / 46-project parser registry and Top-3 cloud parity.
+
+### Fixed
+- **C# `#pragma warning` Trailing Prose Sanitizer**:
+  - Added zero-allocation byte-preserving sanitization of free-text comments after `#pragma warning disable|restore` warning IDs so valid Roslyn pragmas never trigger Tree-sitter syntax errors.
+- **Recall, Python/SQL Extraction & CI Workflows**:
+  - Wired live L4 hooks, dual-manifest resolution, improved Python/SQL extraction & late binding accuracy, and parallelized CI release verification workflows.
+
 ## [2.1.2] - 2026-12-15
 
 ### Added

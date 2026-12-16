@@ -1,7 +1,7 @@
 {
   "name": "code-explorer",
-  "version": "2.1.2",
-  "description": "Deterministic polyglot architecture graph, cross-service API & SQL data lineage, blast-radius impact analysis, and OpenCypher Semantic Invariant Gates across 80 languages and infrastructure formats.",
+  "version": "2.2.0",
+  "description": "Deterministic polyglot architecture graph, cross-service API & SQL data lineage, blast-radius impact analysis, and OpenCypher Semantic Invariant Gates across 90 languages and infrastructure formats.",
   "contextFileName": "plugins/code-explorer/rules/AGENTS.md",
   "mcpServers": {
     "codeexplorer": {
