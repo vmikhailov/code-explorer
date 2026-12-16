@@ -362,3 +362,60 @@ fn astro_frontmatter_with_leading_utf8_bom_extracts_imports() {
         .expect("parse Astro with BOM");
     assert_eq!(arena.all_imports.len(), 1);
 }
+
+#[test]
+fn typescript_pkg2_grammar_constructs_parse_without_syntax_errors() {
+    let ts_src = r#"
+export type * from './models'
+export type * as Filters from './filters'
+
+export class Client<const in out Route extends string = '', in Req = unknown, out Res = unknown> {
+    handle(): Res { return undefined as unknown as Res }
+}
+
+export const dualFn: {
+    (transform: (x: number) => number): <A, E>(self: A) => A
+    <A, E>(self: A, transform: (x: number) => number): A
+} = undefined as any
+
+export type Filter = {
+    equals?: string
+    in?: string[]
+    notIn?: string[]
+}
+
+export type Esc = `line1\nline2\`${string}`
+export type Named = [type: string, readonly?: number]
+
+export async function withUsing(pool: { getConnection(): Promise<AsyncDisposable> }) {
+    using res: Disposable = { [Symbol.dispose]() {} };
+    await using conn: AsyncDisposable = await pool.getConnection();
+    return [res, conn];
+}
+"#;
+    let (ts_arena, _root) = typescript::TypeScriptParser
+        .parse_to_uast(&ParseContext::new("src/pkg2.ts", ts_src))
+        .expect("parse TS 5.x");
+    assert!(
+        ts_arena.syntax_errors.is_empty(),
+        "unexpected TS syntax errors: {:?}",
+        ts_arena.syntax_errors
+    );
+    assert!(ts_arena.all_imports.len() >= 2);
+    assert!(!ts_arena.all_types.is_empty());
+
+    let tsx_src = r#"
+export interface Props {
+    onChange: ({ target: { value }, }: { target: { value: string } }) => void;
+}
+export const Input = ({ onChange }: Props) => <input onChange={() => onChange({ target: { value: 'a&b' } })} />;
+"#;
+    let (tsx_arena, _root) = typescript::TypeScriptParser
+        .parse_to_uast(&ParseContext::new("src/Input.tsx", tsx_src))
+        .expect("parse TSX");
+    assert!(
+        tsx_arena.syntax_errors.is_empty(),
+        "unexpected TSX syntax errors: {:?}",
+        tsx_arena.syntax_errors
+    );
+}

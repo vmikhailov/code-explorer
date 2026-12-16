@@ -20,7 +20,7 @@ impl FileParser for JsonParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["json", "jsonc", "webmanifest"]
+        &["json", "jsonc", "json5", "webmanifest"]
     }
 
     #[inline]

@@ -376,6 +376,56 @@ pub fn is_default_skipped_file(rel_path: &str) -> bool {
         || fname.contains("scratchpad")
 }
 
+/// Returns `true` when `rel_path` lies inside a project-generator scaffold directory
+/// (Cookiecutter `{{cookiecutter.*}}` or Maven `archetype-resources`), whose `.java`/`.cs`/`.js`
+/// files are unexpanded generator templates rather than compilable source code.
+pub fn is_scaffold_template_path(rel_path: &str) -> bool {
+    rel_path.split(['/', '\\']).any(|seg| {
+        (seg.contains("{{") && seg.contains("}}"))
+            || seg.eq_ignore_ascii_case("archetype-resources")
+    })
+}
+
+/// Returns `true` when `source` is a 1-line Windows Git symlink stub (`core.symlinks = false`),
+/// e.g. `../../../aws-sdk/src/core/auth.ts`.
+pub fn is_git_symlink_stub(source: &str) -> bool {
+    let trimmed = source.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 260
+        && !trimmed.contains('\n')
+        && !trimmed.contains('\r')
+        && !trimmed.chars().any(char::is_whitespace)
+        && (trimmed.starts_with("../") || trimmed.starts_with("./"))
+        && !trimmed.contains([';', '{', '}', '(', ')', '='])
+}
+
+/// Returns `true` when a source file intended for a general-purpose code parser (`.cs`, `.java`,
+/// `.kt`, `.js`, `.ts`) contains unexpanded Velocity/Jinja/Liquid/Cookiecutter template directives
+/// (e.g. leading `#set(...)` or standalone `{% ... %}` lines).
+pub fn is_unexpanded_template_source(source: &str) -> bool {
+    let mut non_empty_checked = 0usize;
+    for line in source.lines().take(120) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if non_empty_checked == 0 && trimmed.starts_with("#set(") {
+            return true;
+        }
+        if trimmed.starts_with("{%") && trimmed.ends_with("%}") {
+            return true;
+        }
+        if trimmed.contains("{{") && trimmed.contains("cookiecutter.") {
+            return true;
+        }
+        non_empty_checked += 1;
+        if non_empty_checked >= 80 {
+            break;
+        }
+    }
+    false
+}
+
 struct GenericTestDirRules {
     exact: FxHashSet<&'static str>,
     suffixes: Vec<&'static str>,

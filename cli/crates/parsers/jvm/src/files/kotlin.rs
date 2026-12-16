@@ -38,6 +38,10 @@ impl FileParser for KotlinParser {
         fname.ends_with("tests.kt") || fname.ends_with("test.kt")
     }
 
+    fn should_skip_content(&self, source: &str) -> bool {
+        ce_parser_sdk::is_unexpanded_template_source(source)
+    }
+
     #[inline]
     fn runtime_family(&self) -> u8 {
         5

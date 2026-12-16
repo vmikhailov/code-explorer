@@ -84,9 +84,10 @@ impl FileParser for RazorParser {
             if block_src.trim().is_empty() {
                 continue;
             }
-            let mut wrapped = String::with_capacity(PREFIX.len() + block_src.len() + 3);
+            let sanitized_block = sanitize_razor_inline_markup(block_src);
+            let mut wrapped = String::with_capacity(PREFIX.len() + sanitized_block.len() + 3);
             wrapped.push_str(PREFIX);
-            wrapped.push_str(block_src);
+            wrapped.push_str(&sanitized_block);
             wrapped.push_str("\n}\n");
 
             let Some(child_ctx) = ctx.child_embedded(&wrapped) else {
@@ -536,4 +537,272 @@ fn find_razor_code_block_ranges(source: &str) -> Vec<(usize, usize)> {
         i += 1;
     }
     out
+}
+
+/// Byte-preserving sanitizer for Razor `@code` / `@functions` blocks:
+/// replaces inline Razor templated delegates (`@<Tag ...>...</Tag>`, `@<Tag ... />`, `@<text>...</text>`)
+/// and bare markup lines inside render helpers with valid C# (`null` + ASCII spaces, preserving
+/// `\r`/`\n` and exact byte length) so `CSharpParser` + `splice_from_window` preserve exact spans.
+fn sanitize_razor_inline_markup(block: &str) -> std::borrow::Cow<'_, str> {
+    if !block.contains("@<") && !block.contains("@*") && !block.contains('<') {
+        return std::borrow::Cow::Borrowed(block);
+    }
+    let bytes = block.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0usize;
+    let mut at_line_start = true;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Skip line comments (`// ...`)
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            at_line_start = true;
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip block comments (`/* ... */`)
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    at_line_start = true;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // Skip string literals (`"..."`, `@"..."`, `'...'`)
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let verbatim = quote == b'"' && i > 0 && bytes[i - 1] == b'@';
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == quote {
+                    if verbatim && i + 1 < bytes.len() && bytes[i + 1] == quote {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                if !verbatim && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            at_line_start = false;
+            continue;
+        }
+
+        // Skip Razor comments (`@* ... *@`) by blanking them out while preserving newlines.
+        if b == b'@' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'@') {
+                i += 1;
+            }
+            let end = (i + 2).min(bytes.len());
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            blank_preserving_newlines(&mut buf[start..end], false);
+            i = end;
+            continue;
+        }
+
+        // Case 1: Inline Razor delegate `@<TagName ...>...</TagName>` or `@<TagName ... />`
+        if b == b'@'
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == b'<'
+            && bytes[i + 2].is_ascii_alphabetic()
+            && let Some(end) = find_razor_markup_end(bytes, i + 1)
+        {
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            blank_preserving_newlines(&mut buf[i..end], true);
+            i = end;
+            at_line_start = false;
+            continue;
+        }
+
+        // Case 2: Bare markup tag at the start of a statement line inside a `@code` helper
+        // (e.g. `<DataPanelTimestampValue Value="..." />`).
+        if at_line_start
+            && b == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_alphabetic()
+            && let Some(end) = find_razor_markup_end(bytes, i)
+        {
+            let buf = out.get_or_insert_with(|| bytes.to_vec());
+            blank_preserving_newlines(&mut buf[i..end], false);
+            i = end;
+            at_line_start = false;
+            continue;
+        }
+
+        if b == b'\n' {
+            at_line_start = true;
+        } else if !matches!(b, b' ' | b'\t' | b'\r') {
+            at_line_start = false;
+        }
+        i += 1;
+    }
+
+    match out {
+        Some(buf) => std::borrow::Cow::Owned(
+            String::from_utf8(buf).unwrap_or_else(|_| block.to_owned()),
+        ),
+        None => std::borrow::Cow::Borrowed(block),
+    }
+}
+
+fn blank_preserving_newlines(slice: &mut [u8], emit_null: bool) {
+    let mut start = 0usize;
+    if emit_null && slice.len() >= 4 {
+        slice[..4].copy_from_slice(b"null");
+        start = 4;
+    }
+    for b in &mut slice[start..] {
+        if *b != b'\n' && *b != b'\r' {
+            *b = b' ';
+        }
+    }
+}
+
+/// Scans an HTML/Razor tag starting at `<` (`bytes[lt_pos] == b'<'`) and returns the byte offset
+/// immediately after the matching closing tag (`</Tag>`) or self-closing `/>`.
+fn find_razor_markup_end(bytes: &[u8], lt_pos: usize) -> Option<usize> {
+    let name_start = lt_pos + 1;
+    let mut name_end = name_start;
+    while name_end < bytes.len()
+        && (bytes[name_end].is_ascii_alphanumeric()
+            || matches!(bytes[name_end], b'_' | b'-' | b'.'))
+    {
+        name_end += 1;
+    }
+    if name_end == name_start {
+        return None;
+    }
+    let tag_name = &bytes[name_start..name_end];
+    // Reject C# generic type arguments like `<T>` where the char after `>` is `(` or `,` or `;`
+    // without attributes/body; opening HTML tags are followed by whitespace, `>`, or `/`.
+    if name_end >= bytes.len()
+        || !matches!(bytes[name_end], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+    {
+        return None;
+    }
+
+    let (open_end, self_closing) = scan_razor_tag_close(bytes, name_end)?;
+    if self_closing {
+        return Some(open_end);
+    }
+
+    let mut depth = 1usize;
+    let mut i = open_end;
+    while i < bytes.len() && depth > 0 {
+        if bytes[i] == b'<' {
+            if i + 2 < bytes.len() && bytes[i + 1] == b'/' {
+                let cs = i + 2;
+                let mut ce = cs;
+                while ce < bytes.len()
+                    && (bytes[ce].is_ascii_alphanumeric()
+                        || matches!(bytes[ce], b'_' | b'-' | b'.'))
+                {
+                    ce += 1;
+                }
+                if bytes[cs..ce].eq_ignore_ascii_case(tag_name) {
+                    while ce < bytes.len() && bytes[ce] != b'>' {
+                        ce += 1;
+                    }
+                    if ce < bytes.len() {
+                        depth -= 1;
+                        i = ce + 1;
+                        continue;
+                    }
+                }
+            } else if i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+                let ns = i + 1;
+                let mut ne = ns;
+                while ne < bytes.len()
+                    && (bytes[ne].is_ascii_alphanumeric()
+                        || matches!(bytes[ne], b'_' | b'-' | b'.'))
+                {
+                    ne += 1;
+                }
+                if bytes[ns..ne].eq_ignore_ascii_case(tag_name)
+                    && ne < bytes.len()
+                    && matches!(bytes[ne], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+                    && let Some((close_end, sc)) = scan_razor_tag_close(bytes, ne)
+                {
+                    if !sc {
+                        depth += 1;
+                    }
+                    i = close_end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(i)
+}
+
+fn scan_razor_tag_close(bytes: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let q = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                i = (i + 1).min(bytes.len());
+            }
+            b'>' => {
+                let self_closing = i > 0 && bytes[i - 1] == b'/';
+                return Some((i + 1, self_closing));
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn razor_inline_markup_delegate_sanitizes_cleanly_without_syntax_errors() {
+        let src = concat!(
+            "@page \"/dashboard\"\n",
+            "@code {\n",
+            "    private RenderFragment CardContent => @<MudPaper Outlined=\"true\">\n",
+            "        <MudText Typo=\"Typo.overline\">@Label</MudText>\n",
+            "    </MudPaper>;\n",
+            "    private RenderFragment Buttons => flag\n",
+            "        ? @<text><MudButton OnClick=\"Cancel\">Close</MudButton></text>\n",
+            "        : null;\n",
+            "    void RenderBody()\n",
+            "    {\n",
+            "        <DataPanelTimestampValue Value=\"@Now\" />\n",
+            "    }\n",
+            "}\n",
+        );
+        let ctx = ParseContext::new("Components/DashboardMetricCard.razor", src);
+        let (arena, _) = RazorParser.parse_to_uast(&ctx).expect("parse razor");
+        assert!(
+            arena.syntax_errors.is_empty(),
+            "inline Razor @<...> delegates must not emit C# syntax errors, got {:?}",
+            arena.syntax_errors
+        );
+    }
 }

@@ -23,7 +23,7 @@ impl FileParser for RubyParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["rb", "rake"]
+        &["rb", "rake", "podspec"]
     }
 
     #[inline]

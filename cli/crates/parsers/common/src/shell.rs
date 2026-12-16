@@ -60,7 +60,7 @@ impl FileParser for ShellParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["sh", "bash", "zsh", "ps1", "psm1", "psd1", "bat", "cmd"]
+        &["sh", "bash", "zsh", "bats", "ps1", "psm1", "psd1", "bat", "cmd"]
     }
 
     #[inline]

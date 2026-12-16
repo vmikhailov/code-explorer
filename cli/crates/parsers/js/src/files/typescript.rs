@@ -86,7 +86,7 @@ impl FileParser for TypeScriptParser {
     }
 
     fn should_skip_content(&self, source: &str) -> bool {
-        is_minified_js_content(source)
+        is_minified_js_content(source) || ce_parser_sdk::is_unexpanded_template_source(source)
     }
 
     #[inline]

@@ -139,7 +139,13 @@ impl ParserRegistry {
     /// Returns `true` when `rel_path` should be skipped either by the universal stub/mock/scratch
     /// rule ([`crate::is_default_skipped_file`]) or by the matched [`FileParser::should_skip_file`].
     pub fn should_skip_file(&self, rel_path: &str, parser: &dyn FileParser) -> bool {
-        crate::is_default_skipped_file(rel_path) || parser.should_skip_file(rel_path)
+        crate::is_default_skipped_file(rel_path)
+            || crate::is_scaffold_template_path(rel_path)
+            || parser.should_skip_file(rel_path)
+    }
+
+    pub fn should_skip_content(&self, source: &str, parser: &dyn FileParser) -> bool {
+        crate::is_git_symlink_stub(source) || parser.should_skip_content(source)
     }
 
     /// Matches a manifest file path against registered [`ProjectParser::manifest_patterns`].

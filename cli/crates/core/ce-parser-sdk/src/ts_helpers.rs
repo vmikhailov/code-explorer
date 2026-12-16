@@ -103,6 +103,7 @@ pub fn parse_tree(
         })?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let bytes = source.as_bytes();
+    let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
     let mut ticks: u32 = 0;
     let mut cb = |_: &tree_sitter::ParseState| {
         ticks = ticks.wrapping_add(1);
@@ -111,7 +112,13 @@ pub fn parse_tree(
     let opts = tree_sitter::ParseOptions::new().progress_callback(&mut cb);
     parser
         .parse_with_options(
-            &mut |byte_idx, _| bytes.get(byte_idx..).unwrap_or(&[]),
+            &mut |byte_idx, _| {
+                if has_utf8_bom && byte_idx < 3 {
+                    &b"   "[byte_idx..]
+                } else {
+                    bytes.get(byte_idx..).unwrap_or(&[])
+                }
+            },
             None,
             Some(opts),
         )

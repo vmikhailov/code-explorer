@@ -308,3 +308,59 @@ fn csproj_handles_leading_utf8_bom_for_sdk_detection() {
     });
     assert!(found_web, "expected ProjectDeclaration with aspnet/Service");
 }
+
+#[test]
+fn csharp_pkg2_grammar_constructs_parse_without_syntax_errors() {
+    let src = r#"
+using System;
+using System.Runtime.CompilerServices;
+
+namespace Acme.Pkg2;
+
+public ref partial struct FastParser
+{
+    public static string Format(bool async, scoped params ReadOnlySpan<int> items)
+    {
+        if (async)
+        {
+            return Format(async: false, items);
+        }
+        var json = $"{{{string.Join(",", items.ToArray())}}}";
+        var isComment = items is [.., 47];
+        return isComment ? json : "";
+    }
+
+    public static void Write(ref byte destination, int offset, byte token, object op)
+    {
+        Unsafe.Add(ref destination, offset) = token;
+        if (op is string await)
+        {
+            _ = await.Length;
+        }
+    }
+
+    public static object QueryWithDiscard(int[] xs, int[] ys) =>
+        from _ in xs
+        let _ = 1
+        join _ in ys on 1 equals 1
+        select 42;
+}
+
+public union Result(Result.Ok, Result.Err)
+{
+    public sealed record Ok(int Value);
+    public sealed record Err(string Message);
+}
+"#;
+    let ctx = ParseContext::new("FastParser.cs", src);
+    let (arena, _root) = csharp::CSharpParser
+        .parse_to_uast(&ctx)
+        .expect("parse modern C#");
+    assert!(
+        arena.syntax_errors.is_empty(),
+        "unexpected C# syntax errors: {:?}",
+        arena.syntax_errors
+    );
+    assert!(arena.all_types.len() >= 2);
+    assert!(arena.all_functions.len() >= 2);
+}

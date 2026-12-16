@@ -673,16 +673,296 @@ fn splice_html_scripts(
         let body_end = body_start + close_rel;
         cursor = body_end + 9;
 
-        // Skip external `<script src="...">` or JSON data blocks (`type="application/json"`)
-        if header_low.contains("src=") || header_low.contains("application/json") || header_low.contains("application/ld+json") {
+        // Skip external `<script src="...">` or non-JS `<script type="...">` data/template blocks.
+        if header_low.contains("src=") || is_non_js_script_header(header_low) {
             continue;
         }
         let body = &source[body_start..body_end];
         if body.trim().is_empty() {
             continue;
         }
+        let sanitized = sanitize_template_script(body);
+        if sanitized.trim().is_empty() {
+            continue;
+        }
         let line0 = line_0_for(starts, body_start);
-        splice_embedded_code(ctx, ParserId("typescript"), body, body_start, line0, arena, out);
+        splice_embedded_code(
+            ctx,
+            ParserId("typescript"),
+            &sanitized,
+            body_start,
+            line0,
+            arena,
+            out,
+        );
+    }
+}
+
+fn is_non_js_script_header(header_low: &str) -> bool {
+    let Some(t_val) = extract_html_attr(header_low, header_low, "type") else {
+        return false;
+    };
+    let t = t_val.trim();
+    !(t.is_empty()
+        || t.contains("javascript")
+        || t.contains("ecmascript")
+        || t.contains("typescript")
+        || t == "module")
+}
+
+/// Replaces server-side template directives embedded inside `<script>` blocks
+/// (`{% ... %}`, `{# ... #}`, `{{ ... }}`, `<% ... %>`, Blade `@js(...)`/`@json(...)`,
+/// and bare `${ident}` placeholders outside JS template literals) with valid JS tokens/whitespace
+/// while preserving `\n` line counts.
+fn sanitize_template_script(body: &str) -> std::borrow::Cow<'_, str> {
+    if !body.contains("{{")
+        && !body.contains("{%")
+        && !body.contains("{#")
+        && !body.contains("<%")
+        && !body.contains("@js(")
+        && !body.contains("@json(")
+        && !body.contains("${")
+    {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut i = 0usize;
+    let mut quote: u8 = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            // Template expressions embedded inside JS string literals (e.g. `'{{ x|e('js') }}'`)
+            // can contain unescaped quotes matching the outer JS delimiter; replace them with a
+            // safe placeholder while preserving newlines so the outer JS string stays balanced.
+            if b == b'{'
+                && i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'{' | b'%' | b'#')
+            {
+                let close_tok = match bytes[i + 1] {
+                    b'{' => "}}",
+                    b'%' => "%}",
+                    _ => "#}",
+                };
+                if let Some(close_rel) = body[i + 2..].find(close_tok) {
+                    let end = i + 2 + close_rel + 2;
+                    out.push_str("__tpl__");
+                    push_newlines_only(&body[i..end], &mut out);
+                    i = end;
+                    continue;
+                }
+            }
+            if b == b'\\' && i + 1 < bytes.len() {
+                if let Some(ch) = body[i..].chars().next() {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+                if let Some(ch2) = body[i..].chars().next() {
+                    out.push(ch2);
+                    i += ch2.len_utf8();
+                }
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            if let Some(ch) = body[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        // Skip JS line comments (`// ...`)
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str(&body[start..i]);
+            continue;
+        }
+        // Skip JS block comments (`/* ... */`)
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push_str(&body[start..i]);
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            quote = b;
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+
+        // `{# ... #}` or `{% ... %}` -> whitespace preserving newlines
+        if b == b'{'
+            && i + 1 < bytes.len()
+            && matches!(bytes[i + 1], b'#' | b'%')
+            && let Some(close_rel) = body[i + 2..].find(if bytes[i + 1] == b'#' { "#}" } else { "%}" })
+        {
+            let end = i + 2 + close_rel + 2;
+            push_newlines_only(&body[i..end], &mut out);
+            out.push(' ');
+            i = end;
+            continue;
+        }
+
+        // `{{ ... }}` -> `__tpl__` if glued to an identifier, else `null`
+        if b == b'{'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'{'
+            && let Some(close_rel) = body[i + 2..].find("}}")
+        {
+            let end = i + 2 + close_rel + 2;
+            let glued = out
+                .as_bytes()
+                .last()
+                .is_some_and(|&pb| pb.is_ascii_alphanumeric() || pb == b'_' || pb == b'$');
+            out.push_str(if glued { "__tpl__" } else { "null" });
+            push_newlines_only(&body[i..end], &mut out);
+            i = end;
+            continue;
+        }
+
+        // `<% ... %>` -> `null` for output tags (`<%=`/`<%-`), else whitespace
+        if b == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'%'
+            && let Some(close_rel) = body[i + 2..].find("%>")
+        {
+            let end = i + 2 + close_rel + 2;
+            let is_expr = i + 2 < bytes.len() && matches!(bytes[i + 2], b'=' | b'-');
+            if is_expr {
+                out.push_str("null");
+            } else {
+                out.push(' ');
+            }
+            push_newlines_only(&body[i..end], &mut out);
+            i = end;
+            continue;
+        }
+
+        // Blade `@js(...)` / `@json(...)` -> `null`
+        if b == b'@'
+            && (bytes[i..].starts_with(b"@js(") || bytes[i..].starts_with(b"@json("))
+        {
+            let paren_start = if bytes[i..].starts_with(b"@js(") {
+                i + 3
+            } else {
+                i + 5
+            };
+            if let Some(end) = find_balanced_paren_end(bytes, paren_start) {
+                out.push_str("null");
+                push_newlines_only(&body[i..end], &mut out);
+                i = end;
+                continue;
+            }
+        }
+
+        // Unquoted Spring/JSP/Thymeleaf `${ident}` placeholder outside JS template backticks
+        if b == b'$'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'{'
+            && let Some(close_rel) = body[i + 2..].find('}')
+        {
+            let inner = body[i + 2..i + 2 + close_rel].trim();
+            if !inner.is_empty()
+                && inner
+                    .bytes()
+                    .all(|cb| cb.is_ascii_alphanumeric() || matches!(cb, b'_' | b'.' | b'-'))
+            {
+                let end = i + 2 + close_rel + 1;
+                out.push_str("null");
+                i = end;
+                continue;
+            }
+        }
+
+        if let Some(ch) = body[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+fn push_newlines_only(slice: &str, out: &mut String) {
+    for &b in slice.as_bytes() {
+        if b == b'\n' {
+            out.push('\n');
+        }
+    }
+}
+
+fn find_balanced_paren_end(bytes: &[u8], open_paren: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open_paren;
+    let mut q: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if q != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                q = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => q = b,
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_template_script_replaces_twig_blade_and_spring_placeholders_preserving_js_backticks() {
+        let twig = concat!(
+            "{% autoescape 'js' %}\n",
+            "{% for name, data in collector.workflows %}\n",
+            "window.showNodeDetails{{ collector.hash(name) }} = function (node) {\n",
+            "  const map = {{ data.listeners|json_encode|raw }};\n",
+            "  const msg = `hello ${node}`;\n",
+            "  var headers = ${headers};\n",
+            "  const ch = @js($broadcastChannel);\n",
+            "};\n",
+            "{% endfor %}\n",
+            "{% endautoescape %}\n",
+        );
+        let clean = sanitize_template_script(twig);
+        assert!(clean.contains("window.showNodeDetails__tpl__ = function (node)"));
+        assert!(clean.contains("const map = null;"));
+        assert!(clean.contains("const msg = `hello ${node}`;"));
+        assert!(clean.contains("var headers = null;"));
+        assert!(clean.contains("const ch = null;"));
+        assert!(!clean.contains("{%"));
     }
 }
 

@@ -144,3 +144,19 @@ fn preferred_parsers_all_resolve_in_registry() {
         }
     }
 }
+
+#[test]
+fn podspec_resolves_to_ruby_parser_and_emits_uast() {
+    let mut reg = ParserRegistry::new();
+    reg.register_platform(&CommonPlatform);
+    reg.register_platform(&RubyPlatform);
+    assert_eq!(
+        reg.get_for_path("ios/AcmeSdk.podspec").map(|p| p.id()),
+        Some(ruby::ID)
+    );
+    let src = "Pod::Spec.new do |spec|\n  spec.name = 'AcmeSdk'\n  spec.dependency 'Alamofire', '~> 5.9'\nend\n";
+    let (arena, _) = ruby::RubyParser
+        .parse_to_uast(&ParseContext::new("ios/AcmeSdk.podspec", src))
+        .expect("parse podspec");
+    assert!(!arena.all_calls.is_empty());
+}

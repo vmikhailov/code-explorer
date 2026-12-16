@@ -25,7 +25,8 @@ impl FileParser for SqlParser {
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
         &[
-            "sql", "ddl", "dml", "pks", "pkb", "pls", "plsql", "prc", "fnc", "trg", "vw",
+            "sql", "ddl", "dml", "sq", "pgsql", "mysql", "pks", "pkb", "pls", "plsql", "prc",
+            "fnc", "trg", "vw",
         ]
     }
 

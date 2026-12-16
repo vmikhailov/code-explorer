@@ -292,6 +292,107 @@ fn maven_gradle_sbt_clojure_manifests_emit_project_and_workspace_uast() {
 }
 
 #[test]
+fn kotlin_and_java_pkg2_grammar_constructs_parse_without_syntax_errors() {
+    let kt_src = r#"
+package com.acme.pkg2
+
+import com.acme.common.BaseService
+import com.acme.common.Repo
+
+annotation class Run(val onlyIf: Array<String> = [])
+
+@RestController
+open class OrderController(val repo: Repo) :
+    BaseService(),
+    AutoCloseable {
+
+    val schema = $$"""{"$schema": "draft-07"}"""
+
+    context(logger: Logger)
+    @GetMapping("/orders/{id}")
+    suspend fun getOrder(@PathVariable id: Long, ex: Exception): String {
+        val label = when (ex) {
+            is IllegalStateException if ex.message != null -> "bad"
+            else -> "ok"
+        }
+        return repo?.findById(id) ?: label
+    }
+
+    override fun close() {}
+}
+"#;
+    let (kt_arena, kt_root) = kotlin::KotlinParser
+        .parse_to_uast(&ParseContext::new("src/OrderController.kt", kt_src))
+        .expect("parse modern Kotlin");
+    assert!(
+        kt_arena.syntax_errors.is_empty(),
+        "unexpected Kotlin syntax errors: {:?}",
+        kt_arena.syntax_errors
+    );
+    assert_eq!(kt_arena.all_imports.len(), 2);
+    assert!(kt_arena.all_types.len() >= 2);
+    assert!(kt_arena.all_functions.len() >= 2);
+
+    let mut found_clean_method = false;
+    let mut found_path_var = false;
+    kt_arena.walk_preorder_pruning(kt_root, |id| {
+        if let Some(n) = kt_arena.get(id) {
+            match &n.payload {
+                NodePayload::CallExpression { method, .. }
+                    if kt_arena.slice_trimmed(*method, kt_src) == "findById" =>
+                {
+                    found_clean_method = true;
+                }
+                NodePayload::Annotation { name, .. }
+                    if kt_arena.slice_trimmed(*name, kt_src) == "PathVariable" =>
+                {
+                    found_path_var = true;
+                }
+                _ => {}
+            }
+        }
+        true
+    });
+    assert!(found_clean_method, "safe-call repo?.findById must extract clean method name 'findById'");
+    assert!(found_path_var, "Kotlin @PathVariable parameter annotation must be extracted");
+
+    let java_src = r#"
+package com.acme.redis;
+
+import org.jspecify.annotations.NonNull;
+
+public class RedisOps {
+    RedisOps(int raw) {
+        int normalized = Math.max(raw, 0);
+        super();
+        System.out.println(normalized);
+    }
+
+    public void geoHash(byte @NonNull [] key, byte @NonNull [] @NonNull... members) {}
+
+    public void addSlots(int @NonNull... slots) {}
+
+    public int unwrap(Object msg) {
+        return switch (msg) {
+            case FetchResult.Value(int code) -> code;
+            default -> 0;
+        };
+    }
+}
+"#;
+    let (java_arena, _java_root) = java::JavaParser
+        .parse_to_uast(&ParseContext::new("src/RedisOps.java", java_src))
+        .expect("parse modern Java");
+    assert!(
+        java_arena.syntax_errors.is_empty(),
+        "unexpected Java syntax errors: {:?}",
+        java_arena.syntax_errors
+    );
+    assert_eq!(java_arena.all_types.len(), 1);
+    assert!(java_arena.all_functions.len() >= 4);
+}
+
+#[test]
 fn preferred_parsers_all_resolve_in_registry() {
     let mut reg = ParserRegistry::new();
     reg.register_platform(&CommonPlatform);

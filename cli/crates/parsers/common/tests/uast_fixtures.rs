@@ -1,8 +1,8 @@
 //! Pure in-memory UAST fixture tests for `ce-parser-common` (zero `std::fs`).
 
 use ce_parser_common::{
-    CommonPlatform, FILE_PARSER_IDS, avro, cypher, dotenv, gherkin, graphql, http_file, jupyter,
-    kql, make, prisma, properties, proto, shell, thrift, wsdl,
+    CommonPlatform, FILE_PARSER_IDS, avro, cypher, dotenv, gherkin, graphql, http_file, json,
+    jupyter, kql, make, prisma, properties, proto, shell, sql, thrift, wsdl,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::NodePayload;
@@ -266,4 +266,42 @@ dotnet build
     assert_eq!(w_arena.all_imports.len(), 1);
     assert_eq!(w_arena.all_functions.len(), 1);
     assert!(!w_arena.all_calls.is_empty());
+}
+
+#[test]
+fn extended_json5_bats_and_sql_variants_resolve_and_parse() {
+    let mut reg = ParserRegistry::new();
+    reg.register_platform(&CommonPlatform);
+
+    assert_eq!(
+        reg.get_for_path("renovate.json5").map(|p| p.id()),
+        Some(json::ID)
+    );
+    assert_eq!(
+        reg.get_for_path("test/suite.bats").map(|p| p.id()),
+        Some(shell::ID)
+    );
+    for sql_path in ["db/Player.sq", "queries/agg.pgsql", "queries/agg.mysql"] {
+        assert_eq!(
+            reg.get_for_path(sql_path).map(|p| p.id()),
+            Some(sql::ID),
+            "expected SqlParser for {sql_path}"
+        );
+    }
+
+    let (sq_arena, _) = sql::SqlParser
+        .parse_to_uast(&ParseContext::new(
+            "Player.sq",
+            "CREATE TABLE player (id INTEGER PRIMARY KEY);\nSELECT * FROM player;\n",
+        ))
+        .expect("parse .sq");
+    assert!(sq_arena.nodes.iter().any(|n| matches!(n.payload, NodePayload::SqlStatement { .. })));
+
+    let (bats_arena, _) = shell::ShellParser
+        .parse_to_uast(&ParseContext::new(
+            "test/cli.bats",
+            "#!/usr/bin/env bats\nsetup() {\n  mkdir -p /tmp/x\n}\n",
+        ))
+        .expect("parse .bats");
+    assert_eq!(bats_arena.all_functions.len(), 1);
 }

@@ -126,20 +126,29 @@ static EXTRA_CSHARP_KINDS: LazyLock<ExtraCSharpKinds> =
 
 /// Parses a C# source file into a canonical [`UastArena`].
 pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
-    let sanitized = sanitize_csharp_pragma_warning_comments(source);
-    let tree = parse_tree(&CSHARP_LANGUAGE, &sanitized, "csharp")?;
+    let sanitized = sanitize_csharp_directives(source);
+    let mut tree = parse_tree(&CSHARP_LANGUAGE, &sanitized, "csharp")?;
+    let mut errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
+    if !errors.is_empty()
+        && has_csharp_preprocessor_directives(&sanitized)
+        && let Some((better_tree, better_errors)) =
+            reparse_csharp_resolving_preprocessor(&sanitized, source, errors.len())
+    {
+        tree = better_tree;
+        errors = better_errors;
+    }
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
-    arena.syntax_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
+    arena.syntax_errors = errors;
     let root = convert_csharp_file_to_uast(&mut arena, tree.root_node(), source);
     Ok((arena, root))
 }
 
 /// Blank-fills Roslyn-legal trailing free-text comments on `#pragma warning disable|restore` lines
-/// (e.g. `#pragma warning disable 618 We're testing the obsolete API here`) with ASCII spaces of
-/// identical byte length so `tree-sitter-c-sharp` parses cleanly while every byte offset, line,
-/// and column stays 100% identical to `source`.
-fn sanitize_csharp_pragma_warning_comments(source: &str) -> std::borrow::Cow<'_, str> {
-    if !source.contains("#pragma") {
+/// and .NET 10 file-based app directives (`#:property`, `#:package`, `#:project`, `#:sdk`) with
+/// ASCII spaces of identical byte length so `tree-sitter-c-sharp` parses cleanly while every byte
+/// offset, line, and column stays 100% identical to `source`.
+fn sanitize_csharp_directives(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains("#pragma") && !source.contains("#:") {
         return std::borrow::Cow::Borrowed(source);
     }
     let bytes = source.as_bytes();
@@ -155,8 +164,14 @@ fn sanitize_csharp_pragma_warning_comments(source: &str) -> std::borrow::Cow<'_,
         } else {
             line_end
         };
-        if let Some(blank_from) = find_pragma_warning_trailing_comment(&bytes[line_start..content_end]) {
-            let abs_from = line_start + blank_from;
+        let line = &bytes[line_start..content_end];
+        let blank_from = if is_dotnet_file_based_directive(line) {
+            Some(0)
+        } else {
+            find_pragma_warning_trailing_comment(line)
+        };
+        if let Some(rel_from) = blank_from {
+            let abs_from = line_start + rel_from;
             if abs_from < content_end {
                 let buf = out.get_or_insert_with(|| bytes.to_vec());
                 for b in &mut buf[abs_from..content_end] {
@@ -176,6 +191,212 @@ fn sanitize_csharp_pragma_warning_comments(source: &str) -> std::borrow::Cow<'_,
         ),
         None => std::borrow::Cow::Borrowed(source),
     }
+}
+
+#[inline]
+fn is_dotnet_file_based_directive(line: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < line.len() && matches!(line[i], b' ' | b'\t') {
+        i += 1;
+    }
+    line[i..].starts_with(b"#:")
+}
+
+#[inline]
+fn has_csharp_preprocessor_directives(source: &str) -> bool {
+    source.contains("#if")
+        || source.contains("#else")
+        || source.contains("#elif")
+        || source.contains("#endif")
+        || source.contains("#region")
+        || source.contains("#endregion")
+        || source.contains("#line")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CSharpPreprocDir {
+    If { cond_is_false: bool },
+    Elif,
+    Else,
+    Endif,
+    Other,
+}
+
+fn classify_csharp_preproc_line(line: &[u8]) -> Option<CSharpPreprocDir> {
+    let mut i = 0usize;
+    while i < line.len() && matches!(line[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i >= line.len() || line[i] != b'#' {
+        return None;
+    }
+    i += 1;
+    while i < line.len() && matches!(line[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let rest = &line[i..];
+    let kw_end = rest
+        .iter()
+        .position(|b| !b.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    let kw = &rest[..kw_end];
+    let after = &rest[kw_end..];
+    match kw {
+        b"if" => {
+            let cond = std::str::from_utf8(after).unwrap_or("").trim();
+            let cond_tok = cond.split("//").next().unwrap_or("").trim();
+            Some(CSharpPreprocDir::If {
+                cond_is_false: cond_tok == "false",
+            })
+        }
+        b"elif" => Some(CSharpPreprocDir::Elif),
+        b"else" => Some(CSharpPreprocDir::Else),
+        b"endif" => Some(CSharpPreprocDir::Endif),
+        b"region" | b"endregion" | b"define" | b"undef" | b"line" | b"error" | b"warning"
+        | b"nullable" | b"pragma" => Some(CSharpPreprocDir::Other),
+        _ => None,
+    }
+}
+
+/// Byte-preserving C# preprocessor branch selector: replaces inactive `#elif`/`#else` branches
+/// and directive lines with ASCII spaces of identical byte length so `tree-sitter-c-sharp` can
+/// parse mid-expression / mid-header `#if ... #else ... #endif` blocks without altering any byte
+/// offset or line number.
+fn select_csharp_preprocessor_branch(source: &str, prefer_else: bool) -> (String, bool) {
+    let bytes = source.as_bytes();
+    let mut line_ranges: Vec<(usize, usize, Option<CSharpPreprocDir>)> = Vec::new();
+    let mut line_start = 0usize;
+    let mut has_alt_branch = false;
+
+    while line_start < bytes.len() {
+        let mut line_end = line_start;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            line_end += 1;
+        }
+        let content_end = if line_end > line_start && bytes[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+        let dir = classify_csharp_preproc_line(&bytes[line_start..content_end]);
+        if matches!(dir, Some(CSharpPreprocDir::Elif | CSharpPreprocDir::Else)) {
+            has_alt_branch = true;
+        }
+        line_ranges.push((line_start, content_end, dir));
+        line_start = if line_end < bytes.len() {
+            line_end + 1
+        } else {
+            bytes.len()
+        };
+    }
+
+    // Track which `#if` lines actually have a matching `#elif`/`#else` so `prefer_else` only
+    // flips conditional blocks that have an alternate branch.
+    let mut if_has_alt: Vec<bool> = vec![false; line_ranges.len()];
+    let mut if_stack: Vec<usize> = Vec::new();
+    for (idx, &(_, _, dir)) in line_ranges.iter().enumerate() {
+        match dir {
+            Some(CSharpPreprocDir::If { .. }) => if_stack.push(idx),
+            Some(CSharpPreprocDir::Elif | CSharpPreprocDir::Else) => {
+                if let Some(&top) = if_stack.last() {
+                    if_has_alt[top] = true;
+                }
+            }
+            Some(CSharpPreprocDir::Endif) => {
+                if_stack.pop();
+            }
+            _ => {}
+        }
+    }
+
+    struct Frame {
+        parent_active: bool,
+        active: bool,
+        any_taken: bool,
+    }
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut buf = bytes.to_vec();
+
+    for (idx, &(ls, ce, dir)) in line_ranges.iter().enumerate() {
+        let cur_active = stack.last().is_none_or(|f| f.active);
+        match dir {
+            Some(CSharpPreprocDir::If { cond_is_false }) => {
+                let take_first = !cond_is_false && !(prefer_else && if_has_alt[idx]);
+                let active = cur_active && take_first;
+                stack.push(Frame {
+                    parent_active: cur_active,
+                    active,
+                    any_taken: take_first,
+                });
+                buf[ls..ce].fill(b' ');
+            }
+            Some(CSharpPreprocDir::Elif) => {
+                if let Some(top) = stack.last_mut() {
+                    let take = !top.any_taken;
+                    top.active = top.parent_active && take;
+                    top.any_taken |= take;
+                }
+                buf[ls..ce].fill(b' ');
+            }
+            Some(CSharpPreprocDir::Else) => {
+                if let Some(top) = stack.last_mut() {
+                    let take = !top.any_taken;
+                    top.active = top.parent_active && take;
+                    top.any_taken = true;
+                }
+                buf[ls..ce].fill(b' ');
+            }
+            Some(CSharpPreprocDir::Endif) => {
+                stack.pop();
+                buf[ls..ce].fill(b' ');
+            }
+            Some(CSharpPreprocDir::Other) => {
+                buf[ls..ce].fill(b' ');
+            }
+            None => {
+                if !cur_active {
+                    buf[ls..ce].fill(b' ');
+                }
+            }
+        }
+    }
+
+    let text = String::from_utf8(buf).unwrap_or_else(|_| source.to_owned());
+    (text, has_alt_branch)
+}
+
+type SyntaxErrorList = Vec<(u32, u32, String)>;
+
+fn reparse_csharp_resolving_preprocessor(
+    sanitized: &str,
+    original_source: &str,
+    orig_error_count: usize,
+) -> Option<(tree_sitter::Tree, SyntaxErrorList)> {
+    let (primary_src, has_alt) = select_csharp_preprocessor_branch(sanitized, false);
+    let primary_tree = parse_tree(&CSHARP_LANGUAGE, &primary_src, "csharp").ok()?;
+    let primary_errs = ce_parser_sdk::collect_tree_syntax_errors(&primary_tree, original_source);
+
+    let mut best: Option<(tree_sitter::Tree, SyntaxErrorList)> =
+        if primary_errs.len() < orig_error_count {
+            Some((primary_tree, primary_errs))
+        } else {
+            None
+        };
+
+    if best.as_ref().is_none_or(|(_, e)| !e.is_empty()) && has_alt {
+        let (alt_src, _) = select_csharp_preprocessor_branch(sanitized, true);
+        if let Ok(alt_tree) = parse_tree(&CSHARP_LANGUAGE, &alt_src, "csharp") {
+            let alt_errs = ce_parser_sdk::collect_tree_syntax_errors(&alt_tree, original_source);
+            let best_len = best
+                .as_ref()
+                .map_or(orig_error_count, |(_, e)| e.len());
+            if alt_errs.len() < best_len {
+                best = Some((alt_tree, alt_errs));
+            }
+        }
+    }
+
+    best
 }
 
 fn find_pragma_warning_trailing_comment(line: &[u8]) -> Option<usize> {
@@ -2045,6 +2266,48 @@ class OrderProcessor {
             pragma_arena.syntax_errors.is_empty(),
             "Roslyn #pragma warning trailing prose must not emit syntax errors, got {:?}",
             pragma_arena.syntax_errors
+        );
+
+        let with_bom = "\u{FEFF}using System;\nclass BomClass { public int Id => 1; }\n";
+        let (bom_arena, _) = parse_csharp_to_uast(with_bom).expect("parse BOM C#");
+        assert!(
+            bom_arena.syntax_errors.is_empty(),
+            "UTF-8 BOM C# file must not emit syntax errors, got {:?}",
+            bom_arena.syntax_errors
+        );
+
+        let dotnet10 = concat!(
+            "#:property Nullable=enable\n",
+            "#:package Bullseye@6.1.0\n",
+            "#:project ../Core/Core.csproj\n",
+            "Console.WriteLine(\"ok\");\n",
+        );
+        let (d10_arena, _) = parse_csharp_to_uast(dotnet10).expect("parse .NET 10 script C#");
+        assert!(
+            d10_arena.syntax_errors.is_empty(),
+            ".NET 10 #: directives must not emit syntax errors, got {:?}",
+            d10_arena.syntax_errors
+        );
+
+        let mid_expr_if = concat!(
+            "class ClientProxy {\n",
+            "    void Run(bool flag) {\n",
+            "#if NETSTANDARD2_0\n",
+            "        using (var s = OpenLegacy())\n",
+            "#else\n",
+            "        using (var s = OpenModern())\n",
+            "#endif\n",
+            "        {\n",
+            "            Use(s);\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        let (if_arena, _) = parse_csharp_to_uast(mid_expr_if).expect("parse #if/#else header C#");
+        assert!(
+            if_arena.syntax_errors.is_empty(),
+            "mid-header #if/#else/#endif must recover with zero syntax errors, got {:?}",
+            if_arena.syntax_errors
         );
     }
 }

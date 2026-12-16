@@ -89,14 +89,14 @@ arborium-zig = "2.18"
 tree-sitter-bash = "0.25"
 tree-sitter-bicep = "1.1"
 tree-sitter-c = "0.24"
-tree-sitter-c-sharp = { git = "https://github.com/vmikhailov/tree-sitter-c-sharp.git", rev = "0976026f355967c25aed57339b43afb0a7d2a6e5" }
+tree-sitter-c-sharp = { git = "https://github.com/vmikhailov/tree-sitter-c-sharp.git", rev = "131de46cf723b3e5cce33b9835aaaa4993b28b0a" }
 tree-sitter-cmake = "0.7"
 tree-sitter-cpp = "0.23"
 tree-sitter-go = { git = "https://github.com/vmikhailov/tree-sitter-go.git", rev = "b07b8a1baa93183b36db54b7f363bb0d46205145" }
 tree-sitter-graphql = "0.3"
-tree-sitter-java = { git = "https://github.com/tree-sitter/tree-sitter-java.git", rev = "94703d5a6bed02b98e438d7cad1136c01a60ba2c" }
+tree-sitter-java = { git = "https://github.com/vmikhailov/tree-sitter-java.git", rev = "e6eb5a0b4c2b0653f67a94c5cd51807e2b7ed44e" }
 tree-sitter-javascript = { git = "https://github.com/vmikhailov/tree-sitter-javascript.git", rev = "1f0ac36f28d33be17c1f39bc5f265730d146b525" }
-tree-sitter-kotlin-ng = "1.1"
+tree-sitter-kotlin = { git = "https://github.com/fwcd/tree-sitter-kotlin.git", rev = "d6af96d2e23ef0a8ff5ab512864378cf08fba311" }
 tree-sitter-make = "1.1"
 tree-sitter-nix = "0.3"
 tree-sitter-php = "0.23"
@@ -108,7 +108,7 @@ tree-sitter-rust = { git = "https://github.com/tree-sitter/tree-sitter-rust.git"
 tree-sitter-scala = "0.26"
 tree-sitter-starlark = "1.3"
 tree-sitter-swift = "0.7"
-tree-sitter-typescript = { git = "https://github.com/vmikhailov/tree-sitter-typescript.git", rev = "7049171754a5c2bdb72d353995d81e9f83dcc5f8" }
+tree-sitter-typescript = { git = "https://github.com/vmikhailov/tree-sitter-typescript.git", rev = "69247a496522ed0cc47b388712a2da6f1c34c161" }
 ts-parser-perl = "2.1"
 
 [workspace.lints.clippy]

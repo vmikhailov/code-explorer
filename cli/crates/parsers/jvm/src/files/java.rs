@@ -38,6 +38,10 @@ impl FileParser for JavaParser {
         fname.ends_with("tests.java") || fname.ends_with("test.java")
     }
 
+    fn should_skip_content(&self, source: &str) -> bool {
+        ce_parser_sdk::is_unexpanded_template_source(source)
+    }
+
     #[inline]
     fn runtime_family(&self) -> u8 {
         5

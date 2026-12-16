@@ -19,7 +19,7 @@ use tree_sitter::{Language, Node};
 use super::kinds::{KotlinKinds, kinds};
 
 static KOTLIN_LANGUAGE: LazyLock<Language> =
-    LazyLock::new(|| tree_sitter_kotlin_ng::LANGUAGE.into());
+    LazyLock::new(|| tree_sitter_kotlin::LANGUAGE.into());
 
 /// Parses a Kotlin source file into a canonical [`UastArena`].
 pub(crate) fn parse_kotlin_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
@@ -38,7 +38,20 @@ fn convert_kotlin_root(arena: &mut UastArena, root: Node<'_>, source: &str) -> N
     if cursor.goto_first_child() {
         loop {
             let c = cursor.node();
-            if c.is_named() && !is_comment(c, k) {
+            if c.kind_id() == k.import_list {
+                let mut ic = c.walk();
+                if ic.goto_first_child() {
+                    loop {
+                        let imp = ic.node();
+                        if imp.is_named() && !is_comment(imp, k) {
+                            kids.push(convert_node(arena, imp, source, false));
+                        }
+                        if !ic.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            } else if c.is_named() && !is_comment(c, k) {
                 kids.push(convert_node(arena, c, source, false));
             }
             if !cursor.goto_next_sibling() {
@@ -56,7 +69,39 @@ fn convert_kotlin_root(arena: &mut UastArena, root: Node<'_>, source: &str) -> N
 #[inline]
 fn is_comment(node: Node<'_>, k: &KotlinKinds) -> bool {
     let id = node.kind_id();
-    id == k.line_comment || id == k.block_comment
+    id == k.line_comment || id == k.multiline_comment
+}
+
+#[inline]
+fn is_type_kind(id: u16, k: &KotlinKinds) -> bool {
+    id == k.user_type
+        || id == k.nullable_type
+        || id == k.not_nullable_type
+        || id == k.function_type
+        || id == k.parenthesized_type
+}
+
+#[inline]
+fn is_binary_expr(id: u16, k: &KotlinKinds) -> bool {
+    id == k.disjunction_expression
+        || id == k.conjunction_expression
+        || id == k.equality_expression
+        || id == k.comparison_expression
+        || id == k.additive_expression
+        || id == k.multiplicative_expression
+        || id == k.elvis_expression
+        || id == k.range_expression
+        || id == k.infix_expression
+}
+
+fn unwrap_navigation_member<'a>(node: Node<'a>, k: &KotlinKinds) -> Node<'a> {
+    if node.kind_id() == k.navigation_suffix {
+        first_child_of_kind_id(node, k.simple_identifier)
+            .or_else(|| first_child_of_kind_id(node, k.identifier))
+            .unwrap_or(node)
+    } else {
+        node
+    }
 }
 
 fn extract_kotlin_modifiers_and_annotations(
@@ -120,7 +165,10 @@ fn find_annotation_name(node: Node<'_>, k: &KotlinKinds, source: &str) -> Source
     if let Some(ut) = first_descendant_of_kind(node, k.user_type) {
         return ts_node_slice(ut);
     }
-    if let Some(id) = first_descendant_of_kind(node, k.identifier) {
+    if let Some(id) = first_descendant_of_kind(node, k.type_identifier)
+        .or_else(|| first_descendant_of_kind(node, k.simple_identifier))
+        .or_else(|| first_descendant_of_kind(node, k.identifier))
+    {
         return ts_node_slice(id);
     }
     let raw = node_text_trimmed(node, source);
@@ -183,7 +231,10 @@ fn lower_value_argument(arena: &mut UastArena, node: Node<'_>, source: &str) -> 
             }
         }
     }
-    if named_children.len() >= 2 && named_children[0].kind_id() == k.identifier {
+    if named_children.len() >= 2
+        && (named_children[0].kind_id() == k.simple_identifier
+            || named_children[0].kind_id() == k.identifier)
+    {
         let name = ts_node_slice(named_children[0]);
         let expr = convert_node(arena, named_children[1], source, false);
         return arena.alloc(
@@ -233,8 +284,8 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
     let span = ts_node_span(node);
 
     if nid == k.package_header {
-        let name = first_child_of_kind_id(node, k.qualified_identifier)
-            .or_else(|| first_child_of_kind_id(node, k.identifier))
+        let name = first_child_of_kind_id(node, k.identifier)
+            .or_else(|| first_child_of_kind_id(node, k.simple_identifier))
             .map(ts_node_slice)
             .unwrap_or(SourceSlice::EMPTY);
         return arena.alloc(
@@ -248,7 +299,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.import {
+    if nid == k.import_header {
         let text = node_text_trimmed(node, source);
         let after_kw = text.strip_prefix("import").map(str::trim).unwrap_or(text);
         let (path_str, alias_str) = match after_kw.split_once(" as ") {
@@ -297,7 +348,14 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         return lower_annotation(arena, node, source);
     }
 
-    if nid == k.block {
+    if nid == k.statements {
+        return lower_block(arena, node, source);
+    }
+
+    if nid == k.control_structure_body {
+        if let Some(stmts) = first_child_of_kind_id(node, k.statements) {
+            return lower_block(arena, stmts, source);
+        }
         return lower_block(arena, node, source);
     }
 
@@ -305,24 +363,30 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         let cond_node = node.child_by_field_name("condition");
         let cond_range = cond_node.map(|c| (c.start_byte(), c.end_byte()));
         let cond = cond_node.map(|c| convert_node(arena, c, source, false));
-        let mut body = None;
-        let mut else_branch = None;
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let c = cursor.node();
-                if c.is_named()
-                    && !is_comment(c, k)
-                    && cond_range != Some((c.start_byte(), c.end_byte()))
-                {
-                    if body.is_none() {
-                        body = Some(convert_node(arena, c, source, false));
-                    } else if else_branch.is_none() {
-                        else_branch = Some(convert_node(arena, c, source, false));
+        let mut body = node
+            .child_by_field_name("consequence")
+            .map(|c| convert_node(arena, c, source, false));
+        let mut else_branch = node
+            .child_by_field_name("alternative")
+            .map(|c| convert_node(arena, c, source, false));
+        if body.is_none() {
+            let mut cursor = node.walk();
+            if cursor.goto_first_child() {
+                loop {
+                    let c = cursor.node();
+                    if c.is_named()
+                        && !is_comment(c, k)
+                        && cond_range != Some((c.start_byte(), c.end_byte()))
+                    {
+                        if body.is_none() {
+                            body = Some(convert_node(arena, c, source, false));
+                        } else if else_branch.is_none() {
+                            else_branch = Some(convert_node(arena, c, source, false));
+                        }
                     }
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
                 }
             }
         }
@@ -345,7 +409,9 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         let cond_node = node.child_by_field_name("condition");
         let cond_range = cond_node.map(|c| (c.start_byte(), c.end_byte()));
         let cond = cond_node.map(|c| convert_node(arena, c, source, false));
-        let body_node = first_child_of_kind_id(node, k.block).or_else(|| {
+        let body_node = first_child_of_kind_id(node, k.control_structure_body)
+            .or_else(|| first_child_of_kind_id(node, k.statements))
+            .or_else(|| {
             let mut last = None;
             let mut cursor = node.walk();
             if cursor.goto_first_child() {
@@ -426,7 +492,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
     }
 
     if nid == k.try_expression {
-        let body = first_child_of_kind_id(node, k.block)
+        let body = first_child_of_kind_id(node, k.statements)
             .map(|b| convert_node(arena, b, source, false));
         let mut catches = Vec::new();
         let mut finally_block = None;
@@ -438,7 +504,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                 if cid == k.catch_block {
                     catches.push(convert_node(arena, c, source, false));
                 } else if cid == k.finally_block {
-                    finally_block = first_child_of_kind_id(c, k.block)
+                    finally_block = first_child_of_kind_id(c, k.statements)
                         .map(|b| convert_node(arena, b, source, false));
                 }
                 if !cursor.goto_next_sibling() {
@@ -470,9 +536,9 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
             loop {
                 let c = cursor.node();
                 let cid = c.kind_id();
-                if cid == k.identifier && binding.is_empty() {
+                if (cid == k.simple_identifier || cid == k.identifier) && binding.is_empty() {
                     binding = ts_node_slice(c);
-                } else if cid == k.user_type || cid == k.nullable_type || cid == k.type_ {
+                } else if is_type_kind(cid, k) {
                     exception_type = ts_node_slice(c);
                     break;
                 }
@@ -481,7 +547,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                 }
             }
         }
-        let body = first_child_of_kind_id(node, k.block)
+        let body = first_child_of_kind_id(node, k.statements)
             .map(|b| convert_node(arena, b, source, false));
         return arena.alloc(
             span,
@@ -498,10 +564,15 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
     }
 
     if nid == k.lambda_literal || nid == k.annotated_lambda {
-        let body_id = first_child_of_kind_id(node, k.block)
+        let lam_node = if nid == k.annotated_lambda {
+            first_child_of_kind_id(node, k.lambda_literal).unwrap_or(node)
+        } else {
+            node
+        };
+        let body_id = first_child_of_kind_id(lam_node, k.statements)
             .map(|b| convert_node(arena, b, source, false))
             .or_else(|| {
-                let items = convert_named_children(arena, node, source, false);
+                let items = convert_named_children(arena, lam_node, source, false);
                 if items.is_empty() {
                     None
                 } else {
@@ -525,17 +596,35 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.binary_expression {
-        let operator = node
-            .child_by_field_name("operator")
-            .map(ts_node_slice)
-            .unwrap_or(SourceSlice::EMPTY);
-        let left = node
-            .child_by_field_name("left")
-            .map(|c| convert_node(arena, c, source, false));
-        let right = node
-            .child_by_field_name("right")
-            .map(|c| convert_node(arena, c, source, false));
+    if is_binary_expr(nid, k) {
+        let mut left = None;
+        let mut right = None;
+        let mut operator = SourceSlice::EMPTY;
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                let c = cursor.node();
+                if is_comment(c, k) {
+                    // skip
+                } else if !c.is_named() {
+                    if left.is_some() && operator.is_empty() {
+                        operator = ts_node_slice(c);
+                    }
+                } else if left.is_none() {
+                    left = Some(convert_node(arena, c, source, false));
+                } else if nid == k.infix_expression
+                    && operator.is_empty()
+                    && c.kind_id() == k.simple_identifier
+                {
+                    operator = ts_node_slice(c);
+                } else {
+                    right = Some(convert_node(arena, c, source, false));
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
         return arena.alloc(
             span,
             NodePayload::BinaryExpression {
@@ -557,7 +646,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
                     if obj.is_none() {
                         obj = Some(convert_node(arena, c, source, false));
                     } else {
-                        member = ts_node_slice(c);
+                        member = ts_node_slice(unwrap_navigation_member(c, k));
                     }
                 }
                 if !cursor.goto_next_sibling() {
@@ -574,11 +663,12 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.string_literal || nid == k.multiline_string_literal {
+    if nid == k.string_literal {
+        let is_raw = node_text_trimmed(node, source).contains("\"\"\"");
         return arena.alloc(
             span,
             NodePayload::LiteralExpression {
-                kind: if nid == k.multiline_string_literal {
+                kind: if is_raw {
                     LiteralSyntaxKind::RawString
                 } else {
                     LiteralSyntaxKind::String
@@ -588,7 +678,12 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.number_literal {
+    if nid == k.integer_literal
+        || nid == k.long_literal
+        || nid == k.hex_literal
+        || nid == k.bin_literal
+        || nid == k.unsigned_literal
+    {
         return arena.alloc(
             span,
             NodePayload::LiteralExpression {
@@ -598,7 +693,7 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.float_literal {
+    if nid == k.real_literal {
         return arena.alloc(
             span,
             NodePayload::LiteralExpression {
@@ -608,7 +703,37 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str, in_type: bo
         );
     }
 
-    if nid == k.identifier {
+    if nid == k.boolean_literal {
+        return arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::Boolean,
+                value: ts_node_slice(node),
+            },
+        );
+    }
+
+    if nid == k.null_literal {
+        return arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::Null,
+                value: ts_node_slice(node),
+            },
+        );
+    }
+
+    if nid == k.character_literal {
+        return arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::Char,
+                value: ts_node_slice(node),
+            },
+        );
+    }
+
+    if nid == k.simple_identifier || nid == k.identifier || nid == k.type_identifier {
         return arena.alloc(
             span,
             NodePayload::IdentifierExpression {
@@ -638,12 +763,14 @@ fn lower_type_decl(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
     let annotations = arena.push_children(&anns);
 
     let name = if nid == k.companion_object {
-        first_child_of_kind_id(node, k.identifier)
+        first_child_of_kind_id(node, k.type_identifier)
+            .or_else(|| first_child_of_kind_id(node, k.simple_identifier))
             .map(ts_node_slice)
             .unwrap_or_else(|| arena.intern_str("Companion"))
     } else {
         node.child_by_field_name("name")
-            .or_else(|| first_child_of_kind_id(node, k.identifier))
+            .or_else(|| first_child_of_kind_id(node, k.type_identifier))
+            .or_else(|| first_child_of_kind_id(node, k.simple_identifier))
             .map(ts_node_slice)
             .unwrap_or(SourceSlice::EMPTY)
     };
@@ -675,18 +802,11 @@ fn lower_type_decl(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
         loop {
             let c = cursor.node();
             let cid = c.kind_id();
-            if cid == k.delegation_specifiers {
-                collect_kotlin_bases(arena, c, source, &mut bases);
-            } else if cid == k.delegation_specifier {
+            if cid == k.delegation_specifier {
                 lower_delegation_specifier(arena, c, source, &mut bases);
             } else if cid == k.primary_constructor {
                 collect_primary_ctor_members(arena, c, source, &mut members);
-            } else if c.is_named()
-                && !is_comment(c, k)
-                && cid != k.modifiers
-                && cid != k.identifier
-            {
-                // Class body or enum class body
+            } else if cid == k.class_body || cid == k.enum_class_body {
                 let mut bc = c.walk();
                 if bc.goto_first_child() {
                     loop {
@@ -720,27 +840,6 @@ fn lower_type_decl(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
             members: member_range,
         },
     )
-}
-
-fn collect_kotlin_bases(
-    arena: &mut UastArena,
-    node: Node<'_>,
-    source: &str,
-    out: &mut Vec<NodeId>,
-) {
-    let k = kinds();
-    let mut cursor = node.walk();
-    if cursor.goto_first_child() {
-        loop {
-            let c = cursor.node();
-            if c.kind_id() == k.delegation_specifier {
-                lower_delegation_specifier(arena, c, source, out);
-            }
-            if !cursor.goto_next_sibling() {
-                break;
-            }
-        }
-    }
 }
 
 fn lower_delegation_specifier(
@@ -787,7 +886,8 @@ fn collect_primary_ctor_members(
             } else if txt.contains("var ") {
                 mods.insert(SyntaxModifiers::MUTABLE);
             }
-            let name = first_child_of_kind_id(c, k.identifier)
+            let name = first_child_of_kind_id(c, k.simple_identifier)
+                .or_else(|| first_child_of_kind_id(c, k.identifier))
                 .map(ts_node_slice)
                 .unwrap_or(SourceSlice::EMPTY);
             let type_ref = first_type_child(c, k).map(|t| alloc_type_ref(arena, t));
@@ -838,21 +938,40 @@ fn lower_function_decl(
 
     let name = node
         .child_by_field_name("name")
+        .or_else(|| first_child_of_kind_id(node, k.simple_identifier))
         .or_else(|| first_child_of_kind_id(node, k.identifier))
         .map(ts_node_slice)
         .unwrap_or(SourceSlice::EMPTY);
 
     let mut params = Vec::new();
     if let Some(fvp) = first_child_of_kind_id(node, k.function_value_parameters) {
+        let mut pending_anns = Vec::new();
         let mut pc = fvp.walk();
         if pc.goto_first_child() {
             loop {
                 let c = pc.node();
-                if c.kind_id() == k.parameter {
-                    let pname = first_child_of_kind_id(c, k.identifier)
+                let cid = c.kind_id();
+                if cid == k.parameter_modifiers {
+                    let mut mc = c.walk();
+                    if mc.goto_first_child() {
+                        loop {
+                            let m = mc.node();
+                            if m.kind_id() == k.annotation {
+                                pending_anns.push(lower_annotation(arena, m, source));
+                            }
+                            if !mc.goto_next_sibling() {
+                                break;
+                            }
+                        }
+                    }
+                } else if cid == k.parameter {
+                    let pname = first_child_of_kind_id(c, k.simple_identifier)
+                        .or_else(|| first_child_of_kind_id(c, k.identifier))
                         .map(ts_node_slice)
                         .unwrap_or(SourceSlice::EMPTY);
                     let ptype = first_type_child(c, k).map(|t| alloc_type_ref(arena, t));
+                    let p_anns = arena.push_children(&pending_anns);
+                    pending_anns.clear();
                     params.push(arena.alloc(
                         ts_node_span(c),
                         NodePayload::ParameterDeclaration {
@@ -862,7 +981,7 @@ fn lower_function_decl(
                             type_ref: ptype,
                             default_value: None,
                             pattern: None,
-                            annotations: NodeRange::EMPTY,
+                            annotations: p_anns,
                         },
                     ));
                 }
@@ -886,16 +1005,10 @@ fn lower_function_decl(
             if cid == k.function_value_parameters {
                 seen_params = true;
             } else if cid == k.function_body {
-                body = first_child_of_kind_id(c, k.block)
+                body = first_child_of_kind_id(c, k.statements)
                     .map(|b| convert_node(arena, b, source, false))
                     .or_else(|| Some(convert_node(arena, c, source, false)));
-            } else if seen_params
-                && return_type.is_none()
-                && (cid == k.user_type
-                    || cid == k.nullable_type
-                    || cid == k.function_type
-                    || cid == k.type_)
-            {
+            } else if seen_params && return_type.is_none() && is_type_kind(cid, k) {
                 return_type = Some(alloc_type_ref(arena, c));
             }
             if !cursor.goto_next_sibling() {
@@ -943,7 +1056,11 @@ fn lower_property_decl(
 
     let var_decl = first_child_of_kind_id(node, k.variable_declaration);
     let name = var_decl
-        .and_then(|vd| first_child_of_kind_id(vd, k.identifier))
+        .and_then(|vd| {
+            first_child_of_kind_id(vd, k.simple_identifier)
+                .or_else(|| first_child_of_kind_id(vd, k.identifier))
+        })
+        .or_else(|| first_child_of_kind_id(node, k.simple_identifier))
         .or_else(|| first_child_of_kind_id(node, k.identifier))
         .map(ts_node_slice)
         .unwrap_or(SourceSlice::EMPTY);
@@ -1050,7 +1167,7 @@ fn lower_call_expr(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
                             recv = ts_node_slice(c);
                             first = false;
                         } else {
-                            meth = ts_node_slice(c);
+                            meth = ts_node_slice(unwrap_navigation_member(c, k));
                         }
                     }
                     if !fc.goto_next_sibling() {
@@ -1065,7 +1182,8 @@ fn lower_call_expr(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
     };
 
     let mut args = Vec::new();
-    if let Some(arg_list) = first_child_of_kind_id(node, k.value_arguments) {
+    let suffix_container = first_child_of_kind_id(node, k.call_suffix).unwrap_or(node);
+    if let Some(arg_list) = first_child_of_kind_id(suffix_container, k.value_arguments) {
         let mut ac = arg_list.walk();
         if ac.goto_first_child() {
             loop {
@@ -1089,7 +1207,7 @@ fn lower_call_expr(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeI
         }
     }
 
-    let mut tc = node.walk();
+    let mut tc = suffix_container.walk();
     if tc.goto_first_child() {
         loop {
             let c = tc.node();
@@ -1158,12 +1276,7 @@ fn first_type_child<'a>(node: Node<'a>, k: &KotlinKinds) -> Option<Node<'a>> {
         loop {
             let c = cursor.node();
             let cid = c.kind_id();
-            if cid == k.user_type
-                || cid == k.nullable_type
-                || cid == k.function_type
-                || cid == k.parenthesized_type
-                || cid == k.type_
-            {
+            if is_type_kind(cid, k) {
                 return Some(c);
             }
             if !cursor.goto_next_sibling() {
