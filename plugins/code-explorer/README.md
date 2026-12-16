@@ -1,6 +1,6 @@
 # CodeExplorer Agent Plugin
 
-Deterministic polyglot **5-layer architecture graph**, cross-service call & SQL/ORM data lineage, blast-radius analysis, and OpenCypher **Semantic Invariant Gates (`SIG-*`)** for AI coding agents (**C#, TypeScript/JS, Go, Python, Java, Kotlin, Rust, PHP, SQL, Terraform**).
+**See your architecture and control it deterministically.** CodeExplorer gives your AI coding agent accurate system-wide context — live cross-service API, queue, and SQL/ORM data lineage, blast-radius impact analysis, and executable Cypher **Semantic Invariant Gates (`SIG-*`)** — across **90 languages and infrastructure formats**, running 100% locally via SQLite.
 
 ---
 
@@ -40,7 +40,7 @@ gemini extensions install https://github.com/vmikhailov/code-explorer
 ```
 
 ### Cursor / Codex / VS Code
-Install directly from `vmikhailov/code-explorer` or install the **CodeExplorer** extension from the VS Code / Open VSX Marketplace (which automatically downloads the native `ce` engine and registers the MCP server on startup).
+Install directly from `vmikhailov/code-explorer` or install the **CodeExplorer** extension from the VS Code / Open VSX Marketplace (which ships with the native `ce` binary bundled inside and registers the MCP server automatically).
 
 ---
 

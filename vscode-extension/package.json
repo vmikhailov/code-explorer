@@ -1,7 +1,7 @@
 {
   "name": "code-explorer-vscode",
   "displayName": "CodeExplorer",
-  "description": "Make AI coding agents production-safe. Live cross-service map of APIs, queues & databases in VS Code, surgical MCP context (Claude Code, Cursor, Copilot), and CI architecture gates.",
+  "description": "See your architecture and control it deterministically. Live cross-service maps of APIs, queues & databases in VS Code, accurate MCP context for AI coding agents, and CI architecture gates.",
   "version": "2.2.1",
   "publisher": "vmikhailov",
   "license": "MIT",

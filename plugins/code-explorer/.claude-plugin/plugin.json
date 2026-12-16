@@ -1,7 +1,7 @@
 {
   "name": "code-explorer",
   "version": "2.2.1",
-  "description": "Deterministic polyglot architecture graph, cross-service API & SQL data lineage, blast-radius impact analysis, and OpenCypher Semantic Invariant Gates. C#, TypeScript/JS, Go, Python, Java, Kotlin, Rust, SQL.",
+  "description": "See your architecture and control it deterministically: cross-service API, queue, and SQL data lineage, blast-radius impact, and Cypher architecture gates across 90 languages and infra formats.",
   "author": {
     "name": "Slava Mikhailov",
     "url": "https://code-explorer.app"

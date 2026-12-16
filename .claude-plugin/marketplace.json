@@ -5,13 +5,13 @@
     "url": "https://code-explorer.app"
   },
   "metadata": {
-    "description": "Deterministic polyglot architecture graph, cross-service API & SQL data lineage, blast-radius analysis, and OpenCypher Semantic Invariant Gates."
+    "description": "See your architecture and control it deterministically: live service maps, accurate MCP context for AI coding agents, and Cypher architecture gates."
   },
   "plugins": [
     {
       "name": "code-explorer",
       "source": "./plugins/code-explorer",
-      "description": "Query your repository's resolved 5-layer architecture graph via MCP & OpenCypher: cross-service HTTP/gRPC/Kafka flows, SQL/ORM table lineage, blast-radius impact, and CI architecture gates across 54 languages and infrastructure formats."
+      "description": "Give your coding agent accurate system-wide context via MCP and Cypher: live cross-service HTTP/gRPC/queue flows, SQL/ORM table lineage, blast-radius impact, and CI architecture gates across 90 languages and infrastructure formats."
     }
   ]
 }

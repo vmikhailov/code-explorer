@@ -3,7 +3,7 @@
   "name": "code-explorer",
   "displayName": "CodeExplorer",
   "version": "2.2.1",
-  "description": "Semantic code graph and polyglot architecture intelligence: trace call chains, project dependencies, blast radius, endpoints, and SQL/ORM data lineage, and enforce architectural and security Semantic Invariant Gates via Cypher.",
+  "description": "See your architecture and control it deterministically: live map of services, APIs, queues, and SQL/ORM data lineage, accurate blast-radius context for AI coding agents, and Cypher architecture gates across 90 languages and infra formats.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Map this repository's services, APIs, message queues, and databases using CodeExplorer.",

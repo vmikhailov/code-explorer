@@ -1,12 +1,12 @@
-# CodeExplorer — Make AI Coding Agents Production-Safe
+# CodeExplorer — See Your Architecture and Control It Deterministically
 
-**AI agents see files, not architecture. CodeExplorer gives your agents (`Claude Code`, `Cursor`, `Windsurf`, `GitHub Copilot`, `Roo Code`) and engineers a live cross-service map of every API, queue, and database in VS Code & MCP—plus hard architectural guardrails in CI.**
+**CodeExplorer** gives you and your coding agent the ability to see your architecture and control it deterministically. It turns any codebase into a live, always-up-to-date map of how your services, APIs, queues, and data actually connect — helping teams onboard faster, catch architectural drift before it reaches production, and give AI coding assistants (`Claude Code`, `Cursor`, `GitHub Copilot`, `Windsurf`, `Antigravity`, `Gemini CLI`) accurate system-wide context without your code ever leaving your machine.
 
-**✓ Live Architecture Map in VS Code** • **✓ Surgical MCP Context (7.5× Faster, 40× Fewer Tokens)** • **✓ CI Architecture Gates** • **✓ 100% Local SQLite Graph**
+1. **Live Architecture Maps (`VS Code`)** — See how microservices, HTTP/gRPC/GraphQL endpoints, message flows, cloud infrastructure, and database tables actually connect straight from source code, replacing stale hand-drawn diagrams.
+2. **Accurate Context for AI Agents (`CLI & MCP`)** — Give coding agents exact call chains, blast radius, and SQL/ORM data lineage across 18 MCP tools so they make safer edits on complex repositories instead of grepping blindly across files.
+3. **Deterministic Architecture Guardrails (`Invariant Gates`)** — Enforce cross-service, layer, security, and data-ownership rules automatically in VS Code and CI, with baseline ratcheting so teams block net-new violations immediately on existing brownfield code.
 
-CodeExplorer indexes polyglot repositories, microservices, and monorepos into a single local SQLite graph database (`.ce/graph.db`) powered by a **Cypher-to-SQL query compiler**, **Semantic Invariant Gates (SIG)** with ratchet baselines, an **18-tool Model Context Protocol (MCP) server**, and an **interactive VS Code architecture cockpit**.
-
-It runs **100% locally** via a bundled native engine (`ce`) with zero cloud dependencies, zero containers, and zero telemetry.
+Under the hood, CodeExplorer runs **100% locally** via a platform-bundled native Rust engine (`ce`) backed by a single local SQLite database (`.ce/graph.db`) with a built-in Cypher query engine — zero cloud dependencies, zero Docker containers, and zero telemetry.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/docs/all_services.png" alt="CodeExplorer Macro Service Topology & Concentric Orbits" width="100%" />
@@ -52,9 +52,9 @@ When you run **`CodeExplorer: Initialize & Scan Workspace`**, the extension auto
 
 ## 2. Semantic Invariant Gates (SIG) & Ratchet Baselines
 
-Human reviewers cannot manually verify architectural purity across 1,000-line AI-generated Pull Requests. **Semantic Invariant Gates (SIG)** enforce executable architectural rules written in OpenCypher over the codebase graph — both live inside the VS Code **Gates** dock and in CI/CD (`ce gate check`).
+Human reviewers cannot manually verify architectural purity across 1,000-line AI-generated Pull Requests. **Semantic Invariant Gates (SIG)** enforce executable architectural rules written in Cypher over the codebase graph — both live inside the VS Code **Gates** dock and in CI/CD (`ce gate check`).
 
-* **35 Built-In Enterprise Gates** across 5 dimensions:
+* **58 Built-In Starter Gates** across 5 dimensions:
   * **Boundaries (`SIG-P-B-*`)**: Clean Architecture layer isolation, cyclic dependency detection, cross-domain database access prevention.
   * **Integrity & Security (`SIG-M-I-*`, `SIG-S-*`)**: Hardcoded credentials/endpoints, unauthenticated routes, SQL injection sinks, missing resilience policies.
   * **Data Lineage (`SIG-D-*`)**: Orphaned tables, shared-database coupling across microservices, dual-write anti-patterns.
@@ -88,8 +88,8 @@ query: |
 * **Multiple Topology & Infrastructure Projections**:
   * **Architecture Map**: 2D interactive graph with Concentric Orbits, Swimlanes, Dependency Matrix, and **Mermaid** (Dagre / ELK Layered / ELK Force) layouts.
   * **Project Flow & C1 Context**: Focused upstream/downstream dependency columns for any selected service or library, surfacing HTTP/gRPC endpoints, databases, external APIs, and message topics.
-  * **Deployment & Infrastructure Map**: Nested cloud zones for AWS, Google Cloud (GCP), Azure, Cloudflare, Kubernetes/Helm, and Docker Compose organized into Edge & Ingress, Workloads & Compute, Data & Messaging, and Storage & Secrets layers with click-to-trace highlighting.
-  * **CI/CD Pipeline Map**: Execution DAGs across GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, and Google Cloud Build (`cloudbuild.yaml`).
+  * **Deployment & Infrastructure Map**: Nested cloud zones for AWS, Google Cloud (GCP), Azure, Cloudflare, Kubernetes/Helm, Pulumi, Serverless, Reverse Proxies, and Docker Compose organized into Edge & Ingress, Workloads & Compute, Data & Messaging, and Storage & Secrets layers with click-to-trace highlighting.
+  * **CI/CD Pipeline Map**: Execution DAGs across GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, Google Cloud Build, Jenkins, Bitbucket Pipelines, Argo Workflows, and ArgoCD.
   * **Ontology Explorer**: Live interactive browser of your workspace's active node kinds, relationship types, and counts.
 * **Contextual Inspector Sidebar**:
   * Automatically adapts to the active view (**Architecture**, **CI/CD & Deployment Flow**, or **Ontology**) to inspect inbound/outbound calls, SQL table lineage, message topics, cloud descriptors, and direct source jumps — plus **Orbits**, **Hidden**, and **Gates** panels.
@@ -126,9 +126,9 @@ query: |
 * **PHP** (`.php`, `.phtml`, `.inc`, `composer.json`): Symfony, Laravel, Zend Framework 1, Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, GCP/AWS/Azure PHP SDKs
 * **Perl** (`.pl`, `.pm`, `.t`, `cpanfile`): Packages, cron/CLI entrypoints, `DBI` SQL lineage, `Switch`, `LWP::UserAgent`, `Mail::Sendmail`
 * **Terraform / IaC / Cloud** (`.tf`, `.tofu`, `.bicep`, ARM `deploymentTemplate.json`, CloudFormation/SAM, AWS CDK, `.service`/`.timer`, `.tpl`, `.jsonnet`): Full Google Cloud, AWS, Microsoft Azure, Cloudflare & Kubernetes/Helm catalogs
-* **SQL, Cypher & KQL Lineage** (`.sql`, `.cypher`, `.kql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle PL/SQL, ClickHouse, BigQuery, OpenCypher, Azure KQL
+* **SQL, Cypher & KQL Lineage** (`.sql`, `.cypher`, `.kql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle PL/SQL, ClickHouse, BigQuery, Cypher, Azure KQL
 * **ColdFusion / CFML** (`.cfc`, `.cfm`, `box.json`): Components, `cfquery` SQL lineage, `cfhttp`, wirebox DI
-* **+ 78 Additional File & Manifest Parsers** ([full 90-file / 46-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++ (`vcxproj`/Meson/vcpkg/Conan), COBOL, ABAP, Salesforce Apex, Delphi, R/Rmd, Julia, Fortran, Solidity, Move, SystemVerilog/Verilog, VHDL, Ruby/ERB, Jinja2/Django, Laravel Blade, Symfony Twig, Go Templates, Handlebars/EJS, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor/ASP, XAML/Avalonia, T4, JSF/JSP, Spring SPI, Vue/Svelte/Astro SFCs, Jupyter Notebooks, PL/SQL, OpenCypher, KQL, Gherkin (`.feature`), HTTP (`.http`/`.rest`), WSDL/XSD, Protobuf/gRPC, GraphQL, Thrift, Avro, OpenAPI/AsyncAPI, Prisma, Bicep, Azure ARM, CloudFormation/SAM, Pulumi, Serverless Framework, Kubernetes/Helm (`.tpl`), Systemd, Jsonnet, Ansible, Docker/Compose, Nginx/HAProxy/Envoy/Traefik reverse proxies, GitHub/GitLab/Azure/CircleCI/Google Cloud Build/Jenkins/Bitbucket/Argo CI, Nix, CMake, Make, Bazel/Starlark, Deno, Rush, Conda, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, Properties/INI, JSON/Webmanifest, TOML, YAML, XML, dbt
+* **+ 78 Additional File & Manifest Parsers** ([full 90-file / 46-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++ (`vcxproj`/Meson/vcpkg/Conan), COBOL, ABAP, Salesforce Apex, Delphi, R/Rmd, Julia, Fortran, Solidity, Move, SystemVerilog/Verilog, VHDL, Ruby/ERB, Jinja2/Django, Laravel Blade, Symfony Twig, Go Templates, Handlebars/EJS, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor/ASP, XAML/Avalonia, T4, JSF/JSP, Spring SPI, Vue/Svelte/Astro SFCs, Jupyter Notebooks, PL/SQL, Cypher, KQL, Gherkin (`.feature`), HTTP (`.http`/`.rest`), WSDL/XSD, Protobuf/gRPC, GraphQL, Thrift, Avro, OpenAPI/AsyncAPI, Prisma, Bicep, Azure ARM, CloudFormation/SAM, Pulumi, Serverless Framework, Kubernetes/Helm (`.tpl`), Systemd, Jsonnet, Ansible, Docker/Compose, Nginx/HAProxy/Envoy/Traefik reverse proxies, GitHub/GitLab/Azure/CircleCI/Google Cloud Build/Jenkins/Bitbucket/Argo CI, Nix, CMake, Make, Bazel/Starlark, Deno, Rush, Conda, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, Properties/INI, JSON/Webmanifest, TOML, YAML, XML, dbt
 
 ---
 
