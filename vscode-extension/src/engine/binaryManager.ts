@@ -22,7 +22,7 @@ function getVsCode(): typeof vscodeTypes | undefined {
 
 /**
  * Resolves the bundled platform-specific CodeExplorer native binary shipped inside the VSIX
- * (`<extensionPath>/bin/ce[.exe]`), with overrides for custom settings and local monorepo dev builds.
+ * (`<extensionPath>/bin/ce[.exe]`), with optional explicit override via `codeExplorer.executablePath`.
  */
 export class BinaryManager {
   private context?: vscodeTypes.ExtensionContext;
@@ -131,7 +131,7 @@ export class BinaryManager {
   }
 
   /**
-   * Coalesced async resolution of the bundled/custom/dev-build/PATH native executable.
+   * Coalesced async resolution of the bundled (or explicitly configured custom) native executable.
    */
   async resolveEngine(workspaceRoot?: string): Promise<{ command: string; args: string[] } | null> {
     if (this.inFlightResolution) {

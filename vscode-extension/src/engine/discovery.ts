@@ -1,17 +1,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import * as cp from 'child_process';
 import { InstalledEngineCandidate, ProbeInstalledOptions } from './types';
-import { cleanSemver, compareSemver } from './semver';
-import { ensureExecutablePermissions, findInPath, getExecutableName } from './platform';
+import { cleanSemver } from './semver';
+import { ensureExecutablePermissions, getExecutableName } from './platform';
 
 const EVT_DATA = 'data';
 const EVT_ERROR = 'error';
 const EVT_CLOSE = 'close';
-const ENCODING_UTF8: BufferEncoding = 'utf8';
 const BIN_CE = 'ce';
-const MIN_SUPPORTED_ENGINE_VERSION = '2.0.0';
 
 const sessionVersionCache = new Map<string, string>();
 let sessionCandidatesCache: {
@@ -132,55 +129,15 @@ export function probeCommandVersionAsync(cmd: string, args: string[] = []): Prom
 }
 
 /**
- * Synchronous non-blocking version lookup from session cache or adjacent version metadata files.
- * Never calls `cp.spawnSync`.
+ * Synchronous non-blocking version lookup from the in-memory session cache (0 `spawnSync`).
  */
 export function probeCommandVersion(cmd: string, args: string[] = []): string | null {
-  const key = makeCommandCacheKey(cmd, args);
-  const cached = sessionVersionCache.get(key);
-  if (cached) {
-    return cached;
-  }
-
-  try {
-    const dir = path.dirname(cmd);
-    const verFile = path.join(dir, 'version.json');
-    if (fs.existsSync(verFile)) {
-      const verData = JSON.parse(fs.readFileSync(verFile, ENCODING_UTF8));
-      if (verData?.version) {
-        const cleaned = cleanSemver(String(verData.version));
-        if (cleaned) {
-          sessionVersionCache.set(key, cleaned);
-          return cleaned;
-        }
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  return null;
-}
-
-function getStandardSystemCandidatePaths(home: string): string[] {
-  const binName = getExecutableName(BIN_CE);
-  const extra: string[] = [];
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-    extra.push(path.join(localAppData, 'CodeExplorer', 'bin', binName));
-  } else {
-    extra.push(
-      path.join(home, '.local', 'bin', binName),
-      '/opt/homebrew/bin/ce',
-      '/usr/local/bin/ce'
-    );
-  }
-  return [...extra, ...findInPath(BIN_CE)];
+  return sessionVersionCache.get(makeCommandCacheKey(cmd, args)) ?? null;
 }
 
 /**
- * Asynchronously probes available native engine candidates across bundled VSIX, dev builds, and PATH.
- * Never performs network downloads.
+ * Asynchronously probes the extension's own bundled binary (plus explicit custom override).
+ * Never falls back to system PATH, global installs, or external Cargo build directories.
  */
 export async function probeAllInstalledEnginesAsync(
   options?: ProbeInstalledOptions
@@ -190,7 +147,6 @@ export async function probeAllInstalledEnginesAsync(
     ws: options?.workspaceRoot || '',
     ext: options?.extensionRoot || '',
     custom: options?.customExecutablePath || envPath,
-    home: options?.homedir || '',
   });
 
   if (
@@ -238,7 +194,7 @@ export async function probeAllInstalledEnginesAsync(
     }
   }
 
-  // 2. Bundled platform-specific binary inside the installed VSIX (`<extensionRoot>/bin/ce[.exe]`)
+  // 2. Bundled platform-specific binary shipped inside the extension (`<extensionRoot>/bin/ce[.exe]`)
   if (options?.extensionRoot) {
     try {
       const bundledBin = path.join(options.extensionRoot, 'bin', binName);
@@ -259,49 +215,6 @@ export async function probeAllInstalledEnginesAsync(
     } catch {
       // Ignore
     }
-
-    // 3. Monorepo Cargo release build (`../cli/target/release/ce[.exe]`) for local development / F5
-    try {
-      const devBin = path.resolve(options.extensionRoot, '..', 'cli', 'target', 'release', binName);
-      if (fs.existsSync(devBin)) {
-        ensureExecutablePermissions(devBin);
-        const ver =
-          probeCommandVersion(devBin) ||
-          (await probeCommandVersionAsync(devBin));
-        if (ver) {
-          addCandidate({
-            command: devBin,
-            args: [],
-            version: ver,
-            source: 'dev-build',
-          });
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // 4. System PATH / standard install directories (`>= 2.0.0` only; rejects legacy v1 .dotnet/tools shims)
-  try {
-    const home = options?.homedir || os.homedir();
-    for (const sysPath of getStandardSystemCandidatePaths(home)) {
-      if (!fs.existsSync(sysPath)) continue;
-      if (sysPath.toLowerCase().includes(`${path.sep}.dotnet${path.sep}tools${path.sep}`)) {
-        continue;
-      }
-      const ver = await probeCommandVersionAsync(sysPath);
-      if (ver && compareSemver(ver, MIN_SUPPORTED_ENGINE_VERSION) >= 0) {
-        addCandidate({
-          command: sysPath,
-          args: [],
-          version: ver,
-          source: 'path',
-        });
-      }
-    }
-  } catch {
-    // Ignore
   }
 
   sessionCandidatesCache = { cacheKey, candidates };
@@ -310,6 +223,7 @@ export async function probeAllInstalledEnginesAsync(
 
 /**
  * Synchronous non-blocking candidate lookup using session cache and filesystem checks (0 `spawnSync`).
+ * Strictly resolves only an explicit custom override or the extension's own bundled binary.
  */
 export function probeAllInstalledEngines(options?: ProbeInstalledOptions): InstalledEngineCandidate[] {
   if (
@@ -348,16 +262,6 @@ export function probeAllInstalledEngines(options?: ProbeInstalledOptions): Insta
         args: [],
         version: probeCommandVersion(bundledBin) || '2.0.0',
         source: 'bundled',
-      });
-    }
-
-    const devBin = path.resolve(options.extensionRoot, '..', 'cli', 'target', 'release', binName);
-    if (fs.existsSync(devBin)) {
-      candidates.push({
-        command: devBin,
-        args: [],
-        version: probeCommandVersion(devBin) || '2.0.0',
-        source: 'dev-build',
       });
     }
   }

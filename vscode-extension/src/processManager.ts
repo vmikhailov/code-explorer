@@ -109,7 +109,7 @@ export class ProcessManager implements vscode.Disposable {
     const executable = await this.findExecutable(workspaceRoot, customPath);
     if (!executable) {
       throw new Error(
-        'CodeExplorer (ce) executable not found. Please build the CLI or install "ce" to PATH.'
+        'Bundled CodeExplorer (ce) binary not found inside the extension. Reinstall the extension or configure "codeExplorer.executablePath".'
       );
     }
 
@@ -198,10 +198,9 @@ export class ProcessManager implements vscode.Disposable {
     this.outputChannel.appendLine(`[ProcessManager] Preparing CodeExplorer server for workspace: ${workspaceRoot}`);
     const executable = await this.findExecutable(workspaceRoot, customPath);
     if (!executable) {
-      this.outputChannel.appendLine('[ProcessManager] Error: No valid CodeExplorer executable could be found.');
+      this.outputChannel.appendLine('[ProcessManager] Error: Bundled CodeExplorer executable could not be found.');
       throw new Error(
-        'CodeExplorer (ce) executable not found. Please specify "codeExplorer.executablePath" in settings, ' +
-        'build the CLI, or install "ce" to PATH.'
+        'Bundled CodeExplorer (ce) binary not found inside the extension. Reinstall the extension or specify "codeExplorer.executablePath" in settings.'
       );
     }
 
@@ -421,7 +420,7 @@ export class ProcessManager implements vscode.Disposable {
       }
     }
 
-    // 2. Bundled VSIX binary (`<extensionRoot>/bin/ce[.exe]`), monorepo dev build, or system PATH
+    // 2. Bundled VSIX binary (`<extensionRoot>/bin/ce[.exe]`) via BinaryManager
     if (this.binaryManager) {
       const resolved = await this.binaryManager.resolveEngine(workspaceRoot);
       if (resolved && fs.existsSync(resolved.command)) {
@@ -429,7 +428,7 @@ export class ProcessManager implements vscode.Disposable {
       }
     }
 
-    // 3. Direct relative fallback (`<extensionRoot>/bin/ce[.exe]`)
+    // 3. Direct relative lookup inside extension bundle (`<extensionRoot>/bin/ce[.exe]`)
     const binName = getExecutableName(ProcessManager.DEFAULT_BIN_NAME);
     const extensionRoot = this.binaryManager?.getExtensionRoot() || path.resolve(__dirname, '..');
     const bundledCandidate = path.resolve(extensionRoot, ProcessManager.BIN_SUBDIR, binName);
@@ -439,9 +438,10 @@ export class ProcessManager implements vscode.Disposable {
       return setAndReturn({ command: bundledCandidate, args: [] });
     }
 
-    // 4. Fallback to system PATH command
-    this.outputChannel.appendLine('[ProcessManager] Using system PATH "ce".');
-    return setAndReturn({ command: 'ce', args: [] });
+    this.outputChannel.appendLine(
+      `[ProcessManager] Bundled CodeExplorer binary not found at: ${bundledCandidate}`
+    );
+    return null;
   }
 
   stopServer(): void {

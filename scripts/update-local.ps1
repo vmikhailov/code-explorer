@@ -47,11 +47,24 @@ if ($BumpPatch) {
 }
 
 Write-Host "`nBuilding native Rust CLI (cargo build --release)..." -ForegroundColor Cyan
+$staleBuiltBin = "$builtBin.old"
+if (Test-Path $staleBuiltBin) {
+    Remove-Item -Path $staleBuiltBin -Force -ErrorAction SilentlyContinue
+}
+if (Test-Path $builtBin) {
+    # Windows allows renaming a running .exe; moving it out of the way prevents
+    # auto-respawning MCP/IDE hosts from locking `$builtBin` during the final link.
+    Move-Item -Path $builtBin -Destination $staleBuiltBin -Force -ErrorAction SilentlyContinue
+}
 & cargo build --release --manifest-path $cargoManifest -p ce-cli
 if ($LASTEXITCODE -ne 0) {
+    if ((-not (Test-Path $builtBin)) -and (Test-Path $staleBuiltBin)) {
+        Move-Item -Path $staleBuiltBin -Destination $builtBin -Force -ErrorAction SilentlyContinue
+    }
     Write-Host "Error: cargo build failed with exit code $LASTEXITCODE." -ForegroundColor Red
     exit $LASTEXITCODE
 }
+Remove-Item -Path $staleBuiltBin -Force -ErrorAction SilentlyContinue
 
 if (-not (Test-Path $builtBin)) {
     throw "Built binary not found at: $builtBin"
