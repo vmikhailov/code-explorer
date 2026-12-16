@@ -26,20 +26,15 @@ pub struct ParsedUri<'a> {
 impl ParsedUri<'_> {
     /// Returns `true` when the URI targets a non-loopback HTTP, WebSocket, or gRPC service endpoint.
     pub fn is_remote_rpc_endpoint(&self) -> bool {
-        let is_rpc = self.scheme.eq_ignore_ascii_case("http")
-            || self.scheme.eq_ignore_ascii_case("https")
-            || self.scheme.eq_ignore_ascii_case("ws")
-            || self.scheme.eq_ignore_ascii_case("wss")
-            || self.scheme.eq_ignore_ascii_case("grpc");
-        let low = self.host.to_ascii_lowercase();
-        let is_local_or_queue = low == "localhost"
-            || low.ends_with(".localhost")
-            || low.ends_with(".localhost.localstack.cloud")
-            || low.starts_with("127.")
-            || low.starts_with("0.0.0.0")
-            || low == "[::1]"
-            || low.starts_with("sqs.");
-        is_rpc && !is_local_or_queue
+        let lex = crate::lexicon::uri();
+        let scheme_low = self.scheme.to_ascii_lowercase();
+        if !lex.remote_rpc_schemes.contains(scheme_low.as_str()) {
+            return false;
+        }
+        let host_low = self.host.to_ascii_lowercase();
+        !lex.local_hosts.contains(host_low.as_str())
+            && !lex.local_prefixes.iter().any(|p| host_low.starts_with(p))
+            && !lex.local_suffixes.iter().any(|s| host_low.ends_with(s))
     }
 }
 
@@ -295,10 +290,6 @@ fn is_valid_host(host: &str) -> bool {
 }
 
 fn requires_authority(s: &str) -> bool {
-    s.eq_ignore_ascii_case("http")
-        || s.eq_ignore_ascii_case("https")
-        || s.eq_ignore_ascii_case("ws")
-        || s.eq_ignore_ascii_case("wss")
-        || s.eq_ignore_ascii_case("grpc")
-        || s.eq_ignore_ascii_case("ftp")
+    let low = s.to_ascii_lowercase();
+    crate::lexicon::uri().authority_schemes.contains(low.as_str())
 }

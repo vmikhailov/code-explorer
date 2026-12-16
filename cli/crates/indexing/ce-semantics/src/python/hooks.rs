@@ -61,7 +61,12 @@ pub fn apply_python_uast_semantics<'a>(
     apply_django_url_calls(ctx, project_name, &file_id, out, &mut seen_nodes);
     apply_python_orm_models(arena, root, ctx, out, &mut seen_nodes);
     apply_python_library_extras(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
-    apply_python_main_guard(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
+    apply_python_pygresql_subclasses(ctx, out, &mut seen_nodes);
+    let has_main_ep =
+        apply_python_main_guard(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
+    if !has_main_ep {
+        apply_python_cgi_entrypoint(arena, root, ctx, project_name, &file_id, out, &mut seen_nodes);
+    }
 }
 
 fn collect_router_prefixes(
@@ -1569,6 +1574,125 @@ fn extract_py_dict_string_keys(raw: &str) -> Vec<String> {
     keys
 }
 
+fn apply_python_pygresql_subclasses<'a>(
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+) {
+    let has_pg_import = out.imports.iter().any(|imp| {
+        let low = imp.trim().to_ascii_lowercase();
+        low == "pg" || low.starts_with("pg.") || low == "pgdb" || low.starts_with("pgdb.")
+    });
+    if !has_pg_import {
+        return;
+    }
+
+    let mut pg_subclasses: FxHashSet<&str> = FxHashSet::default();
+    let mut new_nodes = Vec::new();
+    let mut new_edges = Vec::new();
+    let db_id = ids::database_id("PostgreSQL", "postgres");
+
+    let ensure_pg_db = |nodes: &mut Vec<ExtractedNode>, seen: &mut FxHashSet<String>| {
+        if seen.insert(db_id.clone()) {
+            nodes.push(
+                ExtractedNode::new(&db_id, NodeKind::Database, "postgres")
+                    .with_prop("engine", json!("PostgreSQL"))
+                    .with_prop("extension", json!("pygresql")),
+            );
+        }
+    };
+
+    for bt in &out.semantics.base_types {
+        let base_trim = bt.base_raw.trim();
+        let is_pg_db_base = base_trim == "pg.DB"
+            || base_trim.ends_with(".pg.DB")
+            || bt.base_simple.trim() == "DB";
+        if is_pg_db_base {
+            ensure_pg_db(&mut new_nodes, seen_nodes);
+            pg_subclasses.insert(bt.type_name);
+            new_edges.push(
+                ExtractedEdge::new(&bt.type_id, &db_id, RelationshipKind::UsesDb)
+                    .with_prop("via", json!("pygresql"))
+                    .with_prop("provider", json!("PostgreSQL")),
+            );
+        }
+    }
+
+    let pg_subclass_method_ids: FxHashSet<&str> = out
+        .semantics
+        .methods
+        .iter()
+        .filter(|m| pg_subclasses.contains(m.owner_type_name.as_str()))
+        .map(|m| m.method_id.as_str())
+        .collect();
+
+    // PyGreSQL `DB.insert/update/upsert/delete/get("table_name", ...)` direct table helpers.
+    for call in &out.semantics.calls {
+        let leaf = call.method.rsplit('.').next().unwrap_or(call.method);
+        let recv_low = call.receiver.trim().to_ascii_lowercase();
+        let on_pg_subclass = pg_subclass_method_ids.contains(call.enclosing_id.as_str())
+            && (recv_low == "self" || recv_low.starts_with("super("));
+        let on_pg_recv = on_pg_subclass
+            || recv_low == "pg"
+            || recv_low == "pgdb"
+            || recv_low == "db"
+            || recv_low.ends_with(".db")
+            || recv_low.ends_with("_db");
+        if !on_pg_recv {
+            continue;
+        }
+        if matches!(leaf, "insert" | "update" | "upsert" | "delete" | "truncate" | "clear" | "get")
+            && let Some(tbl_raw) = call
+                .args
+                .first()
+                .and_then(|a| a.string_value.as_deref())
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 80
+                        && !crate::looks_like_sql(s)
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+                })
+        {
+            ensure_pg_db(&mut new_nodes, seen_nodes);
+            let (schema_opt, tbl_name) = match tbl_raw.rsplit_once('.') {
+                Some((s, t)) if !s.is_empty() && !t.is_empty() => (Some(s), t),
+                _ => (None, tbl_raw),
+            };
+            let tid = ids::table_id_with_schema(schema_opt, tbl_name);
+            if seen_nodes.insert(tid.clone()) {
+                let mut tnode = ExtractedNode::new(&tid, NodeKind::Table, tbl_name)
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_prop("database_name", json!("postgres"))
+                    .with_prop("engine", json!("PostgreSQL"));
+                if let Some(sc) = schema_opt {
+                    tnode = tnode.with_prop("schema", json!(sc));
+                }
+                new_nodes.push(tnode);
+            }
+            let rel = if leaf == "get" {
+                RelationshipKind::ReadsFrom
+            } else {
+                RelationshipKind::WritesTo
+            };
+            new_edges.push(ExtractedEdge::new(&call.enclosing_id, &tid, rel));
+            new_edges.push(
+                ExtractedEdge::new(&call.enclosing_id, &db_id, RelationshipKind::UsesDb)
+                    .with_prop("via", json!("pygresql"))
+                    .with_prop("provider", json!("PostgreSQL")),
+            );
+        }
+    }
+
+    for n in new_nodes {
+        out.parsed.add_node(n);
+    }
+    for e in new_edges {
+        out.parsed.add_edge(e);
+    }
+}
+
 fn apply_python_main_guard<'a>(
     arena: &UastArena,
     root: NodeId,
@@ -1577,13 +1701,13 @@ fn apply_python_main_guard<'a>(
     file_id: &str,
     out: &mut UastExtractOutput<'a>,
     seen_nodes: &mut FxHashSet<String>,
-) {
+) -> bool {
     let src = ctx.source;
     let Some(doc) = arena.get(root) else {
-        return;
+        return false;
     };
     let NodePayload::Document { children } = &doc.payload else {
-        return;
+        return false;
     };
     for &cid in arena.children_of(*children) {
         if let Some(node) = arena.get(cid)
@@ -1614,10 +1738,122 @@ fn apply_python_main_guard<'a>(
                     &ep_id,
                     RelationshipKind::HasEntrypoint,
                 ));
-                break;
+                return true;
             }
         }
     }
+    false
+}
+
+/// Detects directly-executed Python CGI web scripts (module-level execution paired with
+/// `import cgi`/`cgitb`, `cgi.FieldStorage()`, or CGI `Content-Type:` header emission).
+fn apply_python_cgi_entrypoint<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    project_name: &str,
+    file_id: &str,
+    out: &mut UastExtractOutput<'a>,
+    seen_nodes: &mut FxHashSet<String>,
+) {
+    let Some(doc) = arena.get(root) else {
+        return;
+    };
+    let NodePayload::Document { children } = &doc.payload else {
+        return;
+    };
+    let mut first_exec_line: Option<u32> = None;
+    for &cid in arena.children_of(*children) {
+        let Some(node) = arena.get(cid) else {
+            continue;
+        };
+        let is_exec = match &node.payload {
+            NodePayload::ImportDeclaration { .. }
+            | NodePayload::TypeDeclaration { .. }
+            | NodePayload::FunctionDeclaration { .. }
+            | NodePayload::NamespaceDeclaration { .. }
+            | NodePayload::LiteralExpression { .. } => false,
+            NodePayload::VariableDeclaration { initializer, .. } => initializer
+                .and_then(|iid| arena.get(iid))
+                .is_some_and(|n| matches!(n.payload, NodePayload::CallExpression { .. })),
+            _ => true,
+        };
+        if is_exec {
+            let (sl, _) = node.span.line_range_1based();
+            first_exec_line = Some(first_exec_line.map_or(sl, |p| p.min(sl)));
+        }
+    }
+    let Some(exec_line) = first_exec_line else {
+        return;
+    };
+
+    let imports_cgi = out.imports.iter().any(|imp| {
+        let low = imp.trim().to_ascii_lowercase();
+        low == "cgi" || low.starts_with("cgi.") || low == "cgitb" || low.starts_with("cgitb.")
+    });
+    let calls_cgi_or_header = out.semantics.calls.iter().any(|c| {
+        let leaf = c.method.rsplit('.').next().unwrap_or(c.method);
+        if leaf == "FieldStorage" {
+            return true;
+        }
+        if matches!(leaf, "print" | "write") {
+            return c.args.iter().any(|a| {
+                a.string_value
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("content-type:"))
+            });
+        }
+        false
+    });
+    let has_cgi_header_literal = !calls_cgi_or_header && {
+        // Python 2 `print "Content-Type: text/html"` is a statement, not a CallExpression.
+        let src_low = ctx.source.to_ascii_lowercase();
+        src_low.contains("content-type:")
+            && (src_low.starts_with("#!") || src_low.contains("os.environ"))
+    };
+
+    if !(imports_cgi || calls_cgi_or_header || has_cgi_header_literal) {
+        return;
+    }
+
+    let fname = ctx.file_name();
+    let ep_id = ids::entrypoint_id(project_name, "cgi-script", ctx.file_path);
+    if seen_nodes.insert(ep_id.clone()) {
+        out.parsed.add_node(
+            ExtractedNode::new(&ep_id, NodeKind::EntryPoint, fname)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_language("python")
+                .with_line_range(exec_line, exec_line)
+                .with_prop("entrypoint_kind", "cgi-script"),
+        );
+    }
+    out.parsed.add_edge(ExtractedEdge::new(
+        file_id,
+        &ep_id,
+        RelationshipKind::HasEntrypoint,
+    ));
+
+    let route = normalize_http_route("", ctx.file_path);
+    let http_ep_id = ids::endpoint_id(project_name, "ANY", &route);
+    if seen_nodes.insert(http_ep_id.clone()) {
+        out.parsed.add_node(
+            ExtractedNode::new(&http_ep_id, NodeKind::Endpoint, format!("ANY:{route}"))
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_language("python")
+                .with_line_range(exec_line, exec_line)
+                .with_prop("protocol", "REST")
+                .with_prop("http_method", "ANY")
+                .with_prop("route", route.as_str())
+                .with_prop("framework", "python-cgi"),
+        );
+    }
+    out.parsed.add_edge(ExtractedEdge::new(
+        file_id,
+        &http_ep_id,
+        RelationshipKind::Exposes,
+    ));
 }
 
 fn unquote_py(raw: &str) -> &str {

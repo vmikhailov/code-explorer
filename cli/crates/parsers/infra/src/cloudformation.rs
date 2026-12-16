@@ -23,6 +23,11 @@ impl FileParser for CloudFormationParser {
         &["template"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         is_cfn_path(rel_path)
     }

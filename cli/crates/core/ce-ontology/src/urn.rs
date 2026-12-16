@@ -58,8 +58,46 @@ impl<'a> Urn<'a> {
         let domain = &remainder[..second_colon];
         let body = &remainder[second_colon + 1..];
 
+        if (prefix.eq_ignore_ascii_case("fn") || prefix.eq_ignore_ascii_case("ty"))
+            && !matches!(
+                domain.to_ascii_lowercase().as_str(),
+                "symbol"
+                    | "sym"
+                    | "function"
+                    | "fn"
+                    | "method"
+                    | "m"
+                    | "type"
+                    | "ty"
+                    | "member"
+                    | "mb"
+                    | "project"
+                    | "proj"
+                    | "p"
+                    | "file"
+                    | "f"
+                    | "folder"
+                    | "dir"
+                    | "res"
+                    | "endpoint"
+                    | "ep"
+            )
+        {
+            return Some(Self {
+                raw: text,
+                prefix: "",
+                domain: prefix,
+                sub_domain: Some(domain),
+                path: None,
+                kind: None,
+                name: (!body.is_empty()).then_some(body),
+                line: None,
+            });
+        }
+
         let urn = match domain.to_ascii_lowercase().as_str() {
-            "symbol" | "sym" | "function" | "fn" | "method" | "m" | "type" | "member" => {
+            "symbol" | "sym" | "function" | "fn" | "method" | "m" | "type" | "ty" | "member"
+            | "mb" => {
                 parse_symbol(text, prefix, domain, body)
             }
             "project" | "proj" | "p" => {
@@ -172,7 +210,16 @@ impl<'a> Urn<'a> {
         !self.domain.is_empty()
             && matches!(
                 self.domain.to_ascii_lowercase().as_str(),
-                "sym" | "symbol" | "function" | "type" | "member" | "fn" | "method" | "m"
+                "sym"
+                    | "symbol"
+                    | "function"
+                    | "type"
+                    | "ty"
+                    | "member"
+                    | "mb"
+                    | "fn"
+                    | "method"
+                    | "m"
             )
     }
 

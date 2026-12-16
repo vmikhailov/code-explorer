@@ -1097,45 +1097,57 @@ fn convert_node(arena: &mut UastArena, node: Node<'_>, source: &str) -> NodeId {
     }
 
     if nid == k.match_arm {
-        let mut kids = Vec::new();
-        if let Some(pat) = node.child_by_field_name("pattern") {
-            kids.push(convert_node(arena, pat, source));
-        }
-        if let Some(val) = node.child_by_field_name("value") {
-            kids.push(convert_node(arena, val, source));
-        }
-        let statements = arena.push_children(&kids);
+        let mut guard_nodes = Vec::new();
+        let condition = node.child_by_field_name("pattern").map(|pat| {
+            if pat.kind_id() == EXTRA_RUST_KINDS.match_pattern {
+                lower_rust_match_pattern(arena, pat, source, k, &mut guard_nodes)
+            } else {
+                convert_node(arena, pat, source)
+            }
+        });
+        let val_id = node
+            .child_by_field_name("value")
+            .map(|val| convert_node(arena, val, source));
+        let body = if guard_nodes.is_empty() {
+            val_id
+        } else {
+            if let Some(vid) = val_id {
+                guard_nodes.push(vid);
+            }
+            let statements = arena.push_children(&guard_nodes);
+            let bid = arena.alloc(
+                span,
+                NodePayload::BlockStatement {
+                    statements,
+                    has_comment: false,
+                },
+            );
+            arena.set_parents(statements, bid);
+            Some(bid)
+        };
         return arena.alloc(
             span,
-            NodePayload::BlockStatement {
-                statements,
-                has_comment: false,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Branch,
+                is_async: false,
+                condition,
+                body,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children: NodeRange::EMPTY,
             },
         );
     }
 
     if nid == EXTRA_RUST_KINDS.match_pattern {
-        let mut kids = Vec::new();
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let c = cursor.node();
-                let cid = c.kind_id();
-                let is_guard = cursor.field_name() == Some("condition");
-                let is_direct_lit = cid == k.string_literal
-                    || cid == k.raw_string_literal
-                    || cid == k.char_literal
-                    || cid == k.integer_literal
-                    || cid == k.boolean_literal;
-                if c.is_named() && !is_rust_comment(cid, k) && (is_guard || !is_direct_lit) {
-                    kids.push(convert_node(arena, c, source));
-                }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
+        let mut guard_nodes = Vec::new();
+        let pat_id = lower_rust_match_pattern(arena, node, source, k, &mut guard_nodes);
+        if guard_nodes.is_empty() {
+            return pat_id;
         }
-        let items = arena.push_children(&kids);
+        guard_nodes.insert(0, pat_id);
+        let items = arena.push_children(&guard_nodes);
         return arena.alloc(
             span,
             NodePayload::SyntaxList {
@@ -1681,6 +1693,48 @@ fn lower_rust_macro_invocation(
         (None, SourceSlice::EMPTY, SourceSlice::EMPTY)
     };
 
+    let meth_str = method.as_trimmed(source);
+    let recv_norm = receiver.as_trimmed(source).trim_start_matches("::").trim();
+    if meth_str == "matches" && (recv_norm.is_empty() || recv_norm == "std" || recv_norm == "core")
+    {
+        let mut pattern_arg_ids = Vec::new();
+        let mut non_pattern_lits = Vec::new();
+        if let Some(tt) = first_child_of_kind_id(node, k.token_tree) {
+            collect_matches_macro_args(
+                arena,
+                tt,
+                source,
+                k,
+                &mut pattern_arg_ids,
+                &mut non_pattern_lits,
+            );
+        }
+        let arguments = arena.push_children(&pattern_arg_ids);
+        let call_id = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Macro,
+                semantics: CallValueSemantics::None,
+                callee,
+                receiver,
+                method,
+                arguments,
+            },
+        );
+        if non_pattern_lits.is_empty() {
+            return call_id;
+        }
+        non_pattern_lits.push(call_id);
+        let items = arena.push_children(&non_pattern_lits);
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items,
+            },
+        );
+    }
+
     // Extract string/char literals (including nested token trees) & top-level identifiers inside
     // the macro's `token_tree` so `sqlx::query!("SELECT ...")`, `diesel::table! { users ... }`,
     // and nested macros like `futures::ready!(trace!("..."))` are preserved in UAST.
@@ -1700,6 +1754,150 @@ fn lower_rust_macro_invocation(
             arguments,
         },
     )
+}
+
+fn lower_rust_match_pattern(
+    arena: &mut UastArena,
+    node: Node<'_>,
+    source: &str,
+    k: &RustKinds,
+    guard_out: &mut Vec<NodeId>,
+) -> NodeId {
+    let span = ts_node_span(node);
+    let mut kids = Vec::new();
+    let mut cursor = node.walk();
+    if cursor.goto_first_child() {
+        loop {
+            let c = cursor.node();
+            let cid = c.kind_id();
+            let is_guard = cursor.field_name() == Some("condition");
+            if c.is_named() && !is_rust_comment(cid, k) {
+                if is_guard {
+                    guard_out.push(convert_node(arena, c, source));
+                } else {
+                    let is_direct_non_string_lit = cid == k.char_literal
+                        || cid == k.integer_literal
+                        || cid == k.boolean_literal;
+                    if !is_direct_non_string_lit {
+                        kids.push(convert_node(arena, c, source));
+                    }
+                }
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+    }
+    let items = arena.push_children(&kids);
+    arena.alloc(
+        span,
+        NodePayload::SyntaxList {
+            kind: SyntaxListKind::General,
+            items,
+        },
+    )
+}
+
+fn collect_matches_macro_args(
+    arena: &mut UastArena,
+    tt: Node<'_>,
+    source: &str,
+    k: &RustKinds,
+    pattern_arg_ids: &mut Vec<NodeId>,
+    non_pattern_lits: &mut Vec<NodeId>,
+) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Scrutinee,
+        Pattern,
+        Guard,
+    }
+
+    let mut section = Section::Scrutinee;
+    let mut cursor = tt.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        let cid = c.kind_id();
+        match section {
+            Section::Scrutinee => {
+                if cid != k.token_tree && !c.is_named() && node_text_trimmed(c, source) == "," {
+                    section = Section::Pattern;
+                } else if cid == k.token_tree {
+                    collect_token_tree_literals(arena, c, source, k, non_pattern_lits);
+                } else if cid == k.string_literal
+                    || cid == k.raw_string_literal
+                    || cid == k.char_literal
+                {
+                    non_pattern_lits.push(convert_node(arena, c, source));
+                }
+            }
+            Section::Pattern => {
+                if cid != k.identifier && !c.is_named() && node_text_trimmed(c, source) == "if" {
+                    section = Section::Guard;
+                } else if cid == k.token_tree {
+                    collect_macro_token_tree_args(arena, c, source, k, false, pattern_arg_ids);
+                } else if cid == k.string_literal
+                    || cid == k.raw_string_literal
+                    || cid == k.char_literal
+                    || cid == k.identifier
+                    || cid == k.scoped_identifier
+                {
+                    let expr_id = convert_node(arena, c, source);
+                    pattern_arg_ids.push(arena.alloc(
+                        ts_node_span(c),
+                        NodePayload::Argument {
+                            name: SourceSlice::EMPTY,
+                            expression: Some(expr_id),
+                        },
+                    ));
+                }
+            }
+            Section::Guard => {
+                if cid == k.token_tree {
+                    collect_token_tree_literals(arena, c, source, k, non_pattern_lits);
+                } else if cid == k.string_literal
+                    || cid == k.raw_string_literal
+                    || cid == k.char_literal
+                {
+                    non_pattern_lits.push(convert_node(arena, c, source));
+                }
+            }
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
+}
+
+fn collect_token_tree_literals(
+    arena: &mut UastArena,
+    tt: Node<'_>,
+    source: &str,
+    k: &RustKinds,
+    out: &mut Vec<NodeId>,
+) {
+    let mut cursor = tt.walk();
+    if !cursor.goto_first_child() {
+        return;
+    }
+    loop {
+        let c = cursor.node();
+        let cid = c.kind_id();
+        if cid == k.token_tree {
+            collect_token_tree_literals(arena, c, source, k, out);
+        } else if cid == k.string_literal
+            || cid == k.raw_string_literal
+            || cid == k.char_literal
+        {
+            out.push(convert_node(arena, c, source));
+        }
+        if !cursor.goto_next_sibling() {
+            break;
+        }
+    }
 }
 
 fn collect_macro_token_tree_args(

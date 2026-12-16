@@ -1,6 +1,7 @@
 //! Phases 3 & 4 (Layers 3 & 4): Parallel streaming UAST file parsing, semantic enrichment,
 //! and deterministic merge into `WorkGraph` + `AnalysisScratch`.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ce_ontology::{
@@ -38,6 +39,7 @@ enum FileWorkOutcome {
     },
     Issue {
         rel_path: String,
+        language: &'static str,
         message: String,
     },
 }
@@ -124,7 +126,39 @@ pub fn run_layers_3_and_4(
     let total_files: usize = files_by_project.iter().map(Vec::len).sum::<usize>()
         + unowned_files.len();
     let parsed_counter = AtomicUsize::new(0);
-    let completed_projects = AtomicUsize::new(0);
+    let completed_projects_hint = AtomicUsize::new(0);
+    // Serialize `(completed_projects, completed_milestone_files)` assignment together with
+    // `tracker.report_milestone(...)` so parallel wave workers never log `8/47` before `7/47`
+    // and milestone percentages advance proportionally with completed projects.
+    let milestone_state: Mutex<(usize, usize)> = Mutex::new((0, 0));
+    let emit_project_milestone = |proj_name: &str, proj_file_count: usize| {
+        let file_word = if proj_file_count == 1 { "file" } else { "files" };
+        let Ok(mut state) = milestone_state.lock() else {
+            return;
+        };
+        state.0 += 1;
+        state.1 += proj_file_count;
+        let proj_num = state.0;
+        let milestone_files = state.1;
+        completed_projects_hint.store(proj_num, Ordering::Relaxed);
+        let frac = if total_files > 0 {
+            milestone_files as f32 / total_files as f32
+        } else if total_projects > 0 {
+            proj_num as f32 / total_projects as f32
+        } else {
+            1.0
+        };
+        tracker.report_milestone(
+            ProgressPhase::Layer3_4,
+            frac,
+            Some(proj_name),
+            proj_num,
+            total_projects,
+            format!(
+                "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
+            ),
+        );
+    };
     let mut registry_entries: Vec<FileRegistryEntry> = Vec::with_capacity(total_files);
     let mut issue_seq: u32 = 0;
 
@@ -158,34 +192,17 @@ pub fn run_layers_3_and_4(
 
             if chunk.len() == 1 {
                 let proj_idx = chunk[0];
-                let proj_num = completed_projects.fetch_add(1, Ordering::Relaxed) + 1;
                 let proj_name = ownership.get(proj_idx).name.clone();
                 let proj_files = &files_by_project[proj_idx];
                 let proj_file_count = proj_files.len();
                 let file_word = if proj_file_count == 1 { "file" } else { "files" };
-                let done_before = parsed_counter.load(Ordering::Relaxed);
-                let start_frac = if total_files > 0 {
-                    done_before as f32 / total_files as f32
-                } else if total_projects > 0 {
-                    (proj_num - 1) as f32 / total_projects as f32
-                } else {
-                    0.0
-                };
-                tracker.report_milestone(
-                    ProgressPhase::Layer3_4,
-                    start_frac,
-                    Some(proj_name.as_str()),
-                    proj_num,
-                    total_projects,
-                    format!(
-                        "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
-                    ),
-                );
                 if proj_file_count == 0 {
+                    emit_project_milestone(proj_name.as_str(), 0);
                     continue;
                 }
                 let proj_done = AtomicUsize::new(0);
                 let proj_name_ref = proj_name.as_str();
+                let proj_num_hint = completed_projects_hint.load(Ordering::Relaxed) + 1;
                 let parse_one = |df: &&DiscoveredFile| -> FileWorkOutcome {
                     let outcome = process_one_file(
                         options,
@@ -205,11 +222,11 @@ pub fn run_layers_3_and_4(
                             ProgressPhase::Layer3_4,
                             frac,
                             Some(proj_name_ref),
-                            proj_num,
+                            proj_num_hint,
                             total_projects,
                             || {
                                 format!(
-                                    "Scanning project {proj_num}/{total_projects}: {proj_name_ref} ({done_in_proj}/{proj_file_count} {file_word})..."
+                                    "Scanning project {proj_num_hint}/{total_projects}: {proj_name_ref} ({done_in_proj}/{proj_file_count} {file_word})..."
                                 )
                             },
                         );
@@ -222,6 +239,7 @@ pub fn run_layers_3_and_4(
                     proj_files.par_iter().map(parse_one).collect()
                 };
                 proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+                emit_project_milestone(proj_name_ref, proj_file_count);
                 merge_outcomes_batch(
                     proj_outcomes,
                     ownership,
@@ -266,7 +284,7 @@ pub fn run_layers_3_and_4(
                                     ProgressPhase::Layer3_4,
                                     frac,
                                     Some(proj_name),
-                                    completed_projects.load(Ordering::Relaxed) + 1,
+                                    completed_projects_hint.load(Ordering::Relaxed) + 1,
                                     total_projects,
                                     || {
                                         format!(
@@ -301,7 +319,7 @@ pub fn run_layers_3_and_4(
                                             ProgressPhase::Layer3_4,
                                             frac,
                                             Some(proj_name),
-                                            completed_projects.load(Ordering::Relaxed) + 1,
+                                            completed_projects_hint.load(Ordering::Relaxed) + 1,
                                             total_projects,
                                             || {
                                                 format!(
@@ -316,25 +334,7 @@ pub fn run_layers_3_and_4(
                         };
 
                         proj_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
-                        let proj_num = completed_projects.fetch_add(1, Ordering::Relaxed) + 1;
-                        let done_files = parsed_counter.load(Ordering::Relaxed);
-                        let frac = if total_files > 0 {
-                            done_files as f32 / total_files as f32
-                        } else if total_projects > 0 {
-                            proj_num as f32 / total_projects as f32
-                        } else {
-                            1.0
-                        };
-                        tracker.report_milestone(
-                            ProgressPhase::Layer3_4,
-                            frac,
-                            Some(proj_name),
-                            proj_num,
-                            total_projects,
-                            format!(
-                                "Scanning project {proj_num}/{total_projects}: {proj_name} ({proj_file_count} {file_word})..."
-                            ),
-                        );
+                        emit_project_milestone(proj_name, proj_file_count);
                         proj_outcomes
                     })
                     .collect();
@@ -411,6 +411,7 @@ pub fn run_layers_3_and_4(
             unowned_files.par_iter().map(parse_unowned).collect()
         };
         unowned_outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
+        let parsed_before_unowned = stats.files_parsed;
         merge_outcomes_batch(
             unowned_outcomes,
             ownership,
@@ -423,6 +424,7 @@ pub fn run_layers_3_and_4(
             &mut registry_entries,
             &mut issue_seq,
         );
+        stats.unowned_files_parsed = stats.files_parsed.saturating_sub(parsed_before_unowned);
     }
 
     // Promote large pure-library Rust crates (`src/lib.rs` >= 1500 LOC) to `architectural_subsystem`.
@@ -529,6 +531,7 @@ fn process_one_file(
         Err(err) => {
             return FileWorkOutcome::Issue {
                 rel_path: df.rel_path.clone(),
+                language: parser_id.as_str(),
                 message: err.to_string(),
             };
         }
@@ -605,6 +608,7 @@ fn parse_fresh_file(
         Err(err) => {
             return FileWorkOutcome::Issue {
                 rel_path: df.rel_path.clone(),
+                language: parser.id().as_str(),
                 message: err.to_string(),
             };
         }
@@ -1413,7 +1417,11 @@ fn merge_outcomes_batch(
                 }
                 registry_entries.push(entry);
             }
-            FileWorkOutcome::Issue { rel_path, message } => {
+            FileWorkOutcome::Issue {
+                rel_path,
+                language,
+                message,
+            } => {
                 stats.files_skipped += 1;
                 *issue_seq += 1;
                 let (issue_idx, _) = graph.add_node_or_get(
@@ -1427,9 +1435,16 @@ fn merge_outcomes_batch(
                             line: None,
                         }),
                     )
+                    .with_path(rel_path.clone())
                     .with_file_path(rel_path.clone()),
                 );
                 if let Some(fidx) = graph.get_file(&rel_path) {
+                    if let NodeData::File(fp) = graph.data_mut(fidx)
+                        && fp.language.is_none()
+                        && !language.is_empty()
+                    {
+                        fp.language = Some(language.to_owned());
+                    }
                     graph.add_edge(fidx, issue_idx, RelationshipKind::Contains, EdgeData::None);
                 }
             }

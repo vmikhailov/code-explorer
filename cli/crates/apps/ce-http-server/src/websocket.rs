@@ -193,6 +193,39 @@ fn try_handle_streaming_ws_message(
     Ok(true)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum WsCommandKind {
+    TriggerScan,
+    GetDomains,
+    AddDomain,
+    DeleteDomain,
+    SetDomainOverride,
+    SaveGate,
+    RatchetGates,
+    UpgradeSchema,
+    InitGates,
+    Handshake,
+    Ping,
+    GetView,
+    GetBoundedContexts,
+    GetGates,
+    TestGate,
+    GetOntologyLayers,
+    GetArchitecture,
+    GetDependencies,
+    GetCallChain,
+    GetImpact,
+    GetSymbolNeighborhood,
+    EvaluateGates,
+    ExecuteCypher,
+}
+
+fn parse_ws_command(msg_type: &str) -> Option<WsCommandKind> {
+    let base = msg_type.strip_suffix("_REQUEST").unwrap_or(msg_type);
+    serde_json::from_value(Value::String(base.to_owned())).ok()
+}
+
 fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
     let Ok(env) = serde_json::from_str::<Value>(raw_json) else {
         return vec![envelope(
@@ -213,8 +246,8 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
         .unwrap_or("");
     let payload = env.get("payload").cloned().unwrap_or(Value::Null);
 
-    match msg_type.as_str() {
-        "TRIGGER_SCAN_REQUEST" | "TRIGGER_SCAN" => {
+    match parse_ws_command(&msg_type) {
+        Some(WsCommandKind::TriggerScan) => {
             let clear = payload
                 .get("clear")
                 .and_then(Value::as_bool)
@@ -287,17 +320,14 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
             }
             out
         }
-        "GET_DOMAINS_REQUEST" | "GET_DOMAINS" => vec![envelope(
+        Some(WsCommandKind::GetDomains) => vec![envelope(
             "GET_DOMAINS_RESPONSE",
             req_id,
             crate::mutations::load_domains_config(&ctx.workspace_root),
         )],
-        "ADD_DOMAIN_REQUEST"
-        | "ADD_DOMAIN"
-        | "DELETE_DOMAIN_REQUEST"
-        | "DELETE_DOMAIN"
-        | "SET_DOMAIN_OVERRIDE_REQUEST"
-        | "SET_DOMAIN_OVERRIDE" => {
+        Some(
+            WsCommandKind::AddDomain | WsCommandKind::DeleteDomain | WsCommandKind::SetDomainOverride,
+        ) => {
             match crate::mutations::mutate_domains_config(&ctx.workspace_root, &msg_type, &payload)
             {
                 Ok(res) => vec![envelope("DOMAIN_MUTATION_RESPONSE", req_id, res)],
@@ -308,7 +338,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                 )],
             }
         }
-        "SAVE_GATE_REQUEST" | "SAVE_GATE" => {
+        Some(WsCommandKind::SaveGate) => {
             match crate::mutations::save_gate_yaml(ctx, &payload) {
                 Ok(res) => vec![envelope("SAVE_GATE_RESPONSE", req_id, res)],
                 Err(e) => vec![envelope(
@@ -318,7 +348,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                 )],
             }
         }
-        "RATCHET_GATES_REQUEST" | "RATCHET_GATES" => {
+        Some(WsCommandKind::RatchetGates) => {
             let gid = payload.get("gateId").and_then(Value::as_str);
             let update_all = payload
                 .get("updateAll")
@@ -333,7 +363,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                 )],
             }
         }
-        "UPGRADE_SCHEMA_REQUEST" | "UPGRADE_SCHEMA" => {
+        Some(WsCommandKind::UpgradeSchema) => {
             let (nodes, edges) = ctx
                 .open_store()
                 .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
@@ -366,7 +396,7 @@ fn dispatch_ws_messages(raw_json: &str, ctx: &ServerContext) -> Vec<String> {
                 ),
             ]
         }
-        "INIT_GATES_REQUEST" | "INIT_GATES" => {
+        Some(WsCommandKind::InitGates) => {
             let overwrite = payload
                 .get("overwrite")
                 .and_then(Value::as_bool)
@@ -404,13 +434,16 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
         .unwrap_or("");
     let payload = env.get("payload").cloned().unwrap_or(Value::Null);
 
-    match msg_type.as_str() {
-        "" => envelope(
+    if msg_type.is_empty() {
+        return envelope(
             "ERROR_RESPONSE",
             req_id,
             json!({ "code": "INVALID_MESSAGE", "message": "Message 'type' is required" }),
-        ),
-        "HANDSHAKE_REQUEST" | "HANDSHAKE" => {
+        );
+    }
+
+    match parse_ws_command(&msg_type) {
+        Some(WsCommandKind::Handshake) => {
             let (nodes, edges) = ctx
                 .open_store()
                 .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
@@ -445,7 +478,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
             }
             envelope("HANDSHAKE_RESPONSE", req_id, body)
         }
-        "PING_REQUEST" | "PING" => {
+        Some(WsCommandKind::Ping) => {
             let client_ts = payload
                 .get("timestamp")
                 .and_then(Value::as_u64)
@@ -463,7 +496,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 }),
             )
         }
-        "GET_VIEW_REQUEST" | "GET_VIEW" => {
+        Some(WsCommandKind::GetView) => {
             let view = payload
                 .get("view")
                 .and_then(Value::as_str)
@@ -508,7 +541,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "GET_BOUNDED_CONTEXTS_REQUEST" | "GET_BOUNDED_CONTEXTS" => {
+        Some(WsCommandKind::GetBoundedContexts) => {
             match crate::ontology_api::build_bounded_contexts_dto(ctx) {
                 Ok(dto) => envelope("GET_BOUNDED_CONTEXTS_RESPONSE", req_id, dto),
                 Err(e) => envelope(
@@ -518,10 +551,10 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "GET_GATES_REQUEST" | "GET_GATES" => {
+        Some(WsCommandKind::GetGates) => {
             envelope("GET_GATES_RESPONSE", req_id, list_gates_json(ctx))
         }
-        "TEST_GATE_REQUEST" | "TEST_GATE" => match handle_test_gate_json(ctx, &payload) {
+        Some(WsCommandKind::TestGate) => match handle_test_gate_json(ctx, &payload) {
             Ok(res) => envelope("TEST_GATE_RESPONSE", req_id, res),
             Err(e) => envelope(
                 "ERROR_RESPONSE",
@@ -529,12 +562,12 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 json!({ "code": "GATE_TEST_ERROR", "message": e }),
             ),
         },
-        "GET_ONTOLOGY_LAYERS" | "GET_ONTOLOGY_LAYERS_REQUEST" => envelope(
+        Some(WsCommandKind::GetOntologyLayers) => envelope(
             "GET_ONTOLOGY_LAYERS_RESPONSE",
             req_id,
             build_ontology_layers_json(ctx),
         ),
-        "GET_ARCHITECTURE_REQUEST" | "GET_ARCHITECTURE" => {
+        Some(WsCommandKind::GetArchitecture) => {
             let incl = payload
                 .get("includeLibraries")
                 .and_then(Value::as_bool)
@@ -552,7 +585,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "GET_DEPENDENCIES_REQUEST" | "GET_DEPENDENCIES" => {
+        Some(WsCommandKind::GetDependencies) => {
             let proj = payload.get("projectName").and_then(Value::as_str);
             match crate::views_project::build_service_flow_dto(ctx, proj) {
                 Ok(graph) => envelope(
@@ -567,7 +600,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "GET_CALL_CHAIN_REQUEST" | "GET_CALL_CHAIN" => {
+        Some(WsCommandKind::GetCallChain) => {
             let from = payload
                 .get("fromSymbol")
                 .and_then(Value::as_str)
@@ -597,10 +630,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "GET_IMPACT_REQUEST"
-        | "GET_IMPACT"
-        | "GET_SYMBOL_NEIGHBORHOOD_REQUEST"
-        | "GET_SYMBOL_NEIGHBORHOOD" => {
+        Some(WsCommandKind::GetImpact | WsCommandKind::GetSymbolNeighborhood) => {
             let sym = payload
                 .get("symbolName")
                 .and_then(Value::as_str)
@@ -626,7 +656,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "EVALUATE_GATES_REQUEST" | "EVALUATE_GATES" => {
+        Some(WsCommandKind::EvaluateGates) => {
             let gate_id = payload.get("gateId").and_then(Value::as_str);
             let include_tol = payload
                 .get("includeTolerated")
@@ -641,7 +671,7 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 ),
             }
         }
-        "EXECUTE_CYPHER_REQUEST" | "EXECUTE_CYPHER" => {
+        Some(WsCommandKind::ExecuteCypher) => {
             let query = payload
                 .get("query")
                 .and_then(Value::as_str)

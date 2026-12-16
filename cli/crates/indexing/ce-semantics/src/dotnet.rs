@@ -35,6 +35,7 @@ impl PlatformSemantics for DotnetSemantics {
         registry.register(FSharpSemantics);
         registry.register(VbNetSemantics);
         registry.register(BicepSemantics);
+        registry.register(T4Semantics);
     }
 }
 
@@ -60,6 +61,10 @@ impl LanguageSemantics for CSharpSemantics {
 
     fn emit_enum_as_type(&self) -> bool {
         false
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn classify_call_literal_role(
@@ -98,6 +103,10 @@ impl LanguageSemantics for RazorSemantics {
         Some(libraries::csharp_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -119,6 +128,10 @@ impl LanguageSemantics for XamlSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &profiles::DOTNET_TIER2_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(
@@ -148,6 +161,10 @@ impl LanguageSemantics for FSharpSemantics {
         Some(libraries::csharp_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -175,6 +192,10 @@ impl LanguageSemantics for VbNetSemantics {
         Some(libraries::csharp_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -194,6 +215,10 @@ impl LanguageSemantics for BicepSemantics {
         ParserId("bicep")
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -202,5 +227,18 @@ impl LanguageSemantics for BicepSemantics {
         out: &mut UastExtractOutput<'a>,
     ) {
         hooks::apply_bicep_uast_semantics(arena, root, ctx, out);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct T4Semantics;
+
+impl LanguageSemantics for T4Semantics {
+    fn parser_id(&self) -> ParserId {
+        ParserId("t4")
+    }
+
+    fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
+        &profiles::DOTNET_TIER2_PROFILE
     }
 }

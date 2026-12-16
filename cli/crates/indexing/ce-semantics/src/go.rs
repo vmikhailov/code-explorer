@@ -44,6 +44,10 @@ impl LanguageSemantics for GoLangSemantics {
         Some(libraries::go_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,

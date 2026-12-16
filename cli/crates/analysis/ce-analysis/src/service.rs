@@ -228,7 +228,8 @@ impl<'a> AnalysisService<'a> {
         let cypher = format!(
             "MATCH (n) WHERE (n:Type OR n:Function) AND n.name STARTS WITH '{first_char}' \
              RETURN n.id, labels(n), n.name, coalesce(n.file_path, ''), \
-                    coalesce(n.start_line, 0), coalesce(n.project_name, '') LIMIT 500"
+                    coalesce(n.start_line, 0), coalesce(n.project_name, ''), \
+                    coalesce(n.is_test, false) LIMIT 500"
         );
         let Ok(res) = self.store.execute_cypher(&cypher, &BTreeMap::new()) else {
             return;
@@ -284,6 +285,7 @@ impl<'a> AnalysisService<'a> {
                         } else {
                             Some(project.to_owned())
                         },
+                        is_test: val_bool(&row[6]),
                         score,
                     },
                 );

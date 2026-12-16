@@ -84,29 +84,37 @@ pub fn build_project_dependencies_dto(
             .or_else(|| props.get("role"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let prop_is_lib = props
-            .get("is_library")
-            .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
-            .unwrap_or(false);
-        let prop_is_test = props
-            .get("is_test")
-            .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
-            .unwrap_or(false);
+        let prop_bool = |key: &str| {
+            props
+                .get(key)
+                .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true" || s == "True")))
+                .unwrap_or(false)
+        };
+        let prop_is_lib = prop_bool("is_library");
+        let prop_is_test = prop_bool("is_test");
 
-        let node_kind = if prop_is_test || raw_entity_kind.eq_ignore_ascii_case("Test") || raw_entity_kind.eq_ignore_ascii_case("TestSuite") {
+        let parsed_entity_kind = NodeKind::from_label(raw_entity_kind);
+        let node_kind = if prop_is_test
+            || matches!(parsed_entity_kind, Some(NodeKind::TestSuite | NodeKind::Test))
+        {
             "TestSuite"
-        } else if raw_entity_kind.eq_ignore_ascii_case("Service") {
-            "Service"
-        } else if raw_entity_kind.eq_ignore_ascii_case("App") || raw_entity_kind.eq_ignore_ascii_case("FrontendApp") {
-            "App"
-        } else if raw_entity_kind.eq_ignore_ascii_case("Worker") {
-            "Worker"
-        } else if raw_entity_kind.eq_ignore_ascii_case("CliTool") || raw_entity_kind.eq_ignore_ascii_case("ScriptProject") {
-            "CliTool"
-        } else if prop_is_lib || raw_entity_kind.eq_ignore_ascii_case("Library") || raw_entity_kind.eq_ignore_ascii_case("SharedLibrary") {
+        } else if prop_is_lib
+            || matches!(
+                parsed_entity_kind,
+                Some(NodeKind::Library | NodeKind::SharedLibrary)
+            )
+        {
             "Library"
+        } else if raw_entity_kind.eq_ignore_ascii_case("ScriptProject") {
+            "CliTool"
         } else {
-            "Project"
+            match parsed_entity_kind {
+                Some(NodeKind::Service) => "Service",
+                Some(NodeKind::App) => "App",
+                Some(NodeKind::Worker) => "Worker",
+                Some(NodeKind::CliTool) => "CliTool",
+                _ => "Project",
+            }
         };
 
         let is_lib = prop_is_lib || node_kind == "Library";
@@ -240,7 +248,8 @@ pub fn build_project_dependencies_dto(
             || n.props
                 .get("entity_kind")
                 .and_then(Value::as_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("Test"))
+                .and_then(NodeKind::from_label)
+                .is_some_and(|k| matches!(k, NodeKind::Test | NodeKind::TestSuite))
     };
 
     let mut fan_in: HashMap<String, usize> = HashMap::new();
@@ -863,7 +872,8 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
     let scope_trim = scope.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
 
     let proj_sql = format!(
-        "SELECT nid, id, kind, coalesce(name, id), coalesce(path, file_path, '') \
+        "SELECT nid, id, kind, coalesce(name, id), coalesce(path, file_path, ''), \
+                json_extract(properties, '$.is_test') \
          FROM nodes WHERE kind IN ({}) ORDER BY CASE WHEN kind = {} THEN 1 ELSE 0 END, lower(coalesce(name, id));",
         node_kinds_in_sql(&[
             NodeKind::Service,
@@ -872,6 +882,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
             NodeKind::CliTool,
             NodeKind::Project,
             NodeKind::Library,
+            NodeKind::TestSuite,
         ]),
         NodeKind::Project.id()
     );
@@ -879,6 +890,20 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         .execute_sql(&proj_sql, &empty)
         .map_err(|e| e.to_string())?
         .rows;
+
+    let is_test_proj_row = |r: &&Vec<Value>| {
+        let kid = r.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let kind_is_test = matches!(
+            NodeKind::from_id(kid),
+            Some(NodeKind::TestSuite | NodeKind::Test)
+        );
+        let prop_is_test = r.get(5).is_some_and(|v| {
+            v.as_bool() == Some(true)
+                || v.as_i64() == Some(1)
+                || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true"))
+        });
+        kind_is_test || prop_is_test
+    };
 
     let selected_proj = if !scope_trim.is_empty() {
         let sl = scope_trim.to_ascii_lowercase();
@@ -891,18 +916,6 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         let has_non_empty_path = |r: &&Vec<Value>| {
             !r.get(4).and_then(Value::as_str).unwrap_or("").trim().is_empty()
         };
-        let is_test_row = |r: &&Vec<Value>| {
-            let nm = r.get(3).and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
-            nm.ends_with(".tests")
-                || nm.ends_with(".test")
-                || nm.ends_with("-tests")
-                || nm.ends_with("-test")
-                || fp.contains("/tests/")
-                || fp.contains("/test/")
-                || fp.starts_with("tests/")
-                || fp.starts_with("test/")
-        };
         proj_rows
             .iter()
             .find(|r| row_matches_exact(r) && has_non_empty_path(r))
@@ -910,7 +923,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
             .or_else(|| {
                 proj_rows.iter().find(|r| {
                     let fp = r.get(4).and_then(Value::as_str).unwrap_or("").replace('\\', "/").to_ascii_lowercase();
-                    !is_test_row(r) && fp.split('/').any(|seg| seg == sl)
+                    !is_test_proj_row(r) && fp.split('/').any(|seg| seg == sl)
                 })
             })
             .or_else(|| {
@@ -953,16 +966,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         } else {
             trimmed.to_owned()
         };
-        let sel_low = sel_name.to_ascii_lowercase();
-        let pref_chk = dir_prefix.to_ascii_lowercase();
-        selected_is_test = sel_low.ends_with(".tests")
-            || sel_low.ends_with(".test")
-            || sel_low.ends_with("-tests")
-            || sel_low.ends_with("-test")
-            || pref_chk.contains("/tests/")
-            || pref_chk.contains("/test/")
-            || pref_chk.starts_with("tests/")
-            || pref_chk.starts_with("test/");
+        selected_is_test = is_test_proj_row(&pr);
     }
 
     const MAX_COMPONENT_NODES: usize = 2000;
@@ -976,6 +980,14 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         NodeKind::Topic,
         NodeKind::ExternalService,
     ]);
+    let declared_in_kind = RelationshipKind::DeclaredIn.id();
+    let file_is_test_sql = format!(
+        "EXISTS(SELECT 1 FROM edges de JOIN nodes df ON df.nid = de.to_id \
+         WHERE de.from_id = n.nid AND de.kind = {declared_in_kind} \
+         AND (df.kind IN ({}) OR lower(coalesce(json_extract(df.properties, '$.is_test'), '')) IN ('1', 'true') \
+              OR lower(coalesce(json_extract(df.properties, '$.artifact_role'), '')) = 'test'))",
+        node_kinds_in_sql(&[NodeKind::TestSuite, NodeKind::Test]),
+    );
     let pref_low = dir_prefix.to_ascii_lowercase();
     let all_comp_rows = if !pref_low.is_empty() {
         let pref_bs = pref_low.replace('/', "\\");
@@ -989,7 +1001,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         store
             .execute_sql(
                 &format!(
-                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties) \
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties), {file_is_test_sql} \
                      FROM nodes n WHERE n.kind IN ({comp_kinds}) \
                        AND (lower({n_fp_nn}) LIKE @pref \
                             OR lower({n_fp_nn}) LIKE @pref_bs \
@@ -1011,7 +1023,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         store
             .execute_sql(
                 &format!(
-                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties) \
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), {n_fp_nn}, json(n.properties), {file_is_test_sql} \
                      FROM nodes n WHERE n.kind IN ({comp_kinds}) \
                        AND (lower(n.id) = @sl OR lower(coalesce(n.name, '')) = @sl \
                             OR lower({n_fp_nn}) LIKE @sl_like) \
@@ -1026,7 +1038,7 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         store
             .execute_sql(
                 &format!(
-                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), coalesce({n_fp}, n.path, ''), json(n.properties) \
+                    "SELECT n.nid, n.id, n.kind, coalesce(n.name, n.id), coalesce({n_fp}, n.path, ''), json(n.properties), {file_is_test_sql} \
                      FROM nodes n WHERE n.kind IN ({comp_kinds}) \
                      ORDER BY lower(coalesce(n.name, n.id)) LIMIT 1000;"
                 ),
@@ -1052,18 +1064,19 @@ pub fn build_component_view_dto(ctx: &ServerContext, scope: Option<&str>) -> Res
         let prop_is_test = props
             .get("is_test")
             .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true"))))
-            .unwrap_or(false);
-        let is_test_comp = !selected_is_test
-            && (prop_is_test
-                || fp_low.starts_with("tests/")
-                || fp_low.starts_with("test/")
-                || fp_low.contains("/tests/")
-                || fp_low.contains("/test/")
-                || fp_low.contains("/__tests__/")
-                || fp_low.ends_with(".tests.cs")
-                || fp_low.ends_with(".test.ts")
-                || fp_low.ends_with(".spec.ts")
-                || fp_low.ends_with("_test.go"));
+            .unwrap_or(false)
+            || props
+                .get("artifact_role")
+                .and_then(Value::as_str)
+                .is_some_and(|role| {
+                    serde_json::from_value::<ce_ontology::ArtifactRole>(Value::String(
+                        role.to_ascii_lowercase(),
+                    ))
+                    .ok()
+                        == Some(ce_ontology::ArtifactRole::Test)
+                })
+            || r.get(6).and_then(Value::as_i64).unwrap_or(0) != 0;
+        let is_test_comp = !selected_is_test && prop_is_test;
         let in_scope = if is_test_comp {
             false
         } else if !pref_low.is_empty() {

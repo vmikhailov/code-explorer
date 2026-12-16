@@ -38,6 +38,11 @@ impl FileParser for AnsibleParser {
         ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let li = LineIndex::new(ctx.source);
         let mut arena = UastArena::with_capacity(64);

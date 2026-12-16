@@ -45,6 +45,10 @@ impl LanguageSemantics for RustLangSemantics {
         Some(libraries::rust_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,

@@ -96,5 +96,7 @@ pub struct SymbolMatch {
     pub start_line: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    #[serde(default)]
+    pub is_test: bool,
     pub score: f32,
 }

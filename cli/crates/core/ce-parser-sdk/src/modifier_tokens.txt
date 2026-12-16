@@ -1,0 +1,22 @@
+# Tree-sitter declaration modifier keywords -> ce_uast::SyntaxModifiers bit shift index
+# Format: keyword=bit_index[:named]
+public=0
+pub=0
+private=1
+protected=2
+internal=3
+static=4
+abstract=5:named
+virtual=6:named
+override=7:named
+sealed=8:named
+final=8:named
+readonly=9
+const=10
+async=11
+unsafe=12:named
+extern=13:named
+partial=14:named
+mut=15
+export=16
+default=17

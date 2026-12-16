@@ -69,52 +69,8 @@ impl GraphPass for LateBindingPass {
             }
         }
 
-        // Precompute project-level SPA/generated-client/frontend flags once in O(V)
-        // instead of scanning all File/Type/Endpoint nodes per ExternalService (O(E * V)).
-        let mut projs_with_fe_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
-        for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
-            if ctx.graph.out_edges(pidx).any(|e| {
-                e.kind == RelationshipKind::DependsOn
-                    && ctx.graph.node(e.to).kind() == NodeKind::Package
-                    && ce_semantics::typed_bridge::is_frontend_app_package(&ctx.graph.node(e.to).name)
-            }) {
-                projs_with_fe_pkg.insert(pidx);
-            }
-        }
-        let mut projs_with_gen_api_client: FxHashSet<NodeIdx> = FxHashSet::default();
-        for fidx in ctx.graph.nodes_of_kind(NodeKind::File) {
-            if let Some(pidx) = ctx.graph.owner_project(fidx)
-                && !projs_with_gen_api_client.contains(&pidx)
-                && ctx
-                    .graph
-                    .node(fidx)
-                    .path
-                    .as_deref()
-                    .is_some_and(ce_semantics::typed_bridge::is_generated_api_client_path)
-            {
-                projs_with_gen_api_client.insert(pidx);
-            }
-        }
-        let mut projs_with_component_type: FxHashSet<NodeIdx> = FxHashSet::default();
-        if !projs_with_fe_pkg.is_empty() {
-            for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
-                if let Some(pidx) = ctx.graph.owner_project(tidx)
-                    && projs_with_fe_pkg.contains(&pidx)
-                    && !projs_with_component_type.contains(&pidx)
-                    && matches!(
-                        ctx.graph.data(tidx),
-                        NodeData::Type(tp)
-                            if tp.kind == ce_ontology::TypeKind::Component
-                                || tp
-                                    .attributes
-                                    .iter()
-                                    .any(|a| a.to_ascii_lowercase().contains("component"))
-                    )
-                {
-                    projs_with_component_type.insert(pidx);
-                }
-            }
-        }
+        let (projs_with_fe_pkg, projs_with_gen_api_client, projs_with_component_type) =
+            collect_frontend_project_flags(ctx);
 
         let projects: Vec<ProjectMeta> = ctx
             .graph
@@ -557,193 +513,39 @@ impl GraphPass for LateBindingPass {
                 continue;
             }
 
-            // Bind internal workspace service references & runtime HTTP/workers.dev hostnames
-            // to the matching internal `Project` via `SERVICE_CALL` (never `DependsOn`).
             let matched_target_proj = explicit_proj.or_else(|| {
                 let candidate_host = url_host.as_deref().unwrap_or(&raw_name);
                 match_host_cached(candidate_host)
             });
-            if let Some(target_proj) = matched_target_proj {
-                for &caller in &callers {
-                    if let Some(caller_proj) = ctx.graph.owner_project(caller)
-                        && caller_proj != target_proj
-                        && ctx
-                            .graph
-                            .add_edge(
-                                caller_proj,
-                                target_proj,
-                                RelationshipKind::ServiceCall,
-                                EdgeData::None,
-                            )
-                            .is_some()
-                    {
-                        stats.edges_added += 1;
-                    }
-                }
-                let is_non_url_binding =
-                    !raw_target.contains("://") && !is_rpc_protocol(es_protocol);
-                if (is_non_url_binding || target_kind == TargetRefKind::TemplateExpr)
-                    && ctx.graph.tombstone_node(ext_idx)
-                {
-                    stats.nodes_pruned += 1;
-                    continue;
-                }
-            }
-
-            // Prune `TemplateExpr` nodes once late-binding has run:
-            // - Always tombstone if already bound to an internal endpoint (avoid duplicate external noise).
-            // - Tombstone unresolved non-host templates unless it belongs to a pure client SPA health/probe.
-            if target_kind == TargetRefKind::TemplateExpr {
-                if bound_any_ep && extract_host_from_url(&raw_target).is_none() {
-                    if ctx.graph.tombstone_node(ext_idx) {
-                        stats.nodes_pruned += 1;
-                    }
-                    continue;
-                }
-                if extract_host_from_url(&raw_target).is_none() {
-                    let spa_proj = ctx.graph.owner_project(ext_idx).or_else(|| {
-                        callers.iter().find_map(|&c| ctx.graph.owner_project(c))
-                    });
-                    let keep_spa_template = !bound_any_ep
-                        && raw_target.contains('/')
-                        && (raw_name.eq_ignore_ascii_case("unknown-service")
-                            || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
-                        && spa_proj.is_some_and(|p| {
-                            projs_with_fe_pkg.contains(&p) && !projs_with_eps.contains(&p)
-                        });
-                    if !keep_spa_template && ctx.graph.tombstone_node(ext_idx) {
-                        stats.nodes_pruned += 1;
-                        continue;
-                    }
-                }
-            }
-
-            // Normalize display name to hostname and deduplicate identical external hosts.
-            let norm_host = svc_name
-                .as_deref()
-                .filter(|s| !s.is_empty() && !s.contains("://"))
-                .map(|s| s.to_owned())
-                .or_else(|| extract_host_from_url(&raw_target))
-                .or_else(|| extract_host_from_url(&raw_name))
-                .map(normalize_loopback_host);
-            if let Some(host) = norm_host {
-                let host_key = host
-                    .split(':')
-                    .next()
-                    .unwrap_or(&host)
-                    .to_ascii_lowercase();
-                if is_loopback_host(&host_key)
-                    && !bound_any_ep
-                    && target_path
-                        .as_deref()
-                        .is_none_or(is_generic_probe_route)
-                    && ctx.graph.tombstone_node(ext_idx)
-                {
-                    stats.nodes_pruned += 1;
-                    continue;
-                }
-                if ctx.graph.node(ext_idx).name != host {
-                    ctx.graph.node_mut(ext_idx).name = host.clone();
-                }
-                let target_dedup = if is_rpc {
-                    raw_target.trim().to_ascii_lowercase()
-                } else {
-                    target_path.as_deref().unwrap_or("").to_ascii_lowercase()
-                };
-                let dedup_key = format!("{host_key}|{target_dedup}");
-                if let Some(&canonical) = canonical_ext_by_host.get(&dedup_key) {
-                    if canonical != ext_idx && ctx.graph.merge_and_tombstone(ext_idx, canonical) {
-                        stats.nodes_pruned += 1;
-                    }
-                } else {
-                    canonical_ext_by_host.insert(dedup_key, ext_idx);
-                }
-            } else {
-                let raw_dedup_key = raw_ext_dedup_key(&raw_name, &raw_target);
-                if let Some(&canonical) = canonical_ext_by_host.get(&raw_dedup_key) {
-                    if canonical != ext_idx && ctx.graph.merge_and_tombstone(ext_idx, canonical) {
-                        stats.nodes_pruned += 1;
-                    }
-                } else {
-                    canonical_ext_by_host.insert(raw_dedup_key, ext_idx);
-                }
+            if finalize_or_prune_external_service(
+                ctx,
+                ext_idx,
+                &raw_target,
+                &raw_name,
+                svc_name.as_deref(),
+                es_protocol,
+                target_kind,
+                bound_any_ep,
+                is_rpc,
+                target_path.as_deref(),
+                matched_target_proj,
+                &callers,
+                &projs_with_fe_pkg,
+                &projs_with_eps,
+                &mut canonical_ext_by_host,
+                &mut stats,
+            ) {
+                continue;
             }
         }
 
-        // Also late-bind newly folded/propagated HTTP client call slices that lacked a literal in L4.
-        let mut slice_ep_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
-        let mut slice_route_cache: FxHashMap<String, Vec<usize>> = FxHashMap::default();
-        if !endpoints.is_empty() {
-            for cs in &ctx.scratch.call_slices {
-                let Some(ref val) = cs.resolved_value else {
-                    continue;
-                };
-                if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
-                    continue;
-                }
-                if !looks_like_http_call(&cs.callee_name) {
-                    continue;
-                }
-                let (url_host, route_opt, leading_seg, stripped_route) =
-                    extract_target_host_and_route(val, TargetRefKind::TemplateExpr);
-                let Some(route_path) = route_opt else {
-                    continue;
-                };
-                let leading_proj = leading_seg
-                    .as_deref()
-                    .and_then(&mut match_host_cached);
-                let explicit_proj = url_host
-                    .as_deref()
-                    .and_then(&mut match_host_cached)
-                    .or(leading_proj);
-                let cand_route = if let Some(ref sub) = stripped_route
-                    && (leading_proj.is_some()
-                        || leading_seg
-                            .as_deref()
-                            .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
-                {
-                    sub.as_str()
-                } else {
-                    route_path.as_str()
-                };
-                if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
-                    continue;
-                }
-                let slice_verb = infer_slice_http_verb(&cs.callee_name);
-                let matched_idx = slice_route_cache
-                    .entry(cand_route.to_owned())
-                    .or_insert_with(|| rest_trie.match_exact_any_verb(cand_route));
-                let cands: Vec<&EndpointCand> = matched_idx
-                    .iter()
-                    .map(|&i| &endpoints[i])
-                    .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
-                    .filter(|ep| {
-                        slice_verb.is_none_or(|v| {
-                            v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
-                        })
-                    })
-                    .collect();
-                let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
-                let distinct_verbs: FxHashSet<EndpointVerb> =
-                    cands.iter().map(|e| e.verb).collect();
-                if cands.len() == 1
-                    || (explicit_proj.is_some()
-                        && distinct.len() == 1
-                        && (slice_verb.is_some() || distinct_verbs.len() == 1))
-                {
-                    slice_ep_edges.push((cs.caller, cands[0].idx));
-                }
-            }
-        }
-        for (caller, ep_idx) in slice_ep_edges {
-            if ctx
-                .graph
-                .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
-                .is_some()
-            {
-                stats.edges_added += 1;
-            }
-        }
+        bind_resolved_call_slices(
+            ctx,
+            &endpoints,
+            &rest_trie,
+            &mut match_host_cached,
+            &mut stats,
+        );
 
         // Bind declarative `ContractDeclaration` nodes (.proto, OpenAPI, GraphQL) to server
         // `Endpoint` implementations (`IMPLEMENTS_CONTRACT`) and client `ExternalService` callers
@@ -751,6 +553,274 @@ impl GraphPass for LateBindingPass {
         bind_contract_declarations(ctx, &endpoints, &mut stats);
 
         stats
+    }
+}
+
+fn collect_frontend_project_flags(
+    ctx: &PassContext<'_>,
+) -> (FxHashSet<NodeIdx>, FxHashSet<NodeIdx>, FxHashSet<NodeIdx>) {
+    let mut projs_with_fe_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
+    for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+        if ctx.graph.out_edges(pidx).any(|e| {
+            e.kind == RelationshipKind::DependsOn
+                && ctx.graph.node(e.to).kind() == NodeKind::Package
+                && ce_semantics::typed_bridge::is_frontend_app_package(&ctx.graph.node(e.to).name)
+        }) {
+            projs_with_fe_pkg.insert(pidx);
+        }
+    }
+    let mut projs_with_gen_api_client: FxHashSet<NodeIdx> = FxHashSet::default();
+    for fidx in ctx.graph.nodes_of_kind(NodeKind::File) {
+        if let Some(pidx) = ctx.graph.owner_project(fidx)
+            && !projs_with_gen_api_client.contains(&pidx)
+            && ctx
+                .graph
+                .node(fidx)
+                .path
+                .as_deref()
+                .is_some_and(ce_semantics::typed_bridge::is_generated_api_client_path)
+        {
+            projs_with_gen_api_client.insert(pidx);
+        }
+    }
+    let mut projs_with_component_type: FxHashSet<NodeIdx> = FxHashSet::default();
+    if !projs_with_fe_pkg.is_empty() {
+        for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+            if let Some(pidx) = ctx.graph.owner_project(tidx)
+                && projs_with_fe_pkg.contains(&pidx)
+                && !projs_with_component_type.contains(&pidx)
+                && matches!(
+                    ctx.graph.data(tidx),
+                    NodeData::Type(tp)
+                        if tp.kind == ce_ontology::TypeKind::Component
+                            || tp
+                                .attributes
+                                .iter()
+                                .any(|a| a.to_ascii_lowercase().contains("component"))
+                )
+            {
+                projs_with_component_type.insert(pidx);
+            }
+        }
+    }
+    (
+        projs_with_fe_pkg,
+        projs_with_gen_api_client,
+        projs_with_component_type,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_or_prune_external_service(
+    ctx: &mut PassContext<'_>,
+    ext_idx: NodeIdx,
+    raw_target: &str,
+    raw_name: &str,
+    svc_name: Option<&str>,
+    es_protocol: EndpointProtocol,
+    target_kind: TargetRefKind,
+    bound_any_ep: bool,
+    is_rpc: bool,
+    target_path: Option<&str>,
+    matched_target_proj: Option<NodeIdx>,
+    callers: &[NodeIdx],
+    projs_with_fe_pkg: &FxHashSet<NodeIdx>,
+    projs_with_eps: &FxHashSet<NodeIdx>,
+    canonical_ext_by_host: &mut FxHashMap<String, NodeIdx>,
+    stats: &mut PassStats,
+) -> bool {
+    if let Some(target_proj) = matched_target_proj {
+        for &caller in callers {
+            if let Some(caller_proj) = ctx.graph.owner_project(caller)
+                && caller_proj != target_proj
+                && ctx
+                    .graph
+                    .add_edge(
+                        caller_proj,
+                        target_proj,
+                        RelationshipKind::ServiceCall,
+                        EdgeData::None,
+                    )
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        let is_non_url_binding = !raw_target.contains("://") && !is_rpc_protocol(es_protocol);
+        if (is_non_url_binding || target_kind == TargetRefKind::TemplateExpr)
+            && ctx.graph.tombstone_node(ext_idx)
+        {
+            stats.nodes_pruned += 1;
+            return true;
+        }
+    }
+
+    let mut kept_spa_template = false;
+    if target_kind == TargetRefKind::TemplateExpr {
+        if bound_any_ep && extract_host_from_url(raw_target).is_none() {
+            if ctx.graph.tombstone_node(ext_idx) {
+                stats.nodes_pruned += 1;
+            }
+            return true;
+        }
+        if extract_host_from_url(raw_target).is_none() {
+            let spa_proj = ctx
+                .graph
+                .owner_project(ext_idx)
+                .or_else(|| callers.iter().find_map(|&c| ctx.graph.owner_project(c)));
+            let keep_spa_template = !bound_any_ep
+                && raw_target.contains('/')
+                && (raw_name.eq_ignore_ascii_case("unknown-service")
+                    || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
+                && spa_proj.is_some_and(|p| {
+                    projs_with_fe_pkg.contains(&p) && !projs_with_eps.contains(&p)
+                });
+            if !keep_spa_template && ctx.graph.tombstone_node(ext_idx) {
+                stats.nodes_pruned += 1;
+                return true;
+            }
+            kept_spa_template = keep_spa_template;
+        }
+    }
+
+    if !kept_spa_template
+        && !crate::semantics::is_valid_external_service_target(raw_target, svc_name, es_protocol)
+        && !crate::semantics::is_valid_external_service_target(raw_name, svc_name, es_protocol)
+        && ctx.graph.tombstone_node(ext_idx)
+    {
+        stats.nodes_pruned += 1;
+        return true;
+    }
+
+    let norm_host = svc_name
+        .filter(|s| !s.is_empty() && !s.contains("://"))
+        .map(str::to_owned)
+        .or_else(|| extract_host_from_url(raw_target))
+        .or_else(|| extract_host_from_url(raw_name))
+        .map(normalize_loopback_host);
+    if let Some(host) = norm_host {
+        let host_key = host
+            .split(':')
+            .next()
+            .unwrap_or(&host)
+            .to_ascii_lowercase();
+        if (is_disallowed_loopback_host(&host_key)
+            || (!is_rpc
+                && is_loopback_host(&host_key)
+                && !bound_any_ep
+                && target_path.is_none_or(is_generic_probe_route)))
+            && ctx.graph.tombstone_node(ext_idx)
+        {
+            stats.nodes_pruned += 1;
+            return true;
+        }
+        if ctx.graph.node(ext_idx).name != host {
+            ctx.graph.node_mut(ext_idx).name = host.clone();
+        }
+        let target_dedup = if is_rpc {
+            raw_target.trim().to_ascii_lowercase()
+        } else {
+            target_path.unwrap_or("").to_ascii_lowercase()
+        };
+        let dedup_key = format!("{host_key}|{target_dedup}");
+        if let Some(&canonical) = canonical_ext_by_host.get(&dedup_key) {
+            if canonical != ext_idx && ctx.graph.merge_and_tombstone(ext_idx, canonical) {
+                stats.nodes_pruned += 1;
+            }
+        } else {
+            canonical_ext_by_host.insert(dedup_key, ext_idx);
+        }
+    } else {
+        let raw_dedup_key = raw_ext_dedup_key(raw_name, raw_target);
+        if let Some(&canonical) = canonical_ext_by_host.get(&raw_dedup_key) {
+            if canonical != ext_idx && ctx.graph.merge_and_tombstone(ext_idx, canonical) {
+                stats.nodes_pruned += 1;
+            }
+        } else {
+            canonical_ext_by_host.insert(raw_dedup_key, ext_idx);
+        }
+    }
+    false
+}
+
+fn bind_resolved_call_slices<F>(
+    ctx: &mut PassContext<'_>,
+    endpoints: &[EndpointCand],
+    rest_trie: &RestRouteTrie,
+    mut match_host_cached: F,
+    stats: &mut PassStats,
+) where
+    F: FnMut(&str) -> Option<NodeIdx>,
+{
+    let mut slice_ep_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    let mut slice_route_cache: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+    if !endpoints.is_empty() {
+        for cs in &ctx.scratch.call_slices {
+            let Some(ref val) = cs.resolved_value else {
+                continue;
+            };
+            if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) {
+                continue;
+            }
+            if !looks_like_http_call(&cs.callee_name) {
+                continue;
+            }
+            let (url_host, route_opt, leading_seg, stripped_route) =
+                extract_target_host_and_route(val, TargetRefKind::TemplateExpr);
+            let Some(route_path) = route_opt else {
+                continue;
+            };
+            let leading_proj = leading_seg.as_deref().and_then(&mut match_host_cached);
+            let explicit_proj = url_host
+                .as_deref()
+                .and_then(&mut match_host_cached)
+                .or(leading_proj);
+            let cand_route = if let Some(ref sub) = stripped_route
+                && (leading_proj.is_some()
+                    || leading_seg
+                        .as_deref()
+                        .is_some_and(ce_semantics::typed_bridge::has_explicit_service_affix))
+            {
+                sub.as_str()
+            } else {
+                route_path.as_str()
+            };
+            if explicit_proj.is_none() && is_generic_probe_route(cand_route) {
+                continue;
+            }
+            let slice_verb = infer_slice_http_verb(&cs.callee_name);
+            let matched_idx = slice_route_cache
+                .entry(cand_route.to_owned())
+                .or_insert_with(|| rest_trie.match_exact_any_verb(cand_route));
+            let cands: Vec<&EndpointCand> = matched_idx
+                .iter()
+                .map(|&i| &endpoints[i])
+                .filter(|ep| explicit_proj.is_none_or(|tp| ep.proj == Some(tp)))
+                .filter(|ep| {
+                    slice_verb.is_none_or(|v| {
+                        v == ep.verb || matches!(ep.verb, EndpointVerb::All | EndpointVerb::Any)
+                    })
+                })
+                .collect();
+            let distinct: FxHashSet<Option<NodeIdx>> = cands.iter().map(|e| e.proj).collect();
+            let distinct_verbs: FxHashSet<EndpointVerb> = cands.iter().map(|e| e.verb).collect();
+            if cands.len() == 1
+                || (explicit_proj.is_some()
+                    && distinct.len() == 1
+                    && (slice_verb.is_some() || distinct_verbs.len() == 1))
+            {
+                slice_ep_edges.push((cs.caller, cands[0].idx));
+            }
+        }
+    }
+    for (caller, ep_idx) in slice_ep_edges {
+        if ctx
+            .graph
+            .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
     }
 }
 
@@ -1031,24 +1101,7 @@ fn infer_slice_http_verb(callee: &str) -> Option<EndpointVerb> {
     {
         return Some(v);
     }
-    const PREFIXES: &[(&str, EndpointVerb)] = &[
-        ("delete", EndpointVerb::Delete),
-        ("options", EndpointVerb::Options),
-        ("patch", EndpointVerb::Patch),
-        ("post", EndpointVerb::Post),
-        ("head", EndpointVerb::Head),
-        ("get", EndpointVerb::Get),
-        ("put", EndpointVerb::Put),
-    ];
-    for &(pref, verb) in PREFIXES {
-        if lower.starts_with(pref) && callee.len() > pref.len() {
-            let next = callee.as_bytes()[pref.len()];
-            if next.is_ascii_uppercase() || next == b'_' {
-                return Some(verb);
-            }
-        }
-    }
-    None
+    EndpointVerb::from_method_prefix(callee)
 }
 
 fn bind_contract_declarations(
@@ -1385,13 +1438,8 @@ fn raw_ext_dedup_key(raw_name: &str, raw_target: &str) -> String {
 }
 
 fn looks_like_http_call(callee_name: &str) -> bool {
-    let low_m = callee_name.to_ascii_lowercase();
-    low_m.starts_with("get")
-        || low_m.starts_with("post")
-        || low_m.starts_with("put")
-        || low_m.starts_with("delete")
-        || low_m.starts_with("patch")
-        || low_m == "fetch"
+    EndpointVerb::from_method_prefix(callee_name).is_some()
+        || callee_name.eq_ignore_ascii_case("fetch")
 }
 
 fn is_rpc_protocol(proto: EndpointProtocol) -> bool {
@@ -1406,8 +1454,14 @@ fn is_rpc_scheme(raw_target: &str) -> bool {
     t.starts_with("grpc://") || t.starts_with("dubbo://") || t.starts_with("tri://")
 }
 
+#[inline]
+fn is_disallowed_loopback_host(host: &str) -> bool {
+    ce_semantics::lexicon::is_disallowed_loopback_host(host)
+}
+
+#[inline]
 fn is_loopback_host(host: &str) -> bool {
-    matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
+    ce_semantics::lexicon::is_loopback_host(host)
 }
 
 fn is_placeholder_service_ext(raw_target: &str, raw_name: &str) -> bool {
@@ -1418,14 +1472,12 @@ fn is_placeholder_service_ext(raw_target: &str, raw_name: &str) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     matches!(host.as_str(), "app" | "api" | "svc" | "service")
+        || ce_semantics::lexicon::is_external_service_noise(&host)
 }
 
+#[inline]
 fn is_generic_probe_route(route: &str) -> bool {
-    let r = route.trim().trim_end_matches('/').to_ascii_lowercase();
-    matches!(
-        r.as_str(),
-        "/health" | "/healthz" | "/ready" | "/readyz" | "/live" | "/metrics" | "/status" | "/ping"
-    ) || r.starts_with("/realms/")
+    ce_semantics::lexicon::is_generic_probe_route(route)
 }
 
 fn is_wildcard_garbage_target(raw_target: &str, raw_name: &str) -> bool {
@@ -1434,11 +1486,9 @@ fn is_wildcard_garbage_target(raw_target: &str, raw_name: &str) -> bool {
     t.contains('*') || n.contains('*')
 }
 
+#[inline]
 fn is_generic_host_token(tok: &str) -> bool {
-    matches!(
-        tok,
-        "" | "*" | "app" | "api" | "svc" | "service" | "localhost" | "unknown-service"
-    ) || matches!(tok, "127.0.0.1" | "0.0.0.0" | "::1")
+    ce_semantics::lexicon::is_generic_host_token(tok)
 }
 
 /// Segment Trie node with static lowercase segment branches and a `{param}` wildcard branch.
@@ -2044,11 +2094,9 @@ fn score_project_for_label(
     0
 }
 
+#[inline]
 fn is_common_tld_or_env(label: &str) -> bool {
-    matches!(
-        label,
-        "com" | "org" | "net" | "io" | "dev" | "biz" | "pro" | "internal" | "local"
-    ) || matches!(label, "environment" | "www")
+    ce_semantics::lexicon::is_common_tld_or_env(label)
 }
 
 fn is_public_third_party_domain(raw_host: &str) -> bool {
@@ -2060,10 +2108,17 @@ fn is_public_third_party_domain(raw_host: &str) -> bool {
         return false;
     }
     let h = host_no_port.to_ascii_lowercase();
-    if h.starts_with("environment.") || h.starts_with("env.") || h.starts_with("config.") {
+    if h.split('.')
+        .next()
+        .is_some_and(ce_semantics::lexicon::is_config_host_prefix)
+    {
         return false;
     }
-    h.contains('.') && !h.ends_with(".internal") && !h.ends_with(".local") && !h.ends_with(".svc")
+    h.contains('.')
+        && !h
+            .rsplit('.')
+            .next()
+            .is_some_and(ce_semantics::lexicon::is_internal_host_suffix)
 }
 
 fn rpc_routes_match(

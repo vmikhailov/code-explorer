@@ -539,11 +539,7 @@ fn link_policies_to_enforcing_guards(graph: &mut crate::graph::WorkGraph, stats:
 }
 
 fn is_anonymous_policy_name(name: &str) -> bool {
-    let low = name.trim().to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "allowanonymous" | "permitall" | "public" | "anonymousallowed" | "allowany" | "anonymous"
-    )
+    ce_semantics::lexicon::is_anonymous_policy_token(name)
 }
 
 fn extract_roles_from_expr(policy_name: &str, expr: &str) -> Vec<String> {

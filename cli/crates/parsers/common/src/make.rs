@@ -56,6 +56,11 @@ impl FileParser for MakeParser {
         &["Makefile", "GNUmakefile", "makefile"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let tree = parse_tree(&MAKE_LANGUAGE, ctx.source, "make")?;
         let mut arena = UastArena::with_capacity((ctx.source.len() / 32).max(32));

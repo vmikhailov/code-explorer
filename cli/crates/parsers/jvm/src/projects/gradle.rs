@@ -183,6 +183,8 @@ fn parse_build_gradle(
     let mut proj_refs = Vec::new();
     let mut props = Vec::new();
     let mut group_val: Option<&str> = None;
+    let mut has_runtime_test_dep = false;
+    let mut has_non_test_runtime_dep = false;
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_0 = idx as u32;
@@ -288,6 +290,13 @@ fn parse_build_gradle(
         // Gradle Version Catalog reference: `implementation(libs.kotlinx.coroutines.core)` or `libs.bundles.*`
         if let Some(alias) = extract_gradle_accessor(trimmed, "libs.") {
             let full_alias = format!("libs.{alias}");
+            if sc == DependencyScope::Runtime {
+                if is_gradle_test_harness_dep(&full_alias) {
+                    has_runtime_test_dep = true;
+                } else {
+                    has_non_test_runtime_dep = true;
+                }
+            }
             let name_slice = arena.intern_str(&full_alias);
             let off = subslice_offset(source, alias);
             deps.push(arena.alloc(
@@ -308,6 +317,13 @@ fn parse_build_gradle(
             && !mod_name.contains(':')
         {
             let full = format!("org.jetbrains.kotlin:kotlin-{mod_name}");
+            if sc == DependencyScope::Runtime {
+                if is_gradle_test_harness_dep(&full) {
+                    has_runtime_test_dep = true;
+                } else {
+                    has_non_test_runtime_dep = true;
+                }
+            }
             let name_slice = arena.intern_str(&full);
             let off = subslice_offset(source, mod_name);
             deps.push(arena.alloc(
@@ -333,6 +349,13 @@ fn parse_build_gradle(
             {
                 let ver = parts.next().filter(|v| !v.is_empty());
                 let full = format!("{g}:{a}");
+                if sc == DependencyScope::Runtime {
+                    if is_gradle_test_harness_dep(&full) {
+                        has_runtime_test_dep = true;
+                    } else {
+                        has_non_test_runtime_dep = true;
+                    }
+                }
                 let name_slice = arena.intern_str(&full);
                 let ver_slice = match ver {
                     Some(v) => {
@@ -386,8 +409,12 @@ fn parse_build_gradle(
             || source.contains("ktor-server")
             || source.contains("quarkus-resteasy")
             || source.contains("micronaut-http-server"));
-    let low = proj_name.to_ascii_lowercase();
-    let is_test = low.ends_with("-test") || low.ends_with("-tests");
+    let is_test = has_gradle_test_harness_plugin(source)
+        || (!is_android_app
+            && !is_java_library
+            && !is_web
+            && has_runtime_test_dep
+            && !has_non_test_runtime_dep);
     let role_hint = if is_test {
         ProjectRoleHint::TestSuite
     } else if is_android_app {
@@ -439,6 +466,76 @@ fn parse_build_gradle(
             entries: NodeRange::EMPTY,
         },
     )
+}
+
+fn is_gradle_test_harness_dep(coord: &str) -> bool {
+    let artifact = coord
+        .rsplit_once(':')
+        .map_or(coord, |(_, a)| a)
+        .to_ascii_lowercase();
+    matches!(
+        artifact.as_str(),
+        "spring-boot-starter-test"
+            | "spring-test"
+            | "junit"
+            | "junit-jupiter"
+            | "junit-jupiter-api"
+            | "junit-jupiter-engine"
+            | "junit-jupiter-params"
+            | "junit-platform-launcher"
+            | "mockito-core"
+            | "mockito-junit-jupiter"
+            | "mockito-kotlin"
+            | "mockk"
+            | "assertj-core"
+            | "testng"
+            | "spock-core"
+            | "kotlin-test"
+            | "kotlin-test-junit"
+            | "kotlin-test-junit5"
+            | "kotest-runner-junit5"
+            | "kotest-assertions-core"
+            | "hamcrest"
+            | "hamcrest-core"
+            | "truth"
+            | "rest-assured"
+    )
+}
+
+fn has_gradle_test_harness_plugin(source: &str) -> bool {
+    let mut has_android_test = false;
+    let mut has_test_harness = false;
+    let mut has_main_plugin = false;
+    for raw_line in source.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() || line.contains("apply false") {
+            continue;
+        }
+        if line.contains("com.android.test") {
+            has_android_test = true;
+        }
+        if line.contains("jvm-test-suite")
+            || line.contains("io.gatling.gradle")
+            || line.contains("org.jetbrains.kotlinx.benchmark")
+            || line.contains("java-test-fixtures")
+        {
+            has_test_harness = true;
+        }
+        if line.contains("com.android.application")
+            || line.contains("com.android.library")
+            || line.contains("java-library")
+            || line.contains("\"application\"")
+            || line.contains("'application'")
+            || line.contains("\"java\"")
+            || line.contains("'java'")
+            || line.contains("org.jetbrains.kotlin.jvm")
+            || line.contains("kotlin(\"jvm\")")
+            || line.contains("org.springframework.boot")
+        {
+            has_main_plugin = true;
+        }
+    }
+    has_android_test || (has_test_harness && !has_main_plugin)
 }
 
 fn extract_first_quoted(s: &str) -> Option<&str> {
@@ -755,4 +852,55 @@ fn has_disabled_boot_jar(source: &str) -> bool {
         rest = after;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradle_role(path: &str, src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = GradleProjectParser
+            .parse_manifest_to_uast(&ParseContext::new(path, src))
+            .expect("gradle manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn gradle_is_test_uses_test_plugins_not_project_name_suffix() {
+        assert_eq!(
+            gradle_role("my-app-tests/build.gradle.kts", "plugins { `java-library` }"),
+            (ProjectRoleHint::Library, false)
+        );
+        assert_eq!(
+            gradle_role("app/build.gradle.kts", "plugins { id(\"com.android.test\") }"),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            gradle_role("perf/build.gradle.kts", "plugins { id(\"jvm-test-suite\") }"),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            gradle_role(
+                "core/unit-test/build.gradle.kts",
+                "dependencies {\n    implementation(\"org.springframework.boot:spring-boot-starter-test\")\n}\n"
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            gradle_role(
+                "core/service/build.gradle.kts",
+                "dependencies {\n    implementation(\"org.springframework.boot:spring-boot-starter-web\")\n    implementation(\"org.springframework.boot:spring-boot-starter-test\")\n}\n"
+            ),
+            (ProjectRoleHint::Library, false)
+        );
+    }
 }

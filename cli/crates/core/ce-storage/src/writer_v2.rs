@@ -297,6 +297,7 @@ fn write_into_connection(
         for (i, node) in nodes.iter().enumerate() {
             if let Some(cb) = on_progress
                 && total_nodes > 0
+                && i > 0
                 && (i & 0x7FF) == 0
             {
                 let frac = (i as f32 / total_nodes as f32) * 0.14;
@@ -324,6 +325,11 @@ fn write_into_connection(
                 ])?;
             }
         }
+        if let Some(cb) = on_progress
+            && total_nodes > 0
+        {
+            cb(0.14, &format!("Writing nodes to SQLite ({total_nodes}/{total_nodes})..."));
+        }
     }
     let nodes_ms = t_nodes.elapsed().as_millis() as u64;
 
@@ -339,6 +345,7 @@ fn write_into_connection(
         for (i, edge) in edges.iter().enumerate() {
             if let Some(cb) = on_progress
                 && total_edges > 0
+                && i > 0
                 && (i & 0xFFF) == 0
             {
                 let frac = 0.14 + (i as f32 / total_edges as f32) * 0.14;
@@ -357,6 +364,11 @@ fn write_into_connection(
                     stmt_plain.execute(params![edge.from_nid, edge.to_nid, edge.kind.id()])?;
                 }
             }
+        }
+        if let Some(cb) = on_progress
+            && total_edges > 0
+        {
+            cb(0.28, &format!("Writing edges to SQLite ({total_edges}/{total_edges})..."));
         }
     }
     let edges_ms = t_edges.elapsed().as_millis() as u64;
@@ -451,6 +463,7 @@ fn write_into_connection(
             for (i, node) in nodes.iter().enumerate() {
                 if let Some(cb) = on_progress
                     && total_nodes > 0
+                    && i > 0
                     && (i & 0x7FF) == 0
                 {
                     let frac = 0.83 + (i as f32 / total_nodes as f32) * 0.12;
@@ -459,6 +472,11 @@ fn write_into_connection(
                 if !node.name.is_empty() && is_fts_indexed_kind(node.kind) {
                     stmt_fts.execute(params![node.nid, node.name])?;
                 }
+            }
+            if let Some(cb) = on_progress
+                && total_nodes > 0
+            {
+                cb(0.95, &format!("Indexing identifiers ({total_nodes}/{total_nodes})..."));
             }
         }
         fts_tx.commit()?;

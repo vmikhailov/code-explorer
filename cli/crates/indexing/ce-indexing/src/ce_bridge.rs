@@ -119,10 +119,11 @@ impl CeSemanticsAdapter {
                     }
                     for &m in r.methods {
                         let low = m.to_ascii_lowercase();
-                        let is_unambiguous_sql = low.contains("query")
-                            || low.contains("sql")
-                            || low.contains("exec")
-                            || low.contains("prepare");
+                        let is_unambiguous_sql =
+                            ce_semantics::ast_common::classify_call_literal_nature(m, 0, m)
+                                == "SqlQuery"
+                                || low.contains("exec")
+                                || low.contains("prepare");
                         if is_unambiguous_sql && !sql_sink_methods.contains(&m) {
                             sql_sink_methods.push(m);
                         }
@@ -196,6 +197,7 @@ impl CeSemanticsAdapter {
                 http_client_methods: Box::leak(http_client_methods.into_boxed_slice()),
                 route_mount_methods: typed_bridge::default_vocab::ROUTE_MOUNT_METHODS,
                 global_prefix_methods: typed_bridge::default_vocab::GLOBAL_PREFIX_METHODS,
+                builtin_callables: ce_prof.builtin_callables,
             }));
 
         Self {
@@ -218,12 +220,16 @@ impl LanguageSemantics for CeSemanticsAdapter {
         self.profile
     }
 
+    fn ce_semantic_profile(&self) -> &'static ce_semantics::LanguageSemanticProfile {
+        self.inner.semantic_profile()
+    }
+
     fn extension_rules(&self) -> Option<&ExtensionRuleSet> {
         None
     }
 
     fn requires_live_uast_for_l4(&self) -> bool {
-        typed_bridge::is_live_uast_hook_parser(self.inner.parser_id())
+        self.inner.requires_live_uast()
     }
 
     fn classify_call_literal_role(
@@ -247,7 +253,7 @@ impl LanguageSemantics for CeSemanticsAdapter {
         let mut delta = typed_bridge::TypedLayer4Delta::default();
         let has_ext_reg = self.inner.extension_registry().is_some();
         let run_uast_hook = matches!((arena, root, ctx.source), (Some(_), Some(_), Some(_)))
-            && typed_bridge::is_live_uast_hook_parser(self.inner.parser_id());
+            && self.inner.requires_live_uast();
 
         let mut full_callees_buf: Vec<String> = Vec::new();
         let mut enriched_recvs_buf: Vec<String> = Vec::new();

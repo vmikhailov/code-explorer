@@ -61,6 +61,8 @@ impl ProjectParser for PubspecParser {
         let mut section: Option<PubSection> = None;
         let mut is_flutter = false;
         let mut is_server = false;
+        let mut is_publish_none = false;
+        let mut has_runtime_test_dep = false;
 
         let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
         let mut line_idx = 0u32;
@@ -78,6 +80,8 @@ impl ProjectParser for PubspecParser {
                 &mut section,
                 &mut is_flutter,
                 &mut is_server,
+                &mut is_publish_none,
+                &mut has_runtime_test_dep,
             );
             line_start += raw_line.len();
             line_idx += 1;
@@ -96,13 +100,14 @@ impl ProjectParser for PubspecParser {
                 &mut section,
                 &mut is_flutter,
                 &mut is_server,
+                &mut is_publish_none,
+                &mut has_runtime_test_dep,
             );
         }
 
         let fallback = parent_dir_basename(ctx.file_path).unwrap_or("dart-app");
         let name = pkg_name.unwrap_or(fallback);
-        let low_name = name.to_ascii_lowercase();
-        let is_test = low_name.ends_with("_test") || low_name.ends_with("_tests");
+        let is_test = is_publish_none && has_runtime_test_dep && !is_server;
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
         } else if is_flutter {
@@ -171,6 +176,8 @@ fn parse_pubspec_line<'a>(
     section: &mut Option<PubSection>,
     is_flutter: &mut bool,
     is_server: &mut bool,
+    is_publish_none: &mut bool,
+    has_runtime_test_dep: &mut bool,
 ) {
     let trimmed = raw_line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -207,6 +214,12 @@ fn parse_pubspec_line<'a>(
             *section = Some(PubSection::Deps(DependencyScope::Dev));
         } else if trimmed == "environment:" {
             *section = Some(PubSection::Environment);
+        } else if let Some(val) = trimmed.strip_prefix("publish_to:") {
+            let v = val.trim().trim_matches(|c| c == '"' || c == '\'');
+            if v.eq_ignore_ascii_case("none") {
+                *is_publish_none = true;
+            }
+            *section = None;
         } else if trimmed == "flutter:" {
             *is_flutter = true;
             *section = None;
@@ -240,6 +253,10 @@ fn parse_pubspec_line<'a>(
                 if !pkg.is_empty() && !pkg.starts_with('#') && pkg != "sdk" {
                     if pkg == "flutter" {
                         *is_flutter = true;
+                    } else if scope == DependencyScope::Runtime
+                        && matches!(pkg, "test" | "flutter_test" | "integration_test")
+                    {
+                        *has_runtime_test_dep = true;
                     } else if matches!(
                         pkg,
                         "shelf" | "shelf_router" | "dart_frog" | "serverpod" | "conduit"
@@ -291,4 +308,37 @@ fn parent_dir_basename(rel_path: &str) -> Option<&str> {
     let (dir, _) = norm.rsplit_once(['/', '\\'])?;
     let base = dir.rsplit(['/', '\\']).next().unwrap_or(dir);
     (!base.is_empty()).then_some(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pub_role(src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = PubspecParser
+            .parse_manifest_to_uast(&ParseContext::new("pkg/pubspec.yaml", src))
+            .expect("pubspec manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn pubspec_is_test_uses_publish_none_and_runtime_test_dep() {
+        assert_eq!(
+            pub_role("name: core_tests\ndev_dependencies:\n  test: ^1.25.0\n"),
+            (ProjectRoleHint::Library, false)
+        );
+        assert_eq!(
+            pub_role("name: harness\npublish_to: none\ndependencies:\n  flutter_test:\n    sdk: flutter\n"),
+            (ProjectRoleHint::TestSuite, true)
+        );
+    }
 }

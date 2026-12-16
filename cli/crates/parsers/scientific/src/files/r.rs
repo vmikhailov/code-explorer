@@ -41,6 +41,11 @@ impl FileParser for RParser {
         2
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let is_rmd = ctx.file_name().to_ascii_lowercase().ends_with(".rmd");
         if is_rmd {

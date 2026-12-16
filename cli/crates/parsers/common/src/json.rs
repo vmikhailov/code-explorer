@@ -20,7 +20,7 @@ impl FileParser for JsonParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["json", "jsonc"]
+        &["json", "jsonc", "webmanifest"]
     }
 
     #[inline]
@@ -30,6 +30,11 @@ impl FileParser for JsonParser {
         } else {
             ExtractionPolicy::NONE
         }
+    }
+
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {

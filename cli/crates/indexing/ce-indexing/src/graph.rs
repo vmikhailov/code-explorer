@@ -92,10 +92,33 @@ impl WorkGraph {
         }
     }
 
-    /// Inserts `node` if its canonical `id` is not already present; otherwise returns the
-    /// existing [`NodeIdx`] without creating a duplicate.
+    /// Inserts `node` if its canonical `id` is not already present; otherwise enriches missing
+    /// typed metadata (`Table.database_name`/`schema`, `Database.engine`/`category`/`connection_name`)
+    /// and returns the existing [`NodeIdx`] without creating a duplicate.
     pub fn add_node_or_get(&mut self, node: GraphNode) -> (NodeIdx, bool) {
         if let Some(&existing) = self.id_to_idx.get(&node.id) {
+            match (&mut self.nodes[existing.index()].data, node.data) {
+                (NodeData::Table(dst), NodeData::Table(src)) => {
+                    if dst.database_name.is_none() && src.database_name.is_some() {
+                        dst.database_name = src.database_name;
+                    }
+                    if dst.schema.is_none() && src.schema.is_some() {
+                        dst.schema = src.schema;
+                    }
+                }
+                (NodeData::Database(dst), NodeData::Database(src)) => {
+                    if dst.engine.is_none() && src.engine.is_some() {
+                        dst.engine = src.engine;
+                    }
+                    if dst.category.is_none() && src.category.is_some() {
+                        dst.category = src.category;
+                    }
+                    if dst.connection_name.is_none() && src.connection_name.is_some() {
+                        dst.connection_name = src.connection_name;
+                    }
+                }
+                _ => {}
+            }
             return (existing, false);
         }
         let idx = NodeIdx(self.nodes.len() as u32);

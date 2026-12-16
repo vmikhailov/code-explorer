@@ -15,6 +15,9 @@ import {
   Node,
   Edge,
   MarkerType,
+  NodeTypes,
+  OnNodesChange,
+  OnEdgesChange,
 } from '@xyflow/react';
 import { GraphData, GraphNode, isProjectKind } from '../../../../proto/types';
 import { getNodePresentation } from '../nodePresentation';
@@ -112,12 +115,12 @@ const DEFAULT_SETTINGS: C1PlaygroundSettings = {
   cytoscapeAir: 1.2,
 };
 
-const nodeTypes = {
-  c1Laconic: C1LaconicCardNode as any,
-  c1App: C1AppCardNode as any,
-  c1Service: C1ServiceCardNode as any,
-  c1External: C1ExternalCardNode as any,
-  c1Swimlane: C1SwimlaneCardNode as any,
+const nodeTypes: NodeTypes = {
+  c1Laconic: C1LaconicCardNode,
+  c1App: C1AppCardNode,
+  c1Service: C1ServiceCardNode,
+  c1External: C1ExternalCardNode,
+  c1Swimlane: C1SwimlaneCardNode,
 };
 
 // ============================================================================
@@ -136,8 +139,8 @@ function C1ReactFlowCanvas({
 }: {
   nodes: Node[];
   edges: Edge[];
-  onNodesChange: any;
-  onEdgesChange: any;
+  onNodesChange: OnNodesChange;
+  onEdgesChange: OnEdgesChange;
   onFitViewRef: React.MutableRefObject<(() => void) | null>;
   onZoomInRef: React.MutableRefObject<(() => void) | null>;
   onZoomOutRef: React.MutableRefObject<(() => void) | null>;
@@ -164,7 +167,7 @@ function C1ReactFlowCanvas({
   }, [nodes.length, fitView, getZoom, setCurrentZoom]);
 
   const handleMoveEnd = useCallback(
-    (_: any, viewport: { zoom: number }) => {
+    (_: MouseEvent | TouchEvent | null, viewport: { zoom: number }) => {
       setCurrentZoom(viewport.zoom);
     },
     [setCurrentZoom]
@@ -188,7 +191,7 @@ function C1ReactFlowCanvas({
         nodeStrokeColor="#38bdf8"
         nodeColor={(n) => {
           if (n.type === 'c1Swimlane') return 'rgba(255, 255, 255, 0.03)';
-          const cat = (n.data as any)?.category;
+          const cat = (n.data as C1NodeData | undefined)?.category;
           if (cat === 'app') return '#0288d1';
           if (cat === 'service') return '#ef4444';
           return '#10b981';
@@ -1017,19 +1020,19 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
 
       const layoutResult = computeConcentricLayout(visibleNodesInput, visibleEdgesInput, air);
 
-      layout = cy.layout({
+      const presetOptions: cytoscape.PresetLayoutOptions = {
         name: 'preset',
-        positions: (node: any) =>
-          layoutResult.positions.get(node.id()) || { x: 0, y: 0 },
+        positions: Object.fromEntries(layoutResult.positions),
         fit: true,
         padding: 60,
         animate: false,
-      } as any);
+      };
+      layout = cy.layout(presetOptions);
 
       setConcentricGuides(layoutResult.guides);
     } else {
       setConcentricGuides([]);
-      layout = cy.layout({
+      const coseOptions: cytoscape.CoseLayoutOptions = {
         name: 'cose',
         animate: true,
         animationDuration: 500,
@@ -1038,7 +1041,8 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
         edgeElasticity: () => 32,
         gravity: 0.25,
         nodeOverlap: 20,
-      } as any);
+      };
+      layout = cy.layout(coseOptions);
     }
 
     layout.run();
@@ -1536,7 +1540,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                     className="c1-tuner-dropdown"
                     value={settings.curveType}
                     onChange={(e) =>
-                      setSettings((s) => ({ ...s, curveType: e.target.value as any }))
+                      setSettings((s) => ({ ...s, curveType: e.target.value as C1PlaygroundSettings['curveType'] }))
                     }
                   >
                     <option value="smoothstep">Smoothstep (Orthogonal Rounded)</option>
@@ -1552,7 +1556,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
                     className="c1-tuner-dropdown"
                     value={settings.edgeStyle}
                     onChange={(e) =>
-                      setSettings((s) => ({ ...s, edgeStyle: e.target.value as any }))
+                      setSettings((s) => ({ ...s, edgeStyle: e.target.value as C1PlaygroundSettings['edgeStyle'] }))
                     }
                   >
                     <option value="solid">Solid Line</option>

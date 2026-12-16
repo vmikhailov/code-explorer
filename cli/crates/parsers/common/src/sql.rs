@@ -29,6 +29,11 @@ impl FileParser for SqlParser {
         ]
     }
 
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        false
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let source = ctx.source;
         let mut arena = UastArena::with_capacity((source.len() / 64).max(16));

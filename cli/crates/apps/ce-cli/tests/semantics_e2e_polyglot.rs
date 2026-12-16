@@ -67,8 +67,10 @@ fn registry_contains_all_phase_1_2_3_parsers_without_collisions() {
         assert_eq!(got, expected_id, "wrong FileParser for {path}");
     }
 
-    // Drift-proof invariant: every Phase 1/2/3 parser with an L4 UAST hook MUST be enabled
-    // in `typed_bridge::is_live_uast_hook_parser` so live `ce scan` actually runs its L4 hook!
+    // Drift-proof cross-check invariant: every FileParser's `supports_live_uast_hooks()`
+    // and every LanguageSemantics' `requires_live_uast()` must agree across the registry,
+    // and every Phase 1/2/3 parser with an L4 UAST hook must return `true`.
+    let sem_reg = ce_indexing::SemanticsRegistry::with_all_platforms();
     for live_hook_id in [
         "avro",
         "jupyter",
@@ -89,11 +91,24 @@ fn registry_contains_all_phase_1_2_3_parsers_without_collisions() {
         "solidity",
         "move",
     ] {
+        let id = ce_parser_sdk::ParserId(live_hook_id);
         assert!(
-            ce_semantics::typed_bridge::is_live_uast_hook_parser(ce_parser_sdk::ParserId(
-                live_hook_id
-            )),
-            "Parser `{live_hook_id}` missing from typed_bridge::is_live_uast_hook_parser!"
+            reg.supports_live_uast_hooks(id),
+            "FileParser `{live_hook_id}` must return supports_live_uast_hooks() == true!"
+        );
+        assert!(
+            sem_reg.get(id).requires_live_uast_for_l4(),
+            "LanguageSemantics `{live_hook_id}` must return requires_live_uast() == true!"
+        );
+    }
+    for fp in reg.all_file_parsers() {
+        let id = fp.id();
+        let fp_live = reg.supports_live_uast_hooks(id);
+        let sem_live = sem_reg.get(id).requires_live_uast_for_l4();
+        assert_eq!(
+            fp_live, sem_live,
+            "Parser `{}` supports_live_uast_hooks() ({fp_live}) must match LanguageSemantics::requires_live_uast() ({sem_live})!",
+            id.as_str()
         );
     }
 
@@ -788,4 +803,71 @@ end architecture rtl;
             }) if vhd_arena.slice_trimmed(*method, vhd).contains("adder_core")
         )
     }));
+}
+
+#[test]
+fn rust_parser_to_extract_layer3_counts_string_match_arms_and_matches_macro() {
+    use ce_indexing::extract::{Layer3ExtractInput, extract_layer3_from_uast};
+    use ce_ontology::NodeData;
+    use ce_parser_rust::files::rust::RustParser;
+    use ce_parser_sdk::{ExtractionPolicy, FileParser, ParserId};
+
+    let src = r####"
+fn classify_arm(s: &str, cond: bool) -> i32 {
+    match s {
+        "alpha" => 1,
+        r#"raw"# => 2,
+        "beta" if cond => 3,
+        "gamma" | "delta" => 4,
+        _ => 0,
+    }
+}
+
+fn check_matches_macro(s: &str) -> bool {
+    matches!(s, "a" | "b" | "c" | "d" | "e" | "f")
+}
+"####;
+
+    let parser = RustParser;
+    let ctx = ParseContext::new("src/match_arms.rs", src);
+    let (arena, root) = parser.parse_to_uast(&ctx).expect("rust uast");
+    let sem_reg = ce_indexing::SemanticsRegistry::with_all_platforms();
+    let sem = sem_reg.get(ParserId("rust"));
+
+    let input = Layer3ExtractInput {
+        rel_path: "src/match_arms.rs",
+        source: src,
+        language: "rust",
+        project_name: Some("demo"),
+        is_test: false,
+        runtime_family: 0,
+        policy: ExtractionPolicy::CODE_DEFAULT,
+    };
+    let payload = extract_layer3_from_uast(&arena, root, &input, sem);
+
+    let classify_fp = payload
+        .nodes
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeData::Function(fp) if n.name == "classify_arm" => Some(fp),
+            _ => None,
+        })
+        .expect("classify_arm Function node");
+    assert_eq!(
+        classify_fp.string_match_arms, 5,
+        "classify_arm should count 1 single + 1 raw + 1 guarded + 2 or-pattern literals = 5"
+    );
+
+    let matches_fp = payload
+        .nodes
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeData::Function(fp) if n.name == "check_matches_macro" => Some(fp),
+            _ => None,
+        })
+        .expect("check_matches_macro Function node");
+    assert_eq!(
+        matches_fp.string_match_arms, 6,
+        "check_matches_macro should count all 6 string patterns in matches!()"
+    );
 }

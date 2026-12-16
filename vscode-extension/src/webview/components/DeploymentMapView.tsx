@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { GraphData, GraphNode } from '../../../../proto/types';
+import { DeploymentGraphData, DeploymentZoneMetaDto, GraphNode } from '../../../../proto/types';
 import { useServerTransport } from '../services/webviewTransport';
 import { CloudServiceIcon } from './CloudIcons';
 import { EdgeCategory } from './flowEdgeRenderer';
@@ -99,7 +99,7 @@ function colorForIconKind(iconKind: string): string {
 
 function resolveBaseUrl(serverHttpUrl?: string): string | undefined {
   if (serverHttpUrl) return serverHttpUrl;
-  const wsUrl = typeof window !== 'undefined' ? (window as any).__CE_CONFIG__?.wsUrl : undefined;
+  const wsUrl = typeof window !== 'undefined' ? window.__CE_CONFIG__?.wsUrl : undefined;
   return wsUrl?.replace(/^ws:\/\//, 'http://').replace(/^wss:\/\//, 'https://').replace(/\/ws$/, '');
 }
 
@@ -142,7 +142,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
   onOpenFile,
 }) => {
   const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
-  const [graph, setGraph] = useState<GraphData | null>(null);
+  const [graph, setGraph] = useState<DeploymentGraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string>('all');
@@ -180,7 +180,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
       fetch(`${currentBase}/api/view?view=infrastructure`)
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-          return (await res.json()) as GraphData;
+          return (await res.json()) as DeploymentGraphData;
         })
         .then((data) => {
           if (cancelled) return;
@@ -206,8 +206,8 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
     };
   }, [serverHttpUrl, transportHttpUrl, connectionState === 'connected', reloadToken]);
 
-  const allZones = useMemo<ZoneMetaDto[]>(() => {
-    const meta = (graph as any)?.metadata;
+  const allZones = useMemo<DeploymentZoneMetaDto[]>(() => {
+    const meta = graph?.metadata;
     return Array.isArray(meta?.zones) ? meta.zones : [];
   }, [graph]);
 
@@ -223,7 +223,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
         source: e.source,
         target: e.target,
         kind: e.kind || 'DEPENDS_ON',
-        label: ((e as any).label as string) || (e.kind || 'depends on').toLowerCase(),
+        label: e.label || (e.kind || 'depends on').toLowerCase(),
         edgeLayer,
       };
     });
@@ -233,13 +233,13 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
     const scopedNodes =
       selectedZoneId === 'all'
         ? allNodes
-        : allNodes.filter((n) => ((n as any).domain || n.properties?.zoneId) === selectedZoneId);
+        : allNodes.filter((n) => (n.domain || n.properties?.zoneId) === selectedZoneId);
     const idSet = new Set(scopedNodes.map((n) => n.id));
     const scopedEdges = allEdges.filter(
       (e) => activeEdgeLayers[e.edgeLayer] && idSet.has(e.source) && idSet.has(e.target)
     );
     const activeZoneSet = new Set(
-      scopedNodes.map((n) => ((n as any).domain || n.properties?.zoneId) as string)
+      scopedNodes.map((n) => n.domain || n.properties?.zoneId).filter((z): z is string => Boolean(z))
     );
     const zones = allZones.filter((z) => activeZoneSet.has(z.id));
     return { visibleZones: zones, visibleNodes: scopedNodes, visibleEdges: scopedEdges };
@@ -260,7 +260,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
 
     const layerColor = new Map(EDGE_LAYER_SPECS.map((s) => [s.id, s]));
     const zoneByNode = new Map(
-      visibleNodes.map((n) => [n.id, ((n as any).domain || n.properties?.zoneId) as string])
+      visibleNodes.map((n) => [n.id, n.domain || n.properties?.zoneId || ''])
     );
     const next: RenderedSvgEdge[] = [];
 
@@ -389,7 +389,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
       const iconKind = (n.properties?.iconKind as string) || 'server';
       return {
         id: n.id,
-        name: (n as any).displayName || n.name || n.id,
+        name: n.displayName || n.name || n.id,
         badgeLabel: (n.properties?.resource_type as string) || n.kind || 'Resource',
         badgeColor: colorForIconKind(iconKind),
         relationLabel,
@@ -421,7 +421,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
     }
 
     const activeZoneMeta = allZones.find((z) => z.id === selectedZoneId);
-    const stats = (graph as any)?.metadata?.stats || {};
+    const stats = graph?.metadata?.stats || {};
 
     return {
       contextKind: 'flow',
@@ -442,7 +442,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
       selectedNode: sel
         ? {
             id: sel.id,
-            name: (sel as any).displayName || sel.name || sel.id,
+            name: sel.displayName || sel.name || sel.id,
             kind: sel.kind || 'CloudResource',
             badgeLabel: (sel.properties?.resource_type as string) || sel.kind || 'Resource',
             badgeColor: colorForIconKind((sel.properties?.iconKind as string) || 'server'),
@@ -854,14 +854,14 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
           {/* Nested Cloud / Cluster / Namespace Zones */}
           {visibleZones.map((zone) => {
             const zoneNodes = visibleNodes.filter(
-              (n) => ((n as any).domain || n.properties?.zoneId) === zone.id
+              (n) => (n.domain || n.properties?.zoneId) === zone.id
             );
             const accent = ZONE_ACCENT[zone.provider] || '#38bdf8';
             const activeLayersInZone = LAYER_META.filter((lm) =>
-              zoneNodes.some((n) => Number((n as any).tier ?? 1) === lm.id)
+              zoneNodes.some((n) => Number(n.tier ?? 1) === lm.id)
             );
             const totalSubCols = activeLayersInZone.reduce((acc, lm) => {
-              const cnt = zoneNodes.filter((n) => Number((n as any).tier ?? 1) === lm.id).length;
+              const cnt = zoneNodes.filter((n) => Number(n.tier ?? 1) === lm.id).length;
               return acc + (cnt >= 10 ? 3 : cnt >= 5 ? 2 : 1);
             }, 0);
             const isWideZone = visibleZones.length === 1 || totalSubCols >= 4;
@@ -925,7 +925,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
                 {/* Deployment Layer Columns inside the Zone (no horizontal scrollbar) */}
                 <div style={{ display: 'flex', alignItems: 'stretch', gap: 24, paddingBottom: 2 }}>
                   {activeLayersInZone.map((lm) => {
-                    const colNodes = zoneNodes.filter((n) => Number((n as any).tier ?? 1) === lm.id);
+                    const colNodes = zoneNodes.filter((n) => Number(n.tier ?? 1) === lm.id);
                     const subCols = colNodes.length > 10 ? 3 : colNodes.length > 4 ? 2 : 1;
                     return (
                       <div
@@ -1037,7 +1037,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
                                       whiteSpace: 'nowrap',
                                     }}
                                   >
-                                    {(n as any).displayName || n.name}
+                                    {n.displayName || n.name}
                                   </div>
                                   <div
                                     style={{

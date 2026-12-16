@@ -63,6 +63,16 @@ impl FileParser for ShellParser {
         &["sh", "bash", "zsh", "ps1", "psm1", "psd1", "bat", "cmd"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        false
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let ext = ctx
             .file_path

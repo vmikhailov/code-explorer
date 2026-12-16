@@ -481,6 +481,14 @@ public class BrokenBean {
     // index `.jsp`; `ce2` intentionally indexes `.jsp` via `JvmViewsParser` (`parsers/jvm/src/files/jvm_views.rs`),
     // so include a genuinely unhandled code extension (`.xyz`) to verify `doctor` gap reporting.
     ws.write("src/main/legacy/custom_rules.xyz", "rule allow_all = true;\n");
+    ws.write("go.mod", "module example.com/demo\n\ngo 1.22\n");
+    ws.write("reports/events.jsonl", "{\"ok\":true}\n");
+    ws.write("reports/scan.sarif", "{\"version\":\"2.1.0\",\"runs\":[]}\n");
+    ws.write("reports/table.tsv", "id\tname\n1\talpha\n");
+    ws.write("patches/fix.patch", "--- a/x\n+++ b/x\n");
+    std::fs::create_dir_all(ws.root.join("lib")).expect("create lib dir");
+    std::fs::write(ws.root.join("lib/native.dll"), b"MZ\x90\x00\x03\x00\x00\x00").expect("write dll");
+    std::fs::write(ws.root.join("lib/archive.zip"), b"PK\x03\x04").expect("write zip");
 
     let dir = ws.root.to_string_lossy().into_owned();
     let (scan_c, _, scan_e) = run_ce(&["scan", &dir, "--init"]);
@@ -498,11 +506,35 @@ public class BrokenBean {
         doc_yaml["scan_issues_count"].as_u64().unwrap_or(0) > 0,
         "expected scan_issues_count > 0 for BrokenBean.java:\n{doc_out}"
     );
+    let first_issue = &doc_yaml["scan_issues"][0];
+    assert!(
+        first_issue["line"].as_u64().unwrap_or(0) > 0,
+        "expected non-zero line number in doctor scan_issues:\n{doc_out}"
+    );
+    assert_eq!(
+        first_issue["language"].as_str(),
+        Some("java"),
+        "expected file language populated in doctor scan_issues:\n{doc_out}"
+    );
     assert_eq!(
         doc_yaml["unindexed_extensions"][".xyz"].as_u64(),
         Some(1),
         "expected .xyz in unindexed_extensions:\n{doc_out}"
     );
+    assert!(
+        doc_yaml["unindexed_extensions"][".mod"].is_null(),
+        "manifest go.mod must not be reported as unindexed:\n{doc_out}"
+    );
+    assert!(
+        doc_yaml["unindexed_extensions"][".dll"].is_null(),
+        "binary .dll must not be reported as unindexed:\n{doc_out}"
+    );
+    for known_ext in [".jsonl", ".sarif", ".tsv", ".patch", ".zip"] {
+        assert!(
+            doc_yaml["unindexed_extensions"][known_ext].is_null(),
+            "known non-code extension {known_ext} must not be reported as unindexed:\n{doc_out}"
+        );
+    }
 }
 
 // =========================================================================

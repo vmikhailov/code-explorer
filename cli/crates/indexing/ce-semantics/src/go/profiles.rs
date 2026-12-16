@@ -144,5 +144,6 @@ pub static GO_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfil
     orm_collection_markers: &["[]"],
     orm_pk_annotations: &["primary", "id"],
     relative_import_suffixes: &[".go"],
+    worker_packages: &["asynq", "*/asynq*", "machinery", "kafka-go", "*/kafka-go*", "sarama", "*/sarama*"],
     ..LanguageSemanticProfile::EMPTY
 };

@@ -25,6 +25,11 @@ impl DatabaseCategoryKind {
         }
     }
 
+    #[inline]
+    pub const fn is_sql_compatible(self) -> bool {
+        matches!(self, Self::Relational | Self::Analytics)
+    }
+
     pub fn from_label(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
         match lower.as_str() {
@@ -147,6 +152,11 @@ impl DatabaseEngineKind {
             | Self::SqlServer
             | Self::D1 => DatabaseCategoryKind::Relational,
         }
+    }
+
+    #[inline]
+    pub const fn is_sql_compatible(self) -> bool {
+        self.category().is_sql_compatible()
     }
 
     pub fn from_label(raw: &str) -> Option<Self> {

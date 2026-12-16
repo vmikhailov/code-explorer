@@ -21,7 +21,7 @@ It runs **100% locally** via a bundled native engine (`ce`) with zero cloud depe
 
 As codebases grow past ~150k LOC, AI coding agents hit a context saturation wall: they run dozens of blind `grep` searches, burn millions of tokens, hallucinate boundaries, and cut architectural corners in 1,000-line PRs.
 
-CodeExplorer replaces blind text search with a **deterministic architectural knowledge graph** across **80 file parsers and 46 project manifest formats**, paired with **executable architectural gates**.
+CodeExplorer replaces blind text search with a **deterministic architectural knowledge graph** across **90 file parsers and 46 project manifest formats**, paired with **executable architectural gates**.
 
 ### Enterprise Benchmark (324 Microservices, ~14,000 Files)
 
@@ -116,19 +116,19 @@ query: |
 
 ## Polyglot Language & Framework Coverage
 
-* **C# / .NET** (`.cs`, `.csproj`, `.sln`, `.slnx`): Tree-sitter CST & UAST, ASP.NET Core, Minimal APIs, gRPC, EF Core, Dapper, MassTransit, MediatR, Azure/AWS/GCP SDKs
-* **TypeScript / JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `package.json`, `wrangler.*`): NestJS, Express, Next.js, React, Vue, Angular, Svelte, Prisma, TypeORM, Drizzle, Cloudflare/GCP/AWS/Azure SDKs
-* **Java** (`.java`, `pom.xml`, `build.gradle`): Spring Boot, Spring Cloud, Feign, Kafka, RabbitMQ, Hibernate/JPA, JDBC, GCP/AWS/Azure SDKs
-* **Kotlin & Android** (`.kt`, `.kts`, `AndroidManifest.xml`): Spring Boot, Ktor, Android Components & Intents, Retrofit, Room, gRPC, Hilt/Koin, Jetpack Compose, GCP SDKs
-* **Python** (`.py`, `pyproject.toml`, `requirements.txt`): FastAPI, Flask, Django, SQLAlchemy, Celery, `requests`, `httpx`, `aiohttp`, GCP/AWS/Azure & Vertex AI SDKs
-* **Go** (`.go`, `go.mod`): Gin, Fiber, Echo, Chi, `net/http`, gRPC, `database/sql`, `pgx`, GORM, GCP/AWS/Azure/Cloudflare SDKs
+* **C# / .NET** (`.cs`, `.razor`, `.asmx`, `.asax`, `.tt`, `.csproj`, `.dcproj`, `.shproj`, `.sln`, `.slnx`): Tree-sitter CST & UAST, ASP.NET Core, Minimal APIs, WebForms/SOAP, T4, gRPC, EF Core, Dapper, MassTransit, MediatR, Azure/AWS/GCP SDKs & AWS CDK
+* **TypeScript / JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `package.json`, `wrangler.*`): NestJS, Express, Next.js, React, Vue, Angular, Svelte, Prisma, TypeORM, Drizzle, Cloudflare/GCP/AWS/Azure SDKs & AWS CDK
+* **Java** (`.java`, `.imports`, `.factories`, `pom.xml`, `build.gradle`): Spring Boot (+ SPI `AutoConfiguration.imports` & `spring.factories`), Spring Cloud, Feign, Kafka, RabbitMQ, Hibernate/JPA, JDBC, GCP/AWS/Azure SDKs & AWS CDK
+* **Kotlin & Android** (`.kt`, `.kts`, `AndroidManifest.xml`): Spring Boot, Ktor, Android Components & Intents, Retrofit, Room, gRPC, Hilt/Koin, Jetpack Compose, GCP/AWS/Azure SDKs
+* **Python** (`.py`, `pyproject.toml`, `requirements.txt`): FastAPI, Flask, Django, SQLAlchemy, Celery, `requests`, `httpx`, `aiohttp`, GCP/AWS/Azure, AWS CDK & Vertex AI SDKs
+* **Go** (`.go`, `go.mod`): Gin, Fiber, Echo, Chi, `net/http`, gRPC, `database/sql`, `pgx`, GORM, GCP/AWS/Azure/Cloudflare SDKs & AWS CDK
 * **Rust** (`.rs`, `Cargo.toml`): Axum, Actix Web, Tonic gRPC, Reqwest, SQLx, SeaORM, Diesel, Tokio, GCP/AWS/Azure SDKs
-* **PHP** (`.php`, `.phtml`, `.inc`, `composer.json`): Symfony, Laravel, Zend Framework 1, Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, Google Cloud PHP SDK
+* **PHP** (`.php`, `.phtml`, `.inc`, `composer.json`): Symfony, Laravel, Zend Framework 1, Kirby CMS, Doctrine ORM/DBAL, Nette Database, PDO, Smarty/Twig, GCP/AWS/Azure PHP SDKs
 * **Perl** (`.pl`, `.pm`, `.t`, `cpanfile`): Packages, cron/CLI entrypoints, `DBI` SQL lineage, `Switch`, `LWP::UserAgent`, `Mail::Sendmail`
-* **Terraform / HCL** (`.tf`, `.tofu`, `.tfvars`, `terragrunt.hcl`): Full AWS, Google Cloud (Cloud SQL, AlloyDB, Spanner, BigQuery, Pub/Sub, Cloud Tasks, Eventarc, Cloud Run, GKE, LB/Armor, IAM, KMS, Secret Manager, Vertex AI), Azure, Cloudflare & Kubernetes/Helm catalog
-* **SQL & Data Lineage** (`.sql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle, ClickHouse, BigQuery
+* **Terraform / IaC / Cloud** (`.tf`, `.tofu`, `.bicep`, ARM `deploymentTemplate.json`, CloudFormation/SAM, AWS CDK, `.service`/`.timer`, `.tpl`, `.jsonnet`): Full Google Cloud, AWS, Microsoft Azure, Cloudflare & Kubernetes/Helm catalogs
+* **SQL, Cypher & KQL Lineage** (`.sql`, `.cypher`, `.kql` & embedded SQL strings): T-SQL, PostgreSQL, MySQL, SQLite, Oracle PL/SQL, ClickHouse, BigQuery, OpenCypher, Azure KQL
 * **ColdFusion / CFML** (`.cfc`, `.cfm`, `box.json`): Components, `cfquery` SQL lineage, `cfhttp`, wirebox DI
-* **+ 68 Additional File & Manifest Parsers** ([full 80-file / 46-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++ (`vcxproj`/Meson/vcpkg/Conan), COBOL, ABAP, Salesforce Apex, Delphi, R/Rmd, Julia, Fortran, Solidity, Move, SystemVerilog/Verilog, VHDL, Ruby/ERB, Jinja2/Django, Laravel Blade, Symfony Twig, Go Templates, Handlebars/EJS, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor, XAML/Avalonia, JSF/JSP, Vue/Svelte/Astro SFCs, Jupyter Notebooks, PL/SQL, Protobuf/gRPC, GraphQL, Thrift, Avro, OpenAPI/AsyncAPI, Prisma, Bicep, CloudFormation/SAM, Pulumi, Serverless Framework, Kubernetes/Helm, Ansible, Docker/Compose, Nginx/HAProxy/Envoy/Traefik reverse proxies, GitHub/GitLab/Azure/CircleCI/Google Cloud Build/Jenkins/Bitbucket/Argo CI, Nix, CMake, Make, Bazel/Starlark, Deno, Rush, Conda, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, Properties/INI, JSON, TOML, YAML, XML, dbt
+* **+ 78 Additional File & Manifest Parsers** ([full 90-file / 46-project parser registry](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)): C, C++ (`vcxproj`/Meson/vcpkg/Conan), COBOL, ABAP, Salesforce Apex, Delphi, R/Rmd, Julia, Fortran, Solidity, Move, SystemVerilog/Verilog, VHDL, Ruby/ERB, Jinja2/Django, Laravel Blade, Symfony Twig, Go Templates, Handlebars/EJS, Swift, Dart/Flutter, Scala, Elixir/Phoenix, Erlang, F#, Clojure, Haskell, OCaml, Zig, Lua, VB.NET, Objective-C, Razor/Blazor/ASP, XAML/Avalonia, T4, JSF/JSP, Spring SPI, Vue/Svelte/Astro SFCs, Jupyter Notebooks, PL/SQL, OpenCypher, KQL, Gherkin (`.feature`), HTTP (`.http`/`.rest`), WSDL/XSD, Protobuf/gRPC, GraphQL, Thrift, Avro, OpenAPI/AsyncAPI, Prisma, Bicep, Azure ARM, CloudFormation/SAM, Pulumi, Serverless Framework, Kubernetes/Helm (`.tpl`), Systemd, Jsonnet, Ansible, Docker/Compose, Nginx/HAProxy/Envoy/Traefik reverse proxies, GitHub/GitLab/Azure/CircleCI/Google Cloud Build/Jenkins/Bitbucket/Argo CI, Nix, CMake, Make, Bazel/Starlark, Deno, Rush, Conda, OPA Rego, Bash/PowerShell, Android XML, Markdown, DotEnv, Properties/INI, JSON/Webmanifest, TOML, YAML, XML, dbt
 
 ---
 
@@ -145,7 +145,7 @@ query: |
 ## Links & Documentation
 
 * **Website & Interactive Playground**: [https://code-explorer.app](https://code-explorer.app)
-* **Supported Languages & Formats (80 File / 46 Project Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
+* **Supported Languages & Formats (90 File / 46 Project Parsers)**: [`docs/supported-languages.md`](https://github.com/vmikhailov/code-explorer/blob/main/docs/supported-languages.md)
 * **GitHub Repository & Benchmarks**: [https://github.com/vmikhailov/code-explorer](https://github.com/vmikhailov/code-explorer)
 * **Homebrew Tap (macOS & Linux)**: [`vmikhailov/tap/ce`](https://github.com/vmikhailov/homebrew-tap)
 * **License**: MIT

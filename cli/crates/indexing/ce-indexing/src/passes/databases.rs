@@ -24,6 +24,7 @@ impl GraphPass for DatabasesPass {
         // 0. Normalize generic connection-key Database nodes (`DefaultConnection`, `*ConnectionString`)
         //    to their concrete DB names (`orders_db`, `billing_db`) and merge alias duplicates.
         normalize_and_merge_databases(ctx, &mut stats);
+        prune_system_catalog_tables_and_schemas(ctx, &mut stats);
         let d0 = t0.elapsed().as_millis();
         let t1 = std::time::Instant::now();
 
@@ -140,7 +141,7 @@ impl GraphPass for DatabasesPass {
                 })
                 .collect();
             let mut consolidated_any = false;
-            for (from_idx, rkind, owner_proj) in in_edges {
+            for &(from_idx, rkind, owner_proj) in &in_edges {
                 let Some(pidx) = owner_proj else {
                     continue;
                 };
@@ -199,16 +200,37 @@ impl GraphPass for DatabasesPass {
             }
             if consolidated_any && ctx.graph.tombstone_node(db_idx) {
                 stats.nodes_pruned += 1;
+            } else if !consolidated_any {
+                let has_concrete_sibling = in_edges.iter().any(|(_, _, owner_proj)| {
+                    owner_proj.is_some_and(|p| proj_inferred_engines.contains_key(&p))
+                });
+                let has_sql_or_schema = ctx.graph.out_edges(db_idx).any(|e| {
+                    e.kind == RelationshipKind::Contains
+                        && ctx.graph.node(e.to).kind() == NodeKind::DbSchema
+                }) || in_edges.iter().any(|&(from_idx, rkind, _)| {
+                    rkind == RelationshipKind::UsesDb
+                        && ctx.graph.node(from_idx).kind() == NodeKind::Query
+                });
+                if (has_concrete_sibling || !has_sql_or_schema)
+                    && ctx.graph.tombstone_node(db_idx)
+                {
+                    stats.nodes_pruned += 1;
+                }
             }
         }
 
         // Also materialize per-project `{Engine}.{project}` databases for projects that directly
         // depend on concrete DB drivers and had no explicit `Database` node yet.
         let mut projects_with_concrete_db: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut projects_with_concrete_sql_db: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut concrete_dbs_by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
+            let db_is_sql = is_sql_compatible_db(ctx.graph, db_idx);
             if let Some(p) = ctx.graph.owner_project(db_idx) {
                 projects_with_concrete_db.insert(p);
+                if db_is_sql {
+                    projects_with_concrete_sql_db.insert(p);
+                }
                 let entry = concrete_dbs_by_proj.entry(p).or_default();
                 if !entry.contains(&db_idx) {
                     entry.push(db_idx);
@@ -217,6 +239,9 @@ impl GraphPass for DatabasesPass {
             for e in ctx.graph.in_edges(db_idx) {
                 if let Some(p) = ctx.graph.owner_project(e.from) {
                     projects_with_concrete_db.insert(p);
+                    if db_is_sql {
+                        projects_with_concrete_sql_db.insert(p);
+                    }
                     let entry = concrete_dbs_by_proj.entry(p).or_default();
                     if !entry.contains(&db_idx) {
                         entry.push(db_idx);
@@ -224,6 +249,9 @@ impl GraphPass for DatabasesPass {
                 }
                 if ctx.graph.node(e.from).kind() == NodeKind::Project {
                     projects_with_concrete_db.insert(e.from);
+                    if db_is_sql {
+                        projects_with_concrete_sql_db.insert(e.from);
+                    }
                     let entry = concrete_dbs_by_proj.entry(e.from).or_default();
                     if !entry.contains(&db_idx) {
                         entry.push(db_idx);
@@ -277,6 +305,9 @@ impl GraphPass for DatabasesPass {
                     stats.edges_added += 1;
                 }
                 projects_with_concrete_db.insert(pidx);
+                if eng.is_sql_compatible() {
+                    projects_with_concrete_sql_db.insert(pidx);
+                }
                 let entry = concrete_dbs_by_proj.entry(pidx).or_default();
                 if !entry.contains(&scoped_idx) {
                     entry.push(scoped_idx);
@@ -286,10 +317,32 @@ impl GraphPass for DatabasesPass {
 
         // Materialize a default `Database.{project}` node for any non-test project that owns
         // non-test SQL `Query` or `Table` nodes (e.g. `sqlx`, `sea-orm`, `diesel`, raw DBI/SQL)
-        // when neither the project nor its transitive project dependencies own a concrete DB.
+        // when neither the project nor its transitive project dependencies own a concrete SQL DB.
+        // Cache/KV/Search databases (e.g. Redis) NEVER satisfy SQL activity.
         let mut projects_with_sql_activity: FxHashSet<NodeIdx> = FxHashSet::default();
         for qidx in ctx.graph.collect_kind(NodeKind::Query) {
             if is_test_sql_node(ctx.graph, qidx) {
+                continue;
+            }
+            // Skip non-SQL DataStore queries (e.g. Redis `get`/`set`, Mongo `find`) that carry
+            // no raw SQL or Table edges and originate from callers targeting non-SQL databases.
+            let has_sql_evidence = matches!(
+                ctx.graph.data(qidx),
+                NodeData::Query(qp) if qp.raw_sql_preview.is_some()
+            ) || ctx.graph.out_edges(qidx).any(|e| {
+                matches!(e.kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+                    && ctx.graph.node(e.to).kind() == NodeKind::Table
+            });
+            let tied_to_non_sql_only = !has_sql_evidence
+                && ctx.graph.in_edges(qidx).any(|e| {
+                    e.kind == RelationshipKind::QueriesDb
+                        && ctx.graph.out_edges(e.from).any(|de| {
+                            de.kind == RelationshipKind::UsesDb
+                                && ctx.graph.node(de.to).kind() == NodeKind::Database
+                                && !is_sql_compatible_db(ctx.graph, de.to)
+                        })
+                });
+            if tied_to_non_sql_only {
                 continue;
             }
             if let Some(p) = ctx.graph.owner_project(qidx) {
@@ -315,16 +368,19 @@ impl GraphPass for DatabasesPass {
         let mut sql_proj_ids: Vec<NodeIdx> = projects_with_sql_activity.into_iter().collect();
         sql_proj_ids.sort_by_key(|n| n.0);
         for pidx in sql_proj_ids {
-            if projects_with_concrete_db.contains(&pidx)
+            if projects_with_concrete_sql_db.contains(&pidx)
                 || is_infra_project(ctx.graph, pidx)
                 || matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
             {
                 continue;
             }
             // If this project depends on workspace storage/data crate(s) that already own concrete
-            // databases (e.g. an HTTP server or indexer querying through a shared storage crate),
-            // bind to those databases instead of synthesizing a duplicate `Database.{project}`.
-            let dep_dbs = collect_dependency_concrete_dbs(ctx.graph, pidx, &concrete_dbs_by_proj);
+            // SQL-compatible databases, bind to those databases instead of synthesizing a duplicate.
+            let dep_dbs: Vec<NodeIdx> =
+                collect_dependency_concrete_dbs(ctx.graph, pidx, &concrete_dbs_by_proj)
+                    .into_iter()
+                    .filter(|&d| is_sql_compatible_db(ctx.graph, d))
+                    .collect();
             if !dep_dbs.is_empty() {
                 for db_idx in dep_dbs {
                     let provider = db_provider_str(ctx.graph, db_idx);
@@ -952,35 +1008,41 @@ fn is_infra_project(graph: &crate::graph::WorkGraph, pidx: NodeIdx) -> bool {
     )
 }
 
-fn is_cache_db(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> bool {
-    matches!(
-        graph.data(db_idx),
-        NodeData::Database(dp)
-            if dp.engine == Some(ce_ontology::DatabaseEngineKind::Redis)
-                || dp.category == Some(ce_ontology::DatabaseCategoryKind::Cache)
-    )
+fn is_sql_compatible_db(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> bool {
+    match graph.data(db_idx) {
+        NodeData::Database(dp) => {
+            if let Some(cat) = dp.category {
+                cat.is_sql_compatible()
+            } else if let Some(eng) = dp.engine {
+                eng.is_sql_compatible()
+            } else {
+                true
+            }
+        }
+        _ => false,
+    }
 }
 
 fn pick_relational_db(graph: &crate::graph::WorkGraph, candidates: &[NodeIdx]) -> Option<NodeIdx> {
-    if candidates.len() == 1 {
-        return Some(candidates[0]);
-    }
-    let non_cache: Vec<NodeIdx> = candidates
+    let sql_only: Vec<NodeIdx> = candidates
         .iter()
         .copied()
-        .filter(|&d| !is_cache_db(graph, d))
+        .filter(|&d| is_sql_compatible_db(graph, d))
         .collect();
-    if non_cache.len() == 1 {
-        return Some(non_cache[0]);
+    if sql_only.is_empty() {
+        return None;
     }
-    non_cache
+    if sql_only.len() == 1 {
+        return Some(sql_only[0]);
+    }
+    sql_only
         .iter()
         .copied()
         .find(|&d| {
             matches!(graph.data(d), NodeData::Database(dp) if dp.connection_name.is_some())
                 || !graph.node(d).name.contains('.')
         })
-        .or_else(|| non_cache.first().copied())
+        .or_else(|| sql_only.first().copied())
 }
 
 fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
@@ -1373,7 +1435,12 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
         let Some(&tidx) = member_table_map.get(&(type_idx, recv_low)) else {
             continue;
         };
-        if let Some(rel) = classify_orm_repo_call(&cs.callee_name) {
+        let fn_lang = match ctx.graph.data(cs.caller) {
+            NodeData::Function(fp) | NodeData::Test(fp) => fp.language.as_deref().unwrap_or(""),
+            _ => "",
+        };
+        let profile = ctx.semantics.ce_profile_for_language(fn_lang);
+        if let Some(rel) = classify_orm_repo_call(profile, &cs.callee_name) {
             slice_table_rels.push((cs.caller, tidx, rel));
         }
     }
@@ -1384,31 +1451,18 @@ fn link_orm_queries_to_tables(ctx: &mut PassContext<'_>, stats: &mut PassStats) 
     }
 }
 
-fn classify_orm_repo_call(method: &str) -> Option<RelationshipKind> {
-    let short = method.rsplit('.').next().unwrap_or(method).trim().to_ascii_lowercase();
-    if is_orm_write_verb(&short) {
+fn classify_orm_repo_call(
+    profile: &ce_semantics::LanguageSemanticProfile,
+    method: &str,
+) -> Option<RelationshipKind> {
+    let short = method.rsplit('.').next().unwrap_or(method).trim();
+    if profile.is_orm_write_method(short) {
         Some(RelationshipKind::WritesTo)
-    } else if is_orm_read_verb(&short) {
+    } else if profile.is_orm_read_method(short) {
         Some(RelationshipKind::ReadsFrom)
     } else {
         None
     }
-}
-
-fn is_orm_write_verb(short: &str) -> bool {
-    short.starts_with("save")
-        || short.starts_with("update")
-        || short.starts_with("insert")
-        || short.starts_with("delete")
-        || short.starts_with("remove")
-        || short.starts_with("upsert")
-}
-
-fn is_orm_read_verb(short: &str) -> bool {
-    short.starts_with("find")
-        || short.starts_with("get")
-        || short.starts_with("count")
-        || short.starts_with("exists")
 }
 
 fn db_provider_str(graph: &crate::graph::WorkGraph, db_idx: NodeIdx) -> Option<String> {
@@ -1507,6 +1561,128 @@ fn materialize_dbcontext_databases(ctx: &mut PassContext<'_>, stats: &mut PassSt
     }
 }
 
+/// Traces SQL-compatible `Database` affinity per `Function`/`Type` from direct driver/ORM
+/// `USES_DB` edges, `Query -[:USES_DB]-> Database` links, and backward call-chain / SQL-argument
+/// propagation through database helper wrappers (up to 4 hops along `CALLS`).
+fn compute_callable_sql_dbs(ctx: &PassContext<'_>) -> FxHashMap<NodeIdx, Vec<NodeIdx>> {
+    let mut callable_dbs: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    let record = |map: &mut FxHashMap<NodeIdx, Vec<NodeIdx>>, n: NodeIdx, db: NodeIdx| {
+        let entry = map.entry(n).or_default();
+        if !entry.contains(&db) {
+            entry.push(db);
+        }
+    };
+
+    // 1. Direct `Function|Type -[:USES_DB]-> Database` (SQL-compatible only).
+    for db_idx in ctx.graph.nodes_of_kind(NodeKind::Database) {
+        if !is_sql_compatible_db(ctx.graph, db_idx) {
+            continue;
+        }
+        for e in ctx.graph.in_edges(db_idx) {
+            if e.kind != RelationshipKind::UsesDb {
+                continue;
+            }
+            match ctx.graph.node(e.from).kind() {
+                NodeKind::Function => record(&mut callable_dbs, e.from, db_idx),
+                NodeKind::Type => {
+                    record(&mut callable_dbs, e.from, db_idx);
+                    for me in ctx.graph.out_edges(e.from) {
+                        if me.kind == RelationshipKind::HasMethod
+                            && ctx.graph.node(me.to).kind() == NodeKind::Function
+                        {
+                            record(&mut callable_dbs, me.to, db_idx);
+                        }
+                    }
+                }
+                NodeKind::Query => {
+                    for qe in ctx.graph.in_edges(e.from) {
+                        if qe.kind == RelationshipKind::QueriesDb
+                            && ctx.graph.node(qe.from).kind() == NodeKind::Function
+                        {
+                            record(&mut callable_dbs, qe.from, db_idx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if callable_dbs.is_empty() {
+        return callable_dbs;
+    }
+
+    // 2. Identify functions accepting `ParameterNature::SqlQuery` or directly executing SQL,
+    //    plus callers passing SQL-like arguments in `call_slices`.
+    let mut sql_param_fns: FxHashSet<NodeIdx> = FxHashSet::default();
+    for p in &ctx.scratch.fn_params {
+        if p.nature == Some(ce_ontology::ParameterNature::SqlQuery) {
+            sql_param_fns.insert(p.function);
+        }
+    }
+    let mut sql_callers: FxHashSet<NodeIdx> = FxHashSet::default();
+    for cs in &ctx.scratch.call_slices {
+        if cs
+            .resolved_value
+            .as_deref()
+            .is_some_and(ce_semantics::looks_like_sql)
+            || ce_semantics::looks_like_sql(&cs.raw_expr)
+        {
+            sql_callers.insert(cs.caller);
+        }
+    }
+    for fn_idx in ctx.graph.nodes_of_kind(NodeKind::Function) {
+        if ctx.graph.out_edges(fn_idx).any(|e| {
+            matches!(
+                e.kind,
+                RelationshipKind::QueriesDb
+                    | RelationshipKind::ReadsFrom
+                    | RelationshipKind::WritesTo
+            )
+        }) {
+            sql_callers.insert(fn_idx);
+        }
+    }
+
+    // 3. Propagate SQL-compatible DB affinity backward along `caller -[:CALLS]-> callee`
+    //    when `callee` is a SQL wrapper/helper (accepts a SQL param or is called by a SQL caller).
+    for _ in 0..4 {
+        let mut additions: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+        for (&callee, dbs) in &callable_dbs {
+            if ctx.graph.node(callee).kind() != NodeKind::Function {
+                continue;
+            }
+            let callee_accepts_sql = sql_param_fns.contains(&callee);
+            for e in ctx.graph.in_edges(callee) {
+                if e.kind != RelationshipKind::Calls
+                    || ctx.graph.node(e.from).kind() != NodeKind::Function
+                {
+                    continue;
+                }
+                let caller = e.from;
+                if !(callee_accepts_sql || sql_callers.contains(&caller)) {
+                    continue;
+                }
+                for &db_idx in dbs {
+                    let already = callable_dbs
+                        .get(&caller)
+                        .is_some_and(|v| v.contains(&db_idx));
+                    if !already {
+                        additions.push((caller, db_idx));
+                    }
+                }
+            }
+        }
+        if additions.is_empty() {
+            break;
+        }
+        for (caller, db_idx) in additions {
+            record(&mut callable_dbs, caller, db_idx);
+        }
+    }
+
+    callable_dbs
+}
+
 fn link_tables_to_databases(
     ctx: &mut PassContext<'_>,
     dbs: &[NodeIdx],
@@ -1515,6 +1691,13 @@ fn link_tables_to_databases(
     sem_struct: Option<NodeIdx>,
     stats: &mut PassStats,
 ) {
+    let callable_sql_dbs = compute_callable_sql_dbs(ctx);
+    let sql_dbs: Vec<NodeIdx> = dbs
+        .iter()
+        .copied()
+        .filter(|&d| is_sql_compatible_db(ctx.graph, d))
+        .collect();
+
     let tables_for_own = ctx.graph.collect_kind(NodeKind::Table);
     for tidx in tables_for_own {
         let (db_name_hint, schema_hint) = match ctx.graph.data(tidx) {
@@ -1525,11 +1708,46 @@ fn link_tables_to_databases(
             _ => (None, None),
         };
         let mut owner_projects: Vec<NodeIdx> = Vec::new();
+        let mut direct_query_dbs: Vec<NodeIdx> = Vec::new();
+        let mut caller_evidenced_dbs: Vec<NodeIdx> = Vec::new();
         for e in ctx.graph.in_edges(tidx) {
-            if e.kind == RelationshipKind::PersistedIn
-                && let Some(p) = ctx.graph.owner_project(e.from)
-            {
-                owner_projects.push(p);
+            if e.kind == RelationshipKind::PersistedIn {
+                if let Some(p) = ctx.graph.owner_project(e.from) {
+                    owner_projects.push(p);
+                }
+                if let Some(t_dbs) = callable_sql_dbs.get(&e.from) {
+                    for &d in t_dbs {
+                        if !caller_evidenced_dbs.contains(&d) {
+                            caller_evidenced_dbs.push(d);
+                        }
+                    }
+                }
+            } else if matches!(e.kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo) {
+                match ctx.graph.node(e.from).kind() {
+                    NodeKind::Query => {
+                        for qe in ctx.graph.out_edges(e.from) {
+                            if qe.kind == RelationshipKind::UsesDb
+                                && ctx.graph.node(qe.to).kind() == NodeKind::Database
+                                && is_sql_compatible_db(ctx.graph, qe.to)
+                                && !direct_query_dbs.contains(&qe.to)
+                            {
+                                direct_query_dbs.push(qe.to);
+                            }
+                        }
+                    }
+                    NodeKind::Function | NodeKind::Type => {
+                        if !is_test_sql_node(ctx.graph, e.from)
+                            && let Some(f_dbs) = callable_sql_dbs.get(&e.from)
+                        {
+                            for &d in f_dbs {
+                                if !caller_evidenced_dbs.contains(&d) {
+                                    caller_evidenced_dbs.push(d);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if owner_projects.is_empty()
@@ -1548,18 +1766,57 @@ fn link_tables_to_databases(
                 stats.edges_added += 1;
             }
         }
-        let matched_db = db_name_hint
-            .as_deref()
-            .and_then(|n| db_by_name.get(&n.to_ascii_lowercase()).copied())
+
+        // Evidence-based attribution hierarchy (strictly SQL-compatible databases only; NEVER Cache/Redis):
+        // 1. Explicit `Table.database_name` (from L4 driver rule / ORM / DDL) matching a SQL-compatible DB
+        //    (by exact name or by matching engine in the table's project).
+        // 2. Direct `Query -[:USES_DB]-> Database` edge from a SQL sink call.
+        // 3. Call-chain / library / argument-traced DB from callers accessing this table (`callable_sql_dbs`).
+        // 4. Project-scoped SQL-compatible DB fallback (for `.sql` DDL / ORM entities without inline sink).
+        // 5. Unowned workspace fallback ONLY when the table has no owner project and there is a single SQL DB.
+        let hint_db = db_name_hint.as_deref().and_then(|hint| {
+            let low = hint.to_ascii_lowercase();
+            db_by_name
+                .get(&low)
+                .copied()
+                .filter(|&d| is_sql_compatible_db(ctx.graph, d))
+                .or_else(|| {
+                    let hint_eng = ce_ontology::DatabaseEngineKind::from_label(hint)?;
+                    if !hint_eng.is_sql_compatible() {
+                        return None;
+                    }
+                    owner_projects.iter().find_map(|p| {
+                        let list = proj_dbs.get(p)?;
+                        let matching: Vec<NodeIdx> = list
+                            .iter()
+                            .copied()
+                            .filter(|&d| {
+                                matches!(ctx.graph.data(d), NodeData::Database(dp) if dp.engine == Some(hint_eng))
+                            })
+                            .collect();
+                        pick_relational_db(ctx.graph, &matching)
+                    })
+                })
+        });
+        let matched_db = hint_db
+            .or_else(|| pick_relational_db(ctx.graph, &direct_query_dbs))
+            .or_else(|| pick_relational_db(ctx.graph, &caller_evidenced_dbs))
             .or_else(|| {
                 owner_projects.iter().find_map(|p| {
                     let list = proj_dbs.get(p)?;
                     pick_relational_db(ctx.graph, list)
                 })
             })
-            .or_else(|| (dbs.len() == 1).then(|| pick_relational_db(ctx.graph, dbs)).flatten());
+            .or_else(|| {
+                (owner_projects.is_empty() && sql_dbs.len() == 1).then(|| sql_dbs[0])
+            });
         if let Some(db_idx) = matched_db {
             let db_name = ctx.graph.node(db_idx).name.clone();
+            if let NodeData::Table(tp) = ctx.graph.data_mut(tidx)
+                && tp.database_name.is_none()
+            {
+                tp.database_name = Some(db_name.clone());
+            }
             let schema_name = schema_hint.clone().unwrap_or_else(|| "default".to_owned());
             let schema_key = format!("{db_name}:{schema_name}");
             let (sidx, inserted) = ctx.graph.add_node_or_get(GraphNode::new(
@@ -1811,14 +2068,62 @@ fn normalize_and_merge_databases(ctx: &mut PassContext<'_>, stats: &mut PassStat
     }
 }
 
-fn is_collection_type_expr(dt: &str) -> bool {
+fn is_system_catalog_table_name(tbl_low: &str, schema_low: Option<&str>) -> bool {
+    if schema_low.is_some_and(ce_semantics::sql::is_system_catalog_schema) {
+        return true;
+    }
+    if tbl_low.starts_with("pg_") || tbl_low.starts_with("sqlite_") {
+        return true;
+    }
+    ce_semantics::sql::is_migration_history_table_name(tbl_low)
+        || (schema_low.is_none()
+            && ce_semantics::sql::is_unqualified_catalog_view_name(tbl_low))
+}
+
+fn prune_system_catalog_tables_and_schemas(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    for tidx in ctx.graph.collect_kind(NodeKind::Table) {
+        let name_low = ctx.graph.node(tidx).name.trim().to_ascii_lowercase();
+        let schema_low = match ctx.graph.data(tidx) {
+            NodeData::Table(tp) => tp
+                .schema
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase),
+            _ => None,
+        };
+        if is_system_catalog_table_name(&name_low, schema_low.as_deref())
+            && ctx.graph.tombstone_node(tidx)
+        {
+            stats.nodes_pruned += 1;
+        }
+    }
+    for sidx in ctx.graph.collect_kind(NodeKind::DbSchema) {
+        let schema_low = match ctx.graph.data(sidx) {
+            NodeData::DbSchema(sp) => sp.schema_name.trim().to_ascii_lowercase(),
+            _ => ctx.graph.node(sidx).name.trim().to_ascii_lowercase(),
+        };
+        if ce_semantics::sql::is_system_catalog_schema(&schema_low)
+            && ctx.graph.tombstone_node(sidx)
+        {
+            stats.nodes_pruned += 1;
+        }
+    }
+}
+
+fn is_collection_type_expr(
+    dt: &str,
+    lang: &str,
+    semantics: &crate::semantics::SemanticsRegistry,
+) -> bool {
     let t = dt.trim();
-    t.ends_with("[]")
-        || t.starts_with("ICollection<")
-        || t.starts_with("IList<")
-        || t.starts_with("List<")
-        || t.starts_with("IEnumerable<")
-        || t.starts_with("HashSet<")
+    if t.ends_with("[]") {
+        return true;
+    }
+    if semantics.ce_profile_for_language(lang).is_orm_collection_type(t) {
+        return true;
+    }
+    lang.is_empty() && semantics.ce_profile_for_language("csharp").is_orm_collection_type(t)
 }
 
 fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
@@ -1849,6 +2154,10 @@ fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
     let mut to_add: Vec<(NodeIdx, NodeIdx)> = Vec::new();
     for src_ty in ctx.graph.nodes_of_kind(NodeKind::Type) {
         let proj = ctx.graph.owner_project(src_ty);
+        let src_lang = match ctx.graph.data(src_ty) {
+            NodeData::Type(tp) => tp.language.as_deref().unwrap_or("").to_owned(),
+            _ => String::new(),
+        };
         let src_tname = ctx.graph.node(src_ty).name.to_ascii_lowercase();
         let Some(&src_tbl) = entity_tables.get(&(proj, src_tname)) else {
             continue;
@@ -1863,7 +2172,7 @@ fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
             let Some(ref raw_dt) = mp.data_type else {
                 continue;
             };
-            if is_collection_type_expr(raw_dt) {
+            if is_collection_type_expr(raw_dt, &src_lang, ctx.semantics) {
                 continue;
             }
             let clean_dt = raw_dt

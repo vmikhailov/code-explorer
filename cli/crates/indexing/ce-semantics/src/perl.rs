@@ -72,6 +72,10 @@ impl LanguageSemantics for PerlLangSemantics {
         &PERL_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,

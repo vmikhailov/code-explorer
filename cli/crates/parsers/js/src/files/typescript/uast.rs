@@ -46,7 +46,12 @@ pub(crate) fn parse_ts_to_uast(file_path: &str, source: &str) -> ParseResult<(Ua
 }
 
 fn looks_like_untyped_destructured_arrow_type(msg: &str) -> bool {
-    let t = msg.trim();
+    let trimmed = msg.trim();
+    let t = trimmed
+        .strip_prefix("Syntax error near '")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .unwrap_or(trimmed)
+        .trim();
     let Some(arrow_pos) = t.rfind("=>") else {
         return false;
     };

@@ -45,6 +45,7 @@ pub struct LanguageSemanticProfile {
     pub http_client_methods: &'static [&'static str],
     pub route_mount_methods: &'static [&'static str],
     pub global_prefix_methods: &'static [&'static str],
+    pub builtin_callables: &'static [&'static str],
 }
 
 impl LanguageSemanticProfile {
@@ -65,6 +66,7 @@ impl LanguageSemanticProfile {
         http_client_methods: ce_semantics::typed_bridge::default_vocab::HTTP_CLIENT_METHODS,
         route_mount_methods: ce_semantics::typed_bridge::default_vocab::ROUTE_MOUNT_METHODS,
         global_prefix_methods: ce_semantics::typed_bridge::default_vocab::GLOBAL_PREFIX_METHODS,
+        builtin_callables: &[],
     };
 }
 
@@ -124,6 +126,10 @@ pub trait LanguageSemantics: Send + Sync {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &LanguageSemanticProfile::EMPTY
+    }
+
+    fn ce_semantic_profile(&self) -> &'static ce_semantics::LanguageSemanticProfile {
+        &ce_semantics::LanguageSemanticProfile::EMPTY
     }
 
     fn extension_rules(&self) -> Option<&ExtensionRuleSet> {
@@ -191,6 +197,7 @@ fn normalize_lang_key(s: &str) -> String {
 pub struct SemanticsRegistry {
     by_id: FxHashMap<ParserId, Arc<dyn LanguageSemantics>>,
     by_lang_lower: FxHashMap<String, &'static LanguageSemanticProfile>,
+    by_ce_lang_lower: FxHashMap<String, &'static ce_semantics::LanguageSemanticProfile>,
     default_sem: DefaultLanguageSemantics,
 }
 
@@ -205,6 +212,7 @@ impl SemanticsRegistry {
         Self {
             by_id: FxHashMap::default(),
             by_lang_lower: FxHashMap::default(),
+            by_ce_lang_lower: FxHashMap::default(),
             default_sem: DefaultLanguageSemantics::new(ParserId("default")),
         }
     }
@@ -219,7 +227,10 @@ impl SemanticsRegistry {
     pub fn register_shared(&mut self, sem: Arc<dyn LanguageSemantics>) -> &mut Self {
         let id = sem.parser_id();
         let profile = sem.semantic_profile();
-        self.by_lang_lower.insert(normalize_lang_key(id.0), profile);
+        let ce_profile = sem.ce_semantic_profile();
+        let norm = normalize_lang_key(id.0);
+        self.by_lang_lower.insert(norm.clone(), profile);
+        self.by_ce_lang_lower.insert(norm, ce_profile);
         self.by_id.insert(id, sem);
         self
     }
@@ -259,6 +270,25 @@ impl SemanticsRegistry {
             .get(normalized.as_str())
             .copied()
             .unwrap_or(&LanguageSemanticProfile::EMPTY)
+    }
+
+    /// Looks up the shared `ce-semantics` [`ce_semantics::LanguageSemanticProfile`] for a language.
+    #[inline]
+    pub fn ce_profile_for_language(
+        &self,
+        lang: &str,
+    ) -> &'static ce_semantics::LanguageSemanticProfile {
+        if lang.is_empty() {
+            return &ce_semantics::LanguageSemanticProfile::EMPTY;
+        }
+        if let Some(&profile) = self.by_ce_lang_lower.get(lang) {
+            return profile;
+        }
+        let normalized = normalize_lang_key(lang);
+        self.by_ce_lang_lower
+            .get(normalized.as_str())
+            .copied()
+            .unwrap_or(&ce_semantics::LanguageSemanticProfile::EMPTY)
     }
 }
 
@@ -405,10 +435,8 @@ fn apply_decorator_endpoints(
     for dec in &sem.decorators {
         let short = short_attr_name(&dec.name);
         if dec.is_type_level {
-            if matches!(
-                short,
-                "Route" | "RequestMapping" | "Controller" | "RestController" | "Path" | "RoutePrefix"
-            ) && let Some(raw) = dec.args.first().and_then(|a| a.string_value.as_deref())
+            if ce_semantics::lexicon::is_type_route_prefix_attr(short)
+                && let Some(raw) = dec.args.first().and_then(|a| a.string_value.as_deref())
             {
                 let resolved = raw.replace(
                     "[controller]",
@@ -491,6 +519,8 @@ fn apply_decorator_endpoints(
 }
 
 pub(crate) fn is_generic_type_param_name(name: &str) -> bool {
+    const T_PREFIX_CONCRETE_TYPES: &[&str] =
+        &["Task", "Table", "Topic", "Transaction", "Token", "Tenant"];
     let trimmed = name.trim();
     if trimmed == "T" {
         return true;
@@ -500,7 +530,7 @@ pub(crate) fn is_generic_type_param_name(name: &str) -> bool {
         && bytes[0] == b'T'
         && bytes[1].is_ascii_uppercase()
         && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(trimmed, "Task" | "Table" | "Topic" | "Transaction" | "Token" | "Tenant")
+        && !T_PREFIX_CONCRETE_TYPES.contains(&trimmed)
 }
 
 fn simple_type_name(raw: &str) -> Option<String> {
@@ -920,7 +950,10 @@ fn apply_call_semantics(
                 .iter()
                 .any(|m| m.eq_ignore_ascii_case(&call.method))
             && let Some(target) = call.args.first().and_then(|a| a.string_value.as_deref())
-            && (target.starts_with("http://") || target.starts_with("https://"))
+            && ce_semantics::uri::parse_uri(target).is_some_and(|u| {
+                u.scheme.eq_ignore_ascii_case("http") || u.scheme.eq_ignore_ascii_case("https")
+            })
+            && is_valid_external_service_target(target, None, EndpointProtocol::Rest)
         {
             let verb = infer_http_verb_from_method(&call.method);
             let host = extract_host(target);
@@ -935,7 +968,7 @@ fn apply_call_semantics(
                         protocol: EndpointProtocol::Rest,
                         http_method: verb,
                         target: target.to_owned(),
-                        target_kind: if target.contains('{') {
+                        target_kind: if ce_semantics::canonical::is_unresolved_template_topic(target) {
                             TargetRefKind::TemplateExpr
                         } else {
                             TargetRefKind::Concrete
@@ -1031,8 +1064,18 @@ fn emit_call_rule_action(
             protocol,
             target_arg,
         } => {
-            if let Some(target) = call.args.get(target_arg).and_then(|a| a.string_value.as_deref()) {
+            if let Some(target) = call.args.get(target_arg).and_then(|a| a.string_value.as_deref())
+                && (target.starts_with('/')
+                    || is_valid_external_service_target(target, None, protocol))
+            {
                 let ext_id = ids::external_service_id(ctx.project_key, target, call.line);
+                let target_kind = if ce_semantics::canonical::is_unresolved_template_topic(target) {
+                    TargetRefKind::TemplateExpr
+                } else if target.starts_with('/') {
+                    TargetRefKind::RelativeRoute
+                } else {
+                    TargetRefKind::Concrete
+                };
                 let idx = push_l4_node(
                     l4,
                     GraphNode::new(
@@ -1042,13 +1085,7 @@ fn emit_call_rule_action(
                             protocol,
                             http_method: verb,
                             target: target.to_owned(),
-                            target_kind: if target.contains('{') {
-                                TargetRefKind::TemplateExpr
-                            } else if target.starts_with('/') {
-                                TargetRefKind::RelativeRoute
-                            } else {
-                                TargetRefKind::Concrete
-                            },
+                            target_kind,
                             service_name: extract_host(target),
                             project_name: Some(ctx.project_key.to_owned()),
                             line: call.line,
@@ -1075,7 +1112,7 @@ fn emit_call_rule_action(
                         NodeData::Topic(TopicProps {
                             broker,
                             channel: Some(ch.to_owned()),
-                            target_kind: if ch.contains('{') {
+                            target_kind: if ce_semantics::canonical::is_unresolved_template_topic(ch) {
                                 TargetRefKind::TemplateExpr
                             } else {
                                 TargetRefKind::Concrete
@@ -1103,7 +1140,7 @@ fn emit_call_rule_action(
                         NodeData::Topic(TopicProps {
                             broker,
                             channel: Some(ch.to_owned()),
-                            target_kind: if ch.contains('{') {
+                            target_kind: if ce_semantics::canonical::is_unresolved_template_topic(ch) {
                                 TargetRefKind::TemplateExpr
                             } else {
                                 TargetRefKind::Concrete
@@ -1181,72 +1218,109 @@ fn extract_uri_db_name(raw_val: &str) -> Option<String> {
     }
 }
 
+fn config_kv_has_template_placeholder(val: &str) -> bool {
+    val.contains("${") || val.contains("{{")
+}
+
+fn is_dotenv_redis_cache(node: &GraphNode, rel_path: &str) -> bool {
+    matches!(&node.data, NodeData::Cache(_))
+        && rel_path.ends_with(".env")
+        && node.name.eq_ignore_ascii_case("redis")
+}
+
+fn emit_dotenv_redis_db(ctx: &SemanticFileContext<'_>, l4: &mut Layer4FilePayload) {
+    let r_idx = push_l4_node(
+        l4,
+        GraphNode::new(
+            ids::database_id("redis"),
+            "redis",
+            NodeData::Database(ce_ontology::DatabaseProps {
+                engine: Some(DatabaseEngineKind::Redis),
+                category: None,
+                connection_name: None,
+            }),
+        )
+        .with_file_path(ctx.rel_path),
+    );
+    l4.edges.push(Layer4Edge {
+        from: SnapshotNodeRef::File,
+        to: SnapshotNodeRef::Layer4(r_idx),
+        kind: RelationshipKind::Configures,
+        data: EdgeData::None,
+    });
+}
+
 /// Pure UAST-based config enrichment (operates on `l3.config_kv` extracted from JSON/YAML/TOML/XML/dotenv/properties UAST — zero `std::fs`).
 pub(crate) fn apply_config_kv_semantics(
     ctx: &SemanticFileContext<'_>,
     l3: &Layer3FilePayload,
     l4: &mut Layer4FilePayload,
 ) {
-    if ctx.file_name.eq_ignore_ascii_case("podman-compose.yml")
-        || ctx.file_name.eq_ignore_ascii_case("podman-compose.yaml")
-    {
+    if ce_semantics::lexicon::is_podman_compose_manifest(ctx.file_name) {
         return;
     }
     for entry in &l3.config_kv {
         let val = entry.value.trim();
-        if val.is_empty() || val.contains("${") || val.contains("{{") {
+        if val.is_empty() || config_kv_has_template_placeholder(val) {
             continue;
         }
-        let low_key = entry.key.to_ascii_lowercase();
-        if low_key.ends_with("rabbitmq.host") {
-            let ext_id = ids::external_service_id(ctx.project_key, val, entry.line);
-            let idx = push_l4_node(
-                l4,
-                GraphNode::new(
-                    ext_id,
-                    "rabbitmq",
-                    NodeData::ExternalService(ExternalServiceProps {
-                        protocol: EndpointProtocol::Message,
-                        http_method: None,
-                        target: val.to_owned(),
-                        target_kind: TargetRefKind::Concrete,
-                        service_name: Some("rabbitmq".to_owned()),
-                        project_name: Some(ctx.project_key.to_owned()),
-                        line: entry.line,
-                    }),
-                )
-                .with_file_path(ctx.rel_path),
-            );
-            l4.edges.push(Layer4Edge {
-                from: SnapshotNodeRef::File,
-                to: SnapshotNodeRef::Layer4(idx),
-                kind: RelationshipKind::Configures,
-                data: EdgeData::None,
-            });
-            continue;
-        }
-        if low_key.ends_with(".default-topic") || low_key == "default-topic" {
-            let tid = ids::topic_id(val);
-            let idx = push_l4_node(
-                l4,
-                GraphNode::new(
-                    tid,
-                    val,
-                    NodeData::Topic(TopicProps {
-                        broker: low_key.contains("kafka").then_some(BrokerKind::Kafka),
-                        channel: Some(val.to_owned()),
-                        target_kind: TargetRefKind::Concrete,
-                    }),
-                )
-                .with_file_path(ctx.rel_path),
-            );
-            l4.edges.push(Layer4Edge {
-                from: SnapshotNodeRef::File,
-                to: SnapshotNodeRef::Layer4(idx),
-                kind: RelationshipKind::Configures,
-                data: EdgeData::None,
-            });
-            continue;
+        match ce_semantics::lexicon::classify_broker_config_kv(&entry.key) {
+            Some(ce_semantics::lexicon::BrokerConfigKvKind::RabbitMqHost) => {
+                let ext_id = ids::external_service_id(ctx.project_key, val, entry.line);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        ext_id,
+                        "rabbitmq",
+                        NodeData::ExternalService(ExternalServiceProps {
+                            protocol: EndpointProtocol::Message,
+                            http_method: None,
+                            target: val.to_owned(),
+                            target_kind: TargetRefKind::Concrete,
+                            service_name: Some("rabbitmq".to_owned()),
+                            project_name: Some(ctx.project_key.to_owned()),
+                            line: entry.line,
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::File,
+                    to: SnapshotNodeRef::Layer4(idx),
+                    kind: RelationshipKind::Configures,
+                    data: EdgeData::None,
+                });
+                continue;
+            }
+            Some(ce_semantics::lexicon::BrokerConfigKvKind::DefaultTopic { broker }) => {
+                let tid = ids::topic_id(val);
+                let idx = push_l4_node(
+                    l4,
+                    GraphNode::new(
+                        tid,
+                        val,
+                        NodeData::Topic(TopicProps {
+                            broker,
+                            channel: Some(val.to_owned()),
+                            target_kind: if ce_semantics::canonical::is_unresolved_template_topic(val)
+                            {
+                                TargetRefKind::TemplateExpr
+                            } else {
+                                TargetRefKind::Concrete
+                            },
+                        }),
+                    )
+                    .with_file_path(ctx.rel_path),
+                );
+                l4.edges.push(Layer4Edge {
+                    from: SnapshotNodeRef::File,
+                    to: SnapshotNodeRef::Layer4(idx),
+                    kind: RelationshipKind::Configures,
+                    data: EdgeData::None,
+                });
+                continue;
+            }
+            None => {}
         }
         if let Some(mut node) = ce_semantics::typed_bridge::classify_config_kv_entry(
             ctx.project_key,
@@ -1261,9 +1335,7 @@ pub(crate) fn apply_config_kv_semantics(
                 node.id = ids::database_id(&db_name);
                 node.name = db_name;
             }
-            let also_redis_db = matches!(&node.data, NodeData::Cache(_))
-                && ctx.rel_path.ends_with(".env")
-                && node.name.eq_ignore_ascii_case("redis");
+            let is_redis_dotenv = is_dotenv_redis_cache(&node, ctx.rel_path);
             let idx = push_l4_node(l4, node);
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::File,
@@ -1271,26 +1343,8 @@ pub(crate) fn apply_config_kv_semantics(
                 kind: RelationshipKind::Configures,
                 data: EdgeData::None,
             });
-            if also_redis_db {
-                let r_idx = push_l4_node(
-                    l4,
-                    GraphNode::new(
-                        ids::database_id("redis"),
-                        "redis",
-                        NodeData::Database(ce_ontology::DatabaseProps {
-                            engine: Some(DatabaseEngineKind::Redis),
-                            category: None,
-                            connection_name: None,
-                        }),
-                    )
-                    .with_file_path(ctx.rel_path),
-                );
-                l4.edges.push(Layer4Edge {
-                    from: SnapshotNodeRef::File,
-                    to: SnapshotNodeRef::Layer4(r_idx),
-                    kind: RelationshipKind::Configures,
-                    data: EdgeData::None,
-                });
+            if is_redis_dotenv {
+                emit_dotenv_redis_db(ctx, l4);
             }
         }
     }
@@ -1317,20 +1371,76 @@ fn unwrap_generic_wrapper<'a>(
 }
 
 fn infer_http_verb_from_method(method: &str) -> Option<EndpointVerb> {
-    let low = method.to_ascii_lowercase();
-    if low.starts_with("get") {
-        Some(EndpointVerb::Get)
-    } else if low.starts_with("post") {
-        Some(EndpointVerb::Post)
-    } else if low.starts_with("put") {
-        Some(EndpointVerb::Put)
-    } else if low.starts_with("delete") {
-        Some(EndpointVerb::Delete)
-    } else if low.starts_with("patch") {
-        Some(EndpointVerb::Patch)
-    } else {
-        None
+    EndpointVerb::from_method_prefix(method)
+}
+
+fn is_loopback_host_allowed_for_non_probe(
+    host: &str,
+    path: &str,
+    port: Option<u16>,
+    protocol: EndpointProtocol,
+) -> bool {
+    let is_local_name = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1";
+    if !is_local_name {
+        return false;
     }
+    if protocol == EndpointProtocol::Message || protocol == EndpointProtocol::Grpc || port == Some(50051) {
+        return true;
+    }
+    let clean_path = path.trim_matches('/');
+    !clean_path.is_empty() && !ce_semantics::lexicon::is_probe_endpoint_path(clean_path)
+}
+
+fn is_version_or_code_ident_chain(s: &str) -> bool {
+    let trimmed = s.trim();
+    ce_semantics::lexicon::is_external_service_noise(trimmed)
+        || trimmed
+            .split_once('.')
+            .is_some_and(|(_, rest)| rest.contains('_'))
+}
+
+/// Validates whether a candidate `ExternalService` target represents a genuine external service
+/// rather than HTTP headers, primitive types, local FS paths, version strings, dotted code
+/// identifiers, unresolved template hosts, or bare/probe loopback hosts.
+pub(crate) fn is_valid_external_service_target(
+    target: &str,
+    service_name: Option<&str>,
+    protocol: EndpointProtocol,
+) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(uri) = ce_semantics::uri::parse_uri(trimmed) {
+        if ce_semantics::ast_common::is_valid_external_service_host(uri.host) {
+            return true;
+        }
+        return is_loopback_host_allowed_for_non_probe(uri.host, uri.path, uri.port, protocol);
+    }
+    if ce_semantics::canonical::is_unresolved_template_topic(trimmed)
+        || is_version_or_code_ident_chain(trimmed)
+    {
+        return false;
+    }
+    let host_part = trimmed
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(h, _)| h)
+        .unwrap_or(trimmed);
+    let port_num = trimmed
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    let candidate = service_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(host_part);
+    if ce_semantics::ast_common::is_valid_external_service_host(candidate)
+        && ce_semantics::ast_common::is_valid_external_service_host(host_part)
+    {
+        return true;
+    }
+    protocol == EndpointProtocol::Message
+        && is_loopback_host_allowed_for_non_probe(host_part, "", port_num, protocol)
 }
 
 fn extract_host(url: &str) -> Option<String> {
@@ -1604,7 +1714,11 @@ fn apply_single_custom_detector(
                         NodeData::Topic(TopicProps {
                             channel: Some(chan.to_owned()),
                             broker: None,
-                            ..Default::default()
+                            target_kind: if ce_semantics::canonical::is_unresolved_template_topic(chan) {
+                                TargetRefKind::TemplateExpr
+                            } else {
+                                TargetRefKind::Concrete
+                            },
                         }),
                     )
                     .with_file_path(ctx.rel_path),
@@ -1645,7 +1759,11 @@ fn apply_single_custom_detector(
                         NodeData::Topic(TopicProps {
                             channel: Some(chan.to_owned()),
                             broker: None,
-                            ..Default::default()
+                            target_kind: if ce_semantics::canonical::is_unresolved_template_topic(chan) {
+                                TargetRefKind::TemplateExpr
+                            } else {
+                                TargetRefKind::Concrete
+                            },
                         }),
                     )
                     .with_file_path(ctx.rel_path),

@@ -3,7 +3,19 @@ use std::str::FromStr;
 
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::OntologyError;
+use crate::{OntologyError, OntologyLayer};
+
+/// Canonical Ontology Explorer UI metadata for a [`NodeKind`] category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeKindUiMeta {
+    pub kind: NodeKind,
+    pub label: &'static str,
+    pub icon: &'static str,
+    /// When `true`, hidden from the Ontology Explorer tree if `count == 0`.
+    pub is_advanced: bool,
+    /// Display layer in the Ontology Explorer UI (`GET /api/ontology/layers`).
+    pub layer: OntologyLayer,
+}
 
 /// Concrete and abstract graph node kinds matching `CodeExplorer.Cypher.Common.NodeKind` (graph.db v7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -470,6 +482,223 @@ impl NodeKind {
                 | Self::ApiInUse
                 | Self::CloudService
         )
+    }
+
+    /// Canonical Ontology Explorer UI category metadata (`label`, `icon`, `is_advanced`, `layer`),
+    /// if this `NodeKind` is displayed as a category in `GET /api/ontology/layers`.
+    #[inline]
+    pub const fn ui_meta(self) -> Option<NodeKindUiMeta> {
+        const fn meta(
+            kind: NodeKind,
+            label: &'static str,
+            icon: &'static str,
+            is_advanced: bool,
+            layer: OntologyLayer,
+        ) -> Option<NodeKindUiMeta> {
+            Some(NodeKindUiMeta {
+                kind,
+                label,
+                icon,
+                is_advanced,
+                layer,
+            })
+        }
+
+        match self {
+            Self::File => meta(self, "Files", "file-code", false, OntologyLayer::L1),
+            Self::Folder => meta(self, "Folders", "folder", false, OntologyLayer::L1),
+            Self::GitSettings => {
+                meta(self, "Git Settings", "git-commit", false, OntologyLayer::L1)
+            }
+            Self::ScanIssue => meta(self, "Scan Issues", "warning", false, OntologyLayer::L1),
+
+            Self::Project => meta(self, "Projects", "project", false, OntologyLayer::L2),
+            Self::EntryPoint => meta(self, "Entry Points", "zap", true, OntologyLayer::L2),
+            Self::Package => meta(
+                self,
+                "Packages & Dependencies",
+                "package",
+                false,
+                OntologyLayer::L2,
+            ),
+
+            Self::Type => meta(
+                self,
+                "Types (Classes, Interfaces)",
+                "symbol-class",
+                false,
+                OntologyLayer::L3,
+            ),
+            Self::Function => meta(
+                self,
+                "Functions & Methods",
+                "symbol-method",
+                false,
+                OntologyLayer::L3,
+            ),
+            Self::Member => meta(
+                self,
+                "Members & Fields",
+                "symbol-field",
+                false,
+                OntologyLayer::L3,
+            ),
+            Self::Parameter => meta(
+                self,
+                "Semantic Parameters",
+                "symbol-parameter",
+                false,
+                OntologyLayer::L3,
+            ),
+            Self::CallArgument => meta(
+                self,
+                "Semantic Arguments",
+                "symbol-variable",
+                false,
+                OntologyLayer::L3,
+            ),
+            Self::CallLiteral => meta(self, "Call Literals", "quote", false, OntologyLayer::L3),
+            Self::Scope => meta(
+                self,
+                "Control & Resource Scopes",
+                "shield-alert",
+                false,
+                OntologyLayer::L3,
+            ),
+
+            Self::App => meta(self, "Applications", "browser", false, OntologyLayer::L4),
+            Self::Service => meta(self, "Services", "server-process", false, OntologyLayer::L4),
+            Self::Worker => meta(self, "Workers", "gear", false, OntologyLayer::L4),
+            Self::CliTool => meta(self, "CLI Tools", "terminal", false, OntologyLayer::L4),
+            Self::Library => meta(
+                self,
+                "Libraries & SDKs",
+                "library",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::TestSuite => meta(self, "Test Suites", "beaker", false, OntologyLayer::L4),
+            Self::Endpoint => meta(
+                self,
+                "API & Message Endpoints (REST, gRPC, WS, MSG)",
+                "radio-tower",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::Topic => meta(
+                self,
+                "Message Topics & Queues",
+                "mail",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::ExternalService => meta(
+                self,
+                "External Services & Resources",
+                "globe",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::Cloud => meta(
+                self,
+                "Cloud Platforms & Vendors",
+                "cloud",
+                true,
+                OntologyLayer::L4,
+            ),
+            Self::Policy => meta(
+                self,
+                "Authorization Policies & Guards",
+                "lock",
+                true,
+                OntologyLayer::L4,
+            ),
+            Self::CloudResource => meta(
+                self,
+                "Cloud Resources",
+                "cloud-upload",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::Job => meta(
+                self,
+                "Scheduled Jobs & Workflows",
+                "clock",
+                true,
+                OntologyLayer::L4,
+            ),
+            Self::Database => meta(
+                self,
+                "Databases & Storage",
+                "database",
+                false,
+                OntologyLayer::L4,
+            ),
+            Self::DbSchema => meta(
+                self,
+                "Database Schemas",
+                "symbol-namespace",
+                true,
+                OntologyLayer::L4,
+            ),
+            Self::Table => meta(self, "Tables & Views", "table", false, OntologyLayer::L4),
+            Self::Procedure => {
+                meta(self, "Stored Procedures", "database", true, OntologyLayer::L4)
+            }
+            Self::Cache => meta(self, "Caches & Regions", "zap", true, OntologyLayer::L4),
+            Self::Transaction => meta(
+                self,
+                "Transaction Boundaries",
+                "shield-check",
+                true,
+                OntologyLayer::L4,
+            ),
+            Self::Query => meta(self, "SQL Queries", "search", true, OntologyLayer::L4),
+            Self::Message => meta(self, "CQRS Messages", "comment", true, OntologyLayer::L4),
+
+            Self::Domain => meta(self, "Domains", "globe", false, OntologyLayer::L5),
+            Self::BoundedContext => {
+                meta(self, "Bounded Contexts", "layers", false, OntologyLayer::L5)
+            }
+
+            _ => None,
+        }
+    }
+
+    /// Display label in Ontology Explorer UI (`None` when hidden from layer categories).
+    #[inline]
+    pub const fn ui_label(self) -> Option<&'static str> {
+        match self.ui_meta() {
+            Some(m) => Some(m.label),
+            None => None,
+        }
+    }
+
+    /// Codicon icon name in Ontology Explorer UI (`None` when hidden from layer categories).
+    #[inline]
+    pub const fn ui_icon(self) -> Option<&'static str> {
+        match self.ui_meta() {
+            Some(m) => Some(m.icon),
+            None => None,
+        }
+    }
+
+    /// Returns `true` when this category is hidden in Ontology Explorer when its workspace count is `0`.
+    #[inline]
+    pub const fn is_advanced_category(self) -> bool {
+        match self.ui_meta() {
+            Some(m) => m.is_advanced,
+            None => false,
+        }
+    }
+
+    /// Ontology Explorer display layer (`None` when hidden from layer categories).
+    #[inline]
+    pub const fn ui_layer(self) -> Option<OntologyLayer> {
+        match self.ui_meta() {
+            Some(m) => Some(m.layer),
+            None => None,
+        }
     }
 }
 

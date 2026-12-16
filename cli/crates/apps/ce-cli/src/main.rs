@@ -1318,12 +1318,11 @@ fn cmd_scan(
                     stats.elapsed_ms
                 );
             } else {
-                let secs = stats.elapsed_ms as f64 / 1000.0;
                 println!(
-                    "\n✓ Successfully indexed {} nodes and {} relationships in {:.2}s ({}ms)!",
+                    "\n✓ Successfully indexed {} nodes and {} relationships in {}s ({}ms)!",
                     stats.nodes_written,
                     stats.edges_written,
-                    secs,
+                    ce_indexing::format_seconds_2dp(stats.elapsed_ms),
                     ce_indexing::format_thousands(stats.elapsed_ms as u128),
                 );
                 if !stats.nodes_by_kind.is_empty() {

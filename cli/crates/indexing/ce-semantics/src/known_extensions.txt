@@ -1,0 +1,54 @@
+# Known non-code / intentionally unparsed file extensions & lockfiles.
+# Loaded once at startup by `known_extensions.rs` and `typed_bridge.rs`.
+
+[documentation]
+md mdx mdc rst txt adoc aml text
+
+[style_and_markup]
+html htm css scss sass less styl xsl xslt dtd rpx htc
+
+[binary_and_media_asset]
+png jpg jpeg gif webp svg ico bmp avif cur icns
+tiff
+mp4 webm m3u8 mp3 wav ogg mov avi mkv flac
+woff woff2 ttf eot otf pfb
+pdf zip 7z gz tgz tar rar war dll exe so dylib pdb jar class wasm bin
+doc docx xls xlsx ppt pptx xap parquet sqlite sqlce db dcm lnk onnx
+
+[certificates_and_keys]
+pem crt cer der key pub jwk rsa kbx gpg snk p12 pfx licx license
+
+[ide_and_build_metadata]
+user dotsettings ruleset runsettings settings pubxml appxmanifest nuspec
+datasource svcinfo svcmap disco xsc xss content rc shfbproj scc tsbuildinfo
+map xcconfig xcscheme xctestplan xcprivacy xcsettings xcworkspacedata
+storyboard devtools gitignore gitattributes editorconfig dockerignore npmignore
+eslintignore prettierignore nvmrc orig rej bak bk js_bak yaml_bkp inactive
+deprecated
+
+[data_logs_and_snapshots]
+csv tsv ndjson jsonl sarif log out snap diff patch hl7 dat b64 base64 hex lst
+tab info list tree bcmap icc example sample dist typed sum lock in po
+
+[diagrams]
+mmd dot drawio excalidraw puml plantuml
+
+[lockfiles]
+package-lock.json yarn.lock pnpm-lock.yaml bun.lockb bun.lock composer.lock
+cargo.lock poetry.lock pipfile.lock gemfile.lock mix.lock flake.lock pubspec.lock
+packages.lock.json npm-shrinkwrap.json uv.lock pdm.lock
+
+[infra_extensions]
+tf tfvars hcl bicep nix
+
+[contract_extensions]
+proto graphql gql thrift prisma
+
+[config_extensions]
+json jsonc yaml yml toml ini cfg xml config
+
+[contract_json_prefixes]
+openapi swagger ocelot. yarp.
+
+[contract_json_suffixes]
+.schema.json

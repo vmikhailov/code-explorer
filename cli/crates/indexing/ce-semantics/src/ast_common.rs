@@ -84,18 +84,49 @@ const ASSERTION_WORDS: &[&str] = &["expect", "assert"];
 const EXCEPTION_WORDS: &[&str] = &["error", "exception"];
 const CONFIG_WORDS: &[&str] = &["config", "getenv", "env"];
 const QUERY_BUILDER_WORDS: &[&str] = &["query", "select", "where", "execute", "prepare"];
-const NON_SQL_WHERE_RECEIVERS: &[&str] = &[
-    "np", "numpy", "pd", "pandas", "torch", "tf", "jax", "scipy", "pl", "polars", "xr", "xarray",
-    "da", "dask", "cupy", "cp",
-];
 const REFLECTION_WORDS: &[&str] = &["reflect", "metadata"];
 
+#[inline]
+fn is_query_builder_callee(
+    short_callee: &str,
+    recv_head: &str,
+    profile: &crate::param_catalog::LanguageSemanticProfile,
+) -> bool {
+    let is_non_sql_where =
+        short_callee == "where" && profile.non_sql_where_receivers.contains(&recv_head);
+    if is_non_sql_where {
+        return false;
+    }
+    QUERY_BUILDER_WORDS
+        .iter()
+        .any(|w| has_word_token(short_callee, w))
+        || short_callee.starts_with("query")
+        || short_callee.starts_with("execute")
+}
+
 /// Language-agnostic `CallLiteralRole` classifier.
-/// Language/framework-specific callee rules belong on `LanguageParser::classify_call_literal_role`.
+/// Language/framework-specific callee rules belong on `LanguageSemantics` profiles.
+#[inline]
 pub fn classify_call_literal_role_generic(
     callee: &str,
     value: &str,
     is_numeric: bool,
+) -> CallLiteralRole {
+    classify_call_literal_role_with_profile(
+        callee,
+        value,
+        is_numeric,
+        &crate::param_catalog::LanguageSemanticProfile::EMPTY,
+    )
+}
+
+/// Profile-aware generic `CallLiteralRole` classifier that honors language-specific exclusions
+/// such as Python `non_sql_where_receivers` (`np.where`, `torch.where`).
+pub fn classify_call_literal_role_with_profile(
+    callee: &str,
+    value: &str,
+    is_numeric: bool,
+    profile: &crate::param_catalog::LanguageSemanticProfile,
 ) -> CallLiteralRole {
     let lower_callee = callee.to_ascii_lowercase();
     let short_callee = lower_callee
@@ -129,14 +160,7 @@ pub fn classify_call_literal_role_generic(
         .rsplit_once(['.', ':', '/'])
         .map(|(r, _)| r.rsplit(['.', ':', '/']).next().unwrap_or(r))
         .unwrap_or("");
-    let is_non_sql_where = short_callee == "where" && NON_SQL_WHERE_RECEIVERS.contains(&recv_head);
-    if !is_non_sql_where
-        && (QUERY_BUILDER_WORDS
-            .iter()
-            .any(|w| has_word_token(short_callee, w))
-            || short_callee.starts_with("query")
-            || short_callee.starts_with("execute"))
-    {
+    if is_query_builder_callee(short_callee, recv_head, profile) {
         return CallLiteralRole::QueryBuilder;
     }
     if FORMATTING_SHORT_CALLEES.contains(&short_callee) {
@@ -154,13 +178,113 @@ pub fn classify_call_literal_role_generic(
     CallLiteralRole::Business
 }
 
-/// Ports C# `CallSemanticClassifier.Classify` for `CallLiteral.role`.
+#[inline]
+fn has_any_substr(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
+}
+
+#[inline]
+fn has_any_prefix(haystack: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|p| haystack.starts_with(p))
+}
+
+fn is_exception_call_full(
+    callee_lower: &str,
+    method_lower: &str,
+    is_logger_exception: bool,
+) -> bool {
+    const EXCEPTION_CALLEE_PREFIXES: &[&str] = &["throw new ", "new argument"];
+    !is_logger_exception
+        && (method_lower.ends_with("exception")
+            || method_lower.starts_with("throw")
+            || has_any_prefix(callee_lower, EXCEPTION_CALLEE_PREFIXES))
+}
+
+fn is_logging_call_full(receiver: &str, method_lower: &str, is_logger_exception: bool, is_log_method: bool) -> bool {
+    const LOG_RECVS: &[&str] = &["log", "console"];
+    method_lower == "clog"
+        || is_logger_exception
+        || receiver.contains("logger")
+        || receiver.contains("console")
+        || receiver == "log"
+        || (is_log_method && (receiver.is_empty() || has_any_substr(receiver, LOG_RECVS)))
+}
+
+fn is_formatting_call_full(callee_lower: &str, receiver: &str, is_fmt_method: bool) -> bool {
+    const FMT_EXACT_RECVS: &[&str] = &["sb", "path", "string", "json"];
+    is_fmt_method
+        || receiver.contains("stringbuilder")
+        || FMT_EXACT_RECVS.contains(&receiver)
+        || callee_lower.starts_with("json.")
+}
+
+fn is_query_builder_call_full(receiver: &str, method_lower: &str, is_qb_method: bool) -> bool {
+    const QB_RECVS: &[&str] = &["builder", "querybuilder"];
+    const QB_METHOD_RECVS: &[&str] = &["datasource", "queryrunner", "repo"];
+    method_lower == "createquerybuilder"
+        || method_lower == "createselectquerybuilder"
+        || receiver == "qb"
+        || has_any_substr(receiver, QB_RECVS)
+        || (is_qb_method && (receiver == "qb" || has_any_substr(receiver, QB_METHOD_RECVS)))
+}
+
+fn is_assertion_call_full(receiver: &str, method_name: &str) -> bool {
+    const ASSERT_PREFIXES: &[&str] = &["expect", "assert"];
+    has_any_prefix(receiver, ASSERT_PREFIXES) || method_name.starts_with("Assert")
+}
+
+fn is_state_call_full(receiver: &str, method_name: &str) -> bool {
+    matches!(method_name, "signal" | "computed")
+        || (receiver.contains("signal") && matches!(method_name, "set" | "update" | "mutate"))
+}
+
+fn is_event_assert_test_or_state_role(
+    receiver: &str,
+    method_name: &str,
+    method_lower: &str,
+    _lex_role: Option<&'static str>,
+) -> Option<&'static str> {
+    const EVENT_RECVS: &[&str] = &["event", "bus", "emitter", "socket"];
+    let is_event_method = crate::lexicon::ast_call_literal()
+        .event_methods
+        .contains(method_name);
+    if is_event_method && (receiver.is_empty() || has_any_substr(receiver, EVENT_RECVS)) {
+        return Some("Event");
+    }
+    if is_assertion_call_full(receiver, method_name) {
+        return Some(CallLiteralRole::Assertion.as_str());
+    }
+    const TEST_ID_PREFIXES: &[&str] = &["getbytestid", "findbytestid"];
+    if method_lower.ends_with("testid") || has_any_prefix(method_lower, TEST_ID_PREFIXES) {
+        return Some(CallLiteralRole::TestIdentifier.as_str());
+    }
+    if is_state_call_full(receiver, method_name) {
+        return Some(CallLiteralRole::State.as_str());
+    }
+    None
+}
+
+#[inline]
+fn is_config_call_full(callee_lower: &str, receiver: &str, lex_role: Option<&'static str>) -> bool {
+    const CONFIG_RECVS: &[&str] = &["config", "env"];
+    has_any_substr(receiver, CONFIG_RECVS)
+        || callee_lower.starts_with("process.env")
+        || lex_role == Some(CallLiteralRole::Config.as_str())
+}
+
+#[inline]
+fn is_reflection_call_full(method_name: &str) -> bool {
+    matches!(method_name, "nameof" | "GetType" | "typeof")
+}
+
+/// Ports `CallSemanticClassifier.Classify` for `CallLiteral.role`.
 pub fn classify_call_literal_role_full(
     callee: &str,
     _value: &str,
     is_numeric: bool,
     is_decorator: bool,
 ) -> &'static str {
+    let lex = crate::lexicon::ast_call_literal();
     let (receiver_raw, method_name) = match callee.rsplit_once('.') {
         Some((r, m)) => (r, m),
         None => ("", callee),
@@ -169,314 +293,104 @@ pub fn classify_call_literal_role_full(
     let method_lower = method_name.to_ascii_lowercase();
 
     if is_decorator {
-        if matches!(
-            method_lower.as_str(),
-            "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "all"
-                | "route" | "basepath" | "httpget" | "httppost" | "httpput" | "httpdelete"
-                | "httppatch" | "httphead" | "httpoptions" | "routeattribute"
-                | "httpgetattribute" | "httppostattribute" | "httpputattribute"
-                | "httpdeleteattribute" | "httppatchattribute" | "controller"
-                | "apicontroller" | "restcontroller"
-        ) {
-            return "Routing";
-        }
-        if matches!(
-            method_lower.as_str(),
-            "param" | "query" | "body" | "headers" | "header" | "req" | "res" | "next"
-                | "session" | "ip" | "hostparam" | "fromquery" | "fromroute" | "frombody"
-                | "fromheader" | "fromform" | "fromqueryattribute" | "fromrouteattribute"
-                | "frombodyattribute" | "fromheaderattribute" | "fromformattribute"
-        ) {
-            return "ParamBinding";
-        }
-        if matches!(
-            method_lower.as_str(),
-            "inject" | "injectable" | "optional" | "injectrepository" | "injectdatasource"
-                | "fromservices" | "fromservicesattribute" | "fromkeyedservices"
-                | "fromkeyedservicesattribute" | "autowired" | "resource" | "component"
-                | "service" | "repository"
-        ) {
-            return "DI";
-        }
-        if matches!(
-            method_lower.as_str(),
-            "roles" | "useguards" | "permissions" | "authorize" | "authorizeattribute"
-                | "allowanonymous" | "allowanonymousattribute"
-        ) {
-            return "Security";
-        }
-        if matches!(
-            method_lower.as_str(),
-            "entity" | "table" | "column" | "primarygeneratedcolumn" | "index" | "unique"
-                | "joincolumn" | "manytoone" | "onetomany" | "tableattribute"
-                | "columnattribute" | "keyattribute" | "foreignkeyattribute"
-        ) {
-            return "OrmMapping";
-        }
-        if matches!(
-            method_lower.as_str(),
-            "apiproperty" | "apitags" | "apioperation" | "apiresponse" | "apiparam"
-                | "apiquery" | "apiheader" | "length" | "min" | "max" | "isnotempty"
-                | "isstring" | "isnumber" | "isboolean" | "isoptional" | "maxlength"
-                | "minlength" | "required" | "regularexpression"
-        ) {
-            return "Validation";
-        }
-        return "Decorator";
+        return lex
+            .decorator_roles
+            .get(method_lower.as_str())
+            .copied()
+            .unwrap_or("Decorator");
     }
 
+    let numeric_or_biz = if is_numeric {
+        CallLiteralRole::Numeric.as_str()
+    } else {
+        CallLiteralRole::Business.as_str()
+    };
     if callee.is_empty() {
-        return if is_numeric { "Numeric" } else { "Business" };
+        return numeric_or_biz;
     }
 
-    // 2. Exception constructors and guards (never shadow `logger.exception` / `logging.exception`).
+    let callee_lower = callee.to_ascii_lowercase();
     let is_logger_exception = method_lower == "exception"
         && (receiver.contains("log") || receiver.contains("console"));
-    if !is_logger_exception
-        && (method_lower.ends_with("exception")
-            || method_lower.starts_with("throw")
-            || callee.to_ascii_lowercase().starts_with("throw new ")
-            || callee.to_ascii_lowercase().starts_with("new argument"))
-    {
-        return "Exception";
+    if is_exception_call_full(&callee_lower, &method_lower, is_logger_exception) {
+        return CallLiteralRole::Exception.as_str();
     }
 
-    // 3. Reflection / Type checking
-    if matches!(method_name, "nameof" | "GetType" | "typeof") {
-        return "Reflection";
+    let lex_role = lex.method_roles.get(method_lower.as_str()).copied();
+    if is_reflection_call_full(method_name) {
+        return CallLiteralRole::Reflection.as_str();
     }
-
-    // 4. Configuration calls
-    if receiver.contains("config")
-        || receiver.contains("env")
-        || receiver.contains("environment")
-        || callee.to_ascii_lowercase().starts_with("process.env")
-        || matches!(
-            method_lower.as_str(),
-            "getorthrow" | "getrequiredsection" | "getconnectionstring"
-        )
-    {
-        return "Config";
+    if is_config_call_full(&callee_lower, &receiver, lex_role) {
+        return CallLiteralRole::Config.as_str();
     }
-
-    // 5. Logging calls
-    let is_log_method = matches!(
-        method_lower.as_str(),
-        "clog" | "log" | "warn" | "error" | "debug" | "info" | "trace"
-            | "loginformation" | "logwarning" | "logerror" | "logdebug" | "logtrace"
-            | "logcritical" | "writeline" | "write" | "print" | "printf" | "println"
-            | "verbose" | "markup" | "markupline"
-    );
-    if method_lower == "clog"
-        || is_logger_exception
-        || receiver.contains("logger")
-        || receiver.contains("console")
-        || receiver == "log"
-        || (is_log_method
-            && (receiver.contains("log") || receiver.contains("console") || receiver.is_empty()))
-    {
-        return "Logging";
-    }
-
-    // 6. Formatting & String/Path manipulation
-    let is_fmt_method = matches!(
-        method_lower.as_str(),
-        "format" | "join" | "concat" | "split" | "replace" | "replaceall"
-            | "startswith" | "endswith" | "contains" | "includes" | "indexof"
-            | "lastindexof" | "trim" | "trimstart" | "trimend" | "tostring"
-            | "padleft" | "padright" | "substring" | "slice" | "combine" | "match"
-            | "matches" | "ismatch" | "regex" | "append" | "appendline" | "appendformat"
-            | "appendjoin" | "tolower" | "toupper" | "tolowercase" | "touppercase"
-            | "equals" | "compare" | "compareto" | "referenceequals"
-    );
-    if receiver.contains("stringbuilder")
-        || matches!(receiver.as_str(), "sb" | "path" | "string" | "json")
-        || is_fmt_method
-        || callee.to_ascii_lowercase().starts_with("json.")
-    {
-        return "Formatting";
-    }
-
-    // 7. QueryBuilder calls
-    let is_qb_method = matches!(
-        method_lower.as_str(),
-        "createquerybuilder" | "createselectquerybuilder" | "where" | "andwhere" | "orwhere"
-            | "innerjoin" | "leftjoin" | "innerjoinandselect" | "leftjoinandselect"
-            | "from" | "select" | "addselect" | "having" | "groupby" | "orderby" | "addorderby"
-    );
-    if matches!(
-        method_lower.as_str(),
-        "createquerybuilder" | "createselectquerybuilder"
-    ) || receiver.contains("builder")
-        || receiver.contains("querybuilder")
-        || receiver == "qb"
-        || ((receiver.contains("datasource")
-            || receiver.contains("queryrunner")
-            || receiver.contains("repo")
-            || receiver == "qb")
-            && is_qb_method)
-    {
-        return "QueryBuilder";
-    }
-
-    // 8. DI & Routing
-    if matches!(
-        method_lower.as_str(),
-        "setglobalprefix" | "listen" | "enablecors" | "provide" | "inject" | "useclass"
-            | "usevalue" | "usefactory"
+    if is_logging_call_full(
+        &receiver,
+        &method_lower,
+        is_logger_exception,
+        lex_role == Some(CallLiteralRole::Logging.as_str()),
     ) {
-        return "DI";
+        return CallLiteralRole::Logging.as_str();
     }
-    if matches!(
-        method_lower.as_str(),
-        "mapget" | "mappost" | "mapput" | "mapdelete" | "mappatch" | "mapmethods"
-            | "mapgroup" | "maphub" | "mapgrpcservice" | "maphealthchecks"
-            | "mapcontrollers" | "mapfallback"
+    if is_formatting_call_full(
+        &callee_lower,
+        &receiver,
+        lex_role == Some(CallLiteralRole::Formatting.as_str()),
     ) {
-        return "Routing";
+        return CallLiteralRole::Formatting.as_str();
     }
-
-    // 9. Event calls
-    if matches!(
-        method_name,
-        "emit" | "publish" | "sendEvent" | "dispatch" | "on" | "once"
-            | "addListener" | "removeListener" | "addEventListener" | "removeEventListener"
-    ) && (receiver.contains("event")
-        || receiver.contains("bus")
-        || receiver.contains("emitter")
-        || receiver.contains("socket")
-        || receiver.is_empty())
+    if is_query_builder_call_full(
+        &receiver,
+        &method_lower,
+        lex_role == Some(CallLiteralRole::QueryBuilder.as_str()),
+    ) {
+        return CallLiteralRole::QueryBuilder.as_str();
+    }
+    if matches!(lex_role, Some("DI" | "Routing")) {
+        return lex_role.unwrap_or(numeric_or_biz);
+    }
+    if let Some(role) =
+        is_event_assert_test_or_state_role(&receiver, method_name, &method_lower, lex_role)
     {
-        return "Event";
+        return role;
     }
 
-    // 10. Assertion calls
-    if receiver.starts_with("expect")
-        || receiver.starts_with("assert")
-        || method_name.starts_with("Assert")
-    {
-        return "Assertion";
-    }
-
-    // 14. Test automation identifiers
-    if method_lower.ends_with("testid")
-        || method_lower.starts_with("getbytestid")
-        || method_lower.starts_with("findbytestid")
-    {
-        return "TestIdentifier";
-    }
-
-    // 15. Reactive state
-    if matches!(method_name, "signal" | "computed")
-        || (receiver.contains("signal") && matches!(method_name, "set" | "update" | "mutate"))
-    {
-        return "State";
-    }
-
-    if is_numeric { "Numeric" } else { "Business" }
+    numeric_or_biz
 }
 
 /// Returns `true` when `callee` is a generic verb (`get`, `post`, `delete`, `create`, `open`, etc.)
 /// that should only be treated as an HTTP client sink when qualified by an HTTP-like receiver
 /// (e.g. `httpClient.get`, `axios.post`, `router.delete`), avoiding false positives on `map.get` / `fs.open`.
 pub fn is_unqualified_ambiguous_http_call(callee: &str) -> bool {
-    let short = callee.rsplit('.').next().unwrap_or(callee).trim();
-    let short_low = short.to_ascii_lowercase();
-    let ambiguous = matches!(
-        short_low.as_str(),
-        "get"
-            | "post"
-            | "put"
-            | "delete"
-            | "patch"
-            | "head"
-            | "options"
-            | "request"
-            | "send"
-            | "create"
-            | "open"
-            | "call"
-    );
-    if !ambiguous {
+    let lex = crate::lexicon::ast_http();
+    let short_low = callee
+        .rsplit('.')
+        .next()
+        .unwrap_or(callee)
+        .trim()
+        .to_ascii_lowercase();
+    if !lex.ambiguous_http_verbs.contains(short_low.as_str()) {
         return false;
     }
     let Some((recv, _)) = callee.rsplit_once('.') else {
         return true;
     };
     let r = recv.to_ascii_lowercase();
-    ![
-        "http",
-        "client",
-        "axios",
-        "requests",
-        "fetch",
-        "api",
-        "router",
-        "route",
-        "app",
-        "server",
-        "web",
-        "rest",
-        "net",
-        "url",
-        "guzzle",
-        "faraday",
-        "got",
-        "ky",
-        "undici",
-        "superagent",
-        "reqwest",
-        "surf",
-        "hyper",
-        "curl",
-        "endpoint",
-        "controller",
-    ]
-    .iter()
-    .any(|kw| r.contains(kw))
+    !lex.http_receiver_hints.iter().any(|kw| r.contains(kw))
 }
 
-/// Ports C# `PlatformParameterCatalog.ResolveParameterNature` + `ClassifyByName` for `CallLiteral.nature`.
+/// Ports `PlatformParameterCatalog.ResolveParameterNature` + `ClassifyByName` for `CallLiteral.nature`.
 pub fn classify_call_literal_nature(callee: &str, arg_index: usize, value: &str) -> &'static str {
+    let lex = crate::lexicon::ast_call_literal();
     let short = callee.rsplit('.').next().unwrap_or(callee);
-    let by_callee = match (short, arg_index) {
-        ("PublishAsync" | "ProduceAsync" | "SendMessageAsync" | "SendToQueue" | "publish" | "sendToQueue", 0)
-        | ("BasicPublish", 0 | 1) => Some("TopicOrQueue"),
-        ("GetAsync" | "PostAsync" | "PutAsync" | "DeleteAsync" | "PatchAsync" | "fetch", 0) => {
-            Some("UrlOrRoute")
-        }
-        ("ExecuteSqlRaw" | "ExecuteSqlRawAsync" | "QueryAsync" | "ExecuteAsync" | "execute" | "executemany", 0) => {
-            Some("SqlQuery")
-        }
-        _ => None,
-    };
-    if let Some(n) = by_callee {
-        return n;
+    if let Some(&nature) = lex.nature_callees.get(&(short, arg_index)) {
+        return nature;
     }
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return "Unspecified";
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("sql") || lower.contains("query") || lower.ends_with("stmt") {
-        return "SqlQuery";
-    }
-    if lower.contains("connstr") || lower.contains("connectionstring") {
-        return "ConnectionString";
-    }
-    if lower.contains("url") || lower.contains("uri") || lower.contains("endpoint") || lower.contains("route") {
-        return "UrlOrRoute";
-    }
-    if lower.contains("filepath") || lower.ends_with("path") || lower.contains("filename") {
-        return "FilePath";
-    }
-    if lower.contains("topic") || lower.contains("queue") || lower.contains("routingkey") {
-        return "TopicOrQueue";
-    }
-    if lower.contains("secret") || lower.contains("apikey") || lower.contains("authheader") || lower.contains("bearer") {
-        return "SecretOrHeader";
-    }
-    "Unspecified"
+    crate::lexicon::first_rule_match(lex.nature_keywords, &lower).unwrap_or("Unspecified")
 }
 
 /// Backward-compatible string wrapper over `classify_call_literal_role_generic`.
@@ -570,6 +484,26 @@ const PROP_IS_DECORATOR: &str = "is_decorator";
 const PROP_AWAIT_COUNT: &str = "await_count";
 const PROP_LOOP_AWAIT_COUNT: &str = "loop_await_count";
 
+fn attach_scope_loop_and_exception_props(
+    mut node: ExtractedNode,
+    depth: u32,
+    loop_depth: u32,
+    is_test: bool,
+    exception_type: Option<&str>,
+) -> ExtractedNode {
+    node = node
+        .with_prop("depth", json!(depth))
+        .with_prop("loop_depth", json!(loop_depth))
+        .with_prop("effective_loop_depth", json!(loop_depth))
+        .with_prop(PROP_IS_TEST, json!(is_test));
+    if let Some(ex) = exception_type {
+        node = node
+            .with_prop("exception_type", json!(ex))
+            .with_prop("target_type", json!(ex));
+    }
+    node
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_scope_node_with_edge(
     pf: &mut ParsedFile,
@@ -605,7 +539,7 @@ fn emit_scope_node_with_edge(
     } else {
         0
     };
-    let mut node = ExtractedNode::new(&sid, NodeKind::Scope, scope_name)
+    let node = ExtractedNode::new(&sid, NodeKind::Scope, scope_name)
         .with_path(rel_path)
         .with_file_path(rel_path)
         .with_line_range(start_line, end_line)
@@ -616,16 +550,9 @@ fn emit_scope_node_with_edge(
         .with_prop("branch_count", json!(branch_count))
         .with_prop("is_empty", json!(is_empty))
         .with_prop("has_comment", json!(has_comment))
-        .with_prop("statement_count", json!(statement_count))
-        .with_prop("depth", json!(depth))
-        .with_prop("loop_depth", json!(loop_depth))
-        .with_prop("effective_loop_depth", json!(loop_depth))
-        .with_prop(PROP_IS_TEST, json!(is_test));
-    if let Some(ex) = exception_type {
-        node = node
-            .with_prop("exception_type", json!(ex))
-            .with_prop("target_type", json!(ex));
-    }
+        .with_prop("statement_count", json!(statement_count));
+    let node =
+        attach_scope_loop_and_exception_props(node, depth, loop_depth, is_test, exception_type);
     pf.add_node(node);
     pf.add_edge(ExtractedEdge::new(parent_id, &sid, edge_kind));
     sid
@@ -707,16 +634,10 @@ pub fn emit_uast_scopes(
     }
 }
 
-/// Applies all function-level structural metrics from [`ce_uast::enricher::FunctionScopeMetrics`]
-/// onto a `Function` node, matching C# `Layer3ScopeTreeEnricher`.
-pub fn apply_uast_scope_metrics(
+fn apply_uast_loop_and_literal_metrics(
     fn_node: &mut ExtractedNode,
     metrics: &ce_uast::enricher::FunctionScopeMetrics,
 ) {
-    fn_node.set_prop("cyclomatic_complexity", metrics.cyclomatic_complexity);
-    fn_node.set_prop("cognitive_complexity", metrics.cognitive_complexity);
-    fn_node.set_prop("max_nesting_depth", metrics.max_nesting_depth);
-    fn_node.set_prop("max_loop_depth", metrics.max_loop_depth);
     fn_node.set_prop("effective_loop_depth", metrics.effective_loop_depth);
     fn_node.set_prop("transitive_loop_depth", metrics.effective_loop_depth);
     fn_node.set_prop("caller_loop_depth", 0u32);
@@ -729,6 +650,19 @@ pub fn apply_uast_scope_metrics(
     if metrics.string_match_arms > 0 {
         fn_node.set_prop("string_match_arms", metrics.string_match_arms);
     }
+}
+
+/// Applies all function-level structural metrics from [`ce_uast::enricher::FunctionScopeMetrics`]
+/// onto a `Function` node, matching C# `Layer3ScopeTreeEnricher`.
+pub fn apply_uast_scope_metrics(
+    fn_node: &mut ExtractedNode,
+    metrics: &ce_uast::enricher::FunctionScopeMetrics,
+) {
+    fn_node.set_prop("cyclomatic_complexity", metrics.cyclomatic_complexity);
+    fn_node.set_prop("cognitive_complexity", metrics.cognitive_complexity);
+    fn_node.set_prop("max_nesting_depth", metrics.max_nesting_depth);
+    fn_node.set_prop("max_loop_depth", metrics.max_loop_depth);
+    apply_uast_loop_and_literal_metrics(fn_node, metrics);
 }
 
 /// Checks if `haystack` (already ASCII-lowercased) contains `word` with regex `\b` word boundaries
@@ -755,6 +689,29 @@ fn contains_word_ci(lower_haystack: &str, word: &str) -> bool {
     false
 }
 
+fn is_sql_initializer_prefix(lower_init: &str, sql_leads: &rustc_hash::FxHashSet<&'static str>) -> bool {
+    if lower_init.len() < 6 {
+        return false;
+    }
+    let trimmed = lower_init.trim_start_matches(|c: char| {
+        c.is_ascii_whitespace() || matches!(c, '@' | '$' | '"' | '\'' | '`')
+    });
+    let starts_word = |kw: &str| {
+        trimmed.starts_with(kw)
+            && trimmed
+                .as_bytes()
+                .get(kw.len())
+                .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+    };
+    const DDL_LEADS: &[&str] = &["create", "drop", "alter"];
+    sql_leads.iter().any(|kw| starts_word(kw))
+        || (DDL_LEADS.iter().any(|kw| starts_word(kw))
+            && trimmed
+                .split_ascii_whitespace()
+                .nth(1)
+                .is_some_and(|w| w == "table"))
+}
+
 /// Classifies a raw variable declaration matching C# `Layer3SyntacticParser.PopulateMemberNodesFromRawVariables`.
 /// Returns `Some(comma_joined_variable_type)` if the variable qualifies for `Member` materialization.
 pub fn classify_raw_variable(
@@ -763,79 +720,28 @@ pub fn classify_raw_variable(
     scope: &str,
     is_constant: bool,
 ) -> Option<String> {
+    let lex = crate::lexicon::ast_raw_var();
     let lower_name = name.to_ascii_lowercase();
     let lower_init = initializer.to_ascii_lowercase();
 
     let is_config_name = name.len() >= 3
-        && (lower_name.contains("config")
-            || lower_name.contains("setting")
-            || lower_name.contains("cfg")
-            || lower_name.contains("db_conn")
-            || lower_name.contains("dbconn")
-            || lower_name.contains("user")
-            || lower_name.contains("pass")
-            || lower_name.contains("token")
-            || lower_name.contains("secret")
-            || lower_name.contains("auth")
-            || lower_name.contains("api_key")
-            || lower_name.contains("apikey")
-            || lower_name.contains("connection_string")
-            || lower_name.contains("connectionstring")
-            || contains_word_ci(&lower_name, "env")
-            || contains_word_ci(&lower_name, "url")
-            || contains_word_ci(&lower_name, "uri")
-            || contains_word_ci(&lower_name, "port")
-            || contains_word_ci(&lower_name, "host")
-            || contains_word_ci(&lower_name, "key"));
+        && (lex.config_substrings.iter().any(|s| lower_name.contains(s))
+            || lex
+                .config_words
+                .iter()
+                .any(|w| contains_word_ci(&lower_name, w)));
 
     let is_config_init = initializer.len() >= 6
-        && (lower_init.contains("process.env")
-            || lower_init.contains("configuration[")
-            || lower_init.contains("environment.getenvironmentvariable")
-            || lower_init.contains("system.environment")
-            || lower_init.contains("import.meta.env")
-            || lower_init.contains("dotenv"));
+        && lex.config_inits.iter().any(|s| lower_init.contains(s));
     let is_config = is_config_name || is_config_init;
 
     let is_etl_name = name.len() >= 3
-        && (contains_word_ci(&lower_name, "etl")
-            || contains_word_ci(&lower_name, "sql")
-            || contains_word_ci(&lower_name, "query")
-            || contains_word_ci(&lower_name, "select")
-            || contains_word_ci(&lower_name, "insert")
-            || contains_word_ci(&lower_name, "upsert")
-            || contains_word_ci(&lower_name, "schema")
-            || contains_word_ci(&lower_name, "table")
-            || contains_word_ci(&lower_name, "column")
-            || contains_word_ci(&lower_name, "database")
-            || contains_word_ci(&lower_name, "migration")
-            || contains_word_ci(&lower_name, "extract")
-            || contains_word_ci(&lower_name, "transform")
-            || contains_word_ci(&lower_name, "load"));
+        && lex
+            .etl_words
+            .iter()
+            .any(|w| contains_word_ci(&lower_name, w));
 
-    let is_sql_init = initializer.len() >= 6 && {
-        let trimmed = lower_init
-            .trim_start_matches(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, '@' | '$' | '"' | '\'' | '`')
-            });
-        let starts_word = |kw: &str| {
-            trimmed.starts_with(kw)
-                && trimmed
-                    .as_bytes()
-                    .get(kw.len())
-                    .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-        };
-        starts_word("select")
-            || starts_word("insert")
-            || starts_word("update")
-            || starts_word("delete")
-            || starts_word("merge")
-            || ((starts_word("create") || starts_word("drop") || starts_word("alter"))
-                && trimmed
-                    .split_ascii_whitespace()
-                    .nth(1)
-                    .is_some_and(|w| w == "table"))
-    };
+    let is_sql_init = is_sql_initializer_prefix(&lower_init, &lex.sql_leads);
     let is_etl = is_etl_name || is_sql_init;
     let is_global = scope == "global";
 
@@ -1002,8 +908,75 @@ pub fn emit_call_argument_node(
 
 /// Emits an `ExternalService` node + `ServiceCall` edge from `enclosing_fn_id`.
 ///
+/// Structural host validation for Layer 4 `ExternalService` emission.
+/// Rejects HTTP headers (`content-type`, `x-*`, `sec-*`), primitive type names, whitespace,
+/// single chars, leading/trailing `/` or `.`, unresolved templates (`{...}`, `${...}`), and loopback hosts.
+pub fn is_valid_external_service_host(host: &str) -> bool {
+    const WILDCARD_SUFFIXES: &[&str] = &[":*", "/*"];
+    let trimmed = host.trim();
+    if trimmed.len() < 2
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains(['?', '!'])
+    {
+        return false;
+    }
+    let check_token = if let Some(after_slash) = trimmed.strip_prefix('/') {
+        if after_slash.is_empty() || after_slash.contains('/') {
+            return false;
+        }
+        after_slash
+    } else {
+        trimmed
+    };
+    if trimmed.ends_with('/')
+        || check_token.starts_with('.')
+        || check_token.ends_with('.')
+        || trimmed.contains("..")
+        || WILDCARD_SUFFIXES.iter().any(|s| trimmed.ends_with(s))
+        || crate::canonical::is_unresolved_template_topic(trimmed)
+        || crate::lexicon::is_external_service_noise(check_token)
+    {
+        return false;
+    }
+    let lower = check_token.to_ascii_lowercase();
+    let lex = crate::lexicon::ast_http();
+    !lex.non_service_hosts.contains(lower.as_str())
+        && !lex.non_service_host_prefixes.iter().any(|p| lower.starts_with(p))
+        && !lex.non_service_host_suffixes.iter().any(|s| lower.ends_with(s))
+}
+
+fn add_service_call_edge(
+    pf: &mut ParsedFile,
+    enclosing_fn_id: &str,
+    eid: &str,
+    method: &str,
+    url: &str,
+    line: u32,
+) {
+    pf.add_edge(
+        ExtractedEdge::new(enclosing_fn_id, eid, RelationshipKind::ServiceCall)
+            .with_prop("http_method", json!(method.to_ascii_uppercase()))
+            .with_prop("url", json!(url))
+            .with_prop("line", json!(line)),
+    );
+}
+
+fn attach_external_service_protocol_port(
+    mut node: ExtractedNode,
+    scheme_lower: &str,
+    port: Option<u16>,
+) -> ExtractedNode {
+    if matches!(scheme_lower, "dubbo" | "tri" | "grpc" | "ws" | "wss") {
+        node = node.with_prop("protocol", json!(scheme_lower));
+    }
+    if let Some(p) = port {
+        node = node.with_prop("port", json!(p));
+    }
+    node
+}
+
 /// Returns `Some(external_service_id)` when `(service_name, url)` resolves to a valid
-/// URI or logical service target, or `None` if the target is malformed/relative-only.
+/// URI or logical service target, or `None` if the target is malformed/relative-only/non-host.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_external_service_call(
     pf: &mut ParsedFile,
@@ -1015,32 +988,29 @@ pub fn emit_external_service_call(
     line: u32,
 ) -> Option<String> {
     let target = crate::uri::parse_service_target(service_name, url)?;
+    let scheme_lower = target.scheme.to_ascii_lowercase();
+    let is_declarative_opaque = crate::lexicon::ast_http()
+        .declarative_sdk_schemes
+        .contains(scheme_lower.as_str())
+        && crate::uri::parse_opaque_uri(service_name.trim()).is_some();
+    if !is_declarative_opaque && !is_valid_external_service_host(target.host) {
+        return None;
+    }
     let eid = crate::ids::external_service_id(target.scheme, target.host);
     let target_prop = if url.trim().is_empty() {
         target.display_name
     } else {
         url.trim()
     };
-    let scheme_lower = target.scheme.to_ascii_lowercase();
-    let mut node = ExtractedNode::new(&eid, NodeKind::ExternalService, target.display_name)
+    let node = ExtractedNode::new(&eid, NodeKind::ExternalService, target.display_name)
         .with_path(rel_path)
         .with_file_path(rel_path)
         .with_prop("target", json!(target_prop))
         .with_prop("scheme", json!(scheme_lower))
         .with_prop("host", json!(target.host));
-    if matches!(scheme_lower.as_str(), "dubbo" | "tri" | "grpc" | "ws" | "wss") {
-        node = node.with_prop("protocol", json!(scheme_lower));
-    }
-    if let Some(port) = target.port {
-        node = node.with_prop("port", json!(port));
-    }
+    let node = attach_external_service_protocol_port(node, &scheme_lower, target.port);
     pf.add_node(node);
-    pf.add_edge(
-        ExtractedEdge::new(enclosing_fn_id, &eid, RelationshipKind::ServiceCall)
-            .with_prop("http_method", json!(method.to_ascii_uppercase()))
-            .with_prop("url", json!(url))
-            .with_prop("line", json!(line)),
-    );
+    add_service_call_edge(pf, enclosing_fn_id, &eid, method, url, line);
     Some(eid)
 }
 
@@ -1168,6 +1138,133 @@ pub fn promote_file_calls_to_module_init(
     }
 }
 
+#[inline]
+fn is_printf_flag_byte(b: u8) -> bool {
+    b.is_ascii_digit() || b"-+ #.".contains(&b)
+}
+
+#[inline]
+fn is_printf_spec_byte(b: u8) -> bool {
+    b"srvdiuoqfegxX".contains(&b)
+}
+
+/// Evaluates positional `printf` / `fmt.Sprintf` templates (`%s`, `%d`, `%v`, etc.) into a
+/// concrete string with `*` placeholders for unknown arguments.
+pub fn format_sprintf_template(fmt: &str, args: &[String]) -> String {
+    format_sprintf_template_full(fmt, args, &[])
+}
+
+/// Evaluates `printf` / Python `%` format templates with positional (`%s`, `%.2f`) and named
+/// (`%(key)s`) placeholders into a concrete string for SQL/URL semantic analysis.
+pub fn format_sprintf_template_full(
+    fmt: &str,
+    args: &[String],
+    named: &[(String, String)],
+) -> String {
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    let mut arg_idx = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'%' {
+                out.push('%');
+                i += 2;
+                continue;
+            }
+            if next == b'('
+                && let Some(rel_end) = fmt[i + 2..].find(')')
+            {
+                let key = &fmt[i + 2..i + 2 + rel_end];
+                let mut spec = i + 2 + rel_end + 1;
+                while spec < bytes.len() && is_printf_flag_byte(bytes[spec]) {
+                    spec += 1;
+                }
+                if spec < bytes.len() && is_printf_spec_byte(bytes[spec]) {
+                    if let Some((_, val)) = named.iter().find(|(k, _)| k == key) {
+                        out.push_str(val);
+                    } else if !key.is_empty() {
+                        out.push('{');
+                        out.push_str(key);
+                        out.push('}');
+                    } else {
+                        out.push('*');
+                    }
+                    i = spec + 1;
+                    continue;
+                }
+            }
+            let mut spec = i + 1;
+            while spec < bytes.len() && is_printf_flag_byte(bytes[spec]) {
+                spec += 1;
+            }
+            if spec < bytes.len() && is_printf_spec_byte(bytes[spec]) {
+                if let Some(val) = args.get(arg_idx) {
+                    out.push_str(val);
+                } else {
+                    out.push('*');
+                }
+                arg_idx += 1;
+                i = spec + 1;
+                continue;
+            }
+        }
+        let ch = fmt[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Evaluates brace-formatted templates (`"{}".format(...)`, `"{0}"`, `"{key}"`) into a concrete
+/// string with `*` / `{key}` placeholders for unknown arguments.
+pub fn format_brace_template(fmt: &str, pos: &[String], kw: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    let mut next_pos = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                out.push('{');
+                i += 2;
+                continue;
+            }
+            if let Some(rel_end) = fmt[i + 1..].find('}') {
+                let inner = fmt[i + 1..i + 1 + rel_end].trim();
+                let key = inner.split([':', '!']).next().unwrap_or("").trim();
+                if key.is_empty() {
+                    if let Some(val) = pos.get(next_pos) {
+                        out.push_str(val);
+                    } else {
+                        out.push('*');
+                    }
+                    next_pos += 1;
+                } else if let Ok(idx) = key.parse::<usize>() {
+                    if let Some(val) = pos.get(idx) {
+                        out.push_str(val);
+                    } else {
+                        out.push('*');
+                    }
+                } else if let Some((_, val)) = kw.iter().find(|(k, _)| k == key) {
+                    out.push_str(val);
+                } else {
+                    out.push('{');
+                    out.push_str(key);
+                    out.push('}');
+                }
+                i = i + 1 + rel_end + 1;
+                continue;
+            }
+        }
+        let ch = fmt[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1191,19 +1288,39 @@ mod tests {
             "Logging"
         );
         assert_eq!(
-            classify_call_literal_role_generic("np.where", "cond", false),
+            classify_call_literal_role_with_profile(
+                "np.where",
+                "cond",
+                false,
+                &crate::python::profiles::PYTHON_SEMANTIC_PROFILE
+            ),
             CallLiteralRole::Business
         );
         assert_eq!(
-            classify_call_literal_role_generic("numpy.where", "cond", false),
+            classify_call_literal_role_with_profile(
+                "numpy.where",
+                "cond",
+                false,
+                &crate::python::profiles::PYTHON_SEMANTIC_PROFILE
+            ),
             CallLiteralRole::Business
         );
         assert_eq!(
-            classify_call_literal_role_generic("torch.where", "cond", false),
+            classify_call_literal_role_with_profile(
+                "torch.where",
+                "cond",
+                false,
+                &crate::python::profiles::PYTHON_SEMANTIC_PROFILE
+            ),
             CallLiteralRole::Business
         );
         assert_eq!(
-            classify_call_literal_role_generic("np.where(cond, a, b).astype", "int", false),
+            classify_call_literal_role_with_profile(
+                "np.where(cond, a, b).astype",
+                "int",
+                false,
+                &crate::python::profiles::PYTHON_SEMANTIC_PROFILE
+            ),
             CallLiteralRole::Business
         );
         assert_eq!(
@@ -1213,6 +1330,58 @@ mod tests {
         assert_eq!(
             classify_call_literal_role_generic("ArgumentException", "bad arg", false),
             CallLiteralRole::Exception
+        );
+    }
+
+    #[test]
+    fn emit_external_service_call_rejects_garbage_and_loopback_hosts() {
+        let mut pf = ParsedFile::default();
+        for bad_target in [
+            ("Content-Type", ""),
+            ("x-api-key", ""),
+            ("string", ""),
+            ("a", ""),
+            ("localhost:*", ""),
+            ("127.0.0.1:*", ""),
+            ("", "http://0.0.0.0:3000"),
+            ("", "http://[::1]:8000"),
+            ("", "https://{host}/v1/items"),
+            (".badhost", ""),
+        ] {
+            assert!(
+                emit_external_service_call(&mut pf, "svc.ts", "fn:1", bad_target.0, "GET", bad_target.1, 1)
+                    .is_none(),
+                "expected garbage target {:?} to be rejected",
+                bad_target
+            );
+        }
+        assert!(
+            emit_external_service_call(
+                &mut pf,
+                "svc.ts",
+                "fn:1",
+                "",
+                "GET",
+                "https://localhost:5001/hub",
+                10
+            )
+            .is_some()
+        );
+        assert!(
+            emit_external_service_call(
+                &mut pf,
+                "svc.ts",
+                "fn:1",
+                "payments",
+                "POST",
+                "https://api.payments.io:8443/v1/charge",
+                12
+            )
+            .is_some()
+        );
+        assert!(
+            emit_external_service_call(&mut pf, "svc.ts", "fn:1", "OrdersClient", "GET", "/api/orders", 15)
+                .is_some()
         );
     }
 }

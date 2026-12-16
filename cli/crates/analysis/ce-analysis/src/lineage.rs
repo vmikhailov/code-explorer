@@ -7,11 +7,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::helpers::{
-    build_cypher_in_list, format_location, is_test_location, normalize_slashes,
-};
+use crate::helpers::{build_cypher_in_list, format_location, normalize_slashes};
 use crate::models::{DataLineageReport, LineageQueryEntry, TableLineageEntry};
-use crate::service::{val_i64, val_str, AnalysisService};
+use crate::service::{val_bool, val_i64, val_str, AnalysisService};
 
 const MAX_TABLES: usize = 10;
 const MAX_ACCESSORS: usize = 30;
@@ -84,6 +82,7 @@ impl<'a> AnalysisService<'a> {
             let path = val_str(&row[5]);
             let line = val_i64(&row[6]);
             let fn_nid = val_i64(&row[7]);
+            let is_test = val_bool(&row[8]);
             if fn_name.is_empty() {
                 continue;
             }
@@ -98,7 +97,6 @@ impl<'a> AnalysisService<'a> {
                 ""
             };
             let formatted = format_accessor(fn_name, owner, op_label, path, line);
-            let is_test = is_test_location(path, "");
             if is_writer {
                 writers_by_tbl
                     .entry(tbl.to_string())
@@ -120,6 +118,7 @@ impl<'a> AnalysisService<'a> {
             let path = val_str(&row[3]);
             let line = val_i64(&row[4]);
             let fn_nid = val_i64(&row[5]);
+            let is_test = val_bool(&row[6]);
             if fn_name.is_empty() {
                 continue;
             }
@@ -128,7 +127,6 @@ impl<'a> AnalysisService<'a> {
                 .or_default()
                 .push(tbl.to_string());
             let formatted = format_accessor(fn_name, owner, "", path, line);
-            let is_test = is_test_location(path, "");
             readers_by_tbl
                 .entry(tbl.to_string())
                 .or_default()
@@ -263,6 +261,7 @@ impl<'a> AnalysisService<'a> {
             let fn_name = val_str(&row[6]);
             let owner = val_str(&row[7]);
             let fn_nid = val_i64(&row[8]);
+            let is_test = val_bool(&row[9]);
 
             if fn_nid > 0 {
                 accessor_fn_to_tables
@@ -289,7 +288,6 @@ impl<'a> AnalysisService<'a> {
                 let is_writer = rkind == writes_to;
                 let op_label = if is_writer { "WRITE" } else { "" };
                 let formatted = format_accessor(acc_name, owner, op_label, qpath, qline);
-                let is_test = is_test_location(qpath, "");
                 let bucket = if is_writer {
                     writers_by_tbl.entry(tbl.to_string()).or_default()
                 } else {
@@ -328,12 +326,12 @@ impl<'a> AnalysisService<'a> {
             let owner = val_str(&row[2]);
             let cpath = val_str(&row[3]);
             let cline = val_i64(&row[4]);
+            let is_test = val_bool(&row[5]);
             if cname.is_empty() {
                 continue;
             }
             if let Some(tables) = accessor_fn_to_tables.get(&target_fn_nid) {
                 let formatted = format_accessor(cname, owner, "", cpath, cline);
-                let is_test = is_test_location(cpath, "");
                 for tbl in tables {
                     callers_by_tbl
                         .entry(tbl.clone())

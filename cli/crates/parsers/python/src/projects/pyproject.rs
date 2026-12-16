@@ -1,7 +1,7 @@
 //! Pure UAST Python project manifest parser (`pyproject.toml`, `requirements*.txt`, `setup.py`,
 //! `setup.cfg`, `Pipfile`) — zero `std::fs`.
 
-use ce_parser_sdk::{ParseContext, ParseResult, ParserId, ProjectParser, line_span};
+use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, ProjectParser, line_span};
 use ce_uast::{
     DependencyScope, NodeId, NodePayload, NodeRange, ProjectRoleHint, SourceSlice, TextSpan,
     UastArena,
@@ -174,13 +174,7 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
         .and_then(|t| t.as_table())
     {
         for (group, group_val) in opt {
-            let scope = if group.to_ascii_lowercase().contains("test") {
-                DependencyScope::Test
-            } else if group.to_ascii_lowercase().contains("dev") {
-                DependencyScope::Dev
-            } else {
-                DependencyScope::Optional
-            };
+            let scope = classify_python_dep_group(group, DependencyScope::Optional);
             if let Some(arr) = group_val.as_array() {
                 push_pep508_array(&mut arena, doc_span, arr, scope, &mut deps);
             }
@@ -189,11 +183,7 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
     // PEP 735 `[dependency-groups]`
     if let Some(groups) = val.get("dependency-groups").and_then(|t| t.as_table()) {
         for (group, group_val) in groups {
-            let scope = if group.to_ascii_lowercase().contains("test") {
-                DependencyScope::Test
-            } else {
-                DependencyScope::Dev
-            };
+            let scope = classify_python_dep_group(group, DependencyScope::Dev);
             if let Some(arr) = group_val.as_array() {
                 push_pep508_array(&mut arena, doc_span, arr, scope, &mut deps);
             }
@@ -210,11 +200,7 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
         if let Some(groups) = poetry.get("group").and_then(|t| t.as_table()) {
             for (gname, gval) in groups {
                 if let Some(gdeps) = gval.get("dependencies").and_then(|t| t.as_table()) {
-                    let scope = if gname.eq_ignore_ascii_case("test") {
-                        DependencyScope::Test
-                    } else {
-                        DependencyScope::Dev
-                    };
+                    let scope = classify_python_dep_group(gname, DependencyScope::Dev);
                     push_toml_dep_table(&mut arena, doc_span, gdeps, scope, &mut deps);
                 }
             }
@@ -264,14 +250,7 @@ fn parse_requirements_txt(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Nod
     let source = ctx.source;
     let mut arena = UastArena::with_capacity((source.len() / 32).max(32));
     let doc_span = doc_span_for(source);
-    let fname_low = ctx.file_name().to_ascii_lowercase();
-    let scope = if fname_low.contains("test") {
-        DependencyScope::Test
-    } else if fname_low.contains("dev") {
-        DependencyScope::Dev
-    } else {
-        DependencyScope::Runtime
-    };
+    let scope = classify_requirements_scope(ctx.file_path, ctx.file_name());
 
     let mut deps = Vec::new();
     let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
@@ -551,6 +530,38 @@ fn split_pep508_spec(spec: &str) -> Option<(&str, Option<&str>)> {
     Some((pkg, ver))
 }
 
+fn classify_python_dep_group(group: &str, default_scope: DependencyScope) -> DependencyScope {
+    let low = group.to_ascii_lowercase();
+    let mut has_dev = false;
+    for tok in low.split(|c: char| !c.is_ascii_alphanumeric()) {
+        match tok {
+            "test" | "tests" | "testing" | "pytest" | "unittest" | "e2e" => {
+                return DependencyScope::Test;
+            }
+            "dev" | "develop" | "development" | "lint" | "typing" => {
+                has_dev = true;
+            }
+            _ => {}
+        }
+    }
+    if has_dev {
+        DependencyScope::Dev
+    } else {
+        default_scope
+    }
+}
+
+fn classify_requirements_scope(file_path: &str, file_name: &str) -> DependencyScope {
+    if files::python::PythonParser.is_test_file(file_path) {
+        return DependencyScope::Test;
+    }
+    let stem = file_name
+        .rsplit_once('.')
+        .map_or(file_name, |(s, _)| s)
+        .to_ascii_lowercase();
+    classify_python_dep_group(&stem, DependencyScope::Runtime)
+}
+
 fn classify_python_role(_name: &str, _file_path: &str, source: &str) -> (ProjectRoleHint, bool) {
     let low = source.to_ascii_lowercase();
     if low.contains("fastapi")
@@ -631,5 +642,55 @@ fn doc_span_for(source: &str) -> TextSpan {
         start_col: 0,
         end_line: source.lines().count().saturating_sub(1) as u32,
         end_col: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_dependency_groups_and_requirements_use_structured_tokens() {
+        let toml_src = r#"
+[project]
+name = "billing"
+dependencies = ["fastapi>=0.110"]
+
+[project.optional-dependencies]
+latest = ["pydantic>=2.0"]
+test = ["pytest>=8.0"]
+
+[dependency-groups]
+dev = ["ruff"]
+unit-tests = ["hypothesis"]
+"#;
+        let (arena, _) = PyprojectParser
+            .parse_manifest_to_uast(&ParseContext::new("pyproject.toml", toml_src))
+            .expect("pyproject");
+        let deps: Vec<(String, DependencyScope)> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::PackageDependency { name, scope, .. } => {
+                    Some((arena.slice_trimmed(*name, toml_src).to_owned(), *scope))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(deps.contains(&("fastapi".into(), DependencyScope::Runtime)));
+        assert!(deps.contains(&("pydantic".into(), DependencyScope::Optional)));
+        assert!(deps.contains(&("pytest".into(), DependencyScope::Test)));
+        assert!(deps.contains(&("ruff".into(), DependencyScope::Dev)));
+        assert!(deps.contains(&("hypothesis".into(), DependencyScope::Test)));
+
+        let req_src = "pytest==8.1.0\n";
+        let (ra, _) = PyprojectParser
+            .parse_manifest_to_uast(&ParseContext::new("requirements-test.txt", req_src))
+            .expect("requirements-test");
+        let rscope = ra.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::PackageDependency { scope, .. } => Some(*scope),
+            _ => None,
+        });
+        assert_eq!(rscope, Some(DependencyScope::Test));
     }
 }

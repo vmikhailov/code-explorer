@@ -39,21 +39,55 @@ impl RouteParamType {
         if trimmed.is_empty() {
             return Self::Any;
         }
-        match trimmed.to_ascii_lowercase().as_str() {
-            "int" | "integer" | "int16" | "int32" | "int64" | "long" | "short" | "byte"
-            | "sbyte" | "uint" | "uint16" | "uint32" | "uint64" | "ulong" | "ushort" | "i8"
-            | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64"
-            | "u128" | "usize" | "number" | "num" | "digits" | "bigint" => Self::Int,
-            "float" | "double" | "decimal" | "f32" | "f64" | "single" => Self::Float,
-            "uuid" | "guid" => Self::Uuid,
-            "bool" | "boolean" => Self::Bool,
-            "date" | "datetime" | "dateonly" | "datetimeoffset" | "localdate"
-            | "localdatetime" | "instant" | "time" => Self::Date,
-            "string" | "str" | "alpha" | "slug" | "text" => Self::String,
-            "path" | "wildcard" | "catchall" => Self::WildcardPath,
-            _ => Self::Any,
-        }
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(canon) = crate::lexicon::canonical()
+            .route_param_types
+            .get(lower.as_str())
+            .copied()
+        else {
+            return Self::Any;
+        };
+        const VARIANTS: [RouteParamType; 7] = [
+            RouteParamType::Int,
+            RouteParamType::Float,
+            RouteParamType::Uuid,
+            RouteParamType::Bool,
+            RouteParamType::Date,
+            RouteParamType::String,
+            RouteParamType::WildcardPath,
+        ];
+        VARIANTS
+            .into_iter()
+            .find(|v| v.to_canonical_str() == canon)
+            .unwrap_or(Self::Any)
     }
+}
+
+/// Structural classifier for unresolved template/placeholder/config-expression topic names.
+/// Used across `ce-semantics` (`apply_messaging_rules`) and downstream crates (`TargetRefKind::TemplateExpr`).
+pub fn is_unresolved_template_topic(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains(['{', '}']) {
+        return true;
+    }
+    if trimmed.starts_with('<') && trimmed.ends_with('>') {
+        return true;
+    }
+    if trimmed
+        .as_bytes()
+        .windows(2)
+        .any(|w| (w[0] == b'$' && w[1] == b'(') || (w[0] == b'%' && matches!(w[1], b's' | b'd' | b'v' | b'q' | b'r' | b'i')))
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    crate::lexicon::canonical()
+        .expr_prefixes
+        .iter()
+        .any(|p| lower.starts_with(p))
 }
 
 /// Source or target HTTP route syntax dialect.
@@ -306,18 +340,15 @@ impl RouteCanonicalParser {
         decorator_or_pipe_text: Option<&str>,
     ) -> RouteParamType {
         if let Some(pipe) = decorator_or_pipe_text {
+            const PIPE_TYPES: &[(&str, RouteParamType)] = &[
+                ("parseuuidpipe", RouteParamType::Uuid),
+                ("parseintpipe", RouteParamType::Int),
+                ("parsefloatpipe", RouteParamType::Float),
+                ("parseboolpipe", RouteParamType::Bool),
+            ];
             let low = pipe.to_ascii_lowercase();
-            if low.contains("parseuuidpipe") {
-                return RouteParamType::Uuid;
-            }
-            if low.contains("parseintpipe") {
-                return RouteParamType::Int;
-            }
-            if low.contains("parsefloatpipe") {
-                return RouteParamType::Float;
-            }
-            if low.contains("parseboolpipe") {
-                return RouteParamType::Bool;
+            if let Some(&(_, ty)) = PIPE_TYPES.iter().find(|&&(pat, _)| low.contains(pat)) {
+                return ty;
             }
         }
 
@@ -942,6 +973,110 @@ pub struct CanonicalTopic {
 
 pub struct TopicCanonicalParser;
 
+fn parse_provider_topic_uri(raw_topic: &str, span: &str) -> Option<CanonicalTopic> {
+    let body = span.strip_prefix("topic://")?;
+    let (provider, rest) = body.split_once('/')?;
+    if provider == "gcp" {
+        let mut parts = rest.splitn(3, '/');
+        if let (Some(proj), Some(kind), Some(tname)) = (parts.next(), parts.next(), parts.next()) {
+            return Some(CanonicalTopic {
+                raw_topic: raw_topic.to_owned(),
+                canonical_template: span.to_owned(),
+                canonical_shape: format!("topic:{tname}"),
+                topic_name: tname.to_owned(),
+                provider: Some("gcp".to_owned()),
+                project_or_region: Some(proj.to_owned()),
+                account_id: None,
+                service_kind: Some(kind.to_owned()),
+            });
+        }
+    } else if provider == "aws" {
+        let mut parts = rest.splitn(4, '/');
+        if let (Some(svc), Some(region), Some(acct), Some(tname)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            return Some(CanonicalTopic {
+                raw_topic: raw_topic.to_owned(),
+                canonical_template: span.to_owned(),
+                canonical_shape: format!("topic:{tname}"),
+                topic_name: tname.to_owned(),
+                provider: Some("aws".to_owned()),
+                project_or_region: Some(region.to_owned()),
+                account_id: Some(acct.to_owned()),
+                service_kind: Some(svc.to_owned()),
+            });
+        }
+    }
+    None
+}
+
+fn parse_gcp_project_topic(raw_topic: &str, span: &str) -> Option<CanonicalTopic> {
+    let prefix_match = span.len() > 9
+        && span
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"projects/"));
+    if !prefix_match {
+        return None;
+    }
+    let after = &span[9..];
+    let mut parts = after.splitn(3, '/');
+    let (Some(proj), Some(kind_raw), Some(tname)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if proj.is_empty()
+        || tname.is_empty()
+        || (!kind_raw.eq_ignore_ascii_case("topics")
+            && !kind_raw.eq_ignore_ascii_case("subscriptions"))
+    {
+        return None;
+    }
+    let kind = kind_raw.to_ascii_lowercase();
+    Some(CanonicalTopic {
+        raw_topic: raw_topic.to_owned(),
+        canonical_template: format!("topic://gcp/{proj}/{kind}/{tname}"),
+        canonical_shape: format!("topic:{tname}"),
+        topic_name: tname.to_owned(),
+        provider: Some("gcp".to_owned()),
+        project_or_region: Some(proj.to_owned()),
+        account_id: None,
+        service_kind: Some(kind),
+    })
+}
+
+fn parse_aws_arn_topic(raw_topic: &str, span: &str) -> Option<CanonicalTopic> {
+    let prefix_match = span.len() > 8
+        && span
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"arn:aws:"));
+    if !prefix_match {
+        return None;
+    }
+    let after = &span[8..];
+    let mut parts = after.splitn(4, ':');
+    let (Some(svc_raw), Some(region), Some(acct), Some(tname)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if svc_raw.is_empty() || region.is_empty() || acct.is_empty() {
+        return None;
+    }
+    let svc = svc_raw.to_ascii_lowercase();
+    Some(CanonicalTopic {
+        raw_topic: raw_topic.to_owned(),
+        canonical_template: format!("topic://aws/{svc}/{region}/{acct}/{tname}"),
+        canonical_shape: format!("topic:{tname}"),
+        topic_name: tname.to_owned(),
+        provider: Some("aws".to_owned()),
+        project_or_region: Some(region.to_owned()),
+        account_id: Some(acct.to_owned()),
+        service_kind: Some(svc),
+    })
+}
+
 impl TopicCanonicalParser {
     pub fn parse(raw_topic: &str, _dialect: TopicDialect) -> CanonicalTopic {
         let span = raw_topic.trim();
@@ -958,42 +1093,8 @@ impl TopicCanonicalParser {
             };
         }
 
-        if let Some(body) = span.strip_prefix("topic://")
-            && let Some((provider, rest)) = body.split_once('/')
-        {
-            if provider == "gcp" {
-                let mut parts = rest.splitn(3, '/');
-                if let (Some(proj), Some(kind), Some(tname)) =
-                    (parts.next(), parts.next(), parts.next())
-                {
-                    return CanonicalTopic {
-                        raw_topic: raw_topic.to_owned(),
-                        canonical_template: span.to_owned(),
-                        canonical_shape: format!("topic:{tname}"),
-                        topic_name: tname.to_owned(),
-                        provider: Some("gcp".to_owned()),
-                        project_or_region: Some(proj.to_owned()),
-                        account_id: None,
-                        service_kind: Some(kind.to_owned()),
-                    };
-                }
-            } else if provider == "aws" {
-                let mut parts = rest.splitn(4, '/');
-                if let (Some(svc), Some(region), Some(acct), Some(tname)) =
-                    (parts.next(), parts.next(), parts.next(), parts.next())
-                {
-                    return CanonicalTopic {
-                        raw_topic: raw_topic.to_owned(),
-                        canonical_template: span.to_owned(),
-                        canonical_shape: format!("topic:{tname}"),
-                        topic_name: tname.to_owned(),
-                        provider: Some("aws".to_owned()),
-                        project_or_region: Some(region.to_owned()),
-                        account_id: Some(acct.to_owned()),
-                        service_kind: Some(svc.to_owned()),
-                    };
-                }
-            }
+        if let Some(parsed) = parse_provider_topic_uri(raw_topic, span) {
+            return parsed;
         }
 
         if let Some(plain_name) = span.strip_prefix("topic:")
@@ -1012,61 +1113,10 @@ impl TopicCanonicalParser {
             };
         }
 
-        if span.len() > 9
-            && span
-                .as_bytes()
-                .get(..9)
-                .is_some_and(|b| b.eq_ignore_ascii_case(b"projects/"))
+        if let Some(parsed) = parse_gcp_project_topic(raw_topic, span)
+            .or_else(|| parse_aws_arn_topic(raw_topic, span))
         {
-            let after = &span[9..];
-            let mut parts = after.splitn(3, '/');
-            if let (Some(proj), Some(kind_raw), Some(tname)) =
-                (parts.next(), parts.next(), parts.next())
-                && !proj.is_empty()
-                && !tname.is_empty()
-                && (kind_raw.eq_ignore_ascii_case("topics")
-                    || kind_raw.eq_ignore_ascii_case("subscriptions"))
-            {
-                let kind = kind_raw.to_ascii_lowercase();
-                return CanonicalTopic {
-                    raw_topic: raw_topic.to_owned(),
-                    canonical_template: format!("topic://gcp/{proj}/{kind}/{tname}"),
-                    canonical_shape: format!("topic:{tname}"),
-                    topic_name: tname.to_owned(),
-                    provider: Some("gcp".to_owned()),
-                    project_or_region: Some(proj.to_owned()),
-                    account_id: None,
-                    service_kind: Some(kind),
-                };
-            }
-        }
-
-        if span.len() > 8
-            && span
-                .as_bytes()
-                .get(..8)
-                .is_some_and(|b| b.eq_ignore_ascii_case(b"arn:aws:"))
-        {
-            let after = &span[8..];
-            let mut parts = after.splitn(4, ':');
-            if let (Some(svc_raw), Some(region), Some(acct), Some(tname)) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-                && !svc_raw.is_empty()
-                && !region.is_empty()
-                && !acct.is_empty()
-            {
-                let svc = svc_raw.to_ascii_lowercase();
-                return CanonicalTopic {
-                    raw_topic: raw_topic.to_owned(),
-                    canonical_template: format!("topic://aws/{svc}/{region}/{acct}/{tname}"),
-                    canonical_shape: format!("topic:{tname}"),
-                    topic_name: tname.to_owned(),
-                    provider: Some("aws".to_owned()),
-                    project_or_region: Some(region.to_owned()),
-                    account_id: Some(acct.to_owned()),
-                    service_kind: Some(svc),
-                };
-            }
+            return parsed;
         }
 
         let tpl = format!("topic:{span}");
@@ -1371,19 +1421,7 @@ impl DsnCanonicalParser {
         }
 
         let fallback_engine = normalize_dsn_engine(def_engine);
-        CanonicalDsn {
-            raw_dsn: raw_dsn.to_owned(),
-            canonical_template: format!("dsn://{fallback_engine}/localhost/{span}"),
-            canonical_shape: format!(
-                "db:{fallback_engine}://localhost/{}",
-                span.to_ascii_lowercase()
-            ),
-            engine: fallback_engine,
-            host: "localhost".to_owned(),
-            port: None,
-            database: span.to_owned(),
-            username: None,
-        }
+        default_canonical_dsn(raw_dsn, span, fallback_engine)
     }
 
     pub fn to_canonical(
@@ -1462,6 +1500,39 @@ fn parse_dsn_authority_and_db(raw_dsn: &str, engine: &str, rest: &str) -> Canoni
     build_canonical_dsn(raw_dsn, engine, host, port, database, username)
 }
 
+fn apply_ado_kv_field(
+    key: &str,
+    val: &str,
+    host: &mut String,
+    port: &mut Option<u16>,
+    database: &mut String,
+    username: &mut Option<String>,
+) {
+    const HOST_KEYS: &[&str] = &["host", "server", "data source"];
+    const DB_KEYS: &[&str] = &["database", "initial catalog"];
+    const USER_KEYS: &[&str] = &["username", "user id", "uid"];
+    let low = key.to_ascii_lowercase();
+    if HOST_KEYS.contains(&low.as_str()) {
+        if let Some((h, p_str)) = val.rsplit_once(':')
+            && !h.is_empty()
+            && let Ok(p) = p_str.parse::<u16>()
+        {
+            *host = h.to_owned();
+            *port = Some(p);
+        } else {
+            *host = val.to_owned();
+        }
+    } else if low == "port" {
+        if let Ok(p) = val.parse::<u16>() {
+            *port = Some(p);
+        }
+    } else if DB_KEYS.contains(&low.as_str()) {
+        *database = val.to_owned();
+    } else if USER_KEYS.contains(&low.as_str()) {
+        *username = Some(val.to_owned());
+    }
+}
+
 fn parse_ado_net_dsn(raw_dsn: &str, span: &str, default_engine: &str) -> CanonicalDsn {
     let mut host = "localhost".to_owned();
     let mut port = None;
@@ -1474,35 +1545,14 @@ fn parse_ado_net_dsn(raw_dsn: &str, span: &str, default_engine: &str) -> Canonic
         let Some((k, v)) = pair.split_once('=') else {
             continue;
         };
-        let key = k.trim();
-        let val = v.trim();
-        if key.eq_ignore_ascii_case("Host")
-            || key.eq_ignore_ascii_case("Server")
-            || key.eq_ignore_ascii_case("Data Source")
-        {
-            if let Some((h, p_str)) = val.rsplit_once(':')
-                && !h.is_empty()
-                && let Ok(p) = p_str.parse::<u16>()
-            {
-                host = h.to_owned();
-                port = Some(p);
-            } else {
-                host = val.to_owned();
-            }
-        } else if key.eq_ignore_ascii_case("Port") {
-            if let Ok(p) = val.parse::<u16>() {
-                port = Some(p);
-            }
-        } else if key.eq_ignore_ascii_case("Database")
-            || key.eq_ignore_ascii_case("Initial Catalog")
-        {
-            database = val.to_owned();
-        } else if key.eq_ignore_ascii_case("Username")
-            || key.eq_ignore_ascii_case("User Id")
-            || key.eq_ignore_ascii_case("Uid")
-        {
-            username = Some(val.to_owned());
-        }
+        apply_ado_kv_field(
+            k.trim(),
+            v.trim(),
+            &mut host,
+            &mut port,
+            &mut database,
+            &mut username,
+        );
     }
 
     build_canonical_dsn(raw_dsn, &engine, host, port, database, username)
@@ -1540,14 +1590,29 @@ fn build_canonical_dsn(
     }
 }
 
+fn default_canonical_dsn(raw_dsn: &str, span: &str, fallback_engine: String) -> CanonicalDsn {
+    CanonicalDsn {
+        raw_dsn: raw_dsn.to_owned(),
+        canonical_template: format!("dsn://{fallback_engine}/localhost/{span}"),
+        canonical_shape: format!(
+            "db:{fallback_engine}://localhost/{}",
+            span.to_ascii_lowercase()
+        ),
+        engine: fallback_engine,
+        host: "localhost".to_owned(),
+        port: None,
+        database: span.to_owned(),
+        username: None,
+    }
+}
+
 fn normalize_dsn_engine(raw_engine: &str) -> String {
     let low = raw_engine.trim().to_ascii_lowercase();
-    match low.as_str() {
-        "postgres" | "postgresql" | "pgsql" => "postgresql".to_owned(),
-        "mssql" | "sqlserver" => "sqlserver".to_owned(),
-        "mongo" | "mongodb" | "mongodb+srv" => "mongodb".to_owned(),
-        _ => low,
-    }
+    crate::lexicon::canonical()
+        .dsn_engine_aliases
+        .get(low.as_str())
+        .map(|v| (*v).to_owned())
+        .unwrap_or(low)
 }
 
 // ===========================================================================

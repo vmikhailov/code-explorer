@@ -670,56 +670,7 @@ pub fn resolve_projects_into_graph(
 
     // Collect explicit workspace member declarations (e.g. package.json `workspaces`, pnpm-workspace.yaml, Cargo `[workspace].members`)
     // so non-member manifests inside a workspace root (such as fixtures, templates, or standalone samples) are excluded strictly by descriptor.
-    struct WorkspaceMemberScope {
-        ecosystem: String,
-        ws_dir: String,
-        member_patterns: Vec<String>,
-    }
-    let mut ws_scopes: Vec<WorkspaceMemberScope> = Vec::new();
-    for snap in snapshots {
-        let ws_dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
-        for decl in &snap.declarations {
-            if decl.kind != ManifestKind::Workspace || snap.parser_id == "jvm.gradle" {
-                continue;
-            }
-            let pats: Vec<String> = decl
-                .project_refs
-                .iter()
-                .filter(|r| r.is_workspace_member && !r.target_path.trim().is_empty())
-                .map(|r| {
-                    let raw = r.target_path.replace('\\', "/");
-                    let trimmed = raw.trim().trim_matches('/');
-                    if ws_dir_low.is_empty() {
-                        trimmed.to_ascii_lowercase()
-                    } else {
-                        format!("{ws_dir_low}/{}", trimmed.to_ascii_lowercase())
-                    }
-                })
-                .filter(|p| !p.is_empty())
-                .collect();
-            if pats.is_empty() {
-                continue;
-            }
-            let eco_low = decl.ecosystem.to_ascii_lowercase();
-            // Only activate member filtering when at least one discovered project matches a declared member pattern.
-            let any_match = snapshots.iter().any(|s| {
-                let sdir = s.rel_dir.trim_matches('/').to_ascii_lowercase();
-                sdir != ws_dir_low
-                    && s.declarations.iter().any(|d| {
-                        d.kind == ManifestKind::Project
-                            && d.ecosystem.eq_ignore_ascii_case(&eco_low)
-                    })
-                    && pats.iter().any(|pat| workspace_member_glob_matches(pat, &sdir))
-            });
-            if any_match {
-                ws_scopes.push(WorkspaceMemberScope {
-                    ecosystem: eco_low,
-                    ws_dir: ws_dir_low.clone(),
-                    member_patterns: pats,
-                });
-            }
-        }
-    }
+    let ws_scopes = collect_workspace_member_scopes(snapshots);
 
     let ws_name = graph.node(ws_idx).name.clone();
     for snap in snapshots {
@@ -817,57 +768,18 @@ pub fn resolve_projects_into_graph(
                 base_name
             };
             let eff_is_test = decl.is_test;
-            let is_published_extension_or_pkg = decl.properties.iter().any(|(k, _)| {
-                k.eq_ignore_ascii_case("publisher") || k.eq_ignore_ascii_case("is_vscode_extension")
-            });
-            let effective_name = if decl.ecosystem.eq_ignore_ascii_case("js")
-                && !decl.is_aggregator
-                && !eff_is_test
-                && decl.role != NodeKind::Library
-                && !is_published_extension_or_pkg
-                && snap.parser_id != "js.nx"
-                && snap.parser_id != "js.wrangler"
-            {
-                if !snap.rel_dir.is_empty() {
-                    let dir_leaf = snap
-                        .rel_dir
-                        .trim_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("");
-                    let dir_low = dir_leaf.to_ascii_lowercase();
-                    let decl_low = decl.name.to_ascii_lowercase();
-                    let unique_folder = dir_leaf_counts.get(&dir_low).copied().unwrap_or(0) == 1;
-                    let name_free = dir_low == decl_low
-                        || decl_name_counts.get(&dir_low).copied().unwrap_or(0) == 0;
-                    let is_child_wrapper = !decl.dependencies.is_empty()
-                        && decl
-                            .dependencies
-                            .iter()
-                            .all(|d| d.scope.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("dev")))
-                        && concrete_js_dirs
-                            .iter()
-                            .any(|d| d.starts_with(&format!("{snap_dir_low}/")));
-                    let dir_refines_name = shares_significant_token(dir_leaf, &decl.name)
-                        && dir_adds_distinguishing_token(dir_leaf, &decl.name);
-                    if !dir_leaf.is_empty()
-                        && !ce_semantics::typed_bridge::is_generic_project_folder(dir_leaf)
-                        && unique_folder
-                        && name_free
-                        && (dir_refines_name || is_child_wrapper)
-                    {
-                        dir_leaf.to_owned()
-                    } else {
-                        raw_effective_name
-                    }
-                } else if !ws_name.is_empty() && shares_significant_token(&ws_name, &decl.name) {
-                    ws_name.clone()
-                } else {
-                    raw_effective_name
-                }
-            } else {
-                raw_effective_name
-            };
+            let effective_name = refine_js_project_display_name(
+                decl,
+                &snap.rel_dir,
+                &snap.parser_id,
+                &snap_dir_low,
+                &ws_name,
+                &raw_effective_name,
+                eff_is_test,
+                &dir_leaf_counts,
+                &decl_name_counts,
+                &concrete_js_dirs,
+            );
             let eff_is_aggregator = decl.is_aggregator
                 || (decl.ecosystem.eq_ignore_ascii_case("js")
                     && has_child_js_proj
@@ -895,8 +807,7 @@ pub fn resolve_projects_into_graph(
             let arch_subsys = merged_props.get("architectural_subsystem").cloned();
             let eff_project_type = if eco_low == "js"
                 && !eff_is_aggregator
-                && (js_ts_dirs.contains(&snap_dir_low)
-                    || merged_props.keys().any(|k| k.starts_with("path:")))
+                && (js_ts_dirs.contains(&snap_dir_low) || has_tsconfig_path_prop(&merged_props))
             {
                 "typescript".to_owned()
             } else {
@@ -1403,6 +1314,128 @@ fn expand_msbuild_path_macros(raw_ref: &str, sln_dir: &str, project_dir: &str) -
         }
     }
     normalized
+}
+
+struct WorkspaceMemberScope {
+    ecosystem: String,
+    ws_dir: String,
+    member_patterns: Vec<String>,
+}
+
+fn collect_workspace_member_scopes(snapshots: &[ManifestSnapshot]) -> Vec<WorkspaceMemberScope> {
+    let mut ws_scopes: Vec<WorkspaceMemberScope> = Vec::new();
+    for snap in snapshots {
+        let ws_dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        for decl in &snap.declarations {
+            if decl.kind != ManifestKind::Workspace || snap.parser_id == "jvm.gradle" {
+                continue;
+            }
+            let pats: Vec<String> = decl
+                .project_refs
+                .iter()
+                .filter(|r| r.is_workspace_member && !r.target_path.trim().is_empty())
+                .map(|r| {
+                    let raw = r.target_path.replace('\\', "/");
+                    let trimmed = raw.trim().trim_matches('/');
+                    if ws_dir_low.is_empty() {
+                        trimmed.to_ascii_lowercase()
+                    } else {
+                        format!("{ws_dir_low}/{}", trimmed.to_ascii_lowercase())
+                    }
+                })
+                .filter(|p| !p.is_empty())
+                .collect();
+            if pats.is_empty() {
+                continue;
+            }
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            let any_match = snapshots.iter().any(|s| {
+                let sdir = s.rel_dir.trim_matches('/').to_ascii_lowercase();
+                sdir != ws_dir_low
+                    && s.declarations.iter().any(|d| {
+                        d.kind == ManifestKind::Project
+                            && d.ecosystem.eq_ignore_ascii_case(&eco_low)
+                    })
+                    && pats.iter().any(|pat| workspace_member_glob_matches(pat, &sdir))
+            });
+            if any_match {
+                ws_scopes.push(WorkspaceMemberScope {
+                    ecosystem: eco_low,
+                    ws_dir: ws_dir_low.clone(),
+                    member_patterns: pats,
+                });
+            }
+        }
+    }
+    ws_scopes
+}
+
+fn is_published_vscode_ext(decl: &ParsedManifestData) -> bool {
+    decl.properties.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("publisher") || k.eq_ignore_ascii_case("is_vscode_extension")
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine_js_project_display_name(
+    decl: &ParsedManifestData,
+    rel_dir: &str,
+    parser_id: &str,
+    snap_dir_low: &str,
+    ws_name: &str,
+    raw_effective_name: &str,
+    eff_is_test: bool,
+    dir_leaf_counts: &FxHashMap<String, usize>,
+    decl_name_counts: &FxHashMap<String, usize>,
+    concrete_js_dirs: &[String],
+) -> String {
+    let is_published_extension_or_pkg = is_published_vscode_ext(decl);
+    if !(decl.ecosystem.eq_ignore_ascii_case("js")
+        && !decl.is_aggregator
+        && !eff_is_test
+        && decl.role != NodeKind::Library
+        && !is_published_extension_or_pkg
+        && parser_id != "js.nx"
+        && parser_id != "js.wrangler")
+    {
+        return raw_effective_name.to_owned();
+    }
+    if !rel_dir.is_empty() {
+        let dir_leaf = rel_dir.trim_matches('/').rsplit('/').next().unwrap_or("");
+        let dir_low = dir_leaf.to_ascii_lowercase();
+        let decl_low = decl.name.to_ascii_lowercase();
+        let unique_folder = dir_leaf_counts.get(&dir_low).copied().unwrap_or(0) == 1;
+        let name_free =
+            dir_low == decl_low || decl_name_counts.get(&dir_low).copied().unwrap_or(0) == 0;
+        let is_child_wrapper = !decl.dependencies.is_empty()
+            && decl
+                .dependencies
+                .iter()
+                .all(|d| d.scope.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("dev")))
+            && concrete_js_dirs
+                .iter()
+                .any(|d| d.starts_with(&format!("{snap_dir_low}/")));
+        let dir_refines_name = shares_significant_token(dir_leaf, &decl.name)
+            && dir_adds_distinguishing_token(dir_leaf, &decl.name);
+        if !dir_leaf.is_empty()
+            && !ce_semantics::typed_bridge::is_generic_project_folder(dir_leaf)
+            && unique_folder
+            && name_free
+            && (dir_refines_name || is_child_wrapper)
+        {
+            dir_leaf.to_owned()
+        } else {
+            raw_effective_name.to_owned()
+        }
+    } else if !ws_name.is_empty() && shares_significant_token(ws_name, &decl.name) {
+        ws_name.to_owned()
+    } else {
+        raw_effective_name.to_owned()
+    }
+}
+
+fn has_tsconfig_path_prop(merged_props: &FxHashMap<String, String>) -> bool {
+    merged_props.keys().any(|k| k.starts_with("path:"))
 }
 
 fn collect_ancestor_map(

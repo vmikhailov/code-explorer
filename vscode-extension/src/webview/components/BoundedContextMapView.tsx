@@ -84,18 +84,17 @@ const CYTO_STYLES: cytoscape.StylesheetStyle[] = [
       'text-outline-opacity': 0.8,
       'transition-property': 'background-color, border-color, width, height, border-width',
       'transition-duration': 0.2,
-      'cursor': 'pointer',
-    } as any,
+    },
   },
   {
     selector: 'node:selected',
     style: {
       'border-color': '#38bdf8',
       'border-width': 5,
-      'shadow-blur': 25,
-      'shadow-color': '#38bdf8',
-      'shadow-opacity': 0.9,
-    } as any,
+      'underlay-color': '#38bdf8',
+      'underlay-padding': '8px',
+      'underlay-opacity': 0.55,
+    },
   },
   {
     selector: 'edge',
@@ -115,8 +114,8 @@ const CYTO_STYLES: cytoscape.StylesheetStyle[] = [
       'text-outline-color': '#090d16',
       'text-outline-width': 2.5,
       'text-rotation': 'autorotate',
-      'line-style': 'data(lineStyle)' as any,
-    } as any,
+      'line-style': (ele: cytoscape.EdgeSingular) => (ele.data('lineStyle') as cytoscape.Css.LineStyle) || 'solid',
+    },
   },
   {
     selector: 'edge:selected',
@@ -126,38 +125,38 @@ const CYTO_STYLES: cytoscape.StylesheetStyle[] = [
       'target-arrow-color': '#38bdf8',
       'opacity': 1,
       'z-index': 999,
-    } as any,
+    },
   },
   {
     selector: 'edge.edge-straight',
     style: {
       'curve-style': 'straight',
-    } as any,
+    },
   },
   {
     selector: 'edge.edge-bezier',
     style: {
       'curve-style': 'bezier',
       'control-point-step-size': 38,
-    } as any,
+    },
   },
   {
     selector: '.faded',
     style: {
       'opacity': 0.12,
       'text-opacity': 0.1,
-    } as any,
+    },
   },
   {
     selector: 'node.highlighted',
     style: {
       'border-color': '#38bdf8',
       'border-width': 5,
-      'shadow-blur': 25,
-      'shadow-color': '#38bdf8',
-      'shadow-opacity': 0.9,
+      'underlay-color': '#38bdf8',
+      'underlay-padding': '8px',
+      'underlay-opacity': 0.55,
       'z-index': 9999,
-    } as any,
+    },
   },
   {
     selector: 'edge.highlighted',
@@ -167,7 +166,7 @@ const CYTO_STYLES: cytoscape.StylesheetStyle[] = [
       'target-arrow-color': '#38bdf8',
       'z-index': 9998,
       'width': 'data(weight)',
-    } as any,
+    },
   },
 ];
 
@@ -217,7 +216,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
     const hasIntentsMeta = graph.metadata?.hasIntents !== 'false';
     const parsedContexts: BoundedContextDetail[] = [];
 
-    const safeParseJson = <T,>(jsonStr?: string, fallback: T = [] as any): T => {
+    const safeParseJson = <T,>(jsonStr: string | undefined, fallback: T): T => {
       if (!jsonStr) return fallback;
       try {
         return JSON.parse(jsonStr) as T;
@@ -436,7 +435,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       }
     }
 
-    const cyEdges: any[] = [];
+    const cyEdges: cytoscape.EdgeDefinition[] = [];
     for (const bEdge of bundledMap.values()) {
       if (bEdge.totalCalls < minCallsFilter) continue;
 
@@ -472,15 +471,11 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       });
     }
 
-    const cy = cytoscape({
-      container: containerRef.current,
-      elements: [...cyNodes, ...cyEdges],
-      style: CYTO_STYLES,
-      layout: {
-        name: cytoLayoutName,
-        padding: 60,
-        animate: false,
-        ...(cytoLayoutName === 'cose' ? {
+    const layoutOptions: cytoscape.LayoutOptions = cytoLayoutName === 'cose'
+      ? {
+          name: 'cose',
+          padding: 60,
+          animate: false,
           nodeRepulsion: () => 6000,
           idealEdgeLength: () => 120,
           edgeElasticity: () => 32,
@@ -491,8 +486,18 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           coolingFactor: 0.95,
           minTemp: 1.0,
           randomize: false,
-        } : {}),
-      } as any,
+        }
+      : {
+          name: cytoLayoutName,
+          padding: 60,
+          animate: false,
+        };
+
+    const cy = cytoscape({
+      container: containerRef.current,
+      elements: [...cyNodes, ...cyEdges],
+      style: CYTO_STYLES,
+      layout: layoutOptions,
       minZoom: 0.25,
       maxZoom: 3,
       userZoomingEnabled: false,
@@ -616,7 +621,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           <select
             className="hud-select"
             value={cytoLayoutName}
-            onChange={(e) => setCytoLayoutName(e.target.value as any)}
+            onChange={(e) => setCytoLayoutName(e.target.value as typeof cytoLayoutName)}
           >
             <option value="cose">Force Layout</option>
             <option value="concentric">Concentric</option>
@@ -639,7 +644,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
           <select
             className="hud-select"
             value={lineCurveMode}
-            onChange={(e) => setLineCurveMode(e.target.value as any)}
+            onChange={(e) => setLineCurveMode(e.target.value as typeof lineCurveMode)}
             title="Line Curve Style"
           >
             <option value="bezier">〰️ Bezier Curves</option>

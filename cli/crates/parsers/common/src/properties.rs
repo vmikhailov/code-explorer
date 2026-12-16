@@ -30,6 +30,11 @@ impl FileParser for PropertiesParser {
     }
 
     #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn extraction_policy(&self, ctx: &ExtractionContext<'_>) -> ExtractionPolicy {
         if ctx.is_test() {
             return ExtractionPolicy::NONE;

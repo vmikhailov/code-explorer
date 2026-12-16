@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 ce-uast = { path = "../../core/ce-uast" }
 ce-parser-sdk = { path = "../../core/ce-parser-sdk", features = ["tree-sitter"] }
+cypher-sql = { path = "../../core/cypher-sql" }
 rustc-hash.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

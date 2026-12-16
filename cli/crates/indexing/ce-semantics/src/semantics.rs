@@ -443,20 +443,34 @@ impl ExtensionRegistry {
     fn compute_db_rank(&self, ctx: &SemanticContext<'_>, language: &str) -> Vec<usize> {
         let mut db_order: Vec<usize> = Vec::new();
         let mut db_seen = vec![false; self.extensions.len()];
+        let _ = language;
+        // 1. Explicit file imports first so a file importing driver A (e.g. `import pg`)
+        //    always takes priority over a project-wide dependency B (e.g. `clickhouse-connect`).
+        for imp in ctx.imports.iter().map(String::as_str) {
+            for (idx, ext) in self.extensions.iter().enumerate() {
+                if !db_seen[idx]
+                    && !ext.supported_patterns.is_empty()
+                    && SemanticContext::single_import_matches_patterns(imp, ext.supported_patterns)
+                {
+                    db_seen[idx] = true;
+                    db_order.push(idx);
+                }
+            }
+        }
+        // 2. Built-in extensions next (preserving baseline registration order).
         for (idx, ext) in self.extensions.iter().enumerate() {
-            if ext.is_built_in {
+            if !db_seen[idx] && ext.is_built_in {
                 db_seen[idx] = true;
                 db_order.push(idx);
             }
         }
-        let _ = language;
+        // 3. Project-wide packages and project name fallback last.
         let proj_name_iter = (!ctx.project_name.is_empty()).then_some(ctx.project_name);
         for pkg in ctx
             .project_packages
             .iter()
             .map(String::as_str)
             .chain(proj_name_iter)
-            .chain(ctx.imports.iter().map(String::as_str))
         {
             for (idx, ext) in self.extensions.iter().enumerate() {
                 if !db_seen[idx]
@@ -487,6 +501,23 @@ impl ExtensionRegistry {
             return;
         }
 
+        // Precompute per-extension activation tier once per file:
+        // 0 = explicitly imported in this file, 1 = built-in fallback, 2 = project-only dependency.
+        let ext_active_tier: Vec<u8> = self
+            .extensions
+            .iter()
+            .enumerate()
+            .map(|(i, ext)| {
+                if !file_active[i] {
+                    2
+                } else if ext.is_built_in && !ctx.matches_any_pattern(ext.supported_patterns) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect();
+
         let mut query_seq: usize = 0;
 
         for call in calls {
@@ -496,9 +527,9 @@ impl ExtensionRegistry {
             };
             let recv_lower = call.receiver.to_ascii_lowercase();
 
-            // 1. Evaluate DB/SQL/Query rules in exact C# `FusedDeclarativeSemanticExtension` order:
-            //    `CustomAstRules` extensions (ORMs, Redis, BigQuery, ClickHouse) run before pure
-            //    `SqlSinkRules` extensions (`postgres`, `mysql`, `sqlite`), ordered by injection rank.
+            // 1. Evaluate DB/SQL/Query rules prioritizing explicitly imported file drivers first,
+            //    then built-ins, then project-wide dependencies; within each tier, `DataStoreRule`
+            //    extensions (ORMs, drivers, caches) run before pure `SqlSinkRule` extensions.
             let mut ordered_db_exts: Vec<usize> = ext_indices
                 .iter()
                 .copied()
@@ -507,7 +538,7 @@ impl ExtensionRegistry {
             ordered_db_exts.sort_unstable_by_key(|&i| {
                 let is_pure_sql_sink = self.extensions[i].data_store_rules.is_empty()
                     && !self.extensions[i].sql_sink_rules.is_empty();
-                (u8::from(is_pure_sql_sink), db_rank[i])
+                (ext_active_tier[i], u8::from(is_pure_sql_sink), db_rank[i])
             });
 
             let mut call_query_emitted = false;
@@ -515,8 +546,15 @@ impl ExtensionRegistry {
                 let ext = &self.extensions[ext_idx];
                 let is_file_act = file_active[ext_idx];
                 if !call_query_emitted {
-                    let sql_emitted =
-                        apply_sql_sink_rules(ext, call, &recv_lower, ctx, pf, &mut query_seq);
+                    let sql_emitted = apply_sql_sink_rules(
+                        ext,
+                        call,
+                        &recv_lower,
+                        ctx,
+                        pf,
+                        &mut query_seq,
+                        is_file_act,
+                    );
                     if sql_emitted {
                         call_query_emitted = true;
                     }
@@ -664,8 +702,11 @@ fn apply_data_store_rules(
             continue;
         }
 
+        let mut emitted_db_id: Option<String> = None;
+        let db_name = rule.static_target.unwrap_or(rule.db_engine);
+        let is_sql_engine = ce_ontology::DatabaseEngineKind::from_label(rule.db_engine)
+            .is_some_and(ce_ontology::DatabaseEngineKind::is_sql_compatible);
         if !ctx.is_test && is_file_active {
-            let db_name = rule.static_target.unwrap_or(rule.db_engine);
             let db_id = ids::database_id(rule.db_engine, db_name);
             pf.add_node(
                 ExtractedNode::new(&db_id, NodeKind::Database, db_name)
@@ -681,6 +722,7 @@ fn apply_data_store_rules(
             if rule.emit_dataset {
                 maybe_emit_dataset_node(call, rule.db_engine, &db_id, pf);
             }
+            emitted_db_id = Some(db_id);
         }
         let is_write = rule
             .is_write_methods
@@ -689,7 +731,7 @@ fn apply_data_store_rules(
         let mut ds_query_id: Option<String> = None;
         if rule.emit_query && !emitted_ds_query {
             *query_seq += 1;
-            ds_query_id = Some(emit_datastore_query_node(
+            let qid = emit_datastore_query_node(
                 ext,
                 call,
                 rule.db_engine,
@@ -697,13 +739,25 @@ fn apply_data_store_rules(
                 ctx,
                 *query_seq,
                 pf,
-            ));
+            );
+            if is_sql_engine && let Some(ref db_id) = emitted_db_id {
+                pf.add_edge(
+                    ExtractedEdge::new(&qid, db_id, RelationshipKind::UsesDb)
+                        .with_prop("via", json!(ext.id))
+                        .with_prop("provider", json!(rule.db_engine)),
+                );
+            }
+            ds_query_id = Some(qid);
             emitted_ds_query = true;
         }
 
         if !ctx.is_test {
+            let sql_engine = is_sql_engine.then_some(rule.db_engine);
+            let sql_db_name = is_sql_engine.then_some(db_name);
             emit_inline_sql_procedures_and_tables(
                 call,
+                sql_engine,
+                sql_db_name,
                 is_write,
                 ctx.file_path,
                 ds_query_id.as_deref(),
@@ -923,6 +977,8 @@ fn extract_named_prop_from_object_literal(raw_obj: &str, key: &str) -> Option<St
 
 fn emit_inline_sql_procedures_and_tables(
     call: &CallSite<'_>,
+    engine_hint: Option<&str>,
+    database_name_hint: Option<&str>,
     force_write: bool,
     file_path: &str,
     query_id: Option<&str>,
@@ -937,7 +993,8 @@ fn emit_inline_sql_procedures_and_tables(
         if looks_like_sql(first_str) {
             emit_sql_table_edges(
                 first_str,
-                None,
+                engine_hint,
+                database_name_hint,
                 force_write,
                 file_path,
                 &call.enclosing_id,
@@ -948,9 +1005,11 @@ fn emit_inline_sql_procedures_and_tables(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_sql_table_edges(
     sql: &str,
     engine_hint: Option<&str>,
+    database_name_hint: Option<&str>,
     force_write: bool,
     file_path: &str,
     enclosing_id: &str,
@@ -959,7 +1018,11 @@ fn emit_sql_table_edges(
 ) {
     let valid_engine = engine_hint
         .and_then(ce_ontology::DatabaseEngineKind::from_label)
+        .filter(|e| e.is_sql_compatible())
         .map(ce_ontology::DatabaseEngineKind::as_str);
+    let valid_db_name = database_name_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && valid_engine.is_some());
     for op in crate::extract_sql_table_ops_nested(sql) {
         let tid = ids::table_id_with_schema(op.schema.as_deref(), &op.table_name);
         let mut tbl_node = ExtractedNode::new(&tid, NodeKind::Table, &op.table_name)
@@ -970,6 +1033,9 @@ fn emit_sql_table_edges(
         }
         if let Some(eng) = valid_engine {
             tbl_node = tbl_node.with_prop("engine", json!(eng));
+        }
+        if let Some(db_n) = valid_db_name {
+            tbl_node = tbl_node.with_prop("database_name", json!(db_n));
         }
         pf.add_node(tbl_node);
         let rel = if op.is_write || force_write {
@@ -1014,12 +1080,11 @@ fn extract_sql_sink_direct_arg<'a>(
         {
             return None;
         }
+        const RAW_LIT_PREFIXES: &[&str] = &["r\"", "r#", "@\""];
         let is_inline_lit = raw_t.starts_with('\'')
             || raw_t.starts_with('"')
             || raw_t.starts_with('`')
-            || raw_t.starts_with("r\"")
-            || raw_t.starts_with("r#")
-            || raw_t.starts_with("@\"");
+            || RAW_LIT_PREFIXES.iter().any(|p| raw_t.starts_with(p));
         if is_inline_lit {
             if let Some(sv) = a.string_value.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 *is_plain_sql_lit = true;
@@ -1045,6 +1110,7 @@ fn apply_sql_sink_rules(
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
     query_seq: &mut usize,
+    is_file_active: bool,
 ) -> bool {
     let mut emitted = false;
     if sql_sink_requires_member_recv(ext.id) && call.receiver.trim().is_empty() {
@@ -1079,13 +1145,21 @@ fn apply_sql_sink_rules(
             continue;
         }
         *query_seq += 1;
+        let target_db_name = ext
+            .data_store_rules
+            .first()
+            .and_then(|r| r.static_target)
+            .unwrap_or(rule.db_engine);
         emit_sql_sink_query_node(
+            ext.id,
             rule.db_engine,
+            target_db_name,
             call,
             ctx,
             sql_text,
             first_raw_str,
             is_plain_sql_lit,
+            is_file_active,
             pf,
         );
         emitted = true;
@@ -1093,17 +1167,23 @@ fn apply_sql_sink_rules(
     emitted
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_sql_sink_query_node(
+    ext_id: &str,
     db_engine: &str,
+    db_target_name: &str,
     call: &CallSite<'_>,
     ctx: &SemanticContext<'_>,
     sql_text: Option<&str>,
     first_raw_str: Option<&str>,
     is_plain_sql_lit: bool,
+    is_file_active: bool,
     pf: &mut ParsedFile,
 ) {
     let q_name = format_sink_query_name(db_engine, sql_text, first_raw_str);
     let q_id = ids::query_id(ctx.file_path, &q_name);
+    let is_sql_engine = ce_ontology::DatabaseEngineKind::from_label(db_engine)
+        .is_some_and(ce_ontology::DatabaseEngineKind::is_sql_compatible);
     let mut q_node = ExtractedNode::new(&q_id, NodeKind::Query, &q_name)
         .with_path(ctx.file_path)
         .with_file_path(ctx.file_path)
@@ -1119,9 +1199,12 @@ fn emit_sql_sink_query_node(
             .with_prop("line", json!(call.line))
             .with_prop("raw_sql", json!(sql));
         if !ctx.is_test {
+            let eng_hint = is_sql_engine.then_some(db_engine);
+            let db_hint = is_sql_engine.then_some(db_target_name);
             emit_sql_table_edges(
                 sql,
-                None,
+                eng_hint,
+                db_hint,
                 false,
                 ctx.file_path,
                 &call.enclosing_id,
@@ -1139,6 +1222,19 @@ fn emit_sql_sink_query_node(
         &q_id,
         RelationshipKind::QueriesDb,
     ));
+    if !ctx.is_test && is_file_active && is_sql_engine {
+        let db_id = ids::database_id(db_engine, db_target_name);
+        pf.add_node(
+            ExtractedNode::new(&db_id, NodeKind::Database, db_target_name)
+                .with_prop("engine", json!(db_engine))
+                .with_prop("extension", json!(ext_id)),
+        );
+        pf.add_edge(
+            ExtractedEdge::new(&q_id, &db_id, RelationshipKind::UsesDb)
+                .with_prop("via", json!(ext_id))
+                .with_prop("provider", json!(db_engine)),
+        );
+    }
 }
 
 fn format_sink_query_name(
@@ -1154,6 +1250,92 @@ fn format_sink_query_name(
     } else {
         format!("{db_engine} Query")
     }
+}
+
+fn extract_topic_from_object_or_builder(raw: &str) -> Option<String> {
+    const OBJ_KEYS: &[&str] = &[
+        "topicName", "TopicArn", "topicArn", "QueueUrl", "queueUrl", "topic", "queue", "channel",
+    ];
+    const BUILDER_KEYS: &[&str] = &["topicArn", "queueUrl", "topic"];
+    if raw.starts_with('{')
+        && let Some(found) = OBJ_KEYS
+            .iter()
+            .find_map(|k| extract_named_prop_from_object_literal(raw, k))
+    {
+        return Some(found);
+    }
+    BUILDER_KEYS
+        .iter()
+        .find_map(|k| extract_builder_method_str_arg(raw, k))
+}
+
+#[inline]
+fn topic_ref_kind(topic: &str) -> ce_ontology::TargetRefKind {
+    if crate::canonical::is_unresolved_template_topic(topic) {
+        ce_ontology::TargetRefKind::TemplateExpr
+    } else {
+        ce_ontology::TargetRefKind::Concrete
+    }
+}
+
+fn resolve_bull_queue_fallback(
+    broker: &str,
+    is_pub: bool,
+    receiver: &str,
+) -> Option<(String, ce_ontology::TargetRefKind)> {
+    if !is_pub || (broker != "bullmq" && broker != "bull") {
+        return None;
+    }
+    let leaf = receiver.rsplit('.').next().unwrap_or(receiver);
+    if leaf.eq_ignore_ascii_case("queue") || (leaf.ends_with("Queue") && !leaf.ends_with("Service"))
+    {
+        Some((leaf.to_owned(), ce_ontology::TargetRefKind::Concrete))
+    } else {
+        None
+    }
+}
+
+fn resolve_rule_topic_entry(
+    rule: &MessagingRule,
+    call: &CallSite<'_>,
+    is_pub: bool,
+) -> Option<(String, ce_ontology::TargetRefKind)> {
+    if let Some(s) = call
+        .args
+        .get(rule.topic_arg_index)
+        .and_then(|a| a.string_value.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        return Some((s.to_owned(), topic_ref_kind(s)));
+    }
+    if let Some(s) = call
+        .args
+        .get(rule.topic_arg_index)
+        .map(|a| a.raw.trim())
+        .and_then(extract_topic_from_object_or_builder)
+    {
+        let kind = topic_ref_kind(&s);
+        return Some((s, kind));
+    }
+    if let Some(raw) = call.args.get(rule.topic_arg_index).map(|a| a.raw.trim()) {
+        if is_symbolic_topic_expr(raw) {
+            return Some((raw.to_owned(), ce_ontology::TargetRefKind::SymbolExpr));
+        }
+        let non_topic = crate::lexicon::canonical()
+            .non_topic_expr_tokens
+            .contains(raw.to_ascii_lowercase().as_str());
+        if rule.static_topic.is_some()
+            && raw.len() >= 2
+            && raw.len() <= 48
+            && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !non_topic
+        {
+            return Some((format!("{}:{raw}", rule.broker), ce_ontology::TargetRefKind::Concrete));
+        }
+    }
+    rule.static_topic
+        .map(|s| (s.to_owned(), ce_ontology::TargetRefKind::Concrete))
+        .or_else(|| resolve_bull_queue_fallback(rule.broker, is_pub, call.receiver))
 }
 
 fn apply_messaging_rules(
@@ -1177,93 +1359,7 @@ fn apply_messaging_rules(
         {
             continue;
         }
-        let topic_entry: Option<(String, ce_ontology::TargetRefKind)> = call
-            .args
-            .get(rule.topic_arg_index)
-            .and_then(|a| a.string_value.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let kind = if s.contains('{') {
-                    ce_ontology::TargetRefKind::TemplateExpr
-                } else {
-                    ce_ontology::TargetRefKind::Concrete
-                };
-                (s.to_owned(), kind)
-            })
-            .or_else(|| {
-                // Object-literal config argument: `{ topicName: '...' }` / `{ topic: '...' }`
-                call.args
-                    .get(rule.topic_arg_index)
-                    .map(|a| a.raw.trim())
-                    .filter(|r| r.starts_with('{'))
-                    .and_then(|r| {
-                        extract_named_prop_from_object_literal(r, "topicName")
-                            .or_else(|| extract_named_prop_from_object_literal(r, "TopicArn"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "topicArn"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "QueueUrl"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "queueUrl"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "topic"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "queue"))
-                            .or_else(|| extract_named_prop_from_object_literal(r, "channel"))
-                    })
-                    .or_else(|| {
-                        call.args
-                            .get(rule.topic_arg_index)
-                            .map(|a| a.raw.trim())
-                            .and_then(|r| {
-                                extract_builder_method_str_arg(r, "topicArn")
-                                    .or_else(|| extract_builder_method_str_arg(r, "queueUrl"))
-                                    .or_else(|| extract_builder_method_str_arg(r, "topic"))
-                            })
-                    })
-                    .map(|s| {
-                        let kind = if s.contains('{') {
-                            ce_ontology::TargetRefKind::TemplateExpr
-                        } else {
-                            ce_ontology::TargetRefKind::Concrete
-                        };
-                        (s, kind)
-                    })
-            })
-            .or_else(|| {
-                let raw = call.args.get(rule.topic_arg_index)?.raw.trim();
-                if is_symbolic_topic_expr(raw) {
-                    Some((raw.to_owned(), ce_ontology::TargetRefKind::SymbolExpr))
-                } else if rule.static_topic.is_some()
-                    && raw.len() >= 2
-                    && raw.len() <= 48
-                    && raw
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && !matches!(
-                        raw,
-                        "self" | "this" | "true" | "false" | "null" | "None" | "nil"
-                    )
-                {
-                    Some((
-                        format!("{}:{raw}", rule.broker),
-                        ce_ontology::TargetRefKind::Concrete,
-                    ))
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                rule.static_topic
-                    .map(|s| (s.to_owned(), ce_ontology::TargetRefKind::Concrete))
-            })
-            .or_else(|| {
-                if is_pub && matches!(rule.broker, "bullmq" | "bull") {
-                    let leaf = call.receiver.rsplit('.').next().unwrap_or(call.receiver);
-                    if leaf.eq_ignore_ascii_case("queue")
-                        || (leaf.ends_with("Queue") && !leaf.ends_with("Service"))
-                    {
-                        return Some((leaf.to_owned(), ce_ontology::TargetRefKind::Concrete));
-                    }
-                }
-                None
-            });
-        let Some((topic, target_kind)) = topic_entry else {
+        let Some((topic, target_kind)) = resolve_rule_topic_entry(rule, call, is_pub) else {
             continue;
         };
         let tid = ids::topic_id(rule.broker, &topic);
@@ -1296,10 +1392,10 @@ fn is_symbolic_topic_expr(raw: &str) -> bool {
         return false;
     }
     let low = t.to_ascii_lowercase();
-    if matches!(
-        low.as_str(),
-        "null" | "undefined" | "true" | "false" | "this" | "self" | "msg" | "message" | "data" | "payload" | "event" | "body" | "ctx" | "context"
-    ) {
+    if crate::lexicon::canonical()
+        .non_topic_expr_tokens
+        .contains(low.as_str())
+    {
         return false;
     }
     t.bytes()
@@ -1623,37 +1719,15 @@ pub(crate) fn infer_http_method(method: &str) -> &'static str {
     if stem == "del" {
         return ce_ontology::EndpointVerb::Delete.as_str();
     }
-    if let Some(
-        v @ (ce_ontology::EndpointVerb::Get
-        | ce_ontology::EndpointVerb::Post
-        | ce_ontology::EndpointVerb::Put
-        | ce_ontology::EndpointVerb::Delete
-        | ce_ontology::EndpointVerb::Patch
-        | ce_ontology::EndpointVerb::Head
-        | ce_ontology::EndpointVerb::Options),
-    ) = ce_ontology::EndpointVerb::from_token_ci(stem)
+    if let Some(verb) = ce_ontology::EndpointVerb::from_token_ci(stem)
+        && verb.is_http_verb()
     {
-        return v.as_str();
+        return verb.as_str();
     }
-    // Match leading HTTP verb token at a CamelCase or underscore boundary, e.g.
-    // `GetFromJsonAsync`, `PostAsJsonAsync`, `PutAsJsonAsync`, `DeleteFromJsonAsync`,
-    // `getForObject`, `postForEntity`, `get_json`.
-    const PREFIX_VERBS: &[(&str, &str)] = &[
-        ("delete", "DELETE"),
-        ("options", "OPTIONS"),
-        ("patch", "PATCH"),
-        ("post", "POST"),
-        ("head", "HEAD"),
-        ("get", "GET"),
-        ("put", "PUT"),
-    ];
-    for &(prefix, verb) in PREFIX_VERBS {
-        if lower.starts_with(prefix) && method.len() > prefix.len() {
-            let next = method.as_bytes()[prefix.len()];
-            if next.is_ascii_uppercase() || next == b'_' {
-                return verb;
-            }
-        }
+    if let Some(verb) = ce_ontology::EndpointVerb::from_method_prefix(method)
+        && verb.is_http_verb()
+    {
+        return verb.as_str();
     }
     "REQUEST"
 }
@@ -2007,12 +2081,13 @@ fn collect_callback_route_scopes(calls: &[CallSite<'_>]) -> Vec<CallbackRouteSco
         line_end: u32,
     }
 
+    let lex = crate::lexicon::uast();
     let mut raw_scopes: Vec<RawCbScope<'_>> = Vec::new();
     for call in calls {
-        if !matches!(
-            call.method.to_ascii_lowercase().as_str(),
-            "group" | "route" | "scope" | "namespace"
-        ) || call.args.len() < 2
+        if !lex
+            .callback_scope_methods
+            .contains(call.method.to_ascii_lowercase().as_str())
+            || call.args.len() < 2
         {
             continue;
         }
@@ -2025,11 +2100,12 @@ fn collect_callback_route_scopes(calls: &[CallSite<'_>]) -> Vec<CallbackRouteSco
         else {
             continue;
         };
+        const CB_MARKERS: &[&str] = &["=>", "function", "func"];
         let Some(cb_arg) = call
             .args
             .iter()
             .skip(1)
-            .find(|a| a.raw.contains("=>") || a.raw.contains("function") || a.raw.contains("func"))
+            .find(|a| CB_MARKERS.iter().any(|m| a.raw.contains(m)))
         else {
             continue;
         };
@@ -2070,10 +2146,10 @@ fn collect_callback_route_scopes(calls: &[CallSite<'_>]) -> Vec<CallbackRouteSco
             }
         }
         for hop in &hops {
-            if matches!(
-                hop.method.to_ascii_lowercase().as_str(),
-                "group" | "route" | "prefix" | "scope" | "namespace"
-            ) && let Some(ref p) = hop.first_str_arg
+            if lex
+                .callback_hop_methods
+                .contains(hop.method.to_ascii_lowercase().as_str())
+                && let Some(ref p) = hop.first_str_arg
                 && p.starts_with('/')
             {
                 prefix = crate::semantics_structural::join_route_segments(
@@ -2126,69 +2202,382 @@ fn is_valid_fluent_table_name(name: &str) -> bool {
             ' ', '\t', '\n', '\r', '(', ')', ';', ',', '<', '>', '[', ']', '{', '}', '?', '!',
         ])
         && t.len() > 1
-        && !matches!(
-            t,
-            "string" | "int" | "long" | "bool" | "object" | "dynamic" | "any" | "void" | "TEntity"
-        )
+        && !crate::lexicon::fluent().non_table_types.contains(t)
 }
 
+#[inline]
 fn is_fluent_write_terminal(method_lower: &str) -> bool {
-    matches!(
-        method_lower,
-        "update"
-            | "insert"
-            | "insertone"
-            | "insertmany"
-            | "delete"
-            | "deleteone"
-            | "deletemany"
-            | "del"
-            | "remove"
-            | "upsert"
-            | "replaceone"
-            | "updateone"
-            | "updatemany"
-            | "findoneandupdate"
-            | "findoneanddelete"
-            | "deleteasync"
-            | "insertasync"
-            | "updateasync"
-            | "execute"
-            | "executeasync"
-            | "save"
-            | "saveasync"
-    )
+    crate::lexicon::fluent()
+        .write_terminals
+        .contains(method_lower)
 }
 
+#[inline]
 fn is_fluent_read_terminal(method_lower: &str) -> bool {
-    matches!(
-        method_lower,
-        "select"
-            | "first"
-            | "firstordefault"
-            | "firstordefaultasync"
-            | "single"
-            | "singleordefault"
-            | "singleasync"
-            | "find"
-            | "findone"
-            | "findmany"
-            | "get"
-            | "getasync"
-            | "all"
-            | "tolist"
-            | "tolistasync"
-            | "toarray"
-            | "toarrayasync"
-            | "count"
-            | "countasync"
-            | "exists"
-            | "any"
-            | "anyasync"
-            | "fetch"
-            | "fetchall"
-            | "fetchone"
-    )
+    crate::lexicon::fluent()
+        .read_terminals
+        .contains(method_lower)
+}
+
+struct FluentOutputs<'a> {
+    pf: &'a mut ParsedFile,
+    seen_tables: &'a mut FxHashSet<String>,
+    seen_endpoints: &'a mut FxHashSet<String>,
+    seen_http_targets: &'a mut FxHashSet<(String, String)>,
+    seen_topics: &'a mut FxHashSet<(String, String)>,
+    seen_table_edges: &'a mut FxHashSet<(String, String, u16)>,
+}
+
+fn process_fluent_datastore_chain(
+    call: &CallSite<'_>,
+    meth_lower: &str,
+    hops: &[FluentChainHop<'_>],
+    has_ds_pkg: bool,
+    ctx: &SemanticContext<'_>,
+    out: &mut FluentOutputs<'_>,
+) {
+    let is_write = is_fluent_write_terminal(meth_lower);
+    let is_read = !is_write && is_fluent_read_terminal(meth_lower);
+    if (!is_write && !is_read) || hops.is_empty() {
+        return;
+    }
+    let mut target_table: Option<String> = None;
+    let mut matched_selector = false;
+    for hop in hops {
+        let hm = hop.method.to_ascii_lowercase();
+        let is_selector = match hm.as_str() {
+            "table" | "collection" => true,
+            "from" | "into" | "query" => has_ds_pkg,
+            _ => false,
+        };
+        if !is_selector {
+            continue;
+        }
+        if let Some(ref s) = hop.first_str_arg
+            && is_valid_fluent_table_name(s)
+        {
+            target_table = Some(s.clone());
+            matched_selector = true;
+            break;
+        }
+        if let Some(g) = hop.generic_arg
+            && is_valid_fluent_table_name(g)
+        {
+            target_table = Some(g.to_owned());
+            matched_selector = true;
+            break;
+        }
+    }
+    if matched_selector && let Some(tbl_name) = target_table {
+        let tbl_id = crate::semantics_structural::ensure_table_node(
+            out.pf,
+            out.seen_tables,
+            ctx.file_path,
+            &tbl_name,
+        );
+        let rel = if is_write {
+            RelationshipKind::WritesTo
+        } else {
+            RelationshipKind::ReadsFrom
+        };
+        if out
+            .seen_table_edges
+            .insert((call.enclosing_id.clone(), tbl_id.clone(), rel.id() as u16))
+        {
+            out.pf
+                .add_edge(ExtractedEdge::new(&call.enclosing_id, &tbl_id, rel));
+        }
+    }
+}
+
+fn process_fluent_route_chain(
+    call: &CallSite<'_>,
+    meth_lower: &str,
+    root_ident: &str,
+    hops: &[FluentChainHop<'_>],
+    cb_scopes: &[CallbackRouteScope],
+    ctx: &SemanticContext<'_>,
+    out: &mut FluentOutputs<'_>,
+) {
+    let inferred_verb = infer_http_method(call.method);
+    if inferred_verb == "REQUEST" && meth_lower != "del" {
+        return;
+    }
+    let Some(route_raw) = call
+        .args
+        .first()
+        .and_then(|a| a.string_value.as_deref())
+        .map(str::trim)
+        .filter(|s| (s.starts_with('/') || s.starts_with('*')) && !s.contains("://"))
+    else {
+        return;
+    };
+    let mut prefix = String::new();
+    for sc in cb_scopes.iter().rev() {
+        if sc.enclosing_id == call.enclosing_id
+            && sc.param == root_ident
+            && call.line >= sc.line_start
+            && call.line <= sc.line_end
+        {
+            prefix = sc.prefix.clone();
+            break;
+        }
+    }
+    for hop in hops {
+        if matches!(
+            hop.method.to_ascii_lowercase().as_str(),
+            "group" | "route" | "prefix" | "scope" | "namespace"
+        ) && let Some(ref seg) = hop.first_str_arg
+            && seg.starts_with('/')
+        {
+            prefix = crate::semantics_structural::join_route_segments(
+                (!prefix.is_empty()).then_some(prefix.as_str()),
+                seg,
+            );
+        }
+    }
+    if prefix.is_empty() {
+        return;
+    }
+    let raw_full = normalize_http_route(&prefix, route_raw);
+    let full_route = if ctx.matches_any_file_or_project_pattern(&["github.com/go-chi/chi*"]) {
+        normalize_chi_braces_route(&raw_full)
+    } else {
+        raw_full
+    };
+    let ep_id = ids::endpoint_id(ctx.project_name, inferred_verb, &full_route);
+    if !out.seen_endpoints.insert(ep_id.clone()) {
+        return;
+    }
+    let framework = if ctx.matches_any_file_or_project_pattern(&["hono"]) {
+        "hono"
+    } else if ctx.matches_any_file_or_project_pattern(&["*gin*"]) {
+        "gin"
+    } else {
+        "router"
+    };
+    out.pf.add_node(
+        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{inferred_verb}:{full_route}"))
+            .with_path(ctx.file_path)
+            .with_file_path(ctx.file_path)
+            .with_prop("http_method", json!(inferred_verb))
+            .with_prop("route", json!(full_route))
+            .with_prop("framework", json!(framework))
+            .with_prop("line", json!(call.line)),
+    );
+    out.pf.add_edge(ExtractedEdge::new(
+        &call.enclosing_id,
+        &ep_id,
+        RelationshipKind::Exposes,
+    ));
+}
+
+fn process_fluent_http_builder_chain(
+    call: &CallSite<'_>,
+    meth_lower: &str,
+    root_ident: &str,
+    hops: &[FluentChainHop<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_http_targets: &mut FxHashSet<(String, String)>,
+) {
+    const TERMINAL_VERBS: &[&str] = &[
+        "retrieve",
+        "exchange",
+        "toentity",
+        "tobodilessentity",
+        "block",
+        "send",
+        "execute",
+        "uri",
+        "url",
+    ];
+    const WEBCLIENT_PKGS: &[&str] = &["*webflux*", "*webclient*", "*restclient*", "axios"];
+    if !TERMINAL_VERBS.contains(&meth_lower) {
+        return;
+    }
+    let hop_url = if matches!(meth_lower, "uri" | "url") {
+        call.args
+            .first()
+            .and_then(|a| a.string_value.as_deref())
+            .map(str::to_owned)
+    } else {
+        hops.iter().find_map(|h| {
+            matches!(h.method.to_ascii_lowercase().as_str(), "uri" | "url")
+                .then(|| h.first_str_arg.clone())
+                .flatten()
+        })
+    };
+    let Some(url) = hop_url.filter(|u| u.contains("://") || u.starts_with('/')) else {
+        return;
+    };
+    let has_http_signal = hops.iter().any(|h| {
+        h.method.eq_ignore_ascii_case("method")
+            || ce_ontology::EndpointVerb::from_token_ci(h.method)
+                .is_some_and(|v| v.is_http_verb())
+    }) || root_ident.to_ascii_lowercase().contains("client")
+        || ctx.matches_any_file_or_project_pattern(WEBCLIENT_PKGS);
+    if !has_http_signal || !seen_http_targets.insert((call.enclosing_id.clone(), url.clone())) {
+        return;
+    }
+    let verb = hops
+        .iter()
+        .find_map(|h| {
+            let v = infer_http_method(h.method);
+            (v != "REQUEST").then_some(v)
+        })
+        .unwrap_or("GET");
+    match classify_outbound_target(&url, "http") {
+        OutboundTarget::Concrete { service_name } => {
+            emit_external_service_call(
+                pf,
+                ctx.file_path,
+                &call.enclosing_id,
+                &service_name,
+                verb,
+                &url,
+                call.line,
+            );
+        }
+        OutboundTarget::Unresolved { target, kind } => {
+            emit_unresolved_external_service_call(
+                pf,
+                ctx.file_path,
+                &call.enclosing_id,
+                &target,
+                kind,
+                verb,
+                call.line,
+            );
+        }
+    }
+}
+
+fn emit_fluent_topic_pub(
+    pf: &mut ParsedFile,
+    ctx: &SemanticContext<'_>,
+    seen_topics: &mut FxHashSet<(String, String)>,
+    enclosing_id: &str,
+    broker: &str,
+    topic: &str,
+) {
+    if seen_topics.insert((enclosing_id.to_owned(), topic.to_owned())) {
+        let tid = ids::topic_id(broker, topic);
+        pf.add_node(
+            ExtractedNode::new(&tid, NodeKind::Topic, topic)
+                .with_path(ctx.file_path)
+                .with_file_path(ctx.file_path)
+                .with_prop("broker", json!(broker)),
+        );
+        pf.add_edge(ExtractedEdge::new(
+            enclosing_id,
+            &tid,
+            RelationshipKind::Publishes,
+        ));
+    }
+}
+
+fn emit_fluent_builder_topic(
+    hops: &[FluentChainHop<'_>],
+    call: &CallSite<'_>,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_topics: &mut FxHashSet<(String, String)>,
+) {
+    let topic_methods = &crate::lexicon::fluent_msg().topic_methods;
+    let fluent_topic = hops.iter().find_map(|h| {
+        topic_methods
+            .contains(h.method.to_ascii_lowercase().as_str())
+            .then(|| h.first_str_arg.clone())
+            .flatten()
+    });
+    if let Some(topic) = fluent_topic {
+        let broker = if hops.iter().any(|h| h.method.eq_ignore_ascii_case("newMessage"))
+            || ctx.matches_any_file_or_project_pattern(&["*pulsar*"])
+        {
+            "pulsar"
+        } else {
+            "generic"
+        };
+        emit_fluent_topic_pub(pf, ctx, seen_topics, &call.enclosing_id, broker, &topic);
+    }
+}
+
+fn emit_sns_sqs_builder_topics(
+    raw: &str,
+    enclosing_id: &str,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_topics: &mut FxHashSet<(String, String)>,
+) {
+    let sns_topic = extract_named_prop_from_object_literal(raw, "TopicArn")
+        .or_else(|| extract_named_prop_from_object_literal(raw, "topicArn"))
+        .or_else(|| extract_builder_method_str_arg(raw, "topicArn"));
+    if let Some(topic) = sns_topic {
+        emit_fluent_topic_pub(pf, ctx, seen_topics, enclosing_id, "sns", &topic);
+    }
+    let sqs_queue = extract_named_prop_from_object_literal(raw, "QueueUrl")
+        .or_else(|| extract_named_prop_from_object_literal(raw, "queueUrl"))
+        .or_else(|| extract_builder_method_str_arg(raw, "queueUrl"));
+    if let Some(queue) = sqs_queue {
+        emit_fluent_topic_pub(pf, ctx, seen_topics, enclosing_id, "sqs", &queue);
+    }
+}
+
+fn emit_generic_publish_topic(
+    call: &CallSite<'_>,
+    root_ident: &str,
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_topics: &mut FxHashSet<(String, String)>,
+) {
+    let Some(lt) = call.full_callee.find('<') else {
+        return;
+    };
+    let Some(gt) = call.full_callee[lt + 1..].find('>') else {
+        return;
+    };
+    let gen_ty = call.full_callee[lt + 1..lt + 1 + gt].trim();
+    let simple_ty = gen_ty.rsplit(['.', ':']).next().unwrap_or(gen_ty).trim();
+    let recv_low = root_ident.to_ascii_lowercase();
+    let msg_pkg = ctx.matches_any_file_or_project_pattern(crate::lexicon::fluent().msg_packages);
+    let recv_hint = crate::lexicon::fluent_msg()
+        .recv_hints
+        .iter()
+        .any(|h| recv_low.contains(h));
+    if !is_valid_fluent_table_name(simple_ty) || !(msg_pkg || recv_hint) {
+        return;
+    }
+    let broker = if ctx.matches_any_file_or_project_pattern(&["*mediatr*"]) {
+        "mediatr"
+    } else if ctx.matches_any_file_or_project_pattern(&["*masstransit*"]) {
+        "masstransit"
+    } else {
+        "generic"
+    };
+    emit_fluent_topic_pub(pf, ctx, seen_topics, &call.enclosing_id, broker, simple_ty);
+}
+
+fn process_fluent_messaging_chain(
+    call: &CallSite<'_>,
+    meth_lower: &str,
+    root_ident: &str,
+    hops: &[FluentChainHop<'_>],
+    ctx: &SemanticContext<'_>,
+    pf: &mut ParsedFile,
+    seen_topics: &mut FxHashSet<(String, String)>,
+) {
+    if !crate::lexicon::fluent_msg()
+        .send_methods
+        .contains(meth_lower)
+    {
+        return;
+    }
+    emit_fluent_builder_topic(hops, call, ctx, pf, seen_topics);
+    if let Some(arg0) = call.args.first() {
+        emit_sns_sqs_builder_topics(arg0.raw.trim(), &call.enclosing_id, ctx, pf, seen_topics);
+    }
+    emit_generic_publish_topic(call, root_ident, ctx, pf, seen_topics);
 }
 
 pub(crate) fn apply_fluent_call_chains(
@@ -2203,353 +2592,50 @@ pub(crate) fn apply_fluent_call_chains(
     }
 
     let cb_scopes = collect_callback_route_scopes(calls);
-    let has_ds_pkg = ctx.matches_any_file_or_project_pattern(&[
-        "knex",
-        "mongodb",
-        "nhibernate",
-        "sqlkata",
-        "typeorm",
-        "sequelize",
-        "prisma",
-        "drizzle*",
-        "kysely",
-        "sqlalchemy",
-        "gorm*",
-        "jooq",
-        "diesel",
-        "sqlx",
-    ]);
+    let has_ds_pkg = ctx.matches_any_file_or_project_pattern(crate::lexicon::fluent().ds_packages);
     let mut seen_http_targets: FxHashSet<(String, String)> = FxHashSet::default();
     let mut seen_topics: FxHashSet<(String, String)> = FxHashSet::default();
     let mut seen_table_edges: FxHashSet<(String, String, u16)> = FxHashSet::default();
+    let mut out = FluentOutputs {
+        pf,
+        seen_tables,
+        seen_endpoints,
+        seen_http_targets: &mut seen_http_targets,
+        seen_topics: &mut seen_topics,
+        seen_table_edges: &mut seen_table_edges,
+    };
 
     for call in calls {
         let (root_ident, hops) = split_fluent_chain(call.receiver);
         let meth_lower = call.method.to_ascii_lowercase();
-
-        // 1. Fluent DataStore combinator (inline or variable-expanded chains).
-        let is_write = is_fluent_write_terminal(&meth_lower);
-        let is_read = !is_write && is_fluent_read_terminal(&meth_lower);
-        if (is_write || is_read) && !hops.is_empty() {
-            let mut target_table: Option<String> = None;
-            let mut matched_selector = false;
-            for hop in &hops {
-                let hm = hop.method.to_ascii_lowercase();
-                let is_selector = match hm.as_str() {
-                    "table" | "collection" => true,
-                    "from" | "into" | "query" => has_ds_pkg,
-                    _ => false,
-                };
-                if !is_selector {
-                    continue;
-                }
-                if let Some(ref s) = hop.first_str_arg
-                    && is_valid_fluent_table_name(s)
-                {
-                    target_table = Some(s.clone());
-                    matched_selector = true;
-                    break;
-                }
-                if let Some(g) = hop.generic_arg
-                    && is_valid_fluent_table_name(g)
-                {
-                    target_table = Some(g.to_owned());
-                    matched_selector = true;
-                    break;
-                }
-            }
-            if matched_selector && let Some(tbl_name) = target_table {
-                let tbl_id = crate::semantics_structural::ensure_table_node(
-                    pf,
-                    seen_tables,
-                    ctx.file_path,
-                    &tbl_name,
-                );
-                let rel = if is_write {
-                    RelationshipKind::WritesTo
-                } else {
-                    RelationshipKind::ReadsFrom
-                };
-                if seen_table_edges.insert((
-                    call.enclosing_id.clone(),
-                    tbl_id.clone(),
-                    rel.id() as u16,
-                )) {
-                    pf.add_edge(ExtractedEdge::new(&call.enclosing_id, &tbl_id, rel));
-                }
-            }
-        }
-
-        // 2. Fluent / chained / callback-nested Route Group combinator.
-        let inferred_verb = infer_http_method(call.method);
-        if (inferred_verb != "REQUEST" || meth_lower == "del")
-            && let Some(route_raw) = call
-                .args
-                .first()
-                .and_then(|a| a.string_value.as_deref())
-                .map(str::trim)
-                .filter(|s| (s.starts_with('/') || s.starts_with('*')) && !s.contains("://"))
-        {
-            let mut prefix = String::new();
-            for sc in cb_scopes.iter().rev() {
-                if sc.enclosing_id == call.enclosing_id
-                    && sc.param == root_ident
-                    && call.line >= sc.line_start
-                    && call.line <= sc.line_end
-                {
-                    prefix = sc.prefix.clone();
-                    break;
-                }
-            }
-            for hop in &hops {
-                if matches!(
-                    hop.method.to_ascii_lowercase().as_str(),
-                    "group" | "route" | "prefix" | "scope" | "namespace"
-                ) && let Some(ref seg) = hop.first_str_arg
-                    && seg.starts_with('/')
-                {
-                    prefix = crate::semantics_structural::join_route_segments(
-                        (!prefix.is_empty()).then_some(prefix.as_str()),
-                        seg,
-                    );
-                }
-            }
-            if !prefix.is_empty() {
-                let raw_full = normalize_http_route(&prefix, route_raw);
-                let full_route = if ctx.matches_any_file_or_project_pattern(&["github.com/go-chi/chi*"]) {
-                    normalize_chi_braces_route(&raw_full)
-                } else {
-                    raw_full
-                };
-                let ep_id = ids::endpoint_id(ctx.project_name, inferred_verb, &full_route);
-                if seen_endpoints.insert(ep_id.clone()) {
-                    let framework = if ctx.matches_any_file_or_project_pattern(&["hono"]) {
-                        "hono"
-                    } else if ctx.matches_any_file_or_project_pattern(&["*gin*"]) {
-                        "gin"
-                    } else {
-                        "router"
-                    };
-                    pf.add_node(
-                        ExtractedNode::new(
-                            &ep_id,
-                            NodeKind::Endpoint,
-                            format!("{inferred_verb}:{full_route}"),
-                        )
-                        .with_path(ctx.file_path)
-                        .with_file_path(ctx.file_path)
-                        .with_prop("http_method", json!(inferred_verb))
-                        .with_prop("route", json!(full_route))
-                        .with_prop("framework", json!(framework))
-                        .with_prop("line", json!(call.line)),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &call.enclosing_id,
-                        &ep_id,
-                        RelationshipKind::Exposes,
-                    ));
-                }
-            }
-        }
-
-        // 3. Fluent Outbound HTTP builder combinator (WebClient `.post().uri("...").retrieve()`, etc.).
-        if matches!(
-            meth_lower.as_str(),
-            "retrieve" | "exchange" | "toentity" | "tobodilessentity" | "block" | "send" | "execute"
-                | "uri" | "url"
-        ) {
-            let hop_url = if matches!(meth_lower.as_str(), "uri" | "url") {
-                call.args
-                    .first()
-                    .and_then(|a| a.string_value.as_deref())
-                    .map(str::to_owned)
-            } else {
-                hops.iter().find_map(|h| {
-                    matches!(h.method.to_ascii_lowercase().as_str(), "uri" | "url")
-                        .then(|| h.first_str_arg.clone())
-                        .flatten()
-                })
-            };
-            if let Some(url) = hop_url
-                && (url.contains("://") || url.starts_with('/'))
-            {
-                let has_http_signal = hops.iter().any(|h| {
-                    matches!(
-                        h.method.to_ascii_lowercase().as_str(),
-                        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "method"
-                    )
-                }) || root_ident.to_ascii_lowercase().contains("client")
-                    || ctx.matches_any_file_or_project_pattern(&[
-                        "*webflux*",
-                        "*webclient*",
-                        "*restclient*",
-                        "axios",
-                    ]);
-                if has_http_signal
-                    && seen_http_targets.insert((call.enclosing_id.clone(), url.clone()))
-                {
-                    let verb = hops
-                        .iter()
-                        .find_map(|h| {
-                            let v = infer_http_method(h.method);
-                            (v != "REQUEST").then_some(v)
-                        })
-                        .unwrap_or("GET");
-                    match classify_outbound_target(&url, "http") {
-                        OutboundTarget::Concrete { service_name } => {
-                            emit_external_service_call(
-                                pf,
-                                ctx.file_path,
-                                &call.enclosing_id,
-                                &service_name,
-                                verb,
-                                &url,
-                                call.line,
-                            );
-                        }
-                        OutboundTarget::Unresolved { target, kind } => {
-                            emit_unresolved_external_service_call(
-                                pf,
-                                ctx.file_path,
-                                &call.enclosing_id,
-                                &target,
-                                kind,
-                                verb,
-                                call.line,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Fluent Messaging / Builder / Generic Publish combinators.
-        let is_msg_send = matches!(
-            meth_lower.as_str(),
-            "send" | "sendasync" | "publish" | "publishasync" | "enqueue"
+        process_fluent_datastore_chain(call, &meth_lower, &hops, has_ds_pkg, ctx, &mut out);
+        process_fluent_route_chain(
+            call,
+            &meth_lower,
+            root_ident,
+            &hops,
+            &cb_scopes,
+            ctx,
+            &mut out,
         );
-        if is_msg_send {
-            // (a) Fluent builder `.newMessage().topic("...")`
-            let fluent_topic = hops.iter().find_map(|h| {
-                matches!(
-                    h.method.to_ascii_lowercase().as_str(),
-                    "topic" | "totopic" | "destination" | "topicarn"
-                )
-                .then(|| h.first_str_arg.clone())
-                .flatten()
-            });
-            if let Some(topic) = fluent_topic {
-                let broker = if hops
-                    .iter()
-                    .any(|h| h.method.eq_ignore_ascii_case("newMessage"))
-                    || ctx.matches_any_file_or_project_pattern(&["*pulsar*"])
-                {
-                    "pulsar"
-                } else {
-                    "generic"
-                };
-                if seen_topics.insert((call.enclosing_id.clone(), topic.clone())) {
-                    let tid = ids::topic_id(broker, &topic);
-                    pf.add_node(
-                        ExtractedNode::new(&tid, NodeKind::Topic, &topic)
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_prop("broker", json!(broker)),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &call.enclosing_id,
-                        &tid,
-                        RelationshipKind::Publishes,
-                    ));
-                }
-            }
-
-            // (b) Builder / object-literal AWS SNS or SQS (`PublishRequest.builder().topicArn(...)`, `{ TopicArn: "..." }`)
-            if let Some(arg0) = call.args.first() {
-                let raw = arg0.raw.trim();
-                let sns_topic = extract_named_prop_from_object_literal(raw, "TopicArn")
-                    .or_else(|| extract_named_prop_from_object_literal(raw, "topicArn"))
-                    .or_else(|| extract_builder_method_str_arg(raw, "topicArn"));
-                if let Some(topic) = sns_topic
-                    && seen_topics.insert((call.enclosing_id.clone(), topic.clone()))
-                {
-                    let tid = ids::topic_id("sns", &topic);
-                    pf.add_node(
-                        ExtractedNode::new(&tid, NodeKind::Topic, &topic)
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_prop("broker", json!("sns")),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &call.enclosing_id,
-                        &tid,
-                        RelationshipKind::Publishes,
-                    ));
-                }
-                let sqs_queue = extract_named_prop_from_object_literal(raw, "QueueUrl")
-                    .or_else(|| extract_named_prop_from_object_literal(raw, "queueUrl"))
-                    .or_else(|| extract_builder_method_str_arg(raw, "queueUrl"));
-                if let Some(queue) = sqs_queue
-                    && seen_topics.insert((call.enclosing_id.clone(), queue.clone()))
-                {
-                    let tid = ids::topic_id("sqs", &queue);
-                    pf.add_node(
-                        ExtractedNode::new(&tid, NodeKind::Topic, &queue)
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_prop("broker", json!("sqs")),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &call.enclosing_id,
-                        &tid,
-                        RelationshipKind::Publishes,
-                    ));
-                }
-            }
-
-            // (c) Generic `Publish<EventType>(evt)` / `Send<CommandType>(cmd)`
-            if let Some(lt) = call.full_callee.find('<')
-                && let Some(gt) = call.full_callee[lt + 1..].find('>')
-            {
-                let gen_ty = call.full_callee[lt + 1..lt + 1 + gt].trim();
-                let simple_ty = gen_ty.rsplit(['.', ':']).next().unwrap_or(gen_ty).trim();
-                let recv_low = root_ident.to_ascii_lowercase();
-                let msg_pkg = ctx.matches_any_file_or_project_pattern(&[
-                    "*masstransit*",
-                    "*mediatr*",
-                    "*nservicebus*",
-                    "*rebus*",
-                    "*wolverine*",
-                ]);
-                if is_valid_fluent_table_name(simple_ty)
-                    && (msg_pkg
-                        || recv_low.contains("bus")
-                        || recv_low.contains("publish")
-                        || recv_low.contains("mediator"))
-                    && seen_topics.insert((call.enclosing_id.clone(), simple_ty.to_owned()))
-                {
-                    let broker = if ctx.matches_any_file_or_project_pattern(&["*mediatr*"]) {
-                        "mediatr"
-                    } else if ctx.matches_any_file_or_project_pattern(&["*masstransit*"]) {
-                        "masstransit"
-                    } else {
-                        "generic"
-                    };
-                    let tid = ids::topic_id(broker, simple_ty);
-                    pf.add_node(
-                        ExtractedNode::new(&tid, NodeKind::Topic, simple_ty)
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_prop("broker", json!(broker)),
-                    );
-                    pf.add_edge(ExtractedEdge::new(
-                        &call.enclosing_id,
-                        &tid,
-                        RelationshipKind::Publishes,
-                    ));
-                }
-            }
-        }
+        process_fluent_http_builder_chain(
+            call,
+            &meth_lower,
+            root_ident,
+            &hops,
+            ctx,
+            out.pf,
+            out.seen_http_targets,
+        );
+        process_fluent_messaging_chain(
+            call,
+            &meth_lower,
+            root_ident,
+            &hops,
+            ctx,
+            out.pf,
+            out.seen_topics,
+        );
     }
 }
 

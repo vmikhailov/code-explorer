@@ -70,128 +70,6 @@ pub fn build_ontology_schema_response(ctx: &ServerContext) -> Result<Value, Stri
     }))
 }
 
-// (kind, label, icon, skip_when_zero)
-type LayerCategoryDef = (&'static str, &'static str, &'static str, bool);
-type LayerDef = (
-    i32,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static [LayerCategoryDef],
-);
-
-const LAYER_1_CATS: &[LayerCategoryDef] = &[
-    ("File", "Files", "file-code", false),
-    ("Folder", "Folders", "folder", false),
-    ("GitSettings", "Git Settings", "git-commit", false),
-    ("ScanIssue", "Scan Issues", "warning", false),
-];
-const LAYER_2_CATS: &[LayerCategoryDef] = &[
-    ("Project", "Projects", "project", false),
-    ("EntryPoint", "Entry Points", "zap", true),
-    ("Package", "Packages & Dependencies", "package", false),
-];
-const LAYER_3_CATS: &[LayerCategoryDef] = &[
-    ("Type", "Types (Classes, Interfaces)", "symbol-class", false),
-    ("Function", "Functions & Methods", "symbol-method", false),
-    ("Member", "Members & Fields", "symbol-field", false),
-    ("Parameter", "Semantic Parameters", "symbol-parameter", false),
-    ("CallArgument", "Semantic Arguments", "symbol-variable", false),
-    ("CallLiteral", "Call Literals", "quote", false),
-    ("Scope", "Control & Resource Scopes", "shield-alert", false),
-];
-const LAYER_4_CATS: &[LayerCategoryDef] = &[
-    ("App", "Applications", "browser", false),
-    ("Service", "Services", "server-process", false),
-    ("Worker", "Workers", "gear", false),
-    ("CliTool", "CLI Tools", "terminal", false),
-    ("Library", "Libraries & SDKs", "library", false),
-    ("TestSuite", "Test Suites", "beaker", false),
-    (
-        "Endpoint",
-        "API & Message Endpoints (REST, gRPC, WS, MSG)",
-        "radio-tower",
-        false,
-    ),
-    ("Topic", "Message Topics & Queues", "mail", false),
-    (
-        "ExternalService",
-        "External Services & Resources",
-        "globe",
-        false,
-    ),
-    ("Cloud", "Cloud Platforms & Vendors", "cloud", true),
-    (
-        "Policy",
-        "Authorization Policies & Guards",
-        "lock",
-        true,
-    ),
-    ("CloudResource", "Cloud Resources", "cloud-upload", false),
-    ("Job", "Scheduled Jobs & Workflows", "clock", true),
-    ("Database", "Databases & Storage", "database", false),
-    ("DbSchema", "Database Schemas", "symbol-namespace", true),
-    ("Table", "Tables & Views", "table", false),
-    ("Procedure", "Stored Procedures", "database", true),
-    ("Cache", "Caches & Regions", "zap", true),
-    (
-        "Transaction",
-        "Transaction Boundaries",
-        "shield-check",
-        true,
-    ),
-    ("Query", "SQL Queries", "search", true),
-    ("Message", "CQRS Messages", "comment", true),
-];
-const LAYER_5_CATS: &[LayerCategoryDef] = &[
-    ("Domain", "Domains", "globe", false),
-    ("BoundedContext", "Bounded Contexts", "layers", false),
-];
-
-const ONTOLOGY_LAYERS: &[LayerDef] = &[
-    (
-        1,
-        "File Structure",
-        "Layer 1: File Structure",
-        "Files, Folders, and Git configuration",
-        "folder-library",
-        LAYER_1_CATS,
-    ),
-    (
-        2,
-        "Project Structure",
-        "Layer 2: Project Structure",
-        "Logical compilation scopes, projects, and external packages",
-        "project",
-        LAYER_2_CATS,
-    ),
-    (
-        3,
-        "Syntax Structure",
-        "Layer 3: Syntax Structure",
-        "Abstract Syntax Tree declarations (Types, Methods, Fields, Variables)",
-        "symbol-structure",
-        LAYER_3_CATS,
-    ),
-    (
-        4,
-        "Semantic Structure",
-        "Layer 4: Semantic Structure",
-        "Runtime architecture (Services, Endpoints, Databases, Topics, External APIs)",
-        "radio-tower",
-        LAYER_4_CATS,
-    ),
-    (
-        5,
-        "Logical Structure",
-        "Layer 5: Logical Structure",
-        "Domain-Driven Design architecture (Domains, Bounded Contexts)",
-        "globe",
-        LAYER_5_CATS,
-    ),
-];
-
 /// `GET /api/ontology/layers` and WS `GET_ONTOLOGY_LAYERS`.
 pub fn build_ontology_layers_dto(ctx: &ServerContext) -> Value {
     let (total_edges, counts): (u64, HashMap<String, u64>) = ctx
@@ -231,32 +109,36 @@ pub fn build_ontology_layers_dto(ctx: &ServerContext) -> Value {
         .unwrap_or_default();
 
     let mut grand_total_nodes = 0u64;
-    let layers: Vec<Value> = ONTOLOGY_LAYERS
+    let layers: Vec<Value> = ce_ontology::schema::ONTOLOGY_LAYERS_UI
         .iter()
-        .map(|(lid, name, title, desc, icon, cats)| {
+        .map(|layer_meta| {
             let mut total = 0u64;
-            let mut cat_vals: Vec<Value> = Vec::with_capacity(cats.len());
-            for (kind, label, cicon, skip_zero) in *cats {
-                let cnt = counts.get(*kind).copied().unwrap_or(0);
-                if *skip_zero && cnt == 0 {
+            let mut cat_vals: Vec<Value> = Vec::with_capacity(layer_meta.categories.len());
+            for cat in layer_meta.categories {
+                let Some(ui) = cat.ui_meta() else {
+                    continue;
+                };
+                let kind = cat.label();
+                let cnt = counts.get(kind).copied().unwrap_or(0);
+                if ui.is_advanced && cnt == 0 {
                     continue;
                 }
                 total += cnt;
                 cat_vals.push(json!({
                     "kind": kind,
-                    "label": label,
-                    "icon": cicon,
+                    "label": ui.label,
+                    "icon": ui.icon,
                     "count": cnt,
-                    "layerId": lid
+                    "layerId": layer_meta.id
                 }));
             }
             grand_total_nodes += total;
             json!({
-                "layerId": lid,
-                "name": name,
-                "title": title,
-                "description": desc,
-                "icon": icon,
+                "layerId": layer_meta.id,
+                "name": layer_meta.name,
+                "title": layer_meta.title,
+                "description": layer_meta.description,
+                "icon": layer_meta.icon,
                 "totalCount": total,
                 "categories": cat_vals
             })
@@ -393,13 +275,12 @@ fn resolve_bc_colors(key: &str) -> (&'static str, &'static str) {
 }
 
 fn resolve_domain_icon_bc(domain_name: &str) -> &'static str {
-    const GENERIC_ICONS: &[&str] = &[
-        "🏛️", "📦", "⚙️", "🌐", "📊", "🔒", "💬", "💼", "🔄", "🧩", "🎯", "📡", "🚀",
-    ];
     if domain_name.trim().is_empty() {
         return "🎯";
     }
-    GENERIC_ICONS[(fnv1a_u32(domain_name) as usize) % GENERIC_ICONS.len()]
+    let icons = "🏛️ 📦 ⚙️ 🌐 📊 🔒 💬 💼 🔄 🧩 🎯 📡 🚀";
+    let idx = (fnv1a_u32(domain_name) as usize) % 13;
+    icons.split(' ').nth(idx).unwrap_or("🎯")
 }
 
 /// `GET /api/ontology/bounded-contexts` and WS `GET_BOUNDED_CONTEXTS_REQUEST`,
@@ -452,8 +333,11 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
         }
         let mut path = r.get(2).and_then(Value::as_str).unwrap_or("").to_owned();
         let role = r.get(3).and_then(Value::as_str).unwrap_or("").to_owned();
-        let is_lib =
-            json_val_is_true(r.get(4)) || matches!(role.as_str(), "SharedLibrary" | "Library");
+        let is_lib = json_val_is_true(r.get(4))
+            || matches!(
+                NodeKind::from_label(&role),
+                Some(NodeKind::Library | NodeKind::SharedLibrary)
+            );
         let is_test = json_val_is_true(r.get(5));
         let name_low = name.to_ascii_lowercase();
         if !seen_proj_names.insert(name_low.clone()) {
@@ -618,11 +502,13 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
     let mut proj_to_ctx_key: HashMap<String, String> = HashMap::new();
 
     for p in &projects {
+        let parsed_role = NodeKind::from_label(&p.role);
         if p.is_test
             || matches!(
-                p.role.as_str(),
-                "Test" | "TestSuite" | "ScriptProject" | "Docs"
+                parsed_role,
+                Some(NodeKind::Test | NodeKind::TestSuite | NodeKind::Document)
             )
+            || matches!(p.role.as_str(), "ScriptProject" | "Docs")
         {
             continue;
         }
@@ -651,31 +537,13 @@ pub fn build_bounded_contexts_dto(ctx: &ServerContext) -> Result<Value, String> 
                     "#1d4ed8",
                 )
             } else {
-                let mut cleaned = p.name.trim().to_owned();
-                for pfx in [
-                    "internalservice",
-                    "internal-service-",
-                    "internal-service",
-                    "internal-",
-                    "service",
-                    "worker",
-                    "integration-service-",
-                    "integration-service",
-                    "integration-",
-                ] {
-                    if cleaned.len() > pfx.len() + 2
-                        && cleaned[..pfx.len()].eq_ignore_ascii_case(pfx)
-                    {
-                        cleaned = cleaned[pfx.len()..]
-                            .trim_start_matches(['_', '-', '.'])
-                            .to_owned();
-                    }
-                }
-                let lower_norm = cleaned.to_ascii_lowercase().replace(['-', '_'], "");
-                if lower_norm.contains("front")
-                    || lower_norm.contains("ui")
-                    || lower_norm.starts_with("fe")
-                {
+                let normalized = ce_semantics::typed_bridge::normalize_service_stem(&p.name);
+                let mut cleaned = if normalized.is_empty() {
+                    p.name.trim().to_owned()
+                } else {
+                    normalized
+                };
+                if parsed_role == Some(NodeKind::App) {
                     cleaned = "Frontend".to_owned();
                 }
                 let pascal = to_pascal_case_bc(&cleaned);
@@ -1345,23 +1213,26 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
             .or_else(|| props.get("primary_role"))
             .and_then(Value::as_str)
             .unwrap_or("");
+        let parsed_role = NodeKind::from_label(role_str);
+        let parsed_kind = NodeKind::from_id(kind_id);
         let is_lib = json_val_is_true(props.get("is_library"))
-            || matches!(role_str, "Library" | "SharedLibrary")
-            || matches!(kind_id, k if k == NodeKind::Library.id() || k == NodeKind::SharedLibrary.id());
+            || matches!(parsed_role, Some(NodeKind::Library | NodeKind::SharedLibrary))
+            || matches!(parsed_kind, Some(NodeKind::Library | NodeKind::SharedLibrary));
         let is_test = json_val_is_true(props.get("is_test"))
-            || matches!(role_str, "Test" | "TestSuite" | "ScriptProject" | "Docs")
-            || matches!(kind_id, k if k == NodeKind::Test.id() || k == NodeKind::TestSuite.id());
+            || matches!(parsed_role, Some(NodeKind::Test | NodeKind::TestSuite | NodeKind::Document))
+            || matches!(role_str, "ScriptProject" | "Docs")
+            || matches!(parsed_kind, Some(NodeKind::Test | NodeKind::TestSuite));
         if is_lib || is_test {
             continue;
         }
         if !seen_names.insert(name_low.clone()) {
             continue;
         }
-        let kind_str = if kind_id == NodeKind::Project.id() {
-            match role_str {
-                "App" | "FrontendApp" => "App",
-                "Worker" | "DatabaseMigration" => "Worker",
-                "CliTool" | "Cli" => "CliTool",
+        let kind_str = if parsed_kind == Some(NodeKind::Project) {
+            match parsed_role {
+                Some(NodeKind::App) => "App",
+                Some(NodeKind::Worker) => "Worker",
+                Some(NodeKind::CliTool) => "CliTool",
                 _ => "Service",
             }
         } else {
@@ -2010,11 +1881,7 @@ fn query_service_group_items(
                     let raw_id = row.get(1).and_then(Value::as_str).unwrap_or("");
                     let kid = row.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
                     let kstr = decode_node_kind(kid).unwrap_or("Node");
-                    let id = if kstr == "Database" {
-                        raw_id.replacen("workspace:db:", "ws:db:", 1)
-                    } else {
-                        raw_id.to_owned()
-                    };
+                    let id = raw_id.to_owned();
                     let name = row.get(3).and_then(Value::as_str).unwrap_or("");
                     let fp = row.get(4).and_then(Value::as_str).unwrap_or("");
                     let props: Value = row
@@ -2170,15 +2037,23 @@ fn query_service_peer_workloads(
                         .or_else(|| props.get("primary_role"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let parsed_role = NodeKind::from_label(role);
                     let is_excluded = props
                         .get("is_library")
                         .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
                         .unwrap_or(false)
                         || json_val_is_true(props.get("is_test"))
                         || matches!(
-                            role,
-                            "Library" | "SharedLibrary" | "Test" | "TestSuite" | "ScriptProject" | "Docs"
-                        );
+                            parsed_role,
+                            Some(
+                                NodeKind::Library
+                                    | NodeKind::SharedLibrary
+                                    | NodeKind::Test
+                                    | NodeKind::TestSuite
+                                    | NodeKind::Document
+                            )
+                        )
+                        || matches!(role, "ScriptProject" | "Docs");
                     if is_excluded {
                         return None;
                     }
@@ -2186,10 +2061,10 @@ fn query_service_peer_workloads(
                         return None;
                     }
                     let kstr = if kid == NodeKind::Project.id() {
-                        match role {
-                            "App" | "FrontendApp" => "App",
-                            "Worker" | "DatabaseMigration" => "Worker",
-                            "CliTool" | "Cli" => "CliTool",
+                        match parsed_role {
+                            Some(NodeKind::App) => "App",
+                            Some(NodeKind::Worker) => "Worker",
+                            Some(NodeKind::CliTool) => "CliTool",
                             _ => "Service",
                         }
                     } else {

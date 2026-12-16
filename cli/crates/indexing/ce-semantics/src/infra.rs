@@ -34,12 +34,19 @@ impl PlatformSemantics for InfraSemantics {
         registry.register(GraphqlSemantics);
         registry.register(ThriftSemantics);
         registry.register(AvroSemantics);
+        registry.register(WsdlSemantics);
+        registry.register(CypherSemantics);
+        registry.register(KqlSemantics);
+        registry.register(HttpFileSemantics);
+        registry.register(GherkinSemantics);
         registry.register(PrismaSemantics);
         registry.register(ShellSemantics);
         registry.register(MakeSemantics);
 
         // Infra parsers
         registry.register(DockerSemantics);
+        registry.register(HelmTemplateSemantics);
+        registry.register(JsonnetSemantics);
         registry.register(KubernetesSemantics);
         registry.register(TerraformSemantics);
         registry.register(CloudFormationSemantics);
@@ -52,11 +59,15 @@ impl PlatformSemantics for InfraSemantics {
         registry.register(ReverseProxySemantics);
         registry.register(ServerlessSemantics);
         registry.register(StarlarkSemantics);
+        registry.register(SystemdSemantics);
     }
 }
 
 macro_rules! impl_infra_semantics {
     ($struct_name:ident, $id:expr, $profile:expr, $hook:path) => {
+        impl_infra_semantics!($struct_name, $id, $profile, $hook, true);
+    };
+    ($struct_name:ident, $id:expr, $profile:expr, $hook:path, $requires_live:expr) => {
         #[derive(Debug, Default, Clone, Copy)]
         pub struct $struct_name;
 
@@ -69,6 +80,11 @@ macro_rules! impl_infra_semantics {
             #[inline]
             fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
                 $profile
+            }
+
+            #[inline]
+            fn requires_live_uast(&self) -> bool {
+                $requires_live
             }
 
             fn apply_uast_semantics<'a>(
@@ -206,4 +222,55 @@ impl_infra_semantics!(
     "starlark",
     &profiles::INFRA_TIER2_PROFILE,
     infra_hooks::apply_starlark_uast_semantics
+);
+impl_infra_semantics!(
+    WsdlSemantics,
+    "wsdl",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_wsdl_uast_semantics
+);
+impl_infra_semantics!(
+    CypherSemantics,
+    "cypher",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_cypher_uast_semantics
+);
+impl_infra_semantics!(
+    KqlSemantics,
+    "kql",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_kql_uast_semantics
+);
+impl_infra_semantics!(
+    HttpFileSemantics,
+    "http_file",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_http_file_uast_semantics
+);
+impl_infra_semantics!(
+    GherkinSemantics,
+    "gherkin",
+    &profiles::INFRA_TIER2_PROFILE,
+    common_hooks::apply_gherkin_uast_semantics,
+    false
+);
+impl_infra_semantics!(
+    SystemdSemantics,
+    "systemd",
+    &LanguageSemanticProfile::EMPTY,
+    infra_hooks::apply_systemd_uast_semantics
+);
+impl_infra_semantics!(
+    HelmTemplateSemantics,
+    "helm_tpl",
+    &LanguageSemanticProfile::EMPTY,
+    infra_hooks::apply_helm_tpl_uast_semantics,
+    false
+);
+impl_infra_semantics!(
+    JsonnetSemantics,
+    "jsonnet",
+    &profiles::INFRA_TIER2_PROFILE,
+    infra_hooks::apply_jsonnet_uast_semantics,
+    false
 );

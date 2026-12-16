@@ -25,6 +25,8 @@ pub mod infra;
 pub mod ir;
 pub mod js;
 pub mod jvm;
+pub mod known_extensions;
+pub mod lexicon;
 pub mod lua;
 pub mod ocaml;
 pub mod param_catalog;
@@ -56,13 +58,15 @@ pub use ast_common::{
     apply_uast_scope_metrics, bounded_initializer_text, classify_call_literal_role,
     classify_call_literal_role_generic, classify_raw_variable, emit_call_argument_node,
     emit_call_literal_node, emit_external_service_call, emit_parameter_node, emit_scope_node,
-    emit_uast_scopes, is_generic_test_dir, is_test_file_path, normalize_http_route,
+    emit_uast_scopes, format_brace_template, format_sprintf_template, format_sprintf_template_full,
+    is_generic_test_dir, is_test_file_path, normalize_http_route,
     promote_file_calls_to_module_init,
 };
 pub use ir::{
     CallSliceSignal, ExtractedEdge, ExtractedNode, FnParamSignal, ParameterNature, ParsedFile,
     UnresolvedRef,
 };
+pub use known_extensions::{KnownUnparsedExtensions, UnparsedExtensionCategory};
 pub use param_catalog::LanguageSemanticProfile;
 pub use project_resolver::{
     ManifestInput, ResolvedDependency, ResolvedProject, ResolvedWorkspace, find_deepest_owner,
@@ -77,7 +81,7 @@ pub use semantics::{
 pub use sql::{
     SqlDdlRelations, SqlTableOp, classify_sql_query_name, extract_sql_called_procedures,
     extract_sql_ddl_relations, extract_sql_table_ops, extract_sql_table_ops_nested,
-    format_sql_query_name, infer_sql_dialect, looks_like_sql,
+    format_sql_query_name, infer_sql_dialect, looks_like_sql, starts_with_sql_lead,
 };
 pub use uast_extractor::{UastExtractOutput, extract_from_uast};
 
@@ -139,6 +143,13 @@ pub trait LanguageSemantics: Send + Sync {
 
     fn emit_enum_as_type(&self) -> bool {
         true
+    }
+
+    /// Returns `true` when this language's Layer 4 semantics inspects [`UastArena`]
+    /// (via `apply_uast_semantics`, `extract_file_directive`, or UAST payload enrichment)
+    /// so Layer 3->4 incremental/cache paths preserve or re-parse `(UastArena, NodeId)`.
+    fn requires_live_uast(&self) -> bool {
+        false
     }
 
     fn classify_call_literal_role(

@@ -184,13 +184,52 @@ fn parse_package_swift(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId
     )
 }
 
+struct PodTargetFrame<'a> {
+    is_nested: bool,
+    has_test_signal: bool,
+    inner_blocks: usize,
+    pods: Vec<(usize, TextSpan, &'a str, Option<&'a str>)>,
+}
+
+fn is_apple_test_pod(pod_name: &str) -> bool {
+    matches!(
+        pod_name.to_ascii_lowercase().as_str(),
+        "quick"
+            | "nimble"
+            | "ocmock"
+            | "ohhttpstubs"
+            | "snapshottesting"
+            | "viewinspector"
+            | "cuckoo"
+            | "kif"
+            | "earlgrey"
+    )
+}
+
+fn collect_pod_target_frame<'a>(
+    frame: PodTargetFrame<'a>,
+    collected: &mut Vec<(usize, TextSpan, &'a str, Option<&'a str>, DependencyScope)>,
+) {
+    let scope = if frame.is_nested || frame.has_test_signal {
+        DependencyScope::Test
+    } else {
+        DependencyScope::Runtime
+    };
+    for (seq, sp, pod_name, ver) in frame.pods {
+        collected.push((seq, sp, pod_name, ver, scope));
+    }
+}
+
 fn parse_podfile(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     let source = ctx.source;
     let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
-    let mut deps = Vec::new();
+    let mut collected_pods: Vec<(usize, TextSpan, &str, Option<&str>, DependencyScope)> =
+        Vec::new();
     let mut props = Vec::new();
     let mut target_name: Option<&str> = None;
-    let mut in_test_target = false;
+    let mut target_stack: Vec<PodTargetFrame<'_>> = Vec::new();
+    let mut top_inner_blocks = 0usize;
+    let mut pod_seq = 0usize;
 
     let (body, mut line_start) = ce_parser_sdk::strip_utf8_bom(source);
     for (line_idx, raw_line) in body.split_inclusive('\n').enumerate() {
@@ -202,17 +241,40 @@ fn parse_podfile(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
             if let Some(rest) = trimmed.strip_prefix("target ")
                 && let Some(t) = extract_first_quoted(rest)
             {
-                let low = t.to_ascii_lowercase();
-                if low.ends_with("tests") || low.ends_with("test") {
-                    in_test_target = true;
-                } else {
-                    in_test_target = false;
-                    if target_name.is_none() {
-                        target_name = Some(t);
-                    }
+                let is_nested = !target_stack.is_empty();
+                if !is_nested && target_name.is_none() {
+                    target_name = Some(t);
                 }
+                target_stack.push(PodTargetFrame {
+                    is_nested,
+                    has_test_signal: false,
+                    inner_blocks: 0,
+                    pods: Vec::new(),
+                });
             } else if trimmed == "end" {
-                in_test_target = false;
+                if let Some(top) = target_stack.last_mut() {
+                    if top.inner_blocks > 0 {
+                        top.inner_blocks -= 1;
+                    } else if let Some(frame) = target_stack.pop() {
+                        collect_pod_target_frame(frame, &mut collected_pods);
+                    }
+                } else {
+                    top_inner_blocks = top_inner_blocks.saturating_sub(1);
+                }
+            } else if trimmed.ends_with(" do")
+                || trimmed.contains(" do |")
+                || trimmed.starts_with("def ")
+            {
+                if let Some(top) = target_stack.last_mut() {
+                    top.inner_blocks += 1;
+                } else {
+                    top_inner_blocks += 1;
+                }
+            } else if trimmed.starts_with("inherit!")
+                && trimmed.contains(":search_paths")
+                && let Some(top) = target_stack.last_mut()
+            {
+                top.has_test_signal = true;
             } else if let Some(rest) = trimmed.strip_prefix("platform ") {
                 let k = arena.intern_str("platform");
                 let off = subslice_offset(source, rest);
@@ -233,31 +295,51 @@ fn parse_podfile(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
                 let ver = after_name
                     .split_once(',')
                     .and_then(|(_, rhs)| extract_first_quoted(rhs));
-                let p_off = subslice_offset(source, pod_name);
-                let v_slice = match ver {
-                    Some(v) => {
-                        let off = subslice_offset(source, v);
-                        SourceSlice::new(off, off + v.len())
+                let seq = pod_seq;
+                pod_seq += 1;
+                if let Some(top) = target_stack.last_mut() {
+                    if is_apple_test_pod(pod_name) {
+                        top.has_test_signal = true;
                     }
-                    None => SourceSlice::EMPTY,
-                };
-                deps.push(arena.alloc(
-                    sp,
-                    NodePayload::PackageDependency {
-                        name: SourceSlice::new(p_off, p_off + pod_name.len()),
-                        version: v_slice,
-                        scope: if in_test_target {
-                            DependencyScope::Test
-                        } else {
-                            DependencyScope::Runtime
-                        },
-                        is_workspace_inherited: false,
-                    },
-                ));
+                    top.pods.push((seq, sp, pod_name, ver));
+                } else {
+                    let scope = if is_apple_test_pod(pod_name) {
+                        DependencyScope::Test
+                    } else {
+                        DependencyScope::Runtime
+                    };
+                    collected_pods.push((seq, sp, pod_name, ver, scope));
+                }
             }
         }
 
         line_start += raw_line.len();
+    }
+
+    while let Some(frame) = target_stack.pop() {
+        collect_pod_target_frame(frame, &mut collected_pods);
+    }
+    collected_pods.sort_by_key(|(seq, ..)| *seq);
+
+    let mut deps = Vec::with_capacity(collected_pods.len());
+    for (_seq, sp, pod_name, ver, scope) in collected_pods {
+        let p_off = subslice_offset(source, pod_name);
+        let v_slice = match ver {
+            Some(v) => {
+                let off = subslice_offset(source, v);
+                SourceSlice::new(off, off + v.len())
+            }
+            None => SourceSlice::EMPTY,
+        };
+        deps.push(arena.alloc(
+            sp,
+            NodePayload::PackageDependency {
+                name: SourceSlice::new(p_off, p_off + pod_name.len()),
+                version: v_slice,
+                scope,
+                is_workspace_inherited: false,
+            },
+        ));
     }
 
     let fallback = parent_dir_name(ctx.file_path).unwrap_or("cocoapods-app");
@@ -467,4 +549,45 @@ fn xcodeproj_name(rel_path: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn podfile_detects_test_scope_from_nesting_inherit_and_test_pods() {
+        let src = r#"
+platform :ios, '16.0'
+target 'MyApp' do
+  pod 'Alamofire', '~> 5.8'
+  target 'Specs' do
+    inherit! :search_paths
+    pod 'Quick'
+    pod 'Nimble'
+  end
+end
+"#;
+        let (arena, _) = SwiftPmParser
+            .parse_manifest_to_uast(&ParseContext::new("Podfile", src))
+            .expect("podfile");
+        let scopes: Vec<(&str, DependencyScope)> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::PackageDependency { name, scope, .. } => {
+                    Some((arena.slice_trimmed(*name, src), *scope))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            vec![
+                ("Alamofire", DependencyScope::Runtime),
+                ("Quick", DependencyScope::Test),
+                ("Nimble", DependencyScope::Test),
+            ]
+        );
+    }
 }

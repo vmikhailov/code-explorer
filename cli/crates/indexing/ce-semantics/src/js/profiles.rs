@@ -275,5 +275,20 @@ pub static TYPESCRIPT_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemant
         "/index.tsx",
         "/index.js",
     ],
+    frontend_app_packages: &[
+        "@angular/core",
+        "@angular/platform-browser",
+        "react-dom",
+        "vue",
+        "svelte",
+        "next",
+        "nuxt",
+        "astro",
+        "solid-js",
+        "@ionic/angular",
+        "@ionic/react",
+        "electron",
+    ],
+    worker_packages: &["agenda", "bullmq", "bull", "temporalio"],
     ..LanguageSemanticProfile::EMPTY
 };

@@ -34,7 +34,7 @@ fn clusters_keeps_attestation_contest_latest_and_does_not_collapse_monorepo() {
           (4, 'proj:billing', {proj}, 'billing-api', 'backend/billing-api', 'backend/billing-api/Cargo.toml', jsonb('{{\"language\":\"rust\"}}')),
           (5, 'proj:portal', {proj}, 'web-portal', 'frontend/web-portal', 'frontend/web-portal/package.json', jsonb('{{\"language\":\"typescript\"}}')),
           (6, 'proj:admin', {proj}, 'admin-ui', 'frontend/admin-ui', 'frontend/admin-ui/package.json', jsonb('{{\"language\":\"typescript\"}}')),
-          (7, 'proj:real-tests', {proj}, 'billing-tests', 'backend/billing-tests', 'backend/billing-tests/Cargo.toml', jsonb('{{\"language\":\"rust\"}}'));"
+          (7, 'proj:real-tests', {proj}, 'billing-tests', 'backend/billing-tests', 'backend/billing-tests/Cargo.toml', jsonb('{{\"language\":\"rust\",\"is_test\":true}}'));"
     );
     store.seed_test_sql(&sql).expect("seed monorepo projects");
 

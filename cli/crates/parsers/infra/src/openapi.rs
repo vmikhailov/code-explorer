@@ -43,6 +43,11 @@ impl FileParser for OpenApiParser {
         ce_parser_sdk::ExtractionPolicy::CONTRACT_SPEC
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(build_openapi_uast(ctx.source))
     }

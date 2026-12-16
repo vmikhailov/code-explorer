@@ -229,73 +229,66 @@ struct GraphNodeRef<'a> {
 
 impl<'a> GraphNodeRef<'a> {
     /// Extracts a string property from `properties`, falling back to top-level node object fields
-    /// (for promoted SQLite columns) and `ws:sym:<path>:<Kind>:<name>` ID parsing.
+    /// (for promoted SQLite columns) and [`ce_ontology::Urn`] parsing.
     fn get_string(&self, keys: &[&str]) -> Option<String> {
-        let ws_sym_source = self
+        let parsed_urn = self
             .id
             .as_deref()
-            .filter(|s| s.len() >= 7 && s[..7].eq_ignore_ascii_case("ws:sym:"))
+            .and_then(ce_ontology::Urn::try_parse)
+            .filter(|u| u.has_declaring_file_path())
             .or_else(|| {
                 get_map_value_ci(self.properties, "symbol")
                     .and_then(Value::as_str)
-                    .filter(|s| s.len() >= 7 && s[..7].eq_ignore_ascii_case("ws:sym:"))
+                    .and_then(ce_ontology::Urn::try_parse)
+                    .filter(|u| u.has_declaring_file_path())
             });
 
         for &k in keys {
             if let Some(v) = get_map_value_ci(self.properties, k)
-                && let Some(s) = value_to_scalar_string(v) {
-                    return Some(s);
-                }
+                && let Some(s) = value_to_scalar_string(v)
+            {
+                return Some(s);
+            }
             if let Some(v) = get_map_value_ci(self.obj, k)
-                && let Some(s) = value_to_scalar_string(v) {
-                    return Some(s);
-                }
-            if let Some(sym_id) = ws_sym_source {
+                && let Some(s) = value_to_scalar_string(v)
+            {
+                return Some(s);
+            }
+            if let Some(urn) = parsed_urn {
                 if k.eq_ignore_ascii_case("file_path")
                     || k.eq_ignore_ascii_case("path")
                     || k.eq_ignore_ascii_case("filePath")
                 {
-                    if let Some((path, _)) = parse_ws_sym_id(sym_id) {
-                        return Some(path.to_owned());
+                    if let Some(path) = urn.declaring_file_path() {
+                        return Some(path);
                     }
                 } else if (k.eq_ignore_ascii_case("name") || k.eq_ignore_ascii_case("full_name"))
-                    && let Some((_, sym_name)) = parse_ws_sym_id(sym_id) {
+                    && urn.is_symbol()
+                    && let Some(raw_sym) = urn.name
+                {
+                    let sym_name = strip_overload_suffix(raw_sym);
+                    if !sym_name.is_empty() {
                         return Some(sym_name.to_owned());
                     }
+                }
             }
         }
         None
     }
 }
 
-/// Parses `ws:sym:<file_path>:<Kind>:<name>` (or `ws:file:<file_path>`) into `(file_path, symbol_name)`.
-fn parse_ws_sym_id(id: &str) -> Option<(&str, &str)> {
-    let rest = if id.len() >= 7 && id[..7].eq_ignore_ascii_case("ws:sym:") {
-        &id[7..]
-    } else {
-        return None;
-    };
-    let colon_idx = rest.find(':')?;
-    if colon_idx == 0 {
-        return None;
-    }
-    let file_path = &rest[..colon_idx];
-    let after_file = &rest[colon_idx + 1..];
-    let second_colon = after_file.find(':')?;
-    let raw_sym = &after_file[second_colon + 1..];
-    // Strip overload disambiguation suffix (`#2`, `#3`, ...) used in node IDs.
-    let sym_name = match raw_sym.rsplit_once('#') {
+/// Strips trailing overload disambiguation suffix (`#2`, `#3`, ...) from symbol names.
+fn strip_overload_suffix(raw_sym: &str) -> &str {
+    match raw_sym.rsplit_once('#') {
         Some((base, suffix))
-            if !base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+            if !base.is_empty()
+                && !suffix.is_empty()
+                && suffix.bytes().all(|b| b.is_ascii_digit()) =>
         {
             base
         }
         _ => raw_sym,
-    };
-    if sym_name.is_empty() {
-        return None;
     }
-    Some((file_path, sym_name))
 }
 
 struct GraphEdgeRef<'a> {
@@ -860,5 +853,54 @@ fn try_get_graph_node<'a>(prop_name: &'a str, val: &'a Value) -> Option<GraphNod
         obj,
         properties: props,
     })
+}
+
+#[cfg(test)]
+mod urn_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn graph_node_ref_uses_urn_and_strips_overload_suffix() {
+        let val = json!({
+            "id": "ws:sym:src/Calc.cs:Function:Add#2",
+            "kind": "Function",
+            "properties": {}
+        });
+        let node = try_get_graph_node("fn", &val).expect("graph node");
+        assert_eq!(
+            node.get_string(&["file_path", "path"]).as_deref(),
+            Some("src/Calc.cs")
+        );
+        assert_eq!(node.get_string(&["name"]).as_deref(), Some("Add"));
+
+        let win_val = json!({
+            "id": "ws:sym:C:/Work/Calc.cs:Function:Compute#14",
+            "kind": "Function",
+            "properties": {}
+        });
+        let win_node = try_get_graph_node("fn", &win_val).expect("win graph node");
+        assert_eq!(
+            win_node.get_string(&["file_path"]).as_deref(),
+            Some("C:/Work/Calc.cs")
+        );
+        assert_eq!(win_node.get_string(&["name"]).as_deref(), Some("Compute"));
+    }
+
+    #[test]
+    fn clean_file_path_parses_urns_and_ast_qualifiers() {
+        assert_eq!(
+            GateViolation::clean_file_path(Some("ws:sym:src/Foo.cs:Function:Bar#2")).as_ref(),
+            "src/Foo.cs"
+        );
+        assert_eq!(
+            GateViolation::clean_file_path(Some("ws:file:src\\Bar.cs")).as_ref(),
+            "src/Bar.cs"
+        );
+        assert_eq!(
+            GateViolation::clean_file_path(Some("src/Baz.cs:Function:Run")).as_ref(),
+            "src/Baz.cs"
+        );
+    }
 }
 

@@ -5,7 +5,11 @@ use ce_parser_rust::RustPlatform;
 use ce_parser_rust::files::rust;
 use ce_parser_rust::projects::cargo;
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry, ProjectParser};
-use ce_uast::{DependencyScope, NodePayload, ProjectRefKind, ProjectRoleHint, PropertySheetKind};
+use ce_uast::enricher::analyze_function_body_scopes;
+use ce_uast::{
+    ControlFlowKind, DependencyScope, NodePayload, ProjectRefKind, ProjectRoleHint,
+    PropertySheetKind,
+};
 
 #[test]
 fn rust_emits_typed_uast_nodes() {
@@ -240,4 +244,180 @@ fn rust_let_else_and_mut_closure_params() {
 
     assert!(has_fallback_call, "let-else alternative call must be preserved");
     assert_eq!(mut_params, vec!["x".to_owned(), "y".to_owned()]);
+}
+
+#[test]
+fn rust_match_arms_and_matches_macro_count_string_patterns_end_to_end() {
+    let src = r####"
+fn classify_str(s: &str, cond: bool) -> i32 {
+    match s {
+        "alpha" => 1,
+        r#"raw"# => 2,
+        "beta" if cond => 3,
+        "gamma" | "delta" => 4,
+        _ => 0,
+    }
+}
+
+fn check_matches_macro(s: &str, opt: Option<&str>) -> bool {
+    let a = matches!(s, "a" | "b" | "c" | "d" | "e" | "f");
+    let b = std::matches!(opt, Some(r#"raw_inner"#) | Some("str_inner"));
+    a && b
+}
+
+fn classify_num(n: u32) -> i32 {
+    match n {
+        42 => 1,
+        99 => 2,
+        _ => 0,
+    }
+}
+"####;
+    let ctx = ParseContext::new("src/dispatch.rs", src);
+    let (arena, _root) = rust::RustParser.parse_to_uast(&ctx).expect("parse Rust");
+
+    let find_fn_metrics = |fn_name: &str| {
+        let fn_id = arena
+            .all_functions
+            .iter()
+            .copied()
+            .find(|&id| {
+                matches!(
+                    arena.get(id).map(|n| &n.payload),
+                    Some(NodePayload::FunctionDeclaration { name, .. })
+                        if arena.slice_trimmed(*name, src) == fn_name
+                )
+            })
+            .expect("function present");
+        let Some(NodePayload::FunctionDeclaration { body: Some(body_id), .. }) =
+            arena.get(fn_id).map(|n| &n.payload)
+        else {
+            panic!("missing body for {fn_name}");
+        };
+        analyze_function_body_scopes(&arena, *body_id, src).metrics
+    };
+
+    // Verify match_arm emits ControlFlowKind::Branch nodes.
+    let branch_count = arena
+        .nodes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n.payload,
+                NodePayload::ControlFlowStatement {
+                    kind: ControlFlowKind::Branch,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(branch_count >= 8, "expected Branch nodes for match arms, got {branch_count}");
+
+    let m_classify = find_fn_metrics("classify_str");
+    assert_eq!(m_classify.string_match_arms, 5);
+    assert!(m_classify.cyclomatic_complexity >= 5);
+
+    let m_matches = find_fn_metrics("check_matches_macro");
+    assert_eq!(m_matches.string_match_arms, 8);
+    assert!(m_matches.cyclomatic_complexity >= 4);
+    assert!(m_matches.cognitive_complexity >= 2);
+
+    let m_num = find_fn_metrics("classify_num");
+    assert_eq!(m_num.string_match_arms, 0);
+    assert_eq!(
+        m_num.magic_number_count, 0,
+        "direct numeric match patterns (42, 99) must not inflate magic_number_count"
+    );
+}
+
+#[test]
+fn rust_match_arms_edge_cases_nested_raw_guards_and_numeric_patterns() {
+    let src = r####"
+struct Pair<'a> { left: &'a str, right: &'a str }
+
+fn nested_patterns(t: (&str, &str), p: Pair<'_>, sl: &[&str]) -> i32 {
+    let a = match t { ("k1", "k2") => 1, _ => 0 };
+    let b = match p { Pair { left: "k3", right: "k4" } => 1, _ => 0 };
+    let c = match sl { ["k5", "k6", ..] => 1, _ => 0 };
+    a + b + c
+}
+
+fn raw_hashes(s: &str) -> i32 {
+    match s {
+        r##"raw2"## => 1,
+        r###"raw3"### => 2,
+        _ => 0,
+    }
+}
+
+fn qualified_matches(s: &str, cond: bool) -> bool {
+    let a = core::matches!(s, "a" | "b");
+    let b = std::matches!(s, "c" | "d");
+    let c = ::core::matches!(s, "e" | "f");
+    let d = matches!(s, "g" | "h" if cond);
+    a && b && c && d
+}
+
+fn guard_with_string_lit(s: &str, other: &str) -> i32 {
+    match s {
+        "pat1" if other.contains("guard_not_pattern") => 1,
+        _ => 0,
+    }
+}
+
+fn matches_guard_and_scrutinee_lits(s: &str, other: &str) -> bool {
+    let a = matches!(s, "pat1" if other.contains("guard_not_pattern"));
+    let b = matches!(s.trim_start_matches("scrutinee_not_pattern"), "pat2");
+    a && b
+}
+
+fn numeric_nested_arms(n: i32) -> i32 {
+    match n {
+        42 | 99 => 1,
+        -77 => 2,
+        _ => 0,
+    }
+}
+"####;
+    let ctx = ParseContext::new("src/edge_dispatch.rs", src);
+    let (arena, _root) = rust::RustParser.parse_to_uast(&ctx).expect("parse Rust");
+
+    let find_fn_metrics = |fn_name: &str| {
+        let fn_id = arena
+            .all_functions
+            .iter()
+            .copied()
+            .find(|&id| {
+                matches!(
+                    arena.get(id).map(|n| &n.payload),
+                    Some(NodePayload::FunctionDeclaration { name, .. })
+                        if arena.slice_trimmed(*name, src) == fn_name
+                )
+            })
+            .expect("function present");
+        let Some(NodePayload::FunctionDeclaration { body: Some(body_id), .. }) =
+            arena.get(fn_id).map(|n| &n.payload)
+        else {
+            panic!("missing body for {fn_name}");
+        };
+        analyze_function_body_scopes(&arena, *body_id, src).metrics
+    };
+
+    assert_eq!(find_fn_metrics("nested_patterns").string_match_arms, 6);
+    assert_eq!(find_fn_metrics("raw_hashes").string_match_arms, 2);
+    assert_eq!(find_fn_metrics("qualified_matches").string_match_arms, 8);
+    assert_eq!(
+        find_fn_metrics("guard_with_string_lit").string_match_arms, 1,
+        "string literals in match arm `if` guards must not inflate string_match_arms"
+    );
+    assert_eq!(
+        find_fn_metrics("matches_guard_and_scrutinee_lits").string_match_arms, 2,
+        "string literals in matches!() scrutinee or `if` guard must not inflate string_match_arms"
+    );
+    let m_num = find_fn_metrics("numeric_nested_arms");
+    assert_eq!(m_num.string_match_arms, 0);
+    assert_eq!(
+        m_num.magic_number_count, 0,
+        "numeric or/negative match arm patterns (42 | 99, -77) must not inflate magic_number_count"
+    );
 }

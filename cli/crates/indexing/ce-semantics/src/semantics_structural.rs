@@ -937,6 +937,8 @@ fn extract_ctor_first_string(base_raw: &str) -> Option<&str> {
 }
 
 fn is_generic_type_param_name(name: &str) -> bool {
+    const NON_GENERIC_T_TYPES: &[&str] =
+        &["Task", "Table", "Topic", "Transaction", "Token", "Tenant"];
     let t = name.trim();
     if t.len() == 1 {
         return t.as_bytes()[0].is_ascii_uppercase();
@@ -946,5 +948,5 @@ fn is_generic_type_param_name(name: &str) -> bool {
         && bytes[0] == b'T'
         && bytes[1].is_ascii_uppercase()
         && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(t, "Task" | "Table" | "Topic" | "Transaction" | "Token" | "Tenant")
+        && !NON_GENERIC_T_TYPES.contains(&t)
 }

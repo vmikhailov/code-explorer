@@ -411,6 +411,7 @@ pub fn apply_cloudformation_uast_semantics<'a>(
                 return true;
             }
             let props = collect_kv_map(arena, *members, src);
+            let classif = super::terraform::catalog::classify_aws_cfn_resource(res_type);
             let cr_id = ids::symbol_id(ctx.file_path, NodeKind::CloudResource, logical_id);
             if seen_nodes.insert(cr_id.clone()) {
                 out.parsed.add_node(
@@ -419,6 +420,7 @@ pub fn apply_cloudformation_uast_semantics<'a>(
                         .with_file_path(ctx.file_path)
                         .with_language("cloudformation")
                         .with_prop("provider", json!("aws"))
+                        .with_prop("resource_role", json!(classif.resource_role))
                         .with_prop("resource_type", json!(res_type)),
                 );
             }
@@ -430,109 +432,49 @@ pub fn apply_cloudformation_uast_semantics<'a>(
                 RelationshipKind::Contains,
             );
 
-            match res_type {
-                "AWS::DynamoDB::Table"
-                | "AWS::DynamoDB::GlobalTable"
-                | "AWS::Serverless::SimpleTable" => {
-                    let tbl_name = props.get("TableName").copied().unwrap_or(logical_id);
-                    let tbl_id = ids::table_id(tbl_name);
-                    if seen_nodes.insert(tbl_id.clone()) {
+            emit_cfn_classified_child(
+                &mut out.parsed,
+                &mut seen_nodes,
+                &mut seen_edges,
+                ctx.file_path,
+                &cr_id,
+                logical_id,
+                res_type,
+                &classif,
+                |k| props.get(k).copied(),
+            );
+
+            if res_type == "AWS::Serverless::Function" {
+                for ev_args in ann_args(arena, *annotations, src, "cfn:sam_event") {
+                    let verb = ev_args.first().copied().unwrap_or("ANY");
+                    let path = ev_args.get(1).copied().unwrap_or("");
+                    if path.is_empty() {
+                        continue;
+                    }
+                    let norm = normalize_http_route("", path);
+                    let ep_id = ids::endpoint_id(project_name, verb, &norm);
+                    if seen_nodes.insert(ep_id.clone()) {
                         out.parsed.add_node(
-                            ExtractedNode::new(&tbl_id, NodeKind::Table, tbl_name)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("cloudformation")
-                                .with_prop("engine", json!("dynamodb")),
+                            ExtractedNode::new(
+                                &ep_id,
+                                NodeKind::Endpoint,
+                                format!("{verb} {norm}"),
+                            )
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("cloudformation")
+                            .with_prop("http_method", json!(verb))
+                            .with_prop("route", json!(norm)),
                         );
                     }
                     add_edge_once(
                         &mut out.parsed,
                         &mut seen_edges,
                         &cr_id,
-                        &tbl_id,
-                        RelationshipKind::Contains,
+                        &ep_id,
+                        RelationshipKind::Exposes,
                     );
                 }
-                "AWS::RDS::DBInstance" | "AWS::RDS::DBCluster" => {
-                    let db_name = props
-                        .get("DBName")
-                        .or_else(|| props.get("DBClusterIdentifier"))
-                        .copied()
-                        .unwrap_or(logical_id);
-                    let db_id = ids::database_id("rds", db_name);
-                    if seen_nodes.insert(db_id.clone()) {
-                        out.parsed.add_node(
-                            ExtractedNode::new(&db_id, NodeKind::Database, db_name)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("cloudformation"),
-                        );
-                    }
-                    add_edge_once(
-                        &mut out.parsed,
-                        &mut seen_edges,
-                        &cr_id,
-                        &db_id,
-                        RelationshipKind::Contains,
-                    );
-                }
-                "AWS::SQS::Queue" | "AWS::SNS::Topic" | "AWS::Events::EventBus" => {
-                    let topic_name = props
-                        .get("QueueName")
-                        .or_else(|| props.get("TopicName"))
-                        .or_else(|| props.get("Name"))
-                        .copied()
-                        .unwrap_or(logical_id);
-                    let topic_id = ids::topic_id("aws", topic_name);
-                    if seen_nodes.insert(topic_id.clone()) {
-                        out.parsed.add_node(
-                            ExtractedNode::new(&topic_id, NodeKind::Topic, topic_name)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("cloudformation"),
-                        );
-                    }
-                    add_edge_once(
-                        &mut out.parsed,
-                        &mut seen_edges,
-                        &cr_id,
-                        &topic_id,
-                        RelationshipKind::Contains,
-                    );
-                }
-                "AWS::Serverless::Function" => {
-                    for ev_args in ann_args(arena, *annotations, src, "cfn:sam_event") {
-                        let verb = ev_args.first().copied().unwrap_or("ANY");
-                        let path = ev_args.get(1).copied().unwrap_or("");
-                        if path.is_empty() {
-                            continue;
-                        }
-                        let norm = normalize_http_route("", path);
-                        let ep_id = ids::endpoint_id(project_name, verb, &norm);
-                        if seen_nodes.insert(ep_id.clone()) {
-                            out.parsed.add_node(
-                                ExtractedNode::new(
-                                    &ep_id,
-                                    NodeKind::Endpoint,
-                                    format!("{verb} {norm}"),
-                                )
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("cloudformation")
-                                .with_prop("http_method", json!(verb))
-                                .with_prop("route", json!(norm)),
-                            );
-                        }
-                        add_edge_once(
-                            &mut out.parsed,
-                            &mut seen_edges,
-                            &cr_id,
-                            &ep_id,
-                            RelationshipKind::Exposes,
-                        );
-                    }
-                }
-                _ => {}
             }
         }
         true
@@ -1864,6 +1806,24 @@ pub fn apply_infra_config_uast(
                     continue;
                 }
 
+                if let Some(&schema_id) = top.get("$schema")
+                    && let Some(schema_url) = uast_literal_str(arena, schema_id, src)
+                    && schema_url.to_ascii_lowercase().contains("deploymenttemplate.json")
+                    && let Some(&res_arr_id) = top.get("resources")
+                {
+                    extract_azure_arm_from_uast_array(
+                        arena,
+                        res_arr_id,
+                        src,
+                        file_path,
+                        &file_id,
+                        pf,
+                        &mut seen_nodes,
+                        &mut seen_edges,
+                    );
+                    continue;
+                }
+
                 if top.contains_key("openapi")
                     || top.contains_key("swagger")
                     || top.contains_key("asyncapi")
@@ -1995,6 +1955,7 @@ fn extract_cfn_from_uast_object(
         if !res_type.contains("::") {
             continue;
         }
+        let classif = super::terraform::catalog::classify_aws_cfn_resource(res_type);
         let cr_id = ids::symbol_id(file_path, NodeKind::CloudResource, logical_id);
         if seen_nodes.insert(cr_id.clone()) {
             pf.add_node(
@@ -2003,6 +1964,7 @@ fn extract_cfn_from_uast_object(
                     .with_file_path(file_path)
                     .with_language("cloudformation")
                     .with_prop("provider", json!("aws"))
+                    .with_prop("resource_role", json!(classif.resource_role))
                     .with_prop("resource_type", json!(res_type)),
             );
         }
@@ -2018,105 +1980,339 @@ fn extract_cfn_from_uast_object(
                 .and_then(|&vid| uast_literal_str(arena, vid, src))
         };
 
-        match res_type {
-            "AWS::DynamoDB::Table"
-            | "AWS::DynamoDB::GlobalTable"
-            | "AWS::Serverless::SimpleTable" => {
-                let tbl_name = prop("TableName").unwrap_or(logical_id);
-                let tbl_id = ids::table_id(tbl_name);
-                if seen_nodes.insert(tbl_id.clone()) {
+        emit_cfn_classified_child(
+            pf,
+            seen_nodes,
+            seen_edges,
+            file_path,
+            &cr_id,
+            logical_id,
+            res_type,
+            &classif,
+            prop,
+        );
+
+        if res_type == "AWS::Serverless::Function"
+            && let Some(ev_map) = props_map
+                .as_ref()
+                .and_then(|m| m.get("Events"))
+                .and_then(|&eid| uast_object_entries_of(arena, eid, src))
+        {
+            for (_, ev_val_id) in ev_map {
+                let Some(ev_fields) = uast_object_entries_of(arena, ev_val_id, src) else {
+                    continue;
+                };
+                let ev_type = ev_fields
+                    .get("Type")
+                    .and_then(|&tid| uast_literal_str(arena, tid, src))
+                    .unwrap_or("");
+                if !matches!(ev_type, "Api" | "HttpApi") {
+                    continue;
+                }
+                let Some(ev_props) = ev_fields
+                    .get("Properties")
+                    .and_then(|&pid| uast_object_entries_of(arena, pid, src))
+                else {
+                    continue;
+                };
+                let Some(path) = ev_props
+                    .get("Path")
+                    .and_then(|&pid| uast_literal_str(arena, pid, src))
+                else {
+                    continue;
+                };
+                let verb = ev_props
+                    .get("Method")
+                    .and_then(|&mid| uast_literal_str(arena, mid, src))
+                    .unwrap_or("ANY")
+                    .to_ascii_uppercase();
+                let norm = normalize_http_route("", path);
+                let ep_id = ids::endpoint_id(file_path, &verb, &norm);
+                if seen_nodes.insert(ep_id.clone()) {
                     pf.add_node(
-                        ExtractedNode::new(&tbl_id, NodeKind::Table, tbl_name)
+                        ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb} {norm}"))
                             .with_path(file_path)
                             .with_file_path(file_path)
                             .with_language("cloudformation")
-                            .with_prop("engine", json!("dynamodb")),
+                            .with_prop("http_method", json!(verb))
+                            .with_prop("route", json!(norm)),
                     );
                 }
-                add_edge_once(pf, seen_edges, &cr_id, &tbl_id, RelationshipKind::Contains);
+                add_edge_once(pf, seen_edges, &cr_id, &ep_id, RelationshipKind::Exposes);
             }
-            "AWS::RDS::DBInstance" | "AWS::RDS::DBCluster" => {
-                let db_name = prop("DBName")
-                    .or_else(|| prop("DBClusterIdentifier"))
-                    .unwrap_or(logical_id);
-                let db_id = ids::database_id("rds", db_name);
-                if seen_nodes.insert(db_id.clone()) {
-                    pf.add_node(
-                        ExtractedNode::new(&db_id, NodeKind::Database, db_name)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_language("cloudformation"),
-                    );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cfn_classified_child<'a, F>(
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+    file_path: &str,
+    cr_id: &str,
+    logical_id: &'a str,
+    res_type: &str,
+    classif: &super::terraform::catalog::InfraClassification,
+    prop: F,
+) where
+    F: Fn(&str) -> Option<&'a str>,
+{
+    use super::terraform::catalog::InfraCategory;
+    match classif.category {
+        InfraCategory::Table => {
+            let tbl_name = prop("TableName").or_else(|| prop("Name")).unwrap_or(logical_id);
+            let tbl_id = ids::table_id(tbl_name);
+            if seen_nodes.insert(tbl_id.clone()) {
+                let mut n = ExtractedNode::new(&tbl_id, NodeKind::Table, tbl_name)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("cloudformation")
+                    .with_prop("provider", json!("aws"));
+                if let Some(eng) = classif.db_system {
+                    n = n.with_prop("engine", json!(eng));
                 }
-                add_edge_once(pf, seen_edges, &cr_id, &db_id, RelationshipKind::Contains);
+                pf.add_node(n);
             }
-            "AWS::SQS::Queue" | "AWS::SNS::Topic" | "AWS::Events::EventBus" => {
-                let topic_name = prop("QueueName")
-                    .or_else(|| prop("TopicName"))
-                    .or_else(|| prop("Name"))
-                    .unwrap_or(logical_id);
-                let topic_id = ids::topic_id("aws", topic_name);
-                if seen_nodes.insert(topic_id.clone()) {
-                    pf.add_node(
-                        ExtractedNode::new(&topic_id, NodeKind::Topic, topic_name)
-                            .with_path(file_path)
-                            .with_file_path(file_path)
-                            .with_language("cloudformation"),
-                    );
+            add_edge_once(pf, seen_edges, cr_id, &tbl_id, RelationshipKind::Contains);
+        }
+        InfraCategory::DataSet => {
+            let ds_name = prop("Name").unwrap_or(logical_id);
+            let ds_id = ids::symbol_id(file_path, NodeKind::DataSet, ds_name);
+            if seen_nodes.insert(ds_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&ds_id, NodeKind::DataSet, ds_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(pf, seen_edges, cr_id, &ds_id, RelationshipKind::Contains);
+        }
+        InfraCategory::Database => {
+            let db_name = prop("DBName")
+                .or_else(|| prop("DBClusterIdentifier"))
+                .or_else(|| prop("ClusterName"))
+                .or_else(|| prop("DomainName"))
+                .or_else(|| prop("DatabaseName"))
+                .unwrap_or(logical_id);
+            let db_id = ids::database_id(classif.db_system.unwrap_or("rds"), db_name);
+            if seen_nodes.insert(db_id.clone()) {
+                let mut n = ExtractedNode::new(&db_id, NodeKind::Database, db_name)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("cloudformation")
+                    .with_prop("provider", json!("aws"))
+                    .with_prop("resource_type", json!(res_type));
+                if let Some(eng) = classif.db_system {
+                    n = n.with_prop("engine", json!(eng));
                 }
-                add_edge_once(pf, seen_edges, &cr_id, &topic_id, RelationshipKind::Contains);
+                pf.add_node(n);
             }
-            "AWS::Serverless::Function" => {
-                if let Some(ev_map) = props_map
-                    .as_ref()
-                    .and_then(|m| m.get("Events"))
-                    .and_then(|&eid| uast_object_entries_of(arena, eid, src))
-                {
-                    for (_, ev_val_id) in ev_map {
-                        let Some(ev_fields) = uast_object_entries_of(arena, ev_val_id, src) else {
-                            continue;
-                        };
-                        let ev_type = ev_fields
-                            .get("Type")
-                            .and_then(|&tid| uast_literal_str(arena, tid, src))
-                            .unwrap_or("");
-                        if !matches!(ev_type, "Api" | "HttpApi") {
-                            continue;
-                        }
-                        let Some(ev_props) = ev_fields
-                            .get("Properties")
-                            .and_then(|&pid| uast_object_entries_of(arena, pid, src))
-                        else {
-                            continue;
-                        };
-                        let Some(path) = ev_props
-                            .get("Path")
-                            .and_then(|&pid| uast_literal_str(arena, pid, src))
-                        else {
-                            continue;
-                        };
-                        let verb = ev_props
-                            .get("Method")
-                            .and_then(|&mid| uast_literal_str(arena, mid, src))
-                            .unwrap_or("ANY")
-                            .to_ascii_uppercase();
-                        let norm = normalize_http_route("", path);
-                        let ep_id = ids::endpoint_id(file_path, &verb, &norm);
-                        if seen_nodes.insert(ep_id.clone()) {
-                            pf.add_node(
-                                ExtractedNode::new(&ep_id, NodeKind::Endpoint, format!("{verb} {norm}"))
-                                    .with_path(file_path)
-                                    .with_file_path(file_path)
-                                    .with_language("cloudformation")
-                                    .with_prop("http_method", json!(verb))
-                                    .with_prop("route", json!(norm)),
-                            );
-                        }
-                        add_edge_once(pf, seen_edges, &cr_id, &ep_id, RelationshipKind::Exposes);
-                    }
+            add_edge_once(pf, seen_edges, cr_id, &db_id, RelationshipKind::Contains);
+        }
+        InfraCategory::Topic => {
+            let topic_name = prop("QueueName")
+                .or_else(|| prop("TopicName"))
+                .or_else(|| prop("ClusterName"))
+                .or_else(|| prop("BrokerName"))
+                .or_else(|| prop("Name"))
+                .unwrap_or(logical_id);
+            let topic_id = ids::topic_id(classif.broker_engine.unwrap_or("aws"), topic_name);
+            if seen_nodes.insert(topic_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&topic_id, NodeKind::Topic, topic_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(pf, seen_edges, cr_id, &topic_id, RelationshipKind::Contains);
+        }
+        InfraCategory::Endpoint => {
+            let ep_name = prop("Name").unwrap_or(logical_id);
+            let ep_id = ids::symbol_id(file_path, NodeKind::Endpoint, ep_name);
+            if seen_nodes.insert(ep_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&ep_id, NodeKind::Endpoint, ep_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(pf, seen_edges, cr_id, &ep_id, RelationshipKind::Exposes);
+        }
+        InfraCategory::Job => {
+            let job_name = prop("StateMachineName")
+                .or_else(|| prop("Name"))
+                .unwrap_or(logical_id);
+            let job_id = ids::symbol_id(file_path, NodeKind::Job, job_name);
+            if seen_nodes.insert(job_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&job_id, NodeKind::Job, job_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(pf, seen_edges, cr_id, &job_id, RelationshipKind::Contains);
+        }
+        InfraCategory::Policy => {
+            let pol_name = prop("PolicyName")
+                .or_else(|| prop("Name"))
+                .or_else(|| prop("UserPoolName"))
+                .unwrap_or(logical_id);
+            let pol_id = ids::symbol_id(file_path, NodeKind::Policy, pol_name);
+            if seen_nodes.insert(pol_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&pol_id, NodeKind::Policy, pol_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type)),
+                );
+            }
+            add_edge_once(pf, seen_edges, cr_id, &pol_id, RelationshipKind::Contains);
+        }
+        InfraCategory::CloudResource => {}
+    }
+}
+
+/// Extracts Azure ARM JSON template (`$schema` containing `deploymentTemplate.json`) resources
+/// using the unified `Microsoft.*` catalog shared with Bicep.
+#[allow(clippy::too_many_arguments)]
+fn extract_azure_arm_from_uast_array(
+    arena: &UastArena,
+    resources_id: NodeId,
+    src: &str,
+    file_path: &str,
+    file_id: &str,
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+) {
+    let Some(res_node) = arena.get(resources_id) else {
+        return;
+    };
+    let NodePayload::CollectionExpression {
+        kind: ce_uast::CollectionSyntaxKind::Array,
+        elements,
+    } = &res_node.payload
+    else {
+        return;
+    };
+
+    let cloud_id = ids::symbol_id(file_path, NodeKind::Cloud, "Azure");
+    let mut emitted_cloud = false;
+
+    for &item_id in arena.children_of(*elements) {
+        let Some(fields) = uast_object_entries_of(arena, item_id, src) else {
+            continue;
+        };
+        let Some(res_type) = fields
+            .get("type")
+            .and_then(|&tid| uast_literal_str(arena, tid, src))
+        else {
+            continue;
+        };
+        if !res_type.to_ascii_lowercase().starts_with("microsoft.") {
+            continue;
+        }
+        let rname = fields
+            .get("name")
+            .and_then(|&nid| uast_literal_str(arena, nid, src))
+            .unwrap_or(res_type);
+
+        if !emitted_cloud {
+            emitted_cloud = true;
+            if seen_nodes.insert(cloud_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&cloud_id, NodeKind::Cloud, "Azure")
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("arm"),
+                );
+            }
+            add_edge_once(pf, seen_edges, file_id, &cloud_id, RelationshipKind::Contains);
+        }
+
+        let classif = super::terraform::catalog::classify_azure_arm_resource(res_type);
+        let cr_id = ids::symbol_id(file_path, NodeKind::CloudResource, rname);
+        if seen_nodes.insert(cr_id.clone()) {
+            pf.add_node(
+                ExtractedNode::new(&cr_id, NodeKind::CloudResource, rname)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("arm")
+                    .with_prop("provider", json!("azure"))
+                    .with_prop("resource_role", json!(classif.resource_role))
+                    .with_prop("resource_type", json!(res_type)),
+            );
+        }
+        add_edge_once(pf, seen_edges, file_id, &cr_id, RelationshipKind::Contains);
+
+        use super::terraform::catalog::InfraCategory;
+        let (child_kind, child_id, rel) = match classif.category {
+            InfraCategory::Database => (
+                Some(NodeKind::Database),
+                Some(ids::database_id(classif.db_system.unwrap_or("azure"), rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::DataSet => (
+                Some(NodeKind::DataSet),
+                Some(ids::symbol_id(file_path, NodeKind::DataSet, rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::Table => (
+                Some(NodeKind::Table),
+                Some(ids::table_id(rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::Topic => (
+                Some(NodeKind::Topic),
+                Some(ids::topic_id(classif.broker_engine.unwrap_or("azure"), rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::Endpoint => (
+                Some(NodeKind::Endpoint),
+                Some(ids::symbol_id(file_path, NodeKind::Endpoint, rname)),
+                RelationshipKind::Exposes,
+            ),
+            InfraCategory::Job => (
+                Some(NodeKind::Job),
+                Some(ids::symbol_id(file_path, NodeKind::Job, rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::Policy => (
+                Some(NodeKind::Policy),
+                Some(ids::symbol_id(file_path, NodeKind::Policy, rname)),
+                RelationshipKind::Contains,
+            ),
+            InfraCategory::CloudResource => (None, None, RelationshipKind::Contains),
+        };
+        if let (Some(kind), Some(cid)) = (child_kind, child_id) {
+            if seen_nodes.insert(cid.clone()) {
+                let mut n = ExtractedNode::new(&cid, kind, rname)
+                    .with_path(file_path)
+                    .with_file_path(file_path)
+                    .with_language("arm")
+                    .with_prop("provider", json!("azure"))
+                    .with_prop("resource_type", json!(res_type));
+                if let Some(eng) = classif.db_system {
+                    n = n.with_prop("engine", json!(eng));
                 }
+                pf.add_node(n);
             }
-            _ => {}
+            add_edge_once(pf, seen_edges, &cr_id, &cid, rel);
         }
     }
 }
@@ -2317,6 +2513,163 @@ fn extract_ansible_from_uast_array(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Systemd Units (`systemd` — `.service`, `.timer`, `.socket`)
+// ---------------------------------------------------------------------------
+
+pub fn apply_systemd_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut seen_edges: FxHashSet<(String, String, RelationshipKind)> = out
+        .parsed
+        .edges
+        .iter()
+        .map(|e| (e.from_id.clone(), e.to_id.clone(), e.kind))
+        .collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::TypeDeclaration {
+            name,
+            annotations,
+            members,
+            ..
+        } = &node.payload
+            && let Some(uargs) = ann_args(arena, *annotations, src, "systemd:unit").first()
+        {
+            let unit_name = arena.slice_trimmed(*name, src);
+            if unit_name.is_empty() {
+                return true;
+            }
+            let unit_kind = uargs.first().copied().unwrap_or("service");
+            let desc = uargs.get(1).copied().unwrap_or("");
+            let (sl, _) = node.span.line_range_1based();
+
+            let mut schedule: Option<String> = None;
+            let mut exec_entries: Vec<(String, String, u32)> = Vec::new();
+
+            for &mid in arena.children_of(*members) {
+                let Some(mn) = arena.get(mid) else { continue };
+                match &mn.payload {
+                    NodePayload::FunctionDeclaration {
+                        annotations: manns, ..
+                    } => {
+                        for eargs in ann_args(arena, *manns, src, "systemd:exec") {
+                            let dir = eargs.first().copied().unwrap_or("ExecStart");
+                            let cmd = eargs.get(1).copied().unwrap_or("");
+                            let (eline, _) = mn.span.start_pos_1based();
+                            if !cmd.is_empty() {
+                                exec_entries.push((dir.to_owned(), cmd.to_owned(), eline));
+                            }
+                        }
+                    }
+                    NodePayload::MemberDeclaration {
+                        annotations: manns, ..
+                    } => {
+                        for pargs in ann_args(arena, *manns, src, "systemd:prop") {
+                            if let (Some(&k), Some(&v)) = (pargs.first(), pargs.get(1))
+                                && matches!(k, "OnCalendar" | "OnUnitActiveSec" | "OnBootSec")
+                                && schedule.is_none()
+                            {
+                                schedule = Some(v.to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let res_kind = if unit_kind == "timer" {
+                NodeKind::Job
+            } else {
+                NodeKind::Container
+            };
+            let res_id = ids::symbol_id(ctx.file_path, res_kind, unit_name);
+            if seen_nodes.insert(res_id.clone()) {
+                let mut n = ExtractedNode::new(&res_id, res_kind, unit_name)
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language("systemd")
+                    .with_prop("resource_type", format!("systemd_{unit_kind}"))
+                    .with_prop("start_line", sl);
+                if !desc.is_empty() {
+                    n = n.with_prop("description", desc);
+                }
+                if let Some(ref sched) = schedule {
+                    n = n.with_prop("schedule", sched.as_str());
+                }
+                out.parsed.add_node(n);
+            }
+            add_edge_once(
+                &mut out.parsed,
+                &mut seen_edges,
+                &file_id,
+                &res_id,
+                RelationshipKind::Contains,
+            );
+
+            for (dir, cmd, eline) in exec_entries {
+                let ep_id = format!("{file_id}:ep:{}:{eline}", dir.to_ascii_lowercase());
+                if seen_nodes.insert(ep_id.clone()) {
+                    out.parsed.add_node(
+                        ExtractedNode::new(&ep_id, NodeKind::EntryPoint, &cmd)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_language("systemd")
+                            .with_prop("entrypoint_kind", dir.as_str())
+                            .with_prop("start_line", eline),
+                    );
+                }
+                add_edge_once(
+                    &mut out.parsed,
+                    &mut seen_edges,
+                    &res_id,
+                    &ep_id,
+                    RelationshipKind::HasEntrypoint,
+                );
+            }
+
+            for dargs in ann_args(arena, *annotations, src, "systemd:dep") {
+                if let Some(&dep_unit) = dargs.get(1) {
+                    let target_stem = dep_unit.rsplit_once('.').map(|(s, _)| s).unwrap_or(dep_unit);
+                    if !target_stem.is_empty() {
+                        out.parsed.add_unresolved(UnresolvedRef::new(
+                            &res_id,
+                            target_stem,
+                            RelationshipKind::DependsOn,
+                        ));
+                    }
+                }
+            }
+        }
+        true
+    });
+}
+
+pub fn apply_helm_tpl_uast_semantics<'a>(
+    _arena: &UastArena,
+    _root: NodeId,
+    _ctx: &SemanticFileContext<'a>,
+    _out: &mut UastExtractOutput<'a>,
+) {
+}
+
+pub fn apply_jsonnet_uast_semantics<'a>(
+    _arena: &UastArena,
+    _root: NodeId,
+    _ctx: &SemanticFileContext<'a>,
+    _out: &mut UastExtractOutput<'a>,
+) {
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2428,5 +2781,46 @@ mod tests {
             n.kind == NodeKind::ContractDeclaration && n.name == "GET /lists/{listId}/items"
         }));
         assert!(!pf.nodes.iter().any(|n| n.kind == NodeKind::Endpoint));
+    }
+
+    #[test]
+    fn infra_config_uast_extracts_azure_arm_template_resources() {
+        let mut arena = UastArena::with_capacity(32);
+        let schema_v = lit_str(
+            &mut arena,
+            "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        );
+        let r1_type = lit_str(&mut arena, "Microsoft.Sql/servers/databases");
+        let r1_name = lit_str(&mut arena, "billing-db");
+        let kv_r1t = kv(&mut arena, "type", r1_type);
+        let kv_r1n = kv(&mut arena, "name", r1_name);
+        let r1 = obj(&mut arena, &[kv_r1t, kv_r1n]);
+
+        let r2_type = lit_str(&mut arena, "Microsoft.ServiceBus/namespaces/queues");
+        let r2_name = lit_str(&mut arena, "invoices-queue");
+        let kv_r2t = kv(&mut arena, "type", r2_type);
+        let kv_r2n = kv(&mut arena, "name", r2_name);
+        let r2 = obj(&mut arena, &[kv_r2t, kv_r2n]);
+
+        let elems = arena.push_children(&[r1, r2]);
+        let res_arr = arena.alloc(
+            TextSpan::EMPTY,
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Array,
+                elements: elems,
+            },
+        );
+        let kv_schema = kv(&mut arena, "$schema", schema_v);
+        let kv_res = kv(&mut arena, "resources", res_arr);
+        let top = obj(&mut arena, &[kv_schema, kv_res]);
+        let kids = arena.push_children(&[top]);
+        let root = arena.alloc(TextSpan::EMPTY, NodePayload::Document { children: kids });
+
+        let mut pf = crate::ParsedFile::new("infra/azuredeploy.json", "json");
+        apply_infra_config_uast(&arena, root, "", "infra/azuredeploy.json", &mut pf);
+
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Cloud && n.name == "Azure"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Database && n.name == "billing-db"));
+        assert!(pf.nodes.iter().any(|n| n.kind == NodeKind::Topic && n.name == "invoices-queue"));
     }
 }

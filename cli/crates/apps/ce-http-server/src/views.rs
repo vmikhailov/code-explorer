@@ -15,12 +15,70 @@ pub struct ViewQueryOptions<'a> {
     pub expanded_clusters: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ViewKind {
+    #[serde(alias = "serviceflow", alias = "flow", alias = "c2")]
+    ServiceFlow,
+    #[serde(alias = "callflow")]
+    CallFlow,
+    #[serde(alias = "c3-components")]
+    Components,
+    #[serde(
+        alias = "projectmap",
+        alias = "module-map",
+        alias = "modulemap",
+        alias = "project",
+        alias = "modules",
+        alias = "component",
+        alias = "class-map",
+        alias = "classmap",
+        alias = "c3"
+    )]
+    ProjectMap,
+    #[serde(alias = "projectdependencies")]
+    ProjectDependencies,
+    #[serde(
+        alias = "boundedcontexts",
+        alias = "contextmap",
+        alias = "context-map",
+        alias = "boundedcontext",
+        alias = "bounded-context"
+    )]
+    Contexts,
+    #[serde(alias = "cluster", alias = "clustered")]
+    Clusters,
+    #[serde(alias = "domainmap", alias = "domain-map", alias = "semantic")]
+    Domain,
+    #[serde(
+        alias = "tiered",
+        alias = "layers",
+        alias = "layered",
+        alias = "layer-dependencies",
+        alias = "layerdependencies"
+    )]
+    Tiers,
+    #[serde(alias = "databasemap")]
+    DatabaseMap,
+    #[serde(alias = "dataflow")]
+    DataFlow,
+    #[serde(alias = "ci-cd", alias = "pipelines", alias = "pipeline-map")]
+    Cicd,
+    #[serde(alias = "infra", alias = "deployment", alias = "deployment-map")]
+    Infrastructure,
+    SystemContext,
+}
+
+fn parse_view_kind(raw: &str) -> ViewKind {
+    let norm = raw.trim().to_ascii_lowercase();
+    serde_json::from_value(Value::String(norm)).unwrap_or(ViewKind::SystemContext)
+}
+
 /// Default `includeLibraries` behavior matching C# `ServerRouteBuilderExtensions` / `WebSocketServerHandler`.
 pub fn default_include_libraries(view: &str, is_websocket: bool) -> bool {
-    match view.trim().to_ascii_lowercase().as_str() {
-        "tiers" | "tiered" | "layers" | "layered" | "layer-dependencies" | "layerdependencies"
-        | "clusters" | "cluster" | "clustered" => true,
-        "domain" | "domainmap" | "domain-map" | "semantic" => is_websocket,
+    match parse_view_kind(view) {
+        ViewKind::Tiers | ViewKind::Clusters => true,
+        ViewKind::Domain => is_websocket,
         _ => false,
     }
 }
@@ -50,58 +108,46 @@ pub fn build_view_graph_with_opts(
     ctx: &ServerContext,
     opts: &ViewQueryOptions<'_>,
 ) -> Result<Value, String> {
-    let v = opts.view.trim().to_ascii_lowercase();
-    match v.as_str() {
-        "serviceflow" | "service-flow" | "flow" | "c2" => {
-            crate::views_project::build_service_flow_dto(ctx, opts.scope)
-        }
-        "callflow" | "call-flow" => crate::views_project::build_call_flow_dto(ctx, opts.scope),
-        "c3-components" | "components" => {
-            crate::views_project::build_component_view_dto(ctx, opts.scope)
-        }
-        "projectmap" | "project-map" | "module-map" | "modulemap" | "project" | "modules"
-        | "component" | "class-map" | "classmap" | "c3" => {
-            crate::views_project::build_project_map_dto(ctx, opts.scope)
-        }
-        "projectdependencies" | "project-dependencies" => {
+    match parse_view_kind(opts.view) {
+        ViewKind::ServiceFlow => crate::views_project::build_service_flow_dto(ctx, opts.scope),
+        ViewKind::CallFlow => crate::views_project::build_call_flow_dto(ctx, opts.scope),
+        ViewKind::Components => crate::views_project::build_component_view_dto(ctx, opts.scope),
+        ViewKind::ProjectMap => crate::views_project::build_project_map_dto(ctx, opts.scope),
+        ViewKind::ProjectDependencies => {
             crate::views_project::build_project_dependencies_dto(ctx, opts.scope, opts.include_libs)
         }
-        "contexts" | "boundedcontexts" | "contextmap" | "context-map" | "boundedcontext"
-        | "bounded-context" => build_contexts_view_dto(ctx),
-        "clusters" | "cluster" | "clustered" => build_domain_map_dto_with_opts(
+        ViewKind::Contexts => build_contexts_view_dto(ctx),
+        ViewKind::Clusters => build_domain_map_dto_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
             Some(true),
             &opts.expanded_clusters,
         ),
-        "domain" | "domainmap" | "domain-map" | "semantic" => build_domain_map_dto_with_opts(
+        ViewKind::Domain => build_domain_map_dto_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
             opts.clustered,
             &opts.expanded_clusters,
         ),
-        "tiers" | "tiered" | "layers" | "layered" | "layer-dependencies"
-        | "layerdependencies" => crate::topology::build_system_context_or_tiers_json_with_opts(
+        ViewKind::Tiers => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
             false,
         ),
-        "databasemap" | "database-map" => crate::views_project::build_database_map_dto(
+        ViewKind::DatabaseMap => crate::views_project::build_database_map_dto(
             ctx,
             opts.scope,
             opts.shared_databases_only,
         ),
-        "dataflow" | "data-flow" => crate::views_project::build_data_flow_dto(ctx, opts.scope),
-        "cicd" | "ci-cd" | "pipelines" | "pipeline-map" => {
-            crate::views_infra::build_cicd_pipeline_map_dto(ctx, opts.scope)
-        }
-        "infrastructure" | "infra" | "deployment" | "deployment-map" => {
+        ViewKind::DataFlow => crate::views_project::build_data_flow_dto(ctx, opts.scope),
+        ViewKind::Cicd => crate::views_infra::build_cicd_pipeline_map_dto(ctx, opts.scope),
+        ViewKind::Infrastructure => {
             crate::views_infra::build_infrastructure_map_dto(ctx, opts.scope)
         }
-        _ => crate::topology::build_system_context_or_tiers_json_with_opts(
+        ViewKind::SystemContext => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
@@ -130,13 +176,14 @@ pub fn build_domain_map_dto_with_opts(
     expanded_clusters: &[String],
 ) -> Result<Value, String> {
     let store = ctx.open_store()?;
-    crate::cluster_projector::build_domain_or_clustered_json(
+    crate::cluster_projector::build_domain_or_clustered_json_with_parsers(
         &store,
         &ctx.workspace_root,
         include_libs,
         shared_databases_only,
         clustered,
         expanded_clusters,
+        &ctx.parsers,
     )
 }
 

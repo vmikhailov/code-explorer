@@ -53,6 +53,11 @@ impl FileParser for RegoParser {
         &["rego"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn is_test_file(&self, rel_path: &str) -> bool {
         let lower = rel_path.to_ascii_lowercase();
         lower.ends_with("_test.rego") || is_generic_test_dir(rel_path)

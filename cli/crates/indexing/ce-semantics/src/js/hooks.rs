@@ -2839,7 +2839,17 @@ fn walk_ts_calls_uast<'a>(
                     resolve_ts_expr_str(arena, expr_id, src, local_consts.as_ref().unwrap_or(file_consts), 0)
                     && (resolved.starts_with("http://") || resolved.starts_with("https://"))
                 {
-                    if let Some(uri) = crate::uri::parse_uri(&resolved) {
+                    if resolved.contains('{') || crate::canonical::is_unresolved_template_topic(&resolved) {
+                        crate::ast_common::emit_unresolved_external_service_call(
+                            &mut out.parsed,
+                            ctx.file_path,
+                            enclosing_fn_id,
+                            &resolved,
+                            ce_ontology::TargetRefKind::TemplateExpr,
+                            &verb.to_ascii_uppercase(),
+                            line,
+                        );
+                    } else if let Some(uri) = crate::uri::parse_uri(&resolved) {
                         let scheme_low = uri.scheme.to_ascii_lowercase();
                         let eid = format!("ws:es:{scheme_low}:{}:{}", uri.host, uri.path);
                         if seen_nodes.insert(eid.clone()) {
@@ -2902,7 +2912,17 @@ fn walk_ts_calls_uast<'a>(
                     let trimmed = obj_url.trim();
                     if !trimmed.is_empty() && trimmed != "/" && !trimmed.contains('\n') && trimmed.len() <= 500 {
                         if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                            if let Some(uri) = crate::uri::parse_uri(trimmed) {
+                            if trimmed.contains('{') || crate::canonical::is_unresolved_template_topic(trimmed) {
+                                crate::ast_common::emit_unresolved_external_service_call(
+                                    &mut out.parsed,
+                                    ctx.file_path,
+                                    enclosing_fn_id,
+                                    trimmed,
+                                    ce_ontology::TargetRefKind::TemplateExpr,
+                                    &verb.to_ascii_uppercase(),
+                                    line,
+                                );
+                            } else if let Some(uri) = crate::uri::parse_uri(trimmed) {
                                 let scheme_low = uri.scheme.to_ascii_lowercase();
                                 let eid = format!("ws:es:{scheme_low}:{}:{}", uri.host, uri.path);
                                 if seen_nodes.insert(eid.clone()) {

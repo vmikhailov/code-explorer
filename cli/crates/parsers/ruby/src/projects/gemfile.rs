@@ -67,6 +67,8 @@ impl ProjectParser for GemfileParser {
         let mut spec_name: Option<&str> = None;
         let mut is_web = false;
         let mut is_worker = false;
+        let mut has_runtime_test_gem = false;
+        let mut has_non_test_runtime_gem = false;
         let mut current_scope = DependencyScope::Runtime;
         let mut in_group = false;
 
@@ -85,6 +87,8 @@ impl ProjectParser for GemfileParser {
                 &mut spec_name,
                 &mut is_web,
                 &mut is_worker,
+                &mut has_runtime_test_gem,
+                &mut has_non_test_runtime_gem,
                 &mut current_scope,
                 &mut in_group,
             );
@@ -104,6 +108,8 @@ impl ProjectParser for GemfileParser {
                 &mut spec_name,
                 &mut is_web,
                 &mut is_worker,
+                &mut has_runtime_test_gem,
+                &mut has_non_test_runtime_gem,
                 &mut current_scope,
                 &mut in_group,
             );
@@ -115,8 +121,11 @@ impl ProjectParser for GemfileParser {
             parent_dir_basename(ctx.file_path).unwrap_or("ruby-app")
         };
         let proj_name = spec_name.unwrap_or(fallback);
-        let low_name = proj_name.to_ascii_lowercase();
-        let is_test = low_name.ends_with("_spec") || low_name.ends_with("_test");
+        let is_test = !is_gemspec
+            && !is_web
+            && !is_worker
+            && has_runtime_test_gem
+            && !has_non_test_runtime_gem;
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
         } else if is_web {
@@ -177,6 +186,8 @@ fn parse_ruby_manifest_line<'a>(
     spec_name: &mut Option<&'a str>,
     is_web: &mut bool,
     is_worker: &mut bool,
+    has_runtime_test_gem: &mut bool,
+    has_non_test_runtime_gem: &mut bool,
     current_scope: &mut DependencyScope,
     in_group: &mut bool,
 ) {
@@ -281,6 +292,13 @@ fn parse_ruby_manifest_line<'a>(
         let quoted = collect_quoted_strings(rest);
         if let Some(&gem_name) = quoted.first() {
             classify_gem(gem_name, is_web, is_worker);
+            if *current_scope == DependencyScope::Runtime {
+                if is_ruby_test_framework_gem(gem_name) {
+                    *has_runtime_test_gem = true;
+                } else {
+                    *has_non_test_runtime_gem = true;
+                }
+            }
             let ver_slice = quoted.get(1).map_or(SourceSlice::EMPTY, |&v| {
                 let off = subslice_offset(source, v);
                 SourceSlice::new(off, off + v.len())
@@ -297,6 +315,13 @@ fn parse_ruby_manifest_line<'a>(
             ));
         }
     }
+}
+
+fn is_ruby_test_framework_gem(gem_name: &str) -> bool {
+    matches!(
+        gem_name.to_ascii_lowercase().as_str(),
+        "rspec" | "rspec-core" | "minitest" | "cucumber" | "capybara" | "test-unit" | "spinach"
+    )
 }
 
 fn classify_gem(gem_name: &str, is_web: &mut bool, is_worker: &mut bool) {
@@ -347,4 +372,37 @@ fn parent_dir_basename(rel_path: &str) -> Option<&str> {
     let (dir, _) = norm.rsplit_once(['/', '\\'])?;
     let base = dir.rsplit(['/', '\\']).next().unwrap_or(dir);
     (!base.is_empty()).then_some(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ruby_role(path: &str, src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = GemfileParser
+            .parse_manifest_to_uast(&ParseContext::new(path, src))
+            .expect("ruby manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn ruby_is_test_uses_runtime_test_gems_not_name_suffix() {
+        assert_eq!(
+            ruby_role("billing_spec/Gemfile", "gem 'rails'\ngroup :test do\n  gem 'rspec'\nend\n"),
+            (ProjectRoleHint::Service, false)
+        );
+        assert_eq!(
+            ruby_role("qa/Gemfile", "gem 'rspec'\ngem 'capybara'\n"),
+            (ProjectRoleHint::TestSuite, true)
+        );
+    }
 }

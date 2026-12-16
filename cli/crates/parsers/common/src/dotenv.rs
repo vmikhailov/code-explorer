@@ -35,6 +35,11 @@ impl FileParser for DotEnvParser {
         }
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn matches_path(&self, rel_path: &str) -> bool {
         let low = rel_path
             .rsplit(['/', '\\'])

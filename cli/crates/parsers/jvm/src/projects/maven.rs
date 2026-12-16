@@ -250,10 +250,7 @@ impl ProjectParser for MavenProjectParser {
                     || source.contains("quarkus-resteasy")
                     || source.contains("quarkus-rest")
                     || source.contains("micronaut-http-server"));
-            let low_name = proj_name.to_ascii_lowercase();
-            let is_test = low_name.ends_with("-tests")
-                || low_name.ends_with("-test")
-                || low_name.ends_with(".tests");
+            let is_test = packaging.eq_ignore_ascii_case("test-jar");
             let role_hint = if is_test {
                 ProjectRoleHint::TestSuite
             } else if is_web || packaging.eq_ignore_ascii_case("war") {
@@ -400,4 +397,37 @@ fn resolve_maven_placeholders(input: &str, props: &[(&str, &str)]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn maven_role(src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = MavenProjectParser
+            .parse_manifest_to_uast(&ParseContext::new("svc/pom.xml", src))
+            .expect("maven manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn maven_is_test_uses_packaging_not_artifact_suffix() {
+        assert_eq!(
+            maven_role("<project><artifactId>billing-tests</artifactId><packaging>jar</packaging></project>"),
+            (ProjectRoleHint::Library, false)
+        );
+        assert_eq!(
+            maven_role("<project><artifactId>billing-suite</artifactId><packaging>test-jar</packaging></project>"),
+            (ProjectRoleHint::TestSuite, true)
+        );
+    }
 }

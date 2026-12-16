@@ -14,7 +14,7 @@ use crate::models::{
     ProjectArchitectureEntry, ProjectDependenciesReport, ProjectDependencyEdge,
     ProjectDependencySummary, WorkspaceStats,
 };
-use crate::service::{val_i64, val_str, AnalysisService};
+use crate::service::{val_bool, val_i64, val_str, AnalysisService};
 
 impl<'a> AnalysisService<'a> {
     /// `get_architecture_map`: flat `overview` inventory of projects, languages,
@@ -197,26 +197,60 @@ impl<'a> AnalysisService<'a> {
             }
         }
 
-        // Detect explicit library projects via NodeKind or `is_library` / `role` properties.
-        let lib_ids: FxHashSet<String> = self
-            .store
-            .execute_cypher(
-                "MATCH (p) WHERE (p:Project OR p:Library OR p:SharedLibrary) \
-                 AND (p:Library OR p:SharedLibrary OR coalesce(p.is_library, false) = true \
-                      OR toLower(coalesce(p.is_library, '')) = 'true' \
-                      OR toLower(coalesce(p.role, '')) = 'sharedlibrary' \
-                      OR toLower(coalesce(p.role, '')) = 'library') \
-                 RETURN p.id",
-                &BTreeMap::new(),
-            )
-            .map(|r| {
-                r.rows
-                    .iter()
-                    .map(|row| val_str(&row[0]).to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Read persisted Project properties (`layer`, `is_test`, `role`, `primary_role`, `project_type`, `is_library`)
+        // from the graph instead of guessing layers from project names/paths.
+        struct PersistedProjProps {
+            layer: String,
+            is_test: bool,
+            role: String,
+            primary_role: String,
+            project_type: String,
+            is_library: bool,
+        }
+        let mut props_by_nid: FxHashMap<i64, PersistedProjProps> = FxHashMap::default();
+        if let Ok(props_res) = self.store.execute_cypher(
+            "MATCH (p) \
+             WHERE p:Project OR p:Service OR p:App OR p:Worker OR p:CliTool \
+                OR p:Library OR p:SharedLibrary OR p:Test OR p:TestSuite \
+             RETURN p.nid, coalesce(p.layer, ''), coalesce(p.is_test, false), \
+                    coalesce(p.role, ''), coalesce(p.primary_role, ''), \
+                    coalesce(p.project_type, ''), coalesce(p.is_library, false), labels(p)[0]",
+            &BTreeMap::new(),
+        ) {
+            for row in &props_res.rows {
+                let nid = val_i64(&row[0]);
+                if nid <= 0 {
+                    continue;
+                }
+                let label = val_str(&row[7]);
+                let label_kind = NodeKind::from_label(label);
+                let role = val_str(&row[3]).to_string();
+                let primary_role = val_str(&row[4]).to_string();
+                let is_test = val_bool(&row[2])
+                    || matches!(label_kind, Some(NodeKind::Test | NodeKind::TestSuite));
+                let is_library = val_bool(&row[6])
+                    || matches!(label_kind, Some(NodeKind::Library | NodeKind::SharedLibrary))
+                    || matches!(
+                        NodeKind::from_label(&role),
+                        Some(NodeKind::Library | NodeKind::SharedLibrary)
+                    )
+                    || matches!(
+                        NodeKind::from_label(&primary_role),
+                        Some(NodeKind::Library | NodeKind::SharedLibrary)
+                    );
+                props_by_nid.insert(
+                    nid,
+                    PersistedProjProps {
+                        layer: val_str(&row[1]).to_string(),
+                        is_test,
+                        role,
+                        primary_role,
+                        project_type: val_str(&row[5]).to_string(),
+                        is_library,
+                    },
+                );
+            }
+        }
 
         // Assemble sorted project entries
         let mut projects: Vec<ProjectArchitectureEntry> = Vec::with_capacity(selected_nids.len());
@@ -228,8 +262,19 @@ impl<'a> AnalysisService<'a> {
                         proj_dbs.insert(db_name.clone());
                     }
                 }
-                let layer = classify_project_layer(&meta.name, &meta.path).to_string();
-                let is_library = lib_ids.contains(&meta.id)
+                let props = props_by_nid.get(&nid);
+                let layer = match props {
+                    Some(p) => classify_project_layer(
+                        p.is_test,
+                        &p.layer,
+                        &p.role,
+                        &p.primary_role,
+                        &p.project_type,
+                    )
+                    .to_string(),
+                    None => ce_ontology::ProjectLayer::Other.label().to_string(),
+                };
+                let is_library = props.is_some_and(|p| p.is_library)
                     || layer == ce_ontology::ProjectLayer::CoreDomain.label()
                     || meta.path.starts_with("libs/")
                     || meta.path.starts_with("packages/")

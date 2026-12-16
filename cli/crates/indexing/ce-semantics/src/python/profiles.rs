@@ -92,6 +92,18 @@ const REDIS_CACHE_INVALIDATE: &[&str] = &[
     "clearcache",
 ];
 
+const PYTHON_BUILTIN_CALLABLES: &[&str] = &[
+    "abs", "all", "any", "apply", "ascii", "basestring", "bin", "bool", "breakpoint", "buffer",
+    "bytearray", "bytes", "callable", "chr", "classmethod", "cmp", "coerce", "compile", "complex",
+    "delattr", "dict", "dir", "divmod", "enumerate", "eval", "exec", "execfile", "file", "filter",
+    "float", "format", "frozenset", "getattr", "globals", "hasattr", "hash", "help", "hex", "id",
+    "input", "int", "intern", "isinstance", "issubclass", "iter", "len", "list", "locals", "long",
+    "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow", "print",
+    "property", "range", "raw_input", "reduce", "reload", "repr", "reversed", "round", "set",
+    "setattr", "slice", "sorted", "staticmethod", "str", "sum", "super", "tuple", "type",
+    "unichr", "unicode", "vars", "xrange", "zip", "__import__",
+];
+
 pub static PYTHON_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfile {
     is_code_language: true,
     sink_methods: &[
@@ -159,5 +171,12 @@ pub static PYTHON_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     orm_required_annotations: &["required", "notnull"],
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".py"],
+    builtin_callables: PYTHON_BUILTIN_CALLABLES,
+    non_sql_where_receivers: &[
+        "np", "numpy", "pd", "pandas", "torch", "tf", "jax", "scipy", "pl", "polars", "xr",
+        "xarray", "da", "dask", "cupy", "cp",
+    ],
+    worker_packages: &["celery", "dramatiq", "rq", "temporalio"],
+    job_annotations: &["task", "shared_task"],
     ..LanguageSemanticProfile::EMPTY
 };

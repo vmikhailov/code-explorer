@@ -301,8 +301,7 @@ impl GraphPass for CqrsPass {
             let matched_attr = attrs.iter().find_map(|a| {
                 let short = clean_type_name(a);
                 let by_profile = matches_handler_base(short, profile.cqrs_handler_bases);
-                let by_suffix = short.ends_with("Handler")
-                    && classify_role_from_tokens(&short_msg).is_some();
+                let by_suffix = is_handler_suffix_with_known_msg(short, &short_msg);
                 (by_profile || by_suffix).then_some(short)
             });
             let Some(attr_short) = matched_attr else {
@@ -358,11 +357,7 @@ impl GraphPass for CqrsPass {
                     None => (cs.callee_name.trim(), None),
                 };
                 let callee_leaf = callee_base.rsplit(['.', ':']).next().unwrap_or(callee_base).trim();
-                let is_bus_execute = callee_leaf.eq_ignore_ascii_case("execute")
-                    && cs.receiver.as_deref().is_some_and(|r| {
-                        let low = r.to_ascii_lowercase();
-                        low.contains("bus") || low.contains("mediator") || low.contains("dispatcher")
-                    });
+                let is_bus_execute = is_bus_execute_call(callee_leaf, cs.receiver.as_deref());
                 if !is_bus_execute
                     && !profile
                         .cqrs_publish_methods
@@ -1137,30 +1132,65 @@ fn resolve_message_role(
     classify_message_role(msg_name)
 }
 
-fn classify_role_from_tokens(token: &str) -> Option<(CqrsMessageRole, RelationshipKind)> {
-    let low = token.to_ascii_lowercase();
-    if low.contains("query") {
-        Some((CqrsMessageRole::Query, RelationshipKind::HandlesQuery))
-    } else if low.contains("command") {
-        Some((CqrsMessageRole::Command, RelationshipKind::HandlesCommand))
-    } else if low.contains("event") || low.contains("notification") {
-        Some((CqrsMessageRole::Event, RelationshipKind::HandlesEvent))
-    } else {
-        None
+fn is_handler_suffix_with_known_msg(short_attr: &str, short_msg: &str) -> bool {
+    short_attr.ends_with("Handler") && classify_role_from_tokens(short_msg).is_some()
+}
+
+fn is_bus_receiver_name(receiver: &str) -> bool {
+    let low = receiver.to_ascii_lowercase();
+    low.contains("bus") || low.contains("mediator") || low.contains("dispatcher")
+}
+
+fn is_bus_execute_call(callee_leaf: &str, receiver: Option<&str>) -> bool {
+    callee_leaf.eq_ignore_ascii_case("execute") && receiver.is_some_and(is_bus_receiver_name)
+}
+
+fn split_ident_words(ident: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = ident.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let prev_lower_or_digit = i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+        let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+        let prev_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+        if !cur.is_empty() && ch.is_ascii_uppercase() && (prev_lower_or_digit || (prev_upper && next_lower)) {
+            words.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn role_and_rel_from_cqrs_role(role: CqrsMessageRole) -> (CqrsMessageRole, RelationshipKind) {
+    match role {
+        CqrsMessageRole::Query => (CqrsMessageRole::Query, RelationshipKind::HandlesQuery),
+        CqrsMessageRole::Command => (CqrsMessageRole::Command, RelationshipKind::HandlesCommand),
+        CqrsMessageRole::Event => (CqrsMessageRole::Event, RelationshipKind::HandlesEvent),
     }
 }
 
+fn classify_role_from_tokens(token: &str) -> Option<(CqrsMessageRole, RelationshipKind)> {
+    let words = split_ident_words(token);
+    ce_semantics::lexicon::classify_cqrs_role_tokens(words.iter().map(String::as_str))
+        .map(role_and_rel_from_cqrs_role)
+}
+
 fn classify_message_role(name: &str) -> (CqrsMessageRole, RelationshipKind) {
-    let low = name.to_ascii_lowercase();
-    if low.ends_with("command") || low.ends_with("cmd") {
-        (CqrsMessageRole::Command, RelationshipKind::HandlesCommand)
-    } else if low.ends_with("query") {
-        (CqrsMessageRole::Query, RelationshipKind::HandlesQuery)
-    } else if low.ends_with("event") || low.ends_with("notification") {
-        (CqrsMessageRole::Event, RelationshipKind::HandlesEvent)
-    } else {
-        (CqrsMessageRole::Command, RelationshipKind::Handles)
-    }
+    let words = split_ident_words(name);
+    words
+        .last()
+        .and_then(|last| ce_semantics::lexicon::classify_cqrs_role_token(last))
+        .map(role_and_rel_from_cqrs_role)
+        .unwrap_or((CqrsMessageRole::Command, RelationshipKind::Handles))
 }
 
 #[cfg(test)]

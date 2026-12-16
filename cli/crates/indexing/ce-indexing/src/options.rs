@@ -18,6 +18,7 @@ pub mod log_tags {
     pub const L1: &str = "[L1]";
     pub const L2: &str = "[L2]";
     pub const L3: &str = "[L3]";
+    pub const L3_4: &str = "[L3-4]";
     pub const L4: &str = "[L4]";
     pub const L5: &str = "[L5]";
     pub const DB: &str = "[DB]";
@@ -103,6 +104,13 @@ pub fn format_thousands(n: u128) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Formats a millisecond duration as seconds with 2 decimal places using exact
+/// half-up integer rounding (`3835` -> `"3.84"`, avoiding IEEE-754 `3.835 -> 3.83`).
+pub fn format_seconds_2dp(elapsed_ms: u64) -> String {
+    let centis = elapsed_ms.saturating_add(5) / 10;
+    format!("{}.{:02}", centis / 100, centis % 100)
 }
 
 /// Configuration passed to [`crate::IndexerV2::scan`].
@@ -308,6 +316,7 @@ pub struct IndexStats {
     pub files_discovered: usize,
     pub manifests_parsed: usize,
     pub files_parsed: usize,
+    pub unowned_files_parsed: usize,
     pub files_skipped: usize,
     pub projects_discovered: usize,
     pub was_noop_fast_path: bool,

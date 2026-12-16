@@ -6,10 +6,103 @@
 //! and preserves quoted identifiers (`"order"`, `[group]`, `` `check` ``) without a
 //! fragile keyword blacklist.
 
+use std::sync::LazyLock;
+
 use ce_ontology::RelationshipKind;
 use rustc_hash::FxHashSet;
 
 use super::tokenizer::{SqlToken, SqlTokenKind, tokenize_sql};
+use crate::lexicon::{parse_ini_sections, words_list, words_set};
+
+const SQL_LEXICON_RAW: &str = include_str!("sql_lexicon.txt");
+
+struct SqlLexicon {
+    noise_table_names: FxHashSet<&'static str>,
+    ddl_block_closes: &'static [&'static str],
+    tx_tokens: &'static [&'static str],
+    natural_lang_tail_tokens: &'static [&'static str],
+    interp_suffix_hints: &'static [&'static str],
+    system_catalog_schemas: FxHashSet<&'static str>,
+    system_catalog_schema_prefixes: &'static [&'static str],
+    migration_history_prefixes: &'static [&'static str],
+    migration_history_tables: FxHashSet<&'static str>,
+    unqualified_catalog_views: FxHashSet<&'static str>,
+    db_config_noise_suffixes: FxHashSet<&'static str>,
+}
+
+type SqlSyntaxTuple = (
+    FxHashSet<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+type SqlCatalogTuple = (
+    FxHashSet<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+    FxHashSet<&'static str>,
+    FxHashSet<&'static str>,
+    FxHashSet<&'static str>,
+);
+
+impl SqlLexicon {
+    fn load() -> Self {
+        let sections = parse_ini_sections(SQL_LEXICON_RAW);
+        let (
+            noise_table_names,
+            ddl_block_closes,
+            tx_tokens,
+            natural_lang_tail_tokens,
+            interp_suffix_hints,
+        ) = Self::load_syntax_rules(&sections);
+        let (
+            system_catalog_schemas,
+            system_catalog_schema_prefixes,
+            migration_history_prefixes,
+            migration_history_tables,
+            unqualified_catalog_views,
+            db_config_noise_suffixes,
+        ) = Self::load_catalog_rules(&sections);
+        Self {
+            noise_table_names,
+            ddl_block_closes,
+            tx_tokens,
+            natural_lang_tail_tokens,
+            interp_suffix_hints,
+            system_catalog_schemas,
+            system_catalog_schema_prefixes,
+            migration_history_prefixes,
+            migration_history_tables,
+            unqualified_catalog_views,
+            db_config_noise_suffixes,
+        }
+    }
+
+    fn load_syntax_rules(sections: &crate::lexicon::Sections) -> SqlSyntaxTuple {
+        (
+            words_set(sections, "sql_noise_table_names"),
+            words_list(sections, "sql_ddl_block_closes"),
+            words_list(sections, "sql_tx_tokens"),
+            words_list(sections, "sql_natural_lang_tail_tokens"),
+            words_list(sections, "sql_interp_suffix_hints"),
+        )
+    }
+
+    fn load_catalog_rules(sections: &crate::lexicon::Sections) -> SqlCatalogTuple {
+        (
+            words_set(sections, "sql_system_catalog_schemas"),
+            words_list(sections, "sql_system_catalog_schema_prefixes"),
+            words_list(sections, "sql_migration_history_prefixes"),
+            words_set(sections, "sql_migration_history_tables"),
+            words_set(sections, "sql_unqualified_catalog_views"),
+            words_set(sections, "db_config_noise_suffixes"),
+        )
+    }
+}
+
+static SQL_LEXICON: LazyLock<SqlLexicon> = LazyLock::new(SqlLexicon::load);
 
 /// A table name, optional SQL database/catalog and schema/dataset, and access relationship (`ReadsFrom` or `WritesTo`) extracted from SQL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,10 +424,10 @@ fn is_ui_or_natural_language(trimmed: &str, tokens: &[SqlToken<'_>]) -> bool {
                     | SqlTokenKind::Into
                     | SqlTokenKind::Set
                     | SqlTokenKind::Union
-            ) || t.text.eq_ignore_ascii_case("GROUP")
-                || t.text.eq_ignore_ascii_case("ORDER")
-                || t.text.eq_ignore_ascii_case("LIMIT")
-                || t.text.eq_ignore_ascii_case("HAVING")
+            ) || SQL_LEXICON
+                .natural_lang_tail_tokens
+                .iter()
+                .any(|kw| t.text.eq_ignore_ascii_case(kw))
         })
     {
         return true;
@@ -535,6 +628,39 @@ pub fn looks_like_sql(raw: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Returns `true` when `raw` starts with a SQL DML/DDL statement keyword (used when folding
+/// partial string concatenations such as `"SELECT * FROM " + tbl + " WHERE ..."`).
+pub fn starts_with_sql_lead(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    if trimmed.len() < 4 || trimmed.len() > 16_384 {
+        return false;
+    }
+    let tokens = tokenize_sql(trimmed);
+    let Some(first) = tokens
+        .iter()
+        .find(|t| !matches!(t.kind, SqlTokenKind::Explain))
+    else {
+        return false;
+    };
+    matches!(
+        first.kind,
+        SqlTokenKind::Select
+            | SqlTokenKind::Insert
+            | SqlTokenKind::Update
+            | SqlTokenKind::Delete
+            | SqlTokenKind::With
+            | SqlTokenKind::Merge
+            | SqlTokenKind::Create
+            | SqlTokenKind::Alter
+            | SqlTokenKind::Drop
+            | SqlTokenKind::Truncate
+            | SqlTokenKind::Replace
+            | SqlTokenKind::Call
+            | SqlTokenKind::Exec
+            | SqlTokenKind::Execute
+    )
 }
 
 /// Normalizes template interpolation placeholders matching `NestedSqlParser.CleanQueryText`:
@@ -743,10 +869,10 @@ fn normalize_interpolations_and_backticks(src: &str) -> String {
             let prev_ch = stage.as_bytes().last().copied();
             let next_ch = bytes.get(start_inner + rel_end + 1).copied();
             let low_inner = inner.to_ascii_lowercase();
-            let is_suffix_var = low_inner.contains("suffix")
-                || low_inner.contains("date")
-                || low_inner.contains("part")
-                || low_inner.contains("shard");
+            let is_suffix_var = SQL_LEXICON
+                .interp_suffix_hints
+                .iter()
+                .any(|h| low_inner.contains(h));
             if matches!(prev_ch, Some(b'_' | b'-'))
                 || matches!(next_ch, Some(b'_' | b'-'))
                 || is_suffix_var
@@ -868,146 +994,9 @@ pub fn extract_sql_table_ops_nested(sql: &str) -> Vec<SqlTableOp> {
 
 /// Extracts `(table_name, ReadsFrom | WritesTo)` pairs from a SQL string using a real
 /// multi-dialect tokenizer and CTE-aware state machine.
+#[inline]
 fn is_sql_noise_table_name(lower: &str) -> bool {
-    matches!(
-        lower,
-        "row"
-            | "rows"
-            | "when"
-            | "then"
-            | "else"
-            | "end"
-            | "case"
-            | "select"
-            | "from"
-            | "where"
-            | "join"
-            | "inner"
-            | "left"
-            | "right"
-            | "full"
-            | "outer"
-            | "cross"
-            | "on"
-            | "as"
-            | "in"
-            | "is"
-            | "not"
-            | "and"
-            | "or"
-            | "null"
-            | "true"
-            | "false"
-            | "values"
-            | "set"
-            | "into"
-            | "group"
-            | "order"
-            | "by"
-            | "having"
-            | "limit"
-            | "offset"
-            | "union"
-            | "all"
-            | "distinct"
-            | "exists"
-            | "unnest"
-            | "lateral"
-            | "dual"
-            | "over"
-            | "partition"
-            | "range"
-            | "groups"
-            | "current"
-            | "preceding"
-            | "following"
-            | "unbounded"
-            | "tablesample"
-            | "pivot"
-            | "unpivot"
-            | "qualify"
-            | "window"
-            | "fetch"
-            | "next"
-            | "only"
-            | "with"
-            | "recursive"
-            | "interval"
-            | "date"
-            | "time"
-            | "timestamp"
-            | "datetime"
-            | "string"
-            | "int64"
-            | "float64"
-            | "bool"
-            | "json"
-            | "struct"
-            | "array"
-            | "bytes"
-            | "numeric"
-            | "bignumeric"
-            | "varchar"
-            | "nvarchar"
-            | "bigint"
-            | "integer"
-            | "decimal"
-            | "boolean"
-            | "text"
-            | "using"
-            | "default"
-            | "primary"
-            | "foreign"
-            | "key"
-            | "index"
-            | "constraint"
-            | "check"
-            | "unique"
-            | "cascade"
-            | "restrict"
-            | "conflict"
-            | "returning"
-            | "except"
-            | "intersect"
-            | "top"
-            | "for"
-            | "update"
-            | "share"
-            | "nowait"
-            | "skip"
-            | "locked"
-            | "begin"
-            | "commit"
-            | "rollback"
-            | "transaction"
-            | "declare"
-            | "cursor"
-            | "create"
-            | "alter"
-            | "drop"
-            | "truncate"
-            | "table"
-            | "view"
-            | "schema"
-            | "database"
-            | "function"
-            | "procedure"
-            | "trigger"
-            | "sequence"
-            | "type"
-            | "enum"
-            | "domain"
-            | "extension"
-            | "grant"
-            | "revoke"
-            | "deny"
-            | "public"
-            | "information_schema"
-            | "pg_catalog"
-            | "sys"
-            | "temp"
-            | "temporary"
-    )
+    SQL_LEXICON.noise_table_names.contains(lower)
 }
 
 pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
@@ -1471,22 +1460,120 @@ pub struct SqlDdlRelations {
     pub proc_calls: Vec<(String, String)>,
 }
 
+fn advance_ddl_stmt_end(tokens: &[SqlToken<'_>], start: usize, is_block_routine: bool) -> usize {
+    let len = tokens.len();
+    let mut stmt_end = start + 1;
+    let mut block_depth: usize = 0;
+    while stmt_end < len {
+        let tk = &tokens[stmt_end];
+        if tk.kind == SqlTokenKind::Semicolon {
+            if block_depth == 0 {
+                break;
+            }
+        } else if is_block_routine && tk.kind == SqlTokenKind::Identifier {
+            if tk.text.eq_ignore_ascii_case("BEGIN") {
+                let is_tx = stmt_end + 1 < len
+                    && tokens[stmt_end + 1].kind == SqlTokenKind::Identifier
+                    && SQL_LEXICON
+                        .tx_tokens
+                        .iter()
+                        .any(|tx| tokens[stmt_end + 1].text.eq_ignore_ascii_case(tx));
+                if !is_tx {
+                    block_depth += 1;
+                }
+            } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("CASE") {
+                block_depth += 1;
+            } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("END") {
+                let next_tk = tokens.get(stmt_end + 1);
+                let closes_untracked_ctrl = next_tk.is_some_and(|n| {
+                    n.kind == SqlTokenKind::If
+                        || SQL_LEXICON
+                            .ddl_block_closes
+                            .iter()
+                            .any(|kw| n.text.eq_ignore_ascii_case(kw))
+                });
+                if closes_untracked_ctrl {
+                    stmt_end += 1;
+                } else if next_tk.is_some_and(|n| n.text.eq_ignore_ascii_case("CASE")) {
+                    block_depth -= 1;
+                    stmt_end += 1;
+                } else {
+                    block_depth -= 1;
+                }
+            }
+        }
+        stmt_end += 1;
+    }
+    stmt_end
+}
+
+fn slice_sql_tokens<'a>(sql: &'a str, tokens: &[SqlToken<'a>], from_idx: usize, to_excl: usize) -> Option<&'a str> {
+    if from_idx >= to_excl || to_excl > tokens.len() {
+        return None;
+    }
+    let base_ptr = sql.as_ptr() as usize;
+    let s = (tokens[from_idx].text.as_ptr() as usize).checked_sub(base_ptr)?;
+    let last = &tokens[to_excl - 1].text;
+    let e = (last.as_ptr() as usize).checked_sub(base_ptr)? + last.len();
+    (s <= e && e <= sql.len()).then(|| &sql[s..e])
+}
+
+fn extract_table_ddl_relations(
+    sql: &str,
+    tokens: &[SqlToken<'_>],
+    j: usize,
+    stmt_end: usize,
+    is_create: bool,
+    rels: &mut SqlDdlRelations,
+) {
+    let Some((_db, sch, tbl, mut k)) = read_table_name(&tokens[..stmt_end], j, false) else {
+        return;
+    };
+    let src_key = (sch.map(str::to_owned), tbl.to_owned());
+    while k < stmt_end {
+        if tokens[k].text.eq_ignore_ascii_case("REFERENCES") {
+            k += 1;
+            if let Some((_tdb, tsch, ttbl, next)) = read_table_name(&tokens[..stmt_end], k, false) {
+                if !ttbl.eq_ignore_ascii_case(&src_key.1) {
+                    rels.fk_references.push((
+                        src_key.clone(),
+                        (tsch.map(str::to_owned), ttbl.to_owned()),
+                    ));
+                }
+                k = next;
+                continue;
+            }
+        } else if is_create
+            && tokens[k].kind == SqlTokenKind::As
+            && k + 1 < stmt_end
+            && matches!(
+                tokens[k + 1].kind,
+                SqlTokenKind::Select | SqlTokenKind::With | SqlTokenKind::LParen
+            )
+        {
+            if let Some(body) = slice_sql_tokens(sql, tokens, k + 1, stmt_end) {
+                for op in extract_sql_table_ops(body) {
+                    if op.rel_kind == RelationshipKind::ReadsFrom
+                        && !op.table_name.eq_ignore_ascii_case(&src_key.1)
+                    {
+                        rels.view_reads
+                            .push((src_key.clone(), (op.schema, op.table_name)));
+                    }
+                }
+            }
+            break;
+        }
+        k += 1;
+    }
+}
+
 /// Extracts DDL-level foreign-key references, view/CTAS reads, table triggers, and
 /// stored-procedure table/procedure relationships from raw SQL.
 pub fn extract_sql_ddl_relations(sql: &str) -> SqlDdlRelations {
     let mut rels = SqlDdlRelations::default();
     let tokens = tokenize_sql(sql);
     let len = tokens.len();
-    let base_ptr = sql.as_ptr() as usize;
-    let slice_tokens = |from_idx: usize, to_excl: usize| -> Option<&str> {
-        if from_idx >= to_excl || to_excl > len {
-            return None;
-        }
-        let s = (tokens[from_idx].text.as_ptr() as usize).checked_sub(base_ptr)?;
-        let last = &tokens[to_excl - 1].text;
-        let e = (last.as_ptr() as usize).checked_sub(base_ptr)? + last.len();
-        (s <= e && e <= sql.len()).then(|| &sql[s..e])
-    };
+    let slice_tokens = |from_idx: usize, to_excl: usize| slice_sql_tokens(sql, &tokens, from_idx, to_excl);
     let mut i = 0usize;
 
     while i < len {
@@ -1526,95 +1613,12 @@ pub fn extract_sql_ddl_relations(sql: &str) -> SqlDdlRelations {
                     | SqlTokenKind::Function
                     | SqlTokenKind::Trigger
             );
-        let mut stmt_end = i + 1;
-        let mut block_depth: usize = 0;
-        while stmt_end < len {
-            let tk = &tokens[stmt_end];
-            if tk.kind == SqlTokenKind::Semicolon {
-                if block_depth == 0 {
-                    break;
-                }
-            } else if is_block_routine && tk.kind == SqlTokenKind::Identifier {
-                if tk.text.eq_ignore_ascii_case("BEGIN") {
-                    let is_tx = stmt_end + 1 < len
-                        && tokens[stmt_end + 1].kind == SqlTokenKind::Identifier
-                        && (tokens[stmt_end + 1].text.eq_ignore_ascii_case("TRAN")
-                            || tokens[stmt_end + 1].text.eq_ignore_ascii_case("TRANSACTION")
-                            || tokens[stmt_end + 1].text.eq_ignore_ascii_case("WORK"));
-                    if !is_tx {
-                        block_depth += 1;
-                    }
-                } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("CASE") {
-                    block_depth += 1;
-                } else if block_depth > 0 && tk.text.eq_ignore_ascii_case("END") {
-                    let next_tk = tokens.get(stmt_end + 1);
-                    let closes_untracked_ctrl = next_tk.is_some_and(|n| {
-                        n.kind == SqlTokenKind::If
-                            || n.text.eq_ignore_ascii_case("IF")
-                            || n.text.eq_ignore_ascii_case("LOOP")
-                            || n.text.eq_ignore_ascii_case("WHILE")
-                            || n.text.eq_ignore_ascii_case("REPEAT")
-                            || n.text.eq_ignore_ascii_case("FOR")
-                            || n.text.eq_ignore_ascii_case("FOREACH")
-                    });
-                    if closes_untracked_ctrl {
-                        stmt_end += 1;
-                    } else if next_tk.is_some_and(|n| n.text.eq_ignore_ascii_case("CASE")) {
-                        block_depth -= 1;
-                        stmt_end += 1;
-                    } else {
-                        block_depth -= 1;
-                    }
-                }
-            }
-            stmt_end += 1;
-        }
+        let stmt_end = advance_ddl_stmt_end(&tokens, i, is_block_routine);
 
         if j < stmt_end && !is_temp {
             match tokens[j].kind {
                 SqlTokenKind::Table => {
-                    j += 1;
-                    if let Some((_db, sch, tbl, mut k)) = read_table_name(&tokens[..stmt_end], j, false) {
-                        let src_key = (sch.map(str::to_owned), tbl.to_owned());
-                        // Scan for `REFERENCES <target>` and `AS SELECT ...` (CTAS).
-                        while k < stmt_end {
-                            if tokens[k].text.eq_ignore_ascii_case("REFERENCES") {
-                                k += 1;
-                                if let Some((_tdb, tsch, ttbl, next)) =
-                                    read_table_name(&tokens[..stmt_end], k, false)
-                                {
-                                    if !ttbl.eq_ignore_ascii_case(&src_key.1) {
-                                        rels.fk_references.push((
-                                            src_key.clone(),
-                                            (tsch.map(str::to_owned), ttbl.to_owned()),
-                                        ));
-                                    }
-                                    k = next;
-                                    continue;
-                                }
-                            } else if is_create
-                                && tokens[k].kind == SqlTokenKind::As
-                                && k + 1 < stmt_end
-                                && matches!(
-                                    tokens[k + 1].kind,
-                                    SqlTokenKind::Select | SqlTokenKind::With | SqlTokenKind::LParen
-                                )
-                            {
-                                if let Some(body) = slice_tokens(k + 1, stmt_end) {
-                                    for op in extract_sql_table_ops(body) {
-                                        if op.rel_kind == RelationshipKind::ReadsFrom
-                                            && !op.table_name.eq_ignore_ascii_case(&src_key.1)
-                                        {
-                                            rels.view_reads
-                                                .push((src_key.clone(), (op.schema, op.table_name)));
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                            k += 1;
-                        }
-                    }
+                    extract_table_ddl_relations(sql, &tokens, j + 1, stmt_end, is_create, &mut rels);
                 }
                 SqlTokenKind::View if is_create => {
                     j += 1;
@@ -1785,6 +1789,55 @@ pub fn extract_sql_ddl_relations(sql: &str) -> SqlDdlRelations {
     }
 
     rels
+}
+
+/// Returns `true` for SQL system/metadata schemas (`pg_*`, `information_schema`, `performance_schema`, `sys`, `mysql`).
+#[inline]
+pub fn is_system_catalog_schema(schema: &str) -> bool {
+    let low = schema.trim().to_ascii_lowercase();
+    SQL_LEXICON.system_catalog_schemas.contains(low.as_str())
+        || SQL_LEXICON
+            .system_catalog_schema_prefixes
+            .iter()
+            .any(|p| low.starts_with(p))
+}
+
+/// Returns `true` for schema-migration tracking tables (`databasechangelog*`, `__efmigrationshistory`,
+/// `flyway_schema_history`, `schema_migrations`, `alembic_version`, `typeorm_migrations`).
+#[inline]
+pub fn is_migration_history_table_name(tbl_low: &str) -> bool {
+    let low = tbl_low.trim().to_ascii_lowercase();
+    SQL_LEXICON.migration_history_tables.contains(low.as_str())
+        || SQL_LEXICON
+            .migration_history_prefixes
+            .iter()
+            .any(|p| low.starts_with(p))
+}
+
+/// Returns `true` for unqualified SQL metadata/catalog view names (`tables`, `columns`, `schemata`,
+/// `key_column_usage`, `table_constraints`, `routines`, `dual`).
+#[inline]
+pub fn is_unqualified_catalog_view_name(tbl_low: &str) -> bool {
+    let low = tbl_low.trim().to_ascii_lowercase();
+    SQL_LEXICON.unqualified_catalog_views.contains(low.as_str())
+}
+
+/// Returns `true` when a config key/leaf token is a database configuration stopword/suffix
+/// (`self`, `url`, `uri`, `src`, `string`, `driver-class-name`, `templateconnectionurl`,
+/// `template-connection-url`). Checks both the full normalized token and its dotted leaf suffix.
+#[inline]
+pub fn is_db_config_noise_suffix(token: &str) -> bool {
+    let low = token.trim().trim_start_matches('.').to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if SQL_LEXICON.db_config_noise_suffixes.contains(low.as_str()) {
+        return true;
+    }
+    if let Some((_, leaf)) = low.rsplit_once('.') {
+        return SQL_LEXICON.db_config_noise_suffixes.contains(leaf);
+    }
+    false
 }
 
 const BQ_DIALECT_MARKERS: &[&str] = &[

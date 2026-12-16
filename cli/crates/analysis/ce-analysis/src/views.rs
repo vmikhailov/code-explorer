@@ -1600,10 +1600,12 @@ fn is_pk_member(member_name: &str, entity_name: &str, attrs: &[String]) -> bool 
     }
     attrs.iter().any(|a| {
         let short = a.rsplit(['.', ':']).next().unwrap_or(a).trim();
-        matches!(
-            short.to_ascii_lowercase().as_str(),
-            "key" | "keyattribute" | "primarykey" | "primarygeneratedcolumn" | "primarycolumn" | "id"
-        )
+        let low = short.to_ascii_lowercase();
+        let stem = low.strip_suffix("attribute").unwrap_or(&low);
+        stem == "key"
+            || stem == "id"
+            || (stem.starts_with("primary")
+                && (stem.ends_with("key") || stem.ends_with("column")))
     })
 }
 

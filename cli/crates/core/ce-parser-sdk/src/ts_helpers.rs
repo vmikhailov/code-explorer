@@ -1,4 +1,7 @@
+use std::sync::LazyLock;
+
 use ce_uast::{SourceSlice, SyntaxModifiers, TextSpan};
+use rustc_hash::FxHashMap;
 use tree_sitter::{Language, Node, Parser, Tree};
 
 use crate::error::{ParseError, ParseResult};
@@ -85,7 +88,7 @@ pub fn is_kind(node: Node<'_>, kind_id: u16) -> bool {
     kind_id != 0 && node.kind_id() == kind_id
 }
 
-/// Parses `source` using a fresh `tree_sitter::Parser` with a 3-second parse timeout.
+/// Parses `source` using a fresh `tree_sitter::Parser` with a 10-second parse timeout.
 pub fn parse_tree(
     language: &Language,
     source: &str,
@@ -98,9 +101,13 @@ pub fn parse_tree(
             parser: parser_name,
             message: e.to_string(),
         })?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let bytes = source.as_bytes();
-    let mut cb = |_: &tree_sitter::ParseState| std::time::Instant::now() >= deadline;
+    let mut ticks: u32 = 0;
+    let mut cb = |_: &tree_sitter::ParseState| {
+        ticks = ticks.wrapping_add(1);
+        (ticks & 0x3FF) == 0 && std::time::Instant::now() >= deadline
+    };
     let opts = tree_sitter::ParseOptions::new().progress_callback(&mut cb);
     parser
         .parse_with_options(
@@ -210,48 +217,50 @@ pub fn extract_uast_modifiers(node: Node<'_>, source: &str) -> SyntaxModifiers {
     mods
 }
 
+struct ModifierTables {
+    unnamed: FxHashMap<&'static str, SyntaxModifiers>,
+    named: FxHashMap<&'static str, SyntaxModifiers>,
+}
+
+static MODIFIER_TABLES: LazyLock<ModifierTables> = LazyLock::new(|| {
+    let mut unnamed = FxHashMap::default();
+    let mut named = FxHashMap::default();
+    for line in include_str!("modifier_tokens.txt").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((kw, spec)) = line.split_once('=') {
+            let (bit_str, scope) = spec.split_once(':').unwrap_or((spec, ""));
+            if let Ok(bit) = bit_str.trim().parse::<u32>()
+                && bit < 32
+            {
+                let flag = SyntaxModifiers(1u32 << bit);
+                let key = kw.trim();
+                named.insert(key, flag);
+                if scope != "named" {
+                    unnamed.insert(key, flag);
+                }
+            }
+        }
+    }
+    ModifierTables { unnamed, named }
+});
+
 fn apply_unnamed_modifier_token(mods: &mut SyntaxModifiers, tok: &str) {
-    let flag = match tok {
-        "const" => SyntaxModifiers::CONST,
-        "readonly" => SyntaxModifiers::READONLY,
-        "mut" => SyntaxModifiers::MUTABLE,
-        "static" => SyntaxModifiers::STATIC,
-        "public" | "pub" => SyntaxModifiers::PUBLIC,
-        "private" => SyntaxModifiers::PRIVATE,
-        "protected" => SyntaxModifiers::PROTECTED,
-        "internal" => SyntaxModifiers::INTERNAL,
-        "async" => SyntaxModifiers::ASYNC,
-        "export" => SyntaxModifiers::EXPORT,
-        "default" => SyntaxModifiers::DEFAULT,
-        _ => SyntaxModifiers::NONE,
-    };
-    mods.0 |= flag.0;
+    if let Some(&flag) = MODIFIER_TABLES.unnamed.get(tok) {
+        mods.0 |= flag.0;
+    }
 }
 
 fn apply_named_modifier_token(mods: &mut SyntaxModifiers, tok: &str) {
-    let flag = match tok {
-        "const" => SyntaxModifiers::CONST,
-        "readonly" => SyntaxModifiers::READONLY,
-        "mut" => SyntaxModifiers::MUTABLE,
-        "static" => SyntaxModifiers::STATIC,
-        "public" | "pub" => SyntaxModifiers::PUBLIC,
-        "private" => SyntaxModifiers::PRIVATE,
-        "protected" => SyntaxModifiers::PROTECTED,
-        "internal" => SyntaxModifiers::INTERNAL,
-        "async" => SyntaxModifiers::ASYNC,
-        "abstract" => SyntaxModifiers::ABSTRACT,
-        "virtual" => SyntaxModifiers::VIRTUAL,
-        "override" => SyntaxModifiers::OVERRIDE,
-        "sealed" | "final" => SyntaxModifiers::SEALED,
-        "partial" => SyntaxModifiers::PARTIAL,
-        "extern" => SyntaxModifiers::EXTERN,
-        "unsafe" => SyntaxModifiers::UNSAFE,
-        "export" => SyntaxModifiers::EXPORT,
-        "default" => SyntaxModifiers::DEFAULT,
-        s if s.starts_with("pub(") => SyntaxModifiers::INTERNAL,
-        _ => SyntaxModifiers::NONE,
-    };
-    mods.0 |= flag.0;
+    if tok.starts_with("pub(") {
+        mods.0 |= SyntaxModifiers::INTERNAL.0;
+        return;
+    }
+    if let Some(&flag) = MODIFIER_TABLES.named.get(tok) {
+        mods.0 |= flag.0;
+    }
 }
 
 /// Collects `(line, col, snippet)` tuples (1-based line and column) for every `ERROR` or
@@ -274,14 +283,19 @@ pub fn collect_tree_syntax_errors(tree: &Tree, source: &str) -> Vec<(u32, u32, S
             let line = pos.row as u32 + 1;
             let col = pos.column as u32 + 1;
             let snippet = if node.is_missing() {
-                "<missing>".to_owned()
+                let expected = node.kind().trim();
+                if expected.is_empty() {
+                    "Missing syntax token".to_owned()
+                } else {
+                    format!("Missing expected '{expected}'")
+                }
             } else {
                 let raw = source.get(node.start_byte()..node.end_byte()).unwrap_or("");
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    "<error>".to_owned()
+                let clean = format_syntax_error_snippet(raw, 80);
+                if clean.is_empty() {
+                    "Syntax error".to_owned()
                 } else {
-                    trimmed.chars().take(120).collect()
+                    format!("Syntax error near '{clean}'")
                 }
             };
             errors.push((line, col, snippet));
@@ -298,4 +312,89 @@ pub fn collect_tree_syntax_errors(tree: &Tree, source: &str) -> Vec<(u32, u32, S
         }
     }
     errors
+}
+
+fn format_syntax_error_snippet(raw: &str, max_chars: usize) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_else(|| raw.trim());
+    let mut out = String::with_capacity(first_line.len().min(max_chars));
+    let mut chars_written = 0usize;
+    let mut prev_ws = false;
+    for ch in first_line.chars() {
+        if chars_written >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\t' | '\n' | '\r') {
+                if !prev_ws && !out.is_empty() {
+                    out.push(' ');
+                    chars_written += 1;
+                    prev_ws = true;
+                }
+            } else {
+                let esc = format!("\\x{:02x}", ch as u32);
+                out.push_str(&esc);
+                chars_written += esc.len();
+                prev_ws = false;
+            }
+        } else if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                chars_written += 1;
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            chars_written += 1;
+            prev_ws = false;
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifier_token_tables_preserve_all_syntax_modifier_bits() {
+        let named_cases = [
+            ("public", SyntaxModifiers::PUBLIC),
+            ("pub", SyntaxModifiers::PUBLIC),
+            ("private", SyntaxModifiers::PRIVATE),
+            ("protected", SyntaxModifiers::PROTECTED),
+            ("internal", SyntaxModifiers::INTERNAL),
+            ("pub(crate)", SyntaxModifiers::INTERNAL),
+            ("static", SyntaxModifiers::STATIC),
+            ("abstract", SyntaxModifiers::ABSTRACT),
+            ("virtual", SyntaxModifiers::VIRTUAL),
+            ("override", SyntaxModifiers::OVERRIDE),
+            ("sealed", SyntaxModifiers::SEALED),
+            ("final", SyntaxModifiers::SEALED),
+            ("readonly", SyntaxModifiers::READONLY),
+            ("const", SyntaxModifiers::CONST),
+            ("async", SyntaxModifiers::ASYNC),
+            ("unsafe", SyntaxModifiers::UNSAFE),
+            ("extern", SyntaxModifiers::EXTERN),
+            ("partial", SyntaxModifiers::PARTIAL),
+            ("mut", SyntaxModifiers::MUTABLE),
+            ("export", SyntaxModifiers::EXPORT),
+            ("default", SyntaxModifiers::DEFAULT),
+        ];
+        for (tok, expected) in named_cases {
+            let mut mods = SyntaxModifiers::NONE;
+            apply_named_modifier_token(&mut mods, tok);
+            assert_eq!(mods, expected, "named modifier mismatch for `{tok}`");
+        }
+
+        let mut unnamed = SyntaxModifiers::NONE;
+        apply_unnamed_modifier_token(&mut unnamed, "public");
+        apply_unnamed_modifier_token(&mut unnamed, "async");
+        apply_unnamed_modifier_token(&mut unnamed, "abstract");
+        assert_eq!(unnamed, SyntaxModifiers::PUBLIC.union(SyntaxModifiers::ASYNC));
+    }
 }

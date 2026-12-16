@@ -43,89 +43,6 @@ const RESOURCE_NODE_KINDS: &[NodeKind] = &[
 
 const DATA_RESOURCE_KINDS: &[&str] = &["Table", "Database", "Query", "DataSet", "Procedure"];
 
-const NON_CODE_EXTENSIONS: &[&str] = &[
-    ".json", ".xml", ".yaml", ".yml", ".md", ".txt", ".css", ".scss", ".less", ".html", ".htm",
-    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ". lock", ".config", ".csproj", ".sln",
-    ".slnx", ".props", ".targets",
-];
-
-const BOILERPLATE_FILES: &[&str] = &[
-    "GlobalUsings.cs",
-    "GlobalSuppressions.cs",
-    "AssemblyInfo.cs",
-    "Program.Testing.cs",
-    "_Imports.razor",
-];
-
-const GENERATED_FOLDERS: &[&str] = &[
-    "Migrations",
-    "wwwroot",
-    "obj",
-    "bin",
-    "node_modules",
-    "dist",
-    "Properties",
-    "public_src",
-    "public",
-];
-
-const BUILD_TOOL_SCRIPTS: &[&str] = &[
-    "Makefile",
-    "GNUmakefile",
-    "CMakeLists.txt",
-    "gulpfile.js",
-    "gulpfile.ts",
-    "gulpHtmlcompressor.js",
-    "htmlcompressor.js",
-    "minify-html.js",
-    "minify-js.js",
-    "webpack.config.js",
-    "webpack.config.ts",
-    "rollup.config.js",
-    "vite.config.js",
-    "vite.config.ts",
-    "cleanup-worker-trash.js",
-    "eslint.config.js",
-    "eslint.config.mjs",
-    "eslint.config.cjs",
-    "eslint.config.ts",
-    "prettier.config.js",
-    "prettier.config.mjs",
-    "prettier.config.cjs",
-    ".prettierrc.js",
-    ".prettierrc.cjs",
-    "postcss.config.js",
-    "postcss.config.mjs",
-    "postcss.config.cjs",
-    "postcss.config.base.mjs",
-    "tailwind.config.js",
-    "tailwind.config.mjs",
-    "tailwind.config.cjs",
-    "tailwind.config.ts",
-    "jest.config.js",
-    "jest.config.mjs",
-    "jest.config.cjs",
-    "jest.config.ts",
-    "jest.config.base.mjs",
-    "jest.setup.js",
-    "jest.setup.ts",
-    "jest.polyfills.js",
-    "jest.polyfills.cjs",
-    "vitest.config.js",
-    "vitest.config.mjs",
-    "vitest.config.ts",
-    "playwright.config.js",
-    "playwright.config.ts",
-    "cypress.config.js",
-    "cypress.config.ts",
-    "next.config.js",
-    "next.config.mjs",
-    "next.config.ts",
-    "babel.config.js",
-    "babel.config.cjs",
-    "babel.config.mjs",
-];
-
 #[derive(Debug, Clone)]
 struct ProjectInfo {
     id: String,
@@ -142,11 +59,13 @@ struct ProjectInfo {
 struct PmFile {
     path: String,
     is_test: bool,
+    is_generated: bool,
     line_count: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
 struct PmSubProject {
+    id: String,
     name: String,
     files: Vec<PmFile>,
 }
@@ -473,6 +392,7 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
     ) = if let Some(fast) = try_load_project_map_data_indexed(
         &store,
         &prefix,
+        &ctx.parsers,
         sel,
         &projects,
         &sub_projects,
@@ -492,6 +412,7 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
         let (symbol_edges, type_edges, lib_res_links) = load_symbol_and_type_edges(
             &store,
             &prefix,
+            &ctx.parsers,
             sel,
             &projects,
             &sub_projects,
@@ -503,6 +424,7 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
         let mut resource_links = load_resource_links(
             &store,
             &prefix,
+            &ctx.parsers,
             &relevant_files,
             &relevant_set_low,
             &func_id_to_type,
@@ -529,6 +451,7 @@ pub fn build_project_map_json(ctx: &ServerContext, scope: Option<&str>) -> Resul
     };
 
     let pm_res = build_project_map_result(
+        &ctx.parsers,
         sel,
         &excluded_subpaths,
         &sub_projects,
@@ -565,28 +488,34 @@ fn is_runnable_kind(kind: &str) -> bool {
 }
 
 fn parse_node_kind_canonical(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "service" => "Service",
-        "app" | "frontendapp" => "App",
-        "clitool" | "scriptproject" => "CliTool",
-        "worker" => "Worker",
-        "library" | "sharedlibrary" => "Library",
-        "testsuite" | "test" => "TestSuite",
-        "endpoint" => "Endpoint",
-        "entrypoint" => "EntryPoint",
-        "type" => "Type",
-        "file" => "File",
-        "folder" => "Folder",
-        "table" => "Table",
-        "topic" => "Topic",
-        "externalservice" => "ExternalService",
-        "database" => "Database",
-        "cloudservice" => "CloudService",
-        "dataset" => "DataSet",
-        "procedure" => "Procedure",
-        "project" => "Project",
-        _ => "",
+    if let Some(kind) = NodeKind::from_label(raw) {
+        return match kind {
+            NodeKind::App => "App",
+            NodeKind::Library | NodeKind::SharedLibrary => "Library",
+            NodeKind::Test | NodeKind::TestSuite => "TestSuite",
+            NodeKind::Service
+            | NodeKind::CliTool
+            | NodeKind::Worker
+            | NodeKind::Endpoint
+            | NodeKind::EntryPoint
+            | NodeKind::Type
+            | NodeKind::File
+            | NodeKind::Folder
+            | NodeKind::Table
+            | NodeKind::Topic
+            | NodeKind::ExternalService
+            | NodeKind::Database
+            | NodeKind::CloudService
+            | NodeKind::DataSet
+            | NodeKind::Procedure
+            | NodeKind::Project => kind.label(),
+            _ => "",
+        };
     }
+    if raw.trim().eq_ignore_ascii_case("ScriptProject") {
+        return "CliTool";
+    }
+    ""
 }
 
 fn load_project_map_projects(store: &GraphStore) -> Vec<ProjectInfo> {
@@ -766,6 +695,7 @@ struct PmRawNode {
 fn try_load_project_map_data_indexed(
     store: &GraphStore,
     prefix: &str,
+    parsers: &ce_parser_sdk::ParserRegistry,
     sel: &ProjectInfo,
     all_projects: &[ProjectInfo],
     sub_projects: &[PmSubProject],
@@ -1407,7 +1337,7 @@ fn try_load_project_map_data_indexed(
                             proj_files,
                             proj_file_map,
                         );
-                        if !from_file.is_empty() && !is_ignored_pm_file(&from_file) {
+                        if !from_file.is_empty() && !is_ignored_pm_file(&from_file, parsers) {
                             let from_sym = func_id_to_type
                                 .get(&a.id.to_ascii_lowercase())
                                 .cloned()
@@ -1522,7 +1452,7 @@ fn try_load_project_map_data_indexed(
     let mut push_res_link = |s: &PmRawNode, res: &PmRawNode, rk: i32| {
         let norm_file =
             resolve_symbol_file_path(&s.file_path, &s.path, prefix, proj_files, proj_file_map);
-        if norm_file.is_empty() || is_ignored_pm_file(&norm_file) || res.id.is_empty() {
+        if norm_file.is_empty() || is_ignored_pm_file(&norm_file, parsers) || res.id.is_empty() {
             return;
         }
         let rk_str = decode_node_kind(res.kind).unwrap_or("Table").to_owned();
@@ -1608,7 +1538,7 @@ fn try_load_project_map_data_indexed(
             let parsed_sk = if e.entry_sub_kind.trim().is_empty() {
                 None
             } else {
-                Some(canonicalize_entry_point_type(&e.entry_sub_kind).to_owned())
+                Some(canonicalize_entry_point_type(&e.entry_sub_kind))
             };
             let ekind = decode_node_kind(e.kind).unwrap_or("EntryPoint").to_owned();
             PmEntryPointNode {
@@ -1637,7 +1567,7 @@ fn try_load_project_map_data_indexed(
         }
         if let Some(tf) = target_file
             && !tf.is_empty()
-            && !is_ignored_pm_file(&tf)
+            && !is_ignored_pm_file(&tf, parsers)
         {
             if !entry
                 .target_files
@@ -1728,9 +1658,27 @@ fn load_project_map_files(
                 if p.is_empty() {
                     None
                 } else {
+                    let role_low = val_str(r.get(4)).to_ascii_lowercase();
+                    let is_non_code_role = serde_json::from_value::<ce_ontology::ArtifactRole>(
+                        Value::String(role_low.clone()),
+                    )
+                    .ok()
+                    .is_some_and(|ar| {
+                        matches!(
+                            ar,
+                            ce_ontology::ArtifactRole::Manifest
+                                | ce_ontology::ArtifactRole::Config
+                                | ce_ontology::ArtifactRole::Documentation
+                                | ce_ontology::ArtifactRole::Asset
+                        )
+                    });
+                    let is_generated = val_bool(r.get(3))
+                        || is_non_code_role
+                        || matches!(role_low.as_str(), "generated" | "boilerplate" | "build");
                     Some(PmFile {
                         path: p,
                         is_test: val_bool(r.get(1)),
+                        is_generated,
                         line_count: val_i64(r.get(2)),
                     })
                 }
@@ -1742,7 +1690,8 @@ fn load_project_map_files(
     p1.insert("pid".into(), json!(project_id));
     let sql1 = format!(
         "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
-                coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
+                coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
+                json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
          FROM nodes p \
          JOIN edges r ON r.from_id = p.nid AND r.kind = {contains_r} \
          JOIN nodes f ON f.nid = r.to_id AND f.kind = {file_k} \
@@ -1760,7 +1709,8 @@ fn load_project_map_files(
         p2.insert("pname".into(), json!(project_name));
         let sql2 = format!(
             "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
-                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
+                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
+                    json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
              FROM nodes f \
              WHERE f.kind = {file_k} AND json_extract(f.properties, '$.project_name') = @pname;"
         );
@@ -1779,7 +1729,8 @@ fn load_project_map_files(
         p3.insert("prefix".into(), json!(format!("{norm}/")));
         let sql3 = format!(
             "SELECT coalesce(f.path, ''), json_extract(f.properties, '$.is_test'), \
-                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')) \
+                    coalesce(json_extract(f.properties, '$.loc'), json_extract(f.properties, '$.line_count')), \
+                    json_extract(f.properties, '$.is_generated'), json_extract(f.properties, '$.artifact_role') \
              FROM nodes f \
              WHERE f.kind = {file_k} AND f.path IS NOT NULL AND substr(f.path, 1, length(@prefix)) = @prefix;"
         );
@@ -1813,6 +1764,7 @@ fn load_project_map_sub_projects(store: &GraphStore, parent_id: &str) -> Vec<PmS
             let spath = val_str(r.get(2));
             let sfiles = load_project_map_files(store, &sid, &sname, &spath);
             out.push(PmSubProject {
+                id: sid,
                 name: sname,
                 files: sfiles,
             });
@@ -2006,6 +1958,7 @@ fn load_types_and_functions(
 fn load_symbol_and_type_edges(
     store: &GraphStore,
     prefix: &str,
+    parsers: &ce_parser_sdk::ParserRegistry,
     sel: &ProjectInfo,
     all_projects: &[ProjectInfo],
     sub_projects: &[PmSubProject],
@@ -2251,7 +2204,7 @@ fn load_symbol_and_type_edges(
                 proj_files,
                 proj_file_map,
             );
-            if from_file.is_empty() || is_ignored_pm_file(&from_file) {
+            if from_file.is_empty() || is_ignored_pm_file(&from_file, parsers) {
                 continue;
             }
             let from_id = val_str(cr.first()).to_ascii_lowercase();
@@ -2326,6 +2279,7 @@ fn load_symbol_and_type_edges(
 fn load_resource_links(
     store: &GraphStore,
     prefix: &str,
+    parsers: &ce_parser_sdk::ParserRegistry,
     proj_files: &[String],
     proj_file_map: &HashMap<String, String>,
     func_id_to_type: &HashMap<String, String>,
@@ -2418,7 +2372,7 @@ fn load_resource_links(
                 proj_files,
                 proj_file_map,
             );
-            if norm_file.is_empty() || is_ignored_pm_file(&norm_file) {
+            if norm_file.is_empty() || is_ignored_pm_file(&norm_file, parsers) {
                 continue;
             }
             let res_id = val_str(r.first());
@@ -2542,7 +2496,7 @@ fn load_entry_points(
             let parsed_sk = if sub_kind.trim().is_empty() {
                 None
             } else {
-                Some(canonicalize_entry_point_type(&sub_kind).to_owned())
+                Some(canonicalize_entry_point_type(&sub_kind))
             };
             PmEntryPointNode {
                 id: eid.clone(),
@@ -2649,6 +2603,7 @@ fn load_entry_points(
 
 #[allow(clippy::too_many_arguments)]
 fn build_project_map_result(
+    parsers: &ce_parser_sdk::ParserRegistry,
     sel: &ProjectInfo,
     excluded_subpaths: &[String],
     sub_projects: &[PmSubProject],
@@ -2663,7 +2618,7 @@ fn build_project_map_result(
 ) -> PmResult {
     let mut source_files: Vec<PmFile> = files
         .iter()
-        .filter(|f| !f.is_test && !is_ignored_pm_file(&f.path))
+        .filter(|f| !f.is_test && !f.is_generated && !is_ignored_pm_file(&f.path, parsers))
         .cloned()
         .collect();
 
@@ -2695,7 +2650,7 @@ fn build_project_map_result(
     if sel.is_build_orchestrator || !sub_projects.is_empty() {
         let non_build: Vec<PmFile> = source_files
             .iter()
-            .filter(|f| !is_build_tool_script(&f.path))
+            .filter(|f| !is_build_tool_script(&f.path, parsers))
             .cloned()
             .collect();
         if !non_build.is_empty() || !sub_projects.is_empty() {
@@ -2710,6 +2665,7 @@ fn build_project_map_result(
     let is_pure_orch = !sub_projects.is_empty() && source_files.is_empty();
     if !is_pure_orch && (!types.is_empty() || !functions.is_empty())
         && let Some(class_res) = try_build_class_map(
+            parsers,
             sel,
             files,
             &source_files,
@@ -2808,7 +2764,7 @@ fn build_folder_or_file_project_map(
                 pm_type: Some("subproject".into()),
                 is_root_files: false,
                 is_sub_project: true,
-                sub_project_id: Some(format!("workspace:p:{}", sp.name)),
+                sub_project_id: Some(sp.id.clone()),
                 sub_project_kind: Some("Project".into()),
                 files: Vec::new(),
                 files_low: HashSet::new(),
@@ -3103,6 +3059,30 @@ fn build_folder_or_file_project_map(
         edge.accumulate(&rl.kind, &rl.file, None);
     }
 
+    // Compute BFS depth from entry-layer modules so deeper orchestration modules stratify cleanly into Tier 3.
+    let mut entry_depth: HashMap<String, usize> = HashMap::new();
+    let mut bfs_q: VecDeque<(String, usize)> = VecDeque::new();
+    for low_id in &buckets_order {
+        if let Some(b) = buckets.get(low_id) {
+            let fan_in = fan_in_sets.get(low_id).map_or(0, HashSet::len);
+            let fan_out = fan_out_sets.get(low_id).map_or(0, HashSet::len);
+            if b.entry_point_count > 0 || (fan_in == 0 && fan_out > 0 && !b.touches_data_res) {
+                entry_depth.insert(low_id.clone(), 0);
+                bfs_q.push_back((low_id.clone(), 0));
+            }
+        }
+    }
+    while let Some((cur, d)) = bfs_q.pop_front() {
+        if let Some(nexts) = fan_out_sets.get(&cur) {
+            for nx in nexts {
+                if !entry_depth.contains_key(nx) {
+                    entry_depth.insert(nx.clone(), d + 1);
+                    bfs_q.push_back((nx.clone(), d + 1));
+                }
+            }
+        }
+    }
+
     // Classify modules into architectural tiers (1=Entry, 2=Core, 3=Data, 4=Foundation)
     let mut modules: Vec<PmModule> = Vec::with_capacity(buckets_order.len());
     for low_id in &buckets_order {
@@ -3117,51 +3097,12 @@ fn build_folder_or_file_project_map(
             fan_out as f64 / (fan_in + fan_out) as f64
         };
 
-        let nm_low = b.name.to_ascii_lowercase();
-        let path_data = nm_low.contains("repo")
-            || nm_low.contains("data")
-            || nm_low.contains("db")
-            || nm_low.contains("persist")
-            || nm_low.contains("storage")
-            || nm_low == "dal"
-            || nm_low == "dao"
-            || nm_low.contains("migration")
-            || nm_low.contains("prisma");
-        let touches_data = b.touches_data_res || path_data;
-        let data_file_count = if !b.data_file_set.is_empty() {
-            b.data_file_set.len()
-        } else if path_data {
-            b.files.len()
-        } else {
-            0
-        };
-
-        let is_entry_name = matches!(
-            nm_low.as_str(),
-            "controllers" | "endpoints" | "routes" | "api" | "handlers" | "pages" | "views"
-        );
-        let is_foundation_name = matches!(
-            nm_low.as_str(),
-            "models"
-                | "entities"
-                | "dto"
-                | "dtos"
-                | "contracts"
-                | "types"
-                | "interfaces"
-                | "shared"
-                | "common"
-                | "utils"
-                | "helpers"
-                | "exceptions"
-                | "errors"
-                | "constants"
-                | "config"
-        );
+        let touches_data = b.touches_data_res;
+        let data_file_count = b.data_file_set.len();
+        let depth_ge_2 = entry_depth.get(low_id).copied().unwrap_or(1) >= 2;
 
         let (tier, tier_reason) = if b.entry_point_count > 0
-            || is_entry_name
-            || (fan_in == 0 && fan_out > 0 && !touches_data && !is_foundation_name)
+            || (fan_in == 0 && fan_out > 0 && !touches_data)
         {
             (
                 1,
@@ -3174,25 +3115,15 @@ fn build_folder_or_file_project_map(
                     "Top-level entry/controller module (fan-in 0)".to_owned()
                 },
             )
-        } else if touches_data
-            || matches!(
-                nm_low.as_str(),
-                "infrastructure" | "infra" | "adapters" | "clients" | "gateways" | "messaging"
-            )
-        {
+        } else if touches_data {
             (
                 3,
-                if b.touches_data_res {
-                    format!(
-                        "Links to external/data resources ({} link(s))",
-                        b.resource_links_count
-                    )
-                } else {
-                    "Data access / persistence / infrastructure module".to_owned()
-                },
+                format!(
+                    "Links to external/data resources ({} link(s))",
+                    b.resource_links_count
+                ),
             )
         } else if (fan_in > 0 && fan_out == 0)
-            || is_foundation_name
             || (fan_in == 0 && fan_out == 0 && b.entry_point_count == 0)
         {
             (
@@ -3203,6 +3134,8 @@ fn build_folder_or_file_project_map(
                     "Shared model / utility / foundation module".to_owned()
                 },
             )
+        } else if depth_ge_2 {
+            (3, "Lower-layer persistence / adapter module".to_owned())
         } else {
             (2, "Core business / domain orchestration module".to_owned())
         };
@@ -3267,6 +3200,7 @@ fn build_folder_or_file_project_map(
 
 #[allow(clippy::too_many_arguments)]
 fn try_build_class_map(
+    parsers: &ce_parser_sdk::ParserRegistry,
     sel: &ProjectInfo,
     all_files: &[PmFile],
     source_files: &[PmFile],
@@ -3289,7 +3223,7 @@ fn try_build_class_map(
 
     let is_allowed_file = |p: &str| -> bool {
         !p.trim().is_empty()
-            && !is_ignored_pm_file(p)
+            && !is_ignored_pm_file(p, parsers)
             && (allowed_low.is_empty() || allowed_low.contains(&p.to_ascii_lowercase()))
     };
 
@@ -3589,7 +3523,10 @@ fn try_build_class_map(
     };
 
     for te in type_edges {
-        if !matches!(te.kind.as_str(), "IMPLEMENTS" | "INHERITS_FROM") {
+        if !matches!(
+            RelationshipKind::from_label(&te.kind),
+            Some(RelationshipKind::Implements | RelationshipKind::InheritsFrom)
+        ) {
             continue;
         }
         let mut from_name = strip_generic_arity(&te.from_symbol);
@@ -3615,7 +3552,10 @@ fn try_build_class_map(
     }
 
     for se in symbol_edges {
-        if !matches!(se.kind.as_str(), "IMPLEMENTS" | "INHERITS_FROM") {
+        if !matches!(
+            RelationshipKind::from_label(&se.kind),
+            Some(RelationshipKind::Implements | RelationshipKind::InheritsFrom)
+        ) {
             continue;
         }
         let mut from_name = strip_generic_arity(se.from_symbol.as_deref().unwrap_or(""));
@@ -5093,75 +5033,50 @@ fn tier_label(tier: i32) -> &'static str {
 }
 
 fn canonicalize_type_kind(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "class" => "class",
-        "interface" => "interface",
-        "struct" => "struct",
-        "record" => "record",
-        "enum" => "enum",
-        "delegate" => "delegate",
-        "type" | "typealias" | "type_alias" => "type",
-        "module" => "module",
-        "trait" => "trait",
-        "union" => "union",
+    let low = raw.trim().to_ascii_lowercase();
+    let norm = if low == "type" || low == "typealias" {
+        "type_alias"
+    } else {
+        low.as_str()
+    };
+    if let Ok(tk) = serde_json::from_value::<ce_ontology::TypeKind>(Value::String(norm.to_owned())) {
+        return match tk {
+            ce_ontology::TypeKind::Class | ce_ontology::TypeKind::Other => "class",
+            ce_ontology::TypeKind::Interface => "interface",
+            ce_ontology::TypeKind::Struct => "struct",
+            ce_ontology::TypeKind::Record => "record",
+            ce_ontology::TypeKind::Enum => "enum",
+            ce_ontology::TypeKind::Delegate => "delegate",
+            ce_ontology::TypeKind::TypeAlias => "type",
+            ce_ontology::TypeKind::Module => "module",
+            ce_ontology::TypeKind::Trait => "trait",
+            ce_ontology::TypeKind::Union => "union",
+            ce_ontology::TypeKind::Annotation => "annotation",
+            ce_ontology::TypeKind::Component | ce_ontology::TypeKind::View => "component",
+        };
+    }
+    match low.as_str() {
         "object" => "object",
-        "annotation" => "annotation",
         "protocol" => "protocol",
-        "component" => "component",
         "namespace" => "namespace",
         "dependency" => "dependency",
         _ => "class",
     }
 }
 
-fn canonicalize_entry_point_type(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "main" => "main",
-        "main-method" | "mainmethod" => "main-method",
-        "top-level" | "toplevel" => "top-level",
-        "script-main" | "scriptmain" => "script-main",
-        "bundle-entry" | "bundleentry" => "bundle-entry",
-        "worker-entry" | "workerentry" => "worker-entry",
-        "cli-entry" | "clientry" => "cli-entry",
-        "serverless-handler" | "serverlesshandler" | "lambda" => "serverless-handler",
-        "web-host" | "webhost" => "web-host",
-        "test-runner" | "testrunner" => "test-runner",
-        "hosted-service" | "hostedservice" => "hosted-service",
-        "package-export" | "packageexport" => "package-export",
-        "lifecycle-hook" | "lifecyclehook" => "lifecycle-hook",
-        "build-hook" | "buildhook" => "build-hook",
-        "folder-open-task" | "folderopentask" => "folder-open-task",
-        "grpc" => "grpc",
-        "queue-listener" | "queuelistener" => "queue-listener",
-        "cron" => "cron",
-        "activity" => "activity",
-        "provider" => "provider",
-        "channel" => "channel",
-        "receiver" | "broadcastreceiver" => "receiver",
-        "service" => "service",
-        "cli" => "cli",
-        "worker" => "worker",
-        "http" => "http",
-        "ws" | "websocket" => "ws",
-        "graphql" => "graphql",
-        "scheduled-job" | "scheduledjob" => "scheduled-job",
-        "ui-mount" | "uimount" => "ui-mount",
-        "app" | "application" => "app",
-        "react" => "React",
-        "vue" => "Vue",
-        "angular" => "Angular",
-        "svelte" => "Svelte",
-        "vite" => "Vite",
-        "nextjs" | "next" => "NextJs",
-        "nuxt" => "Nuxt",
-        "remix" => "Remix",
-        "astro" => "Astro",
-        "electron" => "Electron",
-        "subprocess" => "subprocess",
-        "test" => "test",
-        "benchmark" => "benchmark",
-        "migration" => "migration",
-        _ => "main",
+fn canonicalize_entry_point_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "main".to_owned();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    match low.as_str() {
+        "lambda" => "serverless-handler".to_owned(),
+        "websocket" => "ws".to_owned(),
+        "application" => "app".to_owned(),
+        "next" | "nextjs" => "NextJs".to_owned(),
+        _ if trimmed.chars().next().is_some_and(char::is_uppercase) => trimmed.to_owned(),
+        _ => low,
     }
 }
 
@@ -5319,63 +5234,48 @@ fn normalize_to_project_path(raw: &str, prefix: &str) -> String {
     norm.to_owned()
 }
 
-fn is_build_tool_script(path: &str) -> bool {
+fn is_build_tool_script(path: &str, parsers: &ce_parser_sdk::ParserRegistry) -> bool {
     let norm = path.replace('\\', "/");
     let norm = norm.trim_matches('/');
     if norm.is_empty() {
         return false;
     }
     let fname = norm.rsplit('/').next().unwrap_or(norm);
-    BUILD_TOOL_SCRIPTS
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(fname))
+    ce_semantics::lexicon::is_build_tool_script(norm)
+        || parsers.is_known_config_file(fname)
+        || parsers
+            .get_for_path(norm)
+            .is_some_and(|p| parsers.should_skip_file(norm, p.as_ref()))
 }
 
-fn is_ignored_pm_file(path: &str) -> bool {
+fn is_ignored_pm_file(path: &str, parsers: &ce_parser_sdk::ParserRegistry) -> bool {
     let norm = path.replace('\\', "/");
     let norm = norm.trim_matches('/');
     if norm.is_empty() {
         return true;
     }
+    if is_build_tool_script(norm, parsers)
+        || (parsers.match_manifest_parser(norm).is_some()
+            && !parsers.manifest_is_also_source(norm))
+        || ce_parser_sdk::is_default_skipped_file(norm)
+        || ce_semantics::typed_bridge::is_generated_api_client_path(norm)
+    {
+        return true;
+    }
     let segs: Vec<&str> = norm.split('/').collect();
     let fname = segs[segs.len() - 1];
-
-    if BOILERPLATE_FILES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(fname))
-        || BUILD_TOOL_SCRIPTS
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(fname))
-    {
-        return true;
-    }
     let fl = fname.to_ascii_lowercase();
-    if fl.ends_with(".designer.cs")
-        || fl.ends_with("modelsnapshot.cs")
-        || fl.ends_with(".g.cs")
-        || fl.ends_with(".generated.cs")
-        || fl.ends_with(".d.ts")
+    if fl.ends_with(".d.ts") || fl.ends_with(".g.cs") || fl.ends_with(".designer.cs") {
+        return true;
+    }
+    if let Some(dot) = fname.rfind('.')
+        && ce_semantics::KnownUnparsedExtensions::is_known(&fname[dot..])
     {
         return true;
     }
-    if let Some(dot) = fname.rfind('.') {
-        let ext = &fname[dot..];
-        if NON_CODE_EXTENSIONS
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(ext))
-        {
-            return true;
-        }
-    }
-    for seg in &segs[..segs.len() - 1] {
-        if GENERATED_FOLDERS
-            .iter()
-            .any(|gf| gf.eq_ignore_ascii_case(seg))
-        {
-            return true;
-        }
-    }
-    false
+    segs[..segs.len() - 1]
+        .iter()
+        .any(|seg| ce_indexing::options::is_default_ignored_dir(seg))
 }
 
 fn derive_file_module_name<F: Fn(&str) -> bool>(file_path: &str, exists: F) -> String {
@@ -5388,9 +5288,7 @@ fn derive_file_module_name<F: Fn(&str) -> bool>(file_path: &str, exists: F) -> S
         _ => fname,
     };
     let is_trans_root = |s: &str| {
-        s.eq_ignore_ascii_case("src")
-            || s.eq_ignore_ascii_case("source")
-            || s.eq_ignore_ascii_case("sources")
+        matches!(s.to_ascii_lowercase().as_str(), "src" | "source" | "sources")
     };
 
     if stem.eq_ignore_ascii_case("index")
@@ -5401,8 +5299,10 @@ fn derive_file_module_name<F: Fn(&str) -> bool>(file_path: &str, exists: F) -> S
     }
 
     if parts.len() >= 2
-        && (parts[parts.len() - 2].eq_ignore_ascii_case("routers")
-            || parts[parts.len() - 2].eq_ignore_ascii_case("routes"))
+        && matches!(
+            parts[parts.len() - 2].to_ascii_lowercase().as_str(),
+            "routers" | "routes"
+        )
     {
         let rq = format!("{}/{stem}", parts[parts.len() - 2]);
         if !exists(&rq) {

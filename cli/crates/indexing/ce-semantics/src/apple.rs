@@ -91,6 +91,10 @@ impl LanguageSemantics for SwiftSemantics {
         &SWIFT_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -112,6 +116,10 @@ impl LanguageSemantics for ObjcSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &OBJC_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(

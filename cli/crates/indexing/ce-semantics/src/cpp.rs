@@ -80,6 +80,10 @@ impl LanguageSemantics for CSemantics {
         &C_CPP_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,
@@ -107,6 +111,10 @@ impl LanguageSemantics for CppLangSemantics {
         &C_CPP_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,
@@ -128,6 +136,10 @@ impl LanguageSemantics for CmakeSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &CMAKE_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(

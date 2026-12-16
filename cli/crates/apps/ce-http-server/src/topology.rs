@@ -4,7 +4,10 @@
 
 use crate::mutations::load_domains_config;
 use crate::routes::ServerContext;
-use ce_ontology::{NodeKind, RelationshipKind, decode_node_kind, decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql};
+use ce_ontology::{
+    BrokerKind, DatabaseCategoryKind, DatabaseEngineKind, NodeKind, RelationshipKind, Urn,
+    decode_node_kind, decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql,
+};
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -220,65 +223,76 @@ const LAYER_FOUNDATION: LayerSpec = LayerSpec {
     icon: "🗄️",
 };
 
-const BASE_NODE_PROP_KEYS: &[&str] = &[
-    "role",
-    "is_library",
-    "db_type",
-    "project_type",
-    "framework",
-    "package_count",
-    "primary_role",
-    "secondary_roles",
-    "all_roles",
-    "is_build_orchestrator",
-];
-
 const LAYER_NODE_PROP_KEYS: &[&str] = &["layerName", "layerOrder", "layerColor", "layerIcon"];
-
-const MERGE_PROJ_KEYS: &[&str] = &[
-    "path",
-    "FilePath",
-    "layer",
-    "layerId",
-    "layerName",
-    "layerOrder",
-    "layerColor",
-    "layerIcon",
-    "primary_role",
-    "secondary_roles",
-    "all_roles",
-    "is_build_orchestrator",
-];
 
 const SERVICE_PREFIXES: &[&str] = &[
     "service-",
     "srv-",
 ];
 
-const TECHNICAL_LAYER_SUFFIXES: &[&str] = &[
-    "data",
-    "logic",
-    "graphql",
-    "grapql",
-    "contracts",
-    "contract",
-    "services",
-    "service",
-    "host",
-    "api",
-    "client",
-    "tests",
-    "test",
-    "grpc",
-    "common",
-    "infrastructure",
-    "infra",
-    "repository",
-    "repositories",
-    "core",
-    "models",
-    "dto",
-];
+fn is_generic_db_or_default(s: &str) -> bool {
+    let t = s.trim();
+    t.eq_ignore_ascii_case("Database") || t.eq_ignore_ascii_case("default")
+}
+
+fn is_dotnet_lang_or_pt(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "csharp" | "dotnet" | "aspnet" | "c#"
+    )
+}
+
+fn is_topic_node_or_urn(kind: &str, id: &str) -> bool {
+    NodeKind::from_label(kind) == Some(NodeKind::Topic)
+        || Urn::try_parse(id).is_some_and(|u| {
+            matches!(u.domain.to_ascii_lowercase().as_str(), "topic" | "top")
+                || u.sub_domain.is_some_and(|s| s.eq_ignore_ascii_case("topic"))
+        })
+}
+
+fn is_invalid_topic_display(nm: &str) -> bool {
+    let nm_trim = nm.trim();
+    nm_trim.is_empty()
+        || nm_trim.starts_with(':')
+        || nm_trim.contains("://")
+        || matches!(
+            nm.to_ascii_lowercase().as_str(),
+            "topic" | "string" | "undefined"
+        )
+}
+
+fn is_internal_topic_props(id_low: &str, broker: &str, props: &BTreeMap<String, String>) -> bool {
+    matches!(
+        BrokerKind::from_label(broker),
+        Some(BrokerKind::MediatR | BrokerKind::EventEmitter | BrokerKind::SocketIo)
+    )
+        || props
+            .get("is_internal")
+            .is_some_and(|v| v == "true" || v == "True")
+        || props
+            .get("scope")
+            .is_some_and(|v| v == "internal" || v == "Internal")
+        || id_low.contains(":mediatr:")
+        || id_low.contains(":in-memory:")
+}
+
+fn is_internal_cluster_dns_host(host_low: &str) -> bool {
+    matches!(host_low.rsplit('.').next(), Some("local" | "svc" | "internal"))
+}
+
+fn is_template_target(props: &BTreeMap<String, String>) -> bool {
+    props.get("target_kind").is_some_and(|tk| {
+        ce_ontology::TargetRefKind::from_label(tk) == Some(ce_ontology::TargetRefKind::TemplateExpr)
+    })
+}
+
+fn is_excluded_external_node(node: &TopoNode, low_id: &str, nm: &str) -> bool {
+    is_template_target(&node.props)
+        || low_id.contains("unknown-service")
+        || matches!(nm.trim(), "*" | "unknown-service" | "httprequest")
+        || !ce_semantics::ast_common::is_valid_external_service_host(nm)
+        || nm.contains('=')
+}
 
 struct RawNodeRow {
     id: String,
@@ -369,9 +383,6 @@ pub fn build_service_flow_json(ctx: &ServerContext, scope: Option<&str>) -> Resu
     };
 
     let find_center = |tname: &str| -> Option<&TopoNode> {
-        let ws_p1 = format!("workspace:project:{tname}:");
-        let ws_p2 = format!("workspace:p:{tname}:");
-        let ws_p3 = format!("ws:p:{tname}:");
         arch.nodes
             .iter()
             .find(|n| {
@@ -384,11 +395,12 @@ pub fn build_service_flow_json(ctx: &ServerContext, scope: Option<&str>) -> Resu
                         || n.file_path
                             .as_deref()
                             .is_some_and(|fp| fp.eq_ignore_ascii_case(tname))
-                        || n.id.eq_ignore_ascii_case(&ws_p1)
-                        || n.id.eq_ignore_ascii_case(&ws_p2)
-                        || n.id.eq_ignore_ascii_case(&ws_p3)
-                        || strip_ws_project_id(&n.id)
-                            .is_some_and(|rest| rest.eq_ignore_ascii_case(tname)))
+                        || Urn::try_parse(&n.id)
+                            .filter(Urn::is_project)
+                            .and_then(|u| u.path.or(u.name))
+                            .is_some_and(|rest| {
+                                rest.trim_end_matches(':').eq_ignore_ascii_case(tname)
+                            }))
             })
             .or_else(|| {
                 arch.nodes.iter().find(|n| {
@@ -501,21 +513,25 @@ pub fn build_service_flow_json(ctx: &ServerContext, scope: Option<&str>) -> Resu
                         &edge.props,
                     );
                 } else {
-                    let role = match tgt_node.kind.as_str() {
-                        "Database" => "database",
-                        "ExternalService" => "service",
-                        "Topic" => "topic",
+                    let role = match NodeKind::from_label(&tgt_node.kind) {
+                        Some(NodeKind::Database) => "database",
+                        Some(NodeKind::ExternalService) => "service",
+                        Some(NodeKind::Topic) => "topic",
                         _ => "outbound",
                     };
                     let cat = if !edge.category.is_empty() {
                         edge.category.as_str()
                     } else {
-                        match tgt_node.kind.as_str() {
-                            "Database" => "database",
-                            "ExternalService" => "service_call",
-                            "Topic" => "messaging",
-                            "Package" => "library",
-                            _ if edge.kind == "LIBRARY" => "library",
+                        match NodeKind::from_label(&tgt_node.kind) {
+                            Some(NodeKind::Database) => "database",
+                            Some(NodeKind::ExternalService) => "service_call",
+                            Some(NodeKind::Topic) => "messaging",
+                            Some(NodeKind::Package) => "library",
+                            _ if RelationshipKind::from_label(&edge.kind)
+                                == Some(RelationshipKind::Library) =>
+                            {
+                                "library"
+                            }
                             _ => "service_call",
                         }
                     };
@@ -584,14 +600,19 @@ pub fn build_domain_architecture(
             .get("entity_kind")
             .map(String::as_str)
             .unwrap_or("");
-        if matches!(node.kind.as_str(), "TestSuite" | "Test")
-            || role_prop.eq_ignore_ascii_case("Test")
-            || role_prop.eq_ignore_ascii_case("TestSuite")
-            || ek_prop.eq_ignore_ascii_case("Test")
-        {
+        if matches!(
+            NodeKind::from_label(&node.kind),
+            Some(NodeKind::TestSuite | NodeKind::Test)
+        ) || matches!(
+            NodeKind::from_label(role_prop),
+            Some(NodeKind::TestSuite | NodeKind::Test)
+        ) || matches!(
+            NodeKind::from_label(ek_prop),
+            Some(NodeKind::TestSuite | NodeKind::Test)
+        ) {
             continue;
         }
-        if is_aspire_orchestrator(&node.name) {
+        if is_aspire_orchestrator(node) {
             continue;
         }
 
@@ -634,16 +655,15 @@ pub fn build_domain_architecture(
             let r = n.props.get("role").map(String::as_str).unwrap_or("");
             let l = n.props.get("layer").map(String::as_str).unwrap_or("");
             let lid = n.props.get("layerId").map(String::as_str).unwrap_or("");
-            (matches!(n.kind.as_str(), "App" | "Ingress")
-                || r.eq_ignore_ascii_case("FrontendApp")
-                || r.eq_ignore_ascii_case("App")
+            let nk = NodeKind::from_label(&n.kind);
+            let rk = NodeKind::from_label(r);
+            (matches!(nk, Some(NodeKind::App | NodeKind::Ingress))
+                || rk == Some(NodeKind::App)
                 || l.eq_ignore_ascii_case(LAYER_INGRESS.id)
                 || lid.eq_ignore_ascii_case(LAYER_INGRESS.id)
                 || is_ingress_hint)
-                && n.kind != "Worker"
-                && r != "Worker"
-                && n.kind != "CliTool"
-                && r != "CliTool"
+                && !matches!(nk, Some(NodeKind::Worker | NodeKind::CliTool))
+                && !matches!(rk, Some(NodeKind::Worker | NodeKind::CliTool))
         };
 
         if !domain_projects.contains_key(&domain_key) {
@@ -668,17 +688,18 @@ pub fn build_domain_architecture(
 
         let mut resolved_kind = node.kind.clone();
         if resolved_kind == "Project" {
-            match role_prop {
-                "CliTool" | "ScriptProject" => resolved_kind = "CliTool".into(),
-                "FrontendApp" | "App" => resolved_kind = "App".into(),
-                "Worker" => resolved_kind = "Worker".into(),
-                "SharedLibrary" | "Library" => {
+            match NodeKind::from_label(role_prop) {
+                Some(NodeKind::CliTool) => resolved_kind = "CliTool".into(),
+                Some(NodeKind::App) => resolved_kind = "App".into(),
+                Some(NodeKind::Worker) => resolved_kind = "Worker".into(),
+                Some(NodeKind::Library | NodeKind::SharedLibrary) => {
                     resolved_kind = if is_architectural_subsystem(node) {
                         "Service".into()
                     } else {
                         "Library".into()
                     };
                 }
+                _ if role_prop == "ScriptProject" => resolved_kind = "CliTool".into(),
                 _ => {}
             }
         }
@@ -751,15 +772,7 @@ pub fn build_domain_architecture(
                 .display_name
                 .as_deref()
                 .unwrap_or(&node.name);
-            let nm_trim = nm.trim();
-            if nm_trim.is_empty()
-                || nm_trim.starts_with(':')
-                || nm.eq_ignore_ascii_case("Topic")
-                || nm.eq_ignore_ascii_case("string")
-                || nm.eq_ignore_ascii_case("undefined")
-                || nm.to_ascii_lowercase().starts_with("http://")
-                || nm.to_ascii_lowercase().starts_with("https://")
-            {
+            if is_invalid_topic_display(nm) {
                 continue;
             }
             if !topic_nodes.contains_key(&low_id) {
@@ -772,14 +785,7 @@ pub fn build_domain_architecture(
                 .display_name
                 .as_deref()
                 .unwrap_or(&node.name);
-            if low_id.contains("unknown-service")
-                || nm.to_ascii_lowercase().contains("unknown-service")
-                || nm.starts_with('*')
-                || nm.starts_with('?')
-                || nm.starts_with('&')
-                || nm.contains("api-version=")
-                || nm.contains('=')
-            {
+            if is_excluded_external_node(node, &low_id, nm) {
                 continue;
             }
             if !ext_nodes.contains_key(&low_id) {
@@ -825,8 +831,9 @@ pub fn build_domain_architecture(
         let is_topic_tgt = topic_nodes.contains_key(&td_low);
         let is_topic_edge = is_topic_src || is_topic_tgt;
 
+        let edge_rk = RelationshipKind::from_label(&edge.kind);
         let (cat, label): (&str, &str) =
-            if db_nodes.contains_key(&td_low) || edge.category == "database" || edge.kind == "USES_DB"
+            if db_nodes.contains_key(&td_low) || edge.category == "database" || edge_rk == Some(RelationshipKind::UsesDb)
             {
                 db_usage
                     .entry(sd_low.clone())
@@ -835,12 +842,14 @@ pub fn build_domain_architecture(
                 ("database", "USES_DB")
             } else if is_topic_edge {
                 let is_pub =
-                    matches!(edge.kind.as_str(), "PUBLISHES_TO" | "PUBLISHED_BY" | "PUBLISHES");
+                    matches!(edge_rk, Some(RelationshipKind::PublishesTo | RelationshipKind::PublishedBy))
+                        || edge.kind == "PUBLISHES";
                 let is_sub = !is_pub
                     && (matches!(
-                        edge.kind.as_str(),
-                        "SUBSCRIBES_TO" | "SUBSCRIBED_BY" | "SUBSCRIBES"
-                    ) || (is_topic_src && !is_topic_tgt));
+                        edge_rk,
+                        Some(RelationshipKind::SubscribesTo | RelationshipKind::SubscribedBy)
+                    ) || edge.kind == "SUBSCRIBES"
+                        || (is_topic_src && !is_topic_tgt));
                 if is_topic_tgt {
                     msg_usage
                         .entry(sd_low.clone())
@@ -863,15 +872,23 @@ pub fn build_domain_architecture(
             } else if ext_nodes.contains_key(&td_low) {
                 ("external", "CALLS")
             } else if matches!(
-                edge.kind.as_str(),
-                "SUBSCRIBES_TO" | "SUBSCRIBED_BY" | "PUBLISHES_TO" | "PUBLISHED_BY"
+                edge_rk,
+                Some(
+                    RelationshipKind::SubscribesTo
+                        | RelationshipKind::SubscribedBy
+                        | RelationshipKind::PublishesTo
+                        | RelationshipKind::PublishedBy
+                )
             ) {
                 continue;
-            } else if edge.kind == "TESTS" || matches!(edge.category.as_str(), "test" | "testing") {
+            } else if edge_rk == Some(RelationshipKind::Tests)
+                || edge.category == "test"
+                || edge.category == "testing"
+            {
                 ("test", "TESTS")
-            } else if edge.kind == "LIBRARY"
+            } else if edge_rk == Some(RelationshipKind::Library)
                 || edge.category == "library"
-                || (edge.kind == "DEPENDS_ON" && edge.category != "service_call")
+                || (edge_rk == Some(RelationshipKind::DependsOn) && edge.category != "service_call")
             {
                 let is_tgt_lib = td_low.starts_with("library:")
                     || domain_primary
@@ -929,9 +946,13 @@ pub fn build_domain_architecture(
         let primary = domain_primary.get(domain_id);
 
         let is_lib_domain = if !projects.is_empty() {
-            projects
-                .iter()
-                .all(|p| p.is_library || matches!(p.kind.as_str(), "Library" | "SharedLibrary"))
+            projects.iter().all(|p| {
+                p.is_library
+                    || matches!(
+                        NodeKind::from_label(&p.kind),
+                        Some(NodeKind::Library | NodeKind::SharedLibrary)
+                    )
+            })
         } else {
             primary.is_some_and(is_library_project)
         };
@@ -963,22 +984,20 @@ pub fn build_domain_architecture(
             });
         let primary_ek = primary.and_then(|p| p.props.get("entity_kind").map(String::as_str));
 
-        let is_cli = primary_kind == "CliTool"
-            || primary_role.is_some_and(|r| {
-                r.eq_ignore_ascii_case("CliTool") || r.eq_ignore_ascii_case("ScriptProject")
-            })
-            || primary_ek.is_some_and(|r| {
-                r.eq_ignore_ascii_case("CliTool") || r.eq_ignore_ascii_case("ScriptProject")
-            });
+        let primary_nk = NodeKind::from_label(primary_kind);
+        let primary_rk = primary_role.and_then(NodeKind::from_label);
+        let primary_ekk = primary_ek.and_then(NodeKind::from_label);
+
+        let is_cli = primary_nk == Some(NodeKind::CliTool)
+            || primary_rk == Some(NodeKind::CliTool)
+            || primary_ekk == Some(NodeKind::CliTool)
+            || primary_role == Some("ScriptProject")
+            || primary_ek == Some("ScriptProject");
         let is_app = !is_cli
-            && (primary_kind == "App"
-                || primary_role.is_some_and(|r| {
-                    r.eq_ignore_ascii_case("FrontendApp") || r.eq_ignore_ascii_case("App")
-                }));
+            && (primary_nk == Some(NodeKind::App) || primary_rk == Some(NodeKind::App));
         let is_worker = !is_cli
             && !is_app
-            && (primary_kind == "Worker"
-                || primary_role.is_some_and(|r| r.eq_ignore_ascii_case("Worker")));
+            && (primary_nk == Some(NodeKind::Worker) || primary_rk == Some(NodeKind::Worker));
 
         let (tag, node_kind, bg_color, border_color, size) = if is_lib_domain {
             stats.libraries += 1;
@@ -1211,8 +1230,15 @@ pub fn build_domain_architecture(
         .iter()
         .filter(|n| {
             matches!(
-                n.kind.as_str(),
-                "Service" | "Ingress" | "App" | "CliTool" | "Worker" | "Library"
+                NodeKind::from_label(&n.kind),
+                Some(
+                    NodeKind::Service
+                        | NodeKind::Ingress
+                        | NodeKind::App
+                        | NodeKind::CliTool
+                        | NodeKind::Worker
+                        | NodeKind::Library
+                )
             )
         })
         .count();
@@ -1254,22 +1280,27 @@ pub fn convert_domain_entity_to_topo_node(d: &DomainEntity) -> TopoNode {
         "language".into(),
         d.language.clone().unwrap_or_default(),
     );
-    let entity_type = match d.kind.as_str() {
-        "App" => "app",
-        "Service" => "service",
-        "Worker" => "worker",
-        "CliTool" => "clitool",
-        "Database" => "database",
-        "Topic" => "topic",
-        "ExternalService" => "external",
-        "TestSuite" => "testsuite",
-        "Library" => "library",
-        other => &other.to_ascii_lowercase(),
+    let entity_type_buf;
+    let entity_type = match NodeKind::from_label(&d.kind) {
+        Some(NodeKind::App) => "app",
+        Some(NodeKind::Service) => "service",
+        Some(NodeKind::Worker) => "worker",
+        Some(NodeKind::CliTool) => "clitool",
+        Some(NodeKind::Database) => "database",
+        Some(NodeKind::Topic) => "topic",
+        Some(NodeKind::ExternalService) => "external",
+        Some(NodeKind::TestSuite) => "testsuite",
+        Some(NodeKind::Library | NodeKind::SharedLibrary) => "library",
+        _ => {
+            entity_type_buf = d.kind.to_ascii_lowercase();
+            entity_type_buf.as_str()
+        }
     };
     props.insert("entity_type".into(), entity_type.to_owned());
-    let role = match d.kind.as_str() {
-        "TestSuite" => "Test",
-        other => other,
+    let role = if NodeKind::from_label(&d.kind) == Some(NodeKind::TestSuite) {
+        "Test"
+    } else {
+        d.kind.as_str()
     };
     props.insert("role".into(), role.to_owned());
     props.insert(
@@ -1381,8 +1412,8 @@ pub fn build_base_architecture_topology(
         }
         let mut props = extract_base_node_properties(row);
 
-        match row.kind.as_str() {
-            "Database" => process_database_node(
+        match NodeKind::from_label(&row.kind) {
+            Some(NodeKind::Database) => process_database_node(
                 row,
                 props,
                 primary_rel_engine.as_deref(),
@@ -1390,12 +1421,12 @@ pub fn build_base_architecture_topology(
                 &mut node_idx_by_id,
                 &mut nodes,
             ),
-            "Package" => process_package_node(row, props, &mut node_idx_by_id, &mut nodes),
-            "Topic" => process_topic_node(row, props, &mut node_idx_by_id, &mut nodes),
-            "CloudService" => {
+            Some(NodeKind::Package) => process_package_node(row, props, &mut node_idx_by_id, &mut nodes),
+            Some(NodeKind::Topic) => process_topic_node(row, props, &mut node_idx_by_id, &mut nodes),
+            Some(NodeKind::CloudService) => {
                 process_cloud_service_node(row, props, &mut node_idx_by_id, &mut nodes)
             }
-            "Cloud" => {
+            Some(NodeKind::Cloud) => {
                 if let std::collections::hash_map::Entry::Vacant(e) =
                     node_idx_by_id.entry(row.id.to_ascii_lowercase())
                 {
@@ -1421,8 +1452,8 @@ pub fn build_base_architecture_topology(
                     });
                 }
             }
-            "DbSchema" => {}
-            "ExternalService" => process_external_service_node(
+            Some(NodeKind::DbSchema) => {}
+            Some(NodeKind::ExternalService) => process_external_service_node(
                 row,
                 props,
                 &internal_lookup,
@@ -1656,15 +1687,16 @@ fn extract_project_catalog(rows: &[RawNodeRow]) -> (String, String) {
 
     for r in rows {
         if !matches!(
-            r.kind.as_str(),
-            "Project"
-                | "Service"
-                | "App"
-                | "Worker"
-                | "Library"
-                | "CliTool"
-                | "FrontendApp"
-                | "SharedLibrary"
+            NodeKind::from_label(&r.kind),
+            Some(
+                NodeKind::Project
+                    | NodeKind::Service
+                    | NodeKind::App
+                    | NodeKind::Worker
+                    | NodeKind::Library
+                    | NodeKind::CliTool
+                    | NodeKind::SharedLibrary
+            )
         ) {
             continue;
         }
@@ -1678,7 +1710,9 @@ fn extract_project_catalog(rows: &[RawNodeRow]) -> (String, String) {
         if !seen_path_keys.contains(&low) {
             let mut p = r.path.clone();
             if p.is_empty()
-                && let Some(extracted) = strip_ws_project_id_keep_trailing(&r.id)
+                && let Some(extracted) = Urn::try_parse(&r.id)
+                    .filter(Urn::is_project)
+                    .and_then(|u| u.path.or(u.name))
             {
                 p = extracted.to_owned();
             }
@@ -1725,8 +1759,15 @@ fn discover_system_context_candidates(
             continue;
         }
         if matches!(
-            r.kind.as_str(),
-            "Project" | "Service" | "App" | "Worker" | "Library" | "CliTool"
+            NodeKind::from_label(&r.kind),
+            Some(
+                NodeKind::Project
+                    | NodeKind::Service
+                    | NodeKind::App
+                    | NodeKind::Worker
+                    | NodeKind::Library
+                    | NodeKind::CliTool
+            )
         ) {
             try_add(&r.name, &r.id);
             let norm_name = normalize_alphanumeric(&r.name);
@@ -1762,19 +1803,12 @@ fn discover_system_context_candidates(
                 continue;
             }
             let eng = r.prop("engine");
-            let cand = if !eng.trim().is_empty()
-                && !eng.eq_ignore_ascii_case("Database")
-                && !eng.eq_ignore_ascii_case("default")
-            {
+            let cand = if !is_generic_db_or_default(eng) && !eng.trim().is_empty() {
                 eng
             } else {
                 r.name.split('.').next().unwrap_or(&r.name)
             };
-            if !cand.trim().is_empty()
-                && !cand.eq_ignore_ascii_case("Database")
-                && !cand.eq_ignore_ascii_case("default")
-                && is_relational_engine(cand)
-            {
+            if !cand.trim().is_empty() && !is_generic_db_or_default(cand) && is_relational_engine(cand) {
                 primary_rel_engine = Some(cand.to_owned());
                 break;
             }
@@ -1786,13 +1820,6 @@ fn discover_system_context_candidates(
 
 fn extract_base_node_properties(row: &RawNodeRow) -> BTreeMap<String, String> {
     let mut props = row.props.clone();
-    for &key in BASE_NODE_PROP_KEYS {
-        if let Some(v) = row.props.get(key)
-            && !v.is_empty()
-        {
-            props.insert(key.into(), v.clone());
-        }
-    }
     let path = if !row.path.is_empty() {
         row.path.clone()
     } else {
@@ -1841,11 +1868,13 @@ fn extract_base_node_properties(row: &RawNodeRow) -> BTreeMap<String, String> {
 }
 
 fn match_tiers_layer_spec(raw: &str) -> Option<&'static LayerSpec> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "layer_ingress" | "ingress" => Some(&LAYER_INGRESS),
-        "layer_components" | "components" => Some(&LAYER_COMPONENTS),
-        "layer_egress" | "egress" => Some(&LAYER_EGRESS),
-        "layer_foundation" | "foundation" | "storage & foundation" => Some(&LAYER_FOUNDATION),
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let norm = trimmed.strip_prefix("layer_").unwrap_or(&trimmed);
+    match norm {
+        "ingress" => Some(&LAYER_INGRESS),
+        "components" => Some(&LAYER_COMPONENTS),
+        "egress" => Some(&LAYER_EGRESS),
+        "foundation" | "storage & foundation" => Some(&LAYER_FOUNDATION),
         _ => None,
     }
 }
@@ -2048,17 +2077,9 @@ fn process_topic_node(
     let broker = non_empty_opt(props.get("broker_type").map(String::as_str))
         .unwrap_or_else(|| "Topic".into());
 
-    let is_internal = broker.eq_ignore_ascii_case("mediatr")
-        || broker.eq_ignore_ascii_case("in-memory")
-        || props
-            .get("is_internal")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        || props
-            .get("scope")
-            .is_some_and(|v| v.eq_ignore_ascii_case("internal"))
-        || id_low.contains(":mediatr:")
-        || id_low.contains(":in-memory:")
-        || is_unresolved_template_topic(&name);
+    let is_internal = is_internal_topic_props(&id_low, &broker, &props)
+        || is_template_target(&props)
+        || ce_semantics::canonical::is_unresolved_template_topic(&name);
     if is_internal {
         return;
     }
@@ -2148,8 +2169,9 @@ fn process_external_service_node(
         row.name.clone()
     };
     let raw_disp = row.prop("display_name").trim();
-    if matches!(name.as_str(), "*" | "unknown-service" | "httprequest")
-        || is_garbage_external_service(&name)
+    if is_template_target(&props)
+        || matches!(name.as_str(), "*" | "unknown-service" | "httprequest")
+        || !ce_semantics::ast_common::is_valid_external_service_host(&name)
         || (!raw_disp.is_empty() && raw_disp.starts_with('/') && !name.contains('.'))
     {
         return;
@@ -2159,11 +2181,7 @@ fn process_external_service_node(
         .get("is_external")
         .is_some_and(|v| v == "true");
     let name_low = name.to_ascii_lowercase();
-    let is_internal_cluster_dns = name_low.ends_with(".svc.cluster.local")
-        || name_low.ends_with(".cluster.local")
-        || name_low.ends_with(".svc")
-        || name_low.ends_with(".internal")
-        || name_low.ends_with(".local");
+    let is_internal_cluster_dns = is_internal_cluster_dns_host(&name_low);
     if !is_explicit_ext || is_internal_cluster_dns || (!name.contains('.') && !internal_lookup.is_empty()) {
         let dom = clean_project_name_to_domain(&name);
         let ext_id_dom = extract_domain_from_ext_id(&row.id);
@@ -2219,17 +2237,18 @@ fn process_external_service_node(
                         }
                         if hit.is_none()
                             && let Some((ns, _)) = rest.split_once('.')
-                            && !matches!(ns.to_ascii_lowercase().as_str(), "svc" | "cluster" | "local")
                         {
                             let ns_low = ns.to_ascii_lowercase();
-                            let norm_ns = normalize_alphanumeric(&ns_low);
-                            hit = internal_lookup
-                                .get(&ns_low)
-                                .or_else(|| {
-                                    (!norm_ns.is_empty())
-                                        .then(|| internal_lookup.get(&norm_ns))
-                                        .flatten()
-                                });
+                            if ns_low != "svc" && ns_low != "cluster" && ns_low != "local" {
+                                let norm_ns = normalize_alphanumeric(&ns_low);
+                                hit = internal_lookup
+                                    .get(&ns_low)
+                                    .or_else(|| {
+                                        (!norm_ns.is_empty())
+                                            .then(|| internal_lookup.get(&norm_ns))
+                                            .flatten()
+                                    });
+                            }
                         }
                     }
                     hit
@@ -2253,9 +2272,7 @@ fn process_external_service_node(
 
     let st = non_empty_opt(props.get("service_type").map(String::as_str))
         .unwrap_or_else(|| "Service".into());
-    let is_msg = st.eq_ignore_ascii_case("MessageBroker")
-        || st.eq_ignore_ascii_case("Kafka")
-        || st.eq_ignore_ascii_case("RabbitMQ");
+    let is_msg = st.eq_ignore_ascii_case("MessageBroker") || BrokerKind::from_label(&st).is_some();
     props.insert("service_type".into(), st.clone());
     props.insert(
         "entity_type".into(),
@@ -2274,7 +2291,6 @@ fn process_external_service_node(
     );
 
     let disp_name = non_empty_opt(Some(row.prop("display_name")))
-        .filter(|d| !is_garbage_external_service(d))
         .unwrap_or_else(|| {
             if st == "Service" {
                 name.clone()
@@ -2319,16 +2335,17 @@ fn process_project_or_workload_node(
     };
 
     let is_workload = matches!(
-        kind,
-        "Service"
-            | "App"
-            | "Worker"
-            | "Library"
-            | "CliTool"
-            | "FrontendApp"
-            | "SharedLibrary"
-            | "TestSuite"
-            | "Test"
+        NodeKind::from_label(kind),
+        Some(
+            NodeKind::Service
+                | NodeKind::App
+                | NodeKind::Worker
+                | NodeKind::Library
+                | NodeKind::CliTool
+                | NodeKind::SharedLibrary
+                | NodeKind::TestSuite
+                | NodeKind::Test
+        )
     );
     let assoc_proj_id = props
         .get("project_id")
@@ -2336,7 +2353,7 @@ fn process_project_or_workload_node(
         .filter(|s| !s.is_empty())
         .cloned()
         .unwrap_or_else(|| {
-            if id_low.contains(":p:") || id_low.contains(":project:") {
+            if Urn::try_parse(id).is_some_and(|u| u.is_project()) {
                 id.clone()
             } else {
                 let prefix = id.split(':').next().unwrap_or("ws");
@@ -2361,8 +2378,15 @@ fn process_project_or_workload_node(
             let p_path = props.get("path").map(String::as_str).unwrap_or("");
             if let Some(w) = nodes.iter().find(|w| {
                 matches!(
-                    w.kind.as_str(),
-                    "App" | "Service" | "Worker" | "CliTool" | "Library" | "TestSuite"
+                    NodeKind::from_label(&w.kind),
+                    Some(
+                        NodeKind::App
+                            | NodeKind::Service
+                            | NodeKind::Worker
+                            | NodeKind::CliTool
+                            | NodeKind::Library
+                            | NodeKind::TestSuite
+                    )
                 ) && ((!p_path.is_empty()
                     && w.file_path
                         .as_deref()
@@ -2394,27 +2418,9 @@ fn process_project_or_workload_node(
                         }
                     }
                 }
-                for &k in MERGE_PROJ_KEYS {
-                    if !existing_w.props.contains_key(k)
-                        && let Some(val) = props.get(k)
-                    {
-                        existing_w.props.insert(k.into(), val.clone());
-                    }
-                }
-                for k in [
-                    "project_type",
-                    "language",
-                    "framework",
-                    "role",
-                    "is_library",
-                    "is_packable",
-                    "package_name",
-                ] {
-                    if existing_w.props.get(k).is_none_or(String::is_empty)
-                        && let Some(val) = props.get(k)
-                        && !val.is_empty()
-                    {
-                        existing_w.props.insert(k.into(), val.clone());
+                for (k, val) in &props {
+                    if existing_w.props.get(k).is_none_or(String::is_empty) && !val.is_empty() {
+                        existing_w.props.insert(k.clone(), val.clone());
                     }
                 }
                 if existing_w.file_path.is_none()
@@ -2451,26 +2457,24 @@ fn process_project_or_workload_node(
     let line_start = parse_opt_i64(props.get("start_line"));
     let line_end = parse_opt_i64(props.get("end_line"));
 
-    let mut parsed_kind = match kind {
-        "SharedLibrary" => "Library",
-        "FrontendApp" => "App",
-        "Test" => "TestSuite",
-        "" => "Project",
-        other => other,
+    let nk = NodeKind::from_label(kind);
+    let mut parsed_kind = match nk {
+        Some(NodeKind::SharedLibrary | NodeKind::Library) => "Library",
+        Some(NodeKind::App) => "App",
+        Some(NodeKind::Test | NodeKind::TestSuite) => "TestSuite",
+        Some(other) => other.label(),
+        None if kind.is_empty() => "Project",
+        None => kind,
     }
     .to_owned();
 
     let role = props.get("role").cloned().unwrap_or_default();
-    let is_cli = parsed_kind == "CliTool" || role.eq_ignore_ascii_case("CliTool");
-    let is_app = parsed_kind == "App"
-        || matches!(kind, "App" | "FrontendApp")
-        || role.eq_ignore_ascii_case("FrontendApp")
-        || role.eq_ignore_ascii_case("App");
-    let is_worker =
-        parsed_kind == "Worker" || kind == "Worker" || role.eq_ignore_ascii_case("Worker");
-    let is_test = parsed_kind == "TestSuite"
-        || matches!(kind, "TestSuite" | "Test")
-        || role.eq_ignore_ascii_case("Test");
+    let rk = NodeKind::from_label(&role);
+    let is_cli = nk == Some(NodeKind::CliTool) || rk == Some(NodeKind::CliTool);
+    let is_app = nk == Some(NodeKind::App) || rk == Some(NodeKind::App);
+    let is_worker = nk == Some(NodeKind::Worker) || rk == Some(NodeKind::Worker);
+    let is_test = matches!(nk, Some(NodeKind::TestSuite | NodeKind::Test))
+        || matches!(rk, Some(NodeKind::TestSuite | NodeKind::Test));
 
     if is_app {
         parsed_kind = "App".into();
@@ -2840,17 +2844,18 @@ fn populate_system_context_edges(
         let mut tgt_node = &nodes[t_idx];
 
         let mut edge_props = parse_string_props_map(r.get(3));
-        let is_csharp_proj_ref = r_kind.eq_ignore_ascii_case("DEPENDS_ON")
+        let rel_enum = RelationshipKind::from_label(r_kind);
+        let is_csharp_proj_ref = rel_enum == Some(RelationshipKind::DependsOn)
             && !edge_props.contains_key("dependency_type")
             && !edge_props.contains_key("category")
             && src_node
                 .props
                 .get("project_type")
-                .is_some_and(|p| p.eq_ignore_ascii_case("csharp") || p.eq_ignore_ascii_case("dotnet") || p.eq_ignore_ascii_case("aspnet"))
+                .is_some_and(|p| is_dotnet_lang_or_pt(p))
             && tgt_node
                 .props
                 .get("project_type")
-                .is_some_and(|p| p.eq_ignore_ascii_case("csharp") || p.eq_ignore_ascii_case("dotnet") || p.eq_ignore_ascii_case("aspnet"))
+                .is_some_and(|p| is_dotnet_lang_or_pt(p))
             && tgt_node.kind == "Project"
             && tgt_node.props.get("role").is_none_or(String::is_empty);
         let is_target_lib =
@@ -2866,23 +2871,28 @@ fn populate_system_context_edges(
         );
 
         let mut effective_norm_kind = norm_kind;
-        if r_kind.eq_ignore_ascii_case("TESTS") {
+        if rel_enum == Some(RelationshipKind::Tests) {
             cat_str = "test";
             dep_type = "tests";
             effective_norm_kind = "TESTS";
         } else if is_target_lib {
             cat_str = "library";
             dep_type = "library";
-            effective_norm_kind = if r_kind.eq_ignore_ascii_case("DEPENDS_ON") {
+            effective_norm_kind = if rel_enum == Some(RelationshipKind::DependsOn) {
                 "DEPENDS_ON"
             } else {
                 "LIBRARY"
             };
-        } else if r_kind == "USES_CLOUD" && tgt_node.kind == "CloudService" {
+        } else if rel_enum == Some(RelationshipKind::UsesCloud) && tgt_node.kind == "CloudService" {
             cat_str = "service_call";
             dep_type = "external_resource";
             effective_norm_kind = "USES_CLOUD";
-        } else if tgt_node.kind == "CloudService" && matches!(r_kind, "READS_FROM" | "WRITES_TO") {
+        } else if tgt_node.kind == "CloudService"
+            && matches!(
+                rel_enum,
+                Some(RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+            )
+        {
             cat_str = "service_call";
             dep_type = "external_resource";
             effective_norm_kind = r_kind;
@@ -2892,16 +2902,21 @@ fn populate_system_context_edges(
         edge_props.insert("dependency_type".into(), dep_type.into());
 
         let is_both_projects = matches!(
-            src_node.kind.as_str(),
-            "Project" | "Service" | "Worker" | "App"
+            NodeKind::from_label(&src_node.kind),
+            Some(NodeKind::Project | NodeKind::Service | NodeKind::Worker | NodeKind::App)
         ) && matches!(
-            tgt_node.kind.as_str(),
-            "Project" | "Service" | "Worker" | "App"
+            NodeKind::from_label(&tgt_node.kind),
+            Some(NodeKind::Project | NodeKind::Service | NodeKind::Worker | NodeKind::App)
         );
         if is_both_projects {
             if matches!(
-                r_kind,
-                "SUBSCRIBES_TO" | "SUBSCRIBED_BY" | "PUBLISHES_TO" | "PUBLISHED_BY"
+                rel_enum,
+                Some(
+                    RelationshipKind::SubscribesTo
+                        | RelationshipKind::SubscribedBy
+                        | RelationshipKind::PublishesTo
+                        | RelationshipKind::PublishedBy
+                )
             ) {
                 continue;
             }
@@ -2913,48 +2928,55 @@ fn populate_system_context_edges(
             }
         }
 
-        let out_kind = if r_kind.eq_ignore_ascii_case("TESTS") {
+        let eff_enum = RelationshipKind::from_label(effective_norm_kind);
+        let out_kind = if rel_enum == Some(RelationshipKind::Tests) {
             "TESTS"
-        } else if r_kind == "USES_CLOUD" && tgt_node.kind == "CloudService" {
+        } else if rel_enum == Some(RelationshipKind::UsesCloud) && tgt_node.kind == "CloudService" {
             "USES_CLOUD"
-        } else if tgt_node.kind == "CloudService" && matches!(r_kind, "READS_FROM" | "WRITES_TO") {
+        } else if tgt_node.kind == "CloudService"
+            && matches!(
+                rel_enum,
+                Some(RelationshipKind::ReadsFrom | RelationshipKind::WritesTo)
+            )
+        {
             r_kind
-        } else {
-            match cat_str {
-                "library" => "LIBRARY",
-                "service_call" => {
-                    if r_kind == "CALLS_ENDPOINT" {
-                        "CALLS_ENDPOINT"
-                    } else {
-                        "SERVICE_CALL"
-                    }
-                }
-                "database" => "USES_DB",
-                "messaging" => {
-                    if matches!(
-                        effective_norm_kind,
-                        "PUBLISHES_TO" | "PUBLISHED_BY" | "SUBSCRIBED_BY" | "SUBSCRIBES_TO"
-                    ) {
-                        effective_norm_kind
-                    } else if matches!(r_kind, "PUBLISHES" | "PUBLISHES_TO" | "PUBLISHED_BY") {
-                        "PUBLISHES_TO"
-                    } else {
-                        "SUBSCRIBES_TO"
-                    }
-                }
-                _ => effective_norm_kind,
+        } else if cat_str == "library" {
+            "LIBRARY"
+        } else if cat_str == "service_call" {
+            if rel_enum == Some(RelationshipKind::CallsEndpoint) {
+                "CALLS_ENDPOINT"
+            } else {
+                "SERVICE_CALL"
             }
+        } else if cat_str == "database" {
+            "USES_DB"
+        } else if cat_str == "messaging" {
+            if matches!(
+                eff_enum,
+                Some(
+                    RelationshipKind::PublishesTo
+                        | RelationshipKind::PublishedBy
+                        | RelationshipKind::SubscribedBy
+                        | RelationshipKind::SubscribesTo
+                )
+            ) {
+                effective_norm_kind
+            } else if matches!(
+                rel_enum,
+                Some(RelationshipKind::PublishesTo | RelationshipKind::PublishedBy)
+            ) || r_kind == "PUBLISHES"
+            {
+                "PUBLISHES_TO"
+            } else {
+                "SUBSCRIBES_TO"
+            }
+        } else {
+            effective_norm_kind
         };
 
         if cat_str == "messaging" {
-            let is_topic_src = src_node.kind == "Topic"
-                || from_id.contains(":top:")
-                || from_id.contains(":topic:")
-                || from_id.contains(":res:topic:");
-            let is_topic_tgt = tgt_node.kind == "Topic"
-                || to_id.contains(":top:")
-                || to_id.contains(":topic:")
-                || to_id.contains(":res:topic:");
+            let is_topic_src = is_topic_node_or_urn(&src_node.kind, &from_id);
+            let is_topic_tgt = is_topic_node_or_urn(&tgt_node.kind, &to_id);
 
             if (out_kind == "PUBLISHES_TO" && is_topic_src && !is_topic_tgt)
                 || (out_kind == "SUBSCRIBES_TO" && is_topic_tgt && !is_topic_src)
@@ -3078,16 +3100,26 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
 
         let pair = (edge.source.clone(), edge.target.clone());
         existing_pairs.insert(pair.clone());
-        if matches!(edge.kind.as_str(), "SUBSCRIBES_TO" | "SUBSCRIBED_BY") {
+        let ek = RelationshipKind::from_label(&edge.kind);
+        if matches!(
+            ek,
+            Some(RelationshipKind::SubscribesTo | RelationshipKind::SubscribedBy)
+        ) {
             existing_sub_pairs.insert(pair.clone());
         }
-        if matches!(edge.kind.as_str(), "TRIGGERS" | "PUBLISHES_TO") {
+        if matches!(
+            ek,
+            Some(RelationshipKind::Triggers | RelationshipKind::PublishesTo)
+        ) {
             existing_pub_pairs.insert(pair.clone());
         }
-        if matches!(edge.kind.as_str(), "SERVICE_CALL" | "CALLS_ENDPOINT") {
+        if matches!(
+            ek,
+            Some(RelationshipKind::ServiceCall | RelationshipKind::CallsEndpoint)
+        ) {
             existing_svc_pairs.insert(pair.clone());
         }
-        if edge.kind == "SERVICE_CALL" {
+        if ek == Some(RelationshipKind::ServiceCall) {
             existing_ext_pairs.insert(pair);
         }
     }
@@ -3119,8 +3151,12 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                     };
                     if src_node.kind == "Topic"
                         || matches!(
-                            in_edge.kind.as_str(),
-                            "TRIGGERS" | "SUBSCRIBES_TO" | "SUBSCRIBED_BY"
+                            RelationshipKind::from_label(&in_edge.kind),
+                            Some(
+                                RelationshipKind::Triggers
+                                    | RelationshipKind::SubscribesTo
+                                    | RelationshipKind::SubscribedBy
+                            )
                         )
                     {
                         if is_internal_topic_node(src_node)
@@ -3168,7 +3204,10 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                     } else if is_project_node_kind(&tgt_node.kind)
                         && !is_library_project(tgt_node)
                         && tgt_node.id != svc_id
-                        && (matches!(edge.kind.as_str(), "SERVICE_CALL" | "CALLS_ENDPOINT")
+                        && (matches!(
+                            RelationshipKind::from_label(&edge.kind),
+                            Some(RelationshipKind::ServiceCall | RelationshipKind::CallsEndpoint)
+                        )
                             || edge.category == "service_call"
                             || edge
                                 .props
@@ -3210,9 +3249,10 @@ fn lift_transitive_semantic_relations(graph: &mut TopoGraph) {
                             continue;
                         }
                         if matches!(
-                            edge.kind.as_str(),
-                            "SUBSCRIBES_TO" | "SUBSCRIBES" | "SUBSCRIBED_BY"
-                        ) {
+                            RelationshipKind::from_label(&edge.kind),
+                            Some(RelationshipKind::SubscribesTo | RelationshipKind::SubscribedBy)
+                        ) || edge.kind == "SUBSCRIBES"
+                        {
                             if existing_sub_pairs.insert((svc_id.clone(), tgt_node.id.clone())) {
                                 existing_sub_pairs.insert((tgt_node.id.clone(), svc_id.clone()));
                                 existing_pairs.insert((svc_id.clone(), tgt_node.id.clone()));
@@ -3317,19 +3357,19 @@ fn prune_orphan_or_test_only_databases(graph: &mut TopoGraph) {
         .nodes
         .iter()
         .filter(|n| {
-            n.kind != "TestSuite"
-                && !n
-                    .props
-                    .get("role")
-                    .is_some_and(|r| r.eq_ignore_ascii_case("Test") || r.eq_ignore_ascii_case("TestSuite"))
+            let nk = NodeKind::from_label(&n.kind);
+            let rk = n.props.get("role").and_then(|r| NodeKind::from_label(r));
+            let ek = n
+                .props
+                .get("entity_kind")
+                .and_then(|v| NodeKind::from_label(v));
+            !matches!(nk, Some(NodeKind::TestSuite | NodeKind::Test))
+                && !matches!(rk, Some(NodeKind::TestSuite | NodeKind::Test))
+                && !matches!(ek, Some(NodeKind::TestSuite | NodeKind::Test))
                 && !n
                     .props
                     .get("is_test")
                     .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                && !n
-                    .props
-                    .get("entity_kind")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("Test"))
         })
         .map(|n| n.id.to_ascii_lowercase())
         .collect();
@@ -3345,9 +3385,14 @@ fn prune_orphan_or_test_only_databases(graph: &mut TopoGraph) {
         used_ext_ids.insert(s_low.clone());
         used_ext_ids.insert(t_low.clone());
         if matches!(
-            e.kind.as_str(),
-            "USES_DB" | "READS_FROM" | "WRITES_TO" | "ACCESSES_TABLE"
-        ) || e.category == "database"
+            RelationshipKind::from_label(&e.kind),
+            Some(
+                RelationshipKind::UsesDb
+                    | RelationshipKind::ReadsFrom
+                    | RelationshipKind::WritesTo
+            )
+        ) || e.kind == "ACCESSES_TABLE"
+            || e.category == "database"
         {
             used_db_ids.insert(s_low);
             used_db_ids.insert(t_low);
@@ -3377,16 +3422,18 @@ fn prune_orphan_or_test_only_databases(graph: &mut TopoGraph) {
 
 pub fn is_project_node_kind(kind: &str) -> bool {
     matches!(
-        kind,
-        "Project"
-            | "Service"
-            | "App"
-            | "Ingress"
-            | "Library"
-            | "SharedLibrary"
-            | "Worker"
-            | "CliTool"
-            | "TestSuite"
+        NodeKind::from_label(kind),
+        Some(
+            NodeKind::Project
+                | NodeKind::Service
+                | NodeKind::App
+                | NodeKind::Ingress
+                | NodeKind::Library
+                | NodeKind::SharedLibrary
+                | NodeKind::Worker
+                | NodeKind::CliTool
+                | NodeKind::TestSuite
+        )
     )
 }
 
@@ -3397,10 +3444,11 @@ pub fn is_architectural_subsystem(node: &TopoNode) -> bool {
 }
 
 pub fn is_library_project(node: &TopoNode) -> bool {
-    if node.kind == "TestSuite" || is_architectural_subsystem(node) {
+    let nk = NodeKind::from_label(&node.kind);
+    if nk == Some(NodeKind::TestSuite) || is_architectural_subsystem(node) {
         return false;
     }
-    if matches!(node.kind.as_str(), "Library" | "SharedLibrary") {
+    if matches!(nk, Some(NodeKind::Library | NodeKind::SharedLibrary)) {
         return true;
     }
     if !is_project_node_kind(&node.kind) {
@@ -3422,14 +3470,13 @@ pub fn is_library_project(node: &TopoNode) -> bool {
         return true;
     }
     if let Some(role) = node.props.get("role").map(String::as_str) {
-        if matches!(role, "Test" | "TestSuite") {
-            return false;
-        }
-        if role == "SharedLibrary" {
-            return true;
-        }
-        if matches!(role, "Service" | "FrontendApp" | "Worker" | "CliTool") {
-            return false;
+        match NodeKind::from_label(role) {
+            Some(NodeKind::Test | NodeKind::TestSuite) => return false,
+            Some(NodeKind::Library | NodeKind::SharedLibrary) => return true,
+            Some(NodeKind::Service | NodeKind::App | NodeKind::Worker | NodeKind::CliTool) => {
+                return false;
+            }
+            _ => {}
         }
     }
     false
@@ -3442,20 +3489,42 @@ pub fn is_internal_topic_node(node: &TopoNode) -> bool {
     let broker = node
         .props
         .get("broker_type")
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+        .map(String::as_str)
+        .unwrap_or("");
     let id_low = node.id.to_ascii_lowercase();
-    matches!(broker.as_str(), "mediatr" | "in-memory")
+    matches!(
+        BrokerKind::from_label(broker),
+        Some(BrokerKind::MediatR | BrokerKind::EventEmitter | BrokerKind::SocketIo)
+    )
         || node
             .props
             .get("is_internal")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+            .is_some_and(|v| v == "true" || v == "True")
         || node
             .props
             .get("scope")
-            .is_some_and(|v| v.eq_ignore_ascii_case("internal"))
+            .is_some_and(|v| v == "internal" || v == "Internal")
         || id_low.contains(":mediatr:")
         || id_low.contains(":in-memory:")
+}
+
+fn parse_edge_cat_label(s: &str) -> Option<&'static str> {
+    if let Some(nk) = NodeKind::from_label(s) {
+        return match nk {
+            NodeKind::Library | NodeKind::SharedLibrary | NodeKind::Package => Some("library"),
+            NodeKind::Database => Some("database"),
+            NodeKind::Topic | NodeKind::Message => Some("messaging"),
+            NodeKind::ExternalService => Some("external"),
+            _ => None,
+        };
+    }
+    if s.trim().eq_ignore_ascii_case("messaging") {
+        return Some("messaging");
+    }
+    match s.trim().to_ascii_lowercase().as_str() {
+        "service_call" | "servicecall" | "http" | "rpc" | "grpc" => Some("service_call"),
+        _ => None,
+    }
 }
 
 fn normalize_edge_category(
@@ -3467,64 +3536,69 @@ fn normalize_edge_category(
     is_target_lib: bool,
 ) -> (&'static str, &'static str, &'static str) {
     let kind_up = raw_kind.to_ascii_uppercase();
-    if target_kind == "CloudService"
-        && matches!(kind_up.as_str(), "USES_CLOUD" | "READS_FROM" | "WRITES_TO")
+    let rk = RelationshipKind::from_label(&kind_up);
+    let src_nk = NodeKind::from_label(source_kind);
+    let tgt_nk = NodeKind::from_label(target_kind);
+
+    if tgt_nk == Some(NodeKind::CloudService)
+        && matches!(
+            rk,
+            Some(
+                RelationshipKind::UsesCloud
+                    | RelationshipKind::ReadsFrom
+                    | RelationshipKind::WritesTo
+            )
+        )
     {
-        let nk = match kind_up.as_str() {
-            "READS_FROM" => "READS_FROM",
-            "WRITES_TO" => "WRITES_TO",
+        let nk = match rk {
+            Some(RelationshipKind::ReadsFrom) => "READS_FROM",
+            Some(RelationshipKind::WritesTo) => "WRITES_TO",
             _ => "USES_CLOUD",
         };
         return ("service_call", "external_resource", nk);
     }
-    if kind_up == "TESTS" {
+    if rk == Some(RelationshipKind::Tests) {
         return ("unidentified_dependency", "tests", "TESTS");
     }
 
-    let parse_cat = |s: &str| -> Option<&'static str> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "library" | "package" => Some("library"),
-            "service_call" | "servicecall" | "http" | "rpc" | "grpc" => Some("service_call"),
-            "database" | "db" => Some("database"),
-            "messaging" | "message" | "topic" | "queue" => Some("messaging"),
-            "external" => Some("external"),
-            _ => None,
-        }
-    };
-
     let cat: &'static str = if is_target_lib
-        || matches!(target_kind, "Package" | "Library")
-        || existing_dep.is_some_and(|d| {
-            d.eq_ignore_ascii_case("library") || d.eq_ignore_ascii_case("package")
-        })
-        || existing_cat.is_some_and(|c| c.eq_ignore_ascii_case("library"))
+        || matches!(tgt_nk, Some(NodeKind::Package | NodeKind::Library | NodeKind::SharedLibrary))
+        || existing_dep.and_then(parse_edge_cat_label) == Some("library")
+        || existing_cat.and_then(parse_edge_cat_label) == Some("library")
     {
         "library"
-    } else if let Some(c) = existing_cat.and_then(parse_cat) {
+    } else if let Some(c) = existing_cat.and_then(parse_edge_cat_label) {
         c
-    } else if let Some(d) = existing_dep.and_then(parse_cat) {
+    } else if let Some(d) = existing_dep.and_then(parse_edge_cat_label) {
         d
-    } else if kind_up == "USES_DB" || target_kind == "Database" || source_kind == "Database" {
+    } else if rk == Some(RelationshipKind::UsesDb)
+        || tgt_nk == Some(NodeKind::Database)
+        || src_nk == Some(NodeKind::Database)
+    {
         "database"
-    } else if target_kind == "Topic" || source_kind == "Topic" {
+    } else if tgt_nk == Some(NodeKind::Topic) || src_nk == Some(NodeKind::Topic) {
         "messaging"
     } else if matches!(
-        kind_up.as_str(),
-        "TRIGGERS"
-            | "PUBLISHES_TO"
-            | "SUBSCRIBES_TO"
-            | "PUBLISHES"
-            | "SUBSCRIBED_BY"
-            | "PUBLISHED_BY"
-    ) {
-        if source_kind == "Project" && target_kind == "Project" {
+        rk,
+        Some(
+            RelationshipKind::Triggers
+                | RelationshipKind::PublishesTo
+                | RelationshipKind::SubscribesTo
+                | RelationshipKind::SubscribedBy
+                | RelationshipKind::PublishedBy
+        )
+    ) || kind_up == "PUBLISHES"
+    {
+        if src_nk == Some(NodeKind::Project) && tgt_nk == Some(NodeKind::Project) {
             "unidentified_dependency"
         } else {
             "messaging"
         }
-    } else if matches!(kind_up.as_str(), "SERVICE_CALL" | "CALLS_ENDPOINT")
-        || target_kind == "ExternalService"
-        || source_kind == "ExternalService"
+    } else if matches!(
+        rk,
+        Some(RelationshipKind::ServiceCall | RelationshipKind::CallsEndpoint)
+    ) || tgt_nk == Some(NodeKind::ExternalService)
+        || src_nk == Some(NodeKind::ExternalService)
     {
         "service_call"
     } else {
@@ -3533,34 +3607,38 @@ fn normalize_edge_category(
 
     let norm_kind: &'static str = if cat == "database" {
         "USES_DB"
-    } else if kind_up == "TRIGGERS" && target_kind != "Topic" && source_kind != "Topic" {
+    } else if rk == Some(RelationshipKind::Triggers)
+        && tgt_nk != Some(NodeKind::Topic)
+        && src_nk != Some(NodeKind::Topic)
+    {
         "TRIGGERS"
     } else if cat == "messaging" {
-        if source_kind == "Topic" {
-            if kind_up == "PUBLISHED_BY" {
+        if src_nk == Some(NodeKind::Topic) {
+            if rk == Some(RelationshipKind::PublishedBy) {
                 "PUBLISHED_BY"
             } else {
                 "SUBSCRIBED_BY"
             }
         } else if matches!(
-            kind_up.as_str(),
-            "PUBLISHES" | "PUBLISHES_TO" | "PUBLISHED_BY"
-        ) {
+            rk,
+            Some(RelationshipKind::PublishesTo | RelationshipKind::PublishedBy)
+        ) || kind_up == "PUBLISHES"
+        {
             "PUBLISHES_TO"
         } else {
             "SUBSCRIBES_TO"
         }
-    } else if kind_up == "DEPENDS_ON" {
+    } else if rk == Some(RelationshipKind::DependsOn) {
         "DEPENDS_ON"
-    } else if kind_up == "CONFIGURES" {
+    } else if rk == Some(RelationshipKind::Configures) {
         "CONFIGURES"
     } else if cat == "service_call" {
-        if kind_up == "CALLS_ENDPOINT" {
+        if rk == Some(RelationshipKind::CallsEndpoint) {
             "CALLS_ENDPOINT"
         } else {
             "SERVICE_CALL"
         }
-    } else if cat == "library" && kind_up == "LIBRARY" {
+    } else if cat == "library" && rk == Some(RelationshipKind::Library) {
         "LIBRARY"
     } else {
         "DEPENDS_ON"
@@ -3584,8 +3662,7 @@ fn canonicalize_database(
     };
 
     let eff_raw_engine = if !raw_engine.trim().is_empty()
-        && !raw_engine.eq_ignore_ascii_case("Database")
-        && !raw_engine.eq_ignore_ascii_case("default")
+        && !is_generic_db_or_default(raw_engine)
         && !raw_engine.eq_ignore_ascii_case("relational")
     {
         Some(raw_engine.trim())
@@ -3601,8 +3678,7 @@ fn canonicalize_database(
 
     if let Some((left, right)) = trimmed.split_once('.') {
         let mut tech_prefix = left.trim();
-        if (tech_prefix.eq_ignore_ascii_case("Database")
-            || tech_prefix.eq_ignore_ascii_case("default"))
+        if is_generic_db_or_default(tech_prefix)
             && let Some(eng) = eff_raw_engine
         {
             tech_prefix = eng;
@@ -3621,7 +3697,7 @@ fn canonicalize_database(
         && is_valid_schema_id(raw_schema.trim())
     {
         let mut eff_tech = eff_raw_engine.unwrap_or(trimmed);
-        if (eff_tech.eq_ignore_ascii_case("Database") || eff_tech.eq_ignore_ascii_case("default"))
+        if is_generic_db_or_default(eff_tech)
             && let Some(fb) = fallback_engine
         {
             eff_tech = fb;
@@ -3635,7 +3711,7 @@ fn canonicalize_database(
         );
     }
 
-    if (trimmed.eq_ignore_ascii_case("Database") || trimmed.eq_ignore_ascii_case("default"))
+    if is_generic_db_or_default(trimmed)
         && let Some(eng) = eff_raw_engine
     {
         let (tech_name, tech_type, tech_key) = canonicalize_tech_only(eng, &db_type);
@@ -3649,11 +3725,9 @@ fn canonicalize_database(
     }
 
     if let Some(exp_eng) = eff_raw_engine
-        && !exp_eng.eq_ignore_ascii_case("Database")
-        && !exp_eng.eq_ignore_ascii_case("default")
+        && !is_generic_db_or_default(exp_eng)
         && !exp_eng.eq_ignore_ascii_case("relational")
-        && !trimmed.eq_ignore_ascii_case("Database")
-        && !trimmed.eq_ignore_ascii_case("default")
+        && !is_generic_db_or_default(trimmed)
         && is_valid_schema_id(trimmed)
     {
         let (tech_name, tech_type, tech_key) = canonicalize_tech_only(exp_eng, &db_type);
@@ -3674,21 +3748,16 @@ fn canonicalize_database(
 }
 
 fn clean_db_schema_part(raw: &str, tech_name: &str, tech_type: &str) -> (String, String) {
-    // Note: in C# `NormalizeServiceName` lowercases ONLY when called,Wait — look closely at `MySQL.defaults`, `PostgreSQL.ATSAnalyticsDepartment`, `ClickHouse.AGG` in `05_view_c1_incl_libs.json` / screenshot!
-    // Wait: in `PostIndexAnalyzer.DatabaseConsolidation.cs:174`, `WorkspaceConventions.NormalizeServiceName(schemaPart)` returns lowercase!
-    // Let's check why `MySQL.defaults` was lowercase and whether any DB in `05_view_c1_incl_libs.json` has uppercase schema!
     let mut s = strip_database_suffix(&normalize_service_name(raw.trim()));
     while s.contains("--") {
         s = s.replace("--", "-");
     }
     s = s.trim_matches(['_', '-']).to_owned();
-    if s.eq_ignore_ascii_case("dbo") && tech_name.eq_ignore_ascii_case("PostgreSQL") {
-        s = "public".into();
-    }
-    if (s.eq_ignore_ascii_case("dbo") || s.eq_ignore_ascii_case("default"))
-        && tech_name.eq_ignore_ascii_case("SQLite")
-    {
-        s = "main".into();
+    if let Some(eng) = DatabaseEngineKind::from_label(tech_name) {
+        let norm = ce_ontology::schema::normalize_default_schema_alias(&s, eng);
+        if norm != s {
+            s = norm.to_owned();
+        }
     }
     let mut clean = sanitize_schema_key(&s);
     if clean.is_empty() {
@@ -3706,30 +3775,11 @@ fn strip_database_suffix(s: &str) -> String {
         }
     }
     let low = s.to_ascii_lowercase();
-    let is_engine_with_db_suffix = matches!(
-        low.as_str(),
-        "mongodb"
-            | "cosmosdb"
-            | "oracledb"
-            | "dynamodb"
-            | "couchdb"
-            | "duckdb"
-            | "rocksdb"
-            | "leveldb"
-            | "influxdb"
-            | "cockroachdb"
-            | "timescaledb"
-            | "ravendb"
-            | "rethinkdb"
-            | "yugabytedb"
-            | "surrealdb"
-            | "questdb"
-            | "tidb"
-            | "edgedb"
-            | "mariadb"
-            | "keydb"
-            | "fdb"
-    );
+    let is_engine_with_db_suffix = DatabaseEngineKind::from_label(&low).is_some()
+        || matches!(
+            low.as_str(),
+            "oracledb" | "influxdb" | "cockroachdb" | "timescaledb" | "fdb"
+        );
     if !is_engine_with_db_suffix {
         if s.len() > 8 && low.ends_with("database") {
             return s[..s.len() - 8].to_owned();
@@ -3741,6 +3791,29 @@ fn strip_database_suffix(s: &str) -> String {
     s.to_owned()
 }
 
+fn is_generic_db_or_orm(low: &str) -> bool {
+    let stripped = low
+        .strip_prefix("microsoft.")
+        .unwrap_or(low)
+        .strip_suffix(" orm")
+        .unwrap_or(low);
+    ce_semantics::typed_bridge::is_generic_orm_database_name(stripped)
+        || matches!(
+            low,
+            "database" | "db" | "defaultconnection" | "entity framework core" | "ef core"
+        )
+}
+
+fn non_catalog_engine_meta(low: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match low {
+        "h2" => Some(("H2", "relational", "h2")),
+        "oracle" | "oracledb" => Some(("Oracle", "relational", "oracle")),
+        "cassandra" => Some(("Cassandra", "nosql", "cassandra")),
+        "neo4j" => Some(("Neo4j", "graph", "neo4j")),
+        _ => None,
+    }
+}
+
 fn canonicalize_tech_only(raw_name: &str, raw_db_type: &str) -> (String, String, String) {
     let trimmed = raw_name.trim();
     let low = trimmed.to_ascii_lowercase();
@@ -3749,127 +3822,57 @@ fn canonicalize_tech_only(raw_name: &str, raw_db_type: &str) -> (String, String,
     } else {
         raw_db_type.trim()
     };
-    match low.as_str() {
-        "database"
-        | "db"
-        | "typeorm"
-        | "microsoft.entityframeworkcore"
-        | "entity framework core"
-        | "ef core"
-        | "efcore"
-        | "ef-core"
-        | "dapper"
-        | "sequelize"
-        | "prisma"
-        | "drizzle"
-        | "drizzle orm"
-        | "defaultconnection" => ("Database".into(), "relational".into(), "database".into()),
-        "postgres" | "postgresql" | "npgsql" | "pg" => {
-            ("PostgreSQL".into(), "relational".into(), "postgresql".into())
-        }
-        "redis" | "ioredis" => ("Redis".into(), "cache".into(), "redis".into()),
-        "mysql" | "mysql2" => ("MySQL".into(), "relational".into(), "mysql".into()),
-        "mariadb" => ("MariaDB".into(), "relational".into(), "mariadb".into()),
-        "sqlite" | "sqlite3" => ("SQLite".into(), "relational".into(), "sqlite".into()),
-        "h2" => ("H2".into(), "relational".into(), "h2".into()),
-        "mongodb" | "mongo" => ("MongoDB".into(), "document".into(), "mongodb".into()),
-        "clickhouse" => ("ClickHouse".into(), "analytics".into(), "clickhouse".into()),
-        "bigquery" => ("BigQuery".into(), "analytics".into(), "bigquery".into()),
-        "snowflake" => ("Snowflake".into(), "analytics".into(), "snowflake".into()),
-        "mssql" | "sqlserver" | "sql server" | "tedious" => {
-            ("SQL Server".into(), "relational".into(), "sqlserver".into())
-        }
-        "oracle" | "oracledb" => ("Oracle".into(), "relational".into(), "oracle".into()),
-        "cassandra" => ("Cassandra".into(), "nosql".into(), "cassandra".into()),
-        "elasticsearch" => ("Elasticsearch".into(), "search".into(), "elasticsearch".into()),
-        "neo4j" => ("Neo4j".into(), "graph".into(), "neo4j".into()),
-        _ if low.starts_with("redis_") => ("Redis".into(), "cache".into(), "redis".into()),
-        _ => {
-            let mut ck = sanitize_schema_key(&low);
-            if ck.is_empty() {
-                ck = "db".into();
-            }
-            (trimmed.to_owned(), db_type.to_ascii_lowercase(), ck)
-        }
+    if low.starts_with("redis_") {
+        return ("Redis".into(), "cache".into(), "redis".into());
     }
+    if is_generic_db_or_orm(&low) {
+        return ("Database".into(), "relational".into(), "database".into());
+    }
+    if let Some(eng) = DatabaseEngineKind::from_label(&low) {
+        let name = eng.as_str().to_owned();
+        let key: String = name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        return (name, eng.category().as_str().to_owned(), key);
+    }
+    if let Some((name, dt, key)) = non_catalog_engine_meta(&low) {
+        return (name.into(), dt.into(), key.into());
+    }
+    let mut ck = sanitize_schema_key(&low);
+    if ck.is_empty() {
+        ck = "db".into();
+    }
+    (trimmed.to_owned(), db_type.to_ascii_lowercase(), ck)
 }
 
 fn default_schema_for_engine(engine: &str, db_type: &str) -> &'static str {
     let low = engine.to_ascii_lowercase();
-    if low.contains("postgres") {
-        "public"
-    } else if low.contains("sqlserver") || low.contains("sql server") || low.contains("mssql") {
-        "dbo"
-    } else if low.contains("sqlite") {
-        "main"
-    } else if low.contains("redis") || db_type.eq_ignore_ascii_case("cache") {
-        "cache"
-    } else if low.contains("mongo") || low.contains("bigquery") {
-        "default"
-    } else {
-        "public"
+    if low.starts_with("redis_") {
+        return "cache";
     }
+    if let Some(eng) = DatabaseEngineKind::from_label(&low) {
+        return ce_ontology::schema::default_schema_for_engine(eng);
+    }
+    if let Some(cat) = DatabaseCategoryKind::from_label(db_type) {
+        return ce_ontology::schema::default_schema_for_category(cat);
+    }
+    "public"
 }
 
 fn is_relational_engine(engine: &str) -> bool {
-    let low = engine.to_ascii_lowercase();
-    [
-        "postgres",
-        "mysql",
-        "mariadb",
-        "sqlserver",
-        "sql server",
-        "mssql",
-        "sqlite",
-        "oracle",
-        "clickhouse",
-        "h2",
-        "bigquery",
-        "snowflake",
-    ]
-    .iter()
-    .any(|k| low.contains(k))
+    DatabaseEngineKind::from_label(engine)
+        .is_some_and(ce_ontology::schema::is_relational_engine)
+        || engine.eq_ignore_ascii_case("h2")
+        || engine.eq_ignore_ascii_case("oracle")
 }
 
 fn is_known_db_engine_word(low: &str) -> bool {
     low.starts_with("redis_")
-        || matches!(
-            low,
-            "postgres"
-                | "postgresql"
-                | "npgsql"
-                | "pg"
-                | "mysql"
-                | "mysql2"
-                | "mariadb"
-                | "sqlite"
-                | "sqlite3"
-                | "h2"
-                | "redis"
-                | "ioredis"
-                | "mongodb"
-                | "mongo"
-                | "clickhouse"
-                | "bigquery"
-                | "snowflake"
-                | "mssql"
-                | "sqlserver"
-                | "oracle"
-                | "oracledb"
-                | "cosmosdb"
-                | "dynamodb"
-                | "cassandra"
-                | "elasticsearch"
-                | "neo4j"
-                | "database"
-                | "defaultconnection"
-                | "typeorm"
-                | "sequelize"
-                | "prisma"
-                | "drizzle"
-                | "dapper"
-                | "efcore"
-        )
+        || DatabaseEngineKind::from_label(low).is_some()
+        || is_generic_db_or_orm(low)
+        || non_catalog_engine_meta(low).is_some()
 }
 
 fn is_valid_schema_id(s: &str) -> bool {
@@ -3898,71 +3901,26 @@ fn is_valid_schema_id(s: &str) -> bool {
     {
         return false;
     }
-    if matches!(
-        low.as_str(),
-        "table"
-            | "select"
-            | "from"
-            | "where"
-            | "insert"
-            | "update"
-            | "delete"
-            | "create"
-            | "drop"
-            | "alter"
-            | "index"
-            | "view"
-            | "database"
-            | "column"
-            | "primary"
-            | "key"
-            | "null"
-            | "true"
-            | "false"
-            | "constraint"
-            | "references"
-            | "trigger"
-            | "procedure"
-            | "function"
-            | "default"
-            | "self"
-            | "url"
-            | "uri"
-            | "src"
-            | "string"
-            | "driver-class-name"
-            | "templateconnectionurl"
-            | "template-connection-url"
-            | "undefined"
-            | "unknown"
-            | "none"
-            | "nil"
-            | "nan"
-            | "localhost"
-            | "host"
-            | "port"
-            | "user"
-            | "username"
-            | "password"
-            | "pass"
-            | "token"
-            | "secret"
-            | "endpoint"
-            | "connection"
-            | "connectionstring"
-            | "connection_string"
-            | "connection-string"
-            | "dsn"
-            | "path"
-            | "file"
-            | "dir"
-            | "folder"
-            | "test"
-            | "tests"
-    ) {
+    if ce_semantics::sql::starts_with_sql_lead(&low)
+        || !ce_semantics::typed_bridge::is_non_primitive_type(&low)
+        || NodeKind::from_label(&low).is_some()
+        || ce_semantics::typed_bridge::is_placeholder_project_name(&low)
+        || ce_semantics::sql::is_db_config_noise_suffix(&low)
+        || is_schema_noise_word(&low)
+    {
         return false;
     }
     true
+}
+
+fn is_schema_noise_word(low: &str) -> bool {
+    matches!(
+        low,
+        "connection" | "connectionstring" | "connection_string" | "connection-string" | "dsn"
+    ) || matches!(
+        ce_semantics::typed_bridge::classify_field_sensitivity(low),
+        ce_ontology::DataSensitivity::Secret
+    )
 }
 
 fn is_likely_database_name(raw_name: &str) -> bool {
@@ -3983,18 +3941,7 @@ fn is_likely_database_name(raw_name: &str) -> bool {
         return false;
     }
     let low = trimmed.to_ascii_lowercase();
-    if is_known_db_engine_word(&low)
-        || matches!(
-            low.as_str(),
-            "db"
-                | "sql server"
-                | "entity framework core"
-                | "ef core"
-                | "ef-core"
-                | "drizzle orm"
-                | "microsoft.entityframeworkcore"
-        )
-    {
+    if is_known_db_engine_word(&low) {
         return true;
     }
     is_valid_schema_id(trimmed)
@@ -4085,11 +4032,11 @@ pub fn extract_domain_key(
 ) -> (String, String, bool) {
     let name = node.name.as_str();
     let lower_name = name.to_ascii_lowercase();
-    let is_aspire = is_aspire_orchestrator(name);
+    let is_aspire = is_aspire_orchestrator(node);
     let role = node.props.get("role").map(String::as_str).unwrap_or("");
-    let is_app_node = node.kind == "App"
-        || role.eq_ignore_ascii_case("FrontendApp")
-        || role.eq_ignore_ascii_case("App");
+    let nk = NodeKind::from_label(&node.kind);
+    let rk = NodeKind::from_label(role);
+    let is_app_node = nk == Some(NodeKind::App) || rk == Some(NodeKind::App);
 
     let configured = try_get_explicit_domain(name, node.file_path.as_deref(), explicit_domains);
     if is_app_node && !name.trim().is_empty() && configured.is_none() {
@@ -4100,7 +4047,7 @@ pub fn extract_domain_key(
         let clean = to_pascal_case(&cfg_dom);
         let is_ing = !is_aspire
             && (is_app_node
-                || node.kind == "Ingress"
+                || nk == Some(NodeKind::Ingress)
                 || node
                     .props
                     .get("layer")
@@ -4117,9 +4064,8 @@ pub fn extract_domain_key(
     }
 
     let is_ingress = !is_aspire
-        && (matches!(node.kind.as_str(), "App" | "Ingress")
-            || role.eq_ignore_ascii_case("FrontendApp")
-            || role.eq_ignore_ascii_case("App")
+        && (is_app_node
+            || nk == Some(NodeKind::Ingress)
             || node
                 .props
                 .get("layer")
@@ -4169,26 +4115,35 @@ pub fn normalize_service_name(raw: &str) -> String {
     }
 }
 
+fn is_technical_layer_suffix(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    let sing = low.trim_end_matches('s');
+    NodeKind::from_label(sing).is_some()
+        || ce_semantics::typed_bridge::is_generic_service_stem(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || matches!(
+            low.as_str(),
+            "logic" | "infrastructure" | "repository" | "repositories" | "models"
+        )
+        || low == "dto"
+}
+
 pub fn clean_project_name_to_domain(project_name: &str) -> String {
     let p_name = project_name.trim();
     if p_name.is_empty() {
         return String::new();
     }
     let mut parts: Vec<&str> = p_name.split('.').filter(|s| !s.is_empty()).collect();
-    while parts.len() > 1
-        && TECHNICAL_LAYER_SUFFIXES
-            .iter()
-            .any(|s| parts.last().is_some_and(|last| last.eq_ignore_ascii_case(s)))
-    {
+    while parts.len() > 1 && parts.last().is_some_and(|last| is_technical_layer_suffix(last)) {
         parts.pop();
     }
-    let services_idx = parts.iter().rposition(|p| {
-        p.eq_ignore_ascii_case("services") || p.eq_ignore_ascii_case("service")
-    });
+    let services_idx = parts
+        .iter()
+        .rposition(|p| matches!(p.to_ascii_lowercase().as_str(), "services" | "service"));
     let segment = if parts.len() >= 2
         && parts
             .last()
-            .is_some_and(|l| l.eq_ignore_ascii_case("bff") || l.eq_ignore_ascii_case("bffs"))
+            .is_some_and(|l| matches!(l.to_ascii_lowercase().as_str(), "bff" | "bffs"))
     {
         format!("{}-{}", parts[parts.len() - 2], parts[parts.len() - 1])
     } else if let Some(si) = services_idx
@@ -4270,16 +4225,28 @@ pub fn format_domain_display_name(canonical: &str) -> String {
     spaced.replace(" And ", " & ")
 }
 
-fn is_aspire_orchestrator(name: &str) -> bool {
-    let mut clean = name.trim();
-    if clean.len() > 7 && clean[clean.len() - 7..].eq_ignore_ascii_case(".csproj") {
-        clean = &clean[..clean.len() - 7];
+fn is_aspire_orchestrator(node: &TopoNode) -> bool {
+    if matches!(
+        node.props
+            .get("framework")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("aspire")
+    ) || matches!(
+        node.props
+            .get("role")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("buildorchestrator")
+    ) {
+        return true;
     }
-    let low = clean.to_ascii_lowercase();
-    low == "apphost"
-        || low.ends_with(".apphost")
-        || low.contains(".apphost.")
-        || low.contains("aspire.apphost")
+    let clean = node
+        .name
+        .trim()
+        .trim_end_matches(".csproj")
+        .to_ascii_lowercase();
+    clean == "apphost" || clean.ends_with(".apphost")
 }
 
 fn is_test_or_docs_project_or_domain(
@@ -4287,7 +4254,10 @@ fn is_test_or_docs_project_or_domain(
     _domain_key: &str,
     _domain_disp: &str,
 ) -> bool {
-    if node.kind.eq_ignore_ascii_case("TestSuite") {
+    if matches!(
+        NodeKind::from_label(&node.kind),
+        Some(NodeKind::TestSuite | NodeKind::Test | NodeKind::Document)
+    ) {
         return true;
     }
     if node
@@ -4297,10 +4267,21 @@ fn is_test_or_docs_project_or_domain(
     {
         return true;
     }
+    if node.props.get("artifact_role").is_some_and(|r| {
+        matches!(
+            serde_json::from_value::<ce_ontology::ArtifactRole>(Value::String(
+                r.to_ascii_lowercase()
+            )),
+            Ok(ce_ontology::ArtifactRole::Test | ce_ontology::ArtifactRole::Documentation)
+        )
+    }) {
+        return true;
+    }
     node.props.get("role").is_some_and(|r| {
-        r.eq_ignore_ascii_case("TestSuite")
-            || r.eq_ignore_ascii_case("ScriptProject")
-            || r.eq_ignore_ascii_case("Docs")
+        matches!(
+            NodeKind::from_label(r),
+            Some(NodeKind::Test | NodeKind::TestSuite | NodeKind::Document)
+        ) || matches!(r.to_ascii_lowercase().as_str(), "scriptproject" | "docs")
     })
 }
 
@@ -4344,190 +4325,6 @@ fn extract_domain_from_ext_id(ext_id: &str) -> String {
     ext_id.to_owned()
 }
 
-fn is_unresolved_template_topic(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if trimmed.contains('{') || trimmed.contains('}') || trimmed.contains("${") {
-        return true;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    low.starts_with("this.")
-        || low.starts_with("options.")
-        || low.starts_with("config.")
-        || low.starts_with("process.env.")
-        || low.starts_with("env.")
-}
-
-fn is_garbage_external_service(domain: &str) -> bool {
-    let lower = domain
-        .trim()
-        .trim_matches(['\'', '"', '`'])
-        .trim()
-        .to_ascii_lowercase();
-    if lower.is_empty() || lower.contains(' ') || lower.contains('\t') || lower.len() == 1 {
-        return true;
-    }
-    if matches!(
-        lower.as_str(),
-        "*"
-            | "unknown-service"
-            | "httprequest"
-            | "pageurl"
-            | "string"
-            | "undefined"
-            | "null"
-            | "void"
-            | "any"
-            | "never"
-            | "object"
-            | "boolean"
-            | "number"
-            | "self"
-            | "this"
-            | "cls"
-            | "args"
-            | "kwargs"
-            | "token"
-            | "tokens"
-            | "v1"
-            | "v2"
-            | "v3"
-            | "v4"
-            | "scope"
-            | "scopes"
-            | "home"
-            | "icon"
-            | "wrong"
-            | "conda"
-            | "test"
-            | "invalid"
-            | "0.0.0.0"
-            | "::1"
-            | "[::1]"
-            | "test.com"
-            | "via.placeholder.com"
-            | "picsum.photos"
-            | "accept"
-            | "authorization"
-            | "content-type"
-            | "content-length"
-            | "user-agent"
-            | "referer"
-            | "origin"
-            | "cookie"
-            | "set-cookie"
-            | "cache-control"
-            | "service"
-            | "services"
-            | "host"
-            | "hostname"
-            | "url"
-            | "uri"
-            | "base"
-            | "base_url"
-            | "http-call"
-            | "not-supported"
-            | "urlquery"
-            | "swagger"
-            | "api"
-            | "app"
-            | "prod"
-            | "dev"
-            | "stage"
-            | "127.0.0.1:*"
-            | "localhost:*"
-    ) {
-        return true;
-    }
-    if lower.ends_with(":*")
-        || lower.ends_with("/*")
-        || lower.starts_with('.')
-        || lower.ends_with('.')
-        || lower.starts_with('/')
-        || lower.ends_with('/')
-        || lower.contains('/')
-        || lower.contains('?')
-        || lower.contains('{')
-        || lower.contains('}')
-        || lower.starts_with("sec-")
-        || lower.starts_with("x-")
-        || lower.contains('!')
-        || lower.contains("${")
-        || lower.contains("}}")
-        || lower.contains("global_env")
-        || lower.contains("process.env")
-        || lower.contains("._")
-        || lower.starts_with("self.")
-        || lower.starts_with("this.")
-        || lower.starts_with("cls.")
-        || lower.starts_with("args.")
-        || lower.starts_with("kwargs.")
-        || lower.starts_with("req.")
-        || lower.starts_with("res.")
-        || lower.starts_with("ctx.")
-        || lower.starts_with("cfg.")
-        || lower.starts_with("config.")
-        || lower.starts_with("env.")
-        || lower.starts_with("opts.")
-        || lower.starts_with("options.")
-        || lower.starts_with("params.")
-        || lower.starts_with("props.")
-        || lower.starts_with("state.")
-        || lower.starts_with("your-org.")
-        || lower.starts_with("your_org.")
-        || lower.starts_with("your-company.")
-        || lower.starts_with("your-domain.")
-        || lower.starts_with("my-org.")
-        || lower.starts_with("placeholder.")
-        || lower.chars().all(|c| c.is_ascii_digit())
-    {
-        return true;
-    }
-    if lower.contains('.') {
-        let segs: Vec<&str> = lower.split('.').collect();
-        if segs.iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-            && (segs.len() != 4 || lower.starts_with("0.0."))
-        {
-            return true;
-        }
-        if let Some(after_v) = lower.strip_prefix('v') {
-            let v_segs: Vec<&str> = after_v.split('.').collect();
-            if v_segs.len() >= 2
-                && v_segs
-                    .iter()
-                    .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-            {
-                return true;
-            }
-        }
-        if let Some(last_seg) = segs.last()
-            && (matches!(
-                *last_seg,
-                "url" | "uri" | "host" | "hostname" | "endpoint" | "base_url" | "baseurl"
-                    | "token_url" | "mcp_url" | "doc_url"
-            ) || (segs.len() >= 2 && segs[1..].iter().any(|s| s.contains('_'))))
-        {
-            return true;
-        }
-    }
-    !lower.contains('.')
-        && ((lower.len() > 4 && (lower.ends_with("url") || lower.ends_with("uri")))
-            || lower.ends_with("-url")
-            || lower.ends_with("_url")
-            || lower.ends_with("-uri")
-            || lower.ends_with("_uri")
-            || lower.ends_with("_host")
-            || lower.ends_with("-host")
-            || lower.ends_with("_base")
-            || lower.ends_with("-base")
-            || lower.ends_with("_endpoint")
-            || lower.ends_with("-endpoint")
-            || lower.ends_with("issuerprefix")
-            || lower.ends_with("tokenissuer"))
-}
-
 fn normalize_alphanumeric(s: &str) -> String {
     s.chars()
         .filter(char::is_ascii_alphanumeric)
@@ -4547,304 +4344,32 @@ fn normalize_rel_path(raw: &str) -> String {
     raw.replace('\\', "/").trim_matches('/').to_owned()
 }
 
-fn strip_ws_project_id(id: &str) -> Option<&str> {
-    let low = id.to_ascii_lowercase();
-    for p in ["workspace:project:", "workspace:p:", "ws:p:"] {
-        if low.starts_with(p) {
-            return Some(id[p.len()..].trim_end_matches(':'));
-        }
-    }
-    None
-}
-
-fn strip_ws_project_id_keep_trailing(id: &str) -> Option<&str> {
-    let low = id.to_ascii_lowercase();
-    for p in ["ws:p:", "workspace:p:", "workspace:project:"] {
-        if low.starts_with(p) {
-            return Some(&id[p.len()..]);
-        }
-    }
-    None
-}
-
-struct ParsedUrn<'a> {
-    domain: &'a str,
-    sub_domain: Option<&'a str>,
-    path: Option<&'a str>,
-    kind: Option<&'a str>,
-}
-
-fn try_parse_urn(raw: &str) -> Option<ParsedUrn<'_>> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if text.len() >= 7 && text[..7].eq_ignore_ascii_case("urn:ce:") {
-        let mut parts = text.split(':');
-        let _u = parts.next();
-        let _c = parts.next();
-        let Some(ws_or_dom) = parts.next() else {
-            return Some(ParsedUrn {
-                domain: "",
-                sub_domain: None,
-                path: None,
-                kind: None,
-            });
-        };
-        let Some(dom) = parts.next() else {
-            return Some(ParsedUrn {
-                domain: ws_or_dom,
-                sub_domain: None,
-                path: None,
-                kind: None,
-            });
-        };
-        let sub_domain = parts.next();
-        let kind = parts.next();
-        return Some(ParsedUrn {
-            domain: dom,
-            sub_domain,
-            path: None,
-            kind,
-        });
-    }
-
-    let Some(first_colon) = text.find(':') else {
-        return Some(ParsedUrn {
-            domain: text,
-            sub_domain: None,
-            path: None,
-            kind: None,
-        });
-    };
-    if first_colon == text.len() - 1 {
-        return Some(ParsedUrn {
-            domain: text,
-            sub_domain: None,
-            path: None,
-            kind: None,
-        });
-    }
-    let remainder = &text[first_colon + 1..];
-    let Some(second_colon) = remainder.find(':') else {
-        return Some(ParsedUrn {
-            domain: remainder,
-            sub_domain: None,
-            path: None,
-            kind: None,
-        });
-    };
-    if second_colon == 0 {
-        return Some(ParsedUrn {
-            domain: remainder,
-            sub_domain: None,
-            path: None,
-            kind: None,
-        });
-    }
-    let domain = &remainder[..second_colon];
-    let body = &remainder[second_colon + 1..];
-
-    match domain.to_ascii_lowercase().as_str() {
-        "symbol" | "sym" | "function" | "fn" | "method" | "m" | "type" => {
-            let Some(last_colon) = body.rfind(':') else {
-                return Some(ParsedUrn {
-                    domain,
-                    sub_domain: None,
-                    path: None,
-                    kind: None,
-                });
-            };
-            if last_colon == 0 {
-                return Some(ParsedUrn {
-                    domain,
-                    sub_domain: None,
-                    path: None,
-                    kind: None,
-                });
-            }
-            let last_seg = &body[last_colon + 1..];
-            let rem = if last_seg.parse::<i32>().is_ok() {
-                let before_line = &body[..last_colon];
-                let Some(sec_last) = before_line.rfind(':') else {
-                    return Some(ParsedUrn {
-                        domain,
-                        sub_domain: None,
-                        path: None,
-                        kind: None,
-                    });
-                };
-                if sec_last == 0 {
-                    return Some(ParsedUrn {
-                        domain,
-                        sub_domain: None,
-                        path: None,
-                        kind: None,
-                    });
-                }
-                &before_line[..sec_last]
-            } else {
-                &body[..last_colon]
-            };
-            let (fp, knd) = match rem.rfind(':') {
-                Some(kc) if kc > 0 => (&rem[..kc], Some(&rem[kc + 1..])),
-                _ => (rem, None),
-            };
-            Some(ParsedUrn {
-                domain,
-                sub_domain: None,
-                path: Some(fp),
-                kind: knd,
-            })
-        }
-        "project" | "proj" | "p" => Some(ParsedUrn {
-            domain,
-            sub_domain: None,
-            path: Some(body.trim_end_matches(':')),
-            kind: None,
-        }),
-        "file" | "f" | "folder" | "dir" => Some(ParsedUrn {
-            domain,
-            sub_domain: None,
-            path: Some(body),
-            kind: None,
-        }),
-        "res" => {
-            let mut sp = body.splitn(3, ':');
-            let sub_domain = sp.next();
-            let kind = sp.next();
-            Some(ParsedUrn {
-                domain,
-                sub_domain,
-                path: None,
-                kind,
-            })
-        }
-        "endpoint" | "ep" => {
-            let (p, k) = match body.rfind(':') {
-                Some(lc) if lc > 0 => (&body[..lc], Some(&body[lc + 1..])),
-                _ => (body, None),
-            };
-            Some(ParsedUrn {
-                domain,
-                sub_domain: None,
-                path: Some(p),
-                kind: k,
-            })
-        }
-        _ => Some(ParsedUrn {
-            domain,
-            sub_domain: None,
-            path: Some(body),
-            kind: None,
-        }),
-    }
-}
-
 fn is_external_or_package_urn(id: &str) -> bool {
-    if id.trim().is_empty() {
-        return false;
-    }
-    if let Some(urn) = try_parse_urn(id)
-        && !urn.domain.is_empty()
-    {
-        let dom = urn.domain.to_ascii_lowercase();
-        if matches!(
-            dom.as_str(),
-            "pkg"
-                | "package"
-                | "es"
-                | "externalservice"
-                | "cloud"
-                | "cloudservice"
-                | "service_target"
-        ) {
-            return true;
-        }
-        if dom == "res" {
-            if urn
-                .sub_domain
-                .is_some_and(|s| s.eq_ignore_ascii_case("service"))
-                && urn.kind.is_some_and(|k| k.eq_ignore_ascii_case("external"))
-            {
-                return true;
-            }
-            if urn
-                .sub_domain
-                .is_some_and(|s| s.eq_ignore_ascii_case("cloud"))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-    let low = id.to_ascii_lowercase();
-    low.contains(":pkg:")
-        || low.contains(":package:")
-        || low.contains(":es:")
-        || low.contains(":externalservice:")
-        || low.contains(":service_target:")
-        || low.contains(":cloud:")
-        || low.contains(":res:service:external:")
-        || low.contains(":res:cloud:")
-}
-
-fn try_slice_after_marker<'a>(
-    input: &'a str,
-    low: &str,
-    primary: &str,
-    fallback: &str,
-) -> Option<&'a str> {
-    if let Some(idx) = low.find(primary) {
-        return Some(&input[idx + primary.len()..]);
-    }
-    if let Some(idx) = low.find(fallback) {
-        return Some(&input[idx + fallback.len()..]);
-    }
-    None
+    Urn::is_external_or_package_id(id)
 }
 
 fn extract_comparable_path(source_id: &str) -> Option<(String, bool)> {
     let mut file_path = source_id;
     let mut is_known = false;
 
-    if let Some(urn) = try_parse_urn(source_id)
-        && let Some(upath) = urn.path
-        && !upath.is_empty()
-    {
-        let dom_low = urn.domain.to_ascii_lowercase();
-        is_known = matches!(
-            dom_low.as_str(),
-            "file"
-                | "f"
-                | "folder"
-                | "dir"
-                | "symbol"
-                | "sym"
-                | "type"
-                | "function"
-                | "fn"
-                | "method"
-                | "m"
-                | "endpoint"
-                | "ep"
-                | "entrypoint"
-                | "entry"
-                | "project"
-                | "p"
-        );
-        if !is_known {
-            return None;
+    if let Some(urn) = Urn::try_parse(source_id) {
+        if let Some(decl_path) = urn.declaring_file_path() {
+            return Some((decl_path.trim_start_matches('/').to_owned(), true));
         }
-        file_path = upath;
-    } else {
-        let low = source_id.to_ascii_lowercase();
-        if let Some(sliced) = try_slice_after_marker(source_id, &low, ":f:", ":file:")
-            .or_else(|| try_slice_after_marker(source_id, &low, ":sym:", ":symbol:"))
-            .or_else(|| try_slice_after_marker(source_id, &low, ":p:", ":project:"))
+        if let Some(upath) = urn.path
+            && !upath.is_empty()
         {
-            is_known = true;
-            file_path = sliced;
+            let dom_low = urn.domain.to_ascii_lowercase();
+            is_known = urn.is_project()
+                || matches!(
+                    NodeKind::from_label(&dom_low),
+                    Some(NodeKind::Folder | NodeKind::Endpoint | NodeKind::EntryPoint)
+                )
+                || matches!(dom_low.as_str(), "dir" | "ep" | "entry");
+            if !is_known {
+                return None;
+            }
+            file_path = upath;
         }
     }
 
@@ -4874,6 +4399,25 @@ fn set_tiers_layer_props(
     }
 }
 
+fn is_csharp_shared_lib_kw(seg: &str) -> bool {
+    let sing = seg.trim_end_matches('s');
+    matches!(
+        NodeKind::from_label(sing),
+        Some(
+            NodeKind::Library
+                | NodeKind::SharedLibrary
+                | NodeKind::ContractDeclaration
+                | NodeKind::Domain
+                | NodeKind::Package
+        )
+    ) || matches!(sing, "lib" | "shared" | "common" | "model" | "dto")
+}
+
+fn is_csharp_abstraction_kw(seg: &str) -> bool {
+    let sing = seg.trim_end_matches('s');
+    matches!(sing, "abstraction" | "sdk" | "foundation" | "interface")
+}
+
 fn is_csharp_internal_module_lib(node: &TopoNode) -> bool {
     let pt = node
         .props
@@ -4890,8 +4434,10 @@ fn is_csharp_internal_module_lib(node: &TopoNode) -> bool {
         .get("ecosystem")
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let is_dotnet = matches!(pt.as_str(), "csharp" | "dotnet" | "aspnet" | "razor")
-        || matches!(lang.as_str(), "csharp" | "c#" | "fsharp" | "f#" | "vbnet")
+    let is_dotnet = is_dotnet_lang_or_pt(&pt)
+        || lang.contains("sharp")
+        || lang == "c#"
+        || lang == "vbnet"
         || eco == "dotnet";
     if !is_dotnet {
         return false;
@@ -4899,7 +4445,8 @@ fn is_csharp_internal_module_lib(node: &TopoNode) -> bool {
     if node
         .props
         .get("role")
-        .is_some_and(|r| r.eq_ignore_ascii_case("SharedLibrary"))
+        .and_then(|r| NodeKind::from_label(r))
+        == Some(NodeKind::SharedLibrary)
         || node
             .props
             .get("is_packable")
@@ -4914,31 +4461,10 @@ fn is_csharp_internal_module_lib(node: &TopoNode) -> bool {
         .unwrap_or("")
         .replace('\\', "/")
         .to_ascii_lowercase();
-    let has_lib_marker = [
-        "lib",
-        "libs",
-        "library",
-        "contract",
-        "contracts",
-        "shared",
-        "common",
-        "model",
-        "models",
-        "dto",
-        "abstraction",
-        "abstractions",
-        "sdk",
-        "domain",
-        "foundation",
-        "interface",
-        "interfaces",
-        "packages",
-    ]
-    .iter()
-    .any(|kw| {
-        name_low.split(['.', '-', '_']).any(|seg| seg == *kw)
-            || fp_low.split('/').any(|seg| seg == *kw)
-    });
+    let has_lib_marker = name_low
+        .split(['.', '-', '_'])
+        .chain(fp_low.split('/'))
+        .any(|seg| is_csharp_shared_lib_kw(seg) || is_csharp_abstraction_kw(seg));
     !has_lib_marker
 }
 
@@ -4949,10 +4475,12 @@ fn classify_project_tiers_layer(node: &TopoNode, calls_external_only: bool) -> &
         .get("entity_kind")
         .map(String::as_str)
         .unwrap_or("");
-    if node.kind == "TestSuite"
-        || role.eq_ignore_ascii_case("Test")
-        || role.eq_ignore_ascii_case("TestSuite")
-        || ek.eq_ignore_ascii_case("Test")
+    let nk = NodeKind::from_label(&node.kind);
+    let rk = NodeKind::from_label(role);
+    let ekk = NodeKind::from_label(ek);
+    if matches!(nk, Some(NodeKind::TestSuite | NodeKind::Test))
+        || matches!(rk, Some(NodeKind::TestSuite | NodeKind::Test))
+        || matches!(ekk, Some(NodeKind::TestSuite | NodeKind::Test))
     {
         return &LAYER_COMPONENTS;
     }
@@ -4966,23 +4494,19 @@ fn classify_project_tiers_layer(node: &TopoNode, calls_external_only: bool) -> &
         return &LAYER_FOUNDATION;
     }
 
-    let is_worker = node.kind == "Worker"
-        || role.eq_ignore_ascii_case("Worker")
-        || ek.eq_ignore_ascii_case("Worker");
-    if is_worker {
+    if nk == Some(NodeKind::Worker) || rk == Some(NodeKind::Worker) || ekk == Some(NodeKind::Worker)
+    {
         return &LAYER_COMPONENTS;
     }
 
-    let is_cli = node.kind == "CliTool"
-        || role.eq_ignore_ascii_case("CliTool")
-        || role.eq_ignore_ascii_case("ScriptProject")
-        || ek.eq_ignore_ascii_case("CliTool")
-        || ek.eq_ignore_ascii_case("ScriptProject");
-    let is_app = matches!(node.kind.as_str(), "App" | "Ingress")
-        || role.eq_ignore_ascii_case("FrontendApp")
-        || role.eq_ignore_ascii_case("App")
-        || ek.eq_ignore_ascii_case("App")
-        || ek.eq_ignore_ascii_case("FrontendApp");
+    let is_cli = nk == Some(NodeKind::CliTool)
+        || rk == Some(NodeKind::CliTool)
+        || ekk == Some(NodeKind::CliTool)
+        || role == "ScriptProject"
+        || ek == "ScriptProject";
+    let is_app = matches!(nk, Some(NodeKind::App | NodeKind::Ingress))
+        || rk == Some(NodeKind::App)
+        || ekk == Some(NodeKind::App);
 
     if is_app || is_cli {
         return &LAYER_INGRESS;
@@ -5007,19 +4531,34 @@ fn refine_tiers_layers(graph: &mut TopoGraph) {
     for e in &graph.edges {
         let s_low = e.source.to_ascii_lowercase();
         let t_low = e.target.to_ascii_lowercase();
-        let src_kind = node_kinds.get(&s_low).map(String::as_str).unwrap_or("");
-        let tgt_kind = node_kinds.get(&t_low).map(String::as_str).unwrap_or("");
-        if matches!(tgt_kind, "ExternalService" | "CloudService" | "Cloud")
-            || e.kind == "USES_CLOUD"
+        let src_nk = node_kinds.get(&s_low).and_then(|k| NodeKind::from_label(k));
+        let tgt_nk = node_kinds.get(&t_low).and_then(|k| NodeKind::from_label(k));
+        let rk = RelationshipKind::from_label(&e.kind);
+        if matches!(
+            tgt_nk,
+            Some(NodeKind::ExternalService | NodeKind::CloudService | NodeKind::Cloud)
+        ) || rk == Some(RelationshipKind::UsesCloud)
         {
             calls_ext.insert(s_low.clone());
         }
-        if tgt_kind == "Database" || e.kind == "USES_DB" || e.category == "database" {
+        if tgt_nk == Some(NodeKind::Database)
+            || rk == Some(RelationshipKind::UsesDb)
+            || e.category == "database"
+        {
             uses_db.insert(s_low.clone());
         }
         if s_low != t_low
-            && matches!(src_kind, "Service" | "App" | "Ingress" | "Worker" | "CliTool")
-            && tgt_kind == "Service"
+            && matches!(
+                src_nk,
+                Some(
+                    NodeKind::Service
+                        | NodeKind::App
+                        | NodeKind::Ingress
+                        | NodeKind::Worker
+                        | NodeKind::CliTool
+                )
+            )
+            && tgt_nk == Some(NodeKind::Service)
         {
             calls_internal_service.insert(s_low);
             called_by_workload.insert(t_low);

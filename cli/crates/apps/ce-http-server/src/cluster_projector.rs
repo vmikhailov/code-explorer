@@ -7,6 +7,7 @@ use crate::topology::{
     build_domain_architecture, build_flat_domain_graph_from_arch, convert_domain_entity_to_topo_node,
 };
 use ce_analysis::leiden::{detect_leiden_communities, find_weakly_connected_components};
+use ce_ontology::{DatabaseCategoryKind, DatabaseEngineKind, NodeKind};
 use ce_storage::GraphStore;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,119 +31,6 @@ const SHARED_LIBS_DISPLAY_NAME: &str = "Shared Libraries";
 const STANDALONE_POOL_CLUSTER_ID: &str = "standalone-services";
 const STANDALONE_POOL_DISPLAY_NAME: &str = "Standalone Services";
 
-const LAYER_SLICE_SUFFIXES: &[&str] = &[
-    "api",
-    "web",
-    "webapi",
-    "domain",
-    "application",
-    "infrastructure",
-    "persistence",
-    "data",
-    "contracts",
-    "contract",
-    "client",
-    "worker",
-    "grpc",
-    "models",
-    "dto",
-    "dtos",
-    "host",
-];
-
-const SHARED_STEM_STOP_WORDS: &[&str] = &[
-    "common",
-    "commons",
-    "shared",
-    "buildingblocks",
-    "framework",
-    "foundation",
-    "platform",
-    "sdk",
-];
-
-const NON_CALLABLE_LANGUAGES: &[&str] = &[
-    "terraform",
-    "hcl",
-    "shell",
-    "bash",
-    "sh",
-    "powershell",
-    "pwsh",
-    "batch",
-    "script",
-    "sql",
-];
-
-const MONOREPO_BUCKET_FOLDERS: &[&str] = &[
-    "src",
-    "services",
-    "apps",
-    "packages",
-    "libs",
-    "libraries",
-    "modules",
-    "projects",
-    "backend",
-    "frontend",
-    "clients",
-    "workers",
-    "tools",
-    "tests",
-    "test",
-    "core",
-    "shared",
-    "common",
-    "internal",
-    "cmd",
-    "pkg",
-];
-
-const IGNORED_INFRA_TABLES: &[&str] = &[
-    "flyway_schema_history",
-    "databasechangelog",
-    "databasechangeloglock",
-    "__efmigrationshistory",
-    "schema_migrations",
-    "alembic_version",
-    "typeorm_migrations",
-];
-
-const GENERIC_UNQUALIFIED_TABLES: &[&str] = &[
-    "users",
-    "user",
-    "groups",
-    "group",
-    "roles",
-    "role",
-    "permissions",
-    "events",
-    "logs",
-    "tasks",
-    "jobs",
-    "items",
-    "config",
-    "configs",
-    "settings",
-    "locations",
-    "location",
-    "metadata",
-    "audit",
-    "audits",
-    "sessions",
-    "tokens",
-    "notifications",
-    "messages",
-    "files",
-    "documents",
-    "tags",
-    "categories",
-    "status",
-    "tenants",
-    "accounts",
-    "organizations",
-];
-
 const IGNORED_GENERIC_TOPICS: &[&str] = &[
     "default",
     "dlq",
@@ -154,168 +42,105 @@ const IGNORED_GENERIC_TOPICS: &[&str] = &[
     "audit",
 ];
 
-const STOP_DOMAIN_TOKENS: &[&str] = &[
-    "service",
-    "services",
-    "svc",
-    "micro",
-    "microservice",
-    "app",
-    "apps",
-    "api",
-    "ui",
-    "mfe",
-    "bff",
-    "web",
-    "core",
-    "common",
-    "commons",
-    "shared",
-    "lib",
-    "libs",
-    "library",
-    "libraries",
-    "utils",
-    "util",
-    "client",
-    "clients",
-    "server",
-    "repo",
-    "new",
-    "old",
-    "legacy",
-    "internal",
-    "external",
-    "nest",
-    "nestjs",
-    "node",
-    "nodejs",
-    "ts",
-    "js",
-    "go",
-    "py",
-    "cs",
-    "rs",
-    "v1",
-    "v2",
-    "v3",
-    "v4",
-    "id",
-    "sc",
-    "dev",
-    "stage",
-    "staging",
-    "prod",
-    "production",
-    "worker",
-    "workers",
-    "main",
-    "base",
-    "default",
-    "integration",
-    "integrations",
-    "connector",
-    "connectors",
-    "adapter",
-    "adapters",
-    "provider",
-    "providers",
-    "backend",
-    "frontend",
-    "handler",
-    "listener",
-    "consumer",
-    "producer",
-    "cron",
-    "job",
-    "jobs",
-    "task",
-    "tasks",
-    "tool",
-    "tools",
-    "cli",
-    "pkg",
-    "module",
-    "modules",
-];
+fn is_non_callable_language(
+    lang: &str,
+    role: &str,
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> bool {
+    let role_trimmed = role.trim();
+    if !role_trimmed.is_empty()
+        && !ce_semantics::typed_bridge::is_callable_project_role(role_trimmed)
+    {
+        return true;
+    }
+    let low = lang.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if let Some(parser) = parsers.all_file_parsers().iter().find(|p| {
+        p.id().as_str().eq_ignore_ascii_case(&low)
+            || p.extensions()
+                .iter()
+                .any(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case(&low))
+    }) {
+        return !parsers.is_callable_language(parser.id());
+    }
+    ce_semantics::KnownUnparsedExtensions::is_infra_ext(&format!(".{low}"))
+}
 
-const CONNECTOR_STEM_KEYWORDS: &[&str] = &[
-    "integration",
-    "integrations",
-    "connector",
-    "connectors",
-    "adapter",
-    "adapters",
-    "webhook",
-    "webhooks",
-    "sync",
-    "importer",
-    "exporter",
-    "plugin",
-    "plugins",
-    "provider",
-    "providers",
-];
+fn is_monorepo_bucket_folder(seg: &str) -> bool {
+    let low = seg.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    ce_indexing::options::is_default_ignored_dir(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(low.trim_end_matches('s'))
+        || matches!(low.as_str(), "clients" | "workers" | "tools" | "projects")
+}
 
-const SYSTEM_CATALOG_SCHEMAS: &[&str] = &[
-    "information_schema",
-    "pg_catalog",
-    "pg_toast",
-    "sys",
-    "mysql",
-    "performance_schema",
-    "sqlite_master",
-];
+fn is_stop_domain_token(tok: &str) -> bool {
+    let low = tok.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    ce_semantics::typed_bridge::is_generic_service_stem(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || ce_semantics::KnownUnparsedExtensions::is_known(&format!(".{low}"))
+        || (low.starts_with('v') && low[1..].chars().all(|c| c.is_ascii_digit()))
+        || matches!(low.as_str(), "new" | "old" | "legacy" | "worker" | "workers")
+}
 
-const SYSTEM_CATALOG_TABLES: &[&str] = &[
-    "pg_class",
-    "pg_namespace",
-    "pg_attribute",
-    "pg_type",
-    "pg_index",
-    "pg_proc",
-    "pg_tables",
-    "pg_views",
-    "pg_indexes",
-    "pg_stat_activity",
-    "pg_locks",
-    "sqlite_master",
-    "sqlite_sequence",
-    "tables",
-    "columns",
-    "schemata",
-    "key_column_usage",
-    "table_constraints",
-    "routines",
-    "dual",
-];
+fn is_connector_stem_keyword(tok: &str) -> bool {
+    let low = tok.trim().to_ascii_lowercase();
+    let stem = low.trim_end_matches('s');
+    matches!(
+        stem,
+        "integration" | "connector" | "adapter" | "webhook" | "provider"
+    )
+}
 
-const ABSTRACT_ENGINE_NAMES: &[&str] = &[
-    "database",
-    "db",
-    "postgresql",
-    "postgres",
-    "mysql",
-    "mariadb",
-    "sqlite",
-    "redis",
-    "mongodb",
-    "mongo",
-    "clickhouse",
-    "bigquery",
-    "snowflake",
-    "sqlserver",
-    "mssql",
-    "oracle",
-    "typeorm",
-    "sequelize",
-    "prisma",
-    "drizzle",
-    "efcore",
-    "dapper",
-    "relational",
-    "default",
-];
+fn is_layer_slice_suffix(suffix: &str) -> bool {
+    let low = suffix.trim().to_ascii_lowercase();
+    ce_semantics::typed_bridge::is_generic_service_stem(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || NodeKind::from_label(&low).is_some()
+        || matches!(
+            low.as_str(),
+            "webapi" | "application" | "infrastructure" | "persistence" | "contracts"
+        )
+}
+
+fn is_shared_stem_stop_word(tok: &str) -> bool {
+    let low = tok.trim().to_ascii_lowercase();
+    ce_semantics::typed_bridge::is_generic_service_stem(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || matches!(
+            low.as_str(),
+            "buildingblocks" | "framework" | "foundation" | "platform" | "sdk"
+        )
+}
+
+fn is_system_catalog_table(clean_tbl: &str) -> bool {
+    let low = clean_tbl.to_ascii_lowercase();
+    low.starts_with("pg_")
+        || low.starts_with("sqlite_")
+        || low.contains("migration")
+        || matches!(
+            low.as_str(),
+            "databasechangelog" | "databasechangeloglock" | "alembic_version" | "schemata" | "dual"
+        )
+}
+
+fn is_generic_unqualified_table(clean_tbl: &str) -> bool {
+    let low = clean_tbl.trim().to_ascii_lowercase();
+    let singular = low.trim_end_matches('s');
+    ce_semantics::typed_bridge::is_generic_service_stem(&low)
+        || ce_semantics::typed_bridge::is_generic_service_stem(singular)
+        || ce_semantics::typed_bridge::is_generic_project_folder(&low)
+        || ce_semantics::typed_bridge::is_generic_project_folder(singular)
+        || NodeKind::from_label(singular).is_some()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterKind {
@@ -432,8 +257,30 @@ pub fn build_domain_or_clustered_json(
     clustered: Option<bool>,
     expanded_clusters: &[String],
 ) -> Result<Value, String> {
+    let empty_parsers = ce_parser_sdk::ParserRegistry::new();
+    build_domain_or_clustered_json_with_parsers(
+        store,
+        workspace_root,
+        include_libraries,
+        shared_databases_only,
+        clustered,
+        expanded_clusters,
+        &empty_parsers,
+    )
+}
+
+/// Entry point for `DomainMap` using the active [`ce_parser_sdk::ParserRegistry`].
+pub fn build_domain_or_clustered_json_with_parsers(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> Result<Value, String> {
     let raw_domain = build_domain_architecture(store, workspace_root, true)?;
-    let coarsened = build_coarsened_workspace_graph(store);
+    let coarsened = build_coarsened_workspace_graph(store, parsers);
     let partition = partition_clusters(&coarsened, &raw_domain, workspace_root, 1.0, 0.15);
     let snap = build_cluster_snapshot(raw_domain, &partition, coarsened);
 
@@ -443,8 +290,16 @@ pub fn build_domain_or_clustered_json(
         .iter()
         .filter(|n| {
             matches!(
-                n.kind.as_str(),
-                "Service" | "App" | "Ingress" | "Worker" | "CliTool" | "Library"
+                NodeKind::from_label(&n.kind),
+                Some(
+                    NodeKind::Service
+                        | NodeKind::App
+                        | NodeKind::Ingress
+                        | NodeKind::Worker
+                        | NodeKind::CliTool
+                        | NodeKind::Library
+                        | NodeKind::SharedLibrary
+                )
             )
         })
         .count();
@@ -483,7 +338,10 @@ pub fn build_domain_or_clustered_json(
     Ok(unclustered.to_json())
 }
 
-fn build_coarsened_workspace_graph(store: &GraphStore) -> CoarsenedWorkspaceGraph {
+fn build_coarsened_workspace_graph(
+    store: &GraphStore,
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> CoarsenedWorkspaceGraph {
     let empty = BTreeMap::new();
     let q_projects = "MATCH (p:Project) RETURN p.id AS id, coalesce(p.name, '') AS name, coalesce(p.path, '') AS path, coalesce(p.language, '') AS lang, coalesce(p.role, '') AS role, coalesce(p.is_library, false) AS is_lib, coalesce(p.is_test, false) AS is_test";
     let proj_rows = store
@@ -767,9 +625,7 @@ fn build_coarsened_workspace_graph(store: &GraphStore) -> CoarsenedWorkspaceGrap
             if let Some(dp) = proj_by_id.get(&did)
                 && (dp.is_library
                     || dp.is_test
-                    || NON_CALLABLE_LANGUAGES
-                        .iter()
-                        .any(|l| l.eq_ignore_ascii_case(&dp.language)))
+                    || is_non_callable_language(&dp.language, &dp.role, parsers))
             {
                 continue;
             }
@@ -790,9 +646,7 @@ fn build_coarsened_workspace_graph(store: &GraphStore) -> CoarsenedWorkspaceGrap
             if let Some(tu) = units_by_key.get(&ut.to_ascii_lowercase())
                 && (tu.is_library_only
                     || tu.is_test_only
-                    || NON_CALLABLE_LANGUAGES
-                        .iter()
-                        .any(|l| l.eq_ignore_ascii_case(&tu.primary_language)))
+                    || is_non_callable_language(&tu.primary_language, "", parsers))
             {
                 continue;
             }
@@ -998,11 +852,7 @@ fn group_projects_into_units(
     let mut distinct_top_folders: HashSet<String> = HashSet::new();
     for p in raw_projects {
         let seg = extract_first_segment(&p.norm_path);
-        if !seg.is_empty()
-            && !MONOREPO_BUCKET_FOLDERS
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(seg))
-        {
+        if !seg.is_empty() && !is_monorepo_bucket_folder(seg) {
             distinct_top_folders.insert(seg.to_ascii_lowercase());
         }
     }
@@ -1056,12 +906,7 @@ fn group_projects_into_units(
     for p in raw_projects {
         let root = resolve_root(p);
         let top_seg = extract_first_segment(&root.norm_path);
-        let unit_key = if group_by_repo
-            && !top_seg.is_empty()
-            && !MONOREPO_BUCKET_FOLDERS
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(top_seg))
-        {
+        let unit_key = if group_by_repo && !top_seg.is_empty() && !is_monorepo_bucket_folder(top_seg) {
             format!("repo:{}", top_seg.to_ascii_lowercase())
         } else if let Some(ref counts) = slice_stem_counts
             && !root.is_test
@@ -1922,8 +1767,8 @@ fn build_cluster_snapshot(
 
     for entity in &raw_domain.nodes {
         if matches!(
-            entity.kind.as_str(),
-            "Database" | "Topic" | "ExternalService"
+            NodeKind::from_label(&entity.kind),
+            Some(NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService)
         ) {
             continue;
         }
@@ -2041,7 +1886,12 @@ fn build_cluster_snapshot(
     let infra_ids: HashSet<String> = raw_domain
         .nodes
         .iter()
-        .filter(|n| matches!(n.kind.as_str(), "Database" | "Topic" | "ExternalService"))
+        .filter(|n| {
+            matches!(
+                NodeKind::from_label(&n.kind),
+                Some(NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService)
+            )
+        })
         .map(|n| n.id.to_ascii_lowercase())
         .collect();
     let mut infra_touching_clusters: HashMap<String, HashSet<String>> = HashMap::new();
@@ -2076,9 +1926,10 @@ fn build_cluster_snapshot(
 
     let mut private_infra_counts: HashMap<String, (usize, usize, usize)> = HashMap::new();
     for entity in &raw_domain.nodes {
+        let ent_nk = NodeKind::from_label(&entity.kind);
         if !matches!(
-            entity.kind.as_str(),
-            "Database" | "Topic" | "ExternalService"
+            ent_nk,
+            Some(NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService)
         ) {
             continue;
         }
@@ -2089,9 +1940,9 @@ fn build_cluster_snapshot(
             let cur = private_infra_counts
                 .entry(owner_cl.to_ascii_lowercase())
                 .or_insert((0, 0, 0));
-            match entity.kind.as_str() {
-                "Database" => cur.0 += 1,
-                "Topic" => cur.1 += 1,
+            match ent_nk {
+                Some(NodeKind::Database) => cur.0 += 1,
+                Some(NodeKind::Topic) => cur.1 += 1,
                 _ => cur.2 += 1,
             }
         }
@@ -2227,8 +2078,8 @@ fn project_clustered_graph(
     // 2. ProjectFallbackAndMapDomainEntities
     for entity in &snap.raw_domain.nodes {
         if matches!(
-            entity.kind.as_str(),
-            "Database" | "Topic" | "ExternalService"
+            NodeKind::from_label(&entity.kind),
+            Some(NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService)
         ) {
             continue;
         }
@@ -2314,9 +2165,10 @@ fn project_clustered_graph(
     }
 
     for entity in &snap.raw_domain.nodes {
+        let ent_nk = NodeKind::from_label(&entity.kind);
         if !matches!(
-            entity.kind.as_str(),
-            "Database" | "Topic" | "ExternalService"
+            ent_nk,
+            Some(NodeKind::Database | NodeKind::Topic | NodeKind::ExternalService)
         ) {
             continue;
         }
@@ -2327,7 +2179,7 @@ fn project_clustered_graph(
         if touching.is_empty() {
             continue;
         }
-        let is_shared = matches!(entity.kind.as_str(), "Database" | "Topic") && touching.len() >= 2;
+        let is_shared = matches!(ent_nk, Some(NodeKind::Database | NodeKind::Topic)) && touching.len() >= 2;
         let touched_by_exp = exp_touched_infra.contains(&ent_low);
         if shared_databases_only && entity.kind == "Database" && touching.len() < 2 {
             continue;
@@ -2502,8 +2354,16 @@ fn project_clustered_graph(
         .iter()
         .filter(|n| {
             matches!(
-                n.kind.as_str(),
-                "Service" | "App" | "Ingress" | "Worker" | "CliTool" | "Library"
+                NodeKind::from_label(&n.kind),
+                Some(
+                    NodeKind::Service
+                        | NodeKind::App
+                        | NodeKind::Ingress
+                        | NodeKind::Worker
+                        | NodeKind::CliTool
+                        | NodeKind::Library
+                        | NodeKind::SharedLibrary
+                )
             )
         })
         .count();
@@ -2962,12 +2822,12 @@ fn score_primary_entity(entity: &DomainEntity, unit: &SubgraphUnit) -> i32 {
     if entity.name.eq_ignore_ascii_case(&unit.name) {
         score += 100;
     }
-    score += match entity.kind.as_str() {
-        "App" | "Ingress" => 45,
-        "Service" => 40,
-        "Worker" => 35,
-        "CliTool" => 30,
-        "Library" => 10,
+    score += match NodeKind::from_label(&entity.kind) {
+        Some(NodeKind::App | NodeKind::Ingress) => 45,
+        Some(NodeKind::Service) => 40,
+        Some(NodeKind::Worker) => 35,
+        Some(NodeKind::CliTool) => 30,
+        Some(NodeKind::Library | NodeKind::SharedLibrary) => 10,
         _ => 20,
     };
     score += ((entity.inbound_calls_count + entity.outbound_calls_count).min(20)) as i32;
@@ -3157,7 +3017,7 @@ fn tokenize_domain_name(name: &str) -> Vec<String> {
         .filter(|tok| {
             tok.len() >= 2
                 && !tok.chars().all(|c| c.is_ascii_digit())
-                && !STOP_DOMAIN_TOKENS.iter().any(|st| *st == tok)
+                && !is_stop_domain_token(tok)
         })
         .collect()
 }
@@ -3399,27 +3259,23 @@ fn extract_unit_stem(unit_name: &str) -> (String, bool) {
         .split(['-', '_', '.'])
         .filter(|s| !s.is_empty())
         .collect();
-    let is_conn = parts.iter().any(|p| {
-        CONNECTOR_STEM_KEYWORDS
-            .iter()
-            .any(|kw| kw.eq_ignore_ascii_case(p))
-    });
+    let is_conn = parts.iter().any(|p| is_connector_stem_keyword(p));
     if parts.len() >= 3 {
         let p0 = parts[0].to_ascii_lowercase();
         let p1 = parts[1].to_ascii_lowercase();
-        let p0_conn = CONNECTOR_STEM_KEYWORDS.iter().any(|k| *k == p0);
-        let p1_conn = CONNECTOR_STEM_KEYWORDS.iter().any(|k| *k == p1);
-        let p1_stop = STOP_DOMAIN_TOKENS.iter().any(|k| *k == p1);
+        let p0_conn = is_connector_stem_keyword(&p0);
+        let p1_conn = is_connector_stem_keyword(&p1);
+        let p1_stop = is_stop_domain_token(&p1);
         if p0_conn || p1_conn || !p1_stop {
             return (format!("{p0}-{p1}"), is_conn);
         }
     }
     if parts.len() >= 2 {
         let p0 = parts[0].to_ascii_lowercase();
-        if CONNECTOR_STEM_KEYWORDS.iter().any(|k| *k == p0) {
+        if is_connector_stem_keyword(&p0) {
             return (p0, is_conn);
         }
-        if !STOP_DOMAIN_TOKENS.iter().any(|k| *k == p0) && p0.len() >= 3 && parts.len() >= 3 {
+        if !is_stop_domain_token(&p0) && p0.len() >= 3 && parts.len() >= 3 {
             return (p0, is_conn);
         }
     }
@@ -3496,19 +3352,14 @@ fn try_extract_slice_stem(project_name: &str) -> Option<(String, String)> {
         return None;
     }
     let suffix = parts[parts.len() - 1];
-    if !LAYER_SLICE_SUFFIXES
-        .iter()
-        .any(|s| s.eq_ignore_ascii_case(suffix))
-    {
+    if !is_layer_slice_suffix(suffix) {
         return None;
     }
-    for p in &parts[..parts.len() - 1] {
-        if SHARED_STEM_STOP_WORDS
-            .iter()
-            .any(|sw| sw.eq_ignore_ascii_case(p))
-        {
-            return None;
-        }
+    if parts[..parts.len() - 1]
+        .iter()
+        .any(|p| is_shared_stem_stop_word(p))
+    {
+        return None;
     }
     let sep_s = sep.to_string();
     let stem_orig = parts[..parts.len() - 1].join(&sep_s);
@@ -3542,12 +3393,7 @@ fn try_normalize_shared_table_key(
     }
 
     if clean_tbl.len() <= 2
-        || IGNORED_INFRA_TABLES
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(clean_tbl))
-        || SYSTEM_CATALOG_TABLES
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(clean_tbl))
+        || is_system_catalog_table(clean_tbl)
         || is_system_catalog_schema(explicit_schema.as_deref())
     {
         return None;
@@ -3560,10 +3406,10 @@ fn try_normalize_shared_table_key(
 
     let non_def_schema = explicit_schema.filter(|s| {
         !s.is_empty()
-            && !s.eq_ignore_ascii_case("public")
-            && !s.eq_ignore_ascii_case("dbo")
-            && !s.eq_ignore_ascii_case("main")
-            && !s.eq_ignore_ascii_case("default")
+            && !matches!(
+                s.to_ascii_lowercase().as_str(),
+                "public" | "dbo" | "main" | "default"
+            )
     });
 
     let qualifier = match (concrete_db.as_deref(), non_def_schema.as_deref()) {
@@ -3573,11 +3419,7 @@ fn try_normalize_shared_table_key(
         (None, None) => None,
     };
 
-    if qualifier.is_none()
-        && GENERIC_UNQUALIFIED_TABLES
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(clean_tbl))
-    {
+    if qualifier.is_none() && is_generic_unqualified_table(clean_tbl) {
         return None;
     }
 
@@ -3615,10 +3457,14 @@ fn extract_concrete_db_from_table_id(
     let _first = parts.next()?;
     let db_cand = parts.next()?.trim().to_ascii_lowercase();
     if db_cand.is_empty()
-        || ABSTRACT_ENGINE_NAMES.contains(&db_cand.as_str())
+        || NodeKind::from_label(&db_cand) == Some(NodeKind::Database)
+        || DatabaseEngineKind::from_label(&db_cand).is_some()
+        || DatabaseCategoryKind::from_label(&db_cand).is_some()
+        || ce_semantics::typed_bridge::is_generic_orm_database_name(&db_cand)
+        || db_cand.ends_with("_url")
         || matches!(
             db_cand.as_str(),
-            "connection" | "connectionstring" | "datasource" | "db_url" | "database_url"
+            "default" | "connection" | "connectionstring" | "datasource"
         )
     {
         return None;
@@ -3642,9 +3488,13 @@ fn is_valid_table_identifier(s: &str) -> bool {
 
 fn is_system_catalog_schema(schema: Option<&str>) -> bool {
     schema.is_some_and(|s| {
-        SYSTEM_CATALOG_SCHEMAS
-            .iter()
-            .any(|sys| sys.eq_ignore_ascii_case(s.trim()))
+        let low = s.trim().to_ascii_lowercase();
+        low.starts_with("pg_")
+            || low.starts_with("sqlite_")
+            || matches!(
+                low.as_str(),
+                "information_schema" | "sys" | "mysql" | "performance_schema"
+            )
     })
 }
 

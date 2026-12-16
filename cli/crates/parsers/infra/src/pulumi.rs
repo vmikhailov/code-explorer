@@ -215,6 +215,11 @@ impl FileParser for PulumiParser {
     }
 
     #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn extraction_policy(
         &self,
         _ctx: &ce_parser_sdk::ExtractionContext<'_>,

@@ -26,6 +26,16 @@ impl FileParser for PerlParser {
         &["pl", "pm", "t"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        true
+    }
+
     fn is_test_file(&self, rel_path: &str) -> bool {
         let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
         lower.ends_with(".t") || is_test_file_path(rel_path)

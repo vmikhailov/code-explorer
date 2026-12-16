@@ -24,6 +24,10 @@ pub enum OntologyLayer {
 }
 
 impl OntologyLayer {
+    /// All 5 canonical ontology layers in display order (`L1..=L5`).
+    pub const ALL: &'static [OntologyLayer] =
+        &[Self::L1, Self::L2, Self::L3, Self::L4, Self::L5];
+
     /// Converts a CLI `--max-layer` numeric value (`1..=5`, clamped) to [`OntologyLayer`].
     #[inline]
     pub const fn from_u8(raw: u8) -> Self {
@@ -39,6 +43,109 @@ impl OntologyLayer {
     #[inline]
     pub const fn as_u8(self) -> u8 {
         self as u8
+    }
+
+    /// Numeric layer ID (`1..=5`) exposed by HTTP/WS ontology layer DTOs.
+    #[inline]
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
+
+    /// Short human-readable layer name (`"File Structure"`, etc.).
+    #[inline]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::L1 => "File Structure",
+            Self::L2 => "Project Structure",
+            Self::L3 => "Syntax Structure",
+            Self::L4 => "Semantic Structure",
+            Self::L5 => "Logical Structure",
+        }
+    }
+
+    /// Full layer title (`"Layer 1: File Structure"`, etc.).
+    #[inline]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::L1 => "Layer 1: File Structure",
+            Self::L2 => "Layer 2: Project Structure",
+            Self::L3 => "Layer 3: Syntax Structure",
+            Self::L4 => "Layer 4: Semantic Structure",
+            Self::L5 => "Layer 5: Logical Structure",
+        }
+    }
+
+    /// Canonical layer description for Ontology Explorer UI metadata.
+    #[inline]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::L1 => "Files, Folders, and Git configuration",
+            Self::L2 => "Logical compilation scopes, projects, and external packages",
+            Self::L3 => "Abstract Syntax Tree declarations (Types, Methods, Fields, Variables)",
+            Self::L4 => {
+                "Runtime architecture (Services, Endpoints, Databases, Topics, External APIs)"
+            }
+            Self::L5 => "Domain-Driven Design architecture (Domains, Bounded Contexts)",
+        }
+    }
+
+    /// Codicon icon identifier for Ontology Explorer UI rendering.
+    #[inline]
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::L1 => "folder-library",
+            Self::L2 => "project",
+            Self::L3 => "symbol-structure",
+            Self::L4 => "radio-tower",
+            Self::L5 => "globe",
+        }
+    }
+
+    /// Ordered `NodeKind` categories displayed under this layer in Ontology Explorer (`GET /api/ontology/layers`).
+    #[inline]
+    pub const fn explorer_categories(self) -> &'static [NodeKind] {
+        match self {
+            Self::L1 => &[
+                NodeKind::File,
+                NodeKind::Folder,
+                NodeKind::GitSettings,
+                NodeKind::ScanIssue,
+            ],
+            Self::L2 => &[NodeKind::Project, NodeKind::EntryPoint, NodeKind::Package],
+            Self::L3 => &[
+                NodeKind::Type,
+                NodeKind::Function,
+                NodeKind::Member,
+                NodeKind::Parameter,
+                NodeKind::CallArgument,
+                NodeKind::CallLiteral,
+                NodeKind::Scope,
+            ],
+            Self::L4 => &[
+                NodeKind::App,
+                NodeKind::Service,
+                NodeKind::Worker,
+                NodeKind::CliTool,
+                NodeKind::Library,
+                NodeKind::TestSuite,
+                NodeKind::Endpoint,
+                NodeKind::Topic,
+                NodeKind::ExternalService,
+                NodeKind::Cloud,
+                NodeKind::Policy,
+                NodeKind::CloudResource,
+                NodeKind::Job,
+                NodeKind::Database,
+                NodeKind::DbSchema,
+                NodeKind::Table,
+                NodeKind::Procedure,
+                NodeKind::Cache,
+                NodeKind::Transaction,
+                NodeKind::Query,
+                NodeKind::Message,
+            ],
+            Self::L5 => &[NodeKind::Domain, NodeKind::BoundedContext],
+        }
     }
 
     /// Canonical YAML grouping key for compact taxonomy output.

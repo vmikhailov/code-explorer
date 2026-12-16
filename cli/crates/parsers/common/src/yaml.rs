@@ -32,6 +32,11 @@ impl FileParser for YamlParser {
         }
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let mut arena = UastArena::with_capacity((ctx.source.len() / 32).max(16));
         let mut kids = Vec::new();

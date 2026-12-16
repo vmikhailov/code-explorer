@@ -220,6 +220,12 @@ impl UnresolvedRef {
 /// Semantic nature of a function parameter or call argument (ported from C# `ParameterNature`).
 pub use ce_ontology::ParameterNature;
 
+/// Parses a canonical [`ParameterNature`] label string (e.g. `"SqlQuery"`, `"TopicOrQueue"`).
+#[inline]
+pub fn parse_parameter_nature(label: &str) -> Option<ParameterNature> {
+    serde_json::from_value(Value::String(label.trim().to_owned())).ok()
+}
+
 /// Lightweight Layer 3 function-parameter signal consumed by Layer 5 `SemanticArgumentPropagator`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FnParamSignal {

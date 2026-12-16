@@ -1,56 +1,5 @@
 {
   "gateId": "SIG-RS-C-005",
-  "allowedViolations": 5,
-  "entries": [
-    {
-      "fingerprint": "3432e017be8e376bd14e39fb92a166e6a6fac6394ac4ea2736b20741a82ba49c",
-      "file": "cli/crates/parsers/apple/src/projects/swift_pm.rs",
-      "line": 187,
-      "column": 0,
-      "symbol": "parse_podfile",
-      "target": "tests",
-      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
-      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
-    },
-    {
-      "fingerprint": "c4cba82fbd1b7bd48aa694cbd3368a325478f452f455b846622cb245d43ef6ed",
-      "file": "cli/crates/parsers/apple/src/projects/swift_pm.rs",
-      "line": 187,
-      "column": 0,
-      "symbol": "parse_podfile",
-      "target": "test",
-      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
-      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
-    },
-    {
-      "fingerprint": "3507ab8b3294e94b9393c7fac77007fc1e1f13a3bac5a482212543f57d5b9da8",
-      "file": "cli/crates/parsers/perl/src/projects/cpan.rs",
-      "line": 208,
-      "column": 0,
-      "symbol": "parse_cpanfile",
-      "target": "test",
-      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
-      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
-    },
-    {
-      "fingerprint": "7b893d38f5bb8db5b83205f5a95ec87ee6a6e76b64bf8f7b39f595c24b0b1f1b",
-      "file": "cli/crates/parsers/python/src/projects/pyproject.rs",
-      "line": 94,
-      "column": 0,
-      "symbol": "parse_pyproject_toml",
-      "target": "test",
-      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
-      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
-    },
-    {
-      "fingerprint": "add887fe4a30a1cd5bca2867daec8d85fa7ee45444ceb0643134548c8f4225ba",
-      "file": "cli/crates/parsers/python/src/projects/pyproject.rs",
-      "line": 262,
-      "column": 0,
-      "symbol": "parse_requirements_txt",
-      "target": "test",
-      "acknowledgedAt": "2026-12-14T21:05:04+00:00",
-      "reason": "Baseline snapshot captured at 2026-12-14 21:05:04"
-    }
-  ]
+  "allowedViolations": 0,
+  "entries": []
 }

@@ -28,6 +28,11 @@ impl FileParser for DockerParser {
     }
 
     #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn filenames(&self) -> &'static [&'static str] {
         &[
             "Dockerfile",

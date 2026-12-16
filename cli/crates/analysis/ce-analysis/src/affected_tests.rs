@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::error::Result;
 use crate::helpers::{
     detect_test_framework, extract_class_name_from_symbol, is_lifecycle_or_helper_name,
-    is_test_location, normalize_slashes, path_matches_changed,
+    normalize_slashes, path_matches_changed,
 };
 use crate::models::{
     AffectedTestEntry, AffectedTestGroup, AffectedTestsReport, ChangedHunk, ChangedSymbolEntry,
@@ -106,7 +106,7 @@ impl<'a> AnalysisService<'a> {
 
             let is_direct_test = kind_id == fn_kind
                 && !is_lifecycle_or_helper_name(name)
-                && (is_test_flag || is_test_location(&norm_path, ""));
+                && is_test_flag;
 
             if is_direct_test {
                 let eff_symbol = if symbol.is_empty() { name } else { symbol };
@@ -178,7 +178,7 @@ impl<'a> AnalysisService<'a> {
                     let norm_path = normalize_slashes(caller_path).into_owned();
                     let is_test = caller_kind == fn_kind
                         && !is_lifecycle_or_helper_name(caller_name)
-                        && (is_test_flag || is_test_location(&norm_path, ""));
+                        && is_test_flag;
 
                     if is_test {
                         let eff_symbol = if caller_symbol.is_empty() {
@@ -235,9 +235,28 @@ impl<'a> AnalysisService<'a> {
 
         // 3. File-level reverse BFS over `File -[:DEPENDS_ON]-> File` to catch dynamic/closure
         //    test suites (Jest, Vitest, Mocha, Pytest) that import impacted production files.
+        let mut test_file_paths: FxHashSet<String> = FxHashSet::default();
+        if !clean_files.is_empty()
+            && let Ok(tf_res) = self.store.execute_cypher(
+                "MATCH (f:File) WHERE coalesce(f.is_test, false) = true \
+                 RETURN coalesce(f.file_path, f.path, '')",
+                &BTreeMap::new(),
+            )
+        {
+            for row in &tf_res.rows {
+                let fp = normalize_slashes(val_str(&row[0])).to_ascii_lowercase();
+                if !fp.is_empty() {
+                    test_file_paths.insert(fp);
+                }
+            }
+        }
         for cf in &clean_files {
             let norm = normalize_slashes(cf).into_owned();
-            if !is_test_location(&norm, "") {
+            let norm_low = norm.to_ascii_lowercase();
+            let is_known_test = test_file_paths
+                .iter()
+                .any(|tf| path_matches_changed(tf, &norm_low));
+            if !is_known_test {
                 impacted_prod_files
                     .entry(norm.clone())
                     .or_insert_with(|| (0, norm.clone(), vec![norm]));
@@ -285,7 +304,7 @@ impl<'a> AnalysisService<'a> {
                         .unwrap_or_else(|| (0, String::new(), Vec::new()));
                     let eff_depth = base_depth + hop;
 
-                    let is_test_file = is_test_flag || is_test_location(&dep_path, "");
+                    let is_test_file = is_test_flag;
                     if is_test_file {
                         if covered_test_files.insert(dep_path.clone()) {
                             let fw = detect_test_framework(&dep_path);
@@ -373,6 +392,25 @@ impl<'a> AnalysisService<'a> {
         let mut file_total_counts: FxHashMap<String, usize> = FxHashMap::default();
         let mut method_to_class: FxHashMap<(String, String), String> = FxHashMap::default();
 
+        let mut file_to_test_class: FxHashMap<String, String> = FxHashMap::default();
+        if let Ok(tres) = self.store.execute_cypher(
+            "MATCH (t:Type) WHERE coalesce(t.is_test, false) = true \
+             RETURN coalesce(t.file_path, t.path, ''), coalesce(t.name, '')",
+            &BTreeMap::new(),
+        ) {
+            for row in &tres.rows {
+                let fp = normalize_slashes(val_str(&row[0]))
+                    .trim_start_matches('/')
+                    .to_owned();
+                let tname = val_str(&row[1]).trim();
+                if !fp.is_empty() && !tname.is_empty() {
+                    file_to_test_class
+                        .entry(fp)
+                        .or_insert_with(|| tname.to_owned());
+                }
+            }
+        }
+
         let cypher = "MATCH (f:Function) \
              WHERE coalesce(f.is_test, false) = true \
                 OR toLower(coalesce(f.is_test, '')) = 'true' \
@@ -392,7 +430,8 @@ impl<'a> AnalysisService<'a> {
                 let mut cls = val_str(&row[3]).to_owned();
                 if cls.is_empty() {
                     cls = extract_class_name_from_symbol(symbol)
-                        .or_else(|| derive_class_name_from_file(&norm_file))
+                        .or_else(|| file_to_test_class.get(&norm_file).cloned())
+                        .or_else(|| class_stem_for_oop_file(&norm_file))
                         .unwrap_or_default();
                 }
                 if !cls.is_empty() {
@@ -421,7 +460,8 @@ impl<'a> AnalysisService<'a> {
                     .get(&(norm_file.clone(), entry.test_name.clone()))
                     .cloned()
                     .or_else(|| extract_class_name_from_symbol(&entry.test_symbol))
-                    .or_else(|| derive_class_name_from_file(&entry.file_path));
+                    .or_else(|| file_to_test_class.get(&norm_file).cloned())
+                    .or_else(|| class_stem_for_oop_file(&norm_file));
                 entry.class_name = resolved;
             }
         }
@@ -538,7 +578,7 @@ impl<'a> AnalysisService<'a> {
             let is_test_flag = val_bool(&row[8]);
             let fn_proj = fn_proj_map.get(&nid).map(String::as_str).unwrap_or("");
 
-            if is_test_flag || is_test_location(&norm_path, fn_proj) {
+            if is_test_flag {
                 if !is_lifecycle_or_helper_name(name) {
                     test_nids.push(nid);
                 }
@@ -753,7 +793,6 @@ impl<'a> AnalysisService<'a> {
             if name.is_empty()
                 || sub_kind.eq_ignore_ascii_case("interface")
                 || is_test_flag
-                || is_test_location(&norm_path, project)
             {
                 continue;
             }
@@ -912,19 +951,16 @@ pub fn format_coverage_markdown(report: &StaticCoverageReport) -> String {
     sb
 }
 
-fn derive_class_name_from_file(file_path: &str) -> Option<String> {
+fn class_stem_for_oop_file(file_path: &str) -> Option<String> {
+    let ext = file_path.rsplit('.').next().unwrap_or("");
+    let runner = crate::helpers::resolve_test_runner(ext);
+    if !matches!(runner, TestRunnerKind::Dotnet | TestRunnerKind::Junit) {
+        return None;
+    }
     let norm = normalize_slashes(file_path);
     let fname = norm.rsplit('/').next().unwrap_or(norm.as_ref());
     let stem = fname.split('.').next().unwrap_or(fname);
-    if stem.is_empty() {
-        return None;
-    }
-    let low = stem.to_ascii_lowercase();
-    if low.ends_with("test") || low.ends_with("tests") || low.starts_with("test") {
-        Some(stem.to_owned())
-    } else {
-        None
-    }
+    (!stem.is_empty()).then(|| stem.to_owned())
 }
 
 type RunnerTargets = (Vec<String>, Vec<String>, Vec<String>);

@@ -18,6 +18,7 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     files::razor::ID,
     files::xaml::ID,
     files::bicep::ID,
+    files::t4::ID,
 ];
 
 /// `.NET` platform plugin registering all `.NET` file parsers (`csharp`, `fsharp`, `vb`,
@@ -37,6 +38,7 @@ impl PlatformPlugin for DotnetPlatform {
         registry.register_file_parser(files::razor::RazorParser);
         registry.register_file_parser(files::xaml::XamlParser);
         registry.register_file_parser(files::bicep::BicepParser);
+        registry.register_file_parser(files::t4::T4Parser);
 
         registry.register_project_parser(projects::csproj::CsprojParser);
         registry.register_project_parser(projects::sln::SlnParser);

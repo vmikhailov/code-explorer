@@ -1,0 +1,45 @@
+# SQL dialect noise table names and keyword sets loaded once in LazyLock.
+
+[sql_noise_table_names]
+row rows when then else end case select from where join inner left right full
+outer cross on as in is not and or null true false values set into group order
+by having limit offset union all distinct exists unnest lateral dual over
+partition range groups current preceding following unbounded tablesample pivot
+unpivot qualify window fetch next only with recursive interval date time
+timestamp datetime string int64 float64 bool json struct array bytes numeric
+bignumeric varchar nvarchar bigint integer decimal boolean text using default
+primary foreign key index constraint check unique cascade restrict conflict
+returning except intersect top for update share nowait skip locked begin commit
+rollback transaction declare cursor create alter drop truncate table view
+schema database function procedure trigger sequence type enum domain extension
+grant revoke deny public information_schema pg_catalog sys temp temporary
+
+[sql_ddl_block_closes]
+IF LOOP WHILE REPEAT FOR FOREACH
+
+[sql_tx_tokens]
+TRAN TRANSACTION WORK
+
+[sql_natural_lang_tail_tokens]
+GROUP ORDER LIMIT HAVING
+
+[sql_interp_suffix_hints]
+suffix date part shard
+
+[sql_system_catalog_schemas]
+information_schema performance_schema sys mysql
+
+[sql_system_catalog_schema_prefixes]
+pg_
+
+[sql_migration_history_prefixes]
+databasechangelog
+
+[sql_migration_history_tables]
+__efmigrationshistory flyway_schema_history schema_migrations alembic_version typeorm_migrations
+
+[sql_unqualified_catalog_views]
+tables columns schemata key_column_usage table_constraints routines dual
+
+[db_config_noise_suffixes]
+self url uri src string driver-class-name templateconnectionurl template-connection-url

@@ -5,7 +5,9 @@
 
 use crate::evidence::parse_props_obj;
 use crate::routes::ServerContext;
-use ce_ontology::{NodeKind, RelationshipKind};
+use ce_ontology::{
+    BrokerKind, DatabaseCategoryKind, DatabaseEngineKind, NodeKind, RelationshipKind,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -452,6 +454,38 @@ fn dir_group_label(file_path: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InfraProviderKind {
+    Cloudflare,
+    Aws,
+    #[serde(alias = "google")]
+    Gcp,
+    #[serde(alias = "azurerm")]
+    Azure,
+    Helm,
+    Random,
+    Kubernetes,
+    Cloud,
+    Runtime,
+    Docker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IacRoleKind {
+    Dns,
+    Cdn,
+    Network,
+    Database,
+    Analytics,
+    Messaging,
+    Storage,
+    Secrets,
+    Identity,
+    Security,
+}
+
 fn classify_infra_zone(node: &InfraNodeRow) -> ZoneMeta {
     let provider = prop_str(&node.props, "provider").to_ascii_lowercase();
     let res_type = prop_str(&node.props, "resource_type").to_ascii_lowercase();
@@ -474,43 +508,48 @@ fn classify_infra_zone(node: &InfraNodeRow) -> ZoneMeta {
         ns_prefix.as_str()
     };
 
-    match resolved_provider {
-        "cloudflare" => ZoneMeta {
+    let parsed_provider = serde_json::from_value::<InfraProviderKind>(Value::String(
+        resolved_provider.to_owned(),
+    ))
+    .ok();
+
+    match parsed_provider {
+        Some(InfraProviderKind::Cloudflare) => ZoneMeta {
             id: "zone:cloudflare".to_owned(),
             title: "Cloudflare Edge".to_owned(),
             subtitle: if dir.is_empty() { "wrangler".to_owned() } else { dir },
             provider: "cloudflare".to_owned(),
             icon: "cloudflare".to_owned(),
         },
-        "aws" => ZoneMeta {
+        Some(InfraProviderKind::Aws) => ZoneMeta {
             id: "zone:aws".to_owned(),
             title: "AWS Cloud".to_owned(),
             subtitle: if dir.is_empty() { "Terraform / AWS".to_owned() } else { dir },
             provider: "aws".to_owned(),
             icon: "cloud".to_owned(),
         },
-        "gcp" | "google" => ZoneMeta {
+        Some(InfraProviderKind::Gcp) => ZoneMeta {
             id: "zone:gcp".to_owned(),
             title: "Google Cloud".to_owned(),
             subtitle: if dir.is_empty() { "Terraform / GCP".to_owned() } else { dir },
             provider: "gcp".to_owned(),
             icon: "cloud".to_owned(),
         },
-        "azure" | "azurerm" => ZoneMeta {
+        Some(InfraProviderKind::Azure) => ZoneMeta {
             id: "zone:azure".to_owned(),
             title: "Azure Cloud".to_owned(),
             subtitle: if dir.is_empty() { "Bicep / Terraform".to_owned() } else { dir },
             provider: "azure".to_owned(),
             icon: "cloud".to_owned(),
         },
-        "helm" => ZoneMeta {
+        Some(InfraProviderKind::Helm) => ZoneMeta {
             id: "zone:helm".to_owned(),
             title: "Kubernetes · Helm".to_owned(),
             subtitle: dir,
             provider: "helm".to_owned(),
             icon: "k8s".to_owned(),
         },
-        "random" => ZoneMeta {
+        Some(InfraProviderKind::Random) => ZoneMeta {
             id: "zone:k8s-terraform".to_owned(),
             title: "Kubernetes · Terraform".to_owned(),
             subtitle: dir,
@@ -524,7 +563,9 @@ fn classify_infra_zone(node: &InfraNodeRow) -> ZoneMeta {
             provider: "docker".to_owned(),
             icon: "docker".to_owned(),
         },
-        "kubernetes" if node.kind == NodeKind::CloudResource || node.kind == NodeKind::Ingress => {
+        Some(InfraProviderKind::Kubernetes)
+            if node.kind == NodeKind::CloudResource || node.kind == NodeKind::Ingress =>
+        {
             ZoneMeta {
                 id: "zone:k8s-terraform".to_owned(),
                 title: "Kubernetes · Terraform".to_owned(),
@@ -612,14 +653,17 @@ fn classify_container_role(node: &InfraNodeRow) -> (usize, &'static str, &'stati
         raw_img.to_ascii_lowercase()
     };
     let img_repo = img.split(':').next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let db_eng = DatabaseEngineKind::from_label(img_repo.trim_end_matches("-server"));
     let (layer, icon) = if matches!(img_repo, "nginx" | "traefik" | "caddy" | "haproxy" | "envoy") {
         (InfraLayer::Edge, "ingress")
-    } else if matches!(img_repo, "postgres" | "mysql" | "mariadb" | "mongo" | "clickhouse-server") {
-        (InfraLayer::Data, "postgres")
-    } else if matches!(img_repo, "rabbitmq" | "kafka" | "nats" | "redpanda") {
+    } else if let Some(eng) = db_eng {
+        if eng.category() == DatabaseCategoryKind::Cache {
+            (InfraLayer::Data, "redis")
+        } else {
+            (InfraLayer::Data, "postgres")
+        }
+    } else if BrokerKind::from_label(img_repo).is_some() || img_repo == "redpanda" {
         (InfraLayer::Data, "queue")
-    } else if matches!(img_repo, "redis" | "valkey" | "memcached") {
-        (InfraLayer::Data, "redis")
     } else {
         (InfraLayer::Workloads, "docker")
     };
@@ -654,24 +698,27 @@ fn classify_iac_resource_role(node: &InfraNodeRow) -> (InfraLayer, &'static str)
         stored_provider
     };
 
-    if matches!(role, "dns" | "cdn" | "network") {
-        let icon = if provider.eq_ignore_ascii_case("cloudflare") {
-            "cloudflare"
-        } else {
-            "ingress"
-        };
-        return (InfraLayer::Edge, icon);
+    let role_kind = serde_json::from_value::<IacRoleKind>(Value::String(role.to_ascii_lowercase())).ok();
+    match role_kind {
+        Some(IacRoleKind::Dns | IacRoleKind::Cdn | IacRoleKind::Network) => {
+            let icon = if provider.eq_ignore_ascii_case("cloudflare") {
+                "cloudflare"
+            } else {
+                "ingress"
+            };
+            (InfraLayer::Edge, icon)
+        }
+        Some(IacRoleKind::Database | IacRoleKind::Analytics | IacRoleKind::Messaging) => {
+            (InfraLayer::Data, pick_data_icon(role, catalog.db_system))
+        }
+        Some(
+            IacRoleKind::Storage
+            | IacRoleKind::Secrets
+            | IacRoleKind::Identity
+            | IacRoleKind::Security,
+        ) => (InfraLayer::Storage, pick_storage_icon(role, provider)),
+        None => (InfraLayer::Workloads, pick_workload_icon(key, provider)),
     }
-
-    if matches!(role, "database" | "analytics" | "messaging") {
-        return (InfraLayer::Data, pick_data_icon(role, catalog.db_system));
-    }
-
-    if matches!(role, "storage" | "secrets" | "identity" | "security") {
-        return (InfraLayer::Storage, pick_storage_icon(role, provider));
-    }
-
-    (InfraLayer::Workloads, pick_workload_icon(key, provider))
 }
 
 fn pick_data_icon(role: &str, db_system: Option<&str>) -> &'static str {
@@ -1063,13 +1110,15 @@ pub fn build_infrastructure_map_dto(
 }
 
 fn zone_display_order(provider: &str) -> u8 {
-    match provider {
-        "cloudflare" => 0,
-        "aws" | "gcp" | "azure" => 1,
-        "kubernetes" | "helm" => 2,
-        "cloud" => 3,
-        "runtime" => 4,
-        "docker" => 5,
+    match serde_json::from_value::<InfraProviderKind>(Value::String(provider.to_ascii_lowercase()))
+        .ok()
+    {
+        Some(InfraProviderKind::Cloudflare) => 0,
+        Some(InfraProviderKind::Aws | InfraProviderKind::Gcp | InfraProviderKind::Azure) => 1,
+        Some(InfraProviderKind::Kubernetes | InfraProviderKind::Helm) => 2,
+        Some(InfraProviderKind::Cloud) => 3,
+        Some(InfraProviderKind::Runtime) => 4,
+        Some(InfraProviderKind::Docker) => 5,
         _ => 6,
     }
 }

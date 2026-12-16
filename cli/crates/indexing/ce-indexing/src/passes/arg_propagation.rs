@@ -1,10 +1,10 @@
 //! Stage 5.4: Inter-procedural call-argument propagation across resolved `Calls` edges.
 
 use ce_ontology::{
-    CallArgumentProps, EdgeData, GraphNode, NodeData, NodeKind, ParameterNature, RelationshipKind,
-    TableProps,
+    CallArgumentProps, CallLiteralRole, EdgeData, GraphNode, NodeData, NodeKind, ParameterNature,
+    RelationshipKind, TableProps,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
@@ -231,6 +231,7 @@ impl GraphPass for ArgPropagationPass {
         let mut fn_param_by_name: FxHashMap<NodeIdx, FxHashMap<String, NodeIdx>> =
             FxHashMap::default();
         let mut fn_param_by_pos: FxHashMap<(NodeIdx, u16), NodeIdx> = FxHashMap::default();
+        let mut fn_has_receiver_param: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut param_natures: FxHashMap<NodeIdx, ParameterNature> = FxHashMap::default();
         for fn_idx in ctx.graph.nodes_of_kind(NodeKind::Function) {
             for e in ctx.graph.out_edges(fn_idx) {
@@ -238,6 +239,11 @@ impl GraphPass for ArgPropagationPass {
                     && let NodeData::Parameter(pp) = ctx.graph.data(e.to)
                 {
                     let pname = ctx.graph.node(e.to).name.clone();
+                    if pp.position == 0
+                        && ce_semantics::typed_bridge::is_receiver_param_name(&pname)
+                    {
+                        fn_has_receiver_param.insert(fn_idx);
+                    }
                     if let Some(n) = pp.nature.or_else(|| {
                         ce_semantics::typed_bridge::classify_param_nature_generic(
                             &pname,
@@ -264,6 +270,14 @@ impl GraphPass for ArgPropagationPass {
             }
         }
 
+        let callee_param_pos = |callee: NodeIdx, arg_pos: u16, has_receiver: bool| -> u16 {
+            if has_receiver && fn_has_receiver_param.contains(&callee) {
+                arg_pos.saturating_add(1)
+            } else {
+                arg_pos
+            }
+        };
+
         let t_aux_ms = t2.elapsed().as_millis();
         let t3 = std::time::Instant::now();
         let mut nat_rounds = 0usize;
@@ -279,7 +293,7 @@ impl GraphPass for ArgPropagationPass {
                     let frac = round_base + (i as f32 / total_slices_bw as f32) * round_span;
                     progress.report(frac, || {
                         format!(
-                            "Inferring parameter natures (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices_bw})...",
+                            "Inferring parameter natures (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices_bw} call slices)...",
                             round + 1
                         )
                     });
@@ -293,13 +307,15 @@ impl GraphPass for ArgPropagationPass {
                     &cs.callee_name,
                     cs.arg_index,
                 );
+                let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
                 let via_callee = call_targets
                     .get(&cs.caller)
                     .and_then(|m| m.get(cs.callee_name.as_str()))
                     .and_then(|cals| {
                         cals.iter().find_map(|&c| {
+                            let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
                             fn_param_by_pos
-                                .get(&(c, cs.arg_index))
+                                .get(&(c, target_pos))
                                 .and_then(|p| param_natures.get(p).copied())
                         })
                     });
@@ -352,6 +368,12 @@ impl GraphPass for ArgPropagationPass {
                 break;
             }
         }
+        progress.report(0.56, || {
+            format!(
+                "Inferred {} parameter natures ({nat_rounds}/{MAX_PROPAGATION_ROUNDS} rounds).",
+                param_natures.len()
+            )
+        });
         let mut param_ids: Vec<NodeIdx> = param_natures.keys().copied().collect();
         param_ids.sort_by_key(|n| n.0);
         for pidx in param_ids {
@@ -538,12 +560,14 @@ impl GraphPass for ArgPropagationPass {
                 let mut callee_param_nature: Option<ParameterNature> = None;
                 if !callee_str.is_empty() {
                     let short_c = callee_str.rsplit('.').next().unwrap_or(callee_str);
+                    let has_recv = callee_str.contains('.');
                     if let Some(callees) = call_targets
                         .get(&fn_idx)
                         .and_then(|m| m.get(callee_str).or_else(|| m.get(short_c)))
                     {
                         for &callee in callees {
-                            if let Some(&dst_param) = fn_param_by_pos.get(&(callee, pos)) {
+                            let target_pos = callee_param_pos(callee, pos, has_recv);
+                            if let Some(&dst_param) = fn_param_by_pos.get(&(callee, target_pos)) {
                                 flows.push((arg_idx_node, dst_param));
                                 if callee_param_nature.is_none() {
                                     callee_param_nature = param_natures.get(&dst_param).copied();
@@ -559,8 +583,8 @@ impl GraphPass for ArgPropagationPass {
                 }
 
                 // Populate rich provenance & classification properties on CallArgumentProps.
-                let sink_nature = resolve_call_sink_nature(fn_profile, callee_str, pos)
-                    .or(callee_param_nature);
+                let direct_sink_nature = resolve_call_sink_nature(fn_profile, callee_str, pos);
+                let sink_nature = direct_sink_nature.or(callee_param_nature);
                 let mut prop_key: Option<String> = None;
                 let mut expr_role: Option<String> = None;
                 let mut prov: Option<String> = None;
@@ -661,12 +685,14 @@ impl GraphPass for ArgPropagationPass {
                     && slice_entry.is_none()
                 {
                     let short_c = cal.rsplit('.').next().unwrap_or(cal);
+                    let has_recv = cal.contains('.');
                     if let Some(callees) = call_targets
                         .get(&fn_idx)
                         .and_then(|m| m.get(cal.as_str()).or_else(|| m.get(short_c)))
                     {
                         for &callee in callees {
-                            if let Some(&dst_param) = fn_param_by_pos.get(&(callee, pos)) {
+                            let target_pos = callee_param_pos(callee, pos, has_recv);
+                            if let Some(&dst_param) = fn_param_by_pos.get(&(callee, target_pos)) {
                                 flows.push((arg_idx_node, dst_param));
                                 if final_nature.is_none() {
                                     final_nature = param_natures.get(&dst_param).copied();
@@ -714,7 +740,8 @@ impl GraphPass for ArgPropagationPass {
                     } else if is_simple_sql_table_ident(rv) {
                         if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
                             targeted.push((existing_tbl, arg_idx_node));
-                        } else if callee_param_nature == Some(ParameterNature::SqlQuery)
+                        } else if (direct_sink_nature == Some(ParameterNature::SqlQuery)
+                            || callee_param_nature == Some(ParameterNature::SqlQuery))
                             && !rv.starts_with("this.")
                             && !rv.starts_with("self.")
                         {
@@ -844,10 +871,12 @@ impl GraphPass for ArgPropagationPass {
             let callee_cands = call_targets
                 .get(&cs.caller)
                 .and_then(|m| m.get(cs.callee_name.as_str()).or_else(|| m.get(short_c)));
+            let has_recv = cs.receiver.as_deref().is_some_and(|r| !r.is_empty());
             let callee_param_nat = callee_cands.and_then(|cals| {
                 cals.iter().find_map(|&c| {
+                    let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
                     fn_param_by_pos
-                        .get(&(c, cs.arg_index))
+                        .get(&(c, target_pos))
                         .and_then(|p| param_natures.get(p).copied())
                 })
             });
@@ -1025,7 +1054,8 @@ impl GraphPass for ArgPropagationPass {
             }
             if let Some(cals) = callee_cands {
                 for &callee in cals {
-                    if let Some(&dst_param) = fn_param_by_pos.get(&(callee, cs.arg_index)) {
+                    let target_pos = callee_param_pos(callee, cs.arg_index, has_recv);
+                    if let Some(&dst_param) = fn_param_by_pos.get(&(callee, target_pos)) {
                         flows.push((arg_idx, dst_param));
                     }
                 }
@@ -1041,7 +1071,9 @@ impl GraphPass for ArgPropagationPass {
                 } else if is_simple_sql_table_ident(rv) {
                     if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
                         targeted.push((existing_tbl, arg_idx));
-                    } else if callee_param_nat == Some(ParameterNature::SqlQuery)
+                    } else if (sink_nat == Some(ParameterNature::SqlQuery)
+                        || callee_param_nat == Some(ParameterNature::SqlQuery)
+                        || cs.role == CallLiteralRole::QueryBuilder)
                         && !rv.starts_with("this.")
                         && !rv.starts_with("self.")
                     {
@@ -1268,22 +1300,9 @@ impl GraphPass for ArgPropagationPass {
     }
 }
 
+#[inline]
 fn param_nature_from_label(label: &str) -> Option<ParameterNature> {
-    if label == "SqlQuery" {
-        Some(ParameterNature::SqlQuery)
-    } else if label == "UrlOrRoute" {
-        Some(ParameterNature::UrlOrRoute)
-    } else if label == "ConnectionString" {
-        Some(ParameterNature::ConnectionString)
-    } else if label == "FilePath" {
-        Some(ParameterNature::FilePath)
-    } else if label == "TopicOrQueue" {
-        Some(ParameterNature::TopicOrQueue)
-    } else if label == "SecretOrHeader" {
-        Some(ParameterNature::SecretOrHeader)
-    } else {
-        None
-    }
+    ce_semantics::ir::parse_parameter_nature(label)
 }
 
 fn is_logging_slice(receiver: Option<&str>, callee: &str, raw_expr: &str) -> bool {
@@ -1375,14 +1394,10 @@ fn is_bare_http_verb_name(name: &str) -> bool {
     ce_semantics::typed_bridge::is_bare_http_verb_name(name)
 }
 
+#[inline]
 fn is_file_log_sink(callee_low: &str) -> bool {
-    callee_low.ends_with("writeto.file")
-        || callee_low.ends_with("transports.file")
-        || callee_low.ends_with("fileappender")
-        || callee_low.ends_with("filehandler")
-        || callee_low.ends_with("addfile")
-        || callee_low.ends_with("pino.destination")
-        || callee_low == "error_log"
+    let (recv, method) = callee_low.rsplit_once('.').unwrap_or(("", callee_low));
+    ce_semantics::lexicon::is_file_log_sink_call(recv, method)
 }
 
 fn resolve_object_prop_nature(
@@ -1419,17 +1434,21 @@ fn classify_sql_value_kind(sql: &str) -> &'static str {
     }
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1"
+}
+
 fn classify_url_value_kind(t: &str) -> Option<&'static str> {
-    if t.starts_with("http://") || t.starts_with("https://") {
-        if t.contains("localhost") || t.contains("127.0.0.1") {
-            return Some("UrlLocalhost");
-        }
-        return Some("UrlPublicDomain");
+    if let Some(uri) = ce_semantics::uri::parse_uri(t)
+        && (uri.scheme.eq_ignore_ascii_case("http") || uri.scheme.eq_ignore_ascii_case("https"))
+    {
+        return Some(if is_loopback_host(uri.host) {
+            "UrlLocalhost"
+        } else {
+            "UrlPublicDomain"
+        });
     }
-    if t.starts_with('/') {
-        return Some("UrlRelativeRoute");
-    }
-    None
+    t.starts_with('/').then_some("UrlRelativeRoute")
 }
 
 fn classify_value_kind(val: &str) -> Option<&'static str> {
@@ -1884,6 +1903,106 @@ mod tests {
         assert!(
             is_logging_slice(Some("logging"), "exception", "\"boom\""),
             "logging.exception must be treated as logging"
+        );
+    }
+
+    #[test]
+    fn receiver_self_param_offsets_method_call_args_and_avoids_fake_tables() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:store.rs",
+            "store.rs",
+            NodeData::File(FileProps {
+                language: Some("rust".into()),
+                ..Default::default()
+            }),
+        ));
+        let (caller, _) = g.add_node_or_get(GraphNode::new(
+            "sym:store.rs:Function:lookup",
+            "lookup",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                language: Some("rust".into()),
+                start_line: 10,
+                ..Default::default()
+            }),
+        ));
+        let (callee, _) = g.add_node_or_get(GraphNode::new(
+            "sym:store.rs:Function:query_with_single_param",
+            "query_with_single_param",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Method,
+                language: Some("rust".into()),
+                start_line: 30,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(caller, Some(fidx), None, 0);
+        g.set_owner(callee, Some(fidx), None, 0);
+        g.add_edge(caller, callee, RelationshipKind::Calls, EdgeData::None);
+
+        let (p_self, _) = g.add_node_or_get(GraphNode::new(
+            "param:callee:0:self",
+            "self",
+            NodeData::Parameter(ce_ontology::ParameterProps {
+                position: 0,
+                ..Default::default()
+            }),
+        ));
+        let (p_sql, _) = g.add_node_or_get(GraphNode::new(
+            "param:callee:1:sql",
+            "sql",
+            NodeData::Parameter(ce_ontology::ParameterProps {
+                position: 1,
+                nature: Some(ParameterNature::SqlQuery),
+                ..Default::default()
+            }),
+        ));
+        let (p_key, _) = g.add_node_or_get(GraphNode::new(
+            "param:callee:2:key",
+            "key",
+            NodeData::Parameter(ce_ontology::ParameterProps {
+                position: 2,
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(callee, p_self, RelationshipKind::HasParameter, EdgeData::None);
+        g.add_edge(callee, p_sql, RelationshipKind::HasParameter, EdgeData::None);
+        g.add_edge(callee, p_key, RelationshipKind::HasParameter, EdgeData::None);
+
+        // `self.query_with_single_param(&sql, "name")` -> arg 1 ("name") maps to `key`, NOT `sql`.
+        scratch.call_slices.push(CallSliceSignal {
+            caller,
+            callee_name: "query_with_single_param".to_owned(),
+            receiver: Some("self".to_owned()),
+            arg_index: 1,
+            raw_expr: "\"name\"".to_owned(),
+            resolved_value: Some("name".to_owned()),
+            role: CallLiteralRole::Business,
+            line: 12,
+        });
+
+        let parsers = ParserRegistry::default();
+        let semantics = SemanticsRegistry::with_all_platforms();
+        let options = crate::options::IndexOptions::new(".", ".ce/graph.db");
+        let mut ctx = crate::passes::PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        ArgPropagationPass.run(&mut ctx);
+
+        let fake_tables: Vec<String> = g
+            .nodes_of_kind(NodeKind::Table)
+            .map(|idx| g.node(idx).name.clone())
+            .collect();
+        assert!(
+            fake_tables.is_empty(),
+            "receiver-shifted arg 'name' must not invent a fake Table node: {fake_tables:?}"
         );
     }
 }

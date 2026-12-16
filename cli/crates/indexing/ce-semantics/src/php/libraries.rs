@@ -373,7 +373,91 @@ fn build_php_extensions() -> ExtensionRegistry {
             }],
             ..DeclarativeExtension::EMPTY
         },
-        // 10. PHPUnit & Pest
+        // 10. AWS SDK for PHP
+        DeclarativeExtension {
+            id: "aws-sdk-php",
+            name: "AWS SDK for PHP",
+            supported_patterns: &["aws/aws-sdk-php*", "aws\\*"],
+            is_built_in: false,
+            data_store_rules: &[
+                DataStoreRule {
+                    methods: &["putObject", "getObject", "deleteObject", "listObjectsV2"],
+                    receiver_hints: &["s3", "s3client", "storage", "client"],
+                    db_engine: "S3",
+                    static_target: Some("aws:s3"),
+                    is_write_methods: &["putObject", "deleteObject"],
+                    emit_query: false,
+                    emit_dataset: true,
+                },
+                DataStoreRule {
+                    methods: &["putItem", "getItem", "updateItem", "deleteItem", "query", "scan"],
+                    receiver_hints: &["dynamo", "dynamodb", "client"],
+                    db_engine: "DynamoDB",
+                    static_target: Some("aws:dynamodb"),
+                    is_write_methods: &["putItem", "updateItem", "deleteItem"],
+                    emit_query: true,
+                    emit_dataset: false,
+                },
+                DataStoreRule {
+                    methods: &["getSecretValue", "putSecretValue", "getParameter", "putParameter"],
+                    receiver_hints: &["secrets", "secretsmanager", "ssm", "client"],
+                    db_engine: "AwsSecrets",
+                    static_target: Some("aws:secrets"),
+                    is_write_methods: &["putSecretValue", "putParameter"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
+            ],
+            messaging_rules: &[MessagingRule {
+                broker: "aws-sqs",
+                publish_methods: &["sendMessage", "sendMessageBatch", "publish", "putEvents"],
+                subscribe_methods: &["receiveMessage"],
+                receiver_hints: &["sqs", "sns", "eventbridge", "client"],
+                topic_arg_index: 0,
+                static_topic: Some("aws:messaging"),
+            }],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["invoke"],
+                    receiver_hints: &["lambda", "client"],
+                    url_arg_index: 0,
+                    service_label: "aws:lambda",
+                },
+                OutboundHttpRule {
+                    methods: &["encrypt", "decrypt", "invokeModel"],
+                    receiver_hints: &["kms", "bedrock"],
+                    url_arg_index: 0,
+                    service_label: "aws:cloud",
+                },
+            ],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 11. Microsoft Azure SDK for PHP
+        DeclarativeExtension {
+            id: "azure-sdk-php",
+            name: "Azure SDK for PHP",
+            supported_patterns: &["microsoft/azure-storage-*", "microsoftazure\\*"],
+            is_built_in: false,
+            data_store_rules: &[DataStoreRule {
+                methods: &["createBlockBlob", "getBlob", "deleteBlob", "insertEntity", "getEntity", "queryEntities"],
+                receiver_hints: &["blob", "table", "storage", "azure", "client"],
+                db_engine: "AzureStorage",
+                static_target: Some("azure:storage"),
+                is_write_methods: &["createBlockBlob", "deleteBlob", "insertEntity"],
+                emit_query: false,
+                emit_dataset: true,
+            }],
+            messaging_rules: &[MessagingRule {
+                broker: "azure-queue",
+                publish_methods: &["createMessage", "sendQueueMessage"],
+                subscribe_methods: &["listMessages", "receiveQueueMessage"],
+                receiver_hints: &["queue", "servicebus", "azure"],
+                topic_arg_index: 0,
+                static_topic: Some("azure:queue"),
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 12. PHPUnit & Pest
         DeclarativeExtension {
             id: "php-test",
             name: "PHPUnit & Pest",

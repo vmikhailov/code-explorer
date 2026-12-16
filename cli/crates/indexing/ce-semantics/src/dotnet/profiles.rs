@@ -321,6 +321,16 @@ pub static CSHARP_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     orm_required_annotations: &["required"],
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".cs"],
+    worker_packages: &["hangfire", "quartz"],
+    standalone_web_service_packages: &[
+        "microsoft.aspnet.webapi*",
+        "microsoft.aspnet.mvc*",
+        "microsoft.aspnetcore.app",
+        "microsoft.aspnetcore.app.ref",
+        "microsoft.aspnetcore.all",
+    ],
+    job_annotations: &["backgroundjob", "recurringjob"],
+    job_base_types: &["BackgroundService", "IHostedService", "IJob"],
     ..LanguageSemanticProfile::EMPTY
 };
 

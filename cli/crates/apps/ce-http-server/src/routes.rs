@@ -60,127 +60,176 @@ pub fn dispatch_http(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
     let path = req.path.trim_end_matches('/');
     let path = if path.is_empty() { "/" } else { path };
 
-    match (req.method.as_str(), path) {
-        ("GET", "/") => HttpResponse::ok_json(&json!({
+    if req.method == "GET" {
+        return dispatch_get(req, ctx, path);
+    }
+    if req.method == "POST" {
+        return dispatch_post(req, ctx, path);
+    }
+    HttpResponse::not_found(format!("Unknown endpoint: {} {}", req.method, req.path))
+}
+
+fn dispatch_get(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpResponse {
+    if path == "/" {
+        return HttpResponse::ok_json(&json!({
             "service": "CodeExplorer API Server",
             "version": ctx.version,
             "wsEndpoint": "/ws",
             "workspace": ctx.workspace_root_str()
-        })),
-        ("GET", "/api/status") => handle_status(ctx),
-        ("GET", "/api/metadata") => handle_metadata(ctx),
-        ("GET", "/api/projects") => handle_projects(ctx),
-        ("GET", "/api/nodes") => match crate::evidence::build_nodes_response(req, ctx) {
+        }));
+    }
+    if path == "/api/status" {
+        return handle_status(ctx);
+    }
+    if path == "/api/metadata" {
+        return handle_metadata(ctx);
+    }
+    if path == "/api/projects" {
+        return handle_projects(ctx);
+    }
+    if path == "/api/nodes" {
+        return match crate::evidence::build_nodes_response(req, ctx) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::server_error(e),
-        },
-        ("GET", "/api/nodes/usages") => match crate::evidence::build_node_usages_response(req, ctx)
-        {
+        };
+    }
+    if path == "/api/nodes/usages" {
+        return match crate::evidence::build_node_usages_response(req, ctx) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::bad_request(e),
-        },
-        ("GET", "/api/view") => handle_view(req, ctx),
-        ("GET", "/api/architecture") => {
-            let incl = req.query_bool("includeLibraries").unwrap_or(false);
-            match crate::views::build_tiers_or_c1_dto(ctx, incl, true) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/domain/architecture") => {
-            let incl = req.query_bool("includeLibraries").unwrap_or(false);
-            match crate::views::build_domain_architecture_dto(ctx, incl) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/architecture/edge-evidence")
-        | ("GET", "/api/architecture/node-evidence")
-        | ("GET", "/api/database/evidence") => {
-            match crate::evidence::dispatch_evidence_route(req, ctx) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err((400, e)) => HttpResponse::bad_request(e),
-                Err((_, e)) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/dependencies") => {
-            match crate::views_project::build_service_flow_dto(ctx, req.query_param("project")) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/clusters") => handle_clusters(req, ctx),
-        ("GET", "/api/diagram") => handle_diagram(req, ctx),
-        ("GET", "/api/trace/flow") => handle_trace_flow(req, ctx),
-        ("GET", "/api/context") => handle_context(req, ctx),
-        ("GET", "/api/ontology") => match crate::ontology_api::build_ontology_schema_response(ctx) {
+        };
+    }
+    if path == "/api/view" {
+        return handle_view(req, ctx);
+    }
+    if path == "/api/architecture" {
+        let incl = req.query_bool("includeLibraries").unwrap_or(false);
+        return match crate::views::build_tiers_or_c1_dto(ctx, incl, true) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::server_error(e),
-        },
-        ("GET", "/api/ontology/bounded-contexts") => {
-            match crate::ontology_api::build_bounded_contexts_dto(ctx) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/ontology/layers") => {
-            HttpResponse::ok_json(&crate::ontology_api::build_ontology_layers_dto(ctx))
-        }
-        ("GET", "/api/ontology/services") => {
-            match crate::ontology_api::build_ontology_services_list(ctx) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/catalog/databases") => {
-            match crate::ontology_api::build_catalog_dto(ctx, true) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/catalog/entrypoints") => {
-            match crate::ontology_api::build_catalog_dto(ctx, false) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", "/api/database/upgrade") | ("POST", "/api/database/upgrade") => {
-            HttpResponse::ok_json(&json!({
-                "upgraded": true,
-                "fromVersion": 7,
-                "currentVersion": 7,
-                "message": "Database schema is already up to date (v7)."
-            }))
-        }
-        ("GET", "/api/gates") => {
-            if req.query_bool("evaluate") == Some(true) || req.query_param("gateId").is_some() {
-                handle_gates_check(req, ctx)
-            } else {
-                HttpResponse::ok_json(&list_gates_json(ctx))
-            }
-        }
-        ("GET", "/api/gates/check") | ("POST", "/api/gates/check") => handle_gates_check(req, ctx),
-        ("POST", "/api/gates/init")
-        | ("POST", "/api/gates/ratchet")
-        | ("POST", "/api/gates/save")
-        | ("POST", "/api/gates/test") => handle_gate_mutation(req, ctx),
-        ("GET", p) if p.starts_with("/api/contracts/") => {
-            let service = &p["/api/contracts/".len()..];
-            let direction = req.query_param("direction").unwrap_or("all");
-            match crate::ontology_api::build_service_contracts_dto(ctx, service, direction) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        ("GET", p) if p.starts_with("/api/ontology/services/") => {
-            let service = &p["/api/ontology/services/".len()..];
-            match crate::ontology_api::build_service_capabilities_dto(ctx, service) {
-                Ok(v) => HttpResponse::ok_json(&v),
-                Err(e) => HttpResponse::server_error(e),
-            }
-        }
-        _ => HttpResponse::not_found(format!("Unknown endpoint: {} {}", req.method, req.path)),
+        };
     }
+    if path == "/api/domain/architecture" {
+        let incl = req.query_bool("includeLibraries").unwrap_or(false);
+        return match crate::views::build_domain_architecture_dto(ctx, incl) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/architecture/edge-evidence"
+        || path == "/api/architecture/node-evidence"
+        || path == "/api/database/evidence"
+    {
+        return match crate::evidence::dispatch_evidence_route(req, ctx) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err((400, e)) => HttpResponse::bad_request(e),
+            Err((_, e)) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/dependencies" {
+        return match crate::views_project::build_service_flow_dto(ctx, req.query_param("project")) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/clusters" {
+        return handle_clusters(req, ctx);
+    }
+    if path == "/api/diagram" {
+        return handle_diagram(req, ctx);
+    }
+    if path == "/api/trace/flow" {
+        return handle_trace_flow(req, ctx);
+    }
+    if path == "/api/context" {
+        return handle_context(req, ctx);
+    }
+    if path == "/api/ontology" {
+        return match crate::ontology_api::build_ontology_schema_response(ctx) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/ontology/bounded-contexts" {
+        return match crate::ontology_api::build_bounded_contexts_dto(ctx) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/ontology/layers" {
+        return HttpResponse::ok_json(&crate::ontology_api::build_ontology_layers_dto(ctx));
+    }
+    if path == "/api/ontology/services" {
+        return match crate::ontology_api::build_ontology_services_list(ctx) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/catalog/databases" {
+        return match crate::ontology_api::build_catalog_dto(ctx, true) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/catalog/entrypoints" {
+        return match crate::ontology_api::build_catalog_dto(ctx, false) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if path == "/api/database/upgrade" {
+        return upgrade_ok_response();
+    }
+    if path == "/api/gates" {
+        return if req.query_bool("evaluate") == Some(true) || req.query_param("gateId").is_some() {
+            handle_gates_check(req, ctx)
+        } else {
+            HttpResponse::ok_json(&list_gates_json(ctx))
+        };
+    }
+    if path == "/api/gates/check" {
+        return handle_gates_check(req, ctx);
+    }
+    if let Some(service) = path.strip_prefix("/api/contracts/") {
+        let direction = req.query_param("direction").unwrap_or("all");
+        return match crate::ontology_api::build_service_contracts_dto(ctx, service, direction) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    if let Some(service) = path.strip_prefix("/api/ontology/services/") {
+        return match crate::ontology_api::build_service_capabilities_dto(ctx, service) {
+            Ok(v) => HttpResponse::ok_json(&v),
+            Err(e) => HttpResponse::server_error(e),
+        };
+    }
+    HttpResponse::not_found(format!("Unknown endpoint: {} {}", req.method, req.path))
+}
+
+fn dispatch_post(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpResponse {
+    if path == "/api/database/upgrade" {
+        return upgrade_ok_response();
+    }
+    if path == "/api/gates/check" {
+        return handle_gates_check(req, ctx);
+    }
+    if path == "/api/gates/init"
+        || path == "/api/gates/ratchet"
+        || path == "/api/gates/save"
+        || path == "/api/gates/test"
+    {
+        return handle_gate_mutation(req, ctx);
+    }
+    HttpResponse::not_found(format!("Unknown endpoint: {} {}", req.method, req.path))
+}
+
+fn upgrade_ok_response() -> HttpResponse {
+    HttpResponse::ok_json(&json!({
+        "upgraded": true,
+        "fromVersion": 7,
+        "currentVersion": 7,
+        "message": "Database schema is already up to date (v7)."
+    }))
 }
 
 fn handle_status(ctx: &ServerContext) -> HttpResponse {
@@ -215,14 +264,33 @@ fn handle_metadata(ctx: &ServerContext) -> HttpResponse {
     let mut l4 = 0u64;
     if let Some(t) = tax {
         for nk in t.node_kinds {
-            if NodeKind::from_label(&nk.kind).is_some_and(NodeKind::is_system_node) {
+            let kind = NodeKind::from_label(&nk.kind);
+            if kind.is_some_and(NodeKind::is_system_node) {
                 continue;
             }
-            match nk.kind.as_str() {
-                "Workspace" | "Folder" | "File" | "GitSettings" | "ScanIssue" => l1 += nk.count,
-                "Project" | "Package" | "Module" | "EntryPoint" => l2 += nk.count,
-                "Type" | "Function" | "Member" | "Parameter" | "Scope" | "CallArgument"
-                | "CallLiteral" => l3 += nk.count,
+            match kind {
+                Some(
+                    NodeKind::Workspace
+                    | NodeKind::Folder
+                    | NodeKind::File
+                    | NodeKind::GitSettings
+                    | NodeKind::ScanIssue,
+                ) => l1 += nk.count,
+                Some(
+                    NodeKind::Project
+                    | NodeKind::Package
+                    | NodeKind::Module
+                    | NodeKind::EntryPoint,
+                ) => l2 += nk.count,
+                Some(
+                    NodeKind::Type
+                    | NodeKind::Function
+                    | NodeKind::Member
+                    | NodeKind::Parameter
+                    | NodeKind::Scope
+                    | NodeKind::CallArgument
+                    | NodeKind::CallLiteral,
+                ) => l3 += nk.count,
                 _ => l4 += nk.count,
             }
             node_counts.insert(nk.kind, json!(nk.count));
@@ -753,41 +821,40 @@ fn format_violation_dto(v: &ce_gates::GateViolation, is_tolerated: bool) -> Valu
 
 fn handle_gate_mutation(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
     let body = req.body_json().unwrap_or(Value::Null);
-    if req.path.ends_with("/test") {
-        return match handle_test_gate_json(ctx, &body) {
+    let action = req.path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    match action {
+        "test" => match handle_test_gate_json(ctx, &body) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::bad_request(e),
-        };
-    }
-    if req.path.ends_with("/save") {
-        return match crate::mutations::save_gate_yaml(ctx, &body) {
+        },
+        "save" => match crate::mutations::save_gate_yaml(ctx, &body) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::bad_request(e),
-        };
+        },
+        "ratchet" => {
+            let gate_id = body
+                .get("gateId")
+                .or_else(|| body.get("gate_id"))
+                .and_then(Value::as_str);
+            let update_all = body
+                .get("updateAll")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::mutations::ratchet_gates_with_all(ctx, gate_id, update_all) {
+                Ok(v) => HttpResponse::ok_json(&v),
+                Err(e) => HttpResponse::server_error(e),
+            }
+        }
+        "init" => {
+            let overwrite = body
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match crate::mutations::init_gates_dir(ctx, overwrite) {
+                Ok(v) => HttpResponse::ok_json(&v),
+                Err(e) => HttpResponse::server_error(e),
+            }
+        }
+        _ => HttpResponse::ok_json(&json!({ "success": true, "endpoint": req.path })),
     }
-    if req.path.ends_with("/ratchet") {
-        let gate_id = body
-            .get("gateId")
-            .or_else(|| body.get("gate_id"))
-            .and_then(Value::as_str);
-        let update_all = body
-            .get("updateAll")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        return match crate::mutations::ratchet_gates_with_all(ctx, gate_id, update_all) {
-            Ok(v) => HttpResponse::ok_json(&v),
-            Err(e) => HttpResponse::server_error(e),
-        };
-    }
-    if req.path.ends_with("/init") {
-        let overwrite = body
-            .get("overwrite")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        return match crate::mutations::init_gates_dir(ctx, overwrite) {
-            Ok(v) => HttpResponse::ok_json(&v),
-            Err(e) => HttpResponse::server_error(e),
-        };
-    }
-    HttpResponse::ok_json(&json!({ "success": true, "endpoint": req.path }))
 }

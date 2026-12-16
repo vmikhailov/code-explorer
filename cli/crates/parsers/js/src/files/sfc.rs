@@ -75,6 +75,11 @@ impl FileParser for SfcParser {
         1
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let source = ctx.source;
         let sfc_kind = SfcKind::from_path(ctx.file_path);

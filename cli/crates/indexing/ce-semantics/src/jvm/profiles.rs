@@ -210,6 +210,10 @@ pub static JAVA_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
     orm_required_annotations: &["notnull", "required"],
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".java"],
+    worker_packages: &["quartz", "temporalio"],
+    web_service_packages: &["*spring-boot-starter-web*"],
+    job_annotations: &["scheduled", "cron"],
+    job_base_types: &["IJob"],
     ..LanguageSemanticProfile::EMPTY
 };
 

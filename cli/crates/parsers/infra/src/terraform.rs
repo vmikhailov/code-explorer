@@ -63,6 +63,7 @@ impl ProjectParser for TerraformProjectParser {
         let mut deps = Vec::new();
         let mut proj_refs = Vec::new();
         let mut props = Vec::new();
+        let mut is_test = ctx.file_path.to_ascii_lowercase().ends_with(".tftest.hcl");
 
         if !TerraformParser.should_skip_file(ctx.file_path) {
             let hcl = hcl_parser::parse_hcl(ctx.source);
@@ -168,6 +169,9 @@ impl ProjectParser for TerraformProjectParser {
                             ));
                         }
                     }
+                    "test" | "mock_provider" | "run" => {
+                        is_test = true;
+                    }
                     _ => {}
                 }
             }
@@ -187,10 +191,6 @@ impl ProjectParser for TerraformProjectParser {
         let ref_range = arena.push_children(&proj_refs);
         let prop_range = arena.push_children(&props);
 
-        let is_test = ctx
-            .file_path
-            .split(['/', '\\'])
-            .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
         } else {
@@ -274,6 +274,16 @@ impl FileParser for TerraformParser {
         _ctx: &ce_parser_sdk::ExtractionContext<'_>,
     ) -> ce_parser_sdk::ExtractionPolicy {
         ce_parser_sdk::ExtractionPolicy::INFRA_DECLARATIVE
+    }
+
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        false
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
@@ -813,5 +823,40 @@ fn push_ref_anns(
             "tf:ref",
             &[&target, &r.via, &line_str],
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tf_role_and_test(path: &str, src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = TerraformProjectParser
+            .parse_manifest_to_uast(&ParseContext::new(path, src))
+            .expect("terraform manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn terraform_is_test_uses_hcl_blocks_not_path_segments() {
+        let infra_src = "resource \"aws_s3_bucket\" \"b\" { bucket = \"x\" }\n";
+        assert_eq!(
+            tf_role_and_test("tests/infra/main.tf", infra_src),
+            (ProjectRoleHint::Infrastructure, false)
+        );
+        let test_src = "mock_provider \"aws\" {}\nrun \"smoke\" { command = plan }\n";
+        assert_eq!(
+            tf_role_and_test("infra/smoke.tftest.hcl", test_src),
+            (ProjectRoleHint::TestSuite, true)
+        );
     }
 }

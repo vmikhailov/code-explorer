@@ -29,6 +29,21 @@ pub fn apply_dotnet_config_uast(
     }
 }
 
+/// Evaluates `.NET`-style configuration entries (`ConnectionStrings:*`) into a typed `Database` node.
+pub fn classify_dotnet_config_kv(
+    project_key: &str,
+    rel_path: &str,
+    key: &str,
+    value: &str,
+) -> Option<ce_ontology::GraphNode> {
+    let low_key = key.to_ascii_lowercase();
+    let low_val = value.to_ascii_lowercase();
+    if low_val.is_empty() || !low_key.contains("connectionstring") {
+        return None;
+    }
+    crate::typed_bridge::build_db_config_node(project_key, rel_path, key, &low_val)
+}
+
 fn extract_appsettings_json_uast(
     arena: &UastArena,
     root: NodeId,

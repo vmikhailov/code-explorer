@@ -41,6 +41,11 @@ impl FileParser for SolidityParser {
         11
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(parse_solidity(ctx.source))
     }

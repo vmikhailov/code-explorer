@@ -70,7 +70,14 @@ import {
   CrosshairIcon,
   FolderOpenIcon,
 } from './Icons';
-import { DomainGroupSummary, CustomNodeGroup, NodeContentMode, NodeSizingMode } from '../domain/types';
+import {
+  DomainGroupSummary,
+  CustomNodeGroup,
+  NodeContentMode,
+  NodeSizingMode,
+  GraphCyNodeDefinition,
+  GraphCyEdgeDefinition,
+} from '../domain/types';
 import { useCommand } from '../commands/CommandContext';
 import {
   HideNodeCommand,
@@ -277,7 +284,7 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
   {
     selector: 'node',
     style: {
-      'shape': 'data(shape)' as any,
+      'shape': (ele: cytoscape.NodeSingular) => (ele.data('shape') as cytoscape.Css.NodeShape) || 'ellipse',
       'width': 'data(size)',
       'height': 'data(size)',
       'background-color': 'data(bgColor)',
@@ -695,8 +702,8 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     selector: 'edge.edge-unbundled',
     style: {
       'curve-style': 'unbundled-bezier',
-      'control-point-distances': 'data(ctrlDist)' as any,
-      'control-point-weights': 'data(ctrlWeight)' as any,
+      'control-point-distances': 'data(ctrlDist)',
+      'control-point-weights': 'data(ctrlWeight)',
     },
   },
 ];
@@ -738,7 +745,7 @@ export interface OrbitLegendItem {
  * merged orbit are adjacent and share one radius; all populated tiers stay listed even when hidden.
  */
 export function buildAllOrbitLegendItems(
-  allNodes: cytoscape.NodeDefinition[],
+  allNodes: GraphCyNodeDefinition[],
   echelonMap: Map<string, number>,
   layoutPopulatedOrbits: Array<{ levelIndex: number; radius: number; shortLabel?: string; title?: string; nodeIds: string[] }>,
   config: OrbitConfig,
@@ -748,9 +755,9 @@ export function buildAllOrbitLegendItems(
 ): OrbitLegendItem[] {
   const slotBuckets = new Map<number, Array<{ id: string; kind: string }>>();
   for (const n of allNodes) {
-    const nid = n.data.id as string;
-    const kind = ((n.data as any).kind as string) ?? '';
-    const base = (n.data as any).echelonTier ?? echelonMap.get(nid) ?? 2;
+    const nid = n.data.id;
+    const kind = String(n.data.kind ?? '');
+    const base = n.data.echelonTier ?? echelonMap.get(nid) ?? 2;
     const slot = config.kindTiers[kind] ?? base;
     if (!slotBuckets.has(slot)) slotBuckets.set(slot, []);
     slotBuckets.get(slot)!.push({ id: nid, kind });
@@ -2167,7 +2174,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   // 1. Synthesize Domain Entities & Infrastructure Nodes from GraphData
   const rawGraph = useMemo(() => {
-    const cyNodes: cytoscape.NodeDefinition[] = [];
+    const cyNodes: GraphCyNodeDefinition[] = [];
     const detailMap = new Map<string, SelectedNodeDetail>();
     const domainNameMap = new Map<string, { name: string; displayName: string; framework?: string; language?: string; color?: string }>();
     const domainEntitiesMap = new Map<string, SelectedNodeDetail[]>();
@@ -2403,8 +2410,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       source: string;
       target: string;
       category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test';
+      kind?: string;
       label: string;
       count: number;
+      isTransitive: boolean;
+      isInferred: boolean;
+      bundledItems?: BundledEdgeSampleItem[];
     }
     const macroEdges = new Map<string, EdgeAggregator>();
 
@@ -2495,7 +2506,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           edge.kind === 'DEPENDS_ON')
       ) {
         cat = 'library';
-        label = (edge as any).label || (edge as any).properties?.label || edge.kind || 'CALLS';
+        label = edge.label || edge.properties?.label || edge.kind || 'CALLS';
       } else if (
         edge.category === 'service_call' ||
         edge.category === 'dependency' ||
@@ -2540,7 +2551,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         edge.kind === 'DEPENDS_ON'
       ) {
         cat = 'library';
-        label = (edge as any).label || (edge as any).properties?.label || edge.kind || 'DEPENDS_ON';
+        label = edge.label || edge.properties?.label || edge.kind || 'DEPENDS_ON';
       } else if (
         edge.category === 'test' ||
         edge.kind === 'TESTS'
@@ -2578,11 +2589,11 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const existing = macroEdges.get(key);
       if (existing) {
         existing.count += edgeWeight;
-        (existing as any).isTransitive = (existing as any).isTransitive || isTrans;
-        (existing as any).isInferred = (existing as any).isInferred || isInferred;
+        existing.isTransitive = existing.isTransitive || isTrans;
+        existing.isInferred = existing.isInferred || isInferred;
         if (parsedBundledItems && parsedBundledItems.length > 0) {
-          const prevItems: BundledEdgeSampleItem[] = (existing as any).bundledItems || [];
-          (existing as any).bundledItems = [...prevItems, ...parsedBundledItems].slice(0, 24);
+          const prevItems: BundledEdgeSampleItem[] = existing.bundledItems || [];
+          existing.bundledItems = [...prevItems, ...parsedBundledItems].slice(0, 24);
         }
       } else {
         macroEdges.set(key, {
@@ -2595,7 +2606,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           isTransitive: isTrans,
           isInferred: isInferred,
           bundledItems: parsedBundledItems,
-        } as any);
+        });
       }
     }
 
@@ -2638,12 +2649,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         source: e.source,
         target: e.target,
         category: e.category,
-        kind: (e as any).kind || (e as any).label,
+        kind: e.kind || e.label,
         label: e.label,
         count: e.count,
-        isTransitive: Boolean((e as any).isTransitive),
-        isInferred: Boolean((e as any).isInferred),
-        bundledItems: (e as any).bundledItems as BundledEdgeSampleItem[] | undefined,
+        isTransitive: e.isTransitive,
+        isInferred: e.isInferred,
+        bundledItems: e.bundledItems,
       });
 
       let list = outAdj.get(e.source);
@@ -2675,8 +2686,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     let singleConnDbCount = 0;
     let sharedDbCount = 0;
     for (const node of cyNodes) {
-      if ((node.data as any).kind === 'Database') {
-        const id = node.data.id as string;
+      if (node.data.kind === 'Database') {
+        const id = node.data.id;
         const inboundCount = dbSourceServicesMap.get(id)?.size || 0;
         if (inboundCount <= 1) {
           singleConnDbCount++;
@@ -2688,21 +2699,21 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
     // 5. Compute Stable Architectural Echelon Tiers (0..5) across Full Graph
     const echelonNodesInput = cyNodes.map((n) => ({
-      id: n.data.id as string,
-      kind: (n.data as any).kind as string,
-      displayName: (n.data as any).displayName as string | undefined,
-      explicitTier: detailMap.get(n.data.id as string)?.tier,
+      id: n.data.id,
+      kind: String(n.data.kind),
+      displayName: n.data.displayName,
+      explicitTier: detailMap.get(n.data.id)?.tier,
     }));
     const echelonMap = computeEchelonTiers(echelonNodesInput, rawEdges);
     const tierReasonMap = computeEchelonTierReasons(echelonNodesInput, rawEdges);
 
     for (const node of cyNodes) {
-      const id = node.data.id as string;
+      const id = node.data.id;
       const detail = detailMap.get(id);
       const explicitTier = detail?.tier;
       const ech = explicitTier !== undefined ? explicitTier : (echelonMap.get(id) ?? 2);
       echelonMap.set(id, ech);
-      (node.data as any).echelonTier = ech;
+      node.data.echelonTier = ech;
       if (detail) {
         detail.tier = ech;
         detail.tierLabel =
@@ -2810,13 +2821,13 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       if (forcedVisibleNodeIds.has(id)) {
         continue;
       }
-      const kind = (node.data as any).kind as EntityKind;
-      const isServerClusterNode = (node.data as any).isCluster === 'true';
-      const isExpandedClusterMember = Boolean((node.data as any).parentClusterId);
+      const kind = node.data.kind as EntityKind;
+      const isServerClusterNode = node.data.isCluster === 'true';
+      const isExpandedClusterMember = Boolean(node.data.parentClusterId);
       const ech = effectiveOrbitTier(
         orbitConfigRef.current,
         kind,
-        (node.data as any).echelonTier ?? rawGraph.echelonMap.get(id) ?? 2
+        node.data.echelonTier ?? rawGraph.echelonMap.get(id) ?? 2
       );
       let isHidden =
         hiddenNodeIds.has(id) ||
@@ -2838,7 +2849,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
     const nodeToGroupId = new Map<string, string>();
     const synthesizedGroupNodes: SelectedNodeDetail[] = [];
-    const synthesizedGroupCyNodes: cytoscape.ElementDefinition[] = [];
+    const synthesizedGroupCyNodes: GraphCyNodeDefinition[] = [];
 
     // 1. Custom Groups (precedence over category collapse)
     for (const group of customGroups) {
@@ -2947,7 +2958,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     for (const n of unhiddenRawNodes) {
       const id = n.data.id as string;
       if (nodeToGroupId.has(id)) continue;
-      const k = (n.data as any).kind as EntityKind;
+      const k = n.data.kind as EntityKind;
       let bucket = ungroupedIdsByKind.get(k);
       if (!bucket) {
         bucket = [];
@@ -3282,7 +3293,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     // 4. Invariant: Service calls (RPC/HTTP) are strictly point-to-point and never transitively chained through intermediate hidden services.
 
     // 5. Synthesize Exactly One Bundled Edge Per Connected Pair {u, v}
-    const visibleEdges: cytoscape.ElementDefinition[] = [];
+    const visibleEdges: GraphCyEdgeDefinition[] = [];
     const edgeDetailMap = new Map<string, SelectedEdgeDetail>();
 
     for (const [pairKey, rawInteractions] of pairInteractionsMap.entries()) {
@@ -3447,12 +3458,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
     // Reflect updated metrics onto synthesized Cytoscape group nodes
     for (const gn of synthesizedGroupCyNodes) {
-      const d = effectiveDetailMap.get(gn.data.id as string);
+      const d = effectiveDetailMap.get(gn.data.id);
       if (d) {
-        (gn.data as any).inboundCalls = d.inboundCallsCount;
-        (gn.data as any).outboundCalls = d.outboundCallsCount;
-        (gn.data as any).dbCount = d.dbCount;
-        (gn.data as any).messagingCount = d.messagingCount;
+        gn.data.inboundCalls = d.inboundCallsCount;
+        gn.data.outboundCalls = d.outboundCallsCount;
+        gn.data.dbCount = d.dbCount;
+        gn.data.messagingCount = d.messagingCount;
       }
     }
 
@@ -3491,27 +3502,27 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     if (hideIsolatedNodes) {
       const connectedNodeIds = new Set<string>();
       for (const e of visibleEdges) {
-        const s = (e.data as any)?.source as string;
-        const t = (e.data as any)?.target as string;
+        const s = e.data.source;
+        const t = e.data.target;
         if (s && t) {
           connectedNodeIds.add(s);
           connectedNodeIds.add(t);
         }
       }
       for (const n of initialVisibleNodes) {
-        const nid = n.data.id as string;
+        const nid = n.data.id;
         if (!connectedNodeIds.has(nid) && !forcedVisibleNodeIds.has(nid)) {
           hiddenNodeIdSet.add(nid);
         }
       }
-      finalVisibleNodes = initialVisibleNodes.filter((n) => !hiddenNodeIdSet.has(n.data.id as string));
+      finalVisibleNodes = initialVisibleNodes.filter((n) => !hiddenNodeIdSet.has(n.data.id));
     }
 
     if (focusState) {
       const adj = new Map<string, Set<string>>();
       for (const e of visibleEdges) {
-        const s = (e.data as any)?.source as string;
-        const t = (e.data as any)?.target as string;
+        const s = e.data.source;
+        const t = e.data.target;
         if (!s || !t) continue;
         if (!adj.has(s)) adj.set(s, new Set());
         if (!adj.has(t)) adj.set(t, new Set());
@@ -3588,20 +3599,20 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       }
     }
 
-    const visibleNodeIdSet = new Set(finalVisibleNodes.map((n) => n.data.id as string));
+    const visibleNodeIdSet = new Set(finalVisibleNodes.map((n) => n.data.id));
     const safeVisibleEdges = visibleEdges.filter((e) => {
-      const s = (e.data as any)?.source as string;
-      const t = (e.data as any)?.target as string;
-      return s && t && visibleNodeIdSet.has(s) && visibleNodeIdSet.has(t);
+      const s = e.data.source;
+      const t = e.data.target;
+      return Boolean(s && t && visibleNodeIdSet.has(s) && visibleNodeIdSet.has(t));
     });
 
     // Apply semantic shape, dynamic sizing (uniform | sqrt-weight | degree), and badge content mode (icon | icon-code | metric)
-    const styledVisibleNodes: cytoscape.ElementDefinition[] = finalVisibleNodes.map((n) => {
-      const nid = n.data.id as string;
+    const styledVisibleNodes: GraphCyNodeDefinition[] = finalVisibleNodes.map((n) => {
+      const nid = n.data.id;
       const detail = effectiveDetailMap.get(nid);
-      const kind = ((n.data as any).kind || detail?.kind || 'Service') as EntityKind;
+      const kind = (n.data.kind || detail?.kind || 'Service') as EntityKind;
       const badgeMeta = getEntityBadgeMeta(kind);
-      const isGroup = Boolean(detail?.isGroup || (n.data as any).isGroup === 'true');
+      const isGroup = Boolean(detail?.isGroup || n.data.isGroup === 'true');
       const parsedClusterMemberCount = detail?.properties?.member_count
         ? parseInt(detail.properties.member_count, 10)
         : NaN;
@@ -3626,7 +3637,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           : Math.max(1, projectCount * 3 + totalConnections);
 
       // Base icon size is the baseline for all real icon/node size computations
-      const baseNodeScale = (n.data as any).size ? (n.data as any).size / 52 : 1.0;
+      const baseNodeScale = n.data.size ? n.data.size / 52 : 1.0;
       const groupSize = Math.round(baseIconSize * (68 / 52));
       let computedSize: number = isGroup ? groupSize : Math.round(baseIconSize * baseNodeScale);
 
@@ -3658,7 +3669,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         metricText,
       });
 
-      const rawDisplayLabel = String((n.data as any).displayLabel || (n.data as any).name || '');
+      const rawDisplayLabel = String(n.data.displayLabel || n.data.name || '');
       const cleanDisplayLabel =
         isGroup && memberCount > 0
           ? rawDisplayLabel.replace(/\s*\(\d+\)\s*$/, '').trim() || rawDisplayLabel
@@ -3681,9 +3692,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     let directCalls = 0;
     let transitiveCalls = 0;
     for (const e of safeVisibleEdges) {
-      const cat = (e.data as any).category;
-      const count = (e.data as any).count || 1;
-      const isTrans = (e.data as any).isTransitive === 'true';
+      const cat = e.data.category;
+      const count = e.data.count || 1;
+      const isTrans = e.data.isTransitive === 'true';
       if (isTrans) {
         transitiveCalls += count;
       } else {
@@ -3728,12 +3739,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const mermaidEdges = useMemo(
     () =>
       visibleEdges.map((e) => ({
-        source: (e.data as any).source,
-        target: (e.data as any).target,
-        category: (e.data as any).category,
-        count: (e.data as any).count || 1,
-        label: (e.data as any).label,
-        kind: (e.data as any).kind,
+        source: e.data.source,
+        target: e.data.target,
+        category: e.data.category,
+        count: e.data.count || 1,
+        label: e.data.label,
+        kind: e.data.kind,
       })),
     [visibleEdges]
   );
@@ -3784,7 +3795,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           id: detail.id,
           name: detail.name,
           displayName: detail.displayName,
-          kind: detail.kind as any,
+          kind: detail.kind,
           filePath: detail.primaryFilePath,
           properties: {
             kind: detail.kind,
@@ -5043,7 +5054,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             </div>
             <select
               value={layoutName}
-              onChange={(e) => handleLayoutChange(e.target.value as any)}
+              onChange={(e) => handleLayoutChange(e.target.value as DomainLayoutName)}
               title="Graph Layout"
               className="domain-layout-dropdown"
               style={{ width: '100%', marginTop: '4px' }}
@@ -5795,7 +5806,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               <div className="domain-hud-layout-select" title="Graph Layout Algorithm">
                 <select
                   value={layoutName}
-                  onChange={(e) => handleLayoutChange(e.target.value as any)}
+                  onChange={(e) => handleLayoutChange(e.target.value as DomainLayoutName)}
                   className="domain-layout-dropdown"
                   title="Graph Layout"
                 >
@@ -6095,14 +6106,14 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
       {isMatrixMode ? (
         <DomainMatrixView
-          nodes={visibleNodes.map((n) => rawGraph.detailMap.get(n.data.id as string)!).filter(Boolean)}
+          nodes={visibleNodes.map((n) => rawGraph.detailMap.get(n.data.id)!).filter(Boolean)}
           edges={visibleEdges.map((e) => ({
-            source: (e.data as any).source,
-            target: (e.data as any).target,
-            category: (e.data as any).category,
-            count: (e.data as any).count || 1,
-            isTransitive: (e.data as any).isTransitive,
-            label: (e.data as any).label,
+            source: e.data.source,
+            target: e.data.target,
+            category: e.data.category,
+            count: e.data.count || 1,
+            isTransitive: e.data.isTransitive,
+            label: e.data.label,
           }))}
           selectedNodeId={selectedNode?.id}
           onSelectNode={(node) => {
@@ -6112,7 +6123,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 id: node.id,
                 name: node.name,
                 displayName: node.displayName,
-                kind: node.kind as any,
+                kind: node.kind,
                 filePath: node.primaryFilePath,
                 properties: {
                   kind: node.kind,
@@ -6156,28 +6167,28 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           ) : layoutName === 'orbital-3d' ? (
             <UniversalGraph3DCanvas
               nodes={visibleNodes.map((n) => {
-                const id = n.data.id as string;
+                const id = n.data.id;
                 const pos = concentricPositions.get(id) ?? { x: 0, y: 0 };
                 return {
                   id,
-                  name: String((n.data as any).name || id),
-                  displayLabel: String((n.data as any).displayLabel || (n.data as any).displayName || (n.data as any).name || id),
-                  kind: String((n.data as any).kind || 'Service'),
-                  echelonTier: Number((n.data as any).echelonTier ?? 2),
-                  size: Number((n.data as any).size ?? baseIconSize),
-                  bgColor: String((n.data as any).bgColor || '#38bdf8'),
-                  borderColor: String((n.data as any).borderColor || '#38bdf8'),
+                  name: String(n.data.name || id),
+                  displayLabel: String(n.data.displayLabel || n.data.displayName || n.data.name || id),
+                  kind: String(n.data.kind || 'Service'),
+                  echelonTier: Number(n.data.echelonTier ?? 2),
+                  size: Number(n.data.size ?? baseIconSize),
+                  bgColor: String(n.data.bgColor || '#38bdf8'),
+                  borderColor: String(n.data.borderColor || '#38bdf8'),
                   x2d: pos.x,
                   y2d: pos.y,
                 };
               })}
               edges={visibleEdges.map((e) => ({
-                id: String((e.data as any).id),
-                source: String((e.data as any).source),
-                target: String((e.data as any).target),
-                category: String((e.data as any).category || 'service_call'),
-                label: String((e.data as any).label || 'CALLS'),
-                count: Number((e.data as any).count ?? 1),
+                id: String(e.data.id),
+                source: String(e.data.source),
+                target: String(e.data.target),
+                category: String(e.data.category || 'service_call'),
+                label: String(e.data.label || 'CALLS'),
+                count: Number(e.data.count ?? 1),
               }))}
               orbits={concentricGuides
                 .filter((g) => !hiddenOrbitTiers.has(g.levelIndex))

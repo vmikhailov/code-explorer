@@ -84,6 +84,10 @@ impl LanguageSemantics for ElixirSemantics {
         &ELIXIR_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -105,6 +109,10 @@ impl LanguageSemantics for ErlangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &ERLANG_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(

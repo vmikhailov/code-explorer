@@ -1,8 +1,9 @@
 //! Pure in-memory UAST fixture tests for `ce-parser-infra` (zero `std::fs`).
 
 use ce_parser_infra::{
-    FILE_PARSER_IDS, InfraPlatform, ansible, ci_pipeline, cloudformation, docker, kubernetes, nix,
-    openapi, pulumi, rego, reverse_proxy, serverless, starlark, terraform,
+    FILE_PARSER_IDS, InfraPlatform, ansible, ci_pipeline, cloudformation, docker, helm_tpl,
+    jsonnet, kubernetes, nix, openapi, pulumi, rego, reverse_proxy, serverless, starlark, systemd,
+    terraform,
 };
 use ce_parser_sdk::{FileParser, ParseContext, ParserRegistry};
 use ce_uast::SyntaxKind;
@@ -20,7 +21,10 @@ fn infra_platform_registers_all_file_parser_ids() {
     assert!(FILE_PARSER_IDS.contains(&reverse_proxy::ID));
     assert!(FILE_PARSER_IDS.contains(&pulumi::ID));
     assert!(FILE_PARSER_IDS.contains(&serverless::ID));
-    assert_eq!(FILE_PARSER_IDS.len(), 13);
+    assert!(FILE_PARSER_IDS.contains(&helm_tpl::ID));
+    assert!(FILE_PARSER_IDS.contains(&jsonnet::ID));
+    assert!(FILE_PARSER_IDS.contains(&systemd::ID));
+    assert_eq!(FILE_PARSER_IDS.len(), 16);
 }
 
 #[test]

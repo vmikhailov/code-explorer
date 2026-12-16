@@ -4140,3 +4140,76 @@ fn parse_http4k_parts<'a>(route_raw: &'a str, method_raw: &str) -> Option<(&'sta
     };
     Some((verb, route))
 }
+
+/// Spring Boot SPI (`AutoConfiguration.imports`, `spring.factories`) UAST hook.
+///
+/// Emits `EntryPoint` (`spring-autoconfig` / `spring-factory`) + `ImplementedBy` unresolved
+/// references to every registered FQN configuration/implementation class so Spring auto-config
+/// beans are connected in the dependency/call graph.
+pub fn apply_spring_spi_uast_semantics<'a>(
+    arena: &UastArena,
+    root: NodeId,
+    ctx: &SemanticFileContext<'a>,
+    out: &mut UastExtractOutput<'a>,
+) {
+    let src = ctx.source;
+    let file_id = ctx.file_id();
+    let project_key = ctx.project_name.or(ctx.project_id).unwrap_or(ctx.file_path);
+    let mut seen_nodes: FxHashSet<String> = out.parsed.nodes.iter().map(|n| n.id.clone()).collect();
+
+    arena.walk_preorder_pruning(root, |id| {
+        let Some(node) = arena.get(id) else {
+            return false;
+        };
+        if let NodePayload::Annotation { name, arguments } = &node.payload {
+            let tag = arena.slice_trimmed(*name, src);
+            let (line_no, _) = node.span.start_pos_1based();
+            let args: Vec<&str> = arena
+                .children_of(*arguments)
+                .iter()
+                .filter_map(|&aid| {
+                    let an = arena.get(aid)?;
+                    let NodePayload::LiteralExpression { value, .. } = &an.payload else {
+                        return None;
+                    };
+                    Some(arena.slice_trimmed(*value, src))
+                })
+                .collect();
+
+            let (ep_kind, impl_fqn) = if tag == "spring:autoconfig" {
+                ("spring-autoconfig", args.first().copied().unwrap_or(""))
+            } else if tag == "spring:factory" {
+                ("spring-factory", args.get(1).copied().unwrap_or(""))
+            } else {
+                return true;
+            };
+
+            if impl_fqn.is_empty() {
+                return true;
+            }
+            let simple = impl_fqn.rsplit('.').next().unwrap_or(impl_fqn);
+            let ep_id = ids::entrypoint_id(project_key, ep_kind, impl_fqn);
+            if seen_nodes.insert(ep_id.clone()) {
+                out.parsed.add_node(
+                    ExtractedNode::new(&ep_id, NodeKind::EntryPoint, simple)
+                        .with_path(ctx.file_path)
+                        .with_file_path(ctx.file_path)
+                        .with_language("spring_spi")
+                        .with_line_range(line_no, line_no)
+                        .with_prop("entrypoint_kind", ep_kind)
+                        .with_prop("target_class", impl_fqn),
+                );
+                out.parsed.add_edge(ExtractedEdge::new(
+                    &file_id,
+                    &ep_id,
+                    RelationshipKind::HasEntrypoint,
+                ));
+                out.parsed.add_unresolved(
+                    UnresolvedRef::new(&ep_id, simple, RelationshipKind::ImplementedBy)
+                        .with_line(line_no),
+                );
+            }
+        }
+        true
+    });
+}

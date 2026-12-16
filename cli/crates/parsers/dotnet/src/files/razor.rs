@@ -1,7 +1,10 @@
-//! Pure UAST Razor / Blazor / ASP.NET WebForms parser (`.razor`, `.cshtml`, `.aspx`, `.ascx`).
+//! Pure UAST Razor / Blazor / ASP.NET WebForms / Classic ASP parser
+//! (`.razor`, `.cshtml`, `.aspx`, `.ascx`, `.asmx`, `.asax`, `.ashx`, `.svc`, `.asp`).
 //!
-//! Lowers directives (`@page`, `@using`, `@inject`, `@model`, `@inherits`, `<%@ Page Inherits="..." %>`),
-//! Blazor component tags (`<OrderCard />` -> `UiElement`), and embedded `@code { ... }` /
+//! Lowers directives (`@page`, `@using`, `@inject`, `@model`, `@inherits`,
+//! `<%@ Page|WebService|Application|WebHandler|ServiceHost ... %>`),
+//! Classic ASP includes (`<!-- #include file|virtual="..." -->`) and VBScript `Sub`/`Function`
+//! routines, Blazor component tags (`<OrderCard />` -> `UiElement`), and embedded `@code { ... }` /
 //! `@functions { ... }` blocks by invoking the C# `FileParser` (via `ctx.registry` when available
 //! or `super::csharp::CSharpParser` within the same `.NET` platform crate) and splicing into the
 //! parent `UastArena` via [`UastArena::splice_from_window`].
@@ -10,8 +13,8 @@ use ce_parser_sdk::{
     FileParser, ParseContext, ParseResult, ParserId, is_test_file_path, line_span, subslice_offset,
 };
 use ce_uast::{
-    LiteralSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice, SyntaxModifiers, TextSpan,
-    TypeRefKind, UastArena,
+    FunctionSyntaxKind, LiteralSyntaxKind, NodeId, NodePayload, NodeRange, SourceSlice,
+    SyntaxModifiers, TextSpan, TypeRefKind, UastArena,
 };
 
 use super::csharp;
@@ -29,7 +32,9 @@ impl FileParser for RazorParser {
 
     #[inline]
     fn extensions(&self) -> &'static [&'static str] {
-        &["razor", "cshtml", "aspx", "ascx"]
+        &[
+            "razor", "cshtml", "aspx", "ascx", "asmx", "asax", "ashx", "svc", "asp",
+        ]
     }
 
     fn is_test_file(&self, rel_path: &str) -> bool {
@@ -39,6 +44,11 @@ impl FileParser for RazorParser {
     #[inline]
     fn runtime_family(&self) -> u8 {
         4
+    }
+
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
     }
 
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
@@ -255,23 +265,34 @@ fn lower_razor_line(
                 },
             ));
         }
-    } else if trimmed.starts_with("<%@")
-        && let Some(base) = extract_xml_attr(trimmed, "Inherits")
-    {
-        let offset = subslice_offset(source, base);
-        let tr = arena.alloc(
-            line_span(offset, offset + base.len(), line_0based),
-            NodePayload::TypeReference {
-                kind: TypeRefKind::Named,
-                name: SourceSlice::new(offset, offset + base.len()),
-                type_args: NodeRange::EMPTY,
-            },
-        );
+    } else if trimmed.starts_with("<%@") {
+        lower_aspnet_directive(source, trimmed, sp, line_0based, arena, out);
+    } else if let Some(inc) = extract_asp_include(trimmed) {
+        let offset = subslice_offset(source, inc);
         out.push(arena.alloc(
             sp,
-            NodePayload::BaseTypeClause {
-                type_ref: tr,
-                is_interface: false,
+            NodePayload::ImportDeclaration {
+                source: SourceSlice::new(offset, offset + inc.len()),
+                alias: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::NONE,
+                is_reexport: false,
+                is_wildcard: false,
+                specifiers: NodeRange::EMPTY,
+            },
+        ));
+    } else if let Some(fn_name) = extract_classic_asp_routine(trimmed) {
+        let offset = subslice_offset(source, fn_name);
+        out.push(arena.alloc(
+            sp,
+            NodePayload::FunctionDeclaration {
+                kind: FunctionSyntaxKind::Function,
+                name: SourceSlice::new(offset, offset + fn_name.len()),
+                receiver_type: SourceSlice::EMPTY,
+                modifiers: SyntaxModifiers::PUBLIC,
+                annotations: NodeRange::EMPTY,
+                parameters: NodeRange::EMPTY,
+                return_type: None,
+                body: None,
             },
         ));
     }
@@ -315,15 +336,165 @@ fn find_quoted_range(s: &str) -> Option<(usize, usize)> {
     (end > 0).then_some((start, start + 1 + end + 1))
 }
 
-fn extract_xml_attr<'a>(line: &'a str, attr: &str) -> Option<&'a str> {
-    let idx = line.find(attr)?;
-    let rest = &line[idx + attr.len()..];
-    let after_eq = rest.trim_start().strip_prefix('=')?.trim_start();
-    let quote = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')?;
-    let inner = &after_eq[1..];
-    let end = inner.find(quote)?;
-    let val = inner[..end].trim();
-    (!val.is_empty()).then_some(val)
+fn lower_aspnet_directive(
+    source: &str,
+    trimmed: &str,
+    sp: TextSpan,
+    line_0based: u32,
+    arena: &mut UastArena,
+    out: &mut Vec<NodeId>,
+) {
+    let inner = trimmed
+        .strip_prefix("<%@")
+        .unwrap_or(trimmed)
+        .trim_start();
+    let directive_kw = inner
+        .split(|c: char| c.is_ascii_whitespace() || c == '%')
+        .next()
+        .unwrap_or("");
+
+    let target_type = extract_xml_attr_ci(trimmed, "Inherits")
+        .or_else(|| extract_xml_attr_ci(trimmed, "Class"))
+        .or_else(|| extract_xml_attr_ci(trimmed, "Service"));
+
+    if let Some(base) = target_type {
+        let offset = subslice_offset(source, base);
+        let tr = arena.alloc(
+            line_span(offset, offset + base.len(), line_0based),
+            NodePayload::TypeReference {
+                kind: TypeRefKind::Named,
+                name: SourceSlice::new(offset, offset + base.len()),
+                type_args: NodeRange::EMPTY,
+            },
+        );
+        out.push(arena.alloc(
+            sp,
+            NodePayload::BaseTypeClause {
+                type_ref: tr,
+                is_interface: false,
+            },
+        ));
+    }
+
+    for attr in ["CodeBehind", "CodeFile", "MasterPageFile"] {
+        if let Some(file_ref) = extract_xml_attr_ci(trimmed, attr) {
+            let offset = subslice_offset(source, file_ref);
+            out.push(arena.alloc(
+                sp,
+                NodePayload::ImportDeclaration {
+                    source: SourceSlice::new(offset, offset + file_ref.len()),
+                    alias: SourceSlice::EMPTY,
+                    modifiers: SyntaxModifiers::NONE,
+                    is_reexport: false,
+                    is_wildcard: false,
+                    specifiers: NodeRange::EMPTY,
+                },
+            ));
+        }
+    }
+
+    let ann_tag = if directive_kw.eq_ignore_ascii_case("WebService") {
+        Some("aspnet:webservice")
+    } else if directive_kw.eq_ignore_ascii_case("Application") {
+        Some("aspnet:application")
+    } else if directive_kw.eq_ignore_ascii_case("WebHandler") {
+        Some("aspnet:handler")
+    } else if directive_kw.eq_ignore_ascii_case("ServiceHost") {
+        Some("aspnet:servicehost")
+    } else {
+        None
+    };
+
+    if let Some(tag) = ann_tag {
+        let tag_slice = arena.intern_str(tag);
+        let mut arg_nodes = Vec::new();
+        if let Some(t) = target_type {
+            let off = subslice_offset(source, t);
+            arg_nodes.push(arena.alloc(
+                line_span(off, off + t.len(), line_0based),
+                NodePayload::LiteralExpression {
+                    kind: LiteralSyntaxKind::String,
+                    value: SourceSlice::new(off, off + t.len()),
+                },
+            ));
+        }
+        let args = arena.push_children(&arg_nodes);
+        out.push(arena.alloc(
+            sp,
+            NodePayload::Annotation {
+                name: tag_slice,
+                arguments: args,
+            },
+        ));
+    }
+}
+
+fn extract_asp_include(trimmed: &str) -> Option<&str> {
+    if !trimmed.starts_with("<!--") {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if !low.contains("#include") {
+        return None;
+    }
+    extract_xml_attr_ci(trimmed, "file").or_else(|| extract_xml_attr_ci(trimmed, "virtual"))
+}
+
+fn extract_classic_asp_routine(trimmed: &str) -> Option<&str> {
+    let mut rest = trimmed;
+    for prefix in ["public ", "private ", "Public ", "Private ", "PUBLIC ", "PRIVATE "] {
+        if let Some(r) = rest.strip_prefix(prefix) {
+            rest = r.trim_start();
+            break;
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let after_kw = if lower.starts_with("sub ") {
+        rest[4..].trim_start()
+    } else if lower.starts_with("function ") {
+        rest[9..].trim_start()
+    } else {
+        return None;
+    };
+    let end = after_kw
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(after_kw.len());
+    let name = &after_kw[..end];
+    if name.len() >= 2 && name.as_bytes()[0].is_ascii_alphabetic() {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+fn extract_xml_attr_ci<'a>(line: &'a str, attr: &str) -> Option<&'a str> {
+    let lower = line.to_ascii_lowercase();
+    let needle = attr.to_ascii_lowercase();
+    let mut start = 0usize;
+    while let Some(rel) = lower[start..].find(&needle) {
+        let idx = start + rel;
+        let before_ok = idx == 0
+            || (!line.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                && line.as_bytes()[idx - 1] != b'_');
+        let after = idx + needle.len();
+        if before_ok && let Some(rest) = line.get(after..) {
+            let trimmed = rest.trim_start();
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let val_part = after_eq.trim_start();
+                if let Some(quote) = val_part.chars().next().filter(|&c| c == '"' || c == '\'') {
+                    let inner = &val_part[1..];
+                    if let Some(end) = inner.find(quote) {
+                        let val = inner[..end].trim();
+                        if !val.is_empty() {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+        start = after;
+    }
+    None
 }
 
 fn find_razor_code_block_ranges(source: &str) -> Vec<(usize, usize)> {

@@ -7,7 +7,7 @@ use ce_ontology::RelationshipKind;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::{AnalysisError, Result};
-use crate::helpers::{format_location, is_test_location, normalize_slashes};
+use crate::helpers::{format_location, normalize_slashes};
 use crate::models::{
     AmbiguousMatch, CallChainNode, CallChainPath, CallChainReport, CallerEntry, CallersReport,
 };
@@ -331,7 +331,7 @@ impl<'a> AnalysisService<'a> {
             if raw_caller.is_empty() {
                 continue;
             }
-            if !include_tests && (is_test_flag || is_test_location(file_path, project_name)) {
+            if !include_tests && is_test_flag {
                 continue;
             }
             if raw_caller == "<module_init>"

@@ -763,7 +763,7 @@ impl CodeExplorerDispatcher {
             return CallToolResult::error("Missing 'nodes' argument.");
         };
         let paths = require_paths!(self, args);
-        handlers_extended::fetch_code_snippets(&paths, nodes_yaml)
+        handlers_extended::fetch_code_snippets(&paths, self.registry.as_ref(), nodes_yaml)
     }
 
     fn handle_get_file_outline(&self, args: &Value) -> CallToolResult {
@@ -782,7 +782,14 @@ impl CodeExplorerDispatcher {
         let entry_point = str_arg(args, "entryPoint");
         let max_depth = usize_arg(args, "maxDepth", 3, 1, 10);
         let (_, store) = require_store!(self, args);
-        handlers_extended::get_service_contracts(&store, service_name, direction, entry_point, max_depth)
+        handlers_extended::get_service_contracts_with_registry(
+            &store,
+            self.registry.as_ref(),
+            service_name,
+            direction,
+            entry_point,
+            max_depth,
+        )
     }
 
     fn handle_get_workspace_clusters(&self, args: &Value) -> CallToolResult {

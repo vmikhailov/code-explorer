@@ -24,7 +24,7 @@ use crate::graph::WorkGraph;
 use crate::options::{
     IndexOptions, IndexStats, PassSubTiming, PassTelemetry, ScanDiagnostics, ScratchInputCounts,
 };
-use crate::progress::{ProgressPhase, ProgressTracker, layer5_pass_weight};
+use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::SemanticsRegistry;
 
 /// Lightweight sub-progress reporter scoped to a single Layer 5 [`GraphPass`]'s
@@ -139,21 +139,25 @@ pub fn run_layer5_passes(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) {
-    let pipeline: [&dyn GraphPass; 14] = [
-        &route_prefixes::RoutePrefixesPass,
-        &constants::ConstantsPass,
-        &symbol_resolution::SymbolResolutionPass,
-        &arg_propagation::ArgPropagationPass,
-        &late_binding::LateBindingPass,
-        &cqrs::CqrsPass,
-        &transactions::TransactionsPass,
-        &caches::CachesPass,
-        &jobs_policies::JobsPoliciesPass,
-        &orm_sensitivity::OrmSensitivityPass,
-        &databases::DatabasesPass,
-        &complexity::ComplexityPass,
-        &attribution::AttributionPass,
-        &derived_edges::DerivedEdgesPass,
+    struct PassDescriptor<'p> {
+        pass: &'p dyn GraphPass,
+        weight: f32,
+    }
+    let pipeline: [PassDescriptor<'_>; 14] = [
+        PassDescriptor { pass: &route_prefixes::RoutePrefixesPass, weight: 0.3 },
+        PassDescriptor { pass: &constants::ConstantsPass, weight: 12.0 },
+        PassDescriptor { pass: &symbol_resolution::SymbolResolutionPass, weight: 32.0 },
+        PassDescriptor { pass: &arg_propagation::ArgPropagationPass, weight: 45.0 },
+        PassDescriptor { pass: &late_binding::LateBindingPass, weight: 0.4 },
+        PassDescriptor { pass: &cqrs::CqrsPass, weight: 0.8 },
+        PassDescriptor { pass: &transactions::TransactionsPass, weight: 0.4 },
+        PassDescriptor { pass: &caches::CachesPass, weight: 0.4 },
+        PassDescriptor { pass: &jobs_policies::JobsPoliciesPass, weight: 0.8 },
+        PassDescriptor { pass: &orm_sensitivity::OrmSensitivityPass, weight: 0.3 },
+        PassDescriptor { pass: &databases::DatabasesPass, weight: 0.8 },
+        PassDescriptor { pass: &complexity::ComplexityPass, weight: 0.4 },
+        PassDescriptor { pass: &attribution::AttributionPass, weight: 0.4 },
+        PassDescriptor { pass: &derived_edges::DerivedEdgesPass, weight: 5.0 },
     ];
 
     let total_passes = pipeline.len();
@@ -179,15 +183,13 @@ pub fn run_layer5_passes(
             call_site_props: scratch.call_site_props.len(),
         });
     }
-    let total_weight: f32 = pipeline
-        .iter()
-        .map(|p| layer5_pass_weight(p.name()))
-        .sum();
+    let total_weight: f32 = pipeline.iter().map(|d| d.weight).sum();
     let mut completed_weight = 0.0_f32;
 
-    for (idx, pass) in pipeline.into_iter().enumerate() {
+    for (idx, desc) in pipeline.into_iter().enumerate() {
+        let pass = desc.pass;
         let pass_name = pass.name();
-        let w = layer5_pass_weight(pass_name);
+        let w = desc.weight;
         let start_frac = if total_weight > 0.0 {
             completed_weight / total_weight
         } else {

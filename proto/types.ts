@@ -66,6 +66,10 @@ export interface GraphNode {
   kind: string; // 'Project' | 'Service' | 'App' | 'Library' | 'Worker' | 'CliTool' | 'Endpoint' etc.
   name: string;
   displayName?: string;
+  domain?: string;
+  tier?: number;
+  layer?: string;
+  category?: string;
   filePath?: string;
   lineStart?: number;
   lineEnd?: number;
@@ -79,15 +83,64 @@ export interface GraphEdge {
   target: string;
   kind: string; // 'CALLS' | 'DEPENDS_ON' | 'WRITES_TO' | 'READS_FROM' | 'IMPLEMENTS' etc.
   category?: 'library' | 'service_call' | 'database' | 'messaging' | string;
+  label?: string;
+  lineStyle?: string;
   isTransitive?: boolean;
   isInferred?: boolean;
   properties?: Record<string, string>;
 }
 
+export interface GraphMetadata {
+  view?: string;
+  graphType?: string;
+  isClustered?: string;
+  selectedProject?: string;
+  allProjects?: string;
+  projectPaths?: string;
+  layers?: string;
+  tiers?: string;
+  hasIntents?: string;
+  domains?: string;
+  totalIntents?: string;
+  totalPureDomains?: string;
+  call_edges_json?: string;
+  cycle_count?: string;
+  project_id?: string;
+  project_name?: string;
+  project_path?: string;
+  source_root?: string;
+  granularity?: string;
+  error?: string;
+  warnings?: string;
+  projects?: string;
+  cycles?: string;
+  test_files_excluded?: string;
+}
+
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  metadata?: Record<string, string>;
+  metadata?: GraphMetadata & Record<string, string | undefined>;
+}
+
+export interface DeploymentZoneMetaDto {
+  id: string;
+  title: string;
+  subtitle: string;
+  provider: string;
+  icon: string;
+  count: number;
+}
+
+export interface DeploymentMetadata {
+  zones?: DeploymentZoneMetaDto[];
+  stats?: Record<string, number>;
+}
+
+export interface DeploymentGraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  metadata?: DeploymentMetadata;
 }
 
 export interface OntologyCategory {

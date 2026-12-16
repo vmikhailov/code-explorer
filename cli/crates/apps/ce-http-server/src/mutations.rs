@@ -391,8 +391,9 @@ pub fn mutate_domains_config(
         return Err("Invalid domains config object".to_owned());
     };
 
-    let message = match action {
-        "ADD_DOMAIN_REQUEST" | "ADD_DOMAIN" => {
+    let canon_action = action.strip_suffix("_REQUEST").unwrap_or(action);
+    let message = match canon_action {
+        "ADD_DOMAIN" => {
             let name = payload
                 .get("name")
                 .and_then(Value::as_str)
@@ -418,7 +419,7 @@ pub fn mutate_domains_config(
             }
             format!("Domain '{name}' added/updated.")
         }
-        "DELETE_DOMAIN_REQUEST" | "DELETE_DOMAIN" => {
+        "DELETE_DOMAIN" => {
             let name = payload
                 .get("name")
                 .and_then(Value::as_str)
@@ -456,7 +457,7 @@ pub fn mutate_domains_config(
             }
             format!("Domain '{name}' removed.")
         }
-        "SET_DOMAIN_OVERRIDE_REQUEST" | "SET_DOMAIN_OVERRIDE" => {
+        "SET_DOMAIN_OVERRIDE" => {
             let raw_svc = payload
                 .get("serviceName")
                 .or_else(|| payload.get("project"))

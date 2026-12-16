@@ -35,6 +35,7 @@ impl PlatformSemantics for JvmSemantics {
         registry.register(ClojureSemantics);
         registry.register(JvmViewsSemantics);
         registry.register(AndroidSemantics);
+        registry.register(SpringSpiSemantics);
     }
 }
 
@@ -56,6 +57,10 @@ impl LanguageSemantics for JavaSemantics {
 
     fn extension_registry(&self) -> Option<&'static ExtensionRegistry> {
         Some(libraries::java_extension_registry())
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn classify_call_literal_role(
@@ -98,6 +103,10 @@ impl LanguageSemantics for KotlinSemantics {
         Some(libraries::kotlin_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn classify_call_literal_role(
         &self,
         callee: &str,
@@ -134,6 +143,10 @@ impl LanguageSemantics for GroovySemantics {
         Some(libraries::java_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -155,6 +168,10 @@ impl LanguageSemantics for ScalaSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &profiles::JVM_TIER2_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(
@@ -180,6 +197,10 @@ impl LanguageSemantics for ClojureSemantics {
         &profiles::JVM_TIER2_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -203,6 +224,10 @@ impl LanguageSemantics for JvmViewsSemantics {
         &profiles::JVM_TIER2_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -222,6 +247,10 @@ impl LanguageSemantics for AndroidSemantics {
         ParserId("android")
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,
@@ -230,5 +259,28 @@ impl LanguageSemantics for AndroidSemantics {
         out: &mut UastExtractOutput<'a>,
     ) {
         hooks::apply_android_uast_semantics(arena, root, ctx, out);
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SpringSpiSemantics;
+
+impl LanguageSemantics for SpringSpiSemantics {
+    fn parser_id(&self) -> ParserId {
+        ParserId("spring_spi")
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
+    fn apply_uast_semantics<'a>(
+        &self,
+        arena: &UastArena,
+        root: NodeId,
+        ctx: &SemanticFileContext<'a>,
+        out: &mut UastExtractOutput<'a>,
+    ) {
+        hooks::apply_spring_spi_uast_semantics(arena, root, ctx, out);
     }
 }

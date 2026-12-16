@@ -6,6 +6,8 @@ pub mod tokenizer;
 pub use extractor::{
     SqlDdlRelations, SqlTableOp, classify_sql_query_name, extract_sql_called_procedures,
     extract_sql_ddl_relations, extract_sql_table_ops, extract_sql_table_ops_nested,
-    format_sql_query_name, infer_sql_dialect, looks_like_sql,
+    format_sql_query_name, infer_sql_dialect, is_db_config_noise_suffix,
+    is_migration_history_table_name, is_system_catalog_schema, is_unqualified_catalog_view_name,
+    looks_like_sql, starts_with_sql_lead,
 };
 pub use tokenizer::{SqlToken, SqlTokenKind, tokenize_sql};

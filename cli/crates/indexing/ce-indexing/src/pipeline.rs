@@ -139,12 +139,7 @@ pub fn execute_pipeline(
     phases.layer1_ms = l1_t.elapsed().as_millis() as u64;
     tracker.end_phase(
         ProgressPhase::Layer1,
-        format!(
-            "Physical topology complete in {}ms ({} files, {} folders).",
-            phases.layer1_ms,
-            discovery.files.len(),
-            discovery.folders.len(),
-        ),
+        format!("Physical topology complete in {}ms.", phases.layer1_ms),
         discovery.files.len(),
         discovery.files.len(),
     );
@@ -232,12 +227,31 @@ pub fn execute_pipeline(
             );
             phases.layer3_4_ms = l3_t.elapsed().as_millis() as u64;
             let l34_end_msg = if !l2.ownership.projects().is_empty() {
-                format!(
-                    "Parsed {} projects ({} files) in {}ms.",
-                    l2.ownership.projects().len(),
-                    stats.files_parsed,
-                    phases.layer3_4_ms,
-                )
+                if stats.unowned_files_parsed > 0 {
+                    let proj_files = stats
+                        .files_parsed
+                        .saturating_sub(stats.unowned_files_parsed);
+                    let standalone_word = if stats.unowned_files_parsed == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    };
+                    format!(
+                        "Parsed {} projects ({} files) + {} standalone {} in {}ms.",
+                        l2.ownership.projects().len(),
+                        proj_files,
+                        stats.unowned_files_parsed,
+                        standalone_word,
+                        phases.layer3_4_ms,
+                    )
+                } else {
+                    format!(
+                        "Parsed {} projects ({} files) in {}ms.",
+                        l2.ownership.projects().len(),
+                        stats.files_parsed,
+                        phases.layer3_4_ms,
+                    )
+                }
             } else {
                 format!(
                     "Parsed {} files in {}ms.",
@@ -364,10 +378,11 @@ pub fn execute_pipeline(
     tracker.end_phase(
         ProgressPhase::Persist,
         format!(
-            "Bulk-flushed {} nodes and {} relationships in {}ms.",
-            stats.nodes_written,
-            stats.edges_written,
-            phases.persist_ms
+            "SQLite database written in {}ms (nodes {}ms, edges {}ms, indices {}ms).",
+            phases.persist_ms,
+            stats.write_nodes_ms,
+            stats.write_edges_ms,
+            stats.write_indices_ms,
         ),
         stats.nodes_written,
         stats.nodes_written,
@@ -381,11 +396,11 @@ pub fn execute_pipeline(
     }
     tracker.complete(
         format!(
-            "Indexed {} nodes and {} relationships in {}ms ({:.2}s).",
+            "Indexed {} nodes and {} relationships in {}ms ({}s).",
             stats.nodes_written,
             stats.edges_written,
             stats.elapsed_ms,
-            stats.elapsed_ms as f64 / 1000.0,
+            crate::options::format_seconds_2dp(stats.elapsed_ms),
         ),
         stats.nodes_written,
     );

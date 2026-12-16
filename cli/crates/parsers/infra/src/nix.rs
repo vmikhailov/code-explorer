@@ -65,6 +65,11 @@ impl FileParser for NixParser {
         &["nix"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let tree = parse_tree(&NIX_LANGUAGE, ctx.source, "nix")?;
         let mut arena = UastArena::with_capacity((ctx.source.len() / 24).max(32));

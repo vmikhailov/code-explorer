@@ -32,6 +32,11 @@ impl FileParser for FSharpParser {
         4
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_fsharp_to_uast(ctx.source)
     }

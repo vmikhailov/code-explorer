@@ -126,11 +126,121 @@ static EXTRA_CSHARP_KINDS: LazyLock<ExtraCSharpKinds> =
 
 /// Parses a C# source file into a canonical [`UastArena`].
 pub(crate) fn parse_csharp_to_uast(source: &str) -> ParseResult<(UastArena, NodeId)> {
-    let tree = parse_tree(&CSHARP_LANGUAGE, source, "csharp")?;
+    let sanitized = sanitize_csharp_pragma_warning_comments(source);
+    let tree = parse_tree(&CSHARP_LANGUAGE, &sanitized, "csharp")?;
     let mut arena = UastArena::with_capacity((source.len() / 24).max(64));
     arena.syntax_errors = ce_parser_sdk::collect_tree_syntax_errors(&tree, source);
     let root = convert_csharp_file_to_uast(&mut arena, tree.root_node(), source);
     Ok((arena, root))
+}
+
+/// Blank-fills Roslyn-legal trailing free-text comments on `#pragma warning disable|restore` lines
+/// (e.g. `#pragma warning disable 618 We're testing the obsolete API here`) with ASCII spaces of
+/// identical byte length so `tree-sitter-c-sharp` parses cleanly while every byte offset, line,
+/// and column stays 100% identical to `source`.
+fn sanitize_csharp_pragma_warning_comments(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains("#pragma") {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let bytes = source.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
+    let mut line_start = 0usize;
+    while line_start < bytes.len() {
+        let mut line_end = line_start;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            line_end += 1;
+        }
+        let content_end = if line_end > line_start && bytes[line_end - 1] == b'\r' {
+            line_end - 1
+        } else {
+            line_end
+        };
+        if let Some(blank_from) = find_pragma_warning_trailing_comment(&bytes[line_start..content_end]) {
+            let abs_from = line_start + blank_from;
+            if abs_from < content_end {
+                let buf = out.get_or_insert_with(|| bytes.to_vec());
+                for b in &mut buf[abs_from..content_end] {
+                    *b = b' ';
+                }
+            }
+        }
+        line_start = if line_end < bytes.len() {
+            line_end + 1
+        } else {
+            bytes.len()
+        };
+    }
+    match out {
+        Some(buf) => std::borrow::Cow::Owned(
+            String::from_utf8(buf).unwrap_or_else(|_| source.to_owned()),
+        ),
+        None => std::borrow::Cow::Borrowed(source),
+    }
+}
+
+fn find_pragma_warning_trailing_comment(line: &[u8]) -> Option<usize> {
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < line.len() && matches!(line[*idx], b' ' | b'\t') {
+            *idx += 1;
+        }
+    };
+    skip_ws(&mut i);
+    if !line[i..].starts_with(b"#") {
+        return None;
+    }
+    i += 1;
+    skip_ws(&mut i);
+    if !line[i..].starts_with(b"pragma") {
+        return None;
+    }
+    i += 6;
+    if i >= line.len() || !matches!(line[i], b' ' | b'\t') {
+        return None;
+    }
+    skip_ws(&mut i);
+    if !line[i..].starts_with(b"warning") {
+        return None;
+    }
+    i += 7;
+    if i >= line.len() || !matches!(line[i], b' ' | b'\t') {
+        return None;
+    }
+    skip_ws(&mut i);
+    if line[i..].starts_with(b"disable") || line[i..].starts_with(b"restore") {
+        i += 7;
+    } else {
+        return None;
+    }
+    if i >= line.len() || !matches!(line[i], b' ' | b'\t') {
+        return None;
+    }
+
+    // Consume valid comma-separated warning IDs (e.g. `618`, `CS0618, CA1000`).
+    let mut expect_id = true;
+    loop {
+        skip_ws(&mut i);
+        if i >= line.len() || line[i..].starts_with(b"//") || line[i..].starts_with(b"/*") {
+            return None;
+        }
+        if !expect_id {
+            if line[i] == b',' {
+                i += 1;
+                expect_id = true;
+                continue;
+            }
+            // Any non-comma, non-comment token after a warning ID is trailing prose comment.
+            return Some(i);
+        }
+        let id_start = i;
+        while i < line.len() && (line[i].is_ascii_alphanumeric() || line[i] == b'_') {
+            i += 1;
+        }
+        if i == id_start {
+            return Some(id_start);
+        }
+        expect_id = false;
+    }
 }
 
 fn convert_csharp_file_to_uast(arena: &mut UastArena, root: Node<'_>, source: &str) -> NodeId {
@@ -1921,6 +2031,20 @@ class OrderProcessor {
         assert!(
             !broken_arena.syntax_errors.is_empty(),
             "expected syntax errors on malformed C#"
+        );
+
+        let pragma_prose = concat!(
+            "class Legacy {\n",
+            "#pragma warning disable 618 We're testing the obsolete API here\n",
+            "    int Run() => 1;\n",
+            "#pragma warning restore 618\n",
+            "}\n",
+        );
+        let (pragma_arena, _) = parse_csharp_to_uast(pragma_prose).expect("parse pragma C#");
+        assert!(
+            pragma_arena.syntax_errors.is_empty(),
+            "Roslyn #pragma warning trailing prose must not emit syntax errors, got {:?}",
+            pragma_arena.syntax_errors
         );
     }
 }

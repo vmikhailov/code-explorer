@@ -6,15 +6,17 @@ scope: Method
 severity: error
 description: >
   Functions and `const`/`static` members in language-agnostic core crates (`ce-uast`,
-  `ce-parser-sdk`, `ce-analysis`, `ce-gates`) and anywhere in `ce-indexing/src/` must not
-  embed large string `match` dispatch tables (`string_match_arms >= 6`) or large hardcoded string
-  lookup arrays (`string_literal_count >= 10`), which indicate language/framework classifiers
-  leaking into core logic.
+  `ce-parser-sdk`, `ce-analysis`, `ce-gates`), anywhere in `ce-indexing/src/`, and in shared
+  cross-language modules under `ce-semantics/src/` must not embed large string `match` dispatch
+  tables (`string_match_arms >= 6`) or large hardcoded string lookup arrays
+  (`string_literal_count >= 10`), which indicate language/framework classifiers leaking into
+  core logic.
 remediation: >
   Delegate classification to typed ontology enums (`NodeKind`, `RelationshipKind`,
-  `CallLiteralRole`, `ScopeKind`), per-language `FileParser` / `ProjectParser` / `ce-semantics`
-  traits, or external workspace configuration. Never relocate hardcoded tables into sibling files
-  in `ce-indexing/src/` or split literals into `const PROP_*` wrappers to game literal counts.
+  `CallLiteralRole`, `ScopeKind`), per-language `FileParser` / `ProjectParser` /
+  `ce-semantics/src/<lang>/` profiles, or external workspace configuration. Never relocate
+  hardcoded tables into sibling files in `ce-indexing/src/` or shared `ce-semantics/src/`, or
+  split literals into `const PROP_*` wrappers to game literal counts.
 query: |
   MATCH (n)
   WHERE (n:Function OR n:Member)
@@ -22,7 +24,54 @@ query: |
       OR n.file_path STARTS WITH 'cli/crates/core/ce-parser-sdk/src/'
       OR n.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
       OR n.file_path STARTS WITH 'cli/crates/analysis/ce-gates/src/'
-      OR n.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/')
+      OR n.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
+      OR (n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/'
+        AND NOT n.file_path IN [
+          'cli/crates/indexing/ce-semantics/src/abap.rs',
+          'cli/crates/indexing/ce-semantics/src/apple.rs',
+          'cli/crates/indexing/ce-semantics/src/beam.rs',
+          'cli/crates/indexing/ce-semantics/src/cobol.rs',
+          'cli/crates/indexing/ce-semantics/src/coldfusion.rs',
+          'cli/crates/indexing/ce-semantics/src/cpp.rs',
+          'cli/crates/indexing/ce-semantics/src/dart.rs',
+          'cli/crates/indexing/ce-semantics/src/dotnet.rs',
+          'cli/crates/indexing/ce-semantics/src/go.rs',
+          'cli/crates/indexing/ce-semantics/src/haskell.rs',
+          'cli/crates/indexing/ce-semantics/src/infra.rs',
+          'cli/crates/indexing/ce-semantics/src/js.rs',
+          'cli/crates/indexing/ce-semantics/src/jvm.rs',
+          'cli/crates/indexing/ce-semantics/src/lua.rs',
+          'cli/crates/indexing/ce-semantics/src/ocaml.rs',
+          'cli/crates/indexing/ce-semantics/src/perl.rs',
+          'cli/crates/indexing/ce-semantics/src/php.rs',
+          'cli/crates/indexing/ce-semantics/src/polyglot.rs',
+          'cli/crates/indexing/ce-semantics/src/python.rs',
+          'cli/crates/indexing/ce-semantics/src/ruby.rs',
+          'cli/crates/indexing/ce-semantics/src/rust.rs',
+          'cli/crates/indexing/ce-semantics/src/zig.rs'
+        ]
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/abap/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/apple/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/beam/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/cobol/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/coldfusion/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/cpp/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/dart/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/dotnet/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/go/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/haskell/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/infra/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/js/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/jvm/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/lua/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/ocaml/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/perl/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/php/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/polyglot/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/python/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/ruby/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/rust/'
+        AND NOT n.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/zig/'))
     AND NOT n.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(n.is_test, false)
     AND (coalesce(n.string_match_arms, 0) >= 6 OR coalesce(n.string_literal_count, 0) >= 10)

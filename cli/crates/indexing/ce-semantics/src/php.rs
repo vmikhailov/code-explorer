@@ -45,6 +45,10 @@ impl LanguageSemantics for PhpLangSemantics {
         Some(libraries::php_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn classify_call_literal_role(
         &self,
         callee: &str,

@@ -224,16 +224,7 @@ fn parse_cpanfile(
         if !trimmed.is_empty() && !trimmed.starts_with('#') {
             if let Some(rest) = trimmed.strip_prefix("on ") {
                 in_block = true;
-                let low = rest.to_ascii_lowercase();
-                current_scope = if low.contains("test") {
-                    DependencyScope::Test
-                } else if low.contains("develop") {
-                    DependencyScope::Dev
-                } else if low.contains("build") || low.contains("configure") {
-                    DependencyScope::Build
-                } else {
-                    DependencyScope::Runtime
-                };
+                current_scope = parse_cpan_phase_scope(rest);
             } else if in_block && trimmed.starts_with('}') {
                 in_block = false;
                 current_scope = DependencyScope::Runtime;
@@ -360,6 +351,32 @@ fn parse_makefile_pl(
     }
 }
 
+fn parse_cpan_phase_scope(rest: &str) -> DependencyScope {
+    let phase_head = rest.split("=>").next().unwrap_or(rest);
+    let quoted = collect_quoted_strings(phase_head);
+    let mut scope = DependencyScope::Runtime;
+    let tokens: Vec<String> = if !quoted.is_empty() {
+        quoted.into_iter().map(|s| s.to_ascii_lowercase()).collect()
+    } else {
+        phase_head
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
+    };
+    for tok in tokens {
+        match tok.as_str() {
+            "test" => return DependencyScope::Test,
+            "develop" => scope = DependencyScope::Dev,
+            "build" | "configure" if scope == DependencyScope::Runtime => {
+                scope = DependencyScope::Build;
+            }
+            _ => {}
+        }
+    }
+    scope
+}
+
 fn classify_perl_module(mod_name: &str, is_web: &mut bool) {
     if matches!(
         mod_name,
@@ -411,4 +428,43 @@ fn parent_dir_basename(rel_path: &str) -> Option<&str> {
     let (dir, _) = norm.rsplit_once(['/', '\\'])?;
     let base = dir.rsplit(['/', '\\']).next().unwrap_or(dir);
     (!base.is_empty()).then_some(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpanfile_matches_exact_phase_tokens() {
+        let src = r#"
+requires 'Mojolicious', '>= 9.0';
+on 'test' => sub {
+    requires 'Test::More', '0.98';
+};
+on 'develop' => sub {
+    requires 'Perl::Critic';
+};
+"#;
+        let (arena, _) = CpanParser
+            .parse_manifest_to_uast(&ParseContext::new("cpanfile", src))
+            .expect("cpanfile");
+        let scopes: Vec<(&str, DependencyScope)> = arena
+            .nodes
+            .iter()
+            .filter_map(|n| match &n.payload {
+                NodePayload::PackageDependency { name, scope, .. } => {
+                    Some((arena.slice_trimmed(*name, src), *scope))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            scopes,
+            vec![
+                ("Mojolicious", DependencyScope::Runtime),
+                ("Test::More", DependencyScope::Test),
+                ("Perl::Critic", DependencyScope::Dev),
+            ]
+        );
+    }
 }

@@ -330,7 +330,7 @@ impl GateViolation {
         }
     }
 
-    /// Strips internal symbol prefixes (`ws:sym:`) and AST qualifiers (`:Function:`, `:Type:`, etc.)
+    /// Strips internal URN prefixes (`ws:sym:`, `ws:file:`, etc.) and AST qualifiers (`:Function:`, `:Type:`, etc.)
     /// to yield a clean relative file path.
     pub fn clean_file_path(raw: Option<&str>) -> Cow<'_, str> {
         let Some(raw) = raw else {
@@ -341,17 +341,20 @@ impl GateViolation {
             return Cow::Borrowed("-");
         }
 
-        if s.len() >= 7 && s[..7].eq_ignore_ascii_case("ws:sym:") {
-            s = &s[7..];
+        if let Some(urn) = ce_ontology::Urn::try_parse(s)
+            && let Some(fp) = urn.declaring_file_path()
+        {
+            return Cow::Owned(fp);
         }
 
         if let Some(colon_idx) = s.find(':')
-            && colon_idx > 0 {
-                let rest = &s[colon_idx..];
-                if starts_with_ast_qualifier(rest) {
-                    s = &s[..colon_idx];
-                }
+            && colon_idx > 0
+        {
+            let rest = &s[colon_idx..];
+            if starts_with_ast_qualifier(rest) {
+                s = &s[..colon_idx];
             }
+        }
 
         if s.contains('\\') {
             Cow::Owned(s.replace('\\', "/"))
@@ -369,19 +372,13 @@ fn starts_with_ast_qualifier(rest: &str) -> bool {
         return false;
     };
     let seg = &after_first[..end];
-    ce_ontology::NodeKind::from_label(seg).is_some()
-        || matches!(
-            seg.to_ascii_lowercase().as_str(),
-            "class"
-                | "method"
-                | "interface"
-                | "enum"
-                | "struct"
-                | "record"
-                | "property"
-                | "field"
-                | "constructor"
-        )
+    if ce_ontology::NodeKind::from_label(seg).is_some() {
+        return true;
+    }
+    let low = serde_json::Value::String(seg.to_ascii_lowercase());
+    serde_json::from_value::<ce_ontology::TypeKind>(low.clone()).is_ok()
+        || serde_json::from_value::<ce_ontology::FunctionKind>(low.clone()).is_ok()
+        || serde_json::from_value::<ce_ontology::MemberKind>(low).is_ok()
 }
 
 fn push_i32(buf: &mut String, val: i32) {

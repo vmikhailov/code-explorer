@@ -32,6 +32,29 @@ pub fn apply_js_config_uast(
     }
 }
 
+/// Evaluates JS/Cloudflare configuration entries (`wrangler.*` `kv_namespaces`) into typed nodes.
+pub fn classify_js_config_kv(
+    rel_path: &str,
+    key: &str,
+    value: &str,
+) -> Option<ce_ontology::GraphNode> {
+    let low_key = key.to_ascii_lowercase();
+    if value.trim().is_empty() || !low_key.contains("kv_namespaces") {
+        return None;
+    }
+    Some(
+        ce_ontology::GraphNode::new(
+            format!("cache:{}", value.to_ascii_lowercase()),
+            value,
+            ce_ontology::NodeData::Cache(ce_ontology::CacheProps {
+                engine: Some(ce_ontology::CacheEngineKind::Distributed),
+                key_pattern: None,
+            }),
+        )
+        .with_file_path(rel_path),
+    )
+}
+
 fn extract_wrangler_uast(
     arena: &UastArena,
     root: NodeId,

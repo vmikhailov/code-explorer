@@ -633,26 +633,29 @@ fn dispatch_single_method_decorator(
     }
 }
 
+#[inline]
+fn has_http_scheme(s: &str) -> bool {
+    const SCHEMES: &[&str] = &["http://", "https://"];
+    SCHEMES.iter().any(|p| s.starts_with(p))
+}
+
 fn compose_client_route_url(svc_name: &str, base_url: &str, route: &str) -> String {
     let trimmed_base = base_url.trim().trim_end_matches('/');
     let trimmed_route = route.trim();
-    if trimmed_route.starts_with("http://") || trimmed_route.starts_with("https://") {
+    if has_http_scheme(trimmed_route) {
         return trimmed_route.to_owned();
     }
-    if trimmed_base.starts_with("http://") || trimmed_base.starts_with("https://") {
-        if trimmed_route.is_empty() || trimmed_route == "/" {
-            trimmed_base.to_owned()
-        } else if trimmed_route.starts_with('/') {
-            format!("{trimmed_base}{trimmed_route}")
-        } else {
-            format!("{trimmed_base}/{trimmed_route}")
-        }
-    } else if trimmed_route.is_empty() || trimmed_route == "/" {
-        format!("http://{svc_name}")
-    } else if trimmed_route.starts_with('/') {
-        format!("http://{svc_name}{trimmed_route}")
+    let root = if has_http_scheme(trimmed_base) {
+        trimmed_base.to_owned()
     } else {
-        format!("http://{svc_name}/{trimmed_route}")
+        format!("http://{svc_name}")
+    };
+    if trimmed_route.is_empty() || trimmed_route == "/" {
+        root
+    } else if trimmed_route.starts_with('/') {
+        format!("{root}{trimmed_route}")
+    } else {
+        format!("{root}/{trimmed_route}")
     }
 }
 

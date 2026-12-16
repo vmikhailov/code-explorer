@@ -132,24 +132,40 @@ impl ProjectParser for NxProjectParser {
             }
         }
 
-        let low_name = proj_name.to_ascii_lowercase();
-        let low_path = format!("/{}/", ctx.file_path.replace('\\', "/").to_ascii_lowercase());
-        let is_test = is_test_tag
-            || low_name.ends_with("-e2e")
-            || low_name.ends_with("-test")
-            || low_name.ends_with("-tests")
-            || low_path.contains("/e2e/");
+        let nx_type = NxProjectType::from_str_ci(
+            obj.get("projectType")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or(""),
+        );
+        let has_e2e_target_executor = obj
+            .get("targets")
+            .and_then(Value::as_object)
+            .is_some_and(|targets| {
+                let has_app_build = targets.contains_key("build")
+                    || targets.contains_key("serve")
+                    || targets.contains_key("start");
+                let has_e2e_executor = targets.values().any(|t| {
+                    t.get("executor")
+                        .and_then(Value::as_str)
+                        .is_some_and(|ex| {
+                            let ex_low = ex.to_ascii_lowercase();
+                            ex_low.contains("cypress")
+                                || ex_low.contains("playwright")
+                                || ex_low.contains("detox")
+                                || ex_low.contains("nightwatch")
+                                || ex_low.contains("webdriverio")
+                        })
+                });
+                has_e2e_executor || (!has_app_build && targets.contains_key("e2e"))
+            });
+        let is_test = is_test_tag || nx_type == NxProjectType::E2e || has_e2e_target_executor;
 
-        let nx_type = obj
-            .get("projectType")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
         let role_hint = if is_test {
             ProjectRoleHint::TestSuite
-        } else if is_docs_tag || nx_type.eq_ignore_ascii_case("library") {
+        } else if is_docs_tag || nx_type == NxProjectType::Library {
             ProjectRoleHint::Library
-        } else if nx_type.eq_ignore_ascii_case("application") {
+        } else if nx_type == NxProjectType::Application {
             ProjectRoleHint::Application
         } else {
             ProjectRoleHint::Library
@@ -203,6 +219,25 @@ impl ProjectParser for NxProjectParser {
         arena.set_parents(children, doc);
         arena.root = Some(doc);
         Ok((arena, doc))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NxProjectType {
+    Application,
+    Library,
+    E2e,
+    Other,
+}
+
+impl NxProjectType {
+    fn from_str_ci(raw: &str) -> Self {
+        match raw.to_ascii_lowercase().as_str() {
+            "application" => Self::Application,
+            "library" => Self::Library,
+            "e2e" => Self::E2e,
+            _ => Self::Other,
+        }
     }
 }
 
@@ -264,5 +299,35 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n.payload, NodePayload::ProjectDeclaration { .. }))
         );
+
+        let e2e_src = r#"{
+            "name": "web-harness",
+            "projectType": "application",
+            "targets": {
+                "e2e": { "executor": "@nx/playwright:playwright" }
+            }
+        }"#;
+        let (ea, _) = NxProjectParser
+            .parse_manifest_to_uast(&ParseContext::new("apps/web-harness/project.json", e2e_src))
+            .expect("nx e2e");
+        let e2e_decl = ea.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration {
+                role_hint, is_test, ..
+            } => Some((*role_hint, *is_test)),
+            _ => None,
+        });
+        assert_eq!(e2e_decl, Some((ProjectRoleHint::TestSuite, true)));
+
+        let app_with_path = r#"{"name": "portal-tests", "projectType": "application", "targets": {"build": {"executor": "@nx/vite:build"}}}"#;
+        let (aa, _) = NxProjectParser
+            .parse_manifest_to_uast(&ParseContext::new("apps/e2e/portal/project.json", app_with_path))
+            .expect("nx app");
+        let app_decl = aa.nodes.iter().find_map(|n| match &n.payload {
+            NodePayload::ProjectDeclaration {
+                role_hint, is_test, ..
+            } => Some((*role_hint, *is_test)),
+            _ => None,
+        });
+        assert_eq!(app_decl, Some((ProjectRoleHint::Application, false)));
     }
 }

@@ -270,3 +270,30 @@ fn starter_catalog_compiles_and_executes_all_builtin_gates() {
         errors.join("\n")
     );
 }
+
+#[test]
+fn parse_violations_strips_overload_suffixes_on_compact_fn_ty_and_ws_ty_urns() {
+    let rows = vec![
+        vec![json!({
+            "id": "fn:e478c661ddc88ceb:Calc.Add#2",
+            "kind": "Function",
+            "properties": {}
+        })],
+        vec![json!({
+            "id": "ty:e7ba674db4b4045c:Calc#3",
+            "kind": "Type",
+            "properties": {}
+        })],
+        vec![json!({
+            "id": "ws:ty:src/Calc.cs:Type:Calc#3",
+            "kind": "Type",
+            "properties": {}
+        })],
+    ];
+    let violations = parse_violations("SIG-URN-OVERLOAD", &["n".to_owned()], &rows, None, None);
+    assert_eq!(violations.len(), 3);
+    assert_eq!(violations[0].symbol.as_deref(), Some("Calc.Add"));
+    assert_eq!(violations[1].symbol.as_deref(), Some("Calc"));
+    assert_eq!(violations[2].file.as_deref(), Some("src/Calc.cs"));
+    assert_eq!(violations[2].symbol.as_deref(), Some("Calc"));
+}

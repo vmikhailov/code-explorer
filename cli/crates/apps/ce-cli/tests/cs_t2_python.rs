@@ -1197,3 +1197,265 @@ run "test_policies" {
     assert!(fns.contains(&"verify_live_publication".to_string()), "fns={fns:?}");
     assert!(fns.contains(&"build_frame".to_string()), "fns={fns:?}");
 }
+
+#[test]
+fn legacy_python2_cgi_pygresql_sql_templates_dict_dispatch_and_builtin_precision() {
+    let ws = TempWorkspace::new("py2_cgi_pygresql_e2e");
+    ws.write("requirements.txt", "PyGreSQL==5.2\nredis==3.5\n");
+    ws.write(
+        "db_layer.py",
+        r#"import pg
+
+class AppDB(pg.DB):
+    def fetch_orders(self, sql):
+        return self.query(sql)
+
+    def log_audit(self, payload):
+        self.insert("audit_log", payload)
+"#,
+    );
+    ws.write(
+        "cache_layer.py",
+        r#"import redis
+
+r = redis.Redis(host="localhost")
+
+def get_session(key):
+    return r.get(key)
+"#,
+    );
+    ws.write(
+        "unrelated.py",
+        r#"class FakeDevice:
+    def open(self, path):
+        return path
+
+    def type(self, obj):
+        return str(obj)
+
+    def get(self, key):
+        return key
+
+    def run_job(self, job_id):
+        return job_id
+"#,
+    );
+    ws.write(
+        "page_orders.py",
+        r#"#!/usr/bin/env python
+import cgi
+from db_layer import AppDB
+from unrelated import FakeDevice
+
+def handle_step1(db, uid):
+    db.fetch_orders("SELECT * FROM orders WHERE id = %s" % uid)
+    db.fetch_orders("SELECT * FROM customers WHERE id = " + str(uid))
+    db.fetch_orders("UPDATE invoices SET paid = 1 WHERE id = {}".format(uid))
+    q = "SELECT * FROM shipments"
+    q += " WHERE order_id = %s" % uid
+    db.fetch_orders(q)
+    db.fetch_orders(u"SELECT * FROM line_items WHERE id = %s" % uid)
+
+def handle_step2(params):
+    fh = open("/tmp/orders.log")
+    t = type(params)
+    local_map = {"a": 1}
+    v1 = local_map.get("a")
+    v2 = params.get("level")
+    return (fh, t, v1, v2)
+
+def dispatch_request(level, db, uid, params):
+    steps = {
+        1: handle_step1,
+        2: handle_step2,
+    }
+    steps.get(level)(db, uid)
+    svc = FakeDevice()
+    getattr(svc, "run_job")(uid)
+
+form = cgi.FieldStorage()
+print("Content-Type: text/html\n")
+dispatch_request(1, AppDB(), 42, form)
+"#,
+    );
+
+    let store = ws.scan();
+
+    // 1. All dynamic SQL forms (%, +, .format, +=, u"...", pg.DB.insert) extract concrete tables.
+    let tables = query_strings(&store, "MATCH (t:Table) RETURN DISTINCT t.name");
+    for expected in [
+        "orders",
+        "customers",
+        "invoices",
+        "shipments",
+        "line_items",
+        "audit_log",
+    ] {
+        assert!(
+            tables.iter().any(|t| t == expected),
+            "expected SQL table `{expected}` to be extracted; got tables={tables:?}"
+        );
+    }
+
+    // 2. PyGreSQL PostgreSQL DB is detected and owns SQL tables; Redis NEVER owns SQL tables.
+    let db_table_links = query_pairs(
+        &store,
+        "MATCH (db:Database)-[:CONTAINS]->(:DbSchema)-[:CONTAINS]->(t:Table) RETURN db.name, t.name",
+    );
+    assert!(
+        db_table_links.iter().any(|(db, t)| db == "postgres" && t == "orders"),
+        "expected `orders` under `postgres` DB; got db_table_links={db_table_links:?}"
+    );
+    assert!(
+        db_table_links.iter().any(|(db, t)| db == "postgres" && t == "audit_log"),
+        "expected `audit_log` under `postgres` DB; got db_table_links={db_table_links:?}"
+    );
+    assert!(
+        !db_table_links.iter().any(|(db, _)| db.eq_ignore_ascii_case("redis")),
+        "SQL tables must NEVER be attributed to Redis; got db_table_links={db_table_links:?}"
+    );
+
+    // 3. CGI script is detected as an EntryPoint (cgi-script) and HTTP Endpoint (python-cgi).
+    let eps = query_pairs(
+        &store,
+        "MATCH (:Project)-[:HAS_ENTRYPOINT]->(ep:EntryPoint)-[:DECLARED_IN]->(f:File) WHERE f.name = 'page_orders.py' RETURN ep.kind, ep.name",
+    );
+    assert!(
+        eps.iter().any(|(k, _)| k == "cgi-script"),
+        "expected cgi-script EntryPoint for page_orders.py; got eps={eps:?}"
+    );
+    let http_eps = query_pairs(
+        &store,
+        "MATCH (ep:Endpoint)-[:DECLARED_IN]->(f:File) WHERE f.name = 'page_orders.py' RETURN coalesce(ep.framework, ''), ep.route",
+    );
+    assert!(
+        http_eps.iter().any(|(fw, _)| fw == "python-cgi"),
+        "expected python-cgi Endpoint for page_orders.py; got http_eps={http_eps:?}"
+    );
+
+    // 4. Dict-based dispatch (`steps.get(level)(...)`) and static `getattr(svc, "run_job")(...)`
+    //    link callers to handlers as dynamic calls.
+    let dyn_calls = query_pairs(
+        &store,
+        "MATCH (src:Function)-[r:CALLS]->(dst:Function) WHERE src.name = 'dispatch_request' AND coalesce(r.is_dynamic, false) RETURN dst.name, coalesce(r.is_dynamic, false)",
+    );
+    assert!(
+        dyn_calls.iter().any(|(d, _)| d == "handle_step1"),
+        "expected dynamic call dispatch_request -> handle_step1; got {dyn_calls:?}"
+    );
+    assert!(
+        dyn_calls.iter().any(|(d, _)| d == "handle_step2"),
+        "expected dynamic call dispatch_request -> handle_step2; got {dyn_calls:?}"
+    );
+    assert!(
+        dyn_calls.iter().any(|(d, _)| d == "run_job"),
+        "expected dynamic getattr call dispatch_request -> FakeDevice.run_job; got {dyn_calls:?}"
+    );
+
+    // 5. Builtin `open()`, `type()`, local dict `local_map.get()`, and param `params.get()` must
+    //    NEVER link to `FakeDevice.open` / `FakeDevice.type` / `FakeDevice.get`.
+    let false_links = query_pairs(
+        &store,
+        "MATCH (src:Function)-[:CALLS]->(dst:Function) WHERE src.name = 'handle_step2' RETURN src.name, dst.name",
+    );
+    assert!(
+        false_links.is_empty(),
+        "builtins and dict.get() in handle_step2 must not link to unrelated methods; got {false_links:?}"
+    );
+}
+
+#[test]
+fn unrecognized_sql_driver_with_redis_never_attributes_sql_tables_to_redis() {
+    let ws = TempWorkspace::new("py_redis_unknown_sql_driver");
+    ws.write("requirements.txt", "redis==5.0\n");
+    ws.write(
+        "cache.py",
+        r#"import redis
+r = redis.Redis()
+def read_cache(k):
+    return r.get(k)
+"#,
+    );
+    ws.write(
+        "legacy_db.py",
+        r#"import proprietary_sql_driver
+
+def load_accounts(uid):
+    return proprietary_sql_driver.run("SELECT * FROM legacy_accounts WHERE id = %s" % uid)
+"#,
+    );
+
+    let store = ws.scan();
+    let db_table_links = query_pairs(
+        &store,
+        "MATCH (db:Database)-[:CONTAINS]->(:DbSchema)-[:CONTAINS]->(t:Table) RETURN db.name, t.name",
+    );
+    assert!(
+        !db_table_links.iter().any(|(db, _)| db.eq_ignore_ascii_case("redis")),
+        "SQL tables must NEVER be attributed to Redis when the SQL driver is unrecognized; got {db_table_links:?}"
+    );
+    assert!(
+        db_table_links.iter().any(|(_, t)| t == "legacy_accounts"),
+        "expected legacy_accounts under a generic SQL database (not Redis); got {db_table_links:?}"
+    );
+}
+
+#[test]
+fn multi_db_sql_tables_attributed_by_call_chain_and_driver_evidence() {
+    let ws = TempWorkspace::new("py_multi_db_evidence");
+    ws.write("requirements.txt", "PyGreSQL==5.2\nclickhouse-connect==0.7\nredis==5.0\n");
+    ws.write(
+        "pg_wrapper.py",
+        r#"import pg
+conn = pg.DB()
+def run_pg_sql(sql):
+    return conn.query(sql)
+"#,
+    );
+    ws.write(
+        "ch_wrapper.py",
+        r#"import clickhouse_connect
+ch = clickhouse_connect.get_client()
+def run_ch_sql(sql):
+    return ch.query(sql)
+"#,
+    );
+    ws.write(
+        "cache.py",
+        r#"import redis
+r = redis.Redis()
+def get_cached(k):
+    return r.get(k)
+"#,
+    );
+    ws.write(
+        "service.py",
+        r#"from pg_wrapper import run_pg_sql
+from ch_wrapper import run_ch_sql
+
+def load_bills(bid):
+    return run_pg_sql("SELECT * FROM billing_ledger WHERE id = %s" % bid)
+
+def load_events(eid):
+    return run_ch_sql("SELECT * FROM click_events WHERE id = %s" % eid)
+"#,
+    );
+
+    let store = ws.scan();
+    let db_table_links = query_pairs(
+        &store,
+        "MATCH (db:Database)-[:CONTAINS]->(:DbSchema)-[:CONTAINS]->(t:Table) RETURN db.name, t.name",
+    );
+    assert!(
+        db_table_links.iter().any(|(db, t)| db.to_ascii_lowercase().contains("postgres") && t == "billing_ledger"),
+        "expected billing_ledger traced via run_pg_sql -> postgres; got {db_table_links:?}"
+    );
+    assert!(
+        db_table_links.iter().any(|(db, t)| db.to_ascii_lowercase().contains("clickhouse") && t == "click_events"),
+        "expected click_events traced via run_ch_sql -> clickhouse; got {db_table_links:?}"
+    );
+    assert!(
+        !db_table_links.iter().any(|(db, _)| db.eq_ignore_ascii_case("redis")),
+        "Redis must never own SQL tables in multi-DB project; got {db_table_links:?}"
+    );
+}

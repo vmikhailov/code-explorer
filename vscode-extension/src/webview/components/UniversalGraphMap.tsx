@@ -37,6 +37,8 @@ import {
   NodeSizingMode,
   EdgeCurveMode,
   DomainLayoutName,
+  GraphCyNodeDefinition,
+  GraphCyEdgeDefinition,
 } from '../domain/types';
 import { getNodeBadgeSvgDataUri, getEntityBadgeMeta, resolveEntityKind } from '../domain/entityBadges';
 import { matchesSearchTokens } from '../domain/searchUtils';
@@ -186,7 +188,7 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
   {
     selector: 'node',
     style: {
-      'shape': 'data(shape)' as any,
+      'shape': (ele: cytoscape.NodeSingular) => (ele.data('shape') as cytoscape.Css.NodeShape) || 'ellipse',
       'width': 'data(size)',
       'height': 'data(size)',
       'background-color': 'data(bgColor)',
@@ -431,7 +433,7 @@ export interface ParsedUniversalGraph {
   detailMap: Map<string, SelectedNodeDetail>;
   echelonMap: Map<string, number>;
   rawEdges: RawEdgeInfo[];
-  allCyNodes: cytoscape.NodeDefinition[];
+  allCyNodes: GraphCyNodeDefinition[];
   outAdj: Map<string, string[]>;
 }
 
@@ -442,7 +444,7 @@ export function parseUniversalGraph(
   const detailMap = new Map<string, SelectedNodeDetail>();
   const echelonMap = new Map<string, number>();
   const rawEdges: RawEdgeInfo[] = [];
-  const allCyNodes: cytoscape.NodeDefinition[] = [];
+  const allCyNodes: GraphCyNodeDefinition[] = [];
   const outAdj = new Map<string, string[]>();
 
   const nodes = graph?.nodes ?? [];
@@ -631,7 +633,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
 
   const nodeToGroupId = new Map<string, string>();
   const synthesizedGroupNodes: SelectedNodeDetail[] = [];
-  const synthesizedGroupCyNodes: cytoscape.ElementDefinition[] = [];
+  const synthesizedGroupCyNodes: GraphCyNodeDefinition[] = [];
 
   // 1. Custom Groups (precedence over category collapse)
   for (const group of customGroups) {
@@ -786,7 +788,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     effDetailMap.set(g.id, g);
   }
 
-  const vNodes: cytoscape.ElementDefinition[] = [];
+  const vNodes: GraphCyNodeDefinition[] = [];
   for (const id of candidateNodeIds) {
     if (nodeToGroupId.has(id)) continue;
     const detail = parsedGraph.detailMap.get(id)!;
@@ -919,7 +921,7 @@ export function computeUniversalVisibleGraph(options: ComputeUniversalVisibleGra
     }
   }
 
-  const vEdges: cytoscape.ElementDefinition[] = [];
+  const vEdges: GraphCyEdgeDefinition[] = [];
   const eDetailMap = new Map<string, SelectedEdgeDetail>();
 
   for (const [pairKey, items] of pairMap.entries()) {
@@ -2593,18 +2595,18 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     }
 
     const visibleNodesInput = visibleNodes.map((n) => ({
-      id: n.data.id as string,
-      echelonTier: Number((n.data as any).echelonTier ?? 2),
-      kind: (n.data as any).kind as string,
-      name: (n.data as any).name as string,
-      displayName: (n.data as any).displayLabel as string,
+      id: n.data.id,
+      echelonTier: Number(n.data.echelonTier ?? 2),
+      kind: String(n.data.kind),
+      name: String(n.data.name ?? n.data.id),
+      displayName: String(n.data.displayLabel ?? n.data.name ?? n.data.id),
     }));
 
     const visibleEdgesInput = visibleEdges.map((e) => ({
-      source: (e.data as any).source as string,
-      target: (e.data as any).target as string,
-      category: (e.data as any).category as string,
-      count: Number((e.data as any).count ?? 1),
+      source: e.data.source,
+      target: e.data.target,
+      category: e.data.category,
+      count: Number(e.data.count ?? 1),
     }));
 
     const effectiveOrder = orbitOrder(orbitConfig);
@@ -2688,13 +2690,14 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       );
 
       if (layoutName !== 'orbital-3d') {
-        cy.layout({
+        const presetLayout: cytoscape.PresetLayoutOptions = {
           name: 'preset',
-          positions: (node: any) => layoutResult.positions.get(node.id()) || { x: 0, y: 0 },
+          positions: Object.fromEntries(layoutResult.positions),
           fit: true,
           padding: 60,
           animate: false,
-        }).run();
+        };
+        cy.layout(presetLayout).run();
       }
     } else if (layoutName === 'swimlanes') {
       setConcentricGuides([]);
@@ -2725,24 +2728,26 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         )
       );
 
-      cy.layout({
+      const swimlanePreset: cytoscape.PresetLayoutOptions = {
         name: 'preset',
-        positions: (node: any) => res.positions.get(node.id()) || { x: 0, y: 0 },
+        positions: Object.fromEntries(res.positions),
         fit: true,
         padding: 60,
         animate: false,
-      }).run();
+      };
+      cy.layout(swimlanePreset).run();
     } else if (layoutName === 'dagre') {
       setConcentricGuides([]);
       setSwimlaneGuides([]);
-      cy.layout({
+      const dagreOptions: dagre.DagreLayoutOptions = {
         name: 'dagre',
         rankDir: 'LR',
         nodeSep: Math.round(60 * spacingFactor),
         rankSep: Math.round(120 * spacingFactor),
         padding: 50,
         animate: false,
-      } as any).run();
+      };
+      cy.layout(dagreOptions).run();
     } else {
       setConcentricGuides([]);
       setSwimlaneGuides([]);
@@ -2798,17 +2803,17 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const orbital3DNodes = useMemo(() => {
     return visibleNodes.map((n) => {
-      const id = n.data.id as string;
+      const id = n.data.id;
       const pos = concentricPositions.get(id) ?? { x: 0, y: 0 };
       return {
         id,
-        name: String((n.data as any).name || id),
-        displayLabel: String((n.data as any).displayLabel || (n.data as any).name || id),
-        kind: String((n.data as any).kind || 'Type'),
-        echelonTier: Number((n.data as any).echelonTier ?? 2),
-        size: Number((n.data as any).size ?? baseIconSize),
-        bgColor: String((n.data as any).bgColor || '#38bdf8'),
-        borderColor: String((n.data as any).borderColor || '#38bdf8'),
+        name: String(n.data.name || id),
+        displayLabel: String(n.data.displayLabel || n.data.name || id),
+        kind: String(n.data.kind || 'Type'),
+        echelonTier: Number(n.data.echelonTier ?? 2),
+        size: Number(n.data.size ?? baseIconSize),
+        bgColor: String(n.data.bgColor || '#38bdf8'),
+        borderColor: String(n.data.borderColor || '#38bdf8'),
         x2d: pos.x,
         y2d: pos.y,
       };
@@ -2817,12 +2822,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
 
   const orbital3DEdges = useMemo(() => {
     return visibleEdges.map((e) => ({
-      id: String((e.data as any).id),
-      source: String((e.data as any).source),
-      target: String((e.data as any).target),
-      category: String((e.data as any).category || 'service_call'),
-      label: String((e.data as any).label || 'CALLS'),
-      count: Number((e.data as any).count ?? 1),
+      id: String(e.data.id),
+      source: String(e.data.source),
+      target: String(e.data.target),
+      category: String(e.data.category || 'service_call'),
+      label: String(e.data.label || 'CALLS'),
+      count: Number(e.data.count ?? 1),
     }));
   }, [visibleEdges]);
 
@@ -3195,11 +3200,11 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
             onCopiedChange={setMermaidCopied}
             nodes={visibleNodes.map((n) => effectiveDetailMap.get(n.data.id as string)!).filter(Boolean)}
             edges={visibleEdges.map((e) => ({
-              source: (e.data as any).source,
-              target: (e.data as any).target,
-              category: (e.data as any).category,
-              count: (e.data as any).count || 1,
-              label: (e.data as any).label,
+              source: e.data.source,
+              target: e.data.target,
+              category: e.data.category,
+              count: e.data.count || 1,
+              label: e.data.label,
             }))}
             selectedNodeId={selectedNodeId ?? undefined}
             onSelectNode={(nodeId) => {

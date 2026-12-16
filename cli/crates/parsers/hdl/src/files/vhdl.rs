@@ -42,6 +42,11 @@ impl FileParser for VhdlParser {
         12
     }
 
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        false
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         Ok(parse_vhdl(ctx.source))
     }

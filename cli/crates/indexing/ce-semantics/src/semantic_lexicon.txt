@@ -1,0 +1,822 @@
+# Universal non-language semantic lookup tables loaded once in LazyLock.
+# Language-specific profiles live under `ce-semantics/src/<lang>/`.
+
+[route_param_types]
+int = int
+integer = int
+int16 = int
+int32 = int
+int64 = int
+long = int
+short = int
+byte = int
+sbyte = int
+uint = int
+uint16 = int
+uint32 = int
+uint64 = int
+ulong = int
+ushort = int
+i8 = int
+i16 = int
+i32 = int
+i64 = int
+i128 = int
+isize = int
+u8 = int
+u16 = int
+u32 = int
+u64 = int
+u128 = int
+usize = int
+number = int
+num = int
+digits = int
+bigint = int
+float = float
+double = float
+decimal = float
+f32 = float
+f64 = float
+single = float
+uuid = uuid
+guid = uuid
+bool = bool
+boolean = bool
+date = date
+datetime = date
+dateonly = date
+datetimeoffset = date
+localdate = date
+localdatetime = date
+instant = date
+time = date
+string = string
+str = string
+alpha = string
+slug = string
+text = string
+path = path
+wildcard = path
+catchall = path
+
+[template_expr_prefixes]
+this. options. config. process.env. env.
+
+[dsn_engine_aliases]
+postgres = postgresql
+postgresql = postgresql
+pgsql = postgresql
+mssql = sqlserver
+sqlserver = sqlserver
+mongo = mongodb
+mongodb = mongodb
+mongodb+srv = mongodb
+
+[non_service_hosts]
+unknown-service httprequest pageurl string undefined null void any never object
+boolean number self this cls int float bool unknown args kwargs token tokens
+v1 v2 v3 v4 scope scopes home icon wrong conda test invalid
+localhost:* 127.0.0.1:* 0.0.0.0 ::1 [::1] test.com via.placeholder.com picsum.photos
+accept authorization content-type content-length user-agent referer origin
+cookie set-cookie cache-control service services host hostname url uri base
+base_url http-call http-client http-service not-supported urlquery swagger
+app prod dev stage http https
+
+[declarative_sdk_schemes]
+refit retrofit feign grpc dubbo tri http-symbol
+
+[external_service_noise_exact]
+token scope home icon wrong conda test.com your-org.jfrog.io unknown-service
+
+[external_service_noise_prefixes]
+gravitee- azure-apim- self. args. this. env. config. settings. your-org.
+
+[external_service_noise_suffixes]
+-url _url -uri _uri
+
+[external_service_noise_case_suffixes]
+Url Prefix
+
+[non_service_host_prefixes]
+x- sec-
+
+[non_service_host_suffixes]
+.localhost .localhost.localstack.cloud
+
+[ambiguous_http_verbs]
+get post put delete patch head options request send create open call
+
+[http_receiver_hints]
+http client axios requests fetch api router route app server web rest net url
+guzzle faraday got ky undici superagent reqwest surf hyper curl endpoint controller
+
+[call_literal_decorator_roles]
+get = Routing
+post = Routing
+put = Routing
+delete = Routing
+patch = Routing
+head = Routing
+options = Routing
+all = Routing
+route = Routing
+basepath = Routing
+httpget = Routing
+httppost = Routing
+httpput = Routing
+httpdelete = Routing
+httppatch = Routing
+httphead = Routing
+httpoptions = Routing
+routeattribute = Routing
+httpgetattribute = Routing
+httppostattribute = Routing
+httpputattribute = Routing
+httpdeleteattribute = Routing
+httppatchattribute = Routing
+controller = Routing
+apicontroller = Routing
+restcontroller = Routing
+param = ParamBinding
+query = ParamBinding
+body = ParamBinding
+headers = ParamBinding
+header = ParamBinding
+req = ParamBinding
+res = ParamBinding
+next = ParamBinding
+session = ParamBinding
+ip = ParamBinding
+hostparam = ParamBinding
+fromquery = ParamBinding
+fromroute = ParamBinding
+frombody = ParamBinding
+fromheader = ParamBinding
+fromform = ParamBinding
+fromqueryattribute = ParamBinding
+fromrouteattribute = ParamBinding
+frombodyattribute = ParamBinding
+fromheaderattribute = ParamBinding
+fromformattribute = ParamBinding
+inject = DI
+injectable = DI
+optional = DI
+injectrepository = DI
+injectdatasource = DI
+fromservices = DI
+fromservicesattribute = DI
+fromkeyedservices = DI
+fromkeyedservicesattribute = DI
+autowired = DI
+resource = DI
+component = DI
+service = DI
+repository = DI
+roles = Security
+useguards = Security
+permissions = Security
+authorize = Security
+authorizeattribute = Security
+allowanonymous = Security
+allowanonymousattribute = Security
+entity = OrmMapping
+table = OrmMapping
+column = OrmMapping
+primarygeneratedcolumn = OrmMapping
+index = OrmMapping
+unique = OrmMapping
+joincolumn = OrmMapping
+manytoone = OrmMapping
+onetomany = OrmMapping
+tableattribute = OrmMapping
+columnattribute = OrmMapping
+keyattribute = OrmMapping
+foreignkeyattribute = OrmMapping
+apiproperty = Validation
+apitags = Validation
+apioperation = Validation
+apiresponse = Validation
+apiparam = Validation
+apiquery = Validation
+apiheader = Validation
+length = Validation
+min = Validation
+max = Validation
+isnotempty = Validation
+isstring = Validation
+isnumber = Validation
+isboolean = Validation
+isoptional = Validation
+maxlength = Validation
+minlength = Validation
+required = Validation
+regularexpression = Validation
+
+[call_literal_method_roles]
+nameof = Reflection
+gettype = Reflection
+typeof = Reflection
+getorthrow = Config
+getrequiredsection = Config
+getconnectionstring = Config
+clog = Logging
+log = Logging
+warn = Logging
+error = Logging
+debug = Logging
+info = Logging
+trace = Logging
+loginformation = Logging
+logwarning = Logging
+logerror = Logging
+logdebug = Logging
+logtrace = Logging
+logcritical = Logging
+writeline = Logging
+write = Logging
+print = Logging
+printf = Logging
+println = Logging
+verbose = Logging
+markup = Logging
+markupline = Logging
+format = Formatting
+join = Formatting
+concat = Formatting
+split = Formatting
+replace = Formatting
+replaceall = Formatting
+startswith = Formatting
+endswith = Formatting
+contains = Formatting
+includes = Formatting
+indexof = Formatting
+lastindexof = Formatting
+trim = Formatting
+trimstart = Formatting
+trimend = Formatting
+tostring = Formatting
+padleft = Formatting
+padright = Formatting
+substring = Formatting
+slice = Formatting
+combine = Formatting
+match = Formatting
+matches = Formatting
+ismatch = Formatting
+regex = Formatting
+append = Formatting
+appendline = Formatting
+appendformat = Formatting
+appendjoin = Formatting
+tolower = Formatting
+toupper = Formatting
+tolowercase = Formatting
+touppercase = Formatting
+equals = Formatting
+compare = Formatting
+compareto = Formatting
+referenceequals = Formatting
+createquerybuilder = QueryBuilder
+createselectquerybuilder = QueryBuilder
+where = QueryBuilder
+andwhere = QueryBuilder
+orwhere = QueryBuilder
+innerjoin = QueryBuilder
+leftjoin = QueryBuilder
+innerjoinandselect = QueryBuilder
+leftjoinandselect = QueryBuilder
+from = QueryBuilder
+select = QueryBuilder
+addselect = QueryBuilder
+having = QueryBuilder
+groupby = QueryBuilder
+orderby = QueryBuilder
+addorderby = QueryBuilder
+setglobalprefix = DI
+listen = DI
+enablecors = DI
+provide = DI
+inject = DI
+useclass = DI
+usevalue = DI
+usefactory = DI
+mapget = Routing
+mappost = Routing
+mapput = Routing
+mapdelete = Routing
+mappatch = Routing
+mapmethods = Routing
+mapgroup = Routing
+maphub = Routing
+mapgrpcservice = Routing
+maphealthchecks = Routing
+mapcontrollers = Routing
+mapfallback = Routing
+
+[call_literal_event_methods]
+emit publish sendEvent dispatch on once addListener removeListener addEventListener removeEventListener
+
+[call_literal_nature_callees]
+PublishAsync 0 TopicOrQueue
+ProduceAsync 0 TopicOrQueue
+SendMessageAsync 0 TopicOrQueue
+SendToQueue 0 TopicOrQueue
+publish 0 TopicOrQueue
+sendToQueue 0 TopicOrQueue
+BasicPublish 0 TopicOrQueue
+BasicPublish 1 TopicOrQueue
+GetAsync 0 UrlOrRoute
+PostAsync 0 UrlOrRoute
+PutAsync 0 UrlOrRoute
+DeleteAsync 0 UrlOrRoute
+PatchAsync 0 UrlOrRoute
+fetch 0 UrlOrRoute
+ExecuteSqlRaw 0 SqlQuery
+ExecuteSqlRawAsync 0 SqlQuery
+QueryAsync 0 SqlQuery
+ExecuteAsync 0 SqlQuery
+execute 0 SqlQuery
+executemany 0 SqlQuery
+
+[call_literal_nature_keywords]
+contains sql SqlQuery
+contains query SqlQuery
+ends_with stmt SqlQuery
+contains connstr ConnectionString
+contains connectionstring ConnectionString
+contains url UrlOrRoute
+contains uri UrlOrRoute
+contains endpoint UrlOrRoute
+contains route UrlOrRoute
+contains filepath FilePath
+ends_with path FilePath
+contains filename FilePath
+contains topic TopicOrQueue
+contains queue TopicOrQueue
+contains routingkey TopicOrQueue
+contains secret SecretOrHeader
+contains apikey SecretOrHeader
+contains authheader SecretOrHeader
+contains bearer SecretOrHeader
+
+[raw_var_config_substrings]
+config setting cfg db_conn dbconn user pass token secret auth api_key apikey
+connection_string connectionstring
+
+[raw_var_config_words]
+env url uri port host key
+
+[raw_var_config_inits]
+process.env configuration[ environment.getenvironmentvariable system.environment
+import.meta.env dotenv
+
+[raw_var_etl_words]
+etl sql query select insert upsert schema table column database migration
+extract transform load
+
+[raw_var_sql_leads]
+select insert update delete merge
+
+[fluent_ds_packages]
+knex mongodb nhibernate sqlkata typeorm sequelize prisma drizzle* kysely
+sqlalchemy gorm* jooq diesel sqlx
+
+[fluent_write_terminals]
+update insert insertone insertmany delete deleteone deletemany del remove upsert
+replaceone updateone updatemany findoneandupdate findoneanddelete deleteasync
+insertasync updateasync execute executeasync save saveasync
+
+[fluent_read_terminals]
+select first firstordefault firstordefaultasync single singleordefault
+singleasync find findone findmany get getasync all tolist tolistasync toarray
+toarrayasync count countasync exists any anyasync fetch fetchall fetchone
+
+[fluent_non_table_types]
+string int long bool object dynamic any void TEntity
+
+[fluent_msg_packages]
+*masstransit* *mediatr* *nservicebus* *rebus* *wolverine*
+
+[non_topic_expr_tokens]
+null undefined true false this self msg message data payload event body ctx context
+
+[type_kinds]
+interface = interface
+struct = struct
+record = record
+enum = enum
+trait = trait
+union = union
+type_alias = type_alias
+typealias = type_alias
+module = module
+component = component
+view = view
+xaml_view = view
+delegate = delegate
+annotation = annotation
+attribute = annotation
+other = other
+
+[function_kinds]
+method = method
+constructor = constructor
+destructor = destructor
+property_accessor = property_accessor
+accessor = property_accessor
+operator = operator
+local_function = local_function
+lambda = lambda
+module_init = module_init
+macro = macro
+procedure = procedure
+
+[member_kinds]
+property = property
+event = event
+constant = constant
+const = constant
+enum_member = enum_member
+enummember = enum_member
+variable = variable
+var = variable
+local = variable
+output = variable
+attr = variable
+indexer = indexer
+
+[literal_kinds]
+number = number
+integer = number
+float = number
+boolean = boolean
+bool = boolean
+null = null
+char = char
+regex = regex
+interpolated = interpolated
+
+[call_literal_roles]
+logging = Logging
+assertion = Assertion
+exception = Exception
+config = Config
+routing = Routing
+querybuilder = QueryBuilder
+query_builder = QueryBuilder
+formatting = Formatting
+reflection = Reflection
+numeric = Numeric
+parambinding = ParamBinding
+param_binding = ParamBinding
+formaccess = FormAccess
+form_access = FormAccess
+storage = Storage
+webapi = WebAPI
+web_api = WebAPI
+testidentifier = TestIdentifier
+test_identifier = TestIdentifier
+state = State
+
+[visibility_kinds]
+public = public
+internal = internal
+protected = protected
+private = private
+
+[conn_str_engines]
+prefix | postgres:// | postgresql
+prefix | postgresql:// | postgresql
+contains | npgsql | postgresql
+prefix | mysql:// | mysql
+prefix | mariadb:// | mysql
+prefix | mongodb:// | mongodb
+prefix | mongodb+srv:// | mongodb
+prefix | redis:// | redis
+prefix | rediss:// | redis
+contains | sqlite | sqlite
+ends_with | .db | sqlite
+prefix | sqlserver:// | sqlserver
+contains | initial catalog= | sqlserver
+contains | server= | sqlserver
+
+[db_package_engines]
+exact pg postgresql
+exact postgres postgresql
+exact postgresql postgresql
+exact npgsql postgresql
+exact psycopg2 postgresql
+exact psycopg postgresql
+exact asyncpg postgresql
+exact lib/pq postgresql
+exact pygresql postgresql
+exact pgdb postgresql
+contains postgres postgresql
+contains npgsql postgresql
+contains pgx postgresql
+exact mysql mysql
+exact mysql2 mysql
+exact pymysql mysql
+exact aiomysql mysql
+contains mysql mysql
+contains mariadb mysql
+contains bigquery bigquery
+contains clickhouse clickhouse
+exact mssql sqlserver
+exact tedious sqlserver
+contains sqlserver sqlserver
+contains sqlclient sqlserver
+exact mongodb mongodb
+exact mongoose mongodb
+exact pymongo mongodb
+exact motor mongodb
+contains mongodb mongodb
+exact sqlite sqlite
+exact sqlite3 sqlite
+exact better-sqlite3 sqlite
+exact rusqlite sqlite
+contains sqlite sqlite
+exact redis redis
+exact ioredis redis
+exact node-redis redis
+exact go-redis redis
+contains redis redis
+
+[generic_orm_db_names]
+typeorm sequelize prisma drizzle knex kysely mikro-orm objection
+entityframework efcore dapper hibernate nhibernate jpa jooq sqlalchemy
+django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine
+
+[field_sensitivity]
+contains password secret
+contains secret secret
+contains apikey secret
+contains api_key secret
+contains privatekey secret
+contains private_key secret
+contains accesstoken secret
+contains refreshtoken secret
+contains cardnumber pci
+contains card_number pci
+contains creditcard pci
+exact cvv pci
+exact cvc pci
+exact iban pci
+contains bankaccount pci
+contains email pii
+exact ssn pii
+contains socialsecurity pii
+contains phonenumber pii
+contains phone_number pii
+contains dateofbirth pii
+contains birthdate pii
+
+[param_nature_rules]
+contains sql SqlQuery
+exact query SqlQuery
+contains cypher GraphQuery
+contains graphql GraphQuery
+contains url UrlOrRoute
+contains uri UrlOrRoute
+contains route UrlOrRoute
+contains endpoint UrlOrRoute
+contains connectionstring ConnectionString
+contains connstr ConnectionString
+exact dsn ConnectionString
+contains filepath FilePath
+ends_with path FilePath
+contains topic TopicOrQueue
+contains queue TopicOrQueue
+contains channel TopicOrQueue
+contains secret SecretOrHeader
+contains token SecretOrHeader
+contains apikey SecretOrHeader
+contains password SecretOrHeader
+contains cachekey CacheKey
+
+[entrypoint_roles]
+contains bootstrap ServiceBootstrap
+contains server ServiceBootstrap
+contains http ServiceBootstrap
+contains worker Worker
+contains queue Worker
+contains cron Worker
+contains scheduled Worker
+contains background Worker
+contains cli Cli
+exact bin Cli
+exact main Cli
+exact main-method Cli
+exact python-main Cli
+exact top-level Cli
+exact executable Cli
+
+[primitive_types]
+void bool boolean byte sbyte char short ushort int uint long ulong float
+double decimal string str object any unknown never null none var dynamic
+i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 number undefined
+self
+
+[placeholder_project_names]
+python-project gradle-project terraform-root coldfusion-app rust-crate go-module
+
+[generic_project_folders]
+. src app apps lib libs libraries packages modules shared common core main
+dist build out server client web api frontend backend service services test
+tests e2e scripts bin cmd pkg internal config infra terraform
+
+[service_stem_env_prefixes]
+process.env. environment. env. config. this. base_url_
+
+[service_stem_role_prefixes]
+internal-service- integration-service- external-service- internal_service_
+integration_service_ external_service_ internal- internal_ service- service_
+rest- rest_ grpc- grpc_
+
+[service_stem_suffixes]
+-staging -production -prod -stage -dev -local _service -service _svc -svc
+_host -host _url -url _uri -uri _api -api _endpoint -endpoint _client -client
+_base -base
+
+[generic_service_stems]
+app api svc service services host url uri base baseurl apiurl serviceurl
+endpoint localhost unknownservice server client web http https main core common
+shared config env environment data test prod dev stage staging local internal
+external default gateway proxy portal admin auth login health status ping
+metrics graphql ws wss
+
+[explicit_service_affixes]
+_service -service _svc -svc _host -host _url -url _uri -uri
+
+[default_ignore_dirs]
+.git .vscode .hg .svn .ce .codeexplorer .packages .agents .gemini .claude
+.cursor .codex .worktrees .turbo worktrees scratch third_party thirdparty
+3rdparty node_modules target obj bin .venv venv __pycache__ .pytest_cache
+.mypy_cache .next .nuxt dist build out .gradle .idea vendor
+
+[predicate_linear_scan_methods]
+FirstOrDefault First SingleOrDefault Single LastOrDefault Last Find FindAll
+FindIndex FindLast RemoveAll Where Any All Count find findIndex filter some every
+
+[bounded_source_suffixes]
+Suffixes Prefixes Extensions Attributes Tokens Keywords Markers Headers Chars
+Delimiters Patterns
+
+[unpartitioned_lookup_suffixes]
+Lookup ById ByName ByFile ByFileName ByType ByPath ByKey ByProject ByProjectId
+ByCanonical BySymbol ByShape ByScope Dictionary Registry
+
+[unpartitioned_global_tokens]
+AllFiles AllProjects AllResources GlobalReferences GlobalSymbols WorkspaceFiles
+
+[config_db_key_markers]
+connectionstring database_url datasource.url .dsn
+
+[config_db_generic_leaves]
+url uri dsn host connection connectionstring connection_string
+
+[generated_source_markers]
+<auto-generated
+code generated by
+do not edit
+generated by the protocol buffer compiler
+
+[uast_wrapper_types]
+Task ValueTask ActionResult IActionResult Promise Observable ResponseEntity
+List list Optional Option Result Annotated
+
+[uast_non_domain_types]
+self cls string str int float bool boolean number bytes any unknown void none
+undefined () object dict list tuple set i32 i64 u32 u64 f32 f64 task valuetask
+promise actionresult iactionresult cancellationtoken httpcontext httprequest
+httpresponse request response req res nextfunction context
+
+[uast_builtin_type_keywords]
+bool boolean byte sbyte char decimal double float int uint nint nuint long ulong
+short ushort object string str dynamic void var any unknown never null undefined
+in out ref params this scoped readonly notnull
+
+[uri_remote_rpc_schemes]
+http https ws wss grpc
+
+[uri_local_hosts]
+localhost 0.0.0.0 [::1]
+
+[uri_local_prefixes]
+127. 0.0.0.0 sqs.
+
+[uri_local_suffixes]
+.localhost .localhost.localstack.cloud
+
+[uri_authority_schemes]
+http https ws wss grpc ftp
+
+[fluent_msg_send_methods]
+send sendasync publish publishasync enqueue
+
+[fluent_msg_topic_methods]
+topic totopic destination topicarn
+
+[fluent_msg_recv_hints]
+bus publish mediator
+
+[callback_scope_methods]
+group route scope namespace
+
+[callback_hop_methods]
+group route prefix scope namespace
+
+[bool_or_null_literal_tokens]
+true false null none nil undefined nan
+
+[anonymous_policy_tokens]
+allowanonymous permitall public anonymousallowed allowany anonymous
+
+[type_route_prefix_attrs]
+Route RequestMapping Controller RestController Path RoutePrefix
+
+[probe_endpoint_paths]
+ping health healthz ready readyz live
+
+[container_or_support_top_dirs]
+src packages crates apps services tests test docs lib
+
+[rust_stdlib_crate_roots]
+std core alloc proc_macro test
+
+[rust_intra_crate_roots]
+crate self super
+
+[self_or_base_receivers]
+self Self this cls me super base @this
+
+[event_base_type_names]
+IntegrationEvent IIntegrationEvent DomainEvent IDomainEvent IEvent Event
+
+[event_publisher_method_tokens]
+event publish emit dispatch enqueue outbox
+
+[orm_write_verbs]
+save update insert delete remove upsert
+
+[orm_read_verbs]
+find get count exists
+
+[trivial_numeric_literals]
+0 1 2 -1 0.0 1.0
+
+[parallel_batch_callees]
+task.whenall task.whenany promise.all promise.allsettled promise.race parallel.for parallel.foreach asyncio.gather
+
+[disallowed_loopback_hosts]
+0.0.0.0 ::1 [::1]
+
+[loopback_hosts]
+localhost 127.0.0.1 0.0.0.0 ::1 [::1]
+
+[generic_probe_routes]
+/health /healthz /ready /readyz /live /metrics /status /ping
+
+[generic_probe_route_prefixes]
+/realms/
+
+[generic_host_tokens]
+* app api svc service localhost 127.0.0.1 0.0.0.0 ::1 [::1] unknown-service
+
+[common_tlds_or_envs]
+com org net io dev biz pro internal local environment www
+
+[config_host_prefixes]
+environment env config
+
+[internal_host_suffixes]
+internal local svc
+
+[file_log_sink_callees]
+error_log writeto.file transports.file pino.destination
+
+[file_log_sink_leaf_suffixes]
+fileappender filehandler addfile
+
+[cqrs_query_tokens]
+query
+
+[cqrs_command_tokens]
+command cmd
+
+[cqrs_event_tokens]
+event notification
+
+[podman_compose_manifests]
+podman-compose.yml podman-compose.yaml
+
+[broker_rabbitmq_host_suffixes]
+rabbitmq.host
+
+[broker_default_topic_suffixes]
+.default-topic default-topic
+
+[build_tool_scripts]
+Makefile GNUmakefile CMakeLists.txt gulpfile.js Gruntfile.js Rakefile Justfile justfile Taskfile.yml Taskfile.yaml

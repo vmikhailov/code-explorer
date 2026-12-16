@@ -4,8 +4,9 @@
 use crate::http::HttpRequest;
 use crate::routes::ServerContext;
 use ce_ontology::{
-    NodeKind, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind, build_single_label_filter_sql,
-    decode_node_kind, decode_rel_kind, node_kinds_in_sql, rel_kinds_in_sql,
+    NodeKind, OntologyLayer, PROJECT_AND_WORKLOAD_KINDS, RelationshipKind, Urn,
+    build_single_label_filter_sql, decode_node_kind, decode_rel_kind, node_kinds_in_sql,
+    rel_kinds_in_sql,
 };
 use ce_storage::GraphStore;
 use serde_json::{Map, Value, json};
@@ -186,6 +187,28 @@ fn build_relationship_nodes_response(
     }))
 }
 
+fn parse_layer_query(raw: &str) -> Option<OntologyLayer> {
+    let bytes = raw.as_bytes();
+    if bytes.len() == 6
+        && bytes[..5].eq_ignore_ascii_case(b"layer")
+        && (b'1'..=b'5').contains(&bytes[5])
+    {
+        Some(OntologyLayer::from_u8(bytes[5] - b'0'))
+    } else {
+        None
+    }
+}
+
+fn layer_grid_kinds(layer: OntologyLayer) -> (&'static str, &'static [NodeKind]) {
+    match layer {
+        OntologyLayer::L1 => ("Layer1", LAYER1_KINDS),
+        OntologyLayer::L2 => ("Layer2", LAYER2_KINDS),
+        OntologyLayer::L3 => ("Layer3", LAYER3_KINDS),
+        OntologyLayer::L4 => ("Layer4", LAYER4_KINDS),
+        OntologyLayer::L5 => ("Layer5", LAYER5_KINDS),
+    }
+}
+
 /// `GET /api/nodes`: returns `{ kind, nodes, total, offset, limit }`.
 pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Value, String> {
     let store = ctx.open_store()?;
@@ -208,66 +231,43 @@ pub fn build_nodes_response(req: &HttpRequest, ctx: &ServerContext) -> Result<Va
                 node_kinds_in_sql(DEFAULT_GRID_KINDS)
             ),
         )
-    } else if raw_kind.eq_ignore_ascii_case("Layer1") {
-        (
-            "Layer1".to_owned(),
-            format!("n.kind IN ({})", node_kinds_in_sql(LAYER1_KINDS)),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Layer2") {
-        (
-            "Layer2".to_owned(),
-            format!("n.kind IN ({})", node_kinds_in_sql(LAYER2_KINDS)),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Layer3") {
-        (
-            "Layer3".to_owned(),
-            format!("n.kind IN ({})", node_kinds_in_sql(LAYER3_KINDS)),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Layer4") {
-        (
-            "Layer4".to_owned(),
-            format!(
-                "(n.kind IN ({}) AND {topic_non_internal})",
-                node_kinds_in_sql(LAYER4_KINDS)
-            ),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Layer5") {
-        (
-            "Layer5".to_owned(),
-            format!("n.kind IN ({})", node_kinds_in_sql(LAYER5_KINDS)),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("App") || raw_kind.eq_ignore_ascii_case("FrontendApp") {
-        (
-            "App".to_owned(),
-            format!("n.kind = {}", NodeKind::App.id()),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Library") {
-        (
-            "Library".to_owned(),
-            format!(
-                "n.kind IN ({})",
-                node_kinds_in_sql(&[NodeKind::Library, NodeKind::SharedLibrary])
-            ),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("TestSuite") || raw_kind.eq_ignore_ascii_case("Test") {
-        (
-            raw_kind.to_owned(),
-            format!(
-                "n.kind IN ({})",
-                node_kinds_in_sql(&[NodeKind::TestSuite, NodeKind::Test])
-            ),
-        )
-    } else if raw_kind.eq_ignore_ascii_case("Topic") {
-        (
-            "Topic".to_owned(),
-            format!("(n.kind = {} AND {topic_non_internal})", NodeKind::Topic.id()),
-        )
-    } else if NodeKind::from_label(raw_kind).is_some_and(NodeKind::is_system_node) {
-        (raw_kind.to_owned(), "1 = 0".to_owned())
+    } else if let Some(layer) = parse_layer_query(raw_kind) {
+        let (lbl, kinds) = layer_grid_kinds(layer);
+        let pred = if layer == OntologyLayer::L4 {
+            format!("(n.kind IN ({}) AND {topic_non_internal})", node_kinds_in_sql(kinds))
+        } else {
+            format!("n.kind IN ({})", node_kinds_in_sql(kinds))
+        };
+        (lbl.to_owned(), pred)
     } else {
-        match build_single_label_filter_sql("n.kind", raw_kind) {
-            Ok(sql) => (raw_kind.to_owned(), sql),
-            Err(_) => ("Unspecified".to_owned(), "1 = 0".to_owned()),
+        match NodeKind::from_label(raw_kind) {
+            Some(k) if k.is_system_node() => (raw_kind.to_owned(), "1 = 0".to_owned()),
+            Some(NodeKind::App) => (
+                "App".to_owned(),
+                format!("n.kind = {}", NodeKind::App.id()),
+            ),
+            Some(NodeKind::Library) => (
+                "Library".to_owned(),
+                format!(
+                    "n.kind IN ({})",
+                    node_kinds_in_sql(&[NodeKind::Library, NodeKind::SharedLibrary])
+                ),
+            ),
+            Some(NodeKind::TestSuite | NodeKind::Test) => (
+                raw_kind.to_owned(),
+                format!(
+                    "n.kind IN ({})",
+                    node_kinds_in_sql(&[NodeKind::TestSuite, NodeKind::Test])
+                ),
+            ),
+            Some(NodeKind::Topic) => (
+                "Topic".to_owned(),
+                format!("(n.kind = {} AND {topic_non_internal})", NodeKind::Topic.id()),
+            ),
+            _ => match build_single_label_filter_sql("n.kind", raw_kind) {
+                Ok(sql) => (raw_kind.to_owned(), sql),
+                Err(_) => ("Unspecified".to_owned(), "1 = 0".to_owned()),
+            },
         }
     };
 
@@ -583,9 +583,10 @@ fn build_edge_evidence(
                 break;
             }
             let before_pair = items.len();
-            let include_tests = edge_kind.is_some_and(|k| k.eq_ignore_ascii_case("TESTS"))
-                || src.is_test_unit
-                || tgt.is_test_unit;
+            let include_tests =
+                edge_kind.and_then(RelationshipKind::from_label) == Some(RelationshipKind::Tests)
+                    || src.is_test_unit
+                    || tgt.is_test_unit;
             collect_direct_pair_evidence(
                 &store,
                 src,
@@ -801,10 +802,11 @@ fn collect_direct_pair_evidence(
         }
         let aprops = parse_props_obj(r.get(3));
         let rel_id = r.get(4).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let rel_enum = RelationshipKind::from_id(rel_id);
         let rel_str = decode_rel_kind(rel_id).unwrap_or("CALLS");
         let bname = r.get(5).and_then(Value::as_str).unwrap_or(&tgt.clean_lower);
-        let bkind = decode_node_kind(r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32)
-            .unwrap_or("Symbol");
+        let bkind_id = r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let bkind_enum = NodeKind::from_id(bkind_id);
         let bprops = parse_props_obj(r.get(7));
         let eprops = parse_props_obj(r.get(8));
 
@@ -813,7 +815,25 @@ fn collect_direct_pair_evidence(
             .unwrap_or(1)
             .max(1);
         let le = extract_i64(&aprops, "end_line").unwrap_or(ls).max(ls);
-        let op = if bkind == "Endpoint" {
+        let is_pub_rel = matches!(
+            rel_enum,
+            Some(
+                RelationshipKind::PublishesTo
+                    | RelationshipKind::PublishedBy
+                    | RelationshipKind::Publishes
+                    | RelationshipKind::Produces
+            )
+        );
+        let is_sub_rel = matches!(
+            rel_enum,
+            Some(
+                RelationshipKind::SubscribesTo
+                    | RelationshipKind::SubscribedBy
+                    | RelationshipKind::Subscribes
+                    | RelationshipKind::Consumes
+            )
+        );
+        let op = if bkind_enum == Some(NodeKind::Endpoint) {
             bprops
                 .get("http_method")
                 .or_else(|| bprops.get("method"))
@@ -821,15 +841,10 @@ fn collect_direct_pair_evidence(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(rel_str)
-        } else if bkind == "Topic"
-            || matches!(
-                rel_str,
-                "PUBLISHES_TO" | "PUBLISHED_BY" | "PUBLISHES" | "SUBSCRIBES_TO" | "SUBSCRIBED_BY" | "SUBSCRIBES"
-            )
-        {
-            if rel_str.starts_with("PUBLISH") || rel_str == "PRODUCES" {
+        } else if bkind_enum == Some(NodeKind::Topic) || is_pub_rel || is_sub_rel {
+            if is_pub_rel {
                 "PUBLISH"
-            } else if rel_str.starts_with("SUBSCRIB") || rel_str == "CONSUMES" {
+            } else if is_sub_rel {
                 "SUBSCRIBE"
             } else {
                 rel_str
@@ -850,7 +865,7 @@ fn collect_direct_pair_evidence(
         )) {
             continue;
         }
-        let ev_kind = classify_evidence_kind(rel_str, bkind);
+        let ev_kind = classify_evidence_kind(rel_enum, bkind_enum);
         items.push(json!({
             "id": aid,
             "kind": ev_kind,
@@ -1365,9 +1380,17 @@ fn build_database_evidence(
         let Some(sid) = r.first().and_then(Value::as_str).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let skid = decode_node_kind(r.get(1).and_then(Value::as_i64).unwrap_or(0) as i32)
-            .unwrap_or("Function");
-        if matches!(skid, "Workspace" | "Folder" | "File" | "DbSchema" | "Database") {
+        let skid_enum = NodeKind::from_id(r.get(1).and_then(Value::as_i64).unwrap_or(0) as i32);
+        if matches!(
+            skid_enum,
+            Some(
+                NodeKind::Workspace
+                    | NodeKind::Folder
+                    | NodeKind::File
+                    | NodeKind::DbSchema
+                    | NodeKind::Database
+            )
+        ) {
             continue;
         }
         let sname = r.get(2).and_then(Value::as_str).unwrap_or(sid);
@@ -1387,7 +1410,7 @@ fn build_database_evidence(
         let props = parse_props_obj(r.get(4));
         let tname = r.get(5).and_then(Value::as_str).unwrap_or(&clean);
         let ek = r.get(6).and_then(Value::as_i64).unwrap_or(0) as i32;
-        let ek_str = decode_rel_kind(ek).unwrap_or("");
+        let ek_enum = RelationshipKind::from_id(ek);
         let eprops = parse_props_obj(r.get(7));
         let ls = extract_i64(&props, "start_line").unwrap_or(1).max(1);
         let le = extract_i64(&props, "end_line").unwrap_or(ls).max(ls);
@@ -1397,17 +1420,17 @@ fn build_database_evidence(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_uppercase();
+        let sname_upper = sname.to_ascii_uppercase();
         let op = if !verb_upper.is_empty() {
             verb_upper
-        } else if sname.to_ascii_uppercase().contains("INSERT") {
-            "INSERT".to_owned()
-        } else if sname.to_ascii_uppercase().contains("UPDATE") {
-            "UPDATE".to_owned()
-        } else if sname.to_ascii_uppercase().contains("DELETE") {
-            "DELETE".to_owned()
-        } else if ek_str == "PERSISTED_IN" {
+        } else if let Some(v) = ["INSERT", "UPDATE", "DELETE"]
+            .into_iter()
+            .find(|&verb| sname_upper.contains(verb))
+        {
+            v.to_owned()
+        } else if ek_enum == Some(RelationshipKind::PersistedIn) {
             "ORM".to_owned()
-        } else if ek_str == "WRITES_TO" {
+        } else if ek_enum == Some(RelationshipKind::WritesTo) {
             "WRITE".to_owned()
         } else {
             "SELECT".to_owned()
@@ -1419,11 +1442,13 @@ fn build_database_evidence(
             .split_once('/')
             .map(|(s, _)| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let ev_kind = if ek_str == "PERSISTED_IN" || skid == "Type" {
+        let ev_kind = if ek_enum == Some(RelationshipKind::PersistedIn)
+            || skid_enum == Some(NodeKind::Type)
+        {
             "orm"
-        } else if skid == "Query" {
+        } else if skid_enum == Some(NodeKind::Query) {
             "query"
-        } else if skid == "Procedure" {
+        } else if skid_enum == Some(NodeKind::Procedure) {
             "procedure"
         } else {
             "table"
@@ -1442,7 +1467,7 @@ fn build_database_evidence(
             "serviceName": svc_name,
             "reason": format!("SQL {op} accessing '{tname}'")
         });
-        if skid == "Query" {
+        if skid_enum == Some(NodeKind::Query) {
             item["codeSnippet"] = json!(sname);
         }
         items.push(item);
@@ -1555,24 +1580,26 @@ fn resolve_database_metadata(store: &GraphStore, raw_id: &str, clean: &str) -> (
     (db_name, engine, schema)
 }
 
+const UI_SCOPE_PREFIXES: &[&str] =
+    &["service", "library", "cluster", "subcluster", "context", "domain"];
+
 pub(crate) fn strip_ui_prefix(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(':');
-    for pref in [
-        "service:",
-        "library:",
-        "cluster:",
-        "subcluster:",
-        "context:",
-        "domain:",
-        "workspace:s:",
-        "workspace:lib:",
-        "workspace:p:",
-        "ws:p:",
-        "ws:db:",
-        "workspace:db:",
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(pref) {
-            return rest.trim_end_matches(':').to_owned();
+    if let Some((pref, rest)) = trimmed.split_once(':')
+        && UI_SCOPE_PREFIXES.contains(&pref)
+    {
+        return rest.trim_end_matches(':').to_owned();
+    }
+    if let Some(urn) = Urn::try_parse(trimmed) {
+        if matches!(urn.prefix, "ws" | "workspace")
+            && let Some(path) = urn.path
+        {
+            return path.trim_end_matches(':').to_owned();
+        }
+        if urn.prefix.starts_with("urn:ce")
+            && let Some(name) = urn.name
+        {
+            return name.trim_end_matches(':').to_owned();
         }
     }
     trimmed.to_owned()
@@ -1654,26 +1681,37 @@ pub(crate) fn extract_i64(props: &Map<String, Value>, key: &str) -> Option<i64> 
     })
 }
 
-fn classify_evidence_kind(rel: &str, target_kind: &str) -> &'static str {
+fn classify_evidence_kind(
+    rel: Option<RelationshipKind>,
+    target_kind: Option<NodeKind>,
+) -> &'static str {
     match (rel, target_kind) {
         (
-            "USES_DB" | "READS_FROM" | "WRITES_TO" | "QUERIES_DB" | "ACCESSES_TABLE",
+            Some(
+                RelationshipKind::UsesDb
+                | RelationshipKind::ReadsFrom
+                | RelationshipKind::WritesTo
+                | RelationshipKind::QueriesDb
+                | RelationshipKind::AccessesTable,
+            ),
             _,
         )
-        | (_, "Database" | "Table" | "Query") => "query",
+        | (_, Some(NodeKind::Database | NodeKind::Table | NodeKind::Query)) => "query",
         (
-            "PUBLISHES"
-            | "PUBLISHES_TO"
-            | "PUBLISHED_BY"
-            | "SUBSCRIBES"
-            | "SUBSCRIBES_TO"
-            | "SUBSCRIBED_BY"
-            | "CONSUMES"
-            | "PRODUCES",
+            Some(
+                RelationshipKind::Publishes
+                | RelationshipKind::PublishesTo
+                | RelationshipKind::PublishedBy
+                | RelationshipKind::Subscribes
+                | RelationshipKind::SubscribesTo
+                | RelationshipKind::SubscribedBy
+                | RelationshipKind::Consumes
+                | RelationshipKind::Produces,
+            ),
             _,
         )
-        | (_, "Topic") => "topic",
-        ("DEPENDS_ON" | "LIBRARY", _) => "import",
+        | (_, Some(NodeKind::Topic)) => "topic",
+        (Some(RelationshipKind::DependsOn | RelationshipKind::Library), _) => "import",
         _ => "http_call",
     }
 }

@@ -1,4 +1,7 @@
+use std::sync::LazyLock;
+
 use ce_uast::{NodeId, TextSpan, UastArena};
+use rustc_hash::FxHashSet;
 
 use crate::error::ParseResult;
 use crate::registry::ParserRegistry;
@@ -269,6 +272,18 @@ pub trait FileParser: Send + Sync {
         0
     }
 
+    /// Returns `true` when this parser emits UAST structures consumed by live Layer 4 UAST hooks
+    /// (so Layer 3->4 incremental/cache paths preserve or re-parse `(UastArena, NodeId)`).
+    fn supports_live_uast_hooks(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when this parser represents an executable/callable code language rather than
+    /// a declarative/data/infra/script format (replaces hardcoded `NON_CALLABLE_LANGUAGES` in HTTP).
+    fn is_callable_language(&self) -> bool {
+        self.runtime_family() != 0
+    }
+
     /// Declarative extraction policy instructing Layer 3 which AST nodes and L5 scratch signals
     /// to collect for this file (or [`ExtractionPolicy::NONE`] to short-circuit parsing entirely).
     ///
@@ -361,17 +376,38 @@ pub fn is_default_skipped_file(rel_path: &str) -> bool {
         || fname.contains("scratchpad")
 }
 
+struct GenericTestDirRules {
+    exact: FxHashSet<&'static str>,
+    suffixes: Vec<&'static str>,
+}
+
+static GENERIC_TEST_DIR_RULES: LazyLock<GenericTestDirRules> = LazyLock::new(|| {
+    let mut exact = FxHashSet::default();
+    let mut suffixes = Vec::new();
+    for line in include_str!("generic_test_dirs.txt").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(suf) = line.strip_prefix("suffix:") {
+            let suf = suf.trim();
+            if !suf.is_empty() {
+                suffixes.push(suf);
+            }
+        } else {
+            exact.insert(line);
+        }
+    }
+    GenericTestDirRules { exact, suffixes }
+});
+
 /// Generic test-directory check shared across language parsers.
 pub fn is_generic_test_dir(rel_path: &str) -> bool {
+    let rules = &*GENERIC_TEST_DIR_RULES;
     for seg in rel_path.split(['/', '\\']) {
         let low = seg.to_ascii_lowercase();
-        if matches!(
-            low.as_str(),
-            "test" | "tests" | "__tests__" | "spec" | "specs" | "testutils" | "testing"
-        ) || low.ends_with(".tests")
-            || low.ends_with(".test")
-            || low.ends_with("_tests")
-            || low.ends_with("-tests")
+        if rules.exact.contains(low.as_str())
+            || rules.suffixes.iter().any(|suf| low.ends_with(suf))
         {
             return true;
         }
@@ -463,5 +499,8 @@ mod tests {
         assert!(!is_test_file_path("crates/ce-analysis/src/attestation.rs"));
         assert!(!is_test_file_path("crates/ce-analysis/src/contest.rs"));
         assert!(!is_test_file_path("crates/ce-analysis/src/latest.rs"));
+        assert!(is_generic_test_dir("Orders.Tests/OrderTests.cs"));
+        assert!(is_generic_test_dir("src/__tests__/app.ts"));
+        assert!(!is_generic_test_dir("src/attestation/service.rs"));
     }
 }

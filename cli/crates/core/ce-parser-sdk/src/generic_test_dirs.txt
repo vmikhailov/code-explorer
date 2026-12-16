@@ -1,0 +1,13 @@
+# Language-agnostic test directory segments and suffixes for ce_parser_sdk::is_generic_test_dir
+# Suffix patterns start with `suffix:`
+test
+tests
+__tests__
+spec
+specs
+testutils
+testing
+suffix:.tests
+suffix:.test
+suffix:_tests
+suffix:-tests

@@ -93,13 +93,38 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             }],
             messaging_rules: &[MessagingRule {
                 broker: "sqs",
-                publish_methods: &["put_events", "put_record"],
-                subscribe_methods: &[],
-                receiver_hints: &["kinesis", "eventbridge"],
+                publish_methods: &["send_message", "send_message_batch", "publish", "put_events", "put_record", "put_records"],
+                subscribe_methods: &["receive_message"],
+                receiver_hints: &["sqs", "sns", "kinesis", "eventbridge", "client"],
                 topic_arg_index: 0,
                 static_topic: Some("aws-queue"),
             }],
-            outbound_http_rules: &[],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["invoke"],
+                    receiver_hints: &["lambda", "client"],
+                    url_arg_index: 0,
+                    service_label: "aws:lambda",
+                },
+                OutboundHttpRule {
+                    methods: &["start_execution", "start_sync_execution"],
+                    receiver_hints: &["sfn", "stepfunctions", "client"],
+                    url_arg_index: 0,
+                    service_label: "aws:step-functions",
+                },
+                OutboundHttpRule {
+                    methods: &["encrypt", "decrypt", "sign"],
+                    receiver_hints: &["kms", "client"],
+                    url_arg_index: 0,
+                    service_label: "aws:kms",
+                },
+                OutboundHttpRule {
+                    methods: &["invoke_model", "converse"],
+                    receiver_hints: &["bedrock", "client"],
+                    url_arg_index: 0,
+                    service_label: "aws:bedrock",
+                },
+            ],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY
@@ -203,13 +228,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             }],
             messaging_rules: &[MessagingRule {
                 broker: "servicebus",
-                publish_methods: &["send_message", "send_event"],
+                publish_methods: &["send_message", "send_event", "publish_events"],
                 subscribe_methods: &["receive_message", "receive_events"],
-                receiver_hints: &["servicebus", "eventhub", "queue", "topic", "azure"],
+                receiver_hints: &["servicebus", "eventhub", "eventgrid", "queue", "topic", "azure"],
                 topic_arg_index: 0,
                 static_topic: Some("azure-bus"),
             }],
-            outbound_http_rules: &[],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["encrypt", "decrypt", "sign"],
+                    receiver_hints: &["keyvault", "keys", "crypto"],
+                    url_arg_index: 0,
+                    service_label: "azure:keyvault-keys",
+                },
+            ],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY

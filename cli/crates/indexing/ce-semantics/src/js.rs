@@ -52,6 +52,10 @@ impl LanguageSemantics for TypeScriptSemantics {
         Some(libraries::ts_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn classify_call_literal_role(
         &self,
         callee: &str,
@@ -90,6 +94,10 @@ impl LanguageSemantics for SfcSemantics {
 
     fn extension_registry(&self) -> Option<&'static ExtensionRegistry> {
         Some(libraries::ts_extension_registry())
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn classify_call_literal_role(

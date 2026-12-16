@@ -177,7 +177,7 @@ fn write_semantic_node(
                 source,
                 first,
                 UAST_KIND_TYPEDECL,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(name.as_trimmed(source)),
                 *modifiers,
                 None,
@@ -197,7 +197,7 @@ fn write_semantic_node(
                 source,
                 first,
                 UAST_KIND_FUNCTIONDECL,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(name.as_trimmed(source)),
                 *modifiers,
                 None,
@@ -217,7 +217,7 @@ fn write_semantic_node(
                 source,
                 first,
                 UAST_KIND_MEMBERDECL,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(name.as_trimmed(source)),
                 *modifiers,
                 None,
@@ -258,16 +258,7 @@ fn write_semantic_node(
             ..
         } => {
             let trimmed_name = name.as_trimmed(source);
-            let param_val = match passing_mode {
-                ParameterPassingMode::Receiver => "self_parameter",
-                ParameterPassingMode::MutBorrow if matches!(trimmed_name, "self" | "this") => {
-                    "self_parameter"
-                }
-                ParameterPassingMode::VariadicArgs => "rest_pattern",
-                ParameterPassingMode::VariadicKwargs => "dictionary_splat_pattern",
-                _ if matches!(trimmed_name, "self" | "this") => "self_parameter",
-                _ => "parameter",
-            };
+            let param_val = param_dump_role(*passing_mode, trimmed_name);
             write_node(
                 out,
                 arena,
@@ -304,7 +295,7 @@ fn write_semantic_node(
                 source,
                 first,
                 UAST_KIND_CONTROLFLOW,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 None,
                 SyntaxModifiers::NONE,
                 None,
@@ -342,7 +333,7 @@ fn write_semantic_node(
                 source,
                 first,
                 KIND_CALL,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(method.as_trimmed(source)),
                 SyntaxModifiers::NONE,
                 non_empty(receiver.as_trimmed(source)),
@@ -364,7 +355,7 @@ fn write_semantic_node(
                 source,
                 first,
                 UAST_KIND_LITERAL,
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 None,
                 SyntaxModifiers::NONE,
                 decoded.as_deref(),
@@ -427,6 +418,45 @@ fn write_semantic_node(
                 &direct_kids,
             );
         }
+        NodePayload::WorkspaceDeclaration { .. }
+        | NodePayload::ProjectDeclaration { .. }
+        | NodePayload::PropertySheetDeclaration { .. }
+        | NodePayload::PackageDependency { .. }
+        | NodePayload::ProjectReference { .. }
+        | NodePayload::BuildProperty { .. }
+        | NodePayload::FileEntry { .. } => {
+            write_project_payload(out, arena, &node.payload, node.span, source, first, &direct_kids);
+        }
+        _ => {
+            // Transparent structural wrappers (Block, SyntaxList, Argument, expression wrappers, etc.)
+            for c in direct_kids {
+                write_semantic_node(out, arena, c, source, first);
+            }
+        }
+    }
+}
+
+fn param_dump_role(passing_mode: ParameterPassingMode, trimmed_name: &str) -> &'static str {
+    let is_self_name = trimmed_name == "self" || trimmed_name == "this";
+    match passing_mode {
+        ParameterPassingMode::Receiver => "self_parameter",
+        ParameterPassingMode::VariadicArgs => "rest_pattern",
+        ParameterPassingMode::VariadicKwargs => "dictionary_splat_pattern",
+        _ if is_self_name => "self_parameter",
+        _ => "parameter",
+    }
+}
+
+fn write_project_payload(
+    out: &mut String,
+    arena: &UastArena,
+    payload: &NodePayload,
+    span: TextSpan,
+    source: &str,
+    first: &mut bool,
+    direct_kids: &[NodeId],
+) {
+    match payload {
         NodePayload::WorkspaceDeclaration {
             name, ecosystem, ..
         } => {
@@ -440,8 +470,8 @@ fn write_semantic_node(
                 non_empty(arena.slice_trimmed(*name, source)),
                 SyntaxModifiers::NONE,
                 None,
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::ProjectDeclaration {
@@ -460,8 +490,8 @@ fn write_semantic_node(
                 non_empty(arena.slice_trimmed(*name, source)),
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*project_type, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::PropertySheetDeclaration {
@@ -476,12 +506,12 @@ fn write_semantic_node(
                 source,
                 first,
                 "PropertySheet",
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(arena.slice_trimmed(*ecosystem, source)),
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*extends, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::PackageDependency {
@@ -496,12 +526,12 @@ fn write_semantic_node(
                 source,
                 first,
                 "PackageDependency",
-                Some(&format!("{scope:?}")),
+                Some(&debug_subkind(scope)),
                 non_empty(arena.slice_trimmed(*name, source)),
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*version, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::ProjectReference {
@@ -515,12 +545,12 @@ fn write_semantic_node(
                 source,
                 first,
                 "ProjectReference",
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 non_empty(arena.slice_trimmed(*alias, source)),
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*target_path, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::BuildProperty { key, value } => {
@@ -534,8 +564,8 @@ fn write_semantic_node(
                 non_empty(arena.slice_trimmed(*key, source)),
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*value, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
         NodePayload::FileEntry { path, kind } => {
@@ -545,21 +575,21 @@ fn write_semantic_node(
                 source,
                 first,
                 "FileEntry",
-                Some(&format!("{kind:?}")),
+                Some(&debug_subkind(kind)),
                 None,
                 SyntaxModifiers::NONE,
                 non_empty(arena.slice_trimmed(*path, source)),
-                node.span,
-                &direct_kids,
+                span,
+                direct_kids,
             );
         }
-        _ => {
-            // Transparent structural wrappers (Block, SyntaxList, Argument, expression wrappers, etc.)
-            for c in direct_kids {
-                write_semantic_node(out, arena, c, source, first);
-            }
-        }
+        _ => {}
     }
+}
+
+#[inline]
+fn debug_subkind<T: std::fmt::Debug>(value: &T) -> String {
+    format!("{value:?}")
 }
 
 #[allow(clippy::too_many_arguments)]

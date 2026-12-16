@@ -52,7 +52,7 @@ impl GraphPass for ConstantsPass {
                     _ => continue,
                 };
                 if (target_kind == TargetRefKind::SymbolExpr
-                    || is_unresolved_template_topic(&raw_ch))
+                    || ce_semantics::canonical::is_unresolved_template_topic(&raw_ch))
                     && ctx.graph.tombstone_node(idx)
                 {
                     stats.nodes_pruned += 1;
@@ -108,7 +108,15 @@ impl GraphPass for ConstantsPass {
                     TargetRefKind::Concrete | TargetRefKind::RelativeRoute => None,
                     TargetRefKind::SymbolExpr => lookup
                         .resolve_ident_opts(owner_file, es.target.trim(), true, true)
-                        .filter(|v| is_plausible_folded_target(v, es.target.trim())),
+                        .filter(|v| {
+                            is_plausible_folded_target(v, es.target.trim())
+                                && (v.starts_with('/')
+                                    || crate::semantics::is_valid_external_service_target(
+                                        v,
+                                        None,
+                                        es.protocol,
+                                    ))
+                        }),
                     TargetRefKind::TemplateExpr => {
                         let t = es.target.trim();
                         lookup
@@ -118,7 +126,15 @@ impl GraphPass for ConstantsPass {
                                     .then(|| lookup.fold_template_opts(owner_file, t, false, false, true))
                                     .flatten()
                             })
-                            .filter(|v| is_plausible_folded_target(v, t))
+                            .filter(|v| {
+                                is_plausible_folded_target(v, t)
+                                    && (v.starts_with('/')
+                                        || crate::semantics::is_valid_external_service_target(
+                                            v,
+                                            None,
+                                            es.protocol,
+                                        ))
+                            })
                     }
                 },
                 _ => None,
@@ -268,7 +284,7 @@ impl GraphPass for ConstantsPass {
                 }
                 stats.refs_resolved += 1;
             } else if (target_kind == TargetRefKind::SymbolExpr
-                || is_unresolved_template_topic(&raw_ch))
+                || ce_semantics::canonical::is_unresolved_template_topic(&raw_ch))
                 && ctx.graph.tombstone_node(idx)
             {
                 // Prune unresolved symbolic or template topic placeholders (e.g. `{this.options.queue}`).
@@ -1689,22 +1705,6 @@ fn is_ident_expr(s: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_' || first == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
-}
-
-fn is_unresolved_template_topic(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if trimmed.contains('{') || trimmed.contains('}') || trimmed.contains("${") {
-        return true;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    low.starts_with("this.")
-        || low.starts_with("options.")
-        || low.starts_with("config.")
-        || low.starts_with("process.env.")
-        || low.starts_with("env.")
 }
 
 fn is_plausible_folded_target(val: &str, original: &str) -> bool {

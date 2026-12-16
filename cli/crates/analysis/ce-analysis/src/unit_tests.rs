@@ -2,16 +2,28 @@ use super::helpers::*;
 use super::models::*;
 
 #[test]
-fn layer_classification_is_case_insensitive() {
-    assert_eq!(classify_project_layer("CodeExplorer.Tests", ""), "Tests");
-    assert_eq!(classify_project_layer("CodeExplorer.Core", ""), "Core / Domain");
-    assert_eq!(classify_project_layer("CodeExplorer.Server", ""), "Services / Backend");
+fn layer_classification_reads_persisted_project_properties() {
+    assert_eq!(classify_project_layer(true, "", "", "", ""), "Tests");
     assert_eq!(
-        classify_project_layer("CodeExplorer.Storage", "infra/db"),
+        classify_project_layer(false, "Core / Domain", "", "", ""),
+        "Core / Domain"
+    );
+    assert_eq!(
+        classify_project_layer(false, "", "Service", "", ""),
+        "Services / Backend"
+    );
+    assert_eq!(
+        classify_project_layer(false, "", "", "Database", ""),
         "Infrastructure / Data"
     );
-    assert_eq!(classify_project_layer("CodeExplorer.CLI", ""), "UI / Presentation");
-    assert_eq!(classify_project_layer("SomethingElse", "src/misc"), "Other");
+    assert_eq!(
+        classify_project_layer(false, "", "", "App", ""),
+        "UI / Presentation"
+    );
+    assert_eq!(
+        classify_project_layer(false, "", "", "", ""),
+        "Other"
+    );
 }
 
 #[test]

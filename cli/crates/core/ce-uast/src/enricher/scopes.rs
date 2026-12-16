@@ -283,6 +283,7 @@ fn walk_scope_node(
                 }
             }
 
+            let cond_in_const = in_const_decl || *kind == ControlFlowKind::Branch;
             if let Some(cond) = condition {
                 walk_scope_node(
                     arena,
@@ -293,7 +294,7 @@ fn walk_scope_node(
                     next_loop_depth,
                     next_effective_loop_depth,
                     pushed_scope,
-                    in_const_decl,
+                    cond_in_const,
                     false,
                     out,
                 );
@@ -583,6 +584,26 @@ fn walk_scope_node(
         } => {
             let m = method.as_trimmed(source);
             let recv_trimmed = receiver.as_trimmed(source);
+            let recv_norm = recv_trimmed.trim_start_matches("::").trim();
+            if *kind == crate::kinds::CallSyntaxKind::Macro
+                && m == "matches"
+                && (recv_norm.is_empty() || recv_norm == "std" || recv_norm == "core")
+            {
+                let mut str_patterns = 0u32;
+                for &arg_id in arena.children_of(*arguments) {
+                    str_patterns = str_patterns.saturating_add(count_string_literals(arena, arg_id));
+                }
+                if str_patterns > 0 {
+                    out.metrics.string_match_arms =
+                        out.metrics.string_match_arms.saturating_add(str_patterns);
+                    out.metrics.cyclomatic_complexity =
+                        out.metrics.cyclomatic_complexity.saturating_add(1);
+                    out.metrics.cognitive_complexity = out
+                        .metrics
+                        .cognitive_complexity
+                        .saturating_add(1 + depth);
+                }
+            }
             let is_disguised_linear_scan = (*kind == crate::kinds::CallSyntaxKind::Method
                 || !recv_trimmed.is_empty())
                 && !arguments.is_empty()
@@ -717,7 +738,7 @@ fn count_string_literals(arena: &UastArena, node_id: NodeId) -> u32 {
     if matches!(
         node.payload,
         NodePayload::LiteralExpression {
-            kind: LiteralSyntaxKind::String,
+            kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
             ..
         }
     ) {
@@ -1006,5 +1027,168 @@ mod tests {
         assert_eq!(res.metrics.max_loop_depth, 1);
         assert_eq!(res.metrics.loop_linear_scan_count, 1);
         assert_eq!(res.metrics.effective_loop_depth, 2);
+    }
+
+    #[test]
+    fn counts_raw_strings_or_patterns_and_matches_macro_arms() {
+        use crate::kinds::SyntaxListKind;
+
+        let src = r#"std matches "alpha" "raw" "gamma" "delta" custom_ns"#;
+        let span = TextSpan::EMPTY;
+        let mut arena = UastArena::with_capacity(24);
+
+        let lit_alpha = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"alpha\""),
+            },
+        );
+        let lit_raw = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::RawString,
+                value: slice_of(src, "\"raw\""),
+            },
+        );
+        let lit_gamma = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"gamma\""),
+            },
+        );
+        let lit_delta = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(src, "\"delta\""),
+            },
+        );
+        let or_items = arena.push_children(&[lit_gamma, lit_delta]);
+        let or_list = arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items: or_items,
+            },
+        );
+        let branch = arena.alloc(
+            span,
+            NodePayload::ControlFlowStatement {
+                kind: ControlFlowKind::Branch,
+                is_async: false,
+                condition: Some(or_list),
+                body: None,
+                else_branch: None,
+                catches: NodeRange::EMPTY,
+                finally_block: None,
+                children: NodeRange::EMPTY,
+            },
+        );
+
+        let arg_alpha = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(lit_alpha),
+            },
+        );
+        let arg_raw = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(lit_raw),
+            },
+        );
+        let matches_args = arena.push_children(&[arg_alpha, arg_raw]);
+        let matches_call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Macro,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "std"),
+                method: slice_of(src, "matches"),
+                arguments: matches_args,
+            },
+        );
+
+        // Non-std/core `custom_ns::matches!` should not count as `std::matches!`.
+        let other_arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(lit_alpha),
+            },
+        );
+        let other_args = arena.push_children(&[other_arg]);
+        let other_call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Macro,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(src, "custom_ns"),
+                method: slice_of(src, "matches"),
+                arguments: other_args,
+            },
+        );
+
+        let core_src = r#"::core::matches "c""#;
+        let core_lit = arena.alloc(
+            span,
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String,
+                value: slice_of(core_src, "\"c\""),
+            },
+        );
+        let core_arg = arena.alloc(
+            span,
+            NodePayload::Argument {
+                name: SourceSlice::EMPTY,
+                expression: Some(core_lit),
+            },
+        );
+        let core_args = arena.push_children(&[core_arg]);
+        let core_call = arena.alloc(
+            span,
+            NodePayload::CallExpression {
+                kind: CallSyntaxKind::Macro,
+                semantics: CallValueSemantics::None,
+                callee: None,
+                receiver: slice_of(core_src, "::core"),
+                method: slice_of(core_src, "matches"),
+                arguments: core_args,
+            },
+        );
+
+        let stmts = arena.push_children(&[branch, matches_call, other_call]);
+        let root_block = arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements: stmts,
+                has_comment: false,
+            },
+        );
+
+        let res = analyze_function_body_scopes(&arena, root_block, src);
+        // 2 from `or_list` in `Branch` + 2 from `std::matches!` = 4.
+        assert_eq!(res.metrics.string_match_arms, 4);
+        // 1 base + 1 Branch + 1 std::matches! = 3.
+        assert_eq!(res.metrics.cyclomatic_complexity, 3);
+        // (1 + 0) from Branch + (1 + 0) from std::matches! = 2.
+        assert_eq!(res.metrics.cognitive_complexity, 2);
+
+        let core_stmts = arena.push_children(&[core_call]);
+        let core_block = arena.alloc(
+            span,
+            NodePayload::BlockStatement {
+                statements: core_stmts,
+                has_comment: false,
+            },
+        );
+        let core_res = analyze_function_body_scopes(&arena, core_block, core_src);
+        assert_eq!(core_res.metrics.string_match_arms, 1);
     }
 }

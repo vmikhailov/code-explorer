@@ -8,7 +8,11 @@ use cypher_sql::{
 };
 
 use crate::codec::{expand_concrete_node_kinds, push_i32, MODULE_ONLY_ROLE_KINDS};
-use crate::{NodeKind, RelationshipKind, WORKLOAD_CONCRETE_KINDS};
+use crate::node_kind::NodeKindUiMeta;
+use crate::{
+    DatabaseCategoryKind, DatabaseEngineKind, NodeKind, OntologyLayer, RelationshipKind,
+    WORKLOAD_CONCRETE_KINDS,
+};
 
 /// Current SQLite `PRAGMA user_version` for CodeExplorer `graph.db`.
 pub const GRAPH_DB_SCHEMA_VERSION: i32 = 7;
@@ -217,5 +221,203 @@ pub fn graph_db_schema_config() -> SchemaConfig {
         node_prop_resolver: Some(graph_db_node_prop_resolver()),
         max_path_traversals: DEFAULT_MAX_PATH_TRAVERSALS,
         allow_unanchored_varlen: true,
+    }
+}
+
+/// Canonical Ontology Explorer layer UI metadata (`GET /api/ontology/layers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OntologyLayerUiMeta {
+    pub layer: OntologyLayer,
+    pub id: i32,
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub icon: &'static str,
+    pub categories: &'static [NodeKind],
+}
+
+/// Returns the canonical Explorer UI metadata for `layer`.
+#[inline]
+pub const fn ontology_layer_ui_meta(layer: OntologyLayer) -> OntologyLayerUiMeta {
+    OntologyLayerUiMeta {
+        layer,
+        id: layer.id(),
+        name: layer.name(),
+        title: layer.title(),
+        description: layer.description(),
+        icon: layer.icon(),
+        categories: layer.explorer_categories(),
+    }
+}
+
+/// All 5 ontology layers with their Explorer UI metadata and ordered categories.
+pub const ONTOLOGY_LAYERS_UI: &[OntologyLayerUiMeta] = &[
+    ontology_layer_ui_meta(OntologyLayer::L1),
+    ontology_layer_ui_meta(OntologyLayer::L2),
+    ontology_layer_ui_meta(OntologyLayer::L3),
+    ontology_layer_ui_meta(OntologyLayer::L4),
+    ontology_layer_ui_meta(OntologyLayer::L5),
+];
+
+/// Returns the canonical Explorer UI metadata for a `NodeKind`, if exposed as a layer category.
+#[inline]
+pub const fn explorer_category_meta(kind: NodeKind) -> Option<NodeKindUiMeta> {
+    kind.ui_meta()
+}
+
+/// Returns the canonical default schema/namespace name for a [`DatabaseEngineKind`].
+#[inline]
+pub const fn default_schema_for_engine(engine: DatabaseEngineKind) -> &'static str {
+    match engine {
+        DatabaseEngineKind::SqlServer => "dbo",
+        DatabaseEngineKind::Sqlite | DatabaseEngineKind::D1 => "main",
+        DatabaseEngineKind::Redis
+        | DatabaseEngineKind::Memcached
+        | DatabaseEngineKind::Dragonfly
+        | DatabaseEngineKind::Valkey
+        | DatabaseEngineKind::KeyDb => "cache",
+        DatabaseEngineKind::MongoDb
+        | DatabaseEngineKind::DynamoDb
+        | DatabaseEngineKind::Firestore
+        | DatabaseEngineKind::CosmosDb
+        | DatabaseEngineKind::CouchDb
+        | DatabaseEngineKind::Couchbase
+        | DatabaseEngineKind::BigQuery => "default",
+        DatabaseEngineKind::PostgreSql
+        | DatabaseEngineKind::MySql
+        | DatabaseEngineKind::MariaDb
+        | DatabaseEngineKind::ClickHouse
+        | DatabaseEngineKind::Elasticsearch
+        | DatabaseEngineKind::OpenSearch
+        | DatabaseEngineKind::Snowflake
+        | DatabaseEngineKind::Redshift
+        | DatabaseEngineKind::DuckDb
+        | DatabaseEngineKind::Athena
+        | DatabaseEngineKind::Trino
+        | DatabaseEngineKind::Presto
+        | DatabaseEngineKind::Meilisearch
+        | DatabaseEngineKind::Typesense
+        | DatabaseEngineKind::Algolia
+        | DatabaseEngineKind::Solr => "public",
+    }
+}
+
+/// Returns the fallback default schema/namespace name for a [`DatabaseCategoryKind`].
+#[inline]
+pub const fn default_schema_for_category(category: DatabaseCategoryKind) -> &'static str {
+    match category {
+        DatabaseCategoryKind::Cache => "cache",
+        DatabaseCategoryKind::Document => "default",
+        DatabaseCategoryKind::Relational
+        | DatabaseCategoryKind::Analytics
+        | DatabaseCategoryKind::Search => "public",
+    }
+}
+
+/// Resolves the default schema/namespace from an optional engine, falling back to category.
+#[inline]
+pub const fn default_schema_for_engine_or_category(
+    engine: Option<DatabaseEngineKind>,
+    category: Option<DatabaseCategoryKind>,
+) -> &'static str {
+    if let Some(eng) = engine {
+        default_schema_for_engine(eng)
+    } else if let Some(cat) = category {
+        default_schema_for_category(cat)
+    } else {
+        "public"
+    }
+}
+
+/// Returns `true` when `engine` is a SQL-compatible relational or analytical tabular engine.
+#[inline]
+pub const fn is_relational_engine(engine: DatabaseEngineKind) -> bool {
+    engine.is_sql_compatible()
+}
+
+/// Returns `true` when `engine` is strictly in [`DatabaseCategoryKind::Relational`].
+#[inline]
+pub const fn is_strictly_relational_engine(engine: DatabaseEngineKind) -> bool {
+    matches!(engine.category(), DatabaseCategoryKind::Relational)
+}
+
+/// Normalizes cross-engine default schema aliases (e.g. `"dbo"` -> `"public"` on PostgreSQL,
+/// `"dbo"`/`"default"` -> `"main"` on SQLite/D1).
+pub fn normalize_default_schema_alias(schema: &str, engine: DatabaseEngineKind) -> &str {
+    match engine {
+        DatabaseEngineKind::PostgreSql if schema.eq_ignore_ascii_case("dbo") => "public",
+        DatabaseEngineKind::Sqlite | DatabaseEngineKind::D1
+            if schema.eq_ignore_ascii_case("dbo") || schema.eq_ignore_ascii_case("default") =>
+        {
+            "main"
+        }
+        _ => schema,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ontology_layers_ui_covers_all_layers_and_valid_categories() {
+        assert_eq!(ONTOLOGY_LAYERS_UI.len(), OntologyLayer::ALL.len());
+        let mut total_cats = 0usize;
+        for (idx, layer_meta) in ONTOLOGY_LAYERS_UI.iter().enumerate() {
+            assert_eq!(layer_meta.layer, OntologyLayer::ALL[idx]);
+            assert_eq!(layer_meta.id, (idx + 1) as i32);
+            assert!(!layer_meta.name.is_empty());
+            assert!(layer_meta.title.starts_with("Layer "));
+            assert!(!layer_meta.description.is_empty());
+            assert!(!layer_meta.icon.is_empty());
+            assert!(!layer_meta.categories.is_empty());
+            for &cat in layer_meta.categories {
+                let ui = explorer_category_meta(cat).expect("category must have ui_meta");
+                assert_eq!(ui.kind, cat);
+                assert_eq!(ui.layer, layer_meta.layer);
+                assert!(!ui.label.is_empty());
+                assert!(!ui.icon.is_empty());
+                total_cats += 1;
+            }
+        }
+        assert_eq!(total_cats, 37);
+    }
+
+    #[test]
+    fn default_schema_and_relational_engine_helpers_match_canonical_engines() {
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::PostgreSql), "public");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::SqlServer), "dbo");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::Sqlite), "main");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::D1), "main");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::Redis), "cache");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::MongoDb), "default");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::BigQuery), "default");
+        assert_eq!(default_schema_for_engine(DatabaseEngineKind::MySql), "public");
+
+        assert_eq!(
+            default_schema_for_engine_or_category(None, Some(DatabaseCategoryKind::Cache)),
+            "cache"
+        );
+        assert_eq!(default_schema_for_engine_or_category(None, None), "public");
+
+        assert!(is_relational_engine(DatabaseEngineKind::PostgreSql));
+        assert!(is_relational_engine(DatabaseEngineKind::ClickHouse));
+        assert!(!is_relational_engine(DatabaseEngineKind::Redis));
+        assert!(!is_relational_engine(DatabaseEngineKind::MongoDb));
+        assert!(is_strictly_relational_engine(DatabaseEngineKind::PostgreSql));
+        assert!(!is_strictly_relational_engine(DatabaseEngineKind::ClickHouse));
+
+        assert_eq!(
+            normalize_default_schema_alias("dbo", DatabaseEngineKind::PostgreSql),
+            "public"
+        );
+        assert_eq!(
+            normalize_default_schema_alias("default", DatabaseEngineKind::Sqlite),
+            "main"
+        );
+        assert_eq!(
+            normalize_default_schema_alias("analytics", DatabaseEngineKind::PostgreSql),
+            "analytics"
+        );
     }
 }

@@ -22,6 +22,16 @@ impl FileParser for OcamlParser {
         &["ml", "mli"]
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_callable_language(&self) -> bool {
+        true
+    }
+
     fn is_test_file(&self, rel_path: &str) -> bool {
         let lower = rel_path.to_ascii_lowercase();
         let fname = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);

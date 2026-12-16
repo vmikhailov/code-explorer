@@ -11,7 +11,8 @@ use ce_uast::{NodeId, UastArena};
 
 use crate::{
     ExtensionRegistry, LanguageSemanticProfile, LanguageSemantics, PlatformSemantics,
-    SemanticFileContext, SemanticsRegistry, UastExtractOutput, classify_call_literal_role_generic,
+    SemanticFileContext, SemanticsRegistry, UastExtractOutput,
+    ast_common::classify_call_literal_role_with_profile,
 };
 
 pub use libraries::python_extension_registry;
@@ -51,13 +52,17 @@ impl LanguageSemantics for PythonLanguageSemantics {
         Some(libraries::python_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn classify_call_literal_role(
         &self,
         callee: &str,
         value: &str,
         is_numeric: bool,
     ) -> CallLiteralRole {
-        classify_call_literal_role_generic(callee, value, is_numeric)
+        classify_call_literal_role_with_profile(callee, value, is_numeric, self.semantic_profile())
     }
 
     fn apply_uast_semantics<'a>(
@@ -93,13 +98,17 @@ impl LanguageSemantics for JupyterLanguageSemantics {
         Some(libraries::python_extension_registry())
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn classify_call_literal_role(
         &self,
         callee: &str,
         value: &str,
         is_numeric: bool,
     ) -> CallLiteralRole {
-        classify_call_literal_role_generic(callee, value, is_numeric)
+        classify_call_literal_role_with_profile(callee, value, is_numeric, self.semantic_profile())
     }
 
     fn apply_uast_semantics<'a>(

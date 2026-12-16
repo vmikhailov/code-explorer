@@ -116,7 +116,7 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     }
 
     let mut has_web = false;
-    let mut has_test_dep = false;
+    let mut has_runtime_testbox = false;
     for (field, scope) in [
         ("dependencies", DependencyScope::Runtime),
         ("devDependencies", DependencyScope::Dev),
@@ -127,8 +127,8 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
                 if matches!(low.as_str(), "coldbox" | "fw1" | "taffy" | "preside" | "cborm") {
                     has_web = true;
                 }
-                if low == "testbox" {
-                    has_test_dep = true;
+                if scope == DependencyScope::Runtime && low == "testbox" {
+                    has_runtime_testbox = true;
                 }
                 let p_slice = arena.intern_str(pkg);
                 let v_slice = ver_val
@@ -153,7 +153,10 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let role_hint = if has_web || box_type == "web" || box_type == "mvc" {
+    let is_test = box_type == "testing" || (has_runtime_testbox && !has_web && box_type.is_empty());
+    let role_hint = if is_test {
+        ProjectRoleHint::TestSuite
+    } else if has_web || box_type == "web" || box_type == "mvc" {
         ProjectRoleHint::Service
     } else if box_type == "commandbox-modules" || box_type == "cli" {
         ProjectRoleHint::Cli
@@ -162,7 +165,6 @@ fn parse_box_json(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     } else {
         ProjectRoleHint::Application
     };
-    let is_test = has_test_dep && !has_web && matches!(role_hint, ProjectRoleHint::TestSuite);
 
     let name_slice = arena.intern_str(name_str);
     let pkg_slice = arena.intern_str(pkg_str);
@@ -243,10 +245,7 @@ fn parse_application_cfc(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
         }
     }
 
-    let is_test = ctx
-        .file_path
-        .split(['/', '\\'])
-        .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
+    let is_test = cfc_extends_testbox(source);
     let role_hint = if is_test {
         ProjectRoleHint::TestSuite
     } else {
@@ -321,15 +320,8 @@ fn parse_application_cfm(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
         }
     }
 
-    let is_test = ctx
-        .file_path
-        .split(['/', '\\'])
-        .any(|seg| seg.eq_ignore_ascii_case("test") || seg.eq_ignore_ascii_case("tests"));
-    let role_hint = if is_test {
-        ProjectRoleHint::TestSuite
-    } else {
-        ProjectRoleHint::Application
-    };
+    let is_test = false;
+    let role_hint = ProjectRoleHint::Application;
     let name_slice = arena.intern_str(app_name.as_deref().unwrap_or("coldfusion-app"));
     let eco = arena.intern_str("coldfusion");
     let ptype = arena.intern_str("coldfusion");
@@ -356,6 +348,25 @@ fn parse_application_cfm(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Node
     arena.set_parents(children, doc);
     arena.root = Some(doc);
     Ok((arena, doc))
+}
+
+fn cfc_extends_testbox(source: &str) -> bool {
+    let low = source.to_ascii_lowercase();
+    for line in low.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("<!---") {
+            continue;
+        }
+        if (trimmed.contains("component") || trimmed.contains("<cfcomponent"))
+            && trimmed.contains("extends")
+            && (trimmed.contains("testbox.")
+                || trimmed.contains("basespec")
+                || trimmed.contains("basetestcase"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn find_cfapplication_tag(source: &str) -> Option<(usize, usize)> {
@@ -456,4 +467,54 @@ fn extract_tag_attr<'a>(raw: &'a str, attr: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_role(path: &str, src: &str) -> (ProjectRoleHint, bool) {
+        let (arena, _) = BoxJsonParser
+            .parse_manifest_to_uast(&ParseContext::new(path, src))
+            .expect("box manifest");
+        arena
+            .nodes
+            .iter()
+            .find_map(|n| match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    role_hint, is_test, ..
+                } => Some((*role_hint, *is_test)),
+                _ => None,
+            })
+            .expect("ProjectDeclaration")
+    }
+
+    #[test]
+    fn coldfusion_is_test_uses_descriptors_and_cfc_inheritance() {
+        assert_eq!(
+            box_role("tests/Application.cfc", "component { this.name = 'App'; }"),
+            (ProjectRoleHint::Application, false)
+        );
+        assert_eq!(
+            box_role(
+                "specs/Application.cfc",
+                "component extends=\"testbox.system.BaseSpec\" { this.name = 'Suite'; }"
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            box_role(
+                "box.json",
+                r#"{"name":"suite","type":"testing","dependencies":{"testbox":"^5.0.0"}}"#
+            ),
+            (ProjectRoleHint::TestSuite, true)
+        );
+        assert_eq!(
+            box_role(
+                "box.json",
+                r#"{"name":"api","type":"web","devDependencies":{"testbox":"^5.0.0"}}"#
+            ),
+            (ProjectRoleHint::Service, false)
+        );
+    }
 }

@@ -5,9 +5,10 @@ platform: rust
 scope: Method
 severity: error
 description: >
-  Indexing passes, topology projection, and project-manifest parsers must not infer `is_test`,
-  project role, or template/docs/layer status by matching substrings (`contains`, `starts_with`,
-  `ends_with`) against project names or file paths.
+  Indexing passes, shared `ce-semantics/src/`, `ce-http-server`, `ce-storage`, `ce-analysis`,
+  `ce-intent`, and project-manifest parsers must not infer `is_test`, project role, or
+  template/docs/layer status by matching substrings (`contains`, `starts_with`, `ends_with`,
+  `eq_ignore_ascii_case`) against project names or file paths.
 remediation: >
   Read explicit descriptor signals (e.g., workspace `members`, manifest `exports`/`scripts`,
   `<IsTestProject>`, test framework dependencies) or graph edges instead of substring matching
@@ -18,16 +19,75 @@ ratchet:
 query: |
   MATCH (fn:Function)-[:PASSES_LITERAL]->(lit:CallLiteral)
   WHERE (fn.file_path STARTS WITH 'cli/crates/indexing/ce-indexing/src/'
-      OR fn.file_path = 'cli/crates/apps/ce-http-server/src/topology.rs'
-      OR (fn.file_path STARTS WITH 'cli/crates/parsers/' AND fn.file_path CONTAINS '/src/projects/'))
+      OR (fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/'
+        AND NOT fn.file_path IN [
+          'cli/crates/indexing/ce-semantics/src/abap.rs',
+          'cli/crates/indexing/ce-semantics/src/apple.rs',
+          'cli/crates/indexing/ce-semantics/src/beam.rs',
+          'cli/crates/indexing/ce-semantics/src/cobol.rs',
+          'cli/crates/indexing/ce-semantics/src/coldfusion.rs',
+          'cli/crates/indexing/ce-semantics/src/cpp.rs',
+          'cli/crates/indexing/ce-semantics/src/dart.rs',
+          'cli/crates/indexing/ce-semantics/src/dotnet.rs',
+          'cli/crates/indexing/ce-semantics/src/go.rs',
+          'cli/crates/indexing/ce-semantics/src/haskell.rs',
+          'cli/crates/indexing/ce-semantics/src/infra.rs',
+          'cli/crates/indexing/ce-semantics/src/js.rs',
+          'cli/crates/indexing/ce-semantics/src/jvm.rs',
+          'cli/crates/indexing/ce-semantics/src/lua.rs',
+          'cli/crates/indexing/ce-semantics/src/ocaml.rs',
+          'cli/crates/indexing/ce-semantics/src/perl.rs',
+          'cli/crates/indexing/ce-semantics/src/php.rs',
+          'cli/crates/indexing/ce-semantics/src/polyglot.rs',
+          'cli/crates/indexing/ce-semantics/src/python.rs',
+          'cli/crates/indexing/ce-semantics/src/ruby.rs',
+          'cli/crates/indexing/ce-semantics/src/rust.rs',
+          'cli/crates/indexing/ce-semantics/src/zig.rs'
+        ]
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/abap/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/apple/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/beam/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/cobol/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/coldfusion/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/cpp/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/dart/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/dotnet/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/go/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/haskell/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/infra/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/js/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/jvm/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/lua/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/ocaml/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/perl/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/php/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/polyglot/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/python/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/ruby/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/rust/'
+        AND NOT fn.file_path STARTS WITH 'cli/crates/indexing/ce-semantics/src/zig/')
+      OR fn.file_path STARTS WITH 'cli/crates/apps/ce-http-server/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/core/ce-storage/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-analysis/src/'
+      OR fn.file_path STARTS WITH 'cli/crates/analysis/ce-intent/src/'
+      OR (fn.file_path STARTS WITH 'cli/crates/parsers/'
+          AND fn.file_path CONTAINS '/src/'
+          AND (fn.file_path CONTAINS '/projects/'
+               OR fn.file_path STARTS WITH 'cli/crates/parsers/infra/src/')))
+    AND NOT fn.file_path = 'cli/crates/parsers/infra/src/bazel.rs'
     AND NOT fn.file_path ENDS WITH 'tests.rs'
     AND NOT coalesce(fn.is_test, false)
     AND (lit.callee CONTAINS '.contains'
       OR lit.callee CONTAINS '.starts_with'
-      OR lit.callee CONTAINS '.ends_with')
+      OR lit.callee CONTAINS '.ends_with'
+      OR lit.callee CONTAINS '.eq_ignore_ascii_case')
     AND NOT lit.callee CONTAINS '.contains_key'
     AND toLower(lit.value) IN [
       'test', 'tests', 'spec', 'specs', 'fixture', 'fixtures',
+      '-test', '-tests', '.test', '.tests', '_test', '_tests', '_spec',
+      '-e2e', '/e2e/', 'e2e', 'tests/', 'test/', '/tests/', '/test/',
+      '/__tests__/', '/spec/', '/specs/', '.test.ts', '.spec.ts',
+      '.tests.cs', '.unittests', '.integrationtests',
       'template', 'templates', '-template', '/templates/',
       'docs', 'example', 'examples', 'sample', 'samples',
       'demo', 'demos', 'benchmark', 'benchmarks',

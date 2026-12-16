@@ -9,22 +9,24 @@ use ce_ontology::{
 };
 use ce_parser_sdk::ParserId;
 use ce_semantics::canonical::{
-    DsnCanonicalParser, DsnDialect, RouteCanonicalParser, RouteDialect, RpcCanonicalParser,
-    RpcDialect, TableCanonicalParser, TableDialect, TopicCanonicalParser, TopicDialect,
+    DsnCanonicalParser, DsnDialect, RouteCanonicalParser, RouteDialect, RouteParamType,
+    RpcCanonicalParser, RpcDialect, TableCanonicalParser, TableDialect, TopicCanonicalParser,
+    TopicDialect, is_unresolved_template_topic,
 };
 use ce_semantics::typed_bridge::{
     EntryPointRole, classify_artifact_role, classify_config_kv_entry, classify_entrypoint_role,
     classify_field_sensitivity, classify_param_nature_generic, convert_extracted_node,
-    convert_parsed_file_delta, detect_db_engine_from_conn_str, infer_cloud_provider_for_database,
-    infer_cloud_provider_for_external, infer_db_engine_from_package, is_executable_entrypoint_kind,
-    is_frontend_app_package, is_generic_orm_database_name, is_infra_service_ecosystem,
-    is_job_annotation, is_job_base_type, is_live_uast_hook_parser, is_non_primitive_type,
-    is_placeholder_project_name, is_test_project_hint, is_web_service_package, is_worker_package,
+    convert_parsed_file_delta, default_vocab, detect_db_engine_from_conn_str,
+    infer_cloud_provider_for_database, infer_cloud_provider_for_external,
+    infer_db_engine_from_package, is_executable_entrypoint_kind, is_frontend_app_package,
+    is_generic_orm_database_name, is_infra_service_ecosystem, is_job_annotation, is_job_base_type,
+    is_non_primitive_type, is_placeholder_project_name, is_web_service_package, is_worker_package,
     is_worker_project_type, should_index_discovered_file,
 };
 use ce_semantics::{
-    ExtractedEdge, ExtractedNode, ManifestInput, ParsedFile, find_deepest_owner, ids,
-    normalize_http_route, resolve_projects_from_uast,
+    DefaultLanguageSemantics, ExtractedEdge, ExtractedNode, KnownUnparsedExtensions,
+    LanguageSemantics, ManifestInput, ParsedFile, emit_external_service_call, find_deepest_owner,
+    ids, normalize_http_route, resolve_projects_from_uast,
 };
 use ce_uast::{
     DependencyScope, NodePayload, NodeRange, ProjectRoleHint, PropertySheetKind, SourceSlice,
@@ -405,12 +407,20 @@ fn typed_bridge_auxiliary_classifiers_cover_sensitivity_packages_and_roles() {
     assert!(is_placeholder_project_name("python-project"));
     assert!(is_placeholder_project_name("rust-crate"));
     assert!(!is_placeholder_project_name("billing-api"));
-    assert!(is_test_project_hint("Orders.Tests", "tests/Orders.Tests"));
     assert!(is_infra_service_ecosystem("terraform"));
     assert!(is_job_annotation("Scheduled"));
     assert!(is_job_base_type("BackgroundService"));
-    assert!(is_live_uast_hook_parser(ParserId("csharp")));
-    assert!(is_live_uast_hook_parser(ParserId("terraform")));
+    assert!(ce_semantics::dotnet::CSharpSemantics.requires_live_uast());
+    assert!(ce_semantics::python::PythonLanguageSemantics.requires_live_uast());
+    assert!(ce_semantics::js::TypeScriptSemantics.requires_live_uast());
+    assert!(ce_semantics::rust::RustLangSemantics.requires_live_uast());
+    assert!(ce_semantics::go::GoLangSemantics.requires_live_uast());
+    assert!(ce_semantics::ruby::RubyLangSemantics.requires_live_uast());
+    assert!(ce_semantics::infra::TerraformSemantics.requires_live_uast());
+    assert!(!ce_semantics::dotnet::T4Semantics.requires_live_uast());
+    assert!(!ce_semantics::infra::GherkinSemantics.requires_live_uast());
+    assert!(!ce_semantics::polyglot::FortranLangSemantics.requires_live_uast());
+    assert!(!DefaultLanguageSemantics(ParserId("csharp")).requires_live_uast());
 }
 
 // ===========================================================================
@@ -609,4 +619,142 @@ fn project_resolver_inherits_nearest_ancestor_property_sheet_and_finds_deepest_o
     let owner_prod_idx = find_deepest_owner(&resolved.projects, "src/Orders/Services/OrderService.cs")
         .expect("prod owner");
     assert_eq!(resolved.projects[owner_prod_idx].name, "Orders");
+}
+
+#[test]
+fn m2c_lexicon_known_extensions_cloud_and_structural_validation() {
+    for ext in ["tiff", "mov", "avi", "mkv", "flac", "war"] {
+        assert!(
+            KnownUnparsedExtensions::is_asset(ext),
+            "expected .{ext} to be classified as asset"
+        );
+    }
+    for lf in ["package-lock.json", "Cargo.lock", "pnpm-lock.yaml", "uv.lock", "pdm.lock"] {
+        assert!(KnownUnparsedExtensions::is_lockfile(lf));
+    }
+
+    for ce1_tok in [
+        "GlobalBindingsLookup",
+        "OverloadedFileScopedSymbols",
+        "ProjectsInDepGraph",
+        "GlobalProjectDependencies",
+        "FileScopedSymbols",
+        "KnownFiles",
+        "AllRelationships",
+        "AllTrees",
+    ] {
+        assert!(
+            !default_vocab::UNPARTITIONED_GLOBAL_TOKENS.contains(&ce1_tok),
+            "CE1 token '{ce1_tok}' must be purged from UNPARTITIONED_GLOBAL_TOKENS"
+        );
+    }
+    assert!(default_vocab::UNPARTITIONED_GLOBAL_TOKENS.contains(&"WorkspaceFiles"));
+
+    assert_eq!(infer_cloud_provider_for_external("https://workers.dev/api"), Some("Cloudflare"));
+    assert_eq!(infer_cloud_provider_for_external("sk_live_abc123"), Some("Stripe"));
+    assert_eq!(infer_cloud_provider_for_external("https://my.supabase.co"), Some("Supabase"));
+
+    assert_eq!(RouteParamType::parse("int64"), RouteParamType::Int);
+    assert_eq!(RouteParamType::parse("Guid"), RouteParamType::Uuid);
+    assert_eq!(RouteParamType::parse("boolean"), RouteParamType::Bool);
+    assert_eq!(RouteParamType::parse("datetime"), RouteParamType::Date);
+    assert_eq!(RouteParamType::parse("slug"), RouteParamType::String);
+    assert_eq!(RouteParamType::parse("catchall"), RouteParamType::WildcardPath);
+    assert_eq!(RouteParamType::parse("unknown_type"), RouteParamType::Any);
+
+    assert!(is_unresolved_template_topic("{topic}"));
+    assert!(is_unresolved_template_topic("orders.${env}"));
+    assert!(is_unresolved_template_topic("<topic>"));
+    assert!(is_unresolved_template_topic("events.%s"));
+    assert!(is_unresolved_template_topic("this.topicName"));
+    assert!(!is_unresolved_template_topic("orders.created"));
+
+    let mut pf = ParsedFile::default();
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "Content-Type", "GET", "", 1).is_none());
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "string", "GET", "", 1).is_none());
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "", "GET", "http://0.0.0.0:8080/x", 1).is_none());
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "localhost:*", "GET", "", 1).is_none());
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "", "GET", "https://localhost:5001/hub", 1).is_some());
+    assert!(emit_external_service_call(&mut pf, "a.ts", "fn:1", "AUTH_SVC", "GET", "cf-binding://AUTH_SVC", 1).is_some());
+
+    assert!(ce_semantics::lexicon::is_bool_or_null_literal_token("NaN"));
+    assert!(!ce_semantics::lexicon::is_bool_or_null_literal_token("active"));
+    assert!(ce_semantics::typed_bridge::is_anonymous_policy_token("AllowAnonymous"));
+    assert!(ce_semantics::typed_bridge::is_type_route_prefix_attr("RoutePrefix"));
+    assert!(ce_semantics::typed_bridge::is_probe_endpoint_path("/healthz"));
+    assert!(ce_semantics::typed_bridge::is_container_or_support_top_dir("Crates"));
+    assert!(ce_semantics::typed_bridge::is_rust_stdlib_crate_root("proc_macro"));
+    assert!(!ce_semantics::typed_bridge::is_rust_stdlib_crate_root("crate"));
+    assert!(ce_semantics::typed_bridge::is_rust_intra_crate_root("crate"));
+    assert!(ce_semantics::typed_bridge::is_self_or_base_receiver("@this"));
+    assert!(ce_semantics::typed_bridge::is_self_or_base_receiver("Self"));
+
+    // Dispatch vs dispatch case sensitivity + declarative Refit SDK + external noise + SQL/Domain Shard 2 helpers
+    assert_eq!(
+        ce_semantics::ast_common::classify_call_literal_role_full("Dispatch", "order-sync", false, false),
+        "Business"
+    );
+    assert_eq!(
+        ce_semantics::ast_common::classify_call_literal_role_full("dispatch", "order-sync", false, false),
+        "Event"
+    );
+    assert!(
+        emit_external_service_call(
+            &mut pf,
+            "GatewayClient.cs",
+            "fn:1",
+            "refit:/v1/payments/{id}",
+            "GET",
+            "/v1/payments/{id}",
+            10,
+        )
+        .is_some()
+    );
+    assert!(ce_semantics::ast_common::is_valid_external_service_host("/bff_service"));
+    assert!(!ce_semantics::ast_common::is_valid_external_service_host("metadataUrl"));
+    assert!(!ce_semantics::ast_common::is_valid_external_service_host("your-org.jfrog.io"));
+    assert!(ce_semantics::lexicon::is_external_service_noise("gravitee-apim-public-base-url"));
+    assert!(ce_semantics::lexicon::is_external_service_noise("tokenIssuerPrefix"));
+    assert!(ce_semantics::lexicon::is_external_service_noise("self._mcp_url"));
+    assert!(ce_semantics::lexicon::is_external_service_noise("0.0.1"));
+    assert!(ce_semantics::lexicon::is_external_service_noise("v1.2.3"));
+    assert!(!ce_semantics::lexicon::is_external_service_noise("127.0.0.1"));
+    assert!(!ce_semantics::lexicon::is_external_service_noise("api.stripe.com"));
+
+    assert_eq!(ce_semantics::ir::parse_parameter_nature("SqlQuery"), Some(ParameterNature::SqlQuery));
+    assert_eq!(ce_semantics::ir::parse_parameter_nature("TopicOrQueue"), Some(ParameterNature::TopicOrQueue));
+    assert_eq!(ce_semantics::ir::parse_parameter_nature("Unknown"), None);
+
+    assert!(ce_semantics::sql::is_system_catalog_schema("pg_catalog"));
+    assert!(ce_semantics::sql::is_migration_history_table_name("DATABASECHANGELOG_LOCK"));
+    assert!(ce_semantics::sql::is_unqualified_catalog_view_name("key_column_usage"));
+    assert!(ce_semantics::sql::is_db_config_noise_suffix("PostgreSQL.driver-class-name"));
+    assert!(ce_semantics::sql::is_db_config_noise_suffix("templateconnectionurl"));
+
+    assert!(ce_semantics::lexicon::is_orm_write_verb("upsertAsync"));
+    assert!(ce_semantics::lexicon::is_orm_read_verb("findByEmail"));
+    assert!(ce_semantics::lexicon::is_trivial_numeric_literal("-1"));
+    assert!(ce_semantics::lexicon::is_parallel_batch_call("Task", "WhenAll"));
+    assert!(ce_semantics::lexicon::is_parallel_batch_callee("asyncio.gather"));
+    assert!(ce_semantics::lexicon::is_loopback_host("127.0.0.1"));
+    assert!(ce_semantics::lexicon::is_disallowed_loopback_host("[::1]"));
+    assert!(ce_semantics::lexicon::is_generic_probe_route("/realms/acme"));
+    assert!(ce_semantics::lexicon::is_generic_host_token("unknown-service"));
+    assert!(ce_semantics::lexicon::is_common_tld_or_env("environment"));
+    assert!(ce_semantics::lexicon::is_config_host_prefix("config"));
+    assert!(ce_semantics::lexicon::is_internal_host_suffix("internal"));
+    assert!(ce_semantics::lexicon::is_file_log_sink_call("WriteTo", "File"));
+    assert!(ce_semantics::lexicon::is_cqrs_role_token("notification"));
+    assert_eq!(
+        ce_semantics::lexicon::classify_cqrs_role_tokens(["get", "orders", "query"]),
+        Some(CqrsMessageRole::Query)
+    );
+    assert!(ce_semantics::lexicon::is_podman_compose_manifest("deploy/podman-compose.yml"));
+    assert_eq!(
+        ce_semantics::lexicon::classify_broker_config_kv("spring.kafka.default-topic"),
+        Some(ce_semantics::lexicon::BrokerConfigKvKind::DefaultTopic {
+            broker: Some(BrokerKind::Kafka)
+        })
+    );
+    assert!(ce_semantics::lexicon::is_build_tool_script("src/gulpfile.js"));
 }

@@ -49,42 +49,49 @@ pub fn starts_with_ascii_ignore_case(haystack: &str, prefix_lower: &str) -> bool
         .all(|(&a, &b)| a.to_ascii_lowercase() == b)
 }
 
-const LAYER_TESTS: &[&str] = &["test", "mock", "spec"];
-const LAYER_UI: &[&str] = &["ui", "web", "api", "client", "frontend", "cli"];
-const LAYER_CORE: &[&str] = &["core", "domain", "common", "shared", "model", "entity"];
-const LAYER_SERVICES: &[&str] = &["service", "server", "backend", "worker", "job", "consumer"];
-const LAYER_INFRA: &[&str] = &[
-    "infra",
-    "data",
-    "db",
-    "database",
-    "persistence",
-    "sql",
-    "repository",
-];
-
-fn matches_any_layer_kw(name: &str, path: &str, kws: &[&str]) -> bool {
-    kws.iter()
-        .any(|&kw| contains_ascii_ignore_case(name, kw) || contains_ascii_ignore_case(path, kw))
-}
-
-/// Classify a project into a high-level architectural layer using zero heap allocations.
-pub fn classify_project_layer(name: &str, path: &str) -> &'static str {
-    use ce_ontology::ProjectLayer;
-    let layer = if matches_any_layer_kw(name, path, LAYER_TESTS) {
-        ProjectLayer::Tests
-    } else if matches_any_layer_kw(name, path, LAYER_UI) {
-        ProjectLayer::UiPresentation
-    } else if matches_any_layer_kw(name, path, LAYER_CORE) {
-        ProjectLayer::CoreDomain
-    } else if matches_any_layer_kw(name, path, LAYER_SERVICES) {
-        ProjectLayer::ServicesBackend
-    } else if matches_any_layer_kw(name, path, LAYER_INFRA) {
-        ProjectLayer::InfrastructureData
-    } else {
-        ProjectLayer::Other
-    };
-    layer.label()
+/// Classify a project into a high-level architectural layer from its persisted graph properties
+/// (`is_test`, `layer`, `role`, `primary_role`, `project_type`).
+pub fn classify_project_layer(
+    is_test: bool,
+    layer: &str,
+    role: &str,
+    primary_role: &str,
+    project_type: &str,
+) -> &'static str {
+    use ce_ontology::{NodeKind, ProjectLayer};
+    if is_test {
+        return ProjectLayer::Tests.label();
+    }
+    let trimmed_layer = layer.trim();
+    if !trimmed_layer.is_empty() {
+        return ProjectLayer::from_label(trimmed_layer).label();
+    }
+    for candidate in [primary_role, role, project_type] {
+        let c = candidate.trim();
+        if c.is_empty() {
+            continue;
+        }
+        let parsed_layer = ProjectLayer::from_label(c);
+        if parsed_layer != ProjectLayer::Other {
+            return parsed_layer.label();
+        }
+        if let Some(nk) = NodeKind::from_label(c) {
+            let mapped = match nk {
+                NodeKind::Test | NodeKind::TestSuite => ProjectLayer::Tests,
+                NodeKind::App => ProjectLayer::UiPresentation,
+                NodeKind::Library | NodeKind::SharedLibrary => ProjectLayer::CoreDomain,
+                NodeKind::Service | NodeKind::Worker | NodeKind::CliTool => {
+                    ProjectLayer::ServicesBackend
+                }
+                NodeKind::Database => ProjectLayer::InfrastructureData,
+                _ => ProjectLayer::Other,
+            };
+            if mapped != ProjectLayer::Other {
+                return mapped.label();
+            }
+        }
+    }
+    ProjectLayer::Other.label()
 }
 
 const DEV_TEST_PACKAGES: &[&str] = &[
@@ -110,10 +117,10 @@ const DEV_TOOL_PACKAGES: &[&str] = &[
 
 /// Determine whether a dependency edge belongs to the `build`/`dev`/`test` scope.
 pub fn is_build_dependency(dep_name: &str, dep_kind: &str, scope: &str) -> bool {
-    if scope.eq_ignore_ascii_case("dev")
-        || scope.eq_ignore_ascii_case("build")
-        || scope.eq_ignore_ascii_case("test")
-        || starts_with_ascii_ignore_case(dep_name, "@types/")
+    if matches!(
+        scope.trim().to_ascii_lowercase().as_str(),
+        "dev" | "build" | "test"
+    ) || starts_with_ascii_ignore_case(dep_name, "@types/")
     {
         return true;
     }
@@ -168,23 +175,6 @@ pub fn build_cypher_in_list<'a>(ids: impl IntoIterator<Item = &'a str>) -> Strin
         out.push('\'');
     }
     out
-}
-
-const GENERIC_TEST_SEGMENTS: &[&str] = &["/tests/", "/test/", "/__tests__/", "/spec/"];
-
-/// Check whether a file path or project name belongs to a test suite.
-/// Language-specific filename heuristics live on `LanguageParser::is_test_file` and persist `is_test`.
-pub fn is_test_location(file_path: &str, project_name: &str) -> bool {
-    if contains_ascii_ignore_case(project_name, ".test")
-        || contains_ascii_ignore_case(project_name, "tests")
-    {
-        return true;
-    }
-    let norm = normalize_slashes(file_path);
-    let lower = norm.to_ascii_lowercase();
-    GENERIC_TEST_SEGMENTS.iter().any(|seg| lower.contains(seg))
-        || lower.starts_with("tests/")
-        || lower.starts_with("test/")
 }
 
 const SETUP_LIFECYCLE_HOOKS: &[&str] = &[

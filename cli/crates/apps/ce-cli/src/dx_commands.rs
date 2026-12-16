@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-use ce_indexing::{IndexOptions, IndexerV2, is_default_ignored_dir};
+use ce_indexing::{IndexOptions, IndexerV2, is_default_ignored_dir, scan_unindexed_extensions};
 use ce_parser_sdk::{ParseContext as SdkParseContext, ParserRegistry};
 use ce_server::resolve_workspace;
 use ce_storage::GraphStore;
@@ -35,9 +35,15 @@ pub fn cmd_doctor(
     let (total_nodes, total_edges) = store.get_graph_counts().map_err(|e| e.to_string())?;
     let empty_params = BTreeMap::new();
 
+    let total_issues_count = store
+        .execute_cypher("MATCH (i:ScanIssue) RETURN count(i)", &empty_params)
+        .ok()
+        .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_u64))
+        .unwrap_or(0) as usize;
+
     let issues_res = store
         .execute_cypher(
-            "MATCH (i:ScanIssue) RETURN coalesce(i.path, ''), coalesce(i.severity, 'warning'), coalesce(i.language, ''), coalesce(i.message, ''), coalesce(i.start_line, 0) LIMIT 100",
+            "MATCH (i:ScanIssue) OPTIONAL MATCH (f:File)-[:CONTAINS]->(i) RETURN coalesce(i.path, i.file_path, ''), coalesce(i.severity, 'warning'), coalesce(f.language, ''), coalesce(i.message, ''), coalesce(i.line, 0) ORDER BY coalesce(i.path, i.file_path, ''), coalesce(i.line, 0) LIMIT 100",
             &empty_params,
         )
         .map(|r| r.rows)
@@ -70,7 +76,10 @@ pub fn cmd_doctor(
         report.insert("total_edges".into(), json!(total_edges));
     }
     if !gaps_only {
-        report.insert("scan_issues_count".into(), json!(scan_issues.len()));
+        report.insert(
+            "scan_issues_count".into(),
+            json!(total_issues_count.max(scan_issues.len())),
+        );
         report.insert("scan_issues".into(), json!(scan_issues));
     }
     if !issues_only {
@@ -80,46 +89,6 @@ pub fn cmd_doctor(
     let yaml = serde_yaml::to_string(&Value::Object(report)).map_err(|e| e.to_string())?;
     print!("{yaml}");
     Ok(ExitCode::SUCCESS)
-}
-
-fn scan_unindexed_extensions(root: &Path, reg: &ParserRegistry) -> BTreeMap<String, usize> {
-    const IGNORED_NON_CODE: &[&str] = &[
-        "md", "txt", "json", "yaml", "yml", "toml", "lock", "png", "jpg", "jpeg", "svg", "ico",
-        "woff", "woff2", "css", "scss", "html", "gitignore", "gitattributes", "sln", "slnx",
-        "csproj", "props", "targets", "db", "log", "csv", "pdf", "ps1", "cmd", "bat", "sh",
-    ];
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    let mut visited = 0usize;
-
-    while let Some(dir) = stack.pop() {
-        if visited > 20_000 {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            visited += 1;
-            let p = entry.path();
-            if p.is_dir() {
-                let dname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if !dname.starts_with('.') && !is_default_ignored_dir(dname) {
-                    stack.push(p);
-                }
-            } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                let lower = ext.to_ascii_lowercase();
-                if IGNORED_NON_CODE.contains(&lower.as_str()) {
-                    continue;
-                }
-                let rel = p.to_string_lossy();
-                if reg.get_for_path(&rel).is_none() {
-                    *counts.entry(format!(".{lower}")).or_insert(0) += 1;
-                }
-            }
-        }
-    }
-    counts
 }
 
 /// `ce detector [list|validate|schema]`: manages custom Layer 4 YAML detectors.

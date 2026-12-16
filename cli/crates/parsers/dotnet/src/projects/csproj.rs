@@ -23,6 +23,7 @@ pub const DOTNET_PREFERRED_PARSERS: &[ParserId] = &[
     files::razor::ID,
     files::xaml::ID,
     files::bicep::ID,
+    files::t4::ID,
     ce_parser_common::json::ID,
     ce_parser_common::xml::ID,
     ce_parser_common::sql::ID,
@@ -47,6 +48,10 @@ impl ProjectParser for CsprojParser {
             "*.csproj",
             "*.fsproj",
             "*.vbproj",
+            "*.dcproj",
+            "*.shproj",
+            "*.projitems",
+            "*.njsproj",
             "Directory.Build.props",
             "Directory.Packages.props",
             "packages.config",
@@ -54,9 +59,11 @@ impl ProjectParser for CsprojParser {
     }
 
     fn is_aggregator_manifest(&self, file_name: &str) -> bool {
-        file_name.eq_ignore_ascii_case("Directory.Build.props")
-            || file_name.eq_ignore_ascii_case("Directory.Packages.props")
-            || file_name.eq_ignore_ascii_case("packages.config")
+        let low = file_name.to_ascii_lowercase();
+        low == "directory.build.props"
+            || low == "directory.packages.props"
+            || low == "packages.config"
+            || low.ends_with(".projitems")
     }
 
     fn is_config_file(&self, file_name: &str) -> bool {
@@ -79,9 +86,11 @@ impl ProjectParser for CsprojParser {
     fn parse_manifest_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let source = ctx.source;
         let fname = ctx.file_name();
-        let is_build_props = fname.eq_ignore_ascii_case("Directory.Build.props");
-        let is_pkg_props = fname.eq_ignore_ascii_case("Directory.Packages.props")
-            || fname.eq_ignore_ascii_case("packages.config");
+        let fname_low = fname.to_ascii_lowercase();
+        let is_build_props = fname_low == "directory.build.props" || fname_low.ends_with(".projitems");
+        let is_pkg_props = fname_low == "directory.packages.props" || fname_low == "packages.config";
+        let is_dcproj = fname_low.ends_with(".dcproj");
+        let is_njsproj = fname_low.ends_with(".njsproj");
 
         let mut arena = UastArena::with_capacity((source.len() / 48).max(32));
         let mut deps = Vec::new();
@@ -221,11 +230,17 @@ impl ProjectParser for CsprojParser {
             let proj_name = assembly_name.unwrap_or(stem);
             let name_slice = arena.intern_str(proj_name);
             let pkg_slice = arena.intern_str(proj_name);
-            let ptype = match sdk_val {
-                Some(s) if s.contains("Web") => "aspnet",
-                Some(s) if s.contains("Worker") => "worker",
-                Some(s) if s.contains("Razor") => "razor",
-                _ => "dotnet",
+            let ptype = if is_dcproj {
+                "docker-compose"
+            } else if is_njsproj {
+                "nodejs"
+            } else {
+                match sdk_val {
+                    Some(s) if s.contains("Web") => "aspnet",
+                    Some(s) if s.contains("Worker") => "worker",
+                    Some(s) if s.contains("Razor") => "razor",
+                    _ => "dotnet",
+                }
             };
             let ptype_slice = arena.intern_str(ptype);
             let is_test = is_test_prop || has_test_pkg || sdk_is_test;
@@ -237,7 +252,9 @@ impl ProjectParser for CsprojParser {
                 || output_type.is_some_and(|o| o.eq_ignore_ascii_case("WinExe"))
             {
                 ProjectRoleHint::Application
-            } else if sdk_val.is_some_and(|s| s.contains("Web") || s.contains("Worker")) {
+            } else if is_dcproj
+                || sdk_val.is_some_and(|s| s.contains("Web") || s.contains("Worker"))
+            {
                 ProjectRoleHint::Service
             } else if output_type.is_some_and(|o| o.eq_ignore_ascii_case("Exe")) {
                 ProjectRoleHint::Cli

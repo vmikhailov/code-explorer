@@ -167,47 +167,8 @@ pub fn discover_workspace_with_progress(
 
     // Map non-default ecosystem ignore_dirs -> manifest filename patterns that own them so we prune
     // matching project-local directories during `WalkBuilder::filter_entry` without descending.
-    // Also record manifest patterns for ecosystems where `bin/` is a source directory (e.g. Rust
-    // `Cargo.toml`, Node `package.json`, Ruby `Gemfile`) vs build-output `bin/` (e.g. `.csproj`).
-    let mut scoped_rules: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
-    let mut bin_source_manifests: Vec<&'static str> = Vec::new();
-    let mut bin_ignore_manifests: Vec<&'static str> = Vec::new();
-    for pp in parsers.all_project_parsers() {
-        let ignores_bin = pp
-            .ignore_dirs()
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case("bin"));
-        let target_list = if ignores_bin {
-            &mut bin_ignore_manifests
-        } else {
-            &mut bin_source_manifests
-        };
-        for &pat in pp.manifest_patterns() {
-            if !target_list.contains(&pat) {
-                target_list.push(pat);
-            }
-        }
-        for &ig in pp.ignore_dirs() {
-            if crate::options::DEFAULT_IGNORE_DIRS
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(ig))
-            {
-                continue;
-            }
-            if let Some((_, pats)) = scoped_rules
-                .iter_mut()
-                .find(|(d, _)| d.eq_ignore_ascii_case(ig))
-            {
-                for &pat in pp.manifest_patterns() {
-                    if !pats.contains(&pat) {
-                        pats.push(pat);
-                    }
-                }
-            } else {
-                scoped_rules.push((ig, pp.manifest_patterns().to_vec()));
-            }
-        }
-    }
+    let (scoped_rules, bin_source_manifests, bin_ignore_manifests) =
+        build_ignore_dir_rules(parsers);
     let parent_entries_cache: std::sync::Arc<Mutex<FxHashMap<PathBuf, Vec<String>>>> =
         std::sync::Arc::new(Mutex::new(FxHashMap::default()));
     let mut initial_libman_dirs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -256,27 +217,15 @@ pub fn discover_workspace_with_progress(
         if crate::options::DEFAULT_IGNORE_DIRS
             .iter()
             .any(|d| d.eq_ignore_ascii_case(name))
+            && !should_keep_source_bin_dir(
+                name,
+                entry.path(),
+                &bin_source_for_filter,
+                &bin_ignore_for_filter,
+                &parent_cache_for_filter,
+            )
         {
-            let keep_source_bin = name.eq_ignore_ascii_case("bin")
-                && entry.path().parent().is_some_and(|parent| {
-                    let check_dir = |dir: &Path| {
-                        dir_contains_any_manifest(dir, &bin_source_for_filter, &parent_cache_for_filter)
-                            && !dir_contains_any_manifest(
-                                dir,
-                                &bin_ignore_for_filter,
-                                &parent_cache_for_filter,
-                            )
-                    };
-                    check_dir(parent)
-                        || (parent
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|s| s.eq_ignore_ascii_case("src"))
-                            && parent.parent().is_some_and(check_dir))
-                });
-            if !keep_source_bin {
-                return false;
-            }
+            return false;
         }
         if extra_ignores.iter().any(|d| d.eq_ignore_ascii_case(name)) {
             return false;
@@ -379,10 +328,7 @@ pub fn discover_workspace_with_progress(
             .next()
             .unwrap_or(&rel_path)
             .to_owned();
-        if options.respect_gitignore
-            && (file_name.eq_ignore_ascii_case(".gitignore")
-                || file_name.eq_ignore_ascii_case(".ceignore"))
-        {
+        if options.respect_gitignore && is_vcs_ignore_file(&file_name) {
             ignore_files.push(entry.path().to_path_buf());
         }
         let extension = file_name
@@ -630,6 +576,82 @@ pub fn sha256_normalized_hex(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[allow(clippy::type_complexity)]
+fn build_ignore_dir_rules(
+    parsers: &ParserRegistry,
+) -> (
+    Vec<(&'static str, Vec<&'static str>)>,
+    Vec<&'static str>,
+    Vec<&'static str>,
+) {
+    let mut scoped_rules: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    let mut bin_source_manifests: Vec<&'static str> = Vec::new();
+    let mut bin_ignore_manifests: Vec<&'static str> = Vec::new();
+    for pp in parsers.all_project_parsers() {
+        let ignores_bin = pp
+            .ignore_dirs()
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case("bin"));
+        let target_list = if ignores_bin {
+            &mut bin_ignore_manifests
+        } else {
+            &mut bin_source_manifests
+        };
+        for &pat in pp.manifest_patterns() {
+            if !target_list.contains(&pat) {
+                target_list.push(pat);
+            }
+        }
+        for &ig in pp.ignore_dirs() {
+            if crate::options::DEFAULT_IGNORE_DIRS
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(ig))
+            {
+                continue;
+            }
+            if let Some((_, pats)) = scoped_rules
+                .iter_mut()
+                .find(|(d, _)| d.eq_ignore_ascii_case(ig))
+            {
+                for &pat in pp.manifest_patterns() {
+                    if !pats.contains(&pat) {
+                        pats.push(pat);
+                    }
+                }
+            } else {
+                scoped_rules.push((ig, pp.manifest_patterns().to_vec()));
+            }
+        }
+    }
+    (scoped_rules, bin_source_manifests, bin_ignore_manifests)
+}
+
+fn should_keep_source_bin_dir(
+    name: &str,
+    entry_path: &Path,
+    bin_source_manifests: &[&'static str],
+    bin_ignore_manifests: &[&'static str],
+    parent_cache: &Mutex<FxHashMap<PathBuf, Vec<String>>>,
+) -> bool {
+    name.eq_ignore_ascii_case("bin")
+        && entry_path.parent().is_some_and(|parent| {
+            let check_dir = |dir: &Path| {
+                dir_contains_any_manifest(dir, bin_source_manifests, parent_cache)
+                    && !dir_contains_any_manifest(dir, bin_ignore_manifests, parent_cache)
+            };
+            check_dir(parent)
+                || (parent
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("src"))
+                    && parent.parent().is_some_and(check_dir))
+        })
+}
+
+fn is_vcs_ignore_file(file_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case(".gitignore") || file_name.eq_ignore_ascii_case(".ceignore")
 }
 
 fn feed_normalized_crlf(hasher: &mut sha2::Sha256, chunk: &[u8], pending_cr: &mut bool) {
@@ -1030,7 +1052,156 @@ fn insert_ancestor_folders(set: &mut BTreeSet<String>, rel_dir: &str) {
     }
 }
 
+use ce_semantics::KnownUnparsedExtensions;
 use ce_semantics::typed_bridge::{classify_artifact_role, should_index_discovered_file};
+
+/// Scans `root` respecting `.gitignore`, `.ceignore`, `.ce/settings.json` excludes, and
+/// `DEFAULT_IGNORE_DIRS`, returning counts of unindexed **textual** file extensions that have
+/// neither a `FileParser` nor a `ProjectParser` manifest/config handler and are not binary/media
+/// assets or documentation.
+pub fn scan_unindexed_extensions(
+    root: &Path,
+    parsers: &ParserRegistry,
+) -> std::collections::BTreeMap<String, usize> {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    if !root.is_dir() {
+        return counts;
+    }
+
+    let (settings_excludes, _, _) = read_ce_settings(root);
+    let exclude_patterns = std::sync::Arc::new(settings_excludes);
+    let exclude_for_filter = std::sync::Arc::clone(&exclude_patterns);
+    let root_for_filter = root.to_path_buf();
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(true)
+        .follow_links(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .require_git(false)
+        .ignore(true)
+        .parents(true)
+        .add_custom_ignore_filename(".ceignore");
+
+    builder.filter_entry(move |entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+        let Some(name) = entry.file_name().to_str() else {
+            return true;
+        };
+        if !is_dir {
+            return true;
+        }
+        if is_linked_git_worktree(entry.path()) {
+            return false;
+        }
+        if crate::options::DEFAULT_IGNORE_DIRS
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        if !exclude_for_filter.is_empty()
+            && let Ok(stripped) = entry.path().strip_prefix(&root_for_filter)
+        {
+            let rel = normalize_rel_path(&stripped.to_string_lossy());
+            if !rel.is_empty() && matches_exclude_pattern(&rel, &exclude_for_filter) {
+                return false;
+            }
+        }
+        true
+    });
+
+    let mut visited = 0usize;
+    for entry_res in builder.build() {
+        visited += 1;
+        if visited > 50_000 {
+            break;
+        }
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(stripped) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel = normalize_rel_path(&stripped.to_string_lossy());
+        if !exclude_patterns.is_empty() && matches_exclude_pattern(&rel, &exclude_patterns) {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        let lower = ext.to_ascii_lowercase();
+
+        // Already handled by a Layer 2 manifest parser, project config hook, or Layer 3 file parser.
+        if parsers.match_manifest_parser(&rel).is_some()
+            || parsers.is_known_config_file(fname)
+            || parsers.get_for_path(&rel).is_some()
+        {
+            continue;
+        }
+
+        // Skip known intentionally-unparsed extensions in O(1) via `KnownUnparsedExtensions`
+        // (docs, styles, assets, certificates/keys, IDE/build metadata, snapshots/logs, diagrams).
+        if KnownUnparsedExtensions::is_known(&lower) {
+            continue;
+        }
+
+        // Skip binary files (DLLs, fonts, images, archives, certificates, DICOM, SQLite, etc.).
+        if is_likely_binary_file(path) {
+            continue;
+        }
+
+        *counts.entry(format!(".{lower}")).or_insert(0) += 1;
+    }
+
+    counts
+}
+
+fn is_likely_binary_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 512];
+    let Ok(n) = file.read(&mut buf) else {
+        return false;
+    };
+    if n == 0 {
+        return false;
+    }
+    let slice = &buf[..n];
+    // UTF-16 BOM is text, not binary.
+    if slice.starts_with(&[0xFF, 0xFE]) || slice.starts_with(&[0xFE, 0xFF]) {
+        return false;
+    }
+    if slice.contains(&0) {
+        return true;
+    }
+    // Reject non-UTF8 binary blobs (e.g. Java `.class` / compressed streams without NUL bytes),
+    // tolerating a single truncated multi-byte UTF-8 sequence at the 512-byte buffer boundary.
+    if let Err(err) = std::str::from_utf8(slice)
+        && (err.error_len().is_some() || n - err.valid_up_to() > 4)
+    {
+        return true;
+    }
+    let non_text = slice
+        .iter()
+        .filter(|&&b| b < 0x09 || (b > 0x0D && b < 0x20 && b != 0x1B))
+        .count();
+    non_text * 10 > n * 3
+}
 
 fn format_mtime_secs(meta: &std::fs::Metadata) -> String {
     match meta.modified().and_then(|t| {

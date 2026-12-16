@@ -92,11 +92,13 @@ impl<'a> Lexer<'a> {
                 self.ch = Some(b as char);
                 self.pos = self.read;
                 self.read += 1;
-            } else {
-                let ch = self.input[self.read..].chars().next().unwrap();
+            } else if let Some(ch) = self.input[self.read..].chars().next() {
                 self.ch = Some(ch);
                 self.pos = self.read;
                 self.read += ch.len_utf8();
+            } else {
+                self.ch = None;
+                self.pos = self.read;
             }
         }
         self.column += 1;
@@ -501,4 +503,26 @@ fn is_ident_part(ch: char) -> bool {
     ch.is_ascii_alphanumeric()
         || ch == '_'
         || (!ch.is_ascii() && (ch.is_alphabetic() || ch.is_numeric()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexes_utf8_identifiers_and_strings_without_panicking() {
+        let mut lexer = Lexer::new("MATCH (n:Node {name: 'café 🚀'}) WHERE n.title = 'naïve' RETURN n.café");
+        let mut tokens = Vec::new();
+        loop {
+            let tok = lexer.next_token();
+            let is_eof = tok.ty == TokenType::Eof;
+            tokens.push(tok);
+            if is_eof {
+                break;
+            }
+        }
+        assert!(tokens.iter().any(|t| t.ty == TokenType::String && t.value == "café 🚀"));
+        assert!(tokens.iter().any(|t| t.ty == TokenType::String && t.value == "naïve"));
+        assert!(tokens.iter().any(|t| t.ty == TokenType::Ident && t.value == "café"));
+    }
 }

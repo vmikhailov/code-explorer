@@ -1,3 +1,4 @@
+import type cytoscape from 'cytoscape';
 import { GraphData, GraphNode } from '../../../../proto/types';
 
 export type PresentationMode = 'graph' | 'grid' | 'matrix';
@@ -193,4 +194,54 @@ export interface DomainGroupSummary {
   databases: SelectedNodeDetail[];
   topics: SelectedNodeDetail[];
   externalServices: SelectedNodeDetail[];
+}
+
+export interface GraphCyNodeData extends cytoscape.NodeDataDefinition {
+  id: string;
+  name?: string;
+  displayLabel?: string;
+  displayName?: string;
+  rawLabel?: string;
+  kind: EntityKind | string;
+  shape?: cytoscape.Css.NodeShape | string;
+  size?: number;
+  bgColor?: string;
+  borderColor?: string;
+  badgeSvg?: string;
+  echelonTier?: number;
+  isGroup?: string;
+  groupType?: string;
+  isCluster?: string;
+  parentClusterId?: string;
+  inboundCalls?: number;
+  outboundCalls?: number;
+  dbCount?: number;
+  messagingCount?: number;
+}
+
+export interface GraphCyEdgeData extends cytoscape.EdgeDataDefinition {
+  id: string;
+  source: string;
+  target: string;
+  category: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | 'mixed';
+  label: string;
+  kind?: string;
+  count?: number;
+  isTransitive?: string;
+  isInferred?: string;
+  wiringOnly?: string;
+  hasCallWeight?: string;
+  weight?: number;
+  arrowScale?: number;
+  isBidirectional?: string;
+  ctrlDist?: string;
+  ctrlWeight?: string;
+}
+
+export interface GraphCyNodeDefinition extends cytoscape.NodeDefinition {
+  data: GraphCyNodeData;
+}
+
+export interface GraphCyEdgeDefinition extends cytoscape.EdgeDefinition {
+  data: GraphCyEdgeData;
 }

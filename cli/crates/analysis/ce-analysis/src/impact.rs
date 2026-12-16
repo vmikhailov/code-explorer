@@ -7,7 +7,7 @@ use ce_ontology::{NodeKind, RelationshipKind};
 use rustc_hash::FxHashSet;
 
 use crate::error::{AnalysisError, Result};
-use crate::helpers::{classify_risk_level, format_location, is_test_location, normalize_slashes};
+use crate::helpers::{classify_risk_level, format_location, normalize_slashes};
 use crate::models::{AmbiguousMatch, CodeImpactReport, ImpactDependent};
 use crate::service::{val_bool, val_i64, val_str, AnalysisService};
 
@@ -192,7 +192,7 @@ impl<'a> AnalysisService<'a> {
             }
 
             let location = format_location(file_path, start_line);
-            let is_test = is_test_flag || is_test_location(file_path, project_name);
+            let is_test = is_test_flag;
 
             if !file_path.is_empty() {
                 impacted_files.insert(normalize_slashes(file_path).into_owned());
@@ -270,7 +270,7 @@ impl<'a> AnalysisService<'a> {
                 }
 
                 let location = format_location(file_path, start_line);
-                let is_test = is_test_flag || is_test_location(file_path, project_name);
+                let is_test = is_test_flag;
 
                 if !file_path.is_empty() {
                     impacted_files.insert(normalize_slashes(file_path).into_owned());
@@ -330,8 +330,7 @@ impl<'a> AnalysisService<'a> {
                     let project_name = val_str(&row[3]);
                     let file_path = val_str(&row[4]);
                     let start_line = val_i64(&row[5]);
-                    let is_test =
-                        val_bool(&row[6]) || is_test_location(file_path, project_name);
+                    let is_test = val_bool(&row[6]);
                     let topic_name = val_str(&row[7]);
                     let location = format_location(file_path, start_line);
                     if !file_path.is_empty() {

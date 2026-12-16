@@ -7,6 +7,7 @@
 
 use crate::protocol::CallToolResult;
 use crate::workspace::WorkspacePaths;
+use ce_parser_sdk::ParserRegistry;
 use ce_storage::GraphStore;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -22,7 +23,11 @@ struct SnippetRequest {
 
 /// Fetches exact 1-based inclusive line ranges from workspace files,
 /// formatted identically to C# `fetch_code_snippets` markdown blocks.
-pub fn fetch_code_snippets(paths: &WorkspacePaths, nodes_yaml: &str) -> CallToolResult {
+pub fn fetch_code_snippets(
+    paths: &WorkspacePaths,
+    registry: &ParserRegistry,
+    nodes_yaml: &str,
+) -> CallToolResult {
     let requests: Vec<SnippetRequest> = match serde_yaml::from_str(nodes_yaml) {
         Ok(v) => v,
         Err(e) => {
@@ -64,7 +69,7 @@ pub fn fetch_code_snippets(paths: &WorkspacePaths, nodes_yaml: &str) -> CallTool
         let total = lines.len();
         let start = req.start_line.max(1).min(total.max(1));
         let end = req.end_line.max(start).min(total.max(1));
-        let lang = fence_lang_for_path(&req.file_path);
+        let lang = fence_lang_for_path(registry, &req.file_path);
         out.push_str(&format!(
             "### File: `{}` (Lines {}-{})\n```{lang}\n",
             req.file_path, start, end
@@ -81,26 +86,29 @@ pub fn fetch_code_snippets(paths: &WorkspacePaths, nodes_yaml: &str) -> CallTool
     CallToolResult::text(out.trim_end().to_owned())
 }
 
-fn fence_lang_for_path(path: &str) -> &'static str {
-    match Path::new(path).extension().and_then(|e| e.to_str()) {
-        Some("cs") => "csharp",
-        Some("rs") => "rust",
-        Some("ts" | "mts" | "cts") => "typescript",
-        Some("tsx") => "tsx",
-        Some("js" | "mjs" | "cjs") => "javascript",
-        Some("jsx") => "jsx",
-        Some("go") => "go",
-        Some("py") => "python",
-        Some("java") => "java",
-        Some("kt" | "kts") => "kotlin",
-        Some("sql") => "sql",
-        Some("json") => "json",
-        Some("yaml" | "yml") => "yaml",
-        Some("toml") => "toml",
-        Some("tf" | "hcl") => "hcl",
-        Some("sh" | "bash") => "bash",
-        Some("ps1") => "powershell",
-        _ => "",
+fn fence_lang_for_path(registry: &ParserRegistry, path: &str) -> &'static str {
+    let Some(parser) = registry.get_for_path(path) else {
+        return "";
+    };
+    let id = parser.id().as_str();
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    match id {
+        "typescript" if ext.eq_ignore_ascii_case("tsx") => "tsx",
+        "typescript" if ext.eq_ignore_ascii_case("jsx") => "jsx",
+        "typescript"
+            if ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("mjs")
+                || ext.eq_ignore_ascii_case("cjs") =>
+        {
+            "javascript"
+        }
+        "terraform" => "hcl",
+        "shell" if ext.eq_ignore_ascii_case("ps1") => "powershell",
+        "shell" => "bash",
+        _ => id,
     }
 }
 
@@ -171,6 +179,36 @@ pub fn get_service_contracts(
     entry_point: Option<&str>,
     max_depth: usize,
 ) -> CallToolResult {
+    get_service_contracts_inner(store, None, service_name, direction, entry_point, max_depth)
+}
+
+/// Registry-backed variant of [`get_service_contracts`] using [`ParserRegistry::match_manifest_parser`].
+pub fn get_service_contracts_with_registry(
+    store: &GraphStore,
+    registry: &ParserRegistry,
+    service_name: &str,
+    direction: &str,
+    entry_point: Option<&str>,
+    max_depth: usize,
+) -> CallToolResult {
+    get_service_contracts_inner(
+        store,
+        Some(registry),
+        service_name,
+        direction,
+        entry_point,
+        max_depth,
+    )
+}
+
+fn get_service_contracts_inner(
+    store: &GraphStore,
+    registry: Option<&ParserRegistry>,
+    service_name: &str,
+    direction: &str,
+    entry_point: Option<&str>,
+    max_depth: usize,
+) -> CallToolResult {
     let escaped = service_name.replace('\'', "''").to_ascii_lowercase();
     let proj_q = format!(
         "MATCH (p) WHERE (p:Project OR p:Service OR p:App OR p:Worker OR p:CliTool) \
@@ -228,39 +266,8 @@ pub fn get_service_contracts(
             // If `p.path` points to a manifest file (e.g. `bff/package.json` or `src/App/App.csproj`),
             // strip only genuine manifest filenames — never strip dotted project directory names
             // like `src/Basket.API` or `src/Ordering.Domain`.
-            let looks_like_manifest_file = trimmed.rsplit('/').next().is_some_and(|seg| {
-                let low = seg.to_ascii_lowercase();
-                matches!(
-                    low.rsplit_once('.').map(|(_, ext)| ext),
-                    Some(
-                        "csproj"
-                            | "fsproj"
-                            | "vbproj"
-                            | "sln"
-                            | "slnx"
-                            | "xml"
-                            | "json"
-                            | "toml"
-                            | "gradle"
-                            | "kts"
-                            | "yaml"
-                            | "yml"
-                            | "mod"
-                            | "sbt"
-                            | "cabal"
-                            | "exs"
-                            | "gemspec"
-                            | "podspec"
-                            | "rockspec"
-                            | "cmake"
-                            | "props"
-                            | "targets"
-                    )
-                ) || matches!(
-                    low.as_str(),
-                    "makefile" | "cmakelists.txt" | "gemfile" | "podfile" | "dockerfile"
-                )
-            });
+            let looks_like_manifest_file =
+                registry.is_some_and(|r| r.match_manifest_parser(trimmed).is_some());
             if looks_like_manifest_file {
                 trimmed
                     .rsplit_once('/')

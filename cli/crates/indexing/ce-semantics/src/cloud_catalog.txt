@@ -1,0 +1,38 @@
+# Canonical cloud provider inference rules for external services and databases.
+# Format: <mode> <pattern> <provider>
+
+[external]
+contains googleapis.com GCP
+contains cloudfunctions.net GCP
+contains run.app GCP
+contains gcp GCP
+contains amazonaws.com AWS
+contains aws. AWS
+contains azurewebsites.net Azure
+contains azure.com Azure
+contains windows.net Azure
+contains cloudflare.com Cloudflare
+contains workers.dev Cloudflare
+contains supabase Supabase
+contains stripe.com Stripe
+exact stripe Stripe
+prefix sk_live_ Stripe
+prefix sk_test_ Stripe
+prefix pk_live_ Stripe
+prefix pk_test_ Stripe
+prefix rk_live_ Stripe
+
+[database]
+contains bigquery GCP
+contains gcp GCP
+contains firestore GCP
+contains spanner GCP
+contains cloudsql GCP
+contains dynamodb AWS
+contains redshift AWS
+contains aws AWS
+contains rds AWS
+contains aurora AWS
+contains cosmos Azure
+contains azure Azure
+contains supabase Supabase

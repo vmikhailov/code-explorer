@@ -47,13 +47,29 @@ impl ProgressDetail {
     }
 
     pub fn parse_str(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "quiet" | "none" | "0" => Some(Self::Quiet),
-            "summary" | "minimal" | "cli" | "1" => Some(Self::Summary),
-            "standard" | "normal" | "ui" | "2" => Some(Self::Standard),
-            "verbose" | "debug" | "full" | "3" => Some(Self::Verbose),
-            _ => None,
+        let low = value.trim().to_ascii_lowercase();
+        if let Ok(level) = low.parse::<u8>() {
+            return match level {
+                0 => Some(Self::Quiet),
+                1 => Some(Self::Summary),
+                2 => Some(Self::Standard),
+                3 => Some(Self::Verbose),
+                _ => None,
+            };
         }
+        const ALIASES: &[(&str, ProgressDetail)] = &[
+            ("none", ProgressDetail::Quiet),
+            ("minimal", ProgressDetail::Summary),
+            ("cli", ProgressDetail::Summary),
+            ("normal", ProgressDetail::Standard),
+            ("ui", ProgressDetail::Standard),
+            ("debug", ProgressDetail::Verbose),
+            ("full", ProgressDetail::Verbose),
+        ];
+        [Self::Quiet, Self::Summary, Self::Standard, Self::Verbose]
+            .into_iter()
+            .find(|v| v.as_str() == low)
+            .or_else(|| ALIASES.iter().find(|&&(k, _)| k == low).map(|&(_, v)| v))
     }
 }
 
@@ -79,7 +95,7 @@ impl ProgressPhase {
             Self::Starting | Self::Discovery | Self::Completed | Self::Failed => log_tags::CE,
             Self::Layer1 => log_tags::L1,
             Self::Layer2 => log_tags::L2,
-            Self::Layer3_4 => log_tags::L3,
+            Self::Layer3_4 => log_tags::L3_4,
             Self::Layer5 => log_tags::L5,
             Self::Persist => log_tags::DB,
         }
@@ -226,6 +242,7 @@ struct EmitGate {
 /// Thread-safe unified progress coordinator for a single [`crate::IndexerV2::scan`] run.
 pub struct ProgressTracker {
     detail: ProgressDetail,
+    layer34_tag: &'static str,
     weights: PhaseWeights,
     event_sink: Option<ProgressEventSink>,
     legacy_sink: Option<ProgressSink>,
@@ -245,8 +262,14 @@ impl ProgressTracker {
         let past = Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
+        let layer34_tag = if max_layer >= OntologyLayer::L4 {
+            log_tags::L3_4
+        } else {
+            log_tags::L3
+        };
         Self {
             detail,
+            layer34_tag,
             weights: PhaseWeights::for_max_layer(max_layer),
             event_sink,
             legacy_sink,
@@ -255,6 +278,14 @@ impl ProgressTracker {
                 last_emit_at: past,
                 last_emit_pct: -10.0,
             }),
+        }
+    }
+
+    #[inline]
+    fn tag_for(&self, phase: ProgressPhase) -> &'static str {
+        match phase {
+            ProgressPhase::Layer3_4 => self.layer34_tag,
+            _ => phase.tag(),
         }
     }
 
@@ -276,7 +307,7 @@ impl ProgressTracker {
         let pct = self.advance_monotonic(self.weights.range(phase).start);
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message.into(),
             current_item: None,
@@ -300,7 +331,7 @@ impl ProgressTracker {
         let pct = self.advance_monotonic(self.weights.range(phase).end);
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message.into(),
             current_item: None,
@@ -337,7 +368,7 @@ impl ProgressTracker {
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message_fn(),
             current_item: current_item.map(str::to_owned),
@@ -381,7 +412,7 @@ impl ProgressTracker {
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message_fn(),
             current_item: current_item.map(str::to_owned),
@@ -417,7 +448,7 @@ impl ProgressTracker {
         let pct = self.advance_monotonic(target_pct);
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message_fn(),
             current_item: current_item.map(str::to_owned),
@@ -448,7 +479,7 @@ impl ProgressTracker {
         }
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message.into(),
             current_item: current_item.map(str::to_owned),
@@ -479,7 +510,7 @@ impl ProgressTracker {
         }
         self.dispatch(ProgressEvent {
             phase,
-            tag: phase.tag(),
+            tag: self.tag_for(phase),
             percentage: pct,
             message: message.into(),
             current_item: current_item.map(str::to_owned),
@@ -552,10 +583,10 @@ impl ProgressTracker {
         let allow = match self.detail {
             ProgressDetail::Quiet => false,
             ProgressDetail::Summary => {
-                // Console checkpoints: emit every >= 5% overall jump (throttled to 250ms)
-                // or after 1.2s of silence with visible progress so long phases never appear frozen.
-                (delta >= 5.0 && elapsed >= Duration::from_millis(250))
-                    || (elapsed >= Duration::from_millis(1200) && delta >= 0.5)
+                // Append-only CLI console mode: avoid printing misleading single mid-loop
+                // partial counters (e.g. `4096/270319` or `round 1/4`) on sub-3s stages;
+                // emit a sub-progress heartbeat only when a long stage has been silent >= 3s.
+                elapsed >= Duration::from_secs(3) && delta >= 0.5
             }
             ProgressDetail::Standard => {
                 // Smooth UI progress: every >= 0.5% jump or >= 80ms with visible movement.
@@ -621,25 +652,6 @@ impl ProgressTracker {
         if let Some(legacy) = &self.legacy_sink {
             legacy(&ev.format_cli_line());
         }
-    }
-}
-
-/// Relative weights for the 14 Layer 5 `GraphPass` stages, calibrated from 19-repo
-/// telemetry so progress moves proportionally to real wall-clock execution time.
-pub fn layer5_pass_weight(pass_name: &str) -> f32 {
-    match pass_name {
-        "5.3_symbol_resolution" => 58.0,
-        "5.4_arg_propagation" => 24.0,
-        "5.2_constants" => 9.0,
-        "5.9_derived_edges" => 4.0,
-        "5.6f_databases" | "5.6d_jobs_policies" | "5.6a_cqrs" => 0.8,
-        "5.7_complexity"
-        | "5.6c_caches"
-        | "5.6b_transactions"
-        | "5.8_attribution"
-        | "5.5_late_binding" => 0.4,
-        "5.6e_orm_sensitivity" | "5.1_route_prefixes" => 0.3,
-        _ => 0.5,
     }
 }
 
@@ -861,5 +873,32 @@ mod tests {
 
         let quiet = run(ProgressDetail::Quiet);
         assert!(quiet.is_empty(), "Quiet must suppress milestones and phase boundaries");
+    }
+
+    #[test]
+    fn layer34_tag_reflects_max_layer_and_seconds_round_half_up() {
+        let capture_l34_tag = |max_layer: OntologyLayer| -> &'static str {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&events);
+            let tracker = ProgressTracker::new(
+                max_layer,
+                ProgressDetail::Summary,
+                Some(Arc::new(move |ev| {
+                    if let Ok(mut g) = sink.lock() {
+                        g.push(ev.clone());
+                    }
+                })),
+                None,
+            );
+            tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing...");
+            events.lock().expect("lock").first().expect("event").tag
+        };
+
+        assert_eq!(capture_l34_tag(OntologyLayer::L5), log_tags::L3_4);
+        assert_eq!(capture_l34_tag(OntologyLayer::L4), log_tags::L3_4);
+        assert_eq!(capture_l34_tag(OntologyLayer::L3), log_tags::L3);
+        assert_eq!(crate::options::format_seconds_2dp(3835), "3.84");
+        assert_eq!(crate::options::format_seconds_2dp(3834), "3.83");
+        assert_eq!(crate::options::format_seconds_2dp(0), "0.00");
     }
 }

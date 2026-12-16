@@ -99,6 +99,22 @@ impl ParserRegistry {
         &self.project_parsers
     }
 
+    /// Returns `true` when the registered [`FileParser`] for `id` emits UAST structures
+    /// consumed by live Layer 4 UAST hooks.
+    #[inline]
+    pub fn supports_live_uast_hooks(&self, id: ParserId) -> bool {
+        self.get_file_parser(id)
+            .is_some_and(|p| p.supports_live_uast_hooks())
+    }
+
+    /// Returns `true` when the registered [`FileParser`] for `id` represents an
+    /// executable/callable code language rather than a declarative/data/infra/script format.
+    #[inline]
+    pub fn is_callable_language(&self, id: ParserId) -> bool {
+        self.get_file_parser(id)
+            .is_some_and(|p| p.is_callable_language())
+    }
+
     /// Resolves `project.preferred_parsers()` into references to registered [`FileParser`]s
     /// with zero duplicate `Arc` instantiation.
     pub fn parsers_for_project<'a>(
@@ -295,6 +311,38 @@ mod tests {
         fn matches_path(&self, rel_path: &str) -> bool {
             rel_path.contains(".github/workflows/") && rel_path.ends_with(".yml")
         }
+        fn supports_live_uast_hooks(&self) -> bool {
+            true
+        }
+        fn is_callable_language(&self) -> bool {
+            false
+        }
+        fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
+            let mut a = UastArena::with_capacity(4);
+            let r = a.alloc(
+                TextSpan::EMPTY,
+                NodePayload::Document {
+                    children: NodeRange::EMPTY,
+                },
+            );
+            Ok((a, r))
+        }
+    }
+
+    struct StubCodeParser;
+    impl FileParser for StubCodeParser {
+        fn id(&self) -> ParserId {
+            ParserId("code_lang")
+        }
+        fn extensions(&self) -> &'static [&'static str] {
+            &["code"]
+        }
+        fn runtime_family(&self) -> u8 {
+            4
+        }
+        fn supports_live_uast_hooks(&self) -> bool {
+            true
+        }
         fn parse_to_uast(&self, _ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
             let mut a = UastArena::with_capacity(4);
             let r = a.alloc(
@@ -332,5 +380,23 @@ mod tests {
             .resolve_file_parser("config/settings.yml", None)
             .expect("should match generic");
         assert_eq!(generic.id(), ParserId("generic_ext"));
+    }
+
+    #[test]
+    fn registry_exposes_live_uast_hooks_and_callable_capabilities() {
+        let mut reg = ParserRegistry::new();
+        reg.register_shared_file_parser(StubExtParser);
+        reg.register_shared_file_parser(StubPathParser);
+        reg.register_file_parser(StubCodeParser);
+
+        assert!(!reg.supports_live_uast_hooks(ParserId("generic_ext")));
+        assert!(reg.supports_live_uast_hooks(ParserId("specialized_path")));
+        assert!(reg.supports_live_uast_hooks(ParserId("code_lang")));
+        assert!(!reg.supports_live_uast_hooks(ParserId("missing")));
+
+        assert!(!reg.is_callable_language(ParserId("generic_ext")));
+        assert!(!reg.is_callable_language(ParserId("specialized_path")));
+        assert!(reg.is_callable_language(ParserId("code_lang")));
+        assert!(!reg.is_callable_language(ParserId("missing")));
     }
 }

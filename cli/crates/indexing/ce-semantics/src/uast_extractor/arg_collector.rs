@@ -144,16 +144,7 @@ impl UastValueEnv {
                         } = &pn.payload
                     {
                         let raw = arena.slice_str(*value, source);
-                        let unq = unquote_uast_literal_slice(raw);
-                        if unq == "{{" {
-                            out.push('{');
-                        } else if unq == "}}" {
-                            out.push('}');
-                        } else if unq.contains("{{") || unq.contains("}}") {
-                            out.push_str(&unq.replace("{{", "{").replace("}}", "}"));
-                        } else {
-                            out.push_str(unq);
-                        }
+                        push_unescaped_interp_part(unquote_uast_literal_slice(raw), &mut out);
                     } else if let Some(s) = self.resolve_rec(arena, part_id, source, depth + 1) {
                         out.push_str(&s);
                     } else if let Some(pn) = arena.get(part_id) {
@@ -164,6 +155,18 @@ impl UastValueEnv {
             }
             _ => None,
         }
+    }
+}
+
+fn push_unescaped_interp_part(unq: &str, out: &mut String) {
+    if unq == "{{" {
+        out.push('{');
+    } else if unq == "}}" {
+        out.push('}');
+    } else if unq.contains("{{") || unq.contains("}}") {
+        out.push_str(&unq.replace("{{", "{").replace("}}", "}"));
+    } else {
+        out.push_str(unq);
     }
 }
 
@@ -681,7 +684,8 @@ pub fn unquote_uast_literal(raw: &str) -> &str {
 }
 
 fn unquote_uast_literal_slice(s: &str) -> &str {
-    if s.len() >= 6 && ((s.starts_with("\"\"\"") && s.ends_with("\"\"\"")) || (s.starts_with("'''") && s.ends_with("'''"))) {
+    const TRIPLE_QUOTES: &[&str] = &["\"\"\"", "'''"];
+    if s.len() >= 6 && TRIPLE_QUOTES.iter().any(|q| s.starts_with(q) && s.ends_with(q)) {
         return &s[3..s.len() - 3];
     }
     let s = s.trim_start_matches(['$', '@']);

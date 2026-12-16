@@ -217,6 +217,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 ..
             } => {
                 let ns = self.arena.slice_trimmed(*name, src);
+                let profile = self.semantics_spec.semantic_profile();
                 let is_test_ns = ns == "tests"
                     || self.arena.children_of(*children).iter().any(|&cid| {
                         self.arena.get(cid).is_some_and(|cn| {
@@ -228,7 +229,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                                 self.arena.slice_trimmed(*aname, src) == "cfg"
                                     && self.arena.children_of(*arguments).iter().any(|&aid| {
                                         self.arena.get(aid).is_some_and(|an| {
-                                            an.span.slice().as_trimmed(src).contains("test")
+                                            profile.is_test_annotation(an.span.slice().as_trimmed(src))
                                         })
                                     })
                             } else {
@@ -480,30 +481,20 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
         }
         let visibility = modifiers.visibility_str("internal");
 
-        let mut extracted = ExtractedNode::new(&type_id, NodeKind::Type, name)
-            .with_path(self.ctx.file_path)
-            .with_file_path(self.ctx.file_path)
-            .with_language(self.lang)
-            .with_symbol(&full_symbol)
-            .with_visibility(visibility)
-            .with_line_range(start_line, end_line)
-            .with_prop("start_col", start_col)
-            .with_prop("end_col", end_col)
-            .with_prop("line_start", start_line)
-            .with_prop("line_end", end_line)
-            .with_prop("loc", loc)
-            .with_prop("type_kind", type_kind_str)
-            .with_prop("is_test", type_is_test)
-            .with_prop("is_static", modifiers.contains(SyntaxModifiers::STATIC))
-            .with_prop("is_abstract", modifiers.contains(SyntaxModifiers::ABSTRACT))
-            .with_prop("is_sealed", modifiers.contains(SyntaxModifiers::SEALED))
-            .with_prop("is_partial", modifiers.contains(SyntaxModifiers::PARTIAL));
-        if let Some(ref ns_str) = ns {
-            extracted.set_prop("namespace", ns_str.as_str());
-        }
-        if !attrs.is_empty() {
-            extracted.set_prop("attributes", attrs);
-        }
+        let extracted = build_type_extracted_node(
+            &type_id,
+            name,
+            self.ctx.file_path,
+            self.lang,
+            &full_symbol,
+            visibility,
+            (start_line, end_line, start_col, end_col, loc),
+            type_kind_str,
+            type_is_test,
+            modifiers,
+            ns.as_deref(),
+            attrs,
+        );
 
         for &bt_id in self.arena.children_of(base_types) {
             if let Some(bt_node) = self.arena.get(bt_id)
@@ -746,45 +737,27 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
         let is_static = modifiers.contains(SyntaxModifiers::STATIC);
         let is_extension = is_static && first_param_is_this;
         let visibility = modifiers.visibility_str("internal");
-        let member_kind = match kind {
-            FunctionSyntaxKind::Constructor => "constructor",
-            FunctionSyntaxKind::Method => "method",
-            _ if owner_type.is_some() => "method",
-            _ => "function",
-        };
+        let member_kind = resolve_function_member_kind(kind, owner_type.is_some());
 
-        let mut extracted = ExtractedNode::new(&fn_id, NodeKind::Function, name)
-            .with_path(self.ctx.file_path)
-            .with_file_path(self.ctx.file_path)
-            .with_language(self.lang)
-            .with_symbol(&full_symbol)
-            .with_visibility(visibility)
-            .with_line_range(start_line, end_line)
-            .with_complexity(metrics.cyclomatic_complexity.max(1))
-            .with_prop("start_col", start_col)
-            .with_prop("end_col", end_col)
-            .with_prop("line_start", start_line)
-            .with_prop("line_end", end_line)
-            .with_prop("loc", loc)
-            .with_prop("member_kind", member_kind)
-            .with_prop("is_method", owner_type.is_some())
-            .with_prop("is_test", fn_is_test)
-            .with_prop("is_async", modifiers.contains(SyntaxModifiers::ASYNC))
-            .with_prop("is_static", is_static)
-            .with_prop("is_extension", is_extension)
-            .with_prop("has_empty_catch", metrics.has_empty_catch)
-            .with_prop("magic_number_count", metrics.magic_number_count)
-            .with_prop("parameter_count", param_nodes.len() as u32);
-        if visibility == "public" {
-            extracted.set_prop("is_exported", true);
-        }
-        apply_uast_scope_metrics(&mut extracted, &metrics);
-        if !attrs.is_empty() {
-            extracted.set_prop("attributes", attrs);
-        }
-        if let Some(ref ns_str) = ns {
-            extracted.set_prop("namespace", ns_str.as_str());
-        }
+        let extracted = build_function_extracted_node(
+            &fn_id,
+            name,
+            self.ctx.file_path,
+            self.lang,
+            &full_symbol,
+            visibility,
+            (start_line, end_line, start_col, end_col, loc),
+            member_kind,
+            owner_type.is_some(),
+            fn_is_test,
+            modifiers.contains(SyntaxModifiers::ASYNC),
+            is_static,
+            is_extension,
+            &metrics,
+            param_nodes.len() as u32,
+            attrs,
+            ns.as_deref(),
+        );
         self.pf.add_node(extracted);
 
         let effective_parent = if !receiver_type.is_empty() {
@@ -975,32 +948,22 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             .unwrap_or_else(|| member_kind.to_owned());
         let visibility = modifiers.visibility_str("internal");
 
-        let mut extracted = ExtractedNode::new(&mid, NodeKind::Member, name)
-            .with_path(self.ctx.file_path)
-            .with_file_path(self.ctx.file_path)
-            .with_language(self.lang)
-            .with_symbol(&qualified)
-            .with_visibility(visibility)
-            .with_line_range(start_line, end_line)
-            .with_prop("start_col", start_col)
-            .with_prop("end_col", end_col)
-            .with_prop("line_start", start_line)
-            .with_prop("line_end", end_line)
-            .with_prop("loc", loc)
-            .with_prop("member_kind", member_kind)
-            .with_prop("variable_type", var_type)
-            .with_prop("initializer_expression", init_text)
-            .with_prop("is_constant", is_const)
-            .with_prop("is_test", in_test);
-        if is_static {
-            extracted.set_prop("is_static", true);
-        }
-        if let Some(init_id) = initializer {
-            let str_count = count_string_literals_uast(self.arena, init_id);
-            if str_count > 0 {
-                extracted.set_prop("string_literal_count", str_count);
-            }
-        }
+        let mut extracted = build_member_extracted_node(
+            &mid,
+            name,
+            self.ctx.file_path,
+            self.lang,
+            &qualified,
+            visibility,
+            (start_line, end_line, start_col, end_col, loc),
+            member_kind,
+            var_type,
+            init_text,
+            is_const,
+            in_test,
+            is_static,
+            initializer.map(|init_id| count_string_literals_uast(self.arena, init_id)),
+        );
         if let Some(tr_id) = type_ref
             && let Some(ty_name) = self.type_ref_name(tr_id)
         {
@@ -1598,44 +1561,227 @@ fn emit_type_ref_uses(pf: &mut ParsedFile, owner_id: &str, raw_type_text: &str, 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_type_extracted_node(
+    type_id: &str,
+    name: &str,
+    file_path: &str,
+    lang: &str,
+    full_symbol: &str,
+    visibility: &str,
+    span_info: (u32, u32, u32, u32, u32),
+    type_kind_str: &str,
+    type_is_test: bool,
+    modifiers: SyntaxModifiers,
+    ns: Option<&str>,
+    attrs: Vec<String>,
+) -> ExtractedNode {
+    let (start_line, end_line, start_col, end_col, loc) = span_info;
+    let mut node = ExtractedNode::new(type_id, NodeKind::Type, name)
+        .with_path(file_path)
+        .with_file_path(file_path)
+        .with_language(lang)
+        .with_symbol(full_symbol)
+        .with_visibility(visibility)
+        .with_line_range(start_line, end_line)
+        .with_prop("start_col", start_col)
+        .with_prop("end_col", end_col)
+        .with_prop("line_start", start_line)
+        .with_prop("line_end", end_line)
+        .with_prop("loc", loc);
+    node.set_prop("type_kind", type_kind_str);
+    node.set_prop("is_test", type_is_test);
+    attach_type_modifier_flags(&mut node, modifiers, ns, attrs);
+    node
+}
+
+fn attach_type_modifier_flags(
+    node: &mut ExtractedNode,
+    modifiers: SyntaxModifiers,
+    ns: Option<&str>,
+    attrs: Vec<String>,
+) {
+    node.set_prop("is_static", modifiers.contains(SyntaxModifiers::STATIC));
+    node.set_prop("is_abstract", modifiers.contains(SyntaxModifiers::ABSTRACT));
+    node.set_prop("is_sealed", modifiers.contains(SyntaxModifiers::SEALED));
+    node.set_prop("is_partial", modifiers.contains(SyntaxModifiers::PARTIAL));
+    if let Some(ns_str) = ns {
+        node.set_prop("namespace", ns_str);
+    }
+    if !attrs.is_empty() {
+        node.set_prop("attributes", attrs);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_function_extracted_node(
+    fn_id: &str,
+    name: &str,
+    file_path: &str,
+    lang: &str,
+    full_symbol: &str,
+    visibility: &str,
+    span_info: (u32, u32, u32, u32, u32),
+    member_kind: &str,
+    is_method: bool,
+    fn_is_test: bool,
+    is_async: bool,
+    is_static: bool,
+    is_extension: bool,
+    metrics: &ce_uast::enricher::FunctionScopeMetrics,
+    param_count: u32,
+    attrs: Vec<String>,
+    ns: Option<&str>,
+) -> ExtractedNode {
+    let (start_line, end_line, start_col, end_col, loc) = span_info;
+    let mut node = ExtractedNode::new(fn_id, NodeKind::Function, name)
+        .with_path(file_path)
+        .with_file_path(file_path)
+        .with_language(lang)
+        .with_symbol(full_symbol)
+        .with_visibility(visibility)
+        .with_line_range(start_line, end_line)
+        .with_complexity(metrics.cyclomatic_complexity.max(1))
+        .with_prop("start_col", start_col)
+        .with_prop("end_col", end_col)
+        .with_prop("line_start", start_line)
+        .with_prop("line_end", end_line)
+        .with_prop("loc", loc);
+    attach_function_role_and_flags(
+        &mut node,
+        member_kind,
+        is_method,
+        fn_is_test,
+        is_async,
+        is_static,
+        is_extension,
+        visibility == "public",
+    );
+    attach_function_metrics_and_attrs(&mut node, metrics, param_count, attrs, ns);
+    node
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_function_role_and_flags(
+    node: &mut ExtractedNode,
+    member_kind: &str,
+    is_method: bool,
+    fn_is_test: bool,
+    is_async: bool,
+    is_static: bool,
+    is_extension: bool,
+    is_exported: bool,
+) {
+    node.set_prop("member_kind", member_kind);
+    node.set_prop("is_method", is_method);
+    node.set_prop("is_test", fn_is_test);
+    node.set_prop("is_async", is_async);
+    node.set_prop("is_static", is_static);
+    node.set_prop("is_extension", is_extension);
+    if is_exported {
+        node.set_prop("is_exported", true);
+    }
+}
+
+fn attach_function_metrics_and_attrs(
+    node: &mut ExtractedNode,
+    metrics: &ce_uast::enricher::FunctionScopeMetrics,
+    param_count: u32,
+    attrs: Vec<String>,
+    ns: Option<&str>,
+) {
+    node.set_prop("has_empty_catch", metrics.has_empty_catch);
+    node.set_prop("magic_number_count", metrics.magic_number_count);
+    node.set_prop("parameter_count", param_count);
+    apply_uast_scope_metrics(node, metrics);
+    if !attrs.is_empty() {
+        node.set_prop("attributes", attrs);
+    }
+    if let Some(ns_str) = ns {
+        node.set_prop("namespace", ns_str);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_member_extracted_node(
+    mid: &str,
+    name: &str,
+    file_path: &str,
+    lang: &str,
+    qualified: &str,
+    visibility: &str,
+    span_info: (u32, u32, u32, u32, u32),
+    member_kind: &str,
+    var_type: String,
+    init_text: String,
+    is_const: bool,
+    in_test: bool,
+    is_static: bool,
+    str_lit_count: Option<u32>,
+) -> ExtractedNode {
+    let (start_line, end_line, start_col, end_col, loc) = span_info;
+    let mut node = ExtractedNode::new(mid, NodeKind::Member, name)
+        .with_path(file_path)
+        .with_file_path(file_path)
+        .with_language(lang)
+        .with_symbol(qualified)
+        .with_visibility(visibility)
+        .with_line_range(start_line, end_line)
+        .with_prop("start_col", start_col)
+        .with_prop("end_col", end_col)
+        .with_prop("line_start", start_line)
+        .with_prop("line_end", end_line)
+        .with_prop("loc", loc);
+    attach_member_semantic_props(
+        &mut node,
+        member_kind,
+        var_type,
+        init_text,
+        is_const,
+        in_test,
+        is_static,
+        str_lit_count,
+    );
+    node
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_member_semantic_props(
+    node: &mut ExtractedNode,
+    member_kind: &str,
+    var_type: String,
+    init_text: String,
+    is_const: bool,
+    in_test: bool,
+    is_static: bool,
+    str_lit_count: Option<u32>,
+) {
+    node.set_prop("member_kind", member_kind);
+    node.set_prop("variable_type", var_type);
+    node.set_prop("initializer_expression", init_text);
+    node.set_prop("is_constant", is_const);
+    node.set_prop("is_test", in_test);
+    if is_static {
+        node.set_prop("is_static", true);
+    }
+    if let Some(cnt) = str_lit_count.filter(|&c| c > 0) {
+        node.set_prop("string_literal_count", cnt);
+    }
+}
+
+#[inline]
+fn resolve_function_member_kind(kind: FunctionSyntaxKind, has_owner: bool) -> &'static str {
+    match kind {
+        FunctionSyntaxKind::Constructor => "constructor",
+        FunctionSyntaxKind::Method => "method",
+        _ if has_owner => "method",
+        _ => "function",
+    }
+}
+
 #[inline]
 fn is_builtin_type_keyword(tok: &str) -> bool {
-    matches!(
-        tok,
-        "bool"
-            | "boolean"
-            | "byte"
-            | "sbyte"
-            | "char"
-            | "decimal"
-            | "double"
-            | "float"
-            | "int"
-            | "uint"
-            | "nint"
-            | "nuint"
-            | "long"
-            | "ulong"
-            | "short"
-            | "ushort"
-            | "object"
-            | "string"
-            | "str"
-            | "dynamic"
-            | "void"
-            | "var"
-            | "any"
-            | "unknown"
-            | "never"
-            | "null"
-            | "undefined"
-            | "in"
-            | "out"
-            | "ref"
-            | "params"
-            | "this"
-            | "scoped"
-            | "readonly"
-            | "notnull"
-    )
+    crate::lexicon::uast()
+        .builtin_type_keywords
+        .contains(tok)
 }

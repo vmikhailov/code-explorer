@@ -201,19 +201,19 @@ pub fn run_layer2_projects(
         for df in &discovery.files {
             if !df.is_oversized
                 && let Some(p) = parsers.get_for_path(&df.rel_path)
+                && !is_non_code_doc_or_config_file(
+                    &df.rel_path,
+                    &df.file_name,
+                    df.extension.as_deref(),
+                    p.as_ref(),
+                )
             {
-                let pid = p.id().as_str();
-                if !matches!(
-                    pid,
-                    "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
-                ) {
-                    *lang_counts.entry(pid).or_insert(0) += 1;
-                    let first_seg = df.rel_path.split('/').next().unwrap_or("");
-                    if df.rel_path.contains('/') && !first_seg.is_empty() {
-                        top_dirs.insert(first_seg.to_owned());
-                    } else {
-                        top_dirs.insert(String::new());
-                    }
+                *lang_counts.entry(p.id().as_str()).or_insert(0) += 1;
+                let first_seg = df.rel_path.split('/').next().unwrap_or("");
+                if df.rel_path.contains('/') && !first_seg.is_empty() {
+                    top_dirs.insert(first_seg.to_owned());
+                } else {
+                    top_dirs.insert(String::new());
                 }
             }
         }
@@ -703,9 +703,7 @@ fn enrich_manifest_languages_and_roles(
                 ts_dirs.push(df.rel_dir.as_str());
             }
         }
-        if df.file_name.eq_ignore_ascii_case("App.razor")
-            || df.file_name.eq_ignore_ascii_case("_Imports.razor")
-        {
+        if is_blazor_root_file(&df.file_name) {
             blazor_dirs.push(df.rel_dir.as_str());
         }
     }
@@ -728,22 +726,61 @@ fn enrich_manifest_languages_and_roles(
         let has_ts = dir_contains_any(&ts_dirs, snap_dir);
         let has_blazor_app = dir_contains_any(&blazor_dirs, snap_dir);
         for decl in &mut snap.declarations {
-            if decl.ecosystem.eq_ignore_ascii_case("js")
-                && !decl.is_aggregator
-                && has_ts
-                && decl.project_type.eq_ignore_ascii_case("javascript")
-            {
-                decl.project_type = "typescript".to_owned();
-            }
-            if decl.ecosystem.eq_ignore_ascii_case("dotnet")
-                && !decl.is_aggregator
-                && !decl.is_test
-                && has_blazor_app
-                && decl.role == NodeKind::Service
-            {
-                decl.role = NodeKind::App;
-            }
+            apply_manifest_lang_and_role_hints(decl, has_ts, has_blazor_app);
         }
+    }
+}
+
+fn is_non_code_doc_or_config_file(
+    rel_path: &str,
+    file_name: &str,
+    ext: Option<&str>,
+    parser: &dyn ce_parser_sdk::FileParser,
+) -> bool {
+    let policy = parser.extraction_policy(&ce_parser_sdk::ExtractionContext {
+        rel_path,
+        file_name,
+        is_test_project: false,
+        is_test_file: false,
+        is_project_config: false,
+    });
+    if policy == ce_parser_sdk::ExtractionPolicy::CONFIG_KV_ONLY || policy.is_empty() {
+        return true;
+    }
+    let pid = parser.id().as_str();
+    if pid == "markdown" || pid == "env" {
+        return true;
+    }
+    ext.is_some_and(|e| {
+        ce_semantics::KnownUnparsedExtensions::is_config_ext(e)
+            || ce_semantics::KnownUnparsedExtensions::is_documentation(e)
+    })
+}
+
+fn is_blazor_root_file(file_name: &str) -> bool {
+    file_name.eq_ignore_ascii_case("App.razor")
+        || file_name.eq_ignore_ascii_case("_Imports.razor")
+}
+
+fn apply_manifest_lang_and_role_hints(
+    decl: &mut crate::snapshot::ParsedManifestData,
+    has_ts: bool,
+    has_blazor_app: bool,
+) {
+    if decl.ecosystem.eq_ignore_ascii_case("js")
+        && !decl.is_aggregator
+        && has_ts
+        && decl.project_type.eq_ignore_ascii_case("javascript")
+    {
+        decl.project_type = "typescript".to_owned();
+    }
+    if decl.ecosystem.eq_ignore_ascii_case("dotnet")
+        && !decl.is_aggregator
+        && !decl.is_test
+        && has_blazor_app
+        && decl.role == NodeKind::Service
+    {
+        decl.role = NodeKind::App;
     }
 }
 
@@ -778,14 +815,15 @@ fn collect_manifestless_git_repo_snapshots_from_snaps(
             if !in_repo || df.is_oversized {
                 continue;
             }
-            if let Some(p) = parsers.get_for_path(&df.rel_path) {
-                let pid = p.id().as_str();
-                if !matches!(
-                    pid,
-                    "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
-                ) {
-                    *lang_counts.entry(pid).or_insert(0) += 1;
-                }
+            if let Some(p) = parsers.get_for_path(&df.rel_path)
+                && !is_non_code_doc_or_config_file(
+                    &df.rel_path,
+                    &df.file_name,
+                    df.extension.as_deref(),
+                    p.as_ref(),
+                )
+            {
+                *lang_counts.entry(p.id().as_str()).or_insert(0) += 1;
             }
         }
         if let Some((&dom_lang, _)) = lang_counts
@@ -819,20 +857,6 @@ fn collect_manifestless_git_repo_snapshots_from_snaps(
     out
 }
 
-fn is_data_config_parser(pid: &str) -> bool {
-    matches!(
-        pid,
-        "json" | "yaml" | "toml" | "xml" | "markdown" | "ini" | "env"
-    )
-}
-
-fn is_container_top_dir(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "src" | "packages" | "crates" | "apps" | "services" | "tests" | "test" | "docs" | "lib"
-    )
-}
-
 fn has_version_suffix_segment(rel_dir: &str) -> bool {
     let leaf = rel_dir.rsplit('/').next().unwrap_or(rel_dir);
     leaf.split(['-', '_'])
@@ -864,14 +888,18 @@ fn promote_manifestless_and_clean_vendor_subdirs(
         let Some((top, _)) = df.rel_path.split_once('/') else {
             continue;
         };
-        if let Some(p) = parsers.get_for_path(&df.rel_path) {
-            let pid = p.id().as_str();
-            if !is_data_config_parser(pid) {
-                code_by_top
-                    .entry(top.to_owned())
-                    .or_default()
-                    .push((df.rel_path.as_str(), pid));
-            }
+        if let Some(p) = parsers.get_for_path(&df.rel_path)
+            && !is_non_code_doc_or_config_file(
+                &df.rel_path,
+                &df.file_name,
+                df.extension.as_deref(),
+                p.as_ref(),
+            )
+        {
+            code_by_top
+                .entry(top.to_owned())
+                .or_default()
+                .push((df.rel_path.as_str(), p.id().as_str()));
         }
     }
     if code_by_top.len() < 2 {
@@ -882,7 +910,7 @@ fn promote_manifestless_and_clean_vendor_subdirs(
     let mut new_snaps: Vec<ManifestSnapshot> = Vec::new();
 
     for (top, files) in &code_by_top {
-        if is_container_top_dir(top) || files.is_empty() {
+        if ce_semantics::lexicon::is_container_or_support_top_dir(top) || files.is_empty() {
             continue;
         }
         let has_top_manifest = snapshots.iter().any(|s| {

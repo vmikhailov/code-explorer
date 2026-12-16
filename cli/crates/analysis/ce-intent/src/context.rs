@@ -109,6 +109,11 @@ pub fn get_task_context(
     for row in intent_rows {
         file_intent_meta.insert(row.file_path.clone(), row);
     }
+    let test_files = if !include_tests && !file_intent_meta.is_empty() {
+        load_test_file_paths(store)
+    } else {
+        FxHashSet::default()
+    };
 
     // 3. Re-score symbols with multi-term coverage bonus and file-path token overlap.
     let mut ranked_symbols: Vec<RankedSymbol> = symbol_acc
@@ -165,6 +170,7 @@ pub fn get_task_context(
     let mut files = build_ranked_files(
         &ranked_symbols,
         &file_intent_meta,
+        &test_files,
         include_tests,
         req.max_files,
     );
@@ -291,8 +297,10 @@ fn intent_kind_bonus(kind: &str, intents: &[IntentCategory]) -> f32 {
                 bonus += 0.45
             }
             IntentCategory::Testing
-                if kind.eq_ignore_ascii_case("Test")
-                    || kind.eq_ignore_ascii_case(NodeKind::TestSuite.label()) =>
+                if matches!(
+                    NodeKind::from_label(kind),
+                    Some(NodeKind::Test | NodeKind::TestSuite)
+                ) =>
             {
                 bonus += 0.40
             }
@@ -308,28 +316,27 @@ fn intent_kind_bonus(kind: &str, intents: &[IntentCategory]) -> f32 {
 }
 
 fn is_test_symbol(hit: &SymbolMatch) -> bool {
-    if hit.kind.eq_ignore_ascii_case("Test") || hit.kind.eq_ignore_ascii_case("TestSuite") {
-        return true;
-    }
-    if let Some(ref fp) = hit.file_path {
-        return is_test_path(fp);
-    }
-    false
+    hit.is_test
+        || matches!(
+            NodeKind::from_label(&hit.kind),
+            Some(NodeKind::Test | NodeKind::TestSuite)
+        )
 }
 
-const GENERIC_TEST_PATH_MARKERS: &[&str] = &[
-    "/tests/",
-    "/test/",
-    "/__tests__/",
-    "/spec/",
-    "/specs/",
-];
-
-fn is_test_path(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    lower.starts_with("tests/")
-        || lower.starts_with("test/")
-        || GENERIC_TEST_PATH_MARKERS.iter().any(|m| lower.contains(m))
+fn load_test_file_paths(store: &GraphStore) -> FxHashSet<String> {
+    let mut out = FxHashSet::default();
+    if let Ok(res) = store.execute_cypher(
+        "MATCH (f:File) WHERE coalesce(f.is_test, false) = true \
+         RETURN coalesce(f.file_path, f.path, '')",
+        &std::collections::BTreeMap::new(),
+    ) {
+        for row in res.rows {
+            if let Some(raw) = val_as_nonempty(row.first()) {
+                out.insert(normalize_symbol_path(&raw).to_ascii_lowercase());
+            }
+        }
+    }
+    out
 }
 
 struct FileIntentMeta {
@@ -405,6 +412,7 @@ fn query_matching_intents(
 fn build_ranked_files(
     symbols: &[RankedSymbol],
     intent_meta: &FxHashMap<String, FileIntentMeta>,
+    test_files: &FxHashSet<String>,
     include_tests: bool,
     max_files: usize,
 ) -> Vec<RankedFile> {
@@ -420,9 +428,6 @@ fn build_ranked_files(
         let Some(ref fp) = sym.file_path else {
             continue;
         };
-        if !include_tests && is_test_path(fp) {
-            continue;
-        }
         let entry = by_file.entry(fp.clone()).or_insert_with(|| FileAcc {
             project: sym.project.clone(),
             score: 0.0,
@@ -441,7 +446,7 @@ fn build_ranked_files(
 
     // Add intent-only files if they weren't already covered by matched symbols.
     for (fp, meta) in intent_meta {
-        if !include_tests && is_test_path(fp) {
+        if !include_tests && test_files.contains(&fp.to_ascii_lowercase()) {
             continue;
         }
         let entry = by_file.entry(fp.clone()).or_insert_with(|| FileAcc {

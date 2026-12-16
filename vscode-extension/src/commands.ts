@@ -544,8 +544,8 @@ export function registerWorkspaceLifecycleCommands(
               workspaceRoot,
               ['index', '--progress', 'standard'],
               (line) => {
-                // Match unified CLI format: "[HH:MM:SS] info: [L3] [ 42%] Parsing files..."
-                const pctMatch = line.match(/\[(?:L[1-5]|DB|CE)\]\s*\[\s*(\d+(?:\.\d+)?)%\]\s*(.*)$/);
+                // Match unified CLI format: "[HH:MM:SS] info: [L3-4] [ 42%] Parsing files..."
+                const pctMatch = line.match(/\[(?:L[1-5](?:-[1-5])?|DB|CE)\]\s*\[\s*(\d+(?:\.\d+)?)%\]\s*(.*)$/);
                 if (pctMatch) {
                   const pct = Math.min(100, Math.max(0, Number(pctMatch[1])));
                   const msg = pctMatch[2].trim();
@@ -554,7 +554,7 @@ export function registerWorkspaceLifecycleCommands(
                   progress.report({ increment, message: `${Math.round(pct)}% — ${msg}` });
                   supervisor?.setScanning(true, `Scanning ${Math.round(pct)}%…`);
                 } else if (
-                  /\[(?:L[1-5]|DB|CE)\]/.test(line) ||
+                  /\[(?:L[1-5](?:-[1-5])?|DB|CE)\]/.test(line) ||
                   line.includes('Successfully') ||
                   line.includes('Parsing project')
                 ) {

@@ -84,6 +84,7 @@ impl GraphPass for SymbolResolutionPass {
             }
             if let Some(target_idx) = table.resolve(
                 ctx.graph,
+                ctx.semantics,
                 uref.source,
                 &uref.target_name,
                 uref.receiver.as_deref(),
@@ -147,6 +148,7 @@ impl GraphPass for SymbolResolutionPass {
         });
         let p2a_hits: Vec<Pass2Resolution> = {
             let graph_ref: &WorkGraph = &*ctx.graph;
+            let semantics_ref = ctx.semantics;
             let table_ref = &table;
             type_ref_indices
                 .par_iter()
@@ -168,6 +170,7 @@ impl GraphPass for SymbolResolutionPass {
                     {
                         table_ref.resolve(
                             graph_ref,
+                            semantics_ref,
                             uref.source,
                             recv_ty,
                             None,
@@ -180,6 +183,7 @@ impl GraphPass for SymbolResolutionPass {
                     let target = table_ref
                         .resolve(
                             graph_ref,
+                            semantics_ref,
                             effective_source,
                             &uref.target_name,
                             uref.receiver.as_deref(),
@@ -338,6 +342,7 @@ impl GraphPass for SymbolResolutionPass {
         let t_p2b = std::time::Instant::now();
         let p2b_hits: Vec<Pass2Resolution> = {
             let graph_ref: &WorkGraph = &*ctx.graph;
+            let semantics_ref = ctx.semantics;
             let table_ref = &table;
             call_ref_indices
                 .par_iter()
@@ -379,6 +384,7 @@ impl GraphPass for SymbolResolutionPass {
                     let target = table_ref
                         .resolve(
                             graph_ref,
+                            semantics_ref,
                             effective_source,
                             &uref.target_name,
                             uref.receiver.as_deref(),
@@ -1246,9 +1252,11 @@ impl SymbolIndex {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve(
         &self,
         graph: &WorkGraph,
+        semantics: &crate::semantics::SemanticsRegistry,
         source: NodeIdx,
         target_name: &str,
         receiver: Option<&str>,
@@ -1426,11 +1434,11 @@ impl SymbolIndex {
                         .trim();
 
                     // Direct `this` / `self` / `base` / `super` call inside an enclosing type.
-                    if matches!(recv, "this" | "self" | "Self" | "base" | "super")
+                    if ce_semantics::lexicon::is_self_or_base_receiver(recv)
                         && let Some(&owner_ty) = self.fn_owner_type.get(&source)
                     {
                         let tname = &graph.node(owner_ty).name;
-                        let skip_self = matches!(recv, "base" | "super");
+                        let skip_self = recv == "base" || recv == "super";
                         if let Some(hit) = self.lookup_method_with_hierarchy(
                             graph,
                             source,
@@ -1556,11 +1564,14 @@ impl SymbolIndex {
                         }
                     }
 
-                    // Never strip instance/field receivers (`this.*`, `self.*`) or explicitly typed
-                    // external receivers (`HttpClient`) down to unrelated bare workspace functions.
+                    // Never strip instance/field receivers (`this.*`, `self.*`), explicitly typed
+                    // receivers (`HttpClient`, `__builtin_map__`), or local function parameters
+                    // (`d.get()`) down to unrelated bare workspace functions or class methods.
                     let is_explicit_field_or_bound =
                         recv.starts_with("this.") || recv.starts_with("self.") || bound_opt.is_some();
+                    let is_local_param = is_fn_parameter(graph, source, clean_recv);
                     if !is_explicit_field_or_bound
+                        && !is_local_param
                         && let Some(cands) = self.fns_by_name.get(target_name)
                     {
                         if let Some(hit) = self.resolve_module_or_crate_call(
@@ -1568,8 +1579,8 @@ impl SymbolIndex {
                         ) {
                             return Some(hit);
                         }
-                        if let Some(hit) = self.pick_imported_only(
-                            graph, source, cands, src_file, src_proj, src_family,
+                        if let Some(hit) = self.pick_imported_standalone_for_recv(
+                            graph, source, recv, cands, src_file, src_proj, src_family,
                         ) {
                             return Some(hit);
                         }
@@ -1592,21 +1603,74 @@ impl SymbolIndex {
                     }
                 }
 
-                // Unqualified call: check direct name, then CJS/export alias chains, then JavaBean getters
-                // for view templates, then callable `Type` constructor invocation.
-                if let Some(cands) = self.fns_by_name.get(target_name) {
-                    if let Some(hit) =
-                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, false)
-                    {
-                        return Some(hit);
+                // Unqualified call: check if `target_name` is a language built-in callable
+                // (e.g. Python `open`, `type`, `len`). Built-ins only resolve if shadowed by a
+                // standalone function in the same file or an explicitly imported file — never to
+                // unrelated workspace methods/functions or types.
+                let is_builtin = is_builtin_callable(graph, semantics, source, src_file, target_name);
+                let caller_owner_ty = self.fn_owner_type.get(&source).copied();
+                if is_builtin {
+                    if let Some(cands) = self.fns_by_name.get(target_name) {
+                        let standalone: Vec<NodeIdx> = cands
+                            .iter()
+                            .copied()
+                            .filter(|&c| !self.fn_owner_type.contains_key(&c))
+                            .collect();
+                        if !standalone.is_empty()
+                            && let Some(hit) = self.pick_imported_only(
+                                graph, source, &standalone, src_file, src_proj, src_family,
+                            )
+                        {
+                            return Some(hit);
+                        }
                     }
-                    // Cross-service GraphQL resolver hooks (`publishedItems.resolve`, `auditLogs.resolve`)
-                    // cross project boundaries over HTTP without a manifest package dependency.
-                    if target_name.ends_with(".resolve")
-                        && let Some(hit) =
-                            self.pick_best(graph, source, cands, src_file, None, 0, false)
-                    {
-                        return Some(hit);
+                    return None;
+                }
+
+                // Unqualified call: exclude instance methods owned by unrelated classes (an
+                // unqualified call cannot invoke another class's instance method without a
+                // receiver), then check direct name, export alias chains, JavaBean getters, and
+                // callable `Type` constructor invocation.
+                if let Some(cands) = self.fns_by_name.get(target_name) {
+                    let callable_cands: Vec<NodeIdx> = cands
+                        .iter()
+                        .copied()
+                        .filter(|&c| {
+                            match self.fn_owner_type.get(&c) {
+                                None => true,
+                                Some(&ty) => {
+                                    Some(ty) == caller_owner_ty || is_static_fn(graph, c)
+                                }
+                            }
+                        })
+                        .collect();
+                    if !callable_cands.is_empty() {
+                        if let Some(hit) = self.pick_best(
+                            graph,
+                            source,
+                            &callable_cands,
+                            src_file,
+                            src_proj,
+                            src_family,
+                            false,
+                        ) {
+                            return Some(hit);
+                        }
+                        // Cross-service GraphQL resolver hooks (`publishedItems.resolve`, `auditLogs.resolve`)
+                        // cross project boundaries over HTTP without a manifest package dependency.
+                        if target_name.ends_with(".resolve")
+                            && let Some(hit) = self.pick_best(
+                                graph,
+                                source,
+                                &callable_cands,
+                                src_file,
+                                None,
+                                0,
+                                false,
+                            )
+                        {
+                            return Some(hit);
+                        }
                     }
                 }
                 if let Some(hit) =
@@ -1888,11 +1952,15 @@ impl SymbolIndex {
         }
 
         match (best_score, best_idx) {
-            (Some(score), Some(idx)) if score >= 2 => Some(idx),
+            (Some(score), Some(idx)) if score >= 3 => Some(idx),
             (Some(_), Some(idx)) if top_tier_count == 1 => Some(idx),
             (Some(_), Some(idx)) if allow_overloads => Some(idx),
-            // Multiple overloads of the same method on the exact same owning type in a direct dependency.
-            (Some(1), Some(idx)) if top_tier_same_owner && top_tier_owner.flatten().is_some() => {
+            // Multiple overloads of the same method on the exact same owning type in same project or direct dep.
+            (Some(score), Some(idx))
+                if (score == 1 || score == 2)
+                    && top_tier_same_owner
+                    && top_tier_owner.flatten().is_some() =>
+            {
                 Some(idx)
             }
             _ => None,
@@ -1980,21 +2048,37 @@ impl SymbolIndex {
             }
         }
 
-        // Tier 2: same project (score 2 >= 2 -> always returns min cand.0).
+        // Tier 2: same project — unambiguous single hit, overload-allowed, or same owning type.
         if let Some(sp) = src_proj
             && let Some(cands) = scoped.by_proj.get(&sp)
         {
             let mut best: Option<NodeIdx> = None;
+            let mut count = 0usize;
+            let mut same_owner = true;
+            let mut owner_ty: Option<Option<NodeIdx>> = None;
             for &cand in cands {
-                if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
+                if !is_eligible(cand) {
+                    continue;
+                }
+                let ot = self.fn_owner_type.get(&cand).copied();
+                if count == 0 {
+                    owner_ty = Some(ot);
+                } else if owner_ty != Some(ot) {
+                    same_owner = false;
+                }
+                count += 1;
+                if best.is_none_or(|cur| cand.0 < cur.0) {
                     best = Some(cand);
-                    if scoped.is_sorted_by_id {
-                        return best;
-                    }
                 }
             }
-            if best.is_some() {
-                return best;
+            if let Some(idx) = best {
+                if count == 1
+                    || allow_overloads
+                    || (same_owner && owner_ty.flatten().is_some())
+                {
+                    return Some(idx);
+                }
+                return None;
             }
         }
 
@@ -2260,10 +2344,7 @@ impl SymbolIndex {
             trimmed.split('.').filter(|s| !s.is_empty()).collect()
         };
         let root_norm = segments.first()?.to_ascii_lowercase().replace('-', "_");
-        if matches!(
-            root_norm.as_str(),
-            "std" | "core" | "alloc" | "proc_macro" | "test"
-        ) {
+        if ce_semantics::lexicon::is_rust_stdlib_crate_root(&root_norm) {
             return None;
         }
         let sub_tail_norm = (segments.len() >= 2)
@@ -2271,7 +2352,7 @@ impl SymbolIndex {
             .flatten();
 
         // Intra-project module path (`crate::mod::fn`, `self::mod::fn`, `super::mod::fn`).
-        if matches!(root_norm.as_str(), "crate" | "self" | "super") {
+        if ce_semantics::lexicon::is_rust_intra_crate_root(&root_norm) {
             let sp = src_proj?;
             let proj_fns: Vec<NodeIdx> = candidates
                 .iter()
@@ -2316,26 +2397,98 @@ impl SymbolIndex {
                         .is_some_and(|cp| project_matches_identifier(graph, cp, &root_norm))
             })
             .collect();
-        if proj_fns.is_empty() {
+        if !proj_fns.is_empty() {
+            if let Some(ref tail) = sub_tail_norm {
+                let mod_fns: Vec<NodeIdx> = proj_fns
+                    .iter()
+                    .copied()
+                    .filter(|&c| candidate_file_matches_module(graph, c, tail))
+                    .collect();
+                if !mod_fns.is_empty()
+                    && let Some(hit) = self.pick_best(
+                        graph, source, &mod_fns, src_file, src_proj, src_family, false,
+                    )
+                {
+                    return Some(hit);
+                }
+            }
+            return self.pick_best(
+                graph, source, &proj_fns, src_file, src_proj, src_family, false,
+            );
+        }
+
+        // Imported file/module-qualified call (`import utils; utils.helper()`, `import utils as u; u.helper()`).
+        let imported = src_file.and_then(|f| self.imported_files.get(&f))?;
+        let leaf_raw = segments.last().copied().unwrap_or(trimmed);
+        let resolved_alias = src_file
+            .and_then(|sf| self.local_aliases.get(&(sf, leaf_raw.to_owned())))
+            .map(|a| a.to_ascii_lowercase().replace('-', "_"));
+        let mod_needle = resolved_alias
+            .as_deref()
+            .or(sub_tail_norm.as_deref())
+            .unwrap_or(root_norm.as_str());
+        let imported_mod_fns: Vec<NodeIdx> = candidates
+            .iter()
+            .copied()
+            .filter(|&c| {
+                graph.is_alive(c)
+                    && !self.fn_owner_type.contains_key(&c)
+                    && graph.owner_file(c).is_some_and(|cf| imported.contains(&cf))
+                    && candidate_file_matches_module(graph, c, mod_needle)
+            })
+            .collect();
+        if imported_mod_fns.is_empty() {
             return None;
         }
-        if let Some(ref tail) = sub_tail_norm {
-            let mod_fns: Vec<NodeIdx> = proj_fns
-                .iter()
-                .copied()
-                .filter(|&c| candidate_file_matches_module(graph, c, tail))
-                .collect();
-            if !mod_fns.is_empty()
-                && let Some(hit) = self.pick_best(
-                    graph, source, &mod_fns, src_file, src_proj, src_family, false,
-                )
-            {
-                return Some(hit);
-            }
-        }
         self.pick_best(
-            graph, source, &proj_fns, src_file, src_proj, src_family, false,
+            graph,
+            source,
+            &imported_mod_fns,
+            src_file,
+            src_proj,
+            src_family,
+            false,
         )
+    }
+
+    /// Receiver-qualified fallback for imported namespace/module-alias calls (`ns.fn()`):
+    /// strictly excludes same-file standalone functions and unrelated class instance methods so
+    /// untyped container calls (`d.get()`) never bind to arbitrary methods in imported files.
+    #[allow(clippy::too_many_arguments)]
+    fn pick_imported_standalone_for_recv(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        recv: &str,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+    ) -> Option<NodeIdx> {
+        let imported = src_file.and_then(|f| self.imported_files.get(&f))?;
+        let clean_recv = recv.trim();
+        let recv_is_imported_alias = src_file.is_some_and(|sf| {
+            self.local_aliases.contains_key(&(sf, clean_recv.to_owned()))
+                || self
+                    .imported_namespaces
+                    .get(&sf)
+                    .is_some_and(|ns| ns.contains(&clean_recv.to_ascii_lowercase()))
+        });
+        if !recv_is_imported_alias {
+            return None;
+        }
+        let filtered: Vec<NodeIdx> = candidates
+            .iter()
+            .copied()
+            .filter(|&cand| {
+                !self.fn_owner_type.contains_key(&cand)
+                    && graph.owner_file(cand).is_some_and(|cf| imported.contains(&cf))
+            })
+            .collect();
+        if filtered.is_empty() {
+            return None;
+        }
+        self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2751,6 +2904,53 @@ fn tail_eq_internals_visible_to(s: &str) -> bool {
     let start = b.len() - NEEDLE.len();
     (start == 0 || matches!(b[start - 1], b'.' | b':'))
         && b[start..].eq_ignore_ascii_case(NEEDLE)
+}
+
+#[inline]
+fn is_builtin_callable(
+    graph: &WorkGraph,
+    semantics: &crate::semantics::SemanticsRegistry,
+    source: NodeIdx,
+    src_file: Option<NodeIdx>,
+    target_name: &str,
+) -> bool {
+    let lang = match graph.data(source) {
+        NodeData::Function(fp) => fp.language.as_deref(),
+        NodeData::File(fp) => fp.language.as_deref(),
+        NodeData::Type(tp) => tp.language.as_deref(),
+        _ => None,
+    }
+    .or_else(|| {
+        src_file.and_then(|f| match graph.data(f) {
+            NodeData::File(fp) => fp.language.as_deref(),
+            _ => None,
+        })
+    })
+    .unwrap_or("");
+    if lang.is_empty() {
+        return false;
+    }
+    semantics
+        .profile_for_language(lang)
+        .builtin_callables
+        .contains(&target_name)
+}
+
+#[inline]
+fn is_static_fn(graph: &WorkGraph, fn_idx: NodeIdx) -> bool {
+    matches!(graph.data(fn_idx), NodeData::Function(fp) if fp.is_static)
+}
+
+#[inline]
+fn is_fn_parameter(graph: &WorkGraph, source: NodeIdx, ident: &str) -> bool {
+    if ident.is_empty() || ident.contains('.') || graph.node(source).kind() != NodeKind::Function {
+        return false;
+    }
+    graph.out_edges(source).any(|e| {
+        e.kind == RelationshipKind::HasParameter
+            && graph.node(e.to).kind() == NodeKind::Parameter
+            && graph.node(e.to).name == ident
+    })
 }
 
 #[cfg(test)]

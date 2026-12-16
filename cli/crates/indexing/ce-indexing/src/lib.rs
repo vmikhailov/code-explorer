@@ -30,12 +30,13 @@ pub mod snapshot;
 
 use ce_parser_sdk::ParserRegistry;
 
+pub use discovery::scan_unindexed_extensions;
 pub use error::{IndexError, IndexResult};
 pub use graph::{EdgeIdx, GraphEdge, NodeIdx, WorkGraph};
 pub use options::{
     DiagnosticsLevel, IndexOptions, IndexStats, PassSubTiming, PassTelemetry, PhaseTimings,
-    ProgressSink, ScanDiagnostics, ScanProfile, ScratchInputCounts, format_thousands,
-    is_default_ignored_dir, log_tags,
+    ProgressSink, ScanDiagnostics, ScanProfile, ScratchInputCounts, format_seconds_2dp,
+    format_thousands, is_default_ignored_dir, log_tags,
 };
 pub use ownership::{OwnershipIndex, ResolvedProject};
 pub use passes::{GraphPass, PassContext, PassStats};

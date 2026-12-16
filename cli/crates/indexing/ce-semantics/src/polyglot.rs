@@ -183,6 +183,10 @@ impl LanguageSemantics for TemplateLangSemantics {
         &TEMPLATE_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,
@@ -274,6 +278,10 @@ impl LanguageSemantics for RLangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &R_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(
@@ -434,6 +442,10 @@ impl LanguageSemantics for JuliaLangSemantics {
         &JULIA_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,
@@ -581,6 +593,10 @@ impl LanguageSemantics for ApexLangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &APEX_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(
@@ -789,6 +805,10 @@ impl LanguageSemantics for DelphiLangSemantics {
         &DELPHI_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         _arena: &UastArena,
@@ -861,6 +881,10 @@ impl LanguageSemantics for SolidityLangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &SOLIDITY_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(
@@ -973,6 +997,10 @@ impl LanguageSemantics for MoveLangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &MOVE_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(

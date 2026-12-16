@@ -19,6 +19,7 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     files::clojure::ID,
     files::jvm_views::ID,
     files::android::ID,
+    files::spring_spi::ID,
 ];
 
 /// JVM platform plugin registering all JVM file parsers (`java`, `kotlin`, `groovy`, `scala`,
@@ -39,6 +40,7 @@ impl PlatformPlugin for JvmPlatform {
         registry.register_file_parser(files::clojure::ClojureParser);
         registry.register_file_parser(files::jvm_views::JvmViewsParser);
         registry.register_file_parser(files::android::AndroidParser);
+        registry.register_file_parser(files::spring_spi::SpringSpiParser);
 
         registry.register_project_parser(projects::maven::MavenProjectParser);
         registry.register_project_parser(projects::gradle::GradleProjectParser);

@@ -51,6 +51,11 @@ impl FileParser for GroovyParser {
         5
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_groovy_to_uast(ctx.source)
     }

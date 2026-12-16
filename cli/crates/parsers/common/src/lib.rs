@@ -6,11 +6,15 @@
 //! without duplication. Zero dependency on `ce-ontology` or `ce-semantics`.
 
 pub mod avro;
+pub mod cypher;
 pub mod dotenv;
+pub mod gherkin;
 pub mod graphql;
 pub mod html_template;
+pub mod http_file;
 pub mod json;
 pub mod jupyter;
+pub mod kql;
 pub mod make;
 pub mod markdown;
 pub mod prisma;
@@ -20,6 +24,7 @@ pub mod shell;
 pub mod sql;
 pub mod thrift;
 pub mod toml;
+pub mod wsdl;
 pub mod xml;
 pub mod yaml;
 
@@ -91,12 +96,17 @@ pub const FILE_PARSER_IDS: &[ParserId] = &[
     yaml::ID,
     toml::ID,
     sql::ID,
+    cypher::ID,
+    kql::ID,
     markdown::ID,
     proto::ID,
     graphql::ID,
     thrift::ID,
     avro::ID,
+    wsdl::ID,
     prisma::ID,
+    gherkin::ID,
+    http_file::ID,
     jupyter::ID,
     shell::ID,
     make::ID,
@@ -119,12 +129,17 @@ impl PlatformPlugin for CommonPlatform {
         registry.register_shared_file_parser(yaml::YamlParser);
         registry.register_shared_file_parser(toml::TomlParser);
         registry.register_shared_file_parser(sql::SqlParser);
+        registry.register_shared_file_parser(cypher::CypherParser);
+        registry.register_shared_file_parser(kql::KqlParser);
         registry.register_shared_file_parser(markdown::MarkdownParser);
         registry.register_shared_file_parser(proto::ProtoParser);
         registry.register_shared_file_parser(graphql::GraphqlParser);
         registry.register_shared_file_parser(thrift::ThriftParser);
         registry.register_shared_file_parser(avro::AvroParser);
+        registry.register_shared_file_parser(wsdl::WsdlParser);
         registry.register_shared_file_parser(prisma::PrismaParser);
+        registry.register_shared_file_parser(gherkin::GherkinParser);
+        registry.register_shared_file_parser(http_file::HttpFileParser);
         registry.register_shared_file_parser(jupyter::JupyterParser);
         registry.register_shared_file_parser(shell::ShellParser);
         registry.register_shared_file_parser(make::MakeParser);

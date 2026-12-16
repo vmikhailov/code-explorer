@@ -65,5 +65,10 @@ pub static PHP_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfi
     orm_fk_annotations: &["joincolumn", "manytoone", "onetoone"],
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".php"],
+    standalone_web_service_packages: &[
+        "symfony/symfony",
+        "symfony/framework-bundle",
+        "laravel/framework",
+    ],
     ..LanguageSemanticProfile::EMPTY
 };

@@ -337,7 +337,12 @@ impl GraphStore {
             "SELECT n.nid, n.id, COALESCE(n.name, ''), n.kind, COALESCE({sym_fp}, '') AS fp, \
                     COALESCE(json_extract(n.properties, '$.visibility'), 'public'), \
                     COALESCE(CAST(json_extract(n.properties, '$.cyclomatic_complexity') AS INTEGER), 1), \
-                    COALESCE(CAST(json_extract(n.properties, '$.is_test') AS INTEGER), 0), \
+                    (CASE WHEN n.kind IN ({test_k}, {test_suite_k}) \
+                            OR COALESCE(CAST(json_extract(n.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                            OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                       WHERE ed.from_id = n.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                         AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                          THEN 1 ELSE 0 END), \
                     (SELECT COUNT(*) FROM edges ec WHERE ec.from_id = n.nid AND ec.kind = {calls}), \
                     (SELECT COUNT(*) FROM edges ei WHERE ei.to_id = n.nid AND ei.kind IN ({calls}, {deps}, {inh}, {uses})), \
                     (SELECT COUNT(*) FROM edges eo WHERE eo.from_id = n.nid AND eo.kind IN ({calls}, {deps}, {inh}, {uses})) \
@@ -348,6 +353,10 @@ impl GraphStore {
             deps = RelationshipKind::DependsOn.id(),
             inh = RelationshipKind::InheritsFrom.id(),
             uses = RelationshipKind::UsesType.id(),
+            decl_in = RelationshipKind::DeclaredIn.id(),
+            file_k = NodeKind::File.id(),
+            test_k = NodeKind::Test.id(),
+            test_suite_k = NodeKind::TestSuite.id(),
             ty = NodeKind::Type.id(),
             fn_k = NodeKind::Function.id(),
         );
@@ -410,10 +419,10 @@ impl GraphStore {
 
         for row in self.execute_sql(&sym_sql, &empty)?.rows {
             let is_test_flag = val_i64(row.get(7)) != 0;
-            let fp = val_str(row.get(4));
-            if is_test_flag || is_likely_test_path(&fp) {
+            if is_test_flag {
                 continue;
             }
+            let fp = val_str(row.get(4));
             let nid = val_i64(row.first());
             let k = NodeKind::from_id(val_i64(row.get(3)) as i32).unwrap_or(NodeKind::Function);
             snap.symbols.push(RawSymbolRow {
@@ -435,16 +444,4 @@ impl GraphStore {
 
         Ok(snap)
     }
-}
-
-fn is_likely_test_path(fp: &str) -> bool {
-    let lower = fp.replace('\\', "/").to_ascii_lowercase();
-    lower.contains("/tests/")
-        || lower.contains("/test/")
-        || lower.starts_with("tests/")
-        || lower.starts_with("test/")
-        || lower.ends_with("_test.rs")
-        || lower.ends_with(".test.ts")
-        || lower.ends_with(".spec.ts")
-        || lower.ends_with("tests.cs")
 }

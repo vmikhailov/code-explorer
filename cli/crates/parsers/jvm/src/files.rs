@@ -1,4 +1,4 @@
-//! JVM file parsers (`java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`)
+//! JVM file parsers (`java`, `kotlin`, `groovy`, `scala`, `clojure`, `jvm_views`, `android`, `spring_spi`)
 //! — pure UAST output only.
 
 pub mod android;
@@ -8,3 +8,4 @@ pub mod java;
 pub mod jvm_views;
 pub mod kotlin;
 pub mod scala;
+pub mod spring_spi;

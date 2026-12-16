@@ -30,11 +30,15 @@ impl HttpRequest {
     }
 
     pub fn query_bool(&self, key: &str) -> Option<bool> {
-        self.query_param(key).and_then(|v| match v.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" => Some(true),
-            "false" | "0" | "no" => Some(false),
+        let low = self.query_param(key)?.trim().to_ascii_lowercase();
+        if let Ok(b) = low.parse::<bool>() {
+            return Some(b);
+        }
+        match low.as_str() {
+            "1" | "yes" => Some(true),
+            "0" | "no" => Some(false),
             _ => None,
-        })
+        }
     }
 
     pub fn query_usize(&self, key: &str, default: usize) -> usize {

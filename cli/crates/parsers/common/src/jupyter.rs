@@ -37,6 +37,11 @@ impl FileParser for JupyterParser {
         }
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let source = ctx.source;
         let mut arena = UastArena::with_capacity((source.len() / 64).max(32));

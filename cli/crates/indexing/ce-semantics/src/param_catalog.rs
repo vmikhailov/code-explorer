@@ -53,6 +53,28 @@ pub struct LanguageSemanticProfile {
     pub orm_unique_annotations: &'static [&'static str],
     /// File/index suffixes tried when resolving relative module imports in this language.
     pub relative_import_suffixes: &'static [&'static str],
+    /// Global built-in callables (e.g. Python `open`, `type`, `len`) that must not resolve to
+    /// unrelated workspace functions or class methods when called unqualified.
+    pub builtin_callables: &'static [&'static str],
+    /// Scientific/array receiver names (e.g. `np`, `pandas`, `torch`, `polars`) whose `.where(...)`
+    /// calls are tensor/DataFrame masks rather than SQL query builders.
+    pub non_sql_where_receivers: &'static [&'static str],
+    /// Ecosystem package names identifying frontend SPA/UI applications.
+    pub frontend_app_packages: &'static [&'static str],
+    /// Ecosystem package names (exact or prefix ending in `*`) identifying background-job/queue workers.
+    pub worker_packages: &'static [&'static str],
+    /// Ecosystem package names/patterns identifying HTTP/web-server frameworks.
+    pub web_service_packages: &'static [&'static str],
+    /// Ecosystem package names/patterns that promote a manifest-Library project to `Service` standalone.
+    pub standalone_web_service_packages: &'static [&'static str],
+    /// Lowercase annotation names designating a background/scheduled `Job`.
+    pub job_annotations: &'static [&'static str],
+    /// Short base type/interface names designating a background worker `Job`.
+    pub job_base_types: &'static [&'static str],
+    /// Repository/ORM leading write verb prefixes for this ecosystem (empty falls back to shared lexicon).
+    pub orm_write_verbs: &'static [&'static str],
+    /// Repository/ORM leading read verb prefixes for this ecosystem (empty falls back to shared lexicon).
+    pub orm_read_verbs: &'static [&'static str],
 }
 
 impl LanguageSemanticProfile {
@@ -91,6 +113,16 @@ impl LanguageSemanticProfile {
         orm_required_annotations: &[],
         orm_unique_annotations: &[],
         relative_import_suffixes: &[],
+        builtin_callables: &[],
+        non_sql_where_receivers: &[],
+        frontend_app_packages: &[],
+        worker_packages: &[],
+        web_service_packages: &[],
+        standalone_web_service_packages: &[],
+        job_annotations: &[],
+        job_base_types: &[],
+        orm_write_verbs: &[],
+        orm_read_verbs: &[],
     };
 
     #[inline]
@@ -155,9 +187,8 @@ impl LanguageSemanticProfile {
             return Some(nature);
         }
         let short_callee = callee.rsplit('.').next().unwrap_or(callee);
-        if (key.eq_ignore_ascii_case("text")
-            || key.eq_ignore_ascii_case("query")
-            || key.eq_ignore_ascii_case("statement"))
+        const SQL_OPT_KEYS: &[&str] = &["text", "query", "statement"];
+        if SQL_OPT_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
             && (self
                 .sql_option_callees
                 .iter()
@@ -166,7 +197,8 @@ impl LanguageSemanticProfile {
         {
             return Some(ParameterNature::SqlQuery);
         }
-        if (key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("pathname"))
+        const HTTP_OPT_KEYS: &[&str] = &["path", "pathname"];
+        if HTTP_OPT_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
             && (self
                 .http_option_callees
                 .iter()
@@ -364,11 +396,11 @@ impl LanguageSemanticProfile {
             return false;
         }
         let lower = raw_type.to_ascii_lowercase();
+        const OPT_PREFIXES: &[&str] = &["Optional[", "Option<"];
+        const NULL_UNIONS: &[&str] = &["| null", "| undefined"];
         raw_type.ends_with('?')
-            || raw_type.starts_with("Optional[")
-            || raw_type.starts_with("Option<")
-            || lower.contains("| null")
-            || lower.contains("| undefined")
+            || OPT_PREFIXES.iter().any(|p| raw_type.starts_with(p))
+            || NULL_UNIONS.iter().any(|u| lower.contains(u))
     }
 
     pub fn is_orm_unique(&self, attrs: &[&str]) -> bool {
@@ -383,6 +415,26 @@ impl LanguageSemanticProfile {
             let l = a.to_ascii_lowercase();
             self.orm_fk_annotations.iter().any(|f| l.contains(f))
         })
+    }
+
+    pub fn is_orm_write_method(&self, short: &str) -> bool {
+        if self.orm_write_verbs.is_empty() {
+            return crate::lexicon::is_orm_write_verb(short);
+        }
+        let word = crate::lexicon::leading_ident_word(short);
+        self.orm_write_verbs
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&word))
+    }
+
+    pub fn is_orm_read_method(&self, short: &str) -> bool {
+        if self.orm_read_verbs.is_empty() {
+            return crate::lexicon::is_orm_read_verb(short);
+        }
+        let word = crate::lexicon::leading_ident_word(short);
+        self.orm_read_verbs
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&word))
     }
 }
 

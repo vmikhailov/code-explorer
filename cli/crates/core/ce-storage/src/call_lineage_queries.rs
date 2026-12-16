@@ -119,12 +119,22 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let fn_fp = ce_ontology::node_file_path_sql("fn");
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let file_k = NodeKind::File.id();
+        let test_k = NodeKind::Test.id();
+        let test_suite_k = NodeKind::TestSuite.id();
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
              COALESCE(json_extract(r.properties, '$.operation'), ''), \
              COALESCE({fn_fp}, fn.path, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(fn.properties, '$.start_line'), json_extract(r.properties, '$.line'), 0), \
-             fn.nid \
+             fn.nid, \
+             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
+                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                WHERE ed.from_id = fn.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                   THEN 1 ELSE 0 END) \
              FROM edges r \
              JOIN nodes t ON r.to_id = t.nid \
              JOIN nodes fn ON r.from_id = fn.nid AND fn.kind = {} \
@@ -147,10 +157,20 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let fn_fp = ce_ontology::node_file_path_sql("fn");
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let file_k = NodeKind::File.id();
+        let test_k = NodeKind::Test.id();
+        let test_suite_k = NodeKind::TestSuite.id();
         let sql = format!(
             "SELECT t.name, COALESCE(fn.name, ''), COALESCE(owner.name, ''), \
              COALESCE({fn_fp}, fn.path, ''), \
-             COALESCE(json_extract(fn.properties, '$.start_line'), 0), fn.nid \
+             COALESCE(json_extract(fn.properties, '$.start_line'), 0), fn.nid, \
+             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
+                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                WHERE ed.from_id = fn.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                   THEN 1 ELSE 0 END) \
              FROM edges r \
              JOIN nodes t ON r.from_id = t.nid \
              JOIN nodes fn ON r.to_id = fn.nid AND fn.kind = {} \
@@ -173,12 +193,23 @@ impl GraphStore {
         }
         let in_list = join_i64_csv(table_nids);
         let q_fp = ce_ontology::node_file_path_sql("q");
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let file_k = NodeKind::File.id();
+        let test_k = NodeKind::Test.id();
+        let test_suite_k = NodeKind::TestSuite.id();
         let sql = format!(
             "SELECT t.name, r.kind, COALESCE(q.name, ''), \
              COALESCE(json_extract(q.properties, '$.query_text'), ''), \
              COALESCE(q.path, {q_fp}, json_extract(r.properties, '$.file_path'), ''), \
              COALESCE(json_extract(q.properties, '$.line'), json_extract(q.properties, '$.start_line'), 0), \
-             COALESCE(fn.name, ''), COALESCE(owner.name, ''), COALESCE(fn.nid, 0) \
+             COALESCE(fn.name, ''), COALESCE(owner.name, ''), COALESCE(fn.nid, 0), \
+             (CASE WHEN fn.kind IN ({test_k}, {test_suite_k}) \
+                     OR COALESCE(CAST(json_extract(fn.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR COALESCE(CAST(json_extract(q.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                WHERE ed.from_id IN (q.nid, COALESCE(fn.nid, -1)) AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                   THEN 1 ELSE 0 END) \
              FROM edges r \
              JOIN nodes t ON r.to_id = t.nid \
              JOIN nodes q ON r.from_id = q.nid AND q.kind = {} \
@@ -205,10 +236,20 @@ impl GraphStore {
         }
         let fn_in = join_i64_csv(fn_nids);
         let c_fp = ce_ontology::node_file_path_sql("c");
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let file_k = NodeKind::File.id();
+        let test_k = NodeKind::Test.id();
+        let test_suite_k = NodeKind::TestSuite.id();
         let sql = format!(
             "SELECT ec.to_id, COALESCE(c.name, ''), COALESCE(owner.name, ''), \
              COALESCE({c_fp}, c.path, ''), \
-             COALESCE(json_extract(c.properties, '$.start_line'), 0) \
+             COALESCE(json_extract(c.properties, '$.start_line'), 0), \
+             (CASE WHEN c.kind IN ({test_k}, {test_suite_k}) \
+                     OR COALESCE(CAST(json_extract(c.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                WHERE ed.from_id = c.nid AND ed.kind = {decl_in} AND f.kind = {file_k} \
+                                  AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                   THEN 1 ELSE 0 END) \
              FROM edges ec \
              JOIN nodes c ON ec.from_id = c.nid AND c.kind = {} \
              LEFT JOIN edges em ON em.to_id = c.nid AND em.kind = {} \
@@ -286,7 +327,10 @@ impl GraphStore {
              COALESCE(json_extract(c.properties, '$.project_name'), json_extract(c.properties, '$.project'), ''), \
              COALESCE(c.path, c.file_path, f.path, ''), \
              COALESCE(json_extract(c.properties, '$.start_line'), 0), \
-             COALESCE(json_extract(c.properties, '$.is_test'), 0) \
+             (CASE WHEN c.kind IN ({}, {}) \
+                     OR COALESCE(CAST(json_extract(c.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                   THEN 1 ELSE 0 END) \
              FROM edges e \
              JOIN nodes t ON e.to_id = t.nid \
              JOIN nodes c ON e.from_id = c.nid \
@@ -295,6 +339,8 @@ impl GraphStore {
              LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND e.kind IN ({rel_sql})",
+            NodeKind::Test.id(),
+            NodeKind::TestSuite.id(),
             RelationshipKind::HasMethod.id(),
             NodeKind::Type.id(),
             RelationshipKind::DeclaredIn.id(),
@@ -320,7 +366,10 @@ impl GraphStore {
              COALESCE(json_extract(c.properties, '$.project_name'), json_extract(c.properties, '$.project'), ''), \
              COALESCE(c.path, c.file_path, f.path, ''), \
              COALESCE(json_extract(c.properties, '$.start_line'), 0), \
-             COALESCE(json_extract(c.properties, '$.is_test'), 0) \
+             (CASE WHEN c.kind IN ({}, {}) \
+                     OR COALESCE(CAST(json_extract(c.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                   THEN 1 ELSE 0 END) \
              FROM nodes t \
              JOIN edges em_t ON em_t.from_id = t.nid AND em_t.kind = {has_method} \
              JOIN nodes fn ON em_t.to_id = fn.nid AND fn.kind = {fn_kind} \
@@ -332,6 +381,8 @@ impl GraphStore {
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND t.kind = {type_kind} \
              AND NOT EXISTS (SELECT 1 FROM edges self_m WHERE self_m.from_id = t.nid AND self_m.to_id = c.nid AND self_m.kind = {has_method})",
+            NodeKind::Test.id(),
+            NodeKind::TestSuite.id(),
             RelationshipKind::Calls.id(),
             RelationshipKind::DeclaredIn.id(),
             RelationshipKind::DeclaredIn.id(),
@@ -358,7 +409,10 @@ impl GraphStore {
              COALESCE(json_extract(c.properties, '$.project_name'), json_extract(c.properties, '$.project'), ''), \
              COALESCE(c.path, c.file_path, f.path, ''), \
              COALESCE(json_extract(c.properties, '$.start_line'), 0), \
-             COALESCE(json_extract(c.properties, '$.is_test'), 0) \
+             (CASE WHEN c.kind IN ({}, {}) \
+                     OR COALESCE(CAST(json_extract(c.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                     OR COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                   THEN 1 ELSE 0 END) \
              FROM edges e \
              JOIN nodes t ON e.from_id = t.nid \
              JOIN nodes c ON e.to_id = c.nid \
@@ -367,6 +421,8 @@ impl GraphStore {
              LEFT JOIN edges ed ON ed.from_id = c.nid AND ed.kind IN ({}, {}) \
              LEFT JOIN nodes f ON ed.to_id = f.nid AND f.kind = {} \
              WHERE t.nid IN ({in_list}) AND e.kind IN ({rel_sql})",
+            NodeKind::Test.id(),
+            NodeKind::TestSuite.id(),
             RelationshipKind::HasMethod.id(),
             NodeKind::Type.id(),
             RelationshipKind::DeclaredIn.id(),
@@ -511,28 +567,7 @@ impl GraphStore {
                 if !q.is_empty() && !s.is_empty() {
                     let looks_like_file = q.contains('/')
                         || q.contains('\\')
-                        || matches!(
-                            q.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref(),
-                            Some(
-                                "cs" | "java"
-                                    | "kt"
-                                    | "ts"
-                                    | "tsx"
-                                    | "js"
-                                    | "jsx"
-                                    | "rs"
-                                    | "go"
-                                    | "py"
-                                    | "rb"
-                                    | "php"
-                                    | "cpp"
-                                    | "c"
-                                    | "h"
-                                    | "swift"
-                                    | "proto"
-                                    | "sql"
-                            )
-                        );
+                        || self.is_indexed_file_qualifier(q)?;
                     if looks_like_file {
                         (None, Some(q), s)
                     } else {
@@ -650,6 +685,34 @@ impl GraphStore {
         );
         self.execute_sql(&sql, &BTreeMap::new())
     }
+
+    fn is_indexed_file_qualifier(&self, qual: &str) -> Result<bool> {
+        let norm = qual.trim().replace('\\', "/");
+        if norm.is_empty() {
+            return Ok(false);
+        }
+        let file_kind = NodeKind::File.id();
+        let esc = norm
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let suffix_pat = format!("%/{esc}");
+        let mut params = BTreeMap::new();
+        params.insert("q".to_owned(), Value::String(norm));
+        params.insert("pat".to_owned(), Value::String(suffix_pat));
+        let sql = format!(
+            "SELECT 1 FROM nodes \
+             WHERE kind = {file_kind} \
+               AND (path = @q COLLATE NOCASE \
+                    OR file_path = @q COLLATE NOCASE \
+                    OR name = @q COLLATE NOCASE \
+                    OR path LIKE @pat ESCAPE '\\' COLLATE NOCASE \
+                    OR file_path LIKE @pat ESCAPE '\\' COLLATE NOCASE) \
+             LIMIT 1"
+        );
+        let res = self.execute_sql(&sql, &params)?;
+        Ok(!res.is_empty())
+    }
 }
 
 fn collect_nids(res: &QueryResult) -> Vec<i64> {
@@ -657,4 +720,78 @@ fn collect_nids(res: &QueryResult) -> Vec<i64> {
         .iter()
         .filter_map(|r| r.first().and_then(|v| v.as_i64()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_target_candidates_distinguishes_indexed_file_from_project_via_sqlite() {
+        let store = GraphStore::open_in_memory().expect("open_in_memory");
+        let file_k = NodeKind::File.id();
+        let fn_k = NodeKind::Function.id();
+        let proj_k = NodeKind::Project.id();
+        let decl_in = RelationshipKind::DeclaredIn.id();
+        let contains = RelationshipKind::Contains.id();
+
+        store
+            .seed_test_sql(&format!(
+                "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
+                   (1, 'proj:ord', {proj_k}, 'Ordering.API', 'services/Ordering.API', 'services/Ordering.API', jsonb('{{}}')),
+                   (2, 'f:ex', {file_k}, 'worker.ex', 'lib/worker.ex', 'lib/worker.ex', jsonb('{{}}')),
+                   (3, 'f:ex2', {file_k}, 'other.ex', 'lib/other.ex', 'lib/other.ex', jsonb('{{}}')),
+                   (4, 'fn:1', {fn_k}, 'perform', 'lib/worker.ex', 'lib/worker.ex', jsonb('{{\"project\":\"Ordering.API\",\"start_line\":12}}')),
+                   (5, 'fn:2', {fn_k}, 'perform', 'lib/other.ex', 'lib/other.ex', jsonb('{{\"project\":\"Billing.API\",\"start_line\":20}}'));
+                 INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+                   (4, 2, {decl_in}, jsonb('{{}}')),
+                   (5, 3, {decl_in}, jsonb('{{}}')),
+                   (1, 2, {contains}, jsonb('{{}}'));"
+            ))
+            .expect("seed");
+
+        // Bare filename qualifier with non-hardcoded `.ex` extension resolves via SQLite File node
+        let by_file = store
+            .resolve_target_candidates("worker.ex::perform", &TargetScope::default())
+            .expect("resolve file::sym");
+        assert_eq!(by_file.len(), 1);
+        assert_eq!(by_file[0].file_path, "lib/worker.ex");
+
+        // Dotted project name (`Ordering.API`) that is NOT an indexed file resolves as project qualifier
+        let by_proj = store
+            .resolve_target_candidates("Ordering.API::perform", &TargetScope::default())
+            .expect("resolve project::sym");
+        assert_eq!(by_proj.len(), 1);
+        assert_eq!(by_proj[0].project, "Ordering.API");
+    }
+
+    #[test]
+    fn find_symbols_populates_is_test_from_graph_and_owning_file() {
+        let store = GraphStore::open_in_memory().expect("open_in_memory");
+        let file_k = NodeKind::File.id();
+        let fn_k = NodeKind::Function.id();
+        let decl_in = RelationshipKind::DeclaredIn.id();
+
+        store
+            .seed_test_sql(&format!(
+                "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
+                   (1, 'f:prod', {file_k}, 'OrderService.cs', 'src/OrderService.cs', 'src/OrderService.cs', jsonb('{{\"is_test\":false}}')),
+                   (2, 'f:spec', {file_k}, 'OrderChecks.cs', 'checks/OrderChecks.cs', 'checks/OrderChecks.cs', jsonb('{{\"is_test\":true}}')),
+                   (3, 'fn:prod', {fn_k}, 'HandleOrder', 'src/OrderService.cs', 'src/OrderService.cs', jsonb('{{\"start_line\":5}}')),
+                   (4, 'fn:spec', {fn_k}, 'HandleOrderCheck', 'checks/OrderChecks.cs', 'checks/OrderChecks.cs', jsonb('{{\"start_line\":9}}'));
+                 INSERT INTO edges (from_id, to_id, kind, properties) VALUES
+                   (3, 1, {decl_in}, jsonb('{{}}')),
+                   (4, 2, {decl_in}, jsonb('{{}}'));"
+            ))
+            .expect("seed");
+
+        let hits = store
+            .find_symbols("HandleOrder", None, None, 10)
+            .expect("find_symbols");
+        assert_eq!(hits.len(), 2);
+        let prod = hits.iter().find(|h| h.name == "HandleOrder").unwrap();
+        let spec = hits.iter().find(|h| h.name == "HandleOrderCheck").unwrap();
+        assert!(!prod.is_test);
+        assert!(spec.is_test);
+    }
 }

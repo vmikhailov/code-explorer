@@ -14,6 +14,7 @@ use crate::{
 pub static RUBY_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfile {
     is_code_language: true,
     relative_import_suffixes: &[".rb"],
+    worker_packages: &["sidekiq"],
     ..LanguageSemanticProfile::EMPTY
 };
 
@@ -44,6 +45,10 @@ impl LanguageSemantics for RubyLangSemantics {
 
     fn semantic_profile(&self) -> &'static LanguageSemanticProfile {
         &RUBY_SEMANTIC_PROFILE
+    }
+
+    fn requires_live_uast(&self) -> bool {
+        true
     }
 
     fn apply_uast_semantics<'a>(

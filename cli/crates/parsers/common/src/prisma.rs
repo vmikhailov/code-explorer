@@ -34,6 +34,11 @@ impl FileParser for PrismaParser {
         ce_parser_sdk::ExtractionPolicy::CONTRACT_SPEC
     }
 
+    #[inline]
+    fn supports_live_uast_hooks(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         let mut arena = UastArena::with_capacity((ctx.source.len() / 24).max(32));
         let (body, _) = ce_parser_sdk::strip_utf8_bom(ctx.source);

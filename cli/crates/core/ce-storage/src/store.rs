@@ -512,6 +512,10 @@ impl GraphStore {
         let has_method_id = RelationshipKind::HasMethod.id();
         let has_member_id = RelationshipKind::HasMember.id();
         let contains_id = RelationshipKind::Contains.id();
+        let decl_in_id = RelationshipKind::DeclaredIn.id();
+        let file_kind_id = NodeKind::File.id();
+        let test_kind_id = NodeKind::Test.id();
+        let test_suite_kind_id = NodeKind::TestSuite.id();
 
         let like_escaped = escape_like_pattern(query_trim);
         let prefix_pattern = format!("{like_escaped}%");
@@ -550,7 +554,13 @@ impl GraphStore {
                        AND o.kind = {type_kind_id} LIMIT 1) AS owner_name, \
                     (SELECT p.name FROM edges ep JOIN nodes p ON p.nid = ep.from_id \
                      WHERE ep.to_id = n.nid AND ep.kind = {contains_id} \
-                       AND p.kind IN ({proj_in}) LIMIT 1) AS direct_proj \
+                       AND p.kind IN ({proj_in}) LIMIT 1) AS direct_proj, \
+                    (CASE WHEN n.kind IN ({test_kind_id}, {test_suite_kind_id}) \
+                            OR COALESCE(CAST(json_extract(n.properties, '$.is_test') AS INTEGER), 0) != 0 \
+                            OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
+                                       WHERE ed.from_id = n.nid AND ed.kind = {decl_in_id} AND f.kind = {file_kind_id} \
+                                         AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
+                          THEN 1 ELSE 0 END) AS is_test \
              FROM nodes n "
         );
 
@@ -635,6 +645,7 @@ impl GraphStore {
             let start_line: Option<i64> = row.get(4)?;
             let owner_name: Option<String> = row.get(5)?;
             let direct_proj: Option<String> = row.get(6)?;
+            let is_test = row.get::<_, i64>(7).unwrap_or(0) != 0;
 
             let file_path = raw_path.map(|p| normalize_symbol_path(&p));
             let kind = NodeKind::from_id(kind_id)
@@ -680,6 +691,7 @@ impl GraphStore {
                 file_path,
                 start_line: start_line.filter(|&l| l > 0),
                 project,
+                is_test,
                 score,
             });
         }

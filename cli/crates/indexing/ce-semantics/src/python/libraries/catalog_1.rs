@@ -269,6 +269,51 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
+            id: "pygresql",
+            name: "PostgreSQL (PyGreSQL)",
+            supported_patterns: &["pg", "pg.*", "pgdb", "pgdb.*", "pygresql", "pygresql.*"],
+            is_built_in: false,
+            data_store_rules: &[
+                DataStoreRule {
+                    methods: &[
+                        "query",
+                        "query_formatted",
+                        "query_prepared",
+                        "prepare",
+                        "execute",
+                        "executemany",
+                        "connect",
+                        "DB",
+                    ],
+                    receiver_hints: &["pg", "pgdb", "db", "conn", "connection", "cur", "cursor", "self"],
+                    db_engine: "PostgreSQL",
+                    static_target: Some("postgres"),
+                    is_write_methods: &[],
+                    emit_query: true,
+                    emit_dataset: false,
+                },
+                DataStoreRule {
+                    methods: &["insert", "update", "upsert", "delete", "truncate", "get", "clear"],
+                    receiver_hints: &["pg", "pgdb", "db", "conn", "connection"],
+                    db_engine: "PostgreSQL",
+                    static_target: Some("postgres"),
+                    is_write_methods: &["insert", "update", "upsert", "delete", "truncate", "clear"],
+                    emit_query: true,
+                    emit_dataset: false,
+                },
+            ],
+            messaging_rules: &[],
+            outbound_http_rules: &[],
+            sql_sink_rules: &[SqlSinkRule {
+                methods: &["query", "query_formatted", "prepare", "execute", "executemany"],
+                receiver_hints: &["pg", "pgdb", "db", "conn", "connection", "cur", "cursor", "self"],
+                db_engine: "PostgreSQL",
+                require_sql_text: true,
+            }],
+            http_route_rules: &[],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
             id: "asyncpg",
             name: "asyncpg",
             supported_patterns: &["asyncpg", "asyncpg.*"],

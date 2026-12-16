@@ -11,14 +11,18 @@ use ce_ontology::{
 };
 use ce_uast::enricher::analyze_function_body_scopes_with_profile;
 use ce_uast::{
-    CallSyntaxKind, CallValueSemantics, ControlFlowKind, FunctionSyntaxKind, LiteralSyntaxKind,
-    MemberSyntaxKind, NodeId, NodePayload, NodeRange, ScopeKind as UastScopeKind, SqlOperationKind,
-    SyntaxListKind, SyntaxModifiers, TypeSyntaxKind, UastArena,
+    CallSyntaxKind, CallValueSemantics, CollectionSyntaxKind, ControlFlowKind, FunctionSyntaxKind,
+    LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
+    ScopeKind as UastScopeKind, SqlOperationKind, SyntaxListKind, SyntaxModifiers, TypeSyntaxKind,
+    UastArena,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use ce_parser_sdk::ExtractionPolicy;
-use ce_semantics::{classify_sql_query_name, looks_like_sql, typed_bridge::is_non_primitive_type};
+use ce_semantics::{
+    classify_sql_query_name, looks_like_sql, starts_with_sql_lead,
+    typed_bridge::is_non_primitive_type,
+};
 use crate::graph::scratch::{ConfigEntry, ConstEntry, FunctionScratchHints, TypeScratchHints};
 use crate::ids;
 use crate::semantics::LanguageSemantics;
@@ -73,10 +77,7 @@ pub(crate) fn is_relevant_config_kv_value(val: &str) -> bool {
 }
 
 fn is_bool_or_null_literal(s: &str) -> bool {
-    matches!(
-        s.to_ascii_lowercase().as_str(),
-        "true" | "false" | "null" | "none" | "nil" | "undefined" | "nan"
-    )
+    ce_semantics::lexicon::is_bool_or_null_literal_token(s)
 }
 
 fn is_pure_number_literal(s: &str) -> bool {
@@ -153,6 +154,8 @@ pub fn extract_layer3_from_uast(
         enclosing_type_exported: false,
         consts_env: FxHashMap::default(),
         local_consts_stack: Vec::new(),
+        file_callable_tables: FxHashMap::default(),
+        local_callable_tables_stack: Vec::new(),
         import_aliases: FxHashMap::default(),
         imported_symbols: FxHashSet::default(),
         flow: FlowCtx::default(),
@@ -179,6 +182,9 @@ struct FlowCtx {
     parallel_depth: u16,
 }
 
+type CallableTarget = (String, Option<String>);
+type CallableTableMap = FxHashMap<String, Vec<CallableTarget>>;
+
 struct Extractor<'a> {
     arena: &'a UastArena,
     source: &'a str,
@@ -197,6 +203,8 @@ struct Extractor<'a> {
     enclosing_type_exported: bool,
     consts_env: FxHashMap<String, String>,
     local_consts_stack: Vec<FxHashMap<String, String>>,
+    file_callable_tables: CallableTableMap,
+    local_callable_tables_stack: Vec<CallableTableMap>,
     import_aliases: FxHashMap<String, String>,
     imported_symbols: FxHashSet<String>,
     flow: FlowCtx,
@@ -1142,7 +1150,9 @@ impl<'a> Extractor<'a> {
             let prev_par_aw = std::mem::replace(&mut self.parallel_awaited_ids, body_par_awaited);
             self.flow = FlowCtx::default();
             self.local_consts_stack.push(FxHashMap::default());
+            self.local_callable_tables_stack.push(FxHashMap::default());
             self.visit_expr(b, fn_local, is_test, depth + 1);
+            self.local_callable_tables_stack.pop();
             self.local_consts_stack.pop();
             self.flow = prev_flow;
             self.call_arg_flows = prev_arg_flows;
@@ -1370,6 +1380,12 @@ impl<'a> Extractor<'a> {
                     var_name: name.to_owned(),
                     type_name: ctor_ty,
                 });
+            } else if let Some(container_ty) = self.inferred_builtin_container_type(init_id) {
+                self.out.var_bindings.push(LocalVarBinding {
+                    scope: enclosing,
+                    var_name: name.to_owned(),
+                    type_name: container_ty.to_owned(),
+                });
             } else if matches!(
                 self.arena.get(init_id).map(|n| &n.payload),
                 Some(
@@ -1391,6 +1407,7 @@ impl<'a> Extractor<'a> {
                     });
                 }
             }
+            self.record_callable_table_binding(name, init_id, enclosing == FILE_LOCAL);
         }
 
         if let Some(init_id) = initializer
@@ -1649,18 +1666,42 @@ impl<'a> Extractor<'a> {
                 );
             }
             NodePayload::AssignmentExpression {
+                operator,
                 left: Some(lhs),
                 right: Some(rhs),
-                ..
             } => {
                 if self
                     .effective_policy(enclosing_is_test)
                     .contains(ExtractionPolicy::CONST_TABLES)
                 {
+                    let op_txt = self.arena.slice_trimmed(*operator, self.source);
                     let lhs_text = self.expr_text(*lhs);
+                    let is_simple_lhs = !lhs_text.is_empty()
+                        && lhs_text
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_');
                     let rhs_str = self.eval_string_literal(*rhs);
+                    let effective_val = if op_txt == "+=" && is_simple_lhs {
+                        if let Some(prev) = self.lookup_const(&lhs_text) {
+                            if let Some(ref add) = rhs_str {
+                                let mut combined = prev.to_owned();
+                                combined.push_str(add);
+                                Some(combined)
+                            } else if starts_with_sql_lead(prev) {
+                                let mut combined = prev.to_owned();
+                                combined.push_str(&self.placeholder_for_expr(*rhs));
+                                Some(combined)
+                            } else {
+                                rhs_str
+                            }
+                        } else {
+                            rhs_str
+                        }
+                    } else {
+                        rhs_str
+                    };
                     if !enclosing_is_test
-                        && let Some(ref val) = rhs_str
+                        && let Some(ref val) = effective_val
                         && looks_like_sql(val)
                     {
                         self.out.semantics.sql_sites.push(CachedSqlSite {
@@ -1670,13 +1711,24 @@ impl<'a> Extractor<'a> {
                             line: span.start_line.saturating_add(1),
                         });
                     }
-                    if !lhs_text.is_empty()
-                        && lhs_text
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        && let Some(val) = rhs_str
-                    {
-                        self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
+                    if is_simple_lhs {
+                        if let Some(val) = effective_val {
+                            self.record_const_binding(&lhs_text, &val, enclosing == FILE_LOCAL, false);
+                        }
+                        if op_txt != "+=" {
+                            if let Some(container_ty) = self.inferred_builtin_container_type(*rhs) {
+                                self.out.var_bindings.push(LocalVarBinding {
+                                    scope: enclosing,
+                                    var_name: lhs_text.clone(),
+                                    type_name: container_ty.to_owned(),
+                                });
+                            }
+                            self.record_callable_table_binding(
+                                &lhs_text,
+                                *rhs,
+                                enclosing == FILE_LOCAL,
+                            );
+                        }
                     } else if enclosing == FILE_LOCAL
                         && let Some(export_name) = lhs_text
                             .strip_prefix("exports.")
@@ -1935,6 +1987,7 @@ impl<'a> Extractor<'a> {
         } else {
             enclosing
         };
+        let arg_ids = self.arena.children_of(arguments);
         if !meth.is_empty() {
             let rel_kind = if kind == CallSyntaxKind::Constructor {
                 RelationshipKind::Instantiates
@@ -1959,15 +2012,61 @@ impl<'a> Extractor<'a> {
                 loop_depth: self.flow.loop_depth,
                 arg_flow: self.call_arg_flows.get(&call_nid).cloned(),
             };
-            self.out.unresolved_refs.push(LocalUnresolvedRef {
-                source: call_source,
-                target_name: strip_generics(&meth).to_owned(),
-                receiver: (!recv.is_empty()).then(|| recv.clone()),
-                kind: rel_kind,
-                line: Some(line),
-                col: Some(col),
-                call_props: Some(call_props),
-            });
+
+            // Dynamic dispatch through a callable dict/list table (`steps.get(level)(...)`,
+            // `steps[level](...)`, or `handler = steps.get(level); handler(...)`).
+            let dispatch_targets = self.resolve_callable_table_for_call(callee, &recv, &meth);
+            if !dispatch_targets.is_empty() {
+                for (t_name, t_recv) in dispatch_targets {
+                    let mut dyn_props = call_props.clone();
+                    dyn_props.is_dynamic = true;
+                    self.out.unresolved_refs.push(LocalUnresolvedRef {
+                        source: call_source,
+                        target_name: t_name,
+                        receiver: t_recv,
+                        kind: RelationshipKind::Calls,
+                        line: Some(line),
+                        col: Some(col),
+                        call_props: Some(dyn_props),
+                    });
+                }
+            } else if recv.is_empty() && meth == "getattr" && arg_ids.len() >= 2 {
+                // Static-name `getattr(obj, "method_name")` -> dynamic call ref `(obj, method_name)`.
+                if let Some(obj_eid) = self.arg_expr_id(arg_ids[0])
+                    && let Some(attr_eid) = self.arg_expr_id(arg_ids[1])
+                    && let Some(attr_name) = self.eval_string_literal(attr_eid)
+                    && !attr_name.is_empty()
+                    && attr_name.len() <= 80
+                    && attr_name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    let obj_txt = self.expr_text(obj_eid);
+                    if !obj_txt.is_empty() && !obj_txt.contains('(') {
+                        let mut dyn_props = call_props.clone();
+                        dyn_props.is_dynamic = true;
+                        self.out.unresolved_refs.push(LocalUnresolvedRef {
+                            source: call_source,
+                            target_name: attr_name,
+                            receiver: Some(obj_txt),
+                            kind: RelationshipKind::Calls,
+                            line: Some(line),
+                            col: Some(col),
+                            call_props: Some(dyn_props),
+                        });
+                    }
+                }
+            } else {
+                self.out.unresolved_refs.push(LocalUnresolvedRef {
+                    source: call_source,
+                    target_name: strip_generics(&meth).to_owned(),
+                    receiver: (!recv.is_empty()).then(|| recv.clone()),
+                    kind: rel_kind,
+                    line: Some(line),
+                    col: Some(col),
+                    call_props: Some(call_props),
+                });
+            }
         }
 
         let prev_flow = self.flow;
@@ -1975,7 +2074,6 @@ impl<'a> Extractor<'a> {
             self.flow.parallel_depth = self.flow.parallel_depth.saturating_add(1);
         }
 
-        let arg_ids = self.arena.children_of(arguments);
         let full_callee = if recv.is_empty() {
             meth.clone()
         } else {
@@ -2730,85 +2828,7 @@ impl<'a> Extractor<'a> {
                     })
             }
             NodePayload::InterpolatedStringExpression { parts } => {
-                let slice = self.arena.children_of(*parts);
-                if !slice.is_empty() {
-                    let mut out = String::new();
-                    for &pid in slice {
-                        if let Some(pn) = self.arena.get(pid) {
-                            match &pn.payload {
-                                NodePayload::LiteralExpression {
-                                    kind:
-                                        LiteralSyntaxKind::String
-                                        | LiteralSyntaxKind::RawString
-                                        | LiteralSyntaxKind::Char,
-                                    value,
-                                } => {
-                                    let seg = self.arena.slice_str(*value, self.source);
-                                    let unquoted = if seg.len() >= 2
-                                        && ((seg.starts_with('"') && seg.ends_with('"'))
-                                            || (seg.starts_with('\'') && seg.ends_with('\''))
-                                            || (seg.starts_with('`') && seg.ends_with('`')))
-                                    {
-                                        &seg[1..seg.len() - 1]
-                                    } else {
-                                        seg
-                                    };
-                                    out.push_str(unquoted);
-                                }
-                                NodePayload::SyntaxList { items, .. } => {
-                                    let kids = self.arena.children_of(*items);
-                                    if kids.is_empty() {
-                                        out.push_str(&self.expr_text(pid));
-                                    } else {
-                                        for &cid in kids {
-                                            if let Some(v) =
-                                                self.eval_string_literal_depth(cid, depth + 1)
-                                            {
-                                                out.push_str(&v);
-                                            } else {
-                                                let raw_c = self.expr_text(cid);
-                                                if raw_c.is_empty() {
-                                                    out.push('*');
-                                                } else {
-                                                    out.push('{');
-                                                    out.push_str(raw_c.trim_matches(['{', '}', '$']));
-                                                    out.push('}');
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    if let Some(v) = self.eval_string_literal_depth(pid, depth + 1)
-                                    {
-                                        out.push_str(&v);
-                                    } else {
-                                        let raw_p = self.expr_text(pid);
-                                        if raw_p.is_empty() {
-                                            out.push('*');
-                                        } else {
-                                            out.push('{');
-                                            out.push_str(raw_p.trim_matches(['{', '}', '$']));
-                                            out.push('}');
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return (!out.is_empty()).then_some(out);
-                }
-                let raw = self.arena.slice_trimmed(
-                    ce_uast::SourceSlice::new(
-                        node.span.start_byte as usize,
-                        node.span.end_byte as usize,
-                    ),
-                    self.source,
-                );
-                let trimmed = raw
-                    .trim_start_matches(['$', '@', 'f', 'F', 'r', 'R'])
-                    .trim_matches(['"', '\'', '`']);
-                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                self.eval_interpolated_string_depth(node, *parts, depth)
             }
             NodePayload::ParenthesizedExpression { expression: Some(inner) }
             | NodePayload::TypeCastExpression { expression: Some(inner), .. } => {
@@ -2818,158 +2838,299 @@ impl<'a> Extractor<'a> {
                 operator,
                 left: Some(l),
                 right: Some(r),
-            } => {
-                let op = self.arena.slice_trimmed(*operator, self.source);
-                if op == "+" {
-                    if let Some(mut a) = self.eval_string_literal_depth(*l, depth + 1) {
-                        if let Some(b) = self.eval_string_literal_depth(*r, depth + 1) {
-                            a.push_str(&b);
-                        } else if a.starts_with("http://")
-                            || a.starts_with("https://")
-                            || a.starts_with('/')
-                        {
-                            a.push_str(&self.placeholder_for_expr(*r));
-                        } else {
-                            return None;
-                        }
-                        Some(a)
-                    } else if let Some(b) = self.eval_string_literal_depth(*r, depth + 1)
-                        && b.starts_with('/')
-                        && matches!(
-                            self.arena.get(*l).map(|n| &n.payload),
-                            Some(
-                                NodePayload::IdentifierExpression { .. }
-                                    | NodePayload::MemberAccessExpression { .. }
-                            )
-                        )
-                    {
-                        let l_raw = self.expr_text(*l);
-                        if !l_raw.is_empty()
-                            && !l_raw.starts_with("process.")
-                            && !l_raw.starts_with("req.")
-                            && !l_raw.chars().any(char::is_whitespace)
-                        {
-                            Some(format!("{{{l_raw}}}{b}"))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else if op == "??" || op == "||" {
-                    self.eval_string_literal_depth(*l, depth + 1)
-                        .or_else(|| self.eval_string_literal_depth(*r, depth + 1))
-                } else {
-                    None
-                }
-            }
+            } => self.eval_binary_string_depth(*operator, *l, *r, depth),
             NodePayload::CallExpression {
                 semantics,
                 callee,
                 method,
                 arguments,
                 ..
-            } => {
-                let m = self.arena.slice_trimmed(*method, self.source);
-                let full_c = if m.is_empty() {
-                    callee.map(|c| self.expr_text(c)).unwrap_or_default()
-                } else {
-                    m.to_owned()
-                };
-                let short_m = full_c.rsplit(['.', ':']).next().unwrap_or(&full_c).trim();
-                let args = self.arena.children_of(*arguments);
-                if *semantics == CallValueSemantics::StringFormat
-                    || short_m.eq_ignore_ascii_case("sprintf")
-                {
-                    let first_expr = args.first().and_then(|&aid| self.arg_expr_id(aid))?;
-                    let fmt = self.eval_string_literal_depth(first_expr, depth + 1)?;
-                    let rest: Vec<String> = args
-                        .iter()
-                        .skip(1)
-                        .map(|&aid| {
-                            self.arg_expr_id(aid)
-                                .and_then(|e| {
-                                    self.eval_string_literal_depth(e, depth + 1)
-                                        .or_else(|| Some(self.placeholder_for_expr(e)))
-                                })
-                                .unwrap_or_else(|| "{param}".to_owned())
-                        })
-                        .collect();
-                    Some(format_sprintf_template(&fmt, &rest))
-                } else if args.len() == 1
-                    && matches!(
-                        short_m.to_ascii_lowercase().as_str(),
-                        "create" | "parse" | "fromstring" | "of"
-                    )
-                    && matches!(
-                        callee
-                            .map(|c| self.expr_text(c))
-                            .unwrap_or_default()
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "uri" | "url"
-                    )
-                {
-                    let inner = self.arg_expr_id(args[0])?;
-                    self.eval_string_literal_depth(inner, depth + 1)
-                } else if args.is_empty()
-                    && !full_c.is_empty()
-                    && !full_c.contains('.')
-                    && !full_c.contains(':')
-                {
-                    self.lookup_const(&full_c)
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            self.imported_symbols
-                                .contains(full_c.as_str())
-                                .then(|| format!("{{{full_c}}}"))
-                        })
-                } else {
-                    None
-                }
-            }
+            } => self.eval_call_string_depth(*semantics, *callee, *method, *arguments, depth),
             NodePayload::IndexExpression { index: Some(idx_id), .. } => {
                 self.eval_string_literal_depth(*idx_id, depth + 1)
                     .filter(|k| !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_whitespace))
                     .map(|k| format!("{{{k}}}"))
             }
             NodePayload::SyntaxList { items, .. } => {
-                let kids = self.arena.children_of(*items);
-                if kids.len() == 1 {
-                    self.eval_string_literal_depth(kids[0], depth + 1)
-                } else if kids.len() == 2
-                    && matches!(
-                        self.arena.get(kids[0]).map(|n| &n.payload),
-                        Some(NodePayload::IdentifierExpression { .. })
-                    )
-                    && self.expr_text(kids[1]).starts_with("=>")
-                {
-                    self.eval_string_literal_depth(kids[1], depth + 1)
-                } else {
-                    let raw = self.expr_text(nid);
-                    if raw.ends_with(']')
-                        && let Some((_, tail)) = raw.rsplit_once('[')
-                        && let Some(inner) = tail.strip_suffix(']')
-                    {
-                        let t = inner.trim();
-                        if ((t.starts_with('"') && t.ends_with('"'))
-                            || (t.starts_with('\'') && t.ends_with('\'')))
-                            && t.len() >= 3
-                        {
-                            let k = &t[1..t.len() - 1];
-                            if !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_whitespace) {
-                                return Some(format!("{{{k}}}"));
-                            }
-                        }
-                    }
-                    None
-                }
+                self.eval_syntax_list_string_depth(nid, *items, depth)
             }
             _ => None,
         }
+    }
+
+    fn eval_interpolated_string_depth(
+        &self,
+        node: &ce_uast::UastNode,
+        parts: ce_uast::NodeRange,
+        depth: u8,
+    ) -> Option<String> {
+        let slice = self.arena.children_of(parts);
+        if !slice.is_empty() {
+            let mut out = String::new();
+            for &pid in slice {
+                if let Some(pn) = self.arena.get(pid) {
+                    match &pn.payload {
+                        NodePayload::LiteralExpression {
+                            kind:
+                                LiteralSyntaxKind::String
+                                | LiteralSyntaxKind::RawString
+                                | LiteralSyntaxKind::Char,
+                            value,
+                        } => {
+                            let seg = self.arena.slice_str(*value, self.source);
+                            let unquoted = if seg.len() >= 2
+                                && ((seg.starts_with('"') && seg.ends_with('"'))
+                                    || (seg.starts_with('\'') && seg.ends_with('\''))
+                                    || (seg.starts_with('`') && seg.ends_with('`')))
+                            {
+                                &seg[1..seg.len() - 1]
+                            } else {
+                                seg
+                            };
+                            out.push_str(unquoted);
+                        }
+                        NodePayload::SyntaxList { items, .. } => {
+                            let kids = self.arena.children_of(*items);
+                            if kids.is_empty() {
+                                out.push_str(&self.expr_text(pid));
+                            } else {
+                                for &cid in kids {
+                                    if let Some(v) = self.eval_string_literal_depth(cid, depth + 1)
+                                    {
+                                        out.push_str(&v);
+                                    } else {
+                                        let raw_c = self.expr_text(cid);
+                                        if raw_c.is_empty() {
+                                            out.push('*');
+                                        } else {
+                                            out.push('{');
+                                            out.push_str(raw_c.trim_matches(['{', '}', '$']));
+                                            out.push('}');
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Some(v) = self.eval_string_literal_depth(pid, depth + 1) {
+                                out.push_str(&v);
+                            } else {
+                                let raw_p = self.expr_text(pid);
+                                if raw_p.is_empty() {
+                                    out.push('*');
+                                } else {
+                                    out.push('{');
+                                    out.push_str(raw_p.trim_matches(['{', '}', '$']));
+                                    out.push('}');
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return (!out.is_empty()).then_some(out);
+        }
+        let raw = self.arena.slice_trimmed(
+            ce_uast::SourceSlice::new(node.span.start_byte as usize, node.span.end_byte as usize),
+            self.source,
+        );
+        let trimmed = raw
+            .trim_start_matches(['$', '@', 'f', 'F', 'r', 'R'])
+            .trim_matches(['"', '\'', '`']);
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    fn eval_binary_string_depth(
+        &self,
+        operator: ce_uast::SourceSlice,
+        l: NodeId,
+        r: NodeId,
+        depth: u8,
+    ) -> Option<String> {
+        let op = self.arena.slice_trimmed(operator, self.source);
+        if op == "+" {
+            if let Some(mut a) = self.eval_string_literal_depth(l, depth + 1) {
+                if let Some(b) = self.eval_string_literal_depth(r, depth + 1) {
+                    a.push_str(&b);
+                } else if Self::is_url_or_route_or_sql_lead(&a) {
+                    a.push_str(&self.placeholder_for_expr(r));
+                } else {
+                    return None;
+                }
+                Some(a)
+            } else if let Some(b) = self.eval_string_literal_depth(r, depth + 1) {
+                if b.starts_with('/')
+                    && matches!(
+                        self.arena.get(l).map(|n| &n.payload),
+                        Some(
+                            NodePayload::IdentifierExpression { .. }
+                                | NodePayload::MemberAccessExpression { .. }
+                        )
+                    )
+                {
+                    let l_raw = self.expr_text(l);
+                    if !l_raw.is_empty()
+                        && !Self::is_ignored_runtime_var_prefix(&l_raw)
+                        && !l_raw.chars().any(char::is_whitespace)
+                    {
+                        Some(format!("{{{l_raw}}}{b}"))
+                    } else {
+                        None
+                    }
+                } else if looks_like_sql(&b) {
+                    Some(format!("{}{b}", self.placeholder_for_expr(l)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else if op == "%" {
+            let fmt = self.eval_string_literal_depth(l, depth + 1)?;
+            if !fmt.as_bytes().contains(&b'%') {
+                return None;
+            }
+            let (pos_args, named_args) = self.extract_percent_format_args(r, depth + 1);
+            Some(ce_semantics::format_sprintf_template_full(
+                &fmt,
+                &pos_args,
+                &named_args,
+            ))
+        } else if op == "??" || op == "||" {
+            self.eval_string_literal_depth(l, depth + 1)
+                .or_else(|| self.eval_string_literal_depth(r, depth + 1))
+        } else {
+            None
+        }
+    }
+
+    fn eval_call_string_depth(
+        &self,
+        semantics: CallValueSemantics,
+        callee: Option<NodeId>,
+        method: ce_uast::SourceSlice,
+        arguments: ce_uast::NodeRange,
+        depth: u8,
+    ) -> Option<String> {
+        let m = self.arena.slice_trimmed(method, self.source);
+        let full_c = if m.is_empty() {
+            callee.map(|c| self.expr_text(c)).unwrap_or_default()
+        } else {
+            m.to_owned()
+        };
+        let short_m = full_c.rsplit(['.', ':']).next().unwrap_or(&full_c).trim();
+        let args = self.arena.children_of(arguments);
+        if semantics == CallValueSemantics::StringFormat || short_m.eq_ignore_ascii_case("sprintf")
+        {
+            let first_expr = args.first().and_then(|&aid| self.arg_expr_id(aid))?;
+            let fmt = self.eval_string_literal_depth(first_expr, depth + 1)?;
+            let rest: Vec<String> = args
+                .iter()
+                .skip(1)
+                .map(|&aid| {
+                    self.arg_expr_id(aid)
+                        .and_then(|e| {
+                            self.eval_string_literal_depth(e, depth + 1)
+                                .or_else(|| Some(self.placeholder_for_expr(e)))
+                        })
+                        .unwrap_or_else(|| "{param}".to_owned())
+                })
+                .collect();
+            Some(ce_semantics::format_sprintf_template(&fmt, &rest))
+        } else if short_m == "format"
+            && let Some(c_id) = callee
+            && let Some(NodePayload::MemberAccessExpression {
+                object: Some(obj_id),
+                ..
+            }) = self.arena.get(c_id).map(|n| &n.payload)
+            && let Some(fmt) = self.eval_string_literal_depth(*obj_id, depth + 1)
+            && fmt.as_bytes().contains(&b'{')
+        {
+            let (pos_args, kw_args) = self.extract_brace_format_args(args, depth + 1);
+            Some(ce_semantics::format_brace_template(&fmt, &pos_args, &kw_args))
+        } else if args.len() == 1
+            && Self::is_uri_parse_method(short_m)
+            && Self::is_uri_receiver(&callee.map(|c| self.expr_text(c)).unwrap_or_default())
+        {
+            let inner = self.arg_expr_id(args[0])?;
+            self.eval_string_literal_depth(inner, depth + 1)
+        } else if args.is_empty() && !full_c.is_empty() && !full_c.contains('.') && !full_c.contains(':') {
+            self.lookup_const(&full_c).map(str::to_owned).or_else(|| {
+                self.imported_symbols
+                    .contains(full_c.as_str())
+                    .then(|| format!("{{{full_c}}}"))
+            })
+        } else {
+            None
+        }
+    }
+
+    fn eval_syntax_list_string_depth(
+        &self,
+        nid: NodeId,
+        items: ce_uast::NodeRange,
+        depth: u8,
+    ) -> Option<String> {
+        let kids = self.arena.children_of(items);
+        if kids.len() == 1 {
+            self.eval_string_literal_depth(kids[0], depth + 1)
+        } else if kids.len() == 2
+            && matches!(
+                self.arena.get(kids[0]).map(|n| &n.payload),
+                Some(NodePayload::IdentifierExpression { .. })
+            )
+            && self.expr_text(kids[1]).starts_with("=>")
+        {
+            self.eval_string_literal_depth(kids[1], depth + 1)
+        } else {
+            let raw = self.expr_text(nid);
+            if raw.ends_with(']')
+                && let Some((_, tail)) = raw.rsplit_once('[')
+                && let Some(inner) = tail.strip_suffix(']')
+            {
+                let t = inner.trim();
+                if ((t.starts_with('"') && t.ends_with('"'))
+                    || (t.starts_with('\'') && t.ends_with('\'')))
+                    && t.len() >= 3
+                {
+                    let k = &t[1..t.len() - 1];
+                    if !k.is_empty() && k.len() <= 128 && !k.chars().any(char::is_whitespace) {
+                        return Some(format!("{{{k}}}"));
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    fn is_url_or_route_or_sql_lead(s: &str) -> bool {
+        s.starts_with("http://")
+            || s.starts_with("https://")
+            || s.starts_with('/')
+            || starts_with_sql_lead(s)
+    }
+
+    fn is_ignored_runtime_var_prefix(s: &str) -> bool {
+        s.starts_with("process.") || s.starts_with("req.")
+    }
+
+    fn is_uri_parse_method(short_m: &str) -> bool {
+        matches!(
+            short_m.to_ascii_lowercase().as_str(),
+            "create" | "parse" | "fromstring" | "of"
+        )
+    }
+
+    fn is_uri_receiver(callee_text: &str) -> bool {
+        matches!(
+            callee_text
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "uri" | "url"
+        )
     }
 
     fn arg_expr_id(&self, nid: NodeId) -> Option<NodeId> {
@@ -2977,6 +3138,91 @@ impl<'a> Extractor<'a> {
             NodePayload::Argument { expression, .. } => expression.or(Some(nid)),
             _ => Some(nid),
         }
+    }
+
+    fn extract_percent_format_args(
+        &self,
+        rhs_id: NodeId,
+        depth: u8,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let mut pos = Vec::new();
+        let mut named = Vec::new();
+        let Some(node) = self.arena.get(rhs_id) else {
+            return (pos, named);
+        };
+        match &node.payload {
+            NodePayload::ParenthesizedExpression { expression: Some(inner) } => {
+                return self.extract_percent_format_args(*inner, depth);
+            }
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Tuple | CollectionSyntaxKind::Array,
+                elements,
+            } => {
+                for &eid in self.arena.children_of(*elements) {
+                    let val = self
+                        .eval_string_literal_depth(eid, depth)
+                        .unwrap_or_else(|| self.placeholder_for_expr(eid));
+                    pos.push(val);
+                }
+            }
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Map,
+                elements,
+            } => {
+                for &eid in self.arena.children_of(*elements) {
+                    if let Some(NodePayload::KeyValueExpression { key, value: Some(vid) }) =
+                        self.arena.get(eid).map(|n| &n.payload)
+                    {
+                        let k = unquote_literal(self.arena.slice_trimmed(*key, self.source));
+                        if !k.is_empty() {
+                            let val = self
+                                .eval_string_literal_depth(*vid, depth)
+                                .unwrap_or_else(|| self.placeholder_for_expr(*vid));
+                            named.push((k, val));
+                        }
+                    }
+                }
+            }
+            _ => {
+                let val = self
+                    .eval_string_literal_depth(rhs_id, depth)
+                    .unwrap_or_else(|| self.placeholder_for_expr(rhs_id));
+                pos.push(val);
+            }
+        }
+        (pos, named)
+    }
+
+    fn extract_brace_format_args(
+        &self,
+        args: &[NodeId],
+        depth: u8,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let mut pos = Vec::new();
+        let mut kw = Vec::new();
+        for &aid in args {
+            if let Some(NodePayload::Argument {
+                name,
+                expression: Some(eid),
+            }) = self.arena.get(aid).map(|n| &n.payload)
+            {
+                let k = self.arena.slice_trimmed(*name, self.source);
+                let val = self
+                    .eval_string_literal_depth(*eid, depth)
+                    .unwrap_or_else(|| self.placeholder_for_expr(*eid));
+                if k.is_empty() {
+                    pos.push(val);
+                } else {
+                    kw.push((k.to_owned(), val));
+                }
+            } else {
+                let val = self
+                    .eval_string_literal_depth(aid, depth)
+                    .unwrap_or_else(|| self.placeholder_for_expr(aid));
+                pos.push(val);
+            }
+        }
+        (pos, kw)
     }
 
     fn placeholder_for_expr(&self, eid: NodeId) -> String {
@@ -3311,9 +3557,7 @@ impl<'a> Extractor<'a> {
                             if let Some(v) = self.eval_string_literal(*vid) {
                                 if matches!(k.as_str(), "route" | "key" | "name") && route_key.is_none() {
                                     route_key = Some(v);
-                                } else if matches!(k.as_str(), "path" | "url" | "endpoint" | "value")
-                                    && route_path.is_none()
-                                {
+                                } else if Self::is_route_path_prop_key(&k) && route_path.is_none() {
                                     route_path = Some(v);
                                 }
                             }
@@ -3326,6 +3570,10 @@ impl<'a> Extractor<'a> {
                 }
             }
         }
+    }
+
+    fn is_route_path_prop_key(k: &str) -> bool {
+        matches!(k, "path" | "url" | "endpoint" | "value")
     }
 
     fn record_destructured_consts(
@@ -3399,6 +3647,7 @@ impl<'a> Extractor<'a> {
                     if let Some(q) = qual {
                         self.record_object_consts(q, *init_id, false, false, 0);
                     }
+                    self.record_callable_table_binding(name, *init_id, true);
                 }
             }
             if !changed {
@@ -3568,6 +3817,183 @@ impl<'a> Extractor<'a> {
         )
     }
 
+    fn inferred_builtin_container_type(&self, nid: NodeId) -> Option<&'static str> {
+        let node = self.arena.get(nid)?;
+        match &node.payload {
+            NodePayload::ParenthesizedExpression { expression: Some(inner) } => {
+                self.inferred_builtin_container_type(*inner)
+            }
+            NodePayload::CollectionExpression { kind, .. } => match kind {
+                CollectionSyntaxKind::Map => Some("__builtin_map__"),
+                CollectionSyntaxKind::Array | CollectionSyntaxKind::Tuple => Some("__builtin_list__"),
+                CollectionSyntaxKind::Set => Some("__builtin_set__"),
+                _ => None,
+            },
+            NodePayload::LiteralExpression {
+                kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
+                ..
+            } => Some("__builtin_str__"),
+            NodePayload::CallExpression {
+                receiver, method, ..
+            } if receiver.is_empty() => {
+                let m = self.arena.slice_trimmed(*method, self.source);
+                self.semantics
+                    .semantic_profile()
+                    .builtin_callables
+                    .contains(&m)
+                    .then_some("__builtin_value__")
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_callable_ref(&self, nid: NodeId) -> Option<(String, Option<String>)> {
+        let node = self.arena.get(nid)?;
+        match &node.payload {
+            NodePayload::IdentifierExpression { name, .. } => {
+                let ident = self.arena.slice_trimmed(*name, self.source);
+                if !ident.is_empty()
+                    && ident.len() <= 80
+                    && !is_bool_or_null_literal(ident)
+                    && !self
+                        .semantics
+                        .semantic_profile()
+                        .builtin_callables
+                        .contains(&ident)
+                {
+                    Some((ident.to_owned(), None))
+                } else {
+                    None
+                }
+            }
+            NodePayload::MemberAccessExpression { object: Some(obj), member } => {
+                let m = self.arena.slice_trimmed(*member, self.source);
+                let recv = self.expr_text(*obj);
+                if !m.is_empty() && !recv.is_empty() && !recv.contains('(') {
+                    Some((m.to_owned(), Some(recv)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn record_callable_table_binding(&mut self, var_name: &str, init_id: NodeId, is_file_scope: bool) {
+        let Some(node) = self.arena.get(init_id) else {
+            return;
+        };
+        let mut refs: Vec<(String, Option<String>)> = Vec::new();
+        match &node.payload {
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Map,
+                elements,
+            } => {
+                for &eid in self.arena.children_of(*elements) {
+                    if let Some(NodePayload::KeyValueExpression { value: Some(vid), .. }) =
+                        self.arena.get(eid).map(|n| &n.payload)
+                        && let Some(cref) = self.extract_callable_ref(*vid)
+                        && !refs.contains(&cref)
+                    {
+                        refs.push(cref);
+                    }
+                }
+            }
+            NodePayload::CollectionExpression {
+                kind: CollectionSyntaxKind::Array | CollectionSyntaxKind::Tuple,
+                elements,
+            } => {
+                for &eid in self.arena.children_of(*elements) {
+                    if let Some(cref) = self.extract_callable_ref(eid)
+                        && !refs.contains(&cref)
+                    {
+                        refs.push(cref);
+                    }
+                }
+            }
+            // Propagate table lookup (`handler = steps.get(level)` or `handler = steps[level]`).
+            NodePayload::IndexExpression { object: Some(obj), .. } => {
+                let tbl = self.expr_text(*obj);
+                if let Some(found) = self.lookup_callable_table(&tbl) {
+                    refs = found.to_vec();
+                }
+            }
+            NodePayload::CallExpression {
+                receiver, method, ..
+            } => {
+                let m = self.arena.slice_trimmed(*method, self.source);
+                let r = self.arena.slice_trimmed(*receiver, self.source);
+                if m == "get"
+                    && !r.is_empty()
+                    && let Some(found) = self.lookup_callable_table(r)
+                {
+                    refs = found.to_vec();
+                }
+            }
+            _ => {}
+        }
+        if refs.is_empty() {
+            return;
+        }
+        if is_file_scope || self.local_callable_tables_stack.is_empty() {
+            self.file_callable_tables.insert(var_name.to_owned(), refs);
+        } else if let Some(top) = self.local_callable_tables_stack.last_mut() {
+            top.insert(var_name.to_owned(), refs);
+        }
+    }
+
+    fn lookup_callable_table(&self, name: &str) -> Option<&[(String, Option<String>)]> {
+        let trimmed = name.trim();
+        for scope in self.local_callable_tables_stack.iter().rev() {
+            if let Some(v) = scope.get(trimmed) {
+                return Some(v.as_slice());
+            }
+        }
+        self.file_callable_tables.get(trimmed).map(Vec::as_slice)
+    }
+
+    fn resolve_callable_table_for_call(
+        &self,
+        callee: Option<NodeId>,
+        recv: &str,
+        meth: &str,
+    ) -> Vec<(String, Option<String>)> {
+        if let Some(cid) = callee
+            && let Some(cn) = self.arena.get(cid)
+        {
+            match &cn.payload {
+                // `steps.get(level)(...)`
+                NodePayload::CallExpression {
+                    receiver, method, ..
+                } => {
+                    let inner_m = self.arena.slice_trimmed(*method, self.source);
+                    let inner_r = self.arena.slice_trimmed(*receiver, self.source);
+                    if inner_m == "get"
+                        && !inner_r.is_empty()
+                        && let Some(found) = self.lookup_callable_table(inner_r)
+                    {
+                        return found.to_vec();
+                    }
+                }
+                // `steps[level](...)`
+                NodePayload::IndexExpression { object: Some(obj), .. } => {
+                    let tbl = self.expr_text(*obj);
+                    if let Some(found) = self.lookup_callable_table(&tbl) {
+                        return found.to_vec();
+                    }
+                }
+                _ => {}
+            }
+        }
+        // `handler = steps.get(level); handler(...)`
+        if recv.is_empty()
+            && let Some(found) = self.lookup_callable_table(meth)
+        {
+            return found.to_vec();
+        }
+        Vec::new()
+    }
+
     fn inferred_constructor_type(&self, nid: NodeId) -> Option<String> {
         let node = self.arena.get(nid)?;
         if let NodePayload::CallExpression {
@@ -3729,11 +4155,16 @@ fn should_emit_call_literal(
         return false;
     }
     if matches!(lk, LiteralSyntaxKind::Integer | LiteralSyntaxKind::Float)
-        && matches!(trimmed, "0" | "1" | "2" | "-1" | "0.0" | "1.0")
+        && is_trivial_numeric_literal(trimmed)
     {
         return false;
     }
     true
+}
+
+#[inline]
+fn is_trivial_numeric_literal(trimmed: &str) -> bool {
+    ce_semantics::lexicon::is_trivial_numeric_literal(trimmed)
 }
 
 /// Only persist `CallArgument` graph nodes when the call carries a semantic role
@@ -3780,7 +4211,7 @@ fn sql_op_verb(raw: &str) -> &'static str {
 fn unquote_literal(raw: &str) -> String {
     let trimmed = raw
         .trim()
-        .trim_start_matches(['@', 'r', 'b', 'f', '$'])
+        .trim_start_matches(['@', 'r', 'R', 'b', 'B', 'f', 'F', 'u', 'U', '$'])
         .trim_start_matches('#');
     // Handle raw string literals with 3+ quotes (e.g. C# `"""..."""` / `""""...""""`, Python/Java `"""..."""`).
     let leading_dq = trimmed.bytes().take_while(|&b| b == b'"').count();
@@ -3849,44 +4280,9 @@ fn collect_bracket_type_args_depth(raw: &str, out: &mut Vec<String>, rec_depth: 
     }
 }
 
-fn format_sprintf_template(fmt: &str, args: &[String]) -> String {
-    let mut out = String::with_capacity(fmt.len() + 16);
-    let bytes = fmt.as_bytes();
-    let mut i = 0usize;
-    let mut arg_idx = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 1 < bytes.len() {
-            let next = bytes[i + 1];
-            if next == b'%' {
-                out.push('%');
-                i += 2;
-                continue;
-            }
-            if matches!(next, b's' | b'v' | b'd' | b'q' | b'f' | b'x' | b'X') {
-                if let Some(val) = args.get(arg_idx) {
-                    out.push_str(val);
-                } else {
-                    out.push('*');
-                }
-                arg_idx += 1;
-                i += 2;
-                continue;
-            }
-        }
-        let ch = fmt[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
+#[inline]
 fn is_parallel_batch_call(recv: &str, meth: &str) -> bool {
-    let m = meth.to_ascii_lowercase();
-    let r = recv.to_ascii_lowercase();
-    (r == "task" && matches!(m.as_str(), "whenall" | "whenany"))
-        || (r == "promise" && matches!(m.as_str(), "all" | "allsettled" | "race"))
-        || (r == "parallel" && matches!(m.as_str(), "for" | "foreach"))
-        || (r == "asyncio" && m == "gather")
+    ce_semantics::lexicon::is_parallel_batch_call(recv, meth)
 }
 
 fn unwrap_df_expr(arena: &UastArena, mut nid: NodeId) -> NodeId {

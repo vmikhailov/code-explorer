@@ -129,5 +129,6 @@ pub static RUST_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
     orm_collection_markers: &["Vec<"],
     orm_pk_annotations: &["primary", "id"],
     relative_import_suffixes: &[".rs", "/mod.rs"],
+    worker_packages: &["apalis", "apalis-*", "rdkafka", "lapin"],
     ..LanguageSemanticProfile::EMPTY
 };

@@ -37,7 +37,7 @@ use ce_storage::GraphStore;
 use ce_uast::{
     CallSyntaxKind, CallValueSemantics, CollectionSyntaxKind, ControlFlowKind, FunctionSyntaxKind,
     IdentifierRole, LiteralSyntaxKind, MemberSyntaxKind, NodeId, NodePayload, NodeRange,
-    SourceSlice, SyntaxModifiers, TextSpan, TypeSyntaxKind, UastArena,
+    SourceSlice, SyntaxListKind, SyntaxModifiers, TextSpan, TypeSyntaxKind, UastArena,
 };
 
 // ============================================================================
@@ -975,6 +975,331 @@ fn extract_counts_string_match_arms_and_member_string_literals_for_sig_gates() {
         })
         .expect("TABLE const member");
     assert_eq!(mp.string_literal_count, 4, "const array member must count all 4 string literals");
+}
+
+#[test]
+fn extract_counts_raw_string_or_pattern_arms_and_matches_macro_via_uast() {
+    let src = r####"
+const TABLE: &[&str] = &["a", "b", "c", "d"];
+fn classify(s: &str, cond: bool) -> i32 {
+    match s {
+        "alpha" => 1,
+        r#"raw"# => 2,
+        "beta" if cond => 3,
+        "gamma" | "delta" => 4,
+        _ => 0,
+    }
+}
+fn check_matches(s: &str) -> bool {
+    matches!(s.as_str(), "a" | "b" | "c" | "d" | "e" | "f")
+}
+"####;
+    let mut arena = UastArena::with_capacity(64);
+    let sp = TextSpan::default();
+
+    let table_elems: Vec<NodeId> = ["\"a\"", "\"b\"", "\"c\"", "\"d\""]
+        .into_iter()
+        .map(|needle| {
+            arena.alloc(
+                sp,
+                NodePayload::LiteralExpression {
+                    kind: LiteralSyntaxKind::String,
+                    value: slice_of(src, needle),
+                },
+            )
+        })
+        .collect();
+    let table_range = arena.push_children(&table_elems);
+    let table_arr = arena.alloc(
+        sp,
+        NodePayload::CollectionExpression {
+            kind: CollectionSyntaxKind::Array,
+            elements: table_range,
+        },
+    );
+    let tbl_member = arena.alloc(
+        sp,
+        NodePayload::MemberDeclaration {
+            kind: MemberSyntaxKind::Constant,
+            name: slice_of(src, "TABLE"),
+            modifiers: SyntaxModifiers(SyntaxModifiers::CONST.0 | SyntaxModifiers::STATIC.0),
+            type_ref: None,
+            initializer: Some(table_arr),
+            annotations: NodeRange::EMPTY,
+        },
+    );
+
+    // Arm 1: "alpha" => 1
+    let pat_alpha = arena.alloc(
+        sp,
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String,
+            value: slice_of(src, "\"alpha\""),
+        },
+    );
+    let arm_alpha = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Branch,
+            is_async: false,
+            condition: Some(pat_alpha),
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: NodeRange::EMPTY,
+        },
+    );
+
+    // Arm 2: r#"raw"# => 2
+    let pat_raw = arena.alloc(
+        sp,
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::RawString,
+            value: slice_of(src, "r#\"raw\"#"),
+        },
+    );
+    let arm_raw = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Branch,
+            is_async: false,
+            condition: Some(pat_raw),
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: NodeRange::EMPTY,
+        },
+    );
+
+    // Arm 3: "beta" if cond => 3 (match_pattern SyntaxList containing string lit + guard ident)
+    let pat_beta = arena.alloc(
+        sp,
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String,
+            value: slice_of(src, "\"beta\""),
+        },
+    );
+    let guard_cond = arena.alloc(
+        sp,
+        NodePayload::IdentifierExpression {
+            name: slice_of(src, "cond"),
+            role: IdentifierRole::Symbol,
+        },
+    );
+    let guarded_items = arena.push_children(&[pat_beta, guard_cond]);
+    let guarded_pat = arena.alloc(
+        sp,
+        NodePayload::SyntaxList {
+            kind: SyntaxListKind::General,
+            items: guarded_items,
+        },
+    );
+    let arm_guarded = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Branch,
+            is_async: false,
+            condition: Some(guarded_pat),
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: NodeRange::EMPTY,
+        },
+    );
+
+    // Arm 4: "gamma" | "delta" => 4
+    let pat_gamma = arena.alloc(
+        sp,
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String,
+            value: slice_of(src, "\"gamma\""),
+        },
+    );
+    let pat_delta = arena.alloc(
+        sp,
+        NodePayload::LiteralExpression {
+            kind: LiteralSyntaxKind::String,
+            value: slice_of(src, "\"delta\""),
+        },
+    );
+    let or_items = arena.push_children(&[pat_gamma, pat_delta]);
+    let or_pat = arena.alloc(
+        sp,
+        NodePayload::SyntaxList {
+            kind: SyntaxListKind::General,
+            items: or_items,
+        },
+    );
+    let arm_or = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Branch,
+            is_async: false,
+            condition: Some(or_pat),
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: NodeRange::EMPTY,
+        },
+    );
+
+    // Arm 5: _ => 0 (non-string wildcard branch)
+    let arm_wild = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Branch,
+            is_async: false,
+            condition: None,
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: NodeRange::EMPTY,
+        },
+    );
+
+    let cases_range = arena.push_children(&[arm_alpha, arm_raw, arm_guarded, arm_or, arm_wild]);
+    let sw = arena.alloc(
+        sp,
+        NodePayload::ControlFlowStatement {
+            kind: ControlFlowKind::Switch,
+            is_async: false,
+            condition: None,
+            body: None,
+            else_branch: None,
+            catches: NodeRange::EMPTY,
+            finally_block: None,
+            children: cases_range,
+        },
+    );
+    let fn1_kids = arena.push_children(&[sw]);
+    let fn1_body = arena.alloc(
+        sp,
+        NodePayload::BlockStatement {
+            statements: fn1_kids,
+            has_comment: false,
+        },
+    );
+    let fn_classify = arena.alloc(
+        sp,
+        NodePayload::FunctionDeclaration {
+            kind: FunctionSyntaxKind::Function,
+            name: slice_of(src, "classify"),
+            receiver_type: SourceSlice::EMPTY,
+            modifiers: SyntaxModifiers::PUBLIC,
+            annotations: NodeRange::EMPTY,
+            parameters: NodeRange::EMPTY,
+            return_type: None,
+            body: Some(fn1_body),
+        },
+    );
+
+    // Function 2: matches!(s.as_str(), "a" | "b" | "c" | "d" | "e" | "f")
+    let macro_lits: Vec<NodeId> = ["\"a\"", "\"b\"", "\"c\"", "\"d\"", "\"e\"", "\"f\""]
+        .into_iter()
+        .map(|needle| {
+            arena.alloc(
+                sp,
+                NodePayload::LiteralExpression {
+                    kind: LiteralSyntaxKind::String,
+                    value: slice_of(src, needle),
+                },
+            )
+        })
+        .collect();
+    let macro_or_items = arena.push_children(&macro_lits);
+    let macro_pat_list = arena.alloc(
+        sp,
+        NodePayload::SyntaxList {
+            kind: SyntaxListKind::General,
+            items: macro_or_items,
+        },
+    );
+    let macro_arg = arena.alloc(
+        sp,
+        NodePayload::Argument {
+            name: SourceSlice::EMPTY,
+            expression: Some(macro_pat_list),
+        },
+    );
+    let macro_args = arena.push_children(&[macro_arg]);
+    let matches_call = arena.alloc(
+        sp,
+        NodePayload::CallExpression {
+            kind: CallSyntaxKind::Macro,
+            semantics: CallValueSemantics::None,
+            callee: None,
+            receiver: SourceSlice::EMPTY,
+            method: slice_of(src, "matches"),
+            arguments: macro_args,
+        },
+    );
+    let fn2_kids = arena.push_children(&[matches_call]);
+    let fn2_body = arena.alloc(
+        sp,
+        NodePayload::BlockStatement {
+            statements: fn2_kids,
+            has_comment: false,
+        },
+    );
+    let fn_matches = arena.alloc(
+        sp,
+        NodePayload::FunctionDeclaration {
+            kind: FunctionSyntaxKind::Function,
+            name: slice_of(src, "check_matches"),
+            receiver_type: SourceSlice::EMPTY,
+            modifiers: SyntaxModifiers::PUBLIC,
+            annotations: NodeRange::EMPTY,
+            parameters: NodeRange::EMPTY,
+            return_type: None,
+            body: Some(fn2_body),
+        },
+    );
+
+    let root_kids = arena.push_children(&[tbl_member, fn_classify, fn_matches]);
+    let root = arena.alloc(sp, NodePayload::Document { children: root_kids });
+    arena.root = Some(root);
+
+    let payload = extract_uast(&arena, root, src, "rust");
+
+    let classify_fp = payload
+        .nodes
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeData::Function(fp) if n.name == "classify" => Some(fp),
+            _ => None,
+        })
+        .expect("classify fn");
+    assert_eq!(classify_fp.string_match_arms, 5, "must count single, raw, guarded, and or-pattern string arms");
+    assert!(
+        classify_fp.cyclomatic_complexity >= 5,
+        "must count match arm branches in cyclomatic complexity, got {}",
+        classify_fp.cyclomatic_complexity
+    );
+
+    let matches_fp = payload
+        .nodes
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeData::Function(fp) if n.name == "check_matches" => Some(fp),
+            _ => None,
+        })
+        .expect("check_matches fn");
+    assert_eq!(matches_fp.string_match_arms, 6, "matches! macro must count all 6 string patterns");
+
+    let mp = payload
+        .nodes
+        .iter()
+        .find_map(|n| match &n.data {
+            NodeData::Member(mp) if n.name == "TABLE" => Some(mp),
+            _ => None,
+        })
+        .expect("TABLE const member");
+    assert_eq!(mp.string_literal_count, 4, "const TABLE must count 4 string literals");
 }
 
 #[test]

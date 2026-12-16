@@ -118,3 +118,25 @@ fn urn_handles_multibyte_utf8_and_windows_drive_without_kind_or_member_domain() 
     assert_eq!(mem.name, Some("MyField"));
     assert_eq!(mem.line, Some(10));
 }
+
+#[test]
+fn try_parse_compact_fn_ty_and_ws_ty_urns_with_overload_suffixes() {
+    let fn_compact =
+        Urn::try_parse("fn:e478c661ddc88ceb:Calc.Add#2").expect("compact fn URN");
+    assert!(fn_compact.is_symbol(), "compact fn: URN must be a symbol");
+    assert_eq!(fn_compact.domain, "fn");
+    assert_eq!(fn_compact.name, Some("Calc.Add#2"));
+
+    let ty_compact =
+        Urn::try_parse("ty:e7ba674db4b4045c:Calc#3").expect("compact ty URN");
+    assert!(ty_compact.is_symbol(), "compact ty: URN must be a symbol");
+    assert_eq!(ty_compact.domain, "ty");
+    assert_eq!(ty_compact.name, Some("Calc#3"));
+
+    let ws_ty =
+        Urn::try_parse("ws:ty:src/Calc.cs:Type:Calc#3").expect("ws:ty: URN");
+    assert!(ws_ty.is_symbol(), "ws:ty: URN must be a symbol");
+    assert_eq!(ws_ty.domain, "ty");
+    assert_eq!(ws_ty.name, Some("Calc#3"));
+    assert_eq!(ws_ty.declaring_file_path().as_deref(), Some("src/Calc.cs"));
+}

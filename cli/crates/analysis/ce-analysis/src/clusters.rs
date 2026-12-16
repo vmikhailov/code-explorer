@@ -574,24 +574,25 @@ impl<'a> AnalysisService<'a> {
                     .get(&nid)
                     .map(|(a, b)| (a.as_str(), b.as_str()))
                     .unwrap_or(("", ""));
-                let has_test_token = lower_name
-                    .split(['-', '_', '.', '/'])
-                    .any(|tok| matches!(tok, "test" | "tests" | "spec" | "specs"));
-                if is_test_flag
-                    || has_test_token
-                    || role_lbl.eq_ignore_ascii_case("TestSuite")
-                    || role_lbl.eq_ignore_ascii_case("Test")
-                    || prop_role.eq_ignore_ascii_case("TestSuite")
-                    || prop_role.eq_ignore_ascii_case("Test")
-                {
+                let is_test_role = |lbl: &str| {
+                    matches!(
+                        NodeKind::from_label(lbl),
+                        Some(NodeKind::Test | NodeKind::TestSuite)
+                    )
+                };
+                if is_test_flag || is_test_role(role_lbl) || is_test_role(prop_role) {
                     continue;
                 }
+                let is_lib_role = |lbl: &str| {
+                    matches!(
+                        NodeKind::from_label(lbl),
+                        Some(NodeKind::Library | NodeKind::SharedLibrary)
+                    )
+                };
                 let is_library = prop_is_lib
                     || role_id.contains(":lib:")
-                    || role_lbl.eq_ignore_ascii_case("Library")
-                    || role_lbl.eq_ignore_ascii_case("SharedLibrary")
-                    || prop_role.eq_ignore_ascii_case("Library")
-                    || prop_role.eq_ignore_ascii_case("SharedLibrary")
+                    || is_lib_role(role_lbl)
+                    || is_lib_role(prop_role)
                     || is_library_unit_candidate(id, &lower_name, &path);
                 raw_projects.push(RawClusterProj {
                     nid,
@@ -699,19 +700,26 @@ impl<'a> AnalysisService<'a> {
             return Ok((raw_project_count, units, edges, unit_members));
         }
 
-        // Fallback when only ProjectRole nodes exist in the database.
-        let role_res = self.store.query_projects_by_kinds(PROJECT_ROLE_KINDS)?;
+        // Fallback when only ProjectRole nodes exist in the database (excluding Test/TestSuite roles).
+        const NON_TEST_ROLE_KINDS: &[NodeKind] = &[
+            NodeKind::Service,
+            NodeKind::App,
+            NodeKind::Library,
+            NodeKind::SharedLibrary,
+            NodeKind::Worker,
+            NodeKind::CliTool,
+        ];
+        let role_res = self.store.query_projects_by_kinds(NON_TEST_ROLE_KINDS)?;
         let raw_project_count = role_res.len();
         let mut units: Vec<ClusterUnitDto> = Vec::with_capacity(raw_project_count);
         let mut unit_members: Vec<Vec<String>> = Vec::with_capacity(raw_project_count);
         let mut nid_to_idx: FxHashMap<i64, usize> = FxHashMap::default();
         for row in &role_res.rows {
-            if let Some((nid, unit)) = parse_cluster_unit_row(row) {
-                let idx = units.len();
-                nid_to_idx.insert(nid, idx);
-                unit_members.push(vec![unit.name.clone(), unit.id.clone()]);
-                units.push(unit);
-            }
+            let (nid, unit) = parse_cluster_unit_row(row);
+            let idx = units.len();
+            nid_to_idx.insert(nid, idx);
+            unit_members.push(vec![unit.name.clone(), unit.id.clone()]);
+            units.push(unit);
         }
         let edges = self.load_weighted_unit_edges(PROJECT_ROLE_KINDS, &units, &nid_to_idx)?;
         Ok((raw_project_count, units, edges, unit_members))
@@ -793,18 +801,15 @@ impl<'a> AnalysisService<'a> {
     }
 }
 
-fn parse_cluster_unit_row(row: &[serde_json::Value]) -> Option<(i64, ClusterUnitDto)> {
+fn parse_cluster_unit_row(row: &[serde_json::Value]) -> (i64, ClusterUnitDto) {
     let nid = val_i64(&row[0]);
     let id = val_str(&row[1]);
     let name = val_str(&row[2]);
     let lang = val_str(&row[3]);
     let path = normalize_slashes(val_str(&row[4])).into_owned();
     let lower_name = name.to_ascii_lowercase();
-    if lower_name.contains("test") {
-        return None;
-    }
     let is_lib = is_library_unit_candidate(id, &lower_name, &path);
-    Some((
+    (
         nid,
         ClusterUnitDto {
             id: id.to_owned(),
@@ -813,7 +818,7 @@ fn parse_cluster_unit_row(row: &[serde_json::Value]) -> Option<(i64, ClusterUnit
             language: lang.to_owned(),
             is_library: is_lib,
         },
-    ))
+    )
 }
 
 fn is_library_unit_candidate(id: &str, lower_name: &str, path: &str) -> bool {

@@ -65,6 +65,57 @@ pub fn apply_jvm_config_uast(
     }
 }
 
+/// Evaluates JVM/Spring configuration entries (`datasource.url`, `jdbc:*`, `redis.host`,
+/// `kafka.bootstrap*`) into typed Layer 4 nodes.
+pub fn classify_jvm_config_kv(
+    project_key: &str,
+    rel_path: &str,
+    key: &str,
+    value: &str,
+    line: u32,
+) -> Option<ce_ontology::GraphNode> {
+    let low_key = key.to_ascii_lowercase();
+    let low_val = value.to_ascii_lowercase();
+    if low_val.is_empty() {
+        return None;
+    }
+    if low_key.contains("datasource.url") || low_val.starts_with("jdbc:") {
+        return crate::typed_bridge::build_db_config_node(project_key, rel_path, key, &low_val);
+    }
+    if low_key.contains("redis.host") || low_key.contains("redis_url") {
+        return Some(
+            ce_ontology::GraphNode::new(
+                "cache:redis",
+                "redis",
+                ce_ontology::NodeData::Cache(ce_ontology::CacheProps {
+                    engine: Some(ce_ontology::CacheEngineKind::Redis),
+                    key_pattern: None,
+                }),
+            )
+            .with_file_path(rel_path),
+        );
+    }
+    if low_key.contains("kafka.bootstrap") || low_key.contains("bootstrap-servers") {
+        return Some(
+            ce_ontology::GraphNode::new(
+                format!("ext:{project_key}:{value}@{line}"),
+                "kafka",
+                ce_ontology::NodeData::ExternalService(ce_ontology::ExternalServiceProps {
+                    protocol: ce_ontology::EndpointProtocol::Message,
+                    http_method: None,
+                    target: value.to_owned(),
+                    target_kind: ce_ontology::TargetRefKind::Concrete,
+                    service_name: Some("kafka".to_owned()),
+                    project_name: Some(project_key.to_owned()),
+                    line,
+                }),
+            )
+            .with_file_path(rel_path),
+        );
+    }
+    None
+}
+
 fn extract_spring_yaml_uast(
     arena: &UastArena,
     root: NodeId,

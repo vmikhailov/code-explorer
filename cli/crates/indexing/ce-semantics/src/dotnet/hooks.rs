@@ -3613,6 +3613,102 @@ pub fn apply_razor_uast_semantics<'a>(
                             }
                         }
                     }
+                    "aspnet:webservice" | "aspnet:servicehost" | "aspnet:handler" => {
+                        let target_cls = arena
+                            .children_of(*arguments)
+                            .first()
+                            .and_then(|&aid| arena.get(aid))
+                            .map(|an| an.span.slice().as_trimmed(src).trim_matches('"'))
+                            .unwrap_or("");
+                        let fname = ctx.file_name();
+                        let route = format!("/{fname}");
+                        let (proto, method, fw) = if directive == "aspnet:handler" {
+                            ("REST", "ANY", "aspnet_ashx")
+                        } else {
+                            ("SOAP", "SOAP", "aspnet_soap")
+                        };
+                        let ep_id = ids::endpoint_id(project_name, method, &route);
+                        if seen_nodes.insert(ep_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(
+                                    &ep_id,
+                                    NodeKind::Endpoint,
+                                    format!("{method}:{route}"),
+                                )
+                                .with_path(ctx.file_path)
+                                .with_file_path(ctx.file_path)
+                                .with_language("razor")
+                                .with_line_range(line_no, line_no)
+                                .with_prop("http_method", json!(method))
+                                .with_prop("protocol", json!(proto))
+                                .with_prop("route", json!(route))
+                                .with_prop("framework", json!(fw)),
+                            );
+                        }
+                        if seen_edges.insert((
+                            file_id.clone(),
+                            ep_id.clone(),
+                            RelationshipKind::Exposes,
+                        )) {
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &file_id,
+                                &ep_id,
+                                RelationshipKind::Exposes,
+                            ));
+                        }
+                        if !target_cls.is_empty() {
+                            let simple = target_cls.rsplit('.').next().unwrap_or(target_cls);
+                            if seen_refs.insert((simple.to_owned(), RelationshipKind::Triggers)) {
+                                out.parsed.add_unresolved(
+                                    UnresolvedRef::new(&ep_id, simple, RelationshipKind::Triggers)
+                                        .with_line(line_no),
+                                );
+                            }
+                        }
+                    }
+                    "aspnet:application" => {
+                        let target_cls = arena
+                            .children_of(*arguments)
+                            .first()
+                            .and_then(|&aid| arena.get(aid))
+                            .map(|an| an.span.slice().as_trimmed(src).trim_matches('"'))
+                            .unwrap_or("Global");
+                        let ep_id = ids::entrypoint_id(project_name, "aspnet-global", target_cls);
+                        if seen_nodes.insert(ep_id.clone()) {
+                            out.parsed.add_node(
+                                ExtractedNode::new(&ep_id, NodeKind::EntryPoint, target_cls)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("razor")
+                                    .with_line_range(line_no, line_no)
+                                    .with_prop("entrypoint_kind", "aspnet-application"),
+                            );
+                        }
+                        if seen_edges.insert((
+                            file_id.clone(),
+                            ep_id.clone(),
+                            RelationshipKind::HasEntrypoint,
+                        )) {
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &file_id,
+                                &ep_id,
+                                RelationshipKind::HasEntrypoint,
+                            ));
+                        }
+                        let simple = target_cls.rsplit('.').next().unwrap_or(target_cls);
+                        if !simple.is_empty()
+                            && seen_refs.insert((simple.to_owned(), RelationshipKind::ImplementedBy))
+                        {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(
+                                    &ep_id,
+                                    simple,
+                                    RelationshipKind::ImplementedBy,
+                                )
+                                .with_line(line_no),
+                            );
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3849,6 +3945,8 @@ pub fn apply_bicep_uast_semantics<'a>(
                         ));
                     }
 
+                    let classif =
+                        crate::infra::terraform::catalog::classify_azure_arm_resource(arg_str);
                     let res_id = ids::symbol_id(ctx.file_path, NodeKind::CloudResource, rname);
                     out.parsed.add_node(
                         ExtractedNode::new(&res_id, NodeKind::CloudResource, rname)
@@ -3857,6 +3955,7 @@ pub fn apply_bicep_uast_semantics<'a>(
                             .with_language("bicep")
                             .with_line_range(sl, el)
                             .with_prop("provider", "azure")
+                            .with_prop("resource_role", classif.resource_role)
                             .with_prop("resource_type", arg_str),
                     );
                     out.parsed.add_edge(ExtractedEdge::new(
@@ -3865,45 +3964,136 @@ pub fn apply_bicep_uast_semantics<'a>(
                         RelationshipKind::Contains,
                     ));
 
-                    let low = arg_str.to_ascii_lowercase();
-                    if low.contains("dbforpostgresql")
-                        || low.contains("dbformysql")
-                        || low.contains("sql/servers")
-                        || low.contains("documentdb")
-                        || low.contains("cache/redis")
-                    {
-                        let db_id = ids::database_id("azure", rname);
-                        out.parsed.add_node(
-                            ExtractedNode::new(&db_id, NodeKind::Database, rname)
+                    use crate::infra::terraform::catalog::InfraCategory;
+                    match classif.category {
+                        InfraCategory::Database => {
+                            let db_id = ids::database_id(
+                                classif.db_system.unwrap_or("azure"),
+                                rname,
+                            );
+                            let mut n = ExtractedNode::new(&db_id, NodeKind::Database, rname)
                                 .with_path(ctx.file_path)
                                 .with_file_path(ctx.file_path)
                                 .with_language("bicep")
                                 .with_line_range(sl, el)
-                                .with_prop("resource_type", arg_str),
-                        );
-                        out.parsed.add_edge(ExtractedEdge::new(
-                            &res_id,
-                            &db_id,
-                            RelationshipKind::Contains,
-                        ));
-                    } else if low.contains("servicebus")
-                        || low.contains("eventhub")
-                        || low.contains("eventgrid")
-                    {
-                        let topic_id = ids::topic_id("azure", rname);
-                        out.parsed.add_node(
-                            ExtractedNode::new(&topic_id, NodeKind::Topic, rname)
-                                .with_path(ctx.file_path)
-                                .with_file_path(ctx.file_path)
-                                .with_language("bicep")
-                                .with_line_range(sl, el)
-                                .with_prop("resource_type", arg_str),
-                        );
-                        out.parsed.add_edge(ExtractedEdge::new(
-                            &res_id,
-                            &topic_id,
-                            RelationshipKind::Contains,
-                        ));
+                                .with_prop("provider", "azure")
+                                .with_prop("resource_type", arg_str);
+                            if let Some(eng) = classif.db_system {
+                                n = n.with_prop("engine", eng);
+                            }
+                            out.parsed.add_node(n);
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &db_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::DataSet => {
+                            let ds_id = ids::symbol_id(ctx.file_path, NodeKind::DataSet, rname);
+                            out.parsed.add_node(
+                                ExtractedNode::new(&ds_id, NodeKind::DataSet, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &ds_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::Table => {
+                            let tbl_id = ids::table_id(rname);
+                            out.parsed.add_node(
+                                ExtractedNode::new(&tbl_id, NodeKind::Table, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &tbl_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::Topic => {
+                            let topic_id = ids::topic_id(
+                                classif.broker_engine.unwrap_or("azure"),
+                                rname,
+                            );
+                            out.parsed.add_node(
+                                ExtractedNode::new(&topic_id, NodeKind::Topic, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &topic_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::Endpoint => {
+                            let ep_id = ids::symbol_id(ctx.file_path, NodeKind::Endpoint, rname);
+                            out.parsed.add_node(
+                                ExtractedNode::new(&ep_id, NodeKind::Endpoint, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &ep_id,
+                                RelationshipKind::Exposes,
+                            ));
+                        }
+                        InfraCategory::Job => {
+                            let job_id = ids::symbol_id(ctx.file_path, NodeKind::Job, rname);
+                            out.parsed.add_node(
+                                ExtractedNode::new(&job_id, NodeKind::Job, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &job_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::Policy => {
+                            let pol_id = ids::symbol_id(ctx.file_path, NodeKind::Policy, rname);
+                            out.parsed.add_node(
+                                ExtractedNode::new(&pol_id, NodeKind::Policy, rname)
+                                    .with_path(ctx.file_path)
+                                    .with_file_path(ctx.file_path)
+                                    .with_language("bicep")
+                                    .with_line_range(sl, el)
+                                    .with_prop("provider", "azure")
+                                    .with_prop("resource_type", arg_str),
+                            );
+                            out.parsed.add_edge(ExtractedEdge::new(
+                                &res_id,
+                                &pol_id,
+                                RelationshipKind::Contains,
+                            ));
+                        }
+                        InfraCategory::CloudResource => {}
                     }
                 } else if ann_name == "bicep:module" {
                     let mod_id = ids::symbol_id(ctx.file_path, NodeKind::Module, rname);

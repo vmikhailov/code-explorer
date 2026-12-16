@@ -40,6 +40,10 @@ impl LanguageSemantics for LuaLangSemantics {
         &LUA_SEMANTIC_PROFILE
     }
 
+    fn requires_live_uast(&self) -> bool {
+        true
+    }
+
     fn apply_uast_semantics<'a>(
         &self,
         arena: &UastArena,

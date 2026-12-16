@@ -285,13 +285,13 @@ export class ProcessManager implements vscode.Disposable {
         if (!isReady) {
           const report = diagnoseProcessExit(null, null, err.message, executable.command, serverArgs, workspaceRoot);
           this.outputChannel.appendLine('\n' + report.fullReport + '\n');
-          const detailedError = new Error(
+          const detailedError: ErrorWithDiagnostics = new Error(
             `${report.title}\n${report.summary}\n\nSuggested Action:\n${report.suggestion}\n\n${report.fullReport}`
           );
-          (detailedError as any).diagnosticReport = report;
-          (detailedError as any).exitCode = null;
-          (detailedError as any).stderr = err.message;
-          (detailedError as any).isFatal = report.isFatal;
+          detailedError.diagnosticReport = report;
+          detailedError.exitCode = null;
+          detailedError.stderr = err.message;
+          detailedError.isFatal = report.isFatal;
           reject(detailedError);
         }
       });
@@ -309,14 +309,14 @@ export class ProcessManager implements vscode.Disposable {
           const rawStderr = stderrChunks.join('');
           const report = diagnoseProcessExit(code, signal, rawStderr, executable.command, serverArgs, workspaceRoot);
           this.outputChannel.appendLine('\n' + report.fullReport + '\n');
-          const detailedError = new Error(
+          const detailedError: ErrorWithDiagnostics = new Error(
             `${report.title}\n${report.summary}\n\nSuggested Action:\n${report.suggestion}\n\n${report.fullReport}`
           );
-          (detailedError as any).diagnosticReport = report;
-          (detailedError as any).exitCode = code;
-          (detailedError as any).signal = signal;
-          (detailedError as any).stderr = rawStderr;
-          (detailedError as any).isFatal = report.isFatal;
+          detailedError.diagnosticReport = report;
+          detailedError.exitCode = code;
+          detailedError.signal = signal;
+          detailedError.stderr = rawStderr;
+          detailedError.isFatal = report.isFatal;
           reject(detailedError);
         } else if (!wasIntentional) {
           this._onDidUnexpectedExit.fire({ code, signal });
@@ -537,6 +537,14 @@ export interface ProcessDiagnosticReport {
   suggestion: string;
   fullReport: string;
   isFatal: boolean;
+}
+
+export interface ErrorWithDiagnostics extends Error {
+  diagnosticReport?: ProcessDiagnosticReport;
+  exitCode?: number | null;
+  signal?: string | null;
+  stderr?: string;
+  isFatal?: boolean;
 }
 
 export function diagnoseProcessExit(
