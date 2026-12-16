@@ -126,14 +126,13 @@ impl GraphPass for ArgPropagationPass {
                 let round_span = 0.22 / MAX_PROPAGATION_ROUNDS as f32;
 
                 for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-                    if total_slices > 0 && (i & 0xFF) == 0 {
+                    if total_slices > 0 && (round > 0 || i > 0) && (i & 0xFF) == 0 {
                         let frac = round_base + (i as f32 / total_slices as f32) * round_span;
-                        progress.report(frac, || {
-                            format!(
-                                "Propagating call arguments (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices})...",
-                                round + 1
-                            )
-                        });
+                        let pct = crate::passes::local_pct(
+                            round * total_slices + i,
+                            MAX_PROPAGATION_ROUNDS * total_slices,
+                        );
+                        progress.report(frac, || format!("Propagating call arguments ({pct}%)..."));
                     }
                     let Some(ref val) = cs.resolved_value else {
                         continue;
@@ -289,14 +288,13 @@ impl GraphPass for ArgPropagationPass {
             let round_base = 0.32 + (round as f32 / MAX_PROPAGATION_ROUNDS as f32) * 0.24;
             let round_span = 0.24 / MAX_PROPAGATION_ROUNDS as f32;
             for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-                if total_slices_bw > 0 && (i & 0xFF) == 0 {
+                if total_slices_bw > 0 && (round > 0 || i > 0) && (i & 0xFF) == 0 {
                     let frac = round_base + (i as f32 / total_slices_bw as f32) * round_span;
-                    progress.report(frac, || {
-                        format!(
-                            "Inferring parameter natures (round {}/{MAX_PROPAGATION_ROUNDS}, {i}/{total_slices_bw} call slices)...",
-                            round + 1
-                        )
-                    });
+                    let pct = crate::passes::local_pct(
+                        round * total_slices_bw + i,
+                        MAX_PROPAGATION_ROUNDS * total_slices_bw,
+                    );
+                    progress.report(frac, || format!("Inferring parameter natures ({pct}%)..."));
                 }
                 let Some(caller_params) = fn_param_by_name.get(&cs.caller) else {
                     continue;
@@ -368,12 +366,6 @@ impl GraphPass for ArgPropagationPass {
                 break;
             }
         }
-        progress.report(0.56, || {
-            format!(
-                "Inferred {} parameter natures ({nat_rounds}/{MAX_PROPAGATION_ROUNDS} rounds).",
-                param_natures.len()
-            )
-        });
         let mut param_ids: Vec<NodeIdx> = param_natures.keys().copied().collect();
         param_ids.sort_by_key(|n| n.0);
         for pidx in param_ids {
@@ -385,6 +377,13 @@ impl GraphPass for ArgPropagationPass {
             }
         }
         let t_nat_prop_ms = t3.elapsed().as_millis();
+        progress.milestone(
+            0.56,
+            format!(
+                "Inferred {} parameter natures in {t_nat_prop_ms}ms.",
+                param_natures.len()
+            ),
+        );
         let t4 = std::time::Instant::now();
         type SliceInfoVal<'a> = (&'a str, Option<&'a str>);
         let mut slice_info: FxHashMap<(NodeIdx, u16, u32, String), SliceInfoVal<'_>> =
@@ -401,11 +400,10 @@ impl GraphPass for ArgPropagationPass {
             FxHashMap::default();
         let total_slices_idx = ctx.scratch.call_slices.len();
         for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-            if total_slices_idx > 0 && (i & 0x3FF) == 0 {
+            if total_slices_idx > 0 && i > 0 && (i & 0x3FF) == 0 {
                 let frac = 0.58 + (i as f32 / total_slices_idx as f32) * 0.10;
-                progress.report(frac, || {
-                    format!("Indexing call slices ({i}/{total_slices_idx})...")
-                });
+                let pct = crate::passes::local_pct(i, total_slices_idx);
+                progress.report(frac, || format!("Indexing call slices ({pct}%)..."));
             }
             slice_info
                 .entry((cs.caller, cs.arg_index, cs.line, cs.raw_expr.trim().to_owned()))
@@ -431,10 +429,11 @@ impl GraphPass for ArgPropagationPass {
         let fn_list = ctx.graph.collect_kind(NodeKind::Function);
         let total_fns = fn_list.len();
         for (fn_i, fn_idx) in fn_list.into_iter().enumerate() {
-            if total_fns > 0 && (fn_i & 0xFF) == 0 {
+            if total_fns > 0 && fn_i > 0 && (fn_i & 0xFF) == 0 {
                 let frac = 0.68 + (fn_i as f32 / total_fns as f32) * 0.30;
+                let pct = crate::passes::local_pct(fn_i, total_fns);
                 progress.report(frac, || {
-                    format!("Grounding function argument sinks ({fn_i}/{total_fns})...")
+                    format!("Grounding function argument sinks ({pct}%)...")
                 });
             }
             let owner_file = ctx.graph.owner_file(fn_idx);
@@ -1296,6 +1295,11 @@ impl GraphPass for ArgPropagationPass {
                 )),
             );
         }
+        stats.summary = Some(format!(
+            "Propagated call arguments ({} nodes, {} edges)",
+            stats.nodes_added,
+            stats.edges_added,
+        ));
         stats
     }
 }

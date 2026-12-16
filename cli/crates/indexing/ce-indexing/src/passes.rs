@@ -27,10 +27,11 @@ use crate::options::{
 use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::SemanticsRegistry;
 
-/// Lightweight sub-progress reporter scoped to a single Layer 5 [`GraphPass`]'s
-/// normalized `[start_frac, end_frac]` window inside [`ProgressPhase::Layer5`].
+/// Lightweight sub-progress reporter scoped to a single [`GraphPass`]'s
+/// normalized `[start_frac, end_frac]` window inside its owning [`ProgressPhase`].
 pub struct PassProgress<'a> {
     tracker: Option<&'a ProgressTracker>,
+    phase: ProgressPhase,
     pass_name: &'static str,
     pass_idx: usize,
     total_passes: usize,
@@ -44,6 +45,7 @@ impl<'a> PassProgress<'a> {
     pub const fn noop() -> Self {
         Self {
             tracker: None,
+            phase: ProgressPhase::Layer5,
             pass_name: "",
             pass_idx: 0,
             total_passes: 0,
@@ -60,12 +62,29 @@ impl<'a> PassProgress<'a> {
         let f = local_fraction.clamp(0.0, 1.0);
         let phase_frac = self.start_frac + (self.end_frac - self.start_frac) * f;
         tracker.report_subprogress(
-            ProgressPhase::Layer5,
+            self.phase,
             phase_frac,
             Some(self.pass_name),
             self.pass_idx,
             self.total_passes,
             message_fn,
+        );
+    }
+
+    #[inline]
+    pub fn milestone(&self, local_fraction: f32, message: impl Into<String>) {
+        let Some(tracker) = self.tracker else {
+            return;
+        };
+        let f = local_fraction.clamp(0.0, 1.0);
+        let phase_frac = self.start_frac + (self.end_frac - self.start_frac) * f;
+        tracker.report_milestone(
+            self.phase,
+            phase_frac,
+            Some(self.pass_name),
+            self.pass_idx,
+            self.total_passes,
+            message,
         );
     }
 }
@@ -87,6 +106,16 @@ impl PassContext<'_> {
     }
 }
 
+#[inline]
+pub(crate) fn local_pct(done: usize, total: usize) -> u32 {
+    if total == 0 {
+        return 100;
+    }
+    ((done as f32 / total as f32) * 100.0)
+        .clamp(0.0, 100.0)
+        .round() as u32
+}
+
 /// Delta metrics emitted by a single [`GraphPass`] execution.
 #[derive(Debug, Default, Clone)]
 pub struct PassStats {
@@ -96,6 +125,9 @@ pub struct PassStats {
     pub edges_pruned: usize,
     pub refs_resolved: usize,
     pub sub_timings: Vec<PassSubTiming>,
+    /// Optional concise completion summary (without trailing duration) emitted as a
+    /// subtask milestone when the pass finishes.
+    pub summary: Option<String>,
 }
 
 impl PassStats {
@@ -129,8 +161,16 @@ pub trait GraphPass: Send + Sync {
     }
 }
 
-/// Executes all canonical Layer 5 passes (Stages 5.1 → 5.9) in strict deterministic order.
-pub fn run_layer5_passes(
+struct PassDescriptor<'p> {
+    pass: &'p dyn GraphPass,
+    weight: f32,
+}
+
+const TOTAL_POST_PARSE_PASSES: usize = 14;
+
+/// Executes Layer 3 cross-file resolution passes (Stages 5.1 → 5.4: route prefixes,
+/// constants, global symbol resolution, and inter-procedural call-argument propagation).
+pub fn run_l3_resolution_passes(
     options: &IndexOptions,
     parsers: &ParserRegistry,
     semantics: &SemanticsRegistry,
@@ -139,28 +179,6 @@ pub fn run_layer5_passes(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) {
-    struct PassDescriptor<'p> {
-        pass: &'p dyn GraphPass,
-        weight: f32,
-    }
-    let pipeline: [PassDescriptor<'_>; 14] = [
-        PassDescriptor { pass: &route_prefixes::RoutePrefixesPass, weight: 0.3 },
-        PassDescriptor { pass: &constants::ConstantsPass, weight: 12.0 },
-        PassDescriptor { pass: &symbol_resolution::SymbolResolutionPass, weight: 32.0 },
-        PassDescriptor { pass: &arg_propagation::ArgPropagationPass, weight: 45.0 },
-        PassDescriptor { pass: &late_binding::LateBindingPass, weight: 0.4 },
-        PassDescriptor { pass: &cqrs::CqrsPass, weight: 0.8 },
-        PassDescriptor { pass: &transactions::TransactionsPass, weight: 0.4 },
-        PassDescriptor { pass: &caches::CachesPass, weight: 0.4 },
-        PassDescriptor { pass: &jobs_policies::JobsPoliciesPass, weight: 0.8 },
-        PassDescriptor { pass: &orm_sensitivity::OrmSensitivityPass, weight: 0.3 },
-        PassDescriptor { pass: &databases::DatabasesPass, weight: 0.8 },
-        PassDescriptor { pass: &complexity::ComplexityPass, weight: 0.4 },
-        PassDescriptor { pass: &attribution::AttributionPass, weight: 0.4 },
-        PassDescriptor { pass: &derived_edges::DerivedEdgesPass, weight: 5.0 },
-    ];
-
-    let total_passes = pipeline.len();
     if options.diagnostics.is_profile() {
         let const_entries: usize = scratch.const_tables.values().map(Vec::len).sum();
         let config_kv_entries: usize = scratch.config_kv.values().map(Vec::len).sum();
@@ -183,23 +201,100 @@ pub fn run_layer5_passes(
             call_site_props: scratch.call_site_props.len(),
         });
     }
+    let pipeline: [PassDescriptor<'_>; 4] = [
+        PassDescriptor { pass: &route_prefixes::RoutePrefixesPass, weight: 0.3 },
+        PassDescriptor { pass: &constants::ConstantsPass, weight: 12.0 },
+        PassDescriptor { pass: &symbol_resolution::SymbolResolutionPass, weight: 32.0 },
+        PassDescriptor { pass: &arg_propagation::ArgPropagationPass, weight: 45.0 },
+    ];
+    run_pass_batch(
+        ProgressPhase::SymbolResolution,
+        &pipeline,
+        0,
+        TOTAL_POST_PARSE_PASSES,
+        options,
+        parsers,
+        semantics,
+        graph,
+        scratch,
+        stats,
+        tracker,
+    );
+}
+
+/// Executes Layer 4 service, resource, and cross-service link identification passes
+/// (Stages 5.5 → 5.9: late binding, CQRS, transactions, caches, jobs/policies, ORM,
+/// databases, complexity, workload/service attribution, and derived roll-up links).
+/// Returns total architectural/derived edges added.
+pub fn run_l4_architecture_passes(
+    options: &IndexOptions,
+    parsers: &ParserRegistry,
+    semantics: &SemanticsRegistry,
+    graph: &mut WorkGraph,
+    scratch: &mut AnalysisScratch,
+    stats: &mut IndexStats,
+    tracker: &ProgressTracker,
+) -> usize {
+    let pipeline: [PassDescriptor<'_>; 10] = [
+        PassDescriptor { pass: &late_binding::LateBindingPass, weight: 0.4 },
+        PassDescriptor { pass: &cqrs::CqrsPass, weight: 0.8 },
+        PassDescriptor { pass: &transactions::TransactionsPass, weight: 0.4 },
+        PassDescriptor { pass: &caches::CachesPass, weight: 0.4 },
+        PassDescriptor { pass: &jobs_policies::JobsPoliciesPass, weight: 0.8 },
+        PassDescriptor { pass: &orm_sensitivity::OrmSensitivityPass, weight: 0.3 },
+        PassDescriptor { pass: &databases::DatabasesPass, weight: 0.8 },
+        PassDescriptor { pass: &complexity::ComplexityPass, weight: 0.4 },
+        PassDescriptor { pass: &attribution::AttributionPass, weight: 0.4 },
+        PassDescriptor { pass: &derived_edges::DerivedEdgesPass, weight: 5.0 },
+    ];
+    run_pass_batch(
+        ProgressPhase::Layer4,
+        &pipeline,
+        4,
+        TOTAL_POST_PARSE_PASSES,
+        options,
+        parsers,
+        semantics,
+        graph,
+        scratch,
+        stats,
+        tracker,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pass_batch(
+    phase: ProgressPhase,
+    pipeline: &[PassDescriptor<'_>],
+    pass_offset: usize,
+    total_passes: usize,
+    options: &IndexOptions,
+    parsers: &ParserRegistry,
+    semantics: &SemanticsRegistry,
+    graph: &mut WorkGraph,
+    scratch: &mut AnalysisScratch,
+    stats: &mut IndexStats,
+    tracker: &ProgressTracker,
+) -> usize {
     let total_weight: f32 = pipeline.iter().map(|d| d.weight).sum();
     let mut completed_weight = 0.0_f32;
+    let mut total_edges_added = 0usize;
 
-    for (idx, desc) in pipeline.into_iter().enumerate() {
+    for (local_idx, desc) in pipeline.iter().enumerate() {
+        let global_idx = pass_offset + local_idx;
         let pass = desc.pass;
         let pass_name = pass.name();
         let w = desc.weight;
         let start_frac = if total_weight > 0.0 {
             completed_weight / total_weight
         } else {
-            idx as f32 / total_passes as f32
+            local_idx as f32 / pipeline.len().max(1) as f32
         };
         completed_weight += w;
         let end_frac = if total_weight > 0.0 {
             completed_weight / total_weight
         } else {
-            (idx + 1) as f32 / total_passes as f32
+            (local_idx + 1) as f32 / pipeline.len().max(1) as f32
         };
 
         let mut ctx = PassContext {
@@ -211,8 +306,9 @@ pub fn run_layer5_passes(
         };
         let pass_progress = PassProgress {
             tracker: Some(tracker),
+            phase,
             pass_name,
-            pass_idx: idx + 1,
+            pass_idx: global_idx + 1,
             total_passes,
             start_frac,
             end_frac,
@@ -222,33 +318,43 @@ pub fn run_layer5_passes(
         let delta = pass.run_with_progress(&mut ctx, &pass_progress);
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         let frac = end_frac;
+        total_edges_added += delta.edges_added;
 
         if pass_name == "5.3_symbol_resolution" {
             stats.unresolved_refs_resolved = delta.refs_resolved;
-            tracker.report_step(
-                ProgressPhase::Layer5,
+            tracker.report_milestone(
+                phase,
                 frac,
                 Some(pass_name),
-                idx + 1,
+                global_idx + 1,
                 total_passes,
                 format!(
-                    "Resolved {}/{} global cross-references ({} edges) in {}ms",
+                    "Resolved {}/{} cross-references ({} edges) in {}ms.",
                     stats.unresolved_refs_resolved,
                     stats.unresolved_refs_total,
                     delta.edges_added,
                     elapsed_ms
                 ),
             );
-        } else {
-            tracker.report_step(
-                ProgressPhase::Layer5,
+        } else if let Some(ref summary) = delta.summary {
+            tracker.report_milestone(
+                phase,
                 frac,
                 Some(pass_name),
-                idx + 1,
+                global_idx + 1,
+                total_passes,
+                format!("{summary} in {elapsed_ms}ms."),
+            );
+        } else {
+            tracker.report_step(
+                phase,
+                frac,
+                Some(pass_name),
+                global_idx + 1,
                 total_passes,
                 format!(
                     "Pass {}/{}: {} ({}ms)",
-                    idx + 1,
+                    global_idx + 1,
                     total_passes,
                     pass_name,
                     elapsed_ms
@@ -266,4 +372,5 @@ pub fn run_layer5_passes(
             sub_timings: delta.sub_timings,
         });
     }
+    total_edges_added
 }

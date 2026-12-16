@@ -95,6 +95,9 @@ pub fn create_v7_tables(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Number of secondary SQLite indices created by [`create_v7_indices_with_progress`].
+pub const V7_INDEX_COUNT: usize = V7_INDICES.len();
+
 /// Creates all `graph.db` v7 secondary indices (idempotent via `IF NOT EXISTS`).
 pub fn create_v7_indices(conn: &Connection) -> Result<()> {
     create_v7_indices_with_progress(conn, None)

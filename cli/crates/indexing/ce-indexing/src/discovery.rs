@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -173,6 +174,7 @@ pub fn discover_workspace_with_progress(
         std::sync::Arc::new(Mutex::new(FxHashMap::default()));
     let mut initial_libman_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     collect_libman_destinations(root, &mut initial_libman_dirs);
+    let has_libman_exclusions = std::sync::Arc::new(AtomicBool::new(!initial_libman_dirs.is_empty()));
     let libman_excluded_dirs: std::sync::Arc<Mutex<BTreeSet<PathBuf>>> =
         std::sync::Arc::new(Mutex::new(initial_libman_dirs));
     let scoped_rules = std::sync::Arc::new(scoped_rules);
@@ -187,10 +189,12 @@ pub fn discover_workspace_with_progress(
         std::sync::Arc::new(Mutex::new(BTreeSet::new()));
     let git_roots_for_filter = std::sync::Arc::clone(&discovered_git_roots);
     let parent_cache_for_filter = std::sync::Arc::clone(&parent_entries_cache);
+    let has_libman_for_filter = std::sync::Arc::clone(&has_libman_exclusions);
     let libman_for_filter = std::sync::Arc::clone(&libman_excluded_dirs);
     let scoped_rules_for_filter = std::sync::Arc::clone(&scoped_rules);
     let bin_source_for_filter = std::sync::Arc::clone(&bin_source_manifests);
     let bin_ignore_for_filter = std::sync::Arc::clone(&bin_ignore_manifests);
+    builder.threads(rayon::current_num_threads().clamp(1, 8));
     builder.filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;
@@ -238,12 +242,19 @@ pub fn discover_workspace_with_progress(
                 return false;
             }
         }
-        if let Ok(mut libman_guard) = libman_for_filter.lock() {
-            if libman_guard.contains(entry.path()) {
-                return false;
-            }
-            if entry.path().join("libman.json").is_file() {
-                collect_libman_destinations(entry.path(), &mut libman_guard);
+        if has_libman_for_filter.load(Ordering::Relaxed)
+            && let Ok(libman_guard) = libman_for_filter.lock()
+            && libman_guard.contains(entry.path())
+        {
+            return false;
+        }
+        if entry.path().join("libman.json").is_file()
+            && let Ok(mut libman_guard) = libman_for_filter.lock()
+        {
+            let before = libman_guard.len();
+            collect_libman_destinations(entry.path(), &mut libman_guard);
+            if libman_guard.len() > before {
+                has_libman_for_filter.store(true, Ordering::Relaxed);
             }
         }
         if let Some((_, patterns)) = scoped_rules_for_filter
@@ -257,149 +268,214 @@ pub fn discover_workspace_with_progress(
         true
     });
 
-    let mut folder_set: BTreeSet<String> = BTreeSet::new();
-    let mut files: Vec<DiscoveredFile> = Vec::new();
-    let mut seen_files: BTreeSet<String> = BTreeSet::new();
-    let mut ignore_files: Vec<PathBuf> = Vec::new();
-    let mut entries_seen: usize = 0;
-    let mut dirs_seen: usize = 0;
-    let mut manifests_seen: usize = 0;
+    struct MergedDiscovery {
+        folder_set: BTreeSet<String>,
+        files: Vec<DiscoveredFile>,
+        seen_files: BTreeSet<String>,
+        ignore_files: Vec<PathBuf>,
+    }
+
+    let merged = Mutex::new(MergedDiscovery {
+        folder_set: BTreeSet::new(),
+        files: Vec::new(),
+        seen_files: BTreeSet::new(),
+        ignore_files: Vec::new(),
+    });
+    let entries_seen = AtomicUsize::new(0);
+    let dirs_seen = AtomicUsize::new(0);
+    let manifests_seen = AtomicUsize::new(0);
+    let files_kept = AtomicUsize::new(0);
     let expected_files: Option<usize> = cache.map(|c| c.files.len()).filter(|&n| n >= 20);
 
-    for entry_res in builder.build() {
-        let Ok(entry) = entry_res else {
-            continue;
-        };
-        if entry.depth() == 0 {
-            continue;
+    builder.build_parallel().run(|| {
+        let exclude_ref = std::sync::Arc::clone(&exclude_patterns);
+        let merged_ref = &merged;
+        let entries_ref = &entries_seen;
+        let dirs_ref = &dirs_seen;
+        let manifests_ref = &manifests_seen;
+        let files_kept_ref = &files_kept;
+
+        struct LocalFlush<'a> {
+            folders: BTreeSet<String>,
+            files: Vec<DiscoveredFile>,
+            ignore_files: Vec<PathBuf>,
+            merged: &'a Mutex<MergedDiscovery>,
         }
-        let Some(ft) = entry.file_type() else {
-            continue;
-        };
-        let Ok(stripped) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let rel_path = normalize_rel_path(&stripped.to_string_lossy());
-        if rel_path.is_empty() {
-            continue;
-        }
-        entries_seen += 1;
-        let is_dir = ft.is_dir();
-        if is_dir {
-            dirs_seen += 1;
-        }
-        if let Some(t) = tracker
-            && (entries_seen == 1 || (entries_seen & 0x1F) == 0)
-        {
-            let frac = discovery_progress_fraction(entries_seen, files.len(), expected_files);
-            t.report_open_ended(
-                ProgressPhase::Discovery,
-                frac,
-                None,
-                files.len(),
-                || {
-                    if manifests_seen > 0 {
-                        format!(
-                            "Scanning workspace ({manifests_seen} projects, {} files)...",
-                            files.len()
-                        )
-                    } else {
-                        format!(
-                            "Scanning workspace ({} files, {} folders)...",
-                            files.len(),
-                            dirs_seen
-                        )
+        impl Drop for LocalFlush<'_> {
+            fn drop(&mut self) {
+                if self.files.is_empty() && self.folders.is_empty() && self.ignore_files.is_empty() {
+                    return;
+                }
+                if let Ok(mut guard) = self.merged.lock() {
+                    guard.folder_set.extend(std::mem::take(&mut self.folders));
+                    guard.ignore_files.extend(std::mem::take(&mut self.ignore_files));
+                    for f in self.files.drain(..) {
+                        if guard.seen_files.insert(f.rel_path.clone()) {
+                            guard.files.push(f);
+                        }
                     }
-                },
-            );
-        }
-        if !exclude_patterns.is_empty() && matches_exclude_pattern(&rel_path, &exclude_patterns) {
-            continue;
-        }
-        if is_dir {
-            // Only materialize folders that contain at least one kept file (matches ce1 `FinalizeNonEmptyFolders`).
-            continue;
-        }
-        if !ft.is_file() {
-            continue;
-        }
-        let file_name = rel_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&rel_path)
-            .to_owned();
-        if options.respect_gitignore && is_vcs_ignore_file(&file_name) {
-            ignore_files.push(entry.path().to_path_buf());
-        }
-        let extension = file_name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase());
-        let is_manifest = parsers.match_manifest_parser(&rel_path).is_some();
-        if is_manifest {
-            manifests_seen += 1;
-        }
-        let matched_parser = parsers.resolve_file_parser(&rel_path, None);
-        if !is_manifest
-            && matched_parser
-                .as_ref()
-                .is_some_and(|p| parsers.should_skip_file(&rel_path, p.as_ref()))
-        {
-            continue;
-        }
-        let matched_parser_id = matched_parser.map(|p| p.id().as_str());
-        let is_project_config = parsers.is_known_config_file(&file_name)
-            || extension.as_deref().is_some_and(|e| e == "ini");
-        if !should_index_discovered_file(
-            &rel_path,
-            &file_name,
-            extension.as_deref(),
-            matched_parser_id,
-            is_manifest,
-            is_project_config,
-        ) {
-            continue;
+                }
+            }
         }
 
-        let Ok(meta) = entry.metadata() else {
-            continue;
+        let mut flusher = LocalFlush {
+            folders: BTreeSet::new(),
+            files: Vec::new(),
+            ignore_files: Vec::new(),
+            merged: merged_ref,
         };
-        let size_bytes = meta.len();
-        let mtime_utc = format_mtime_secs(&meta);
-        let rel_dir = parent_rel_dir(&rel_path);
-        insert_ancestor_folders(&mut folder_set, &rel_dir);
 
-        let is_oversized = size_bytes > options.max_file_size_bytes;
-        let artifact_role = classify_artifact_role(&rel_path, &file_name, extension.as_deref(), is_manifest);
+        Box::new(move |entry_res| {
+            let Ok(entry) = entry_res else {
+                return ignore::WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return ignore::WalkState::Continue;
+            }
+            let Some(ft) = entry.file_type() else {
+                return ignore::WalkState::Continue;
+            };
+            let Ok(stripped) = entry.path().strip_prefix(root) else {
+                return ignore::WalkState::Continue;
+            };
+            let rel_path = normalize_rel_path(&stripped.to_string_lossy());
+            if rel_path.is_empty() {
+                return ignore::WalkState::Continue;
+            }
+            let cur_entries = entries_ref.fetch_add(1, Ordering::Relaxed) + 1;
+            let is_dir = ft.is_dir();
+            if is_dir {
+                dirs_ref.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(t) = tracker
+                && (cur_entries == 1 || (cur_entries & 0x3F) == 0)
+            {
+                let cur_files = files_kept_ref.load(Ordering::Relaxed);
+                let cur_dirs = dirs_ref.load(Ordering::Relaxed);
+                let cur_manifests = manifests_ref.load(Ordering::Relaxed);
+                let frac = discovery_progress_fraction(cur_entries, cur_files, expected_files);
+                t.report_open_ended(
+                    ProgressPhase::Discovery,
+                    frac,
+                    None,
+                    cur_files,
+                    || {
+                        if cur_manifests > 0 {
+                            format!(
+                                "Scanning workspace ({cur_manifests} projects, {cur_files} files)..."
+                            )
+                        } else {
+                            format!(
+                                "Scanning workspace ({cur_files} files, {cur_dirs} folders)..."
+                            )
+                        }
+                    },
+                );
+            }
+            if !exclude_ref.is_empty() && matches_exclude_pattern(&rel_path, &exclude_ref) {
+                return ignore::WalkState::Continue;
+            }
+            if is_dir {
+                // Only materialize folders that contain at least one kept file (matches ce1 `FinalizeNonEmptyFolders`).
+                return ignore::WalkState::Continue;
+            }
+            if !ft.is_file() {
+                return ignore::WalkState::Continue;
+            }
+            let file_name = rel_path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&rel_path)
+                .to_owned();
+            if options.respect_gitignore && is_vcs_ignore_file(&file_name) {
+                flusher.ignore_files.push(entry.path().to_path_buf());
+            }
+            let extension = file_name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase());
+            let is_manifest = parsers.match_manifest_parser(&rel_path).is_some();
+            if is_manifest {
+                manifests_ref.fetch_add(1, Ordering::Relaxed);
+            }
+            let matched_parser = parsers.resolve_file_parser(&rel_path, None);
+            if !is_manifest
+                && matched_parser
+                    .as_ref()
+                    .is_some_and(|p| parsers.should_skip_file(&rel_path, p.as_ref()))
+            {
+                return ignore::WalkState::Continue;
+            }
+            let matched_parser_id = matched_parser.map(|p| p.id().as_str());
+            let is_project_config = parsers.is_known_config_file(&file_name)
+                || extension.as_deref().is_some_and(|e| e == "ini");
+            if !should_index_discovered_file(
+                &rel_path,
+                &file_name,
+                extension.as_deref(),
+                matched_parser_id,
+                is_manifest,
+                is_project_config,
+            ) {
+                return ignore::WalkState::Continue;
+            }
 
-        let cached_hash = cache.and_then(|c| {
-            let row = c.files.get(&rel_path)?;
-            if row.size_bytes != size_bytes as i64 {
-                return None;
-            }
-            if row.last_modified_utc == mtime_utc {
-                return Some(row.content_hash.clone());
-            }
-            if file_matches_normalized_sha256_streaming(entry.path(), &row.content_hash) {
-                Some(row.content_hash.clone())
-            } else {
-                None
-            }
-        });
+            let Ok(meta) = entry.metadata() else {
+                return ignore::WalkState::Continue;
+            };
+            let size_bytes = meta.len();
+            let mtime_utc = format_mtime_secs(&meta);
+            let rel_dir = parent_rel_dir(&rel_path);
+            insert_ancestor_folders(&mut flusher.folders, &rel_dir);
 
-        seen_files.insert(rel_path.clone());
-        files.push(DiscoveredFile {
-            rel_path,
-            rel_dir,
-            file_name,
-            extension,
-            size_bytes,
-            mtime_utc,
-            is_manifest,
-            is_oversized,
-            artifact_role,
-            cached_hash,
-        });
-    }
+            let is_oversized = size_bytes > options.max_file_size_bytes;
+            let artifact_role =
+                classify_artifact_role(&rel_path, &file_name, extension.as_deref(), is_manifest);
+
+            let cached_hash = cache.and_then(|c| {
+                let row = c.files.get(&rel_path)?;
+                if row.size_bytes != size_bytes as i64 {
+                    return None;
+                }
+                if row.last_modified_utc == mtime_utc {
+                    return Some(row.content_hash.clone());
+                }
+                if file_matches_normalized_sha256_streaming(entry.path(), &row.content_hash) {
+                    Some(row.content_hash.clone())
+                } else {
+                    None
+                }
+            });
+
+            files_kept_ref.fetch_add(1, Ordering::Relaxed);
+            flusher.files.push(DiscoveredFile {
+                rel_path,
+                rel_dir,
+                file_name,
+                extension,
+                size_bytes,
+                mtime_utc,
+                is_manifest,
+                is_oversized,
+                artifact_role,
+                cached_hash,
+            });
+            ignore::WalkState::Continue
+        })
+    });
+
+    let MergedDiscovery {
+        mut folder_set,
+        mut files,
+        mut seen_files,
+        mut ignore_files,
+    } = merged.into_inner().unwrap_or(MergedDiscovery {
+        folder_set: BTreeSet::new(),
+        files: Vec::new(),
+        seen_files: BTreeSet::new(),
+        ignore_files: Vec::new(),
+    });
+    ignore_files.sort();
+    let dirs_seen = dirs_seen.load(Ordering::Relaxed);
 
     if options.respect_gitignore && !ignore_files.is_empty() {
         if let Some(t) = tracker {
@@ -997,6 +1073,9 @@ pub fn read_file_and_hash(root: &Path, rel_path: &str) -> IndexResult<(String, S
         Ok(s) => s,
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     };
+    if text.starts_with('\u{FEFF}') {
+        text.drain(..'\u{FEFF}'.len_utf8());
+    }
     if text.contains('\r') && !text.contains('\n') {
         text = text.replace('\r', "\n");
     }
@@ -1063,6 +1142,11 @@ pub fn scan_unindexed_extensions(
     root: &Path,
     parsers: &ParserRegistry,
 ) -> std::collections::BTreeMap<String, usize> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MAX_VISITED: usize = 50_000;
+    const MAX_BINARY_SAMPLES_PER_EXT: usize = 4;
+
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     if !root.is_dir() {
         return counts;
@@ -1073,8 +1157,10 @@ pub fn scan_unindexed_extensions(
     let exclude_for_filter = std::sync::Arc::clone(&exclude_patterns);
     let root_for_filter = root.to_path_buf();
 
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
     let mut builder = WalkBuilder::new(root);
     builder
+        .threads(threads)
         .hidden(true)
         .follow_links(false)
         .git_ignore(true)
@@ -1116,91 +1202,166 @@ pub fn scan_unindexed_extensions(
         true
     });
 
-    let mut visited = 0usize;
-    for entry_res in builder.build() {
-        visited += 1;
-        if visited > 50_000 {
-            break;
-        }
-        let Ok(entry) = entry_res else {
-            continue;
-        };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(stripped) = path.strip_prefix(root) else {
-            continue;
-        };
-        let rel = normalize_rel_path(&stripped.to_string_lossy());
-        if !exclude_patterns.is_empty() && matches_exclude_pattern(&rel, &exclude_patterns) {
-            continue;
-        }
-        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        let lower = ext.to_ascii_lowercase();
+    type ExtBucket = (usize, Vec<PathBuf>);
+    let visited = AtomicUsize::new(0);
+    let merged: Mutex<FxHashMap<String, ExtBucket>> = Mutex::new(FxHashMap::default());
 
-        // Already handled by a Layer 2 manifest parser, project config hook, or Layer 3 file parser.
-        if parsers.match_manifest_parser(&rel).is_some()
-            || parsers.is_known_config_file(fname)
-            || parsers.get_for_path(&rel).is_some()
-        {
-            continue;
+    builder.build_parallel().run(|| {
+        let exclude_ref = std::sync::Arc::clone(&exclude_patterns);
+        let visited_ref = &visited;
+        let merged_ref = &merged;
+
+        struct LocalFlush<'a> {
+            local: FxHashMap<String, ExtBucket>,
+            merged: &'a Mutex<FxHashMap<String, ExtBucket>>,
+        }
+        impl Drop for LocalFlush<'_> {
+            fn drop(&mut self) {
+                if self.local.is_empty() {
+                    return;
+                }
+                if let Ok(mut guard) = self.merged.lock() {
+                    for (ext, (cnt, samples)) in self.local.drain() {
+                        let entry = guard.entry(ext).or_insert_with(|| (0, Vec::new()));
+                        entry.0 += cnt;
+                        for p in samples {
+                            if entry.1.len() < MAX_BINARY_SAMPLES_PER_EXT {
+                                entry.1.push(p);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Skip known intentionally-unparsed extensions in O(1) via `KnownUnparsedExtensions`
-        // (docs, styles, assets, certificates/keys, IDE/build metadata, snapshots/logs, diagrams).
-        if KnownUnparsedExtensions::is_known(&lower) {
-            continue;
-        }
+        let mut flusher = LocalFlush {
+            local: FxHashMap::default(),
+            merged: merged_ref,
+        };
 
-        // Skip binary files (DLLs, fonts, images, archives, certificates, DICOM, SQLite, etc.).
-        if is_likely_binary_file(path) {
-            continue;
-        }
+        Box::new(move |entry_res| {
+            if visited_ref.fetch_add(1, Ordering::Relaxed) >= MAX_VISITED {
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = entry_res else {
+                return ignore::WalkState::Continue;
+            };
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                return ignore::WalkState::Continue;
+            }
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                return ignore::WalkState::Continue;
+            };
+            let lower = ext.to_ascii_lowercase();
 
-        *counts.entry(format!(".{lower}")).or_insert(0) += 1;
+            // O(1) skip for known intentionally-unparsed extensions before path normalization
+            // or parser registry lookups.
+            if KnownUnparsedExtensions::is_known(&lower) {
+                return ignore::WalkState::Continue;
+            }
+
+            let Ok(stripped) = path.strip_prefix(root) else {
+                return ignore::WalkState::Continue;
+            };
+            let rel = normalize_rel_path(&stripped.to_string_lossy());
+            if !exclude_ref.is_empty() && matches_exclude_pattern(&rel, &exclude_ref) {
+                return ignore::WalkState::Continue;
+            }
+            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                return ignore::WalkState::Continue;
+            };
+
+            // Already handled by a Layer 2 manifest parser, project config hook, or Layer 3 file parser.
+            if parsers.match_manifest_parser(&rel).is_some()
+                || parsers.is_known_config_file(fname)
+                || parsers.get_for_path(&rel).is_some()
+            {
+                return ignore::WalkState::Continue;
+            }
+
+            let bucket = flusher.local.entry(lower).or_insert_with(|| (0, Vec::new()));
+            bucket.0 += 1;
+            if bucket.1.len() < MAX_BINARY_SAMPLES_PER_EXT {
+                bucket.1.push(path.to_path_buf());
+            }
+            ignore::WalkState::Continue
+        })
+    });
+
+    // Probe at most `MAX_BINARY_SAMPLES_PER_EXT` files per distinct unknown extension instead of
+    // opening every file on disk (avoids thousands of redundant `File::open` syscalls on repos
+    // with thousands of `.test`/`.benchmark`/`.parquet` files).
+    if let Ok(mut map) = merged.into_inner() {
+        for (lower, (cnt, samples)) in map.drain() {
+            let mut saw_text = false;
+            let mut saw_binary = false;
+            for sample in &samples {
+                match probe_file_content_kind(sample) {
+                    FileContentProbe::Text => {
+                        saw_text = true;
+                        break;
+                    }
+                    FileContentProbe::Binary => {
+                        saw_binary = true;
+                    }
+                    FileContentProbe::Empty => {}
+                }
+            }
+            if saw_text || !saw_binary {
+                counts.insert(format!(".{lower}"), cnt);
+            }
+        }
     }
 
     counts
 }
 
-fn is_likely_binary_file(path: &Path) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileContentProbe {
+    Empty,
+    Text,
+    Binary,
+}
+
+fn probe_file_content_kind(path: &Path) -> FileContentProbe {
     use std::io::Read;
     let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
+        return FileContentProbe::Empty;
     };
     let mut buf = [0u8; 512];
     let Ok(n) = file.read(&mut buf) else {
-        return false;
+        return FileContentProbe::Empty;
     };
     if n == 0 {
-        return false;
+        return FileContentProbe::Empty;
     }
     let slice = &buf[..n];
     // UTF-16 BOM is text, not binary.
     if slice.starts_with(&[0xFF, 0xFE]) || slice.starts_with(&[0xFE, 0xFF]) {
-        return false;
+        return FileContentProbe::Text;
     }
     if slice.contains(&0) {
-        return true;
+        return FileContentProbe::Binary;
     }
     // Reject non-UTF8 binary blobs (e.g. Java `.class` / compressed streams without NUL bytes),
     // tolerating a single truncated multi-byte UTF-8 sequence at the 512-byte buffer boundary.
     if let Err(err) = std::str::from_utf8(slice)
         && (err.error_len().is_some() || n - err.valid_up_to() > 4)
     {
-        return true;
+        return FileContentProbe::Binary;
     }
     let non_text = slice
         .iter()
         .filter(|&&b| b < 0x09 || (b > 0x0D && b < 0x20 && b != 0x1B))
         .count();
-    non_text * 10 > n * 3
+    if non_text * 10 > n * 3 {
+        FileContentProbe::Binary
+    } else {
+        FileContentProbe::Text
+    }
 }
 
 fn format_mtime_secs(meta: &std::fs::Metadata) -> String {

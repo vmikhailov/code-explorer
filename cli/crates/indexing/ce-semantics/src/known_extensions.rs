@@ -261,11 +261,12 @@ mod tests {
             KnownUnparsedExtensions::classify("drawio"),
             Some(UnparsedExtensionCategory::Diagrams)
         );
-        for ext in "html sum ruleset jsonl sarif patch tsv zip tiff mov avi mkv flac war"
+        for ext in "html sum ruleset jsonl sarif patch tsv zip tiff mov avi mkv flac war pro api plist stderr cnf def manifest extension mockmaker symbolprocessorprovider mf entitlements test expected golden benchmark test_slow asciidoc xlf csr eml"
             .split_whitespace()
         {
             assert!(KnownUnparsedExtensions::is_known(ext), "missing ext {ext}");
         }
+        assert!(KnownUnparsedExtensions::is_config_ext("json5"));
         for lf in "package-lock.json Cargo.lock pnpm-lock.yaml uv.lock pdm.lock"
             .split_whitespace()
         {
@@ -274,7 +275,9 @@ mod tests {
         assert!(!KnownUnparsedExtensions::is_lockfile("Cargo.toml"));
 
         // Real parser gaps (contracts, legacy web, project files, DSLs, unknown) stay unmasked.
-        for gap in "wsdl xsd asax asmx dcproj shproj service kql feature xyz".split_whitespace() {
+        for gap in "wsdl xsd asax asmx dcproj shproj service kql feature xyz pyx pxd surql cue haml tcl"
+            .split_whitespace()
+        {
             assert!(
                 !KnownUnparsedExtensions::is_known(gap),
                 "real parser gap '.{gap}' must not be hidden in KnownUnparsedExtensions"

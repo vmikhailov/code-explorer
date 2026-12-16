@@ -82,6 +82,8 @@ pub enum ProgressPhase {
     Layer1,
     Layer2,
     Layer3_4,
+    SymbolResolution,
+    Layer4,
     Layer5,
     Persist,
     Completed,
@@ -95,7 +97,8 @@ impl ProgressPhase {
             Self::Starting | Self::Discovery | Self::Completed | Self::Failed => log_tags::CE,
             Self::Layer1 => log_tags::L1,
             Self::Layer2 => log_tags::L2,
-            Self::Layer3_4 => log_tags::L3_4,
+            Self::Layer3_4 | Self::SymbolResolution => log_tags::L3,
+            Self::Layer4 => log_tags::L4,
             Self::Layer5 => log_tags::L5,
             Self::Persist => log_tags::DB,
         }
@@ -110,6 +113,8 @@ impl ProgressPhase {
             | Self::Layer1
             | Self::Layer2
             | Self::Layer3_4
+            | Self::SymbolResolution
+            | Self::Layer4
             | Self::Layer5
             | Self::Persist => "Indexing",
             Self::Completed => "Completed",
@@ -179,6 +184,8 @@ struct PhaseWeights {
     layer1: PhaseRange,
     layer2: PhaseRange,
     layer3_4: PhaseRange,
+    symbol_resolution: PhaseRange,
+    layer4: PhaseRange,
     layer5: PhaseRange,
     persist: PhaseRange,
 }
@@ -187,15 +194,17 @@ impl PhaseWeights {
     fn for_max_layer(max_layer: OntologyLayer) -> Self {
         // Empirically calibrated across 19 diverse repos + large enterprise monorepos (pow3, BlueYonder):
         //   Discovery ~9%, Layer 1 ~0.5%, Layer 2 ~1.5%,
-        //   Layer 3/4 ~36%, Layer 5 ~25%, Persist (SQLite + indices + FTS) ~28%.
+        //   Layer 3 parse ~36%, Layer 3 symbol/arg resolution ~19%,
+        //   Layer 4 services & links ~6%, Persist (SQLite + indices + FTS) ~28%.
         let w_disc = 9.0_f32;
         let w_l1 = 0.5_f32;
         let w_l2 = if max_layer >= OntologyLayer::L2 { 1.5 } else { 0.0 };
         let w_l34 = if max_layer >= OntologyLayer::L3 { 36.0 } else { 0.0 };
-        let w_l5 = if max_layer >= OntologyLayer::L5 { 25.0 } else { 0.0 };
+        let w_sym = if max_layer >= OntologyLayer::L5 { 19.0 } else { 0.0 };
+        let w_l4 = if max_layer >= OntologyLayer::L5 { 6.0 } else { 0.0 };
         let w_db = 28.0_f32;
 
-        let total = w_disc + w_l1 + w_l2 + w_l34 + w_l5 + w_db;
+        let total = w_disc + w_l1 + w_l2 + w_l34 + w_sym + w_l4 + w_db;
         let scale = 98.0_f32 / total;
 
         let mut cursor = 1.0_f32;
@@ -205,13 +214,27 @@ impl PhaseWeights {
             PhaseRange { start, end: cursor }
         };
 
+        let discovery = alloc(w_disc);
+        let layer1 = alloc(w_l1);
+        let layer2 = alloc(w_l2);
+        let layer3_4 = alloc(w_l34);
+        let symbol_resolution = alloc(w_sym);
+        let layer4 = alloc(w_l4);
+        let layer5 = PhaseRange {
+            start: symbol_resolution.start,
+            end: layer4.end,
+        };
+        let persist = alloc(w_db);
+
         Self {
-            discovery: alloc(w_disc),
-            layer1: alloc(w_l1),
-            layer2: alloc(w_l2),
-            layer3_4: alloc(w_l34),
-            layer5: alloc(w_l5),
-            persist: alloc(w_db),
+            discovery,
+            layer1,
+            layer2,
+            layer3_4,
+            symbol_resolution,
+            layer4,
+            layer5,
+            persist,
         }
     }
 
@@ -223,6 +246,8 @@ impl PhaseWeights {
             ProgressPhase::Layer1 => self.layer1,
             ProgressPhase::Layer2 => self.layer2,
             ProgressPhase::Layer3_4 => self.layer3_4,
+            ProgressPhase::SymbolResolution => self.symbol_resolution,
+            ProgressPhase::Layer4 => self.layer4,
             ProgressPhase::Layer5 => self.layer5,
             ProgressPhase::Persist => self.persist,
             ProgressPhase::Completed => PhaseRange {
@@ -242,7 +267,6 @@ struct EmitGate {
 /// Thread-safe unified progress coordinator for a single [`crate::IndexerV2::scan`] run.
 pub struct ProgressTracker {
     detail: ProgressDetail,
-    layer34_tag: &'static str,
     weights: PhaseWeights,
     event_sink: Option<ProgressEventSink>,
     legacy_sink: Option<ProgressSink>,
@@ -262,14 +286,8 @@ impl ProgressTracker {
         let past = Instant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(Instant::now);
-        let layer34_tag = if max_layer >= OntologyLayer::L4 {
-            log_tags::L3_4
-        } else {
-            log_tags::L3
-        };
         Self {
             detail,
-            layer34_tag,
             weights: PhaseWeights::for_max_layer(max_layer),
             event_sink,
             legacy_sink,
@@ -283,10 +301,7 @@ impl ProgressTracker {
 
     #[inline]
     fn tag_for(&self, phase: ProgressPhase) -> &'static str {
-        match phase {
-            ProgressPhase::Layer3_4 => self.layer34_tag,
-            _ => phase.tag(),
-        }
+        phase.tag()
     }
 
     #[inline]
@@ -894,9 +909,11 @@ mod tests {
             events.lock().expect("lock").first().expect("event").tag
         };
 
-        assert_eq!(capture_l34_tag(OntologyLayer::L5), log_tags::L3_4);
-        assert_eq!(capture_l34_tag(OntologyLayer::L4), log_tags::L3_4);
+        assert_eq!(capture_l34_tag(OntologyLayer::L5), log_tags::L3);
+        assert_eq!(capture_l34_tag(OntologyLayer::L4), log_tags::L3);
         assert_eq!(capture_l34_tag(OntologyLayer::L3), log_tags::L3);
+        assert_eq!(ProgressPhase::SymbolResolution.tag(), log_tags::L3);
+        assert_eq!(ProgressPhase::Layer4.tag(), log_tags::L4);
         assert_eq!(crate::options::format_seconds_2dp(3835), "3.84");
         assert_eq!(crate::options::format_seconds_2dp(3834), "3.83");
         assert_eq!(crate::options::format_seconds_2dp(0), "0.00");

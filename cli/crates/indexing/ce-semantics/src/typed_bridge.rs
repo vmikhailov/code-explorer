@@ -2129,10 +2129,10 @@ pub fn classify_artifact_role(
     ArtifactRole::Source
 }
 
-fn is_supported_markdown_file(rel_path: &str, low_name: &str, ext: Option<&str>) -> bool {
-    ext == Some("mdx")
-        || !rel_path.contains('/')
+fn is_supported_markdown_file(rel_path: &str, low_name: &str) -> bool {
+    !rel_path.contains('/')
         || low_name == "readme.md"
+        || low_name == "readme.mdx"
         || is_devcontainer_or_adr_path(rel_path, "adr/")
 }
 
@@ -2174,7 +2174,7 @@ pub fn should_index_discovered_file(
             || is_devcontainer_or_adr_path(rel_path, ".devcontainer/");
     }
     if pid == "markdown" {
-        return is_supported_markdown_file(rel_path, &low_name, ext);
+        return is_supported_markdown_file(rel_path, &low_name);
     }
     !ext.is_some_and(|e| {
         SKIP_TAIL_EXTS.contains(&e) || crate::KnownUnparsedExtensions::is_asset(e)

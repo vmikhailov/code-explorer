@@ -537,7 +537,7 @@ fn process_one_file(
         }
     };
 
-    if parser.should_skip_content(&source) {
+    if parsers.should_skip_content(&source, parser.as_ref()) {
         return FileWorkOutcome::UnparsedTracked {
             entry: FileRegistryEntry {
                 relative_path: df.rel_path.clone(),
@@ -664,8 +664,10 @@ fn parse_fresh_file(
     let _ = &mut l4;
     let mut syntax_errors: Vec<(u32, String)> = Vec::new();
     let mut seen_lines: rustc_hash::FxHashSet<u32> = rustc_hash::FxHashSet::default();
-    for (line_0, _col_0, msg) in &arena.syntax_errors {
-        let line_1 = line_0.saturating_add(1);
+    for (line, _col, msg) in &arena.syntax_errors {
+        // `UastArena::syntax_errors` already stores 1-based line numbers from
+        // `collect_tree_syntax_errors` / `splice_from_window`.
+        let line_1 = (*line).max(1);
         if seen_lines.insert(line_1) {
             syntax_errors.push((line_1, msg.clone()));
         }

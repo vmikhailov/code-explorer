@@ -92,8 +92,9 @@ struct PreservedIntentRow {
     analyzed_at_utc: Option<String>,
 }
 
-/// Callback invoked during atomic SQLite persistence with `(fraction_0_to_1, message)`.
-pub type WriteProgressCallback<'a> = &'a dyn Fn(f32, &str);
+/// Callback invoked during atomic SQLite persistence with `(fraction_0_to_1, message, is_milestone)`.
+/// `is_milestone == true` marks a completed sub-stage summary that should always be emitted.
+pub type WriteProgressCallback<'a> = &'a dyn Fn(f32, &str, bool);
 
 /// Atomic bulk writer and file-registry loader backed by v7-compatible SQLite tables.
 pub struct IndexedGraphWriter;
@@ -224,7 +225,7 @@ impl IndexedGraphWriter {
                 on_progress,
             )?;
             if let Some(cb) = on_progress {
-                cb(0.96, "Checkpointing WAL and finalizing database...");
+                cb(0.96, "Checkpointing WAL and finalizing database...", false);
             }
             conn.execute_batch(
                 "PRAGMA locking_mode = NORMAL;\n\
@@ -241,7 +242,7 @@ impl IndexedGraphWriter {
         match write_res {
             Ok(stats) => {
                 if let Some(cb) = on_progress {
-                    cb(0.99, "Swapping graph.db atomically...");
+                    cb(0.99, "Swapping graph.db atomically...", false);
                 }
                 swap_temp_into_target(&tmp_path, output_db, file_name, pid, nanos)?;
                 Ok(stats)
@@ -300,8 +301,9 @@ fn write_into_connection(
                 && i > 0
                 && (i & 0x7FF) == 0
             {
-                let frac = (i as f32 / total_nodes as f32) * 0.14;
-                cb(frac, &format!("Writing nodes to SQLite ({i}/{total_nodes})..."));
+                let local_frac = i as f32 / total_nodes as f32;
+                let pct = (local_frac * 100.0).round() as u32;
+                cb(local_frac * 0.14, &format!("Writing nodes to SQLite ({pct}%)..."), false);
             }
             if node.properties_json.is_empty() || node.properties_json == "{}" {
                 stmt_empty.execute(params![
@@ -325,13 +327,11 @@ fn write_into_connection(
                 ])?;
             }
         }
-        if let Some(cb) = on_progress
-            && total_nodes > 0
-        {
-            cb(0.14, &format!("Writing nodes to SQLite ({total_nodes}/{total_nodes})..."));
-        }
     }
     let nodes_ms = t_nodes.elapsed().as_millis() as u64;
+    if let Some(cb) = on_progress {
+        cb(0.14, &format!("Wrote {} nodes in {nodes_ms}ms.", nodes.len()), true);
+    }
 
     let t_edges = Instant::now();
     {
@@ -348,8 +348,13 @@ fn write_into_connection(
                 && i > 0
                 && (i & 0xFFF) == 0
             {
-                let frac = 0.14 + (i as f32 / total_edges as f32) * 0.14;
-                cb(frac, &format!("Writing edges to SQLite ({i}/{total_edges})..."));
+                let local_frac = i as f32 / total_edges as f32;
+                let pct = (local_frac * 100.0).round() as u32;
+                cb(
+                    0.14 + local_frac * 0.14,
+                    &format!("Writing relationships to SQLite ({pct}%)..."),
+                    false,
+                );
             }
             match edge.properties_json.as_deref() {
                 Some(json) if !json.is_empty() && json != "{}" => {
@@ -365,16 +370,18 @@ fn write_into_connection(
                 }
             }
         }
-        if let Some(cb) = on_progress
-            && total_edges > 0
-        {
-            cb(0.28, &format!("Writing edges to SQLite ({total_edges}/{total_edges})..."));
-        }
     }
     let edges_ms = t_edges.elapsed().as_millis() as u64;
+    if let Some(cb) = on_progress {
+        cb(
+            0.28,
+            &format!("Wrote {} relationships in {edges_ms}ms.", edges.len()),
+            true,
+        );
+    }
 
     if let Some(cb) = on_progress {
-        cb(0.29, "Writing file registry and metadata...");
+        cb(0.29, "Writing file registry and metadata...", false);
     }
     if !file_registry.is_empty() {
         let mut stmt_reg = tx.prepare_cached(
@@ -442,17 +449,32 @@ fn write_into_connection(
     tx.commit()?;
 
     let t_idx = Instant::now();
+    let t_sql_idx = Instant::now();
     if let Some(cb) = on_progress {
-        let on_idx = |idx_frac: f32, idx_name: &str| {
-            let frac = 0.32 + idx_frac.clamp(0.0, 1.0) * 0.50;
-            cb(frac, &format!("Building SQLite index: {idx_name}..."));
+        let on_idx = |idx_frac: f32, _idx_name: &str| {
+            let clamped = idx_frac.clamp(0.0, 1.0);
+            let frac = 0.32 + clamped * 0.50;
+            let pct = (clamped * 100.0).round() as u32;
+            if pct < 100 {
+                cb(frac, &format!("Building SQLite indices ({pct}%)..."), false);
+            }
         };
         create_v7_indices_with_progress(conn, Some(&on_idx))?;
-        cb(0.83, "Building identifier FTS5 search index...");
+        let sql_idx_ms = t_sql_idx.elapsed().as_millis() as u64;
+        cb(
+            0.82,
+            &format!(
+                "Built {} SQLite indices in {sql_idx_ms}ms.",
+                crate::schema::V7_INDEX_COUNT
+            ),
+            true,
+        );
     } else {
         create_v7_indices_with_progress(conn, None)?;
     }
+    let t_fts = Instant::now();
     create_compact_fts(conn)?;
+    let mut fts_indexed = 0usize;
     {
         let total_nodes = nodes.len();
         let fts_tx = conn.transaction()?;
@@ -466,20 +488,29 @@ fn write_into_connection(
                     && i > 0
                     && (i & 0x7FF) == 0
                 {
-                    let frac = 0.83 + (i as f32 / total_nodes as f32) * 0.12;
-                    cb(frac, &format!("Indexing identifiers ({i}/{total_nodes})..."));
+                    let local_frac = i as f32 / total_nodes as f32;
+                    let pct = (local_frac * 100.0).round() as u32;
+                    cb(
+                        0.83 + local_frac * 0.12,
+                        &format!("Indexing searchable identifiers ({pct}%)..."),
+                        false,
+                    );
                 }
                 if !node.name.is_empty() && is_fts_indexed_kind(node.kind) {
                     stmt_fts.execute(params![node.nid, node.name])?;
+                    fts_indexed += 1;
                 }
-            }
-            if let Some(cb) = on_progress
-                && total_nodes > 0
-            {
-                cb(0.95, &format!("Indexing identifiers ({total_nodes}/{total_nodes})..."));
             }
         }
         fts_tx.commit()?;
+    }
+    let fts_ms = t_fts.elapsed().as_millis() as u64;
+    if let Some(cb) = on_progress {
+        cb(
+            0.95,
+            &format!("Indexed {fts_indexed} searchable identifiers in {fts_ms}ms."),
+            true,
+        );
     }
     let indices_ms = t_idx.elapsed().as_millis() as u64;
 

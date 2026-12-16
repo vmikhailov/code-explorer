@@ -335,10 +335,13 @@ fn discovery_filter_and_artifact_roles_enforce_contracts() {
     assert!(!should_index_discovered_file("i18n/en.json", "en.json", Some("json"), Some("json"), false, false));
     assert!(should_index_discovered_file("specs/openapi.json", "openapi.json", Some("json"), Some("json"), false, false));
     assert!(should_index_discovered_file("gateway/ocelot.prod.json", "ocelot.prod.json", Some("json"), Some("json"), false, false));
-    // Markdown: root, README, ADR, MDX kept; random nested notes skipped
+    // Markdown & MDX: root, README, ADR kept; nested docs/notes/versioned snapshots skipped
     assert!(should_index_discovered_file("README.md", "README.md", Some("md"), Some("markdown"), false, false));
+    assert!(should_index_discovered_file("README.mdx", "README.mdx", Some("mdx"), Some("markdown"), false, false));
     assert!(should_index_discovered_file("adr/001-arch.md", "001-arch.md", Some("md"), Some("markdown"), false, false));
+    assert!(should_index_discovered_file("adr/002-arch.mdx", "002-arch.mdx", Some("mdx"), Some("markdown"), false, false));
     assert!(!should_index_discovered_file("docs/scratch/notes.md", "notes.md", Some("md"), Some("markdown"), false, false));
+    assert!(!should_index_discovered_file("docs/v1.15.44/concepts/agents.mdx", "agents.mdx", Some("mdx"), Some("markdown"), false, false));
     // Binary extensions always rejected defensively
     assert!(!should_index_discovered_file("img/a.png", "a.png", Some("png"), Some("text"), false, false));
 }

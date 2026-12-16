@@ -18,7 +18,6 @@ pub mod log_tags {
     pub const L1: &str = "[L1]";
     pub const L2: &str = "[L2]";
     pub const L3: &str = "[L3]";
-    pub const L3_4: &str = "[L3-4]";
     pub const L4: &str = "[L4]";
     pub const L5: &str = "[L5]";
     pub const DB: &str = "[DB]";

@@ -81,16 +81,29 @@ pub fn persist_graph(
     ];
 
     let total_nodes = compacted.nodes.len();
-    let on_db_progress = |writer_frac: f32, msg: &str| {
-        let phase_frac = 0.08 + writer_frac.clamp(0.0, 1.0) * 0.91;
-        tracker.report_subprogress(
-            ProgressPhase::Persist,
-            phase_frac,
-            None,
-            ((writer_frac.clamp(0.0, 1.0)) * total_nodes as f32) as usize,
-            total_nodes,
-            || msg.to_owned(),
-        );
+    let on_db_progress = |writer_frac: f32, msg: &str, is_milestone: bool| {
+        let clamped = writer_frac.clamp(0.0, 1.0);
+        let phase_frac = 0.08 + clamped * 0.91;
+        let processed = (clamped * total_nodes as f32) as usize;
+        if is_milestone {
+            tracker.report_milestone(
+                ProgressPhase::Persist,
+                phase_frac,
+                None,
+                processed,
+                total_nodes,
+                msg,
+            );
+        } else {
+            tracker.report_subprogress(
+                ProgressPhase::Persist,
+                phase_frac,
+                None,
+                processed,
+                total_nodes,
+                || msg.to_owned(),
+            );
+        }
     };
 
     let write_stats = IndexedGraphWriter::write_atomic_with_progress(

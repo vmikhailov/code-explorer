@@ -21,7 +21,7 @@ use crate::graph::scratch::AnalysisScratch;
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids::normalize_rel_path;
 use crate::options::{IndexOptions, IndexStats};
-use crate::passes::run_layer5_passes;
+use crate::passes::{run_l3_resolution_passes, run_l4_architecture_passes};
 use crate::persist::{
     persist_graph, META_CONFIG_FINGERPRINT_KEY, META_INDEXER_ENGINE_KEY,
     META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
@@ -204,14 +204,9 @@ pub fn execute_pipeline(
             l2.ownership.projects().len(),
         );
 
-        // Phase 3 (+ Phase 4 when `max_layer >= L4`): Streaming file extraction & snapshot merge.
+        // Phase 3: Streaming AST parsing & snapshot merge.
         if effective_opts.max_layer >= OntologyLayer::L3 {
-            let l34_msg = if effective_opts.max_layer >= OntologyLayer::L4 {
-                "Parsing ASTs and semantic enrichment..."
-            } else {
-                "Parsing ASTs (Layers 1-3)..."
-            };
-            tracker.begin_phase(ProgressPhase::Layer3_4, l34_msg);
+            tracker.begin_phase(ProgressPhase::Layer3_4, "Parsing ASTs...");
             let l3_t = Instant::now();
             let file_entries = layer3_4::run_layers_3_and_4(
                 &effective_opts,
@@ -287,18 +282,40 @@ pub fn execute_pipeline(
             attach_hydrated_structural_edges(l1.workspace, &links, &mut graph);
         }
 
-        // Phase 5 (Layer 5): Explicit `GraphPass` DAG over indexed `WorkGraph` + `AnalysisScratch`.
+        // Cross-file resolution ([L3]) followed by service/resource & link identification ([L4]).
         if effective_opts.max_layer >= OntologyLayer::L5 {
             stats.unresolved_refs_total = scratch.unresolved_refs.len();
             tracker.begin_phase(
-                ProgressPhase::Layer5,
+                ProgressPhase::SymbolResolution,
                 format!(
-                    "Running post-indexing analysis ({} cross-references, {} local project deps)...",
+                    "Resolving cross-references ({} refs, {} local project deps)...",
                     stats.unresolved_refs_total, l2.local_dep_edges
                 ),
             );
-            let l5_t = Instant::now();
-            run_layer5_passes(
+            let resolve_t = Instant::now();
+            run_l3_resolution_passes(
+                &effective_opts,
+                parsers,
+                semantics,
+                &mut graph,
+                &mut scratch,
+                &mut stats,
+                &tracker,
+            );
+            let resolve_ms = resolve_t.elapsed().as_millis() as u64;
+            tracker.end_phase(
+                ProgressPhase::SymbolResolution,
+                format!("Cross-reference analysis complete in {resolve_ms}ms."),
+                stats.unresolved_refs_resolved,
+                stats.unresolved_refs_total,
+            );
+
+            tracker.begin_phase(
+                ProgressPhase::Layer4,
+                "Identifying services, resources, and architectural links...",
+            );
+            let l4_t = Instant::now();
+            let l4_edges = run_l4_architecture_passes(
                 &effective_opts,
                 parsers,
                 semantics,
@@ -308,17 +325,13 @@ pub fn execute_pipeline(
                 &tracker,
             );
             link_shared_sibling_imported_files(&mut graph);
-            phases.layer5_ms = l5_t.elapsed().as_millis() as u64;
+            let l4_ms = l4_t.elapsed().as_millis() as u64;
+            phases.layer5_ms = resolve_ms + l4_ms;
             tracker.end_phase(
-                ProgressPhase::Layer5,
-                format!(
-                    "Post-indexing analysis complete in {}ms ({}/{} refs resolved).",
-                    phases.layer5_ms,
-                    stats.unresolved_refs_resolved,
-                    stats.unresolved_refs_total,
-                ),
-                stats.unresolved_refs_resolved,
-                stats.unresolved_refs_total,
+                ProgressPhase::Layer4,
+                format_l4_architecture_summary(&graph, l4_ms, l4_edges),
+                l4_edges,
+                l4_edges,
             );
         }
     } else {
@@ -377,13 +390,7 @@ pub fn execute_pipeline(
     phases.persist_ms = db_t.elapsed().as_millis() as u64;
     tracker.end_phase(
         ProgressPhase::Persist,
-        format!(
-            "SQLite database written in {}ms (nodes {}ms, edges {}ms, indices {}ms).",
-            phases.persist_ms,
-            stats.write_nodes_ms,
-            stats.write_edges_ms,
-            stats.write_indices_ms,
-        ),
+        format!("SQLite database ready in {}ms.", phases.persist_ms),
         stats.nodes_written,
         stats.nodes_written,
     );
@@ -912,4 +919,26 @@ fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> Option<Node
         NodeKind::Job => deserialize_props::<JobProps>(val).map(NodeData::Job),
         _ => None,
     }
+}
+
+fn format_l4_architecture_summary(
+    graph: &WorkGraph,
+    elapsed_ms: u64,
+    links_added: usize,
+) -> String {
+    let workloads = graph.nodes_of_kind(NodeKind::Service).count()
+        + graph.nodes_of_kind(NodeKind::App).count()
+        + graph.nodes_of_kind(NodeKind::Worker).count()
+        + graph.nodes_of_kind(NodeKind::CliTool).count();
+    let libraries = graph.nodes_of_kind(NodeKind::Library).count();
+    let databases = graph.nodes_of_kind(NodeKind::Database).count();
+    let endpoints = graph.nodes_of_kind(NodeKind::Endpoint).count();
+    let w_lbl = if workloads == 1 { "workload" } else { "workloads" };
+    let l_lbl = if libraries == 1 { "library" } else { "libraries" };
+    let d_lbl = if databases == 1 { "database" } else { "databases" };
+    let e_lbl = if endpoints == 1 { "endpoint" } else { "endpoints" };
+    let k_lbl = if links_added == 1 { "link" } else { "links" };
+    format!(
+        "Identified {workloads} {w_lbl}, {libraries} {l_lbl}, {databases} {d_lbl}, {endpoints} {e_lbl}, {links_added} {k_lbl} in {elapsed_ms}ms."
+    )
 }

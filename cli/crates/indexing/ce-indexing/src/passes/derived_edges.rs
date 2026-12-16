@@ -108,15 +108,12 @@ impl GraphPass for DerivedEdgesPass {
         // 1. Canonical inverse edges + L4->L5 Workload (`Service`/`Worker`/`App`/`CliTool`) roll-ups.
         let alive_list: Vec<NodeIdx> = ctx.graph.alive_nodes().collect();
         let total_alive = alive_list.len();
-        progress.report(0.15, || {
-            format!("Materializing derived edges ({total_alive} nodes)...")
-        });
+        progress.report(0.15, || "Materializing derived edges (0%)...".to_owned());
         for (i, nidx) in alive_list.into_iter().enumerate() {
-            if total_alive > 0 && (i & 0x1FF) == 0 {
+            if total_alive > 0 && i > 0 && (i & 0x1FF) == 0 {
                 let frac = 0.15 + (i as f32 / total_alive as f32) * 0.70;
-                progress.report(frac, || {
-                    format!("Materializing derived edges ({i}/{total_alive} nodes)...")
-                });
+                let pct = crate::passes::local_pct(i, total_alive);
+                progress.report(frac, || format!("Materializing derived edges ({pct}%)..."));
             }
             let src_kind = ctx.graph.node(nidx).kind();
             let src_role_opt = if src_kind == NodeKind::Project {

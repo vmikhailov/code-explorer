@@ -58,22 +58,20 @@ impl GraphPass for ConstantsPass {
                     stats.nodes_pruned += 1;
                 }
             }
+            stats.summary = Some(format!("Folded {} constants", stats.refs_resolved));
             return stats;
         }
 
         // 1. Fold unresolved `call_slices` and interpolated literals in `call_slices`.
         let t_cs = std::time::Instant::now();
         let total_slices = ctx.scratch.call_slices.len();
-        progress.report(0.15, || {
-            format!("Folding constants across {total_slices} call sites...")
-        });
+        progress.report(0.15, || "Folding constants (0%)...".to_owned());
         let mut resolved_updates: Vec<(usize, String)> = Vec::new();
         for (i, cs) in ctx.scratch.call_slices.iter().enumerate() {
-            if total_slices > 0 && (i & 0xFF) == 0 {
+            if total_slices > 0 && i > 0 && (i & 0xFF) == 0 {
                 let frac = 0.15 + (i as f32 / total_slices as f32) * 0.60;
-                progress.report(frac, || {
-                    format!("Folding constants ({i}/{total_slices} call sites)...")
-                });
+                let pct = crate::passes::local_pct(i, total_slices);
+                progress.report(frac, || format!("Folding constants ({pct}%)..."));
             }
             let owner_file = ctx.graph.owner_file(cs.caller);
             let folded = match cs.resolved_value.as_deref() {
@@ -359,6 +357,7 @@ impl GraphPass for ConstantsPass {
                 None,
             );
         }
+        stats.summary = Some(format!("Folded {} constants", stats.refs_resolved));
         stats
     }
 }

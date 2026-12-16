@@ -67,11 +67,10 @@ impl GraphPass for SymbolResolutionPass {
             .filter(|r| r.kind == RelationshipKind::DependsOn)
             .enumerate()
         {
-            if import_refs_total > 0 && (i & 0xFF) == 0 {
+            if import_refs_total > 0 && i > 0 && (i & 0xFF) == 0 {
                 let frac = 0.20 + (i as f32 / import_refs_total as f32) * 0.25;
-                progress.report(frac, || {
-                    format!("Resolving imports ({i}/{import_refs_total})...")
-                });
+                let pct = crate::passes::local_pct(i, import_refs_total);
+                progress.report(frac, || format!("Resolving imports ({pct}%)..."));
             }
             if !ctx.graph.is_alive(uref.source) {
                 continue;
@@ -143,9 +142,7 @@ impl GraphPass for SymbolResolutionPass {
         }
 
         let t_p2a = std::time::Instant::now();
-        progress.report(0.48, || {
-            format!("Resolving types & calls (0/{pass2_total})...")
-        });
+        progress.report(0.48, || "Resolving types and calls (0%)...".to_owned());
         let p2a_hits: Vec<Pass2Resolution> = {
             let graph_ref: &WorkGraph = &*ctx.graph;
             let semantics_ref = ctx.semantics;
@@ -156,9 +153,8 @@ impl GraphPass for SymbolResolutionPass {
                     let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
                     if pass2_total > 0 && (done & 0xFFF) == 0 {
                         let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
-                        progress.report(frac, || {
-                            format!("Resolving types & calls ({done}/{pass2_total})...")
-                        });
+                        let pct = crate::passes::local_pct(done, pass2_total);
+                        progress.report(frac, || format!("Resolving types and calls ({pct}%)..."));
                     }
                     let uref = &refs[ref_idx];
                     if !graph_ref.is_alive(uref.source) {
@@ -350,9 +346,8 @@ impl GraphPass for SymbolResolutionPass {
                     let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;
                     if pass2_total > 0 && (done & 0xFFF) == 0 {
                         let frac = 0.48 + (done as f32 / pass2_total as f32) * 0.50;
-                        progress.report(frac, || {
-                            format!("Resolving types & calls ({done}/{pass2_total})...")
-                        });
+                        let pct = crate::passes::local_pct(done, pass2_total);
+                        progress.report(frac, || format!("Resolving types and calls ({pct}%)..."));
                     }
                     let uref = &refs[ref_idx];
                     if !graph_ref.is_alive(uref.source) {
