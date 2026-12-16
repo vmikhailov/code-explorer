@@ -1,5 +1,7 @@
 # Post-Parity Refactoring & Architecture Checklist (`code-explorer-rs`)
 
+**Status:** ✅ Completed (`v2.0.0` — all items 1.1–5.4 verified in Section 5 below).
+
 > **When to execute:** Only **after** functional parity with C# `ce` is complete and verified.
 > **Explicit non-goal during parity:** Do **NOT** break side-by-side `.ce/graph.db` (Rust) + `.codeexplorer/gates/` & `.codeexplorer/baselines/` (shared with C# `ce`) until C# comparison is finished.
 

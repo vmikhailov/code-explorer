@@ -1,5 +1,7 @@
 # CodeExplorer Parsers 1-to-1 Migration Checklist (C# -> Rust)
 
+**Status:** ✅ Completed & Surpassed (`v2.0.0`–`v2.2.1` — all 15 C# v1 parser assemblies migrated into 26 modular pure-UAST Rust crates totaling 90 file parsers and 46 project manifest parsers; verified 955/955 archive repos with 0 crashes; historical checklist kept below for reference).
+
 Total: 15 parser projects, 453 files, 72,048 LOC.
 
 ## CodeExplorer.Parsers.Android (1 files, 125 LOC)

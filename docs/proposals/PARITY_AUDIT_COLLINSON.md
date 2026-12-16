@@ -4,7 +4,7 @@
 - **Compared artifacts:**
   - C# `ce`: `cshar-ce.log` + `.codeexplorer/graph.db` (`74,830` nodes, `148,563` edges, `17.60 s`)
   - Rust `ce`: `rust-ce.log` + `.ce/graph.db` (`75,112` nodes, `151,285` edges, `4.90 s` — `3.6×` faster)
-- **Status:** Read-only audit; no code changes made.
+- **Status:** ✅ Historical Audit (v2.0 parity completed — Nx `project.json` and Collinson parity resolved in `v2.0.0`; see [`FULL_PARITY_ROADMAP.md`](../FULL_PARITY_ROADMAP.md)).
 
 ---
 

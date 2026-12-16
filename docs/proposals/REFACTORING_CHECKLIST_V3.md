@@ -1,5 +1,7 @@
 # Refactoring & Architecture Checklist v3 (`code-explorer-rs`)
 
+**Status:** ✅ Completed (`v2.0.0`–`v2.2.0` — `ce-parsers-shared` / `METHOD_SINK_TABLE` / `canonical_scope_kind` removed in favor of pure-UAST `ce-parser-sdk` + `ce-semantics`, `ce-analysis` & `ce-indexing` hardcodes externalized with `14/14` SIG gates at `0` violations, and all Packet B MCP/CLI parity items including `get_workspace_clusters`, `get_task_context`, `doctor`, `detector`, `configure`, `export`, and `serve` shipped).
+
 > **Verification of Refactoring v2 (verified directly against codebase):**
 > - **DONE:** `is_test_file_path` reduced to language-agnostic `is_generic_test_dir`; per-language conventions moved to `LanguageParser::is_test_file`.
 > - **DONE:** `classify_call_literal_role` migrated to typed `CallLiteralRole` + `has_word_token` (fixes `.contains("log")` false positives).

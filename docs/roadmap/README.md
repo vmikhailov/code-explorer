@@ -2,22 +2,22 @@
 
 This document is the single source of truth for **CodeExplorer (`ce`)** milestones, active architectural proposals in [`docs/proposals/`](../proposals/), and the priority-ordered product & engineering backlog.
 
-**Last Updated:** 2026-12-01 (`v1.109.4`)
+**Last Updated:** 2026-12-16 (`v2.2.1`)
 
 ---
 
-## 1. Delivered Foundations (Archived in [`docs/archive/`](../archive/))
+## 1. Delivered Foundations (Archived in [`docs/archive/`](../archive/) & Shipped in `v2.0`–`v2.2.1`)
 
-All core ingestion, polyglot parsing, Cypher transpilation, local SQLite scale, clustering, and MCP parity foundations are shipped and verified in production:
+All core ingestion, native Rust v2 engine, 90-parser polyglot coverage, Cypher transpilation, local SQLite scale, clustering, zero-debt SIG gates, and MCP parity foundations are shipped and verified in production:
 
 | Milestone | Shipped Scope | Spec / Archive |
 | :--- | :--- | :--- |
-| **5-Layer Ontology & SQLite Schema v7 (`nid` + Native Columns)** (`v1.70`–`v1.109.4`) | 50 node kinds and 64 relationship kinds (`GraphKindCodec`), explicit `nid INTEGER PRIMARY KEY`, promoted `name`/`path`/`file_path` columns, concurrent WAL `SqliteReadConnectionPool` + `2 GB` `mmap_size`, Cypher index pushdowns, and automatic `VACUUM` on `--clear` (`1M` nodes / `700` projects in milliseconds). | [`ontology-model.md`](../architecture/ontology-model.md), [`query-engine.md`](../architecture/query-engine.md) |
-| **Streaming Polyglot Scanner, 14 Parser Assemblies & 313+ Framework Detectors** (`v1.73`–`v1.108`) | Zero-source-read Layer 1 directory discovery, fused per-project Layer 3/4 streaming with immediate buffer eviction, custom Tree-sitter grammars + `Superpower` combinators across C#, TypeScript/JS, Java, Kotlin, Python, Go, Rust, PHP, Perl, SQL (8 dialects + Liquibase), Terraform/Terragrunt, Groovy, GWT, JSF/Seam, ColdFusion, and Android, plus pluggable `.codeexplorer/detectors/*.yaml` (`ce detector`). | [`semantic-archetypes-and-yaml-projections-proposal.md`](../archive/semantic-archetypes-and-yaml-projections-proposal.md), [`ecosystem-library-expansion-wave2-proposal.md`](../archive/ecosystem-library-expansion-wave2-proposal.md), [`partial-layer-and-in-memory-scanning-proposal.md`](../archive/partial-layer-and-in-memory-scanning-proposal.md) |
-| **Complete UAST, Loop Context, Argument Provenance & Memory Compaction** (`v1.79`–`v1.108`) | Full UAST node population, `CallSiteExecutionContext` (`in_loop`, `loop_depth`, `is_conditional`, `in_try`, `in_lock`, `is_awaited`), `:Parameter` / `:CallArgument` `FLOWS_TO` provenance, `:Scope` hierarchy, post-Layer-4 AST body eviction (`SIG-P-B-014`), and polynomial loop gates (`SIG-M-R-003`, `SIG-M-R-004`). | [`uast-completion-and-lightweight-flow-analysis-proposal.md`](../archive/uast-completion-and-lightweight-flow-analysis-proposal.md), [`uast-performance-and-loop-semantics-proposal.md`](../archive/uast-performance-and-loop-semantics-proposal.md) |
-| **Semantic Invariant Gates v2 & 41+ Built-In Gate Catalog** (`v1.52`–`v1.98`) | Node-returning Cypher gates (`RETURN src, r, tgt`), call-site coordinates, parameterized templates, warning/error thresholds, SHA-256 monotonic `RatchetService`, CQRS / 12-Factor / Data-Sensitivity starter gates, `--format sarif` (SARIF v2.1.0), and `--format github`. | [`semantic-gates-v2-node-extraction-and-thresholds-proposal.md`](../archive/semantic-gates-v2-node-extraction-and-thresholds-proposal.md) |
-| **Creation-Time Provenance, C3 Project Map & Universal Graph Map** (`v1.69`–`v1.84`) | Creation-time `evidence_ids` & rolled-up Layer 4/5 edge provenance, C3 `Project Map` with module lifting and SCC cycle detection (`SIG-C-B-004`), and `<UniversalGraphMap />` + 4-tab `InspectorSidebarView`. | [`universal-edge-and-node-evidence-proposal.md`](../archive/universal-edge-and-node-evidence-proposal.md), [`project-map-proposal.md`](../archive/project-map-proposal.md), [`universal-graph-map-and-inspector-unification-proposal.md`](../archive/universal-graph-map-and-inspector-unification-proposal.md) |
-| **Deterministic Architectural Clustering & 1-to-1 CLI/MCP Surface** (`v1.88`–`v1.109.1`) | Hub-separated Leiden clustering, `FanOutPool` & `Shared Libraries` separation, `.codeexplorer/clusters.json`, lazy server/UI cluster expansion (`ce clusters`, `get_workspace_clusters`), one-shot task context (`ce context`, `get_task_context`), and 16-tool CLI $\leftrightarrow$ MCP equivalence. | [`CHANGELOG.md`](../../CHANGELOG.md) |
+| **Native Rust v2 Engine & Standalone Distribution** (`v2.0.0`–`v2.2.1`) | Zero-dependency native Rust engine (`38` workspace crates + embedded `cypher-sql` compiler), `.ce/graph.db` SQLite v7 (`mimalloc` + `rayon` + parallel `WalkBuilder` discovery), `18` CLI $\leftrightarrow$ MCP tools (`ce scan`, `ce context`, `ce doctor`, `ce blueprint` v1), 6 standalone platform binaries (`win`/`osx`/`linux` × `x64`/`arm64`), and platform-bundled VSIX packages with simplified binary resolution. | [`indexer-v2-architecture.md`](../architecture/indexer-v2-architecture.md), [`FULL_PARITY_ROADMAP.md`](../FULL_PARITY_ROADMAP.md) |
+| **90 Pure-UAST File Parsers, 46 Project Parsers & Top-3 Cloud Parity** (`v2.0.0`–`v2.2.1`) | `26` isolated pure-UAST parser crates (`0` `std::fs`, `0` raw `.kind()`), **Starlark / Bazel / Buck2** (former `P5`), Pulumi, Serverless, Reverse Proxies (Nginx/HAProxy/Envoy/Traefik), 6 server-side HTML template engines, procedural PL/SQL & T-SQL, WSDL/XSD, Cypher, KQL, Gherkin, HTTP, T4, Spring SPI, Systemd, Helm `.tpl`, Jsonnet, full AWS / Azure / GCP parity, upgraded C# / TypeScript / Kotlin / Java grammars (`955/955` archive repos clean, `−94%` `ScanIssue`s), and O(1) `KnownUnparsedExtensions`. | [`supported-languages.md`](../supported-languages.md), [`parser-architecture.md`](../architecture/parser-architecture.md) |
+| **Pure Ontology, Scoped Ignore & Zero-Debt SIG Gates** (`v2.0.0`–`v2.2.0`) | Pure `ce-ontology` schema crate (`semantic_classifiers.rs` removed, `SIG-RS-B-008` at `0` violations), scoped per-ecosystem `ProjectParser::ignore_dirs()` + `.ceignore`, **58 built-in starter SIG gates** (`starter_gates.yaml`), and **`14/14` self-hosting Rust architectural gates** (`SIG-RS-B-001..008`, `SIG-RS-C-001..006`) passing with `0` violations and `0` baselined debt. | [`PURE_ONTOLOGY_PROPOSAL.md`](../proposals/PURE_ONTOLOGY_PROPOSAL.md), [`SCOPED_IGNORE_PROVIDERS_PROPOSAL.md`](../proposals/SCOPED_IGNORE_PROVIDERS_PROPOSAL.md) |
+| **5-Layer Ontology & SQLite Schema v7 (`nid` + Native Columns)** (`v1.70`–`v2.2.1`) | Canonical 5-layer graph schema (`GraphKindCodec`), explicit `nid INTEGER PRIMARY KEY`, promoted `name`/`path`/`file_path` columns, concurrent WAL readers + Cypher index pushdowns, and Windows-safe SQLite Online Backup swap. | [`ontology-model.md`](../architecture/ontology-model.md), [`query-engine.md`](../archive/v1-csharp/query-engine.md) |
+| **Complete UAST, Loop Context, Argument Provenance & Memory Compaction** (`v1.79`–`v2.2.1`) | Full UAST node population, `CallSiteExecutionContext` (`in_loop`, `loop_depth`, `is_conditional`, `in_try`, `in_lock`, `is_awaited`), `:Parameter` / `:CallArgument` `FLOWS_TO` provenance, `:Scope` hierarchy, and polynomial loop gates (`SIG-M-R-003`, `SIG-M-R-004`). | [`uast-completion-and-lightweight-flow-analysis-proposal.md`](../archive/uast-completion-and-lightweight-flow-analysis-proposal.md), [`uast-performance-and-loop-semantics-proposal.md`](../archive/uast-performance-and-loop-semantics-proposal.md) |
+| **Semantic Invariant Gates v2, Clustering & Web Views** (`v1.52`–`v2.2.1`) | Node-returning Cypher gates, call-site coordinates, SHA-256 monotonic ratchets, `--format sarif` / `--format github`, Leiden clustering, `DeploymentMapView`, `CicdPipelineView`, `OntologyExplorerView`, `ProjectDependenciesView`, `ProjectMapView`, `UniversalGraphMap` + `InspectorSidebarView`, and `code-explorer.app` SPA (`/architectures`, `/ontology`, `/benchmarks`). | [`CHANGELOG.md`](../../CHANGELOG.md) |
 
 ---
 
@@ -27,45 +27,54 @@ With scanning, storage, clustering, gates, and MCP mature at 700-project / 1M-no
 
 ### P1 — VS Code Extension Visualizations v2 (`System · Modules · Code · Data`)
 - **Proposal:** [`vscode-extension-architecture-v2-proposal.md`](../proposals/vscode-extension-architecture-v2-proposal.md) & [`layered-ontology-and-flow-visualization-proposal.md`](../proposals/layered-ontology-and-flow-visualization-proposal.md)
-- **Status:** 🟡 **In Progress** (`EngineSupervisor` FSM, `HostRpcBroker`, `GraphSessionStore`, `OntologyExplorerView`, `ProjectDependenciesView`, and auto-clustered `System Map` shipped; Webview view consolidation remaining).
+- **Status:** 🟡 **In Progress**
+- **Shipped:**
+  - [x] `EngineSupervisor` FSM, `HostRpcBroker`, `GraphSessionStore`, and simplified bundled-VSIX binary resolution (`v2.2.1`).
+  - [x] `OntologyExplorerView`, `ProjectDependenciesView`, `ProjectMapView`, `DeploymentMapView`, `CicdPipelineView`, auto-clustered `System Map`, and contextual `InspectorSidebarView`.
 - **Remaining Scope:**
-  1. Unify all views onto the shared session shell and `InspectorSidebarView`, retiring legacy standalone drawers in `App.tsx` and decomposing `DomainArchitectureView.tsx`.
-  2. Complete and polish the canonical deterministic diagram suite across all four scale levels:
-     - **System**: `System / Cluster Map` + unified `Service Flow` (directional runtime HTTP/gRPC/messaging flow).
-     - **Modules**: `Project Dependencies` + `Layer Dependencies (Tiers)` + seamless drill-down `Cluster -> Project -> Module Map` (with directional layered flow & diagnostic overlays).
-     - **Code**: **`Class Map`** (types, inheritance, DI wiring) and **`Call Flow`** (end-to-end trace from `Endpoint` / `EntryPoint` to tables and external calls).
-     - **Data**: **`Database Map`** (shared-DB ownership topology) and **`Data Flow`** (`Writers -> Table / Topic -> Readers` lineage view).
+  - [ ] Unify remaining legacy views onto the shared session shell and `InspectorSidebarView`, retiring legacy standalone drawers in `App.tsx` and decomposing `DomainArchitectureView.tsx`.
+  - [ ] Complete the remaining scale-level views & overlays:
+    - **System**: unified `Service Flow` (directional runtime HTTP/gRPC/messaging flow).
+    - **Modules**: seamless drill-down `Cluster -> Project -> Module Map` with Layer 5 classical horizontal layers & diagnostic overlays.
+    - **Code**: dedicated **`Class Map`** (types, inheritance, DI wiring) and **`Call Flow`** (end-to-end trace from `Endpoint` / `EntryPoint` to tables and external calls).
+    - **Data**: dedicated **`Database Map`** (shared-DB ownership topology) and **`Data Flow`** (`Writers -> Table / Topic -> Readers` lineage view).
 
 ### P2 — Interactive Subgraph Extraction & Refactoring Workbench (Cut / Seam Analysis)
-- **Status:** ⚪ **Next Flagship Workflow** (builds directly on P1 views, `ce slice`, SIG ratchets, and MCP).
+- **Proposal:** [`service-blueprint-and-adversarial-parity-v2-proposal.md`](../proposals/service-blueprint-and-adversarial-parity-v2-proposal.md)
+- **Status:** 🟡 **Partially Shipped** (`ce-blueprint` v1 4-stage `Extract -> Rearchitect -> Dump -> Follow` shipped in CLI & MCP; interactive Cut/Seam UI and `ce-blueprint` v2 obligations/waivers/selftest remain open).
 - **Scope:**
-  1. **Subgraph Isolation & Cut Calculation**: Multi-select nodes (classes, folders, modules, or services) to isolate the target interior + 1-hop boundary ring and compute cut cost:
-     - *Interior edges* (move cleanly together),
-     - *Inbound / Outbound seams* (future public interfaces, DTOs, or API contracts),
-     - *Cut blockers* (bidirectional `A <-> B` compile/runtime cycles and shared database table `READS_FROM`/`WRITES_TO` contention).
-  2. **Interactive What-If Boundary Editing**: Toggle boundary candidates in/out of the subgraph on the canvas and recalculate seam count and cycle blockers in real time.
-  3. **One-Click Outputs (Gates & MCP)**:
-     - **Lock Boundary as Gate**: Export the chosen cut boundary into `.codeexplorer/gates/*.yaml` with an automatic `ratchet` baseline so new cross-boundary couplings cannot regress while refactoring is in progress.
-     - **Export Refactoring Pack (`ce slice --cut` / MCP)**: Emit a deterministic extraction manifest (files moving unmodified, exact seam call sites requiring interfaces/adapters, cycle blockers, and affected tests) for AI coding agents or developers.
+  - [x] **`ce-blueprint` v1 (`ce blueprint` / `manage_service_blueprint`)**: 4-stage service migration extraction and tracking workflow.
+  - [ ] **Subgraph Isolation & Cut Calculation**: Multi-select nodes (classes, folders, modules, or services) to isolate the target interior + 1-hop boundary ring and compute cut cost (interior edges, inbound/outbound seams, bidirectional cycle & shared-DB cut blockers).
+  - [ ] **Interactive What-If Boundary Editing**: Toggle boundary candidates in/out of the subgraph on the canvas and recalculate seam count and cycle blockers in real time.
+  - [ ] **One-Click Outputs (Gates & MCP)**:
+    - **Lock Boundary as Gate**: Export the chosen cut boundary into `.ce/gates/*.yaml` with an automatic `ratchet` baseline.
+    - **Export Refactoring Pack (`ce slice --cut` / MCP)** & **`ce-blueprint` v2**: Emit deterministic extraction manifests with seven-family obligations, ADR waivers, and mutation `selftest`.
 
 ### P3 — Zero-Install Web Showcase, PR Architectural Guard & Authoring DX
-- **Proposals:**
-  - [`web-graph-snapshot-and-live-explorer-proposal.md`](../proposals/web-graph-snapshot-and-live-explorer-proposal.md) — **Phase 1**: `ce export --web` compact JSON (`30–120 KB` gzip) + lightweight read-only browser viewer (`code-explorer.app/demo`) showcasing interactive graphs of flagship OSS repositories (`twenty`, `OrchardCore`, `argo-cd`) with zero install; **Phase 2**: on-demand `code-explorer.app/<owner>/<repo>` public scanner.
-  - **PR Architectural Guard (`ce gate check --since <git-ref>`)** — Sub-second diff-scoped gate check + turnkey GitHub Action posting PR architectural delta & violation summaries (building on existing `--format sarif` and `--format github`).
-  - **Architecture Encyclopedia & `ce gate install <pack>`** — Curated downloadable SIG packs (`clean-architecture`, `hexagonal`, `modular-monolith`, `cqrs`, `microservices-isolation`) paired with `code-explorer.app/architectures`.
-  - [`ontology-visualization-and-cypher-intellisense-proposal.md`](../proposals/ontology-visualization-and-cypher-intellisense-proposal.md) — `proto/ontology-schema.json`, `/api/ontology`, and `OntologyExplorerView` are shipped; remaining scope is context-aware OpenCypher & `{alias.property}` IntelliSense inside `CypherEditor.tsx` and `GateEditorView.tsx`.
+- **Proposals:** [`web-graph-snapshot-and-live-explorer-proposal.md`](../proposals/web-graph-snapshot-and-live-explorer-proposal.md), [`ontology-visualization-and-cypher-intellisense-proposal.md`](../proposals/ontology-visualization-and-cypher-intellisense-proposal.md)
+- **Status:** 🟡 **Partially Shipped**
+- **Shipped:**
+  - [x] `code-explorer.app` SPA with `/architectures`, `/ontology`, and `/benchmarks` pages.
+  - [x] `proto/ontology-schema.json`, `/api/ontology`, and `OntologyExplorerView`.
+  - [x] `--format sarif` (SARIF v2.1.0) and `--format github` output formats on `ce gate check`.
+- **Remaining Scope:**
+  - [ ] **Web Graph Snapshot & Live Demo** (`ce export --web` compact JSON `30–120 KB` gzip + read-only browser viewer at `code-explorer.app/demo` for flagship OSS repos; Phase 2: on-demand `code-explorer.app/<owner>/<repo>` public scanner).
+  - [ ] **PR Architectural Guard (`ce gate check --since <git-ref>`)** — Sub-second diff-scoped gate check + turnkey GitHub Action posting PR architectural delta & violation summaries.
+  - [ ] **Downloadable Gate Packs (`ce gate install <pack>`)** — Install curated SIG packs (`clean-architecture`, `hexagonal`, `modular-monolith`, `cqrs`, `microservices-isolation`) directly from `code-explorer.app/architectures`.
+  - [ ] **Cypher & SIG Template IntelliSense** — Context-aware label, relationship, property, and `{alias.property}` autocomplete inside `CypherEditor.tsx` and `GateEditorView.tsx`.
 
 ### P4 — Team & Enterprise Platform (Shared PostgreSQL Graph & Library Registry)
-- **Proposal:** [`preindexed-library-registry-and-enterprise-graph-branching-proposal.md`](../proposals/preindexed-library-registry-and-enterprise-graph-branching-proposal.md)
-- **Status:** ⚪ **Strategic Platform Track**
+- **Proposals:** [`preindexed-library-registry-and-enterprise-graph-branching-proposal.md`](../proposals/preindexed-library-registry-and-enterprise-graph-branching-proposal.md), [`code-explorer-cloud-saas-architecture-plan.md`](../proposals/code-explorer-cloud-saas-architecture-plan.md)
+- **Status:** ⚪ **Open (Strategic Platform Track)**
 - **Scope:**
-  1. **Enterprise Graph Server on PostgreSQL + Git Branch Delta Overlays**: Port PostgreSQL Cypher compilation into `CodeExplorer.Cypher`, store immutable `main` base graphs + lightweight per-PR `branch_tombstones` / `branch_nodes` / `branch_edges` overlays for sub-second multi-repo CI governance and cross-repo contract verification.
-  2. **Pre-Indexed Library Registry (with CodePassport)**: Persist compact public API + transitive side-effect snapshots across 70,000+ open-source and private corporate packages so `:Package` boundaries hydrate without indexing `node_modules` or decompiling binaries locally.
+  - [ ] **Enterprise Graph Server on PostgreSQL + Git Branch Delta Overlays**: Store immutable `main` base graphs + lightweight per-PR `branch_tombstones` / `branch_nodes` / `branch_edges` overlays for sub-second multi-repo CI governance and cross-repo contract verification.
+  - [ ] **Pre-Indexed Library Registry (with CodePassport)**: Hydrate `:Package` boundaries with public API + transitive side-effect snapshots across 70,000+ open-source and private packages without indexing `node_modules` locally.
+  - [ ] **Storage v8 Compact Enums** ([`NUMERIC_ENUM_PROPERTIES_AND_CYPHER_CONSTANTS_PROPOSAL.md`](../proposals/NUMERIC_ENUM_PROPERTIES_AND_CYPHER_CONSTANTS_PROPOSAL.md)): Persist high-cardinality enum properties as compact integers with compile-time enum constants in `cypher-sql`.
 
 ### P5 — Additional Languages & Build Ecosystems (`Starlark` / Bazel / Buck2)
-- **Status:** ⚪ **Backlog** (`Swift`, `C++`, and 54 language/infra parsers are shipped in v2; archived R&D note: [`universal-parser-proposal.md`](../archive/v1-csharp/universal-parser-proposal.md)).
-- **Scope:**
-  - **Starlark Parser & Layer 2 Manifest Discovery** (`.bzl`, `.star`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `MODULE.bazel`): parse Starlark functions, `load()` imports, macros/rules, and Bazel/Buck2 target dependency edges (`deps`, `srcs`, `exports`) into the unified graph and UAST.
+- **Status:** ✅ **Completed (`v2.1.2`–`v2.2.1`)**
+- **Shipped Scope:**
+  - [x] **Starlark Parser & Bazel / Buck2 Discovery** (`.bzl`, `.star`, `MODULE.bazel`, `WORKSPACE*`, `BUILD*`, `BUCK`) shipped in `ce-parser-infra` alongside 89 other registered file parsers and 45 other project manifest parsers (total **90 file / 46 project parsers** across 26 modular Rust crates).
 
 ---
 
@@ -73,15 +82,39 @@ With scanning, storage, clustering, gates, and MCP mature at 700-project / 1M-no
 
 ```mermaid
 flowchart TD
-    P1["P1. VS Code Visualizations v2\n(Unified Shell + Class/Call/DB/Data Flow Views)"]
-    P2["P2. Subgraph Extraction & Refactoring Workbench\n(What-If Cut Preview + Lock as Gate + Agent Cut Pack)"]
+    P5["P5. Starlark / Bazel / Buck2 & 90 Parsers\n(COMPLETED in v2.1.2-v2.2.1)"]
+    P1["P1. VS Code Visualizations v2\n(In Progress: Unified Shell + Class/Call/DB/Data Flow)"]
+    P2["P2. Subgraph Cut & Blueprint v2\n(Partially Shipped: Blueprint v1 done; Cut UI + Lock Gate open)"]
     P3A["P3a. WebGraphSnapshot & Live Demo\n(ce export --web + code-explorer.app/demo)"]
-    P3B["P3b. PR Diff Guard, Gate Packs & Cypher IntelliSense\n(ce gate check --since + ce gate install)"]
-    P4["P4. Enterprise PostgreSQL Graph & Library Registry\n(Branch Delta Overlays + Pre-Indexed Packages)"]
-    P5["P5. Additional Languages & Build Ecosystems\n(Starlark / Bazel / Buck2)"]
+    P3B["P3b. PR Diff Guard, Gate Packs & Cypher IntelliSense\n(ce gate check --since + ce gate install + IntelliSense)"]
+    P4["P4. Enterprise PostgreSQL Graph & Library Registry\n(Branch Delta Overlays + CodePassport + Storage v8)"]
 
+    P5 -.-> P1
     P1 --> P2
     P1 --> P3A
     P2 --> P3B
     P3B --> P4
 ```
+
+---
+
+## 4. Proposals Status Index (`docs/proposals/`)
+
+| Proposal | Status | Notes |
+| :--- | :--- | :--- |
+| [`PURE_ONTOLOGY_PROPOSAL.md`](../proposals/PURE_ONTOLOGY_PROPOSAL.md) | ✅ Completed (`v2.2.0`) | `semantic_classifiers.rs` removed; `SIG-RS-B-008` at `0` violations. |
+| [`SCOPED_IGNORE_PROVIDERS_PROPOSAL.md`](../proposals/SCOPED_IGNORE_PROVIDERS_PROPOSAL.md) | ✅ Completed (`v2.1`–`v2.2.1`) | Per-ecosystem `ignore_dirs()` + `.ceignore` + parallel `WalkBuilder`. |
+| [`REFACTORING_CHECKLIST.md`](../proposals/REFACTORING_CHECKLIST.md) | ✅ Completed (`v2.0.0`) | All v1 parity refactoring gates verified. |
+| [`REFACTORING_CHECKLIST_V2.md`](../proposals/REFACTORING_CHECKLIST_V2.md) | ✅ Completed (`v2.0`–`v2.2.0`) | Pure UAST + zero-debt SIG gates. |
+| [`REFACTORING_CHECKLIST_V3.md`](../proposals/REFACTORING_CHECKLIST_V3.md) | ✅ Completed (`v2.0`–`v2.2.0`) | `METHOD_SINK_TABLE` & `canonical_scope_kind` removed; Packet B MCP/CLI shipped. |
+| [`PARSERS_MIGRATION_PLAN.md`](../proposals/PARSERS_MIGRATION_PLAN.md) | ✅ Completed (`v2.0`–`v2.2.1`) | 15 C# assemblies migrated and surpassed (90 file / 46 project parsers). |
+| [`MIGRATION_ISSUES.md`](../proposals/MIGRATION_ISSUES.md) | ✅ Completed / Historical | Rust v2 migration complete (`[ISSUE-008]` tracked as ongoing accuracy work). |
+| [`PARITY_AUDIT_COLLINSON.md`](../proposals/PARITY_AUDIT_COLLINSON.md) | ✅ Completed / Historical | Pre-v2 parity audit; resolved in `v2.0.0`. |
+| [`vscode-extension-architecture-v2-proposal.md`](../proposals/vscode-extension-architecture-v2-proposal.md) | 🟡 In Progress | Core shell, FSM, Deployment/CI/CD/Ontology/Project views & bundled VSIX shipped; `Class`/`Call`/`Data` views & shell cleanup open. |
+| [`ontology-visualization-and-cypher-intellisense-proposal.md`](../proposals/ontology-visualization-and-cypher-intellisense-proposal.md) | 🟡 Partially Shipped | Schema export, `/api/ontology`, and `OntologyExplorerView` shipped; Cypher IntelliSense open. |
+| [`layered-ontology-and-flow-visualization-proposal.md`](../proposals/layered-ontology-and-flow-visualization-proposal.md) | 🟡 Partially Shipped | Call-site loop/execution flags & Project/Deployment/CI/CD views shipped; Layer 5 horizontal layers & telemetry overlays open. |
+| [`service-blueprint-and-adversarial-parity-v2-proposal.md`](../proposals/service-blueprint-and-adversarial-parity-v2-proposal.md) | 🟡 Partially Shipped | `ce-blueprint` v1 shipped; v2 obligations/waivers/selftest open. |
+| [`web-graph-snapshot-and-live-explorer-proposal.md`](../proposals/web-graph-snapshot-and-live-explorer-proposal.md) | ⚪ Proposed | `ce export --web` and `code-explorer.app/demo` open. |
+| [`NUMERIC_ENUM_PROPERTIES_AND_CYPHER_CONSTANTS_PROPOSAL.md`](../proposals/NUMERIC_ENUM_PROPERTIES_AND_CYPHER_CONSTANTS_PROPOSAL.md) | ⚪ Proposed | `graph.db` currently on `v7`; v8 compact enum storage open. |
+| [`code-explorer-cloud-saas-architecture-plan.md`](../proposals/code-explorer-cloud-saas-architecture-plan.md) | ⚪ Proposed / Draft | Approved architecture baseline for multi-repo SaaS. |
+| [`preindexed-library-registry-and-enterprise-graph-branching-proposal.md`](../proposals/preindexed-library-registry-and-enterprise-graph-branching-proposal.md) | ⚪ Proposed / Concept | PostgreSQL branch overlays & CodePassport package registry. |

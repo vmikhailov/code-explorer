@@ -1,5 +1,7 @@
 # Refactoring & Architecture Checklist v2 (`code-explorer-rs`)
 
+**Status:** ✅ Completed (`v2.0.0`–`v2.2.0` — verified in `REFACTORING_CHECKLIST_V3.md` and completed with `14/14` zero-debt SIG gates in `v2.2.0`).
+
 > **Baseline status after Refactoring v1:**
 > - Raw SQL outside `ce-storage`: **0** (was 71)
 > - `rusqlite` isolated exclusively to `ce-storage`

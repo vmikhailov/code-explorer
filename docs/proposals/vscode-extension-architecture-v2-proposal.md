@@ -3,7 +3,7 @@
 
 - **Document Version:** 1.0.0
 - **Date:** 2026-11-11
-- **Status:** In Progress (`EngineSupervisor` FSM, `HostRpcBroker`, `GraphSessionStore`, `ProjectDependenciesView`, `OntologyExplorerView`, and auto-clustered `System Map` shipped; unified 9-diagram Webview completion active as `P1`)
+- **Status:** 🟡 In Progress (`v2.2.1`: `EngineSupervisor` FSM, `HostRpcBroker`, `GraphSessionStore`, `ProjectDependenciesView`, `ProjectMapView`, `DeploymentMapView`, `CicdPipelineView`, `OntologyExplorerView`, auto-clustered `System Map`, and simplified bundled-VSIX binary resolution shipped; remaining: `App.tsx`/`DomainArchitectureView.tsx` consolidation and dedicated `Class Map` / `Call Flow` / `Data Flow` views)
 - **Supersedes:** [`../archive/universal-graph-map-and-inspector-unification-proposal.md`](../archive/universal-graph-map-and-inspector-unification-proposal.md)
 - **Target Subsystems:** `vscode-extension/src/`, `cli/src/Core/CodeExplorer.Analysis/`, `cli/src/Server/CodeExplorer.Server/`, `.codeexplorer/gates/`
 

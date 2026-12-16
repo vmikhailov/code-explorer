@@ -1,5 +1,7 @@
 # Proposal: Scoped, Plugin-Owned Ignore Providers (Replacing `DEFAULT_IGNORE_DIRS`)
 
+**Status:** ✅ Completed (`v2.1`–`v2.2.1` — per-ecosystem `ProjectParser::ignore_dirs()` scoped traversal, `.ceignore` + `.gitignore` via parallel `WalkBuilder` in `ce-indexing/src/discovery.rs`, `.github` and `_generated` preserved).
+
 ## Problem
 
 `crates/ce-indexing/src/options.rs` currently hardcodes a flat 50-entry `DEFAULT_IGNORE_DIRS` list and a 9-entry `NON_PROJECT_DIRS` list applied globally to every directory in every repository.

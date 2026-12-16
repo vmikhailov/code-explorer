@@ -1,5 +1,7 @@
 # CodeExplorer Rust Rewrite — Migration Issues & Findings Log
 
+**Status:** ✅ Completed / Historical Migration Log (`v2.0.0`–`v2.2.1` — Rust v2 rewrite shipped; `[ISSUE-008]` lexical vs. type-inferred symbol resolution remains tracked as an ongoing engine accuracy enhancement).
+
 Running log of all technical snags, behavioral differences, and architectural decisions discovered during the C#/Go → Rust migration.
 
 ---

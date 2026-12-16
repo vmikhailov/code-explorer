@@ -1,6 +1,6 @@
 # Proposal: Layer 5 Architectural Structure, Unified Layered Flow & Diagnostic Overlays
 
-**Status:** Proposed  
+**Status:** 🟡 Partially Shipped (`v2.0`–`v2.2.1`: local AST call-site loop/execution flags, `ProjectMapView`, `DeploymentMapView`, and `CicdPipelineView` shipped; Layer 5 classical horizontal layer nodes and external runtime telemetry overlays remain open)  
 **Created:** 2026-11-13  
 **Target Subsystems:** Layer 5 Ontology (`CodeExplorer.Core`, `CodeExplorer.Analysis`), `ArchitectureViewEngine`, VS Code Webview (`ProjectFlowView`, `ArchitectureMap`, `UniversalGraphMap`), Semantic Invariant Gates (`SIG`)  
 **Related Docs:** [`../archive/project-map-proposal.md`](../archive/project-map-proposal.md), [`../archive/uast-performance-and-loop-semantics-proposal.md`](../archive/uast-performance-and-loop-semantics-proposal.md), [`docs/architecture/ontology-model.md`](../architecture/ontology-model.md)

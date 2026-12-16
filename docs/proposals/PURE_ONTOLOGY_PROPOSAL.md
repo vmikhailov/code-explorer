@@ -1,5 +1,7 @@
 # Proposal: Pure Ontology (`ce-ontology` Zero Heuristics Invariant)
 
+**Status:** ✅ Completed (`v2.2.0` — `semantic_classifiers.rs` removed, `ce-ontology` holds pure schema/enums only, `SIG-RS-B-008` passes with `0` violations).
+
 ## Problem
 
 `crates/ce-ontology` is supposed to be the **pure graph schema** crate: canonical node/edge kinds (`NodeKind`, `RelationshipKind`), typed property enums (`ArchitecturalLayer`, `CallLiteralRole`, `CacheEngineKind`, `DataSensitivity`, ...), binary/SQLite codecs, and schema metadata.

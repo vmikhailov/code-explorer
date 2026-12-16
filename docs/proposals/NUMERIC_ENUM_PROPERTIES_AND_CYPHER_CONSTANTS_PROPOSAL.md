@@ -1,5 +1,7 @@
 # Proposal: Numeric Enum Storage in `properties` & Typed Enum Constants in Cypher (`graph.db` v8)
 
+**Status:** ⚪ Proposed (Open — `graph.db` currently on `v7`).
+
 ## Problem
 
 `NodeKind` and `RelationshipKind` are already stored as compact `u8` (`INTEGER`) codes in `nodes.kind` and `edges.kind`, with `cypher-sql-rs` translating labels (`:Function`, `[:CALLS]`) at compile time.
