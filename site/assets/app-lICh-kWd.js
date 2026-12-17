@@ -3729,7 +3729,7 @@ MATCH (c:Type)-[r:INHERITS_FROM|IMPLEMENTS]-&gt;(p) RETURN c.file_path, c.start_
 
 # ------------------------------------------------------------------------------
 # Graphify (v0.9.130) graph.json Node &amp; Link Extraction (eval_ce_vs_graphify.py):
-# - Cold indexing command: \`graphify index &lt;repo_path&gt; --code-only\`
+# - Cold indexing command: \`python -m graphify extract &lt;repo_path&gt; --code-only --force\`
 # - C6 (Call Graph): Links in \`graph.json["links"]\` where \`relation == "calls"\`, matching source function \`(source_file, source_line, label)\` and target method \`.label.split(".")[-1]\`.
 # - C7 (Inheritance &amp; implements): Links in \`graph.json["links"]\` where \`relation in ("inherits", "implements")\`, matching child class \`(source_file, source_line, label)\` and parent class/interface label.</pre>
             </div>

@@ -7,7 +7,7 @@
 > 2. **Part 2 — Extended L4/L5 Architectural Capabilities (`C3`, `C4`, `C5`, `C8`, `C9`, `C10`, `C11`):** Standalone evaluation of `ce` on architectural and data-lineage categories (`241` ground-truth items) that `CBM` does not model by design.
 > 3. **Part 3 — MCP Server Tool Surface, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools exposed to AI agents (`19` consolidated tools in `ce v2` vs `17` in `CBM`), cold startup, single-shot warm JSON-RPC round-trip latency, and response payload ergonomics.
 >
-> **Transparency Note on v2 Architecture & Re-Run:** Both engines were re-evaluated on their latest native releases—**`ce v2.3.1`** (`graph.db` v9) and **`CBM v0.13.0`** (official `windows-amd64` release binary)—against the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Historical `.NET v1.75.0`, `v2.3.0` (`v8`), and `CBM v0.12.1` indexing rows are retained in `results/indexing-telemetry.txt` for comparison. All `ce v2.3.1` results use strictly generic, zero-hack static analysis (inherited-field receiver resolution, ECMAScript `<Type>.name` reflection, interprocedural broker-wrapper propagation, `SetMetadata`/`Reflector` metadata-flow consumer discovery, DI token-factory resolution, demand-driven backward provenance slicing for URLs & HTTP client `baseURL` factories, server-uniqueness hostless route matching, external `ImportedType` base resolution, and a canonical `ArbitraryInternetResource` node for confirmed runtime-dynamic HTTP calls hidden from default architecture maps).
+> **Transparency Note on v2 Architecture & Re-Run:** Both engines were re-evaluated sequentially on an idle Windows workstation (`1.7–5.5%` baseline CPU) using their latest native releases—**`ce v2.3.1`** (`graph.db` v9) and **`CBM v0.13.0`** (official `windows-amd64` release binary)—against the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Historical `.NET v1.75.0` and `CBM v0.12.1` runs remain preserved in git history for reference. All `ce v2.3.1` results use strictly generic, zero-hack static analysis (inherited-field receiver resolution, ECMAScript `<Type>.name` reflection, interprocedural broker-wrapper propagation, `SetMetadata`/`Reflector` metadata-flow consumer discovery, DI token-factory resolution, demand-driven backward provenance slicing for URLs & HTTP client `baseURL` factories, server-uniqueness hostless route matching, external `ImportedType` base resolution, and a canonical `ArbitraryInternetResource` node for confirmed runtime-dynamic HTTP calls hidden from default architecture maps).
 
 ---
 
@@ -49,7 +49,7 @@
 
 ### 3.1 Cold Indexing Speed, Resource Footprint & Parse Health
 
-Both tools were executed from a cold state (`Remove-Item .ce/graph.db*` and a fresh `CBM_CACHE_DIR`) on the same Windows SSD workstation:
+Both tools were executed sequentially from a cold state (removing `.ce/graph.db*` for `ce` and `<repo>.db*` from `~/.cache/codebase-memory-mcp/` for `CBM v0.13.0`) on the same idle Windows SSD workstation:
 
 | Metric | `twenty` — **`ce` (`v2.3.1`)** | `twenty` — **`CBM` (`v0.13.0`)** | `immich` — **`ce` (`v2.3.1`)** | `immich` — **`CBM` (`v0.13.0`)** |
 | :--- | :---: | :---: | :---: | :---: |
@@ -63,7 +63,7 @@ Both tools were executed from a cold state (`Remove-Item .ce/graph.db*` and a fr
 
 **Analysis of Indexing Performance (`ce v2.3.1` Native Rust Phase Breakdown):**
 - On medium-sized repositories (`immich`), **`ce` indexes `3.34×` faster than `CBM v0.13.0` (`4.77 s` vs `15.91 s`)**, uses **`1.60×` less RAM (`409 MB` vs `657 MB`)**, and produces a **`3.35×` smaller SQLite database** (`67.2 MB` vs `225.1 MB`, partly because `CBM` indexes local `Variable` nodes).
-- On large monorepos (`twenty`), **`ce` indexes `2.53×` faster than `CBM v0.13.0` (`36.38 s` vs `92.11 s`)**, uses **`1.18×` less peak RAM (`1,994 MB` vs `2,352 MB`)**, and produces a **`1.64×` smaller SQLite database (`449.7 MB` vs `738.7 MB`) despite storing `2.32×` more nodes (`586,373` vs `252,451`) and `1.79×` more edges (`1,688,587` vs `941,371`)**. Breaking down `ce`'s engine time on `twenty`:
+- On large monorepos (`twenty`), **`ce` indexes `2.53×` faster than `CBM v0.13.0` (`36.38 s` vs `92.11 s`)**, uses **`1.18×` less peak RAM (`1,994 MB` vs `2,352 MB`)**, and produces a **`1.64×` smaller SQLite database (`449.7 MB` vs `738.7 MB`) despite storing `2.32×` more nodes (`586,373` vs `252,451`) and `1.79×` more edges (`1,688,587` vs `941,371`)**. Typical engine phase breakdown for `ce` on `twenty` (`~35–36 s` total wall time):
   - **Discovery + Layer 1 & 2 (File tree & project boundaries across 36,569 files):** `0.73 s` (`732 ms`)
   - **Layer 3 & 4 (Parallel Rust Tree-sitter AST, UAST & framework semantics):** `13.58 s`
   - **Layer 5 (Global symbol resolution, constant folding, arg propagation, backward provenance [`107 ms`] & late binding):** `10.24 s`
@@ -181,7 +181,7 @@ In `v2.3.1`, `ce` exposes **`19` cohesive, low-schema-overhead tools** (consolid
 ## 6. Impartial Summary of Trade-Offs & Engineering Backlog
 
 ### 6.1 Where `codebase-memory-mcp` (`CBM`) Excels
-1. **Compact Response Payloads on Structural Queries:** `CBM`'s `get_architecture` (`3.4–6.1 KB`) and `get_graph_schema` (`1.0 KB`) return minimal structural summaries when full L4/L5 ontology metadata is not needed.
+1. **Compact Response Payloads on Structural Queries:** `CBM`'s `get_architecture` (`2.9–5.6 KB`) and `get_graph_schema` (`1.0 KB`) return minimal structural summaries when full L4/L5 ontology metadata is not needed.
 2. **Unique Workflow Tools (`compare_graphs`, `manage_adr`, `ingest_traces`, `search_code`):** `CBM` provides built-in graph snapshot diffing across git branches, Architecture Decision Record (ADR) management, OpenTelemetry runtime trace ingestion, and regex code search inside the same MCP binary.
 
 ### 6.2 Where `CodeExplorer` (`ce v2.3.1`, Native Rust) Excels
