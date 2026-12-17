@@ -46,8 +46,8 @@ No LLM in the loop. Both tools index the same commits of `twentyhq/twenty` (`24,
 <!-- BEGIN:md.catalog_engines_table -->
 | Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (`130` Items) | Group B: Queues, DB & SQL (`241` Items) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **[Case Study 03: `CodeExplorer` vs `codebase-memory-mcp`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`CBM` | **`immich`**: `ce` `4.38s` (`65.5 MB`) vs `CBM` `20.60s` (`282.0 MB`) — **`4.70×` faster**<br>**`twenty`**: `ce` `37.11s` (`448.8 MB`) vs `CBM` `96.90s` (`842.5 MB`) — **`2.61×` faster** | **`69%` vs `38%`**<br>`ce` `90/130` vs `CBM` `49/130`<br>(`6` wins, `1` tie, `1` loss) | **`74.7%` (`180/241`)**<br>vs<br>Not modeled in `CBM` (`0/241`) |
-| **[Case Study 04: `CodeExplorer` vs `Graphify`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`Graphify` | **`immich`**: `ce` `4.38s` vs `Graphify` `107.60s` (**`24.6×` faster**)<br>**`twenty`**: `ce` `37.11s` vs `Graphify` **DNF (`>45m` timeout)** | **`69%` vs `18%`**<br>`ce` `90/130` vs `Graphify` `23/130`<br>(On `immich`: `67%` vs `35%`, tie `20/20` on `C6`) | **`74.7%` (`180/241`)**<br>vs<br>Not modeled in `Graphify` (`0/241`) |
+| **[Case Study 03: `CodeExplorer` vs `codebase-memory-mcp`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`CBM` | **`immich`**: `ce` `4.56s` (`67.2 MB`) vs `CBM` `20.60s` (`282.0 MB`) — **`4.52×` faster**<br>**`twenty`**: `ce` `35.37s` (`449.5 MB`) vs `CBM` `96.90s` (`842.5 MB`) — **`2.74×` faster** | **`76%` vs `38%`**<br>`ce` `99/130` vs `CBM` `49/130`<br>(`7` wins, `1` tie, `0` loss) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `CBM` (`0/241`) |
+| **[Case Study 04: `CodeExplorer` vs `Graphify`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`Graphify` | **`immich`**: `ce` `4.56s` vs `Graphify` `107.60s` (**`23.6×` faster**)<br>**`twenty`**: `ce` `35.37s` vs `Graphify` **DNF (`>45m` timeout)** | **`76%` vs `18%`**<br>`ce` `99/130` vs `Graphify` `23/130`<br>(On `immich`: `68%` vs `35%`, tie `20/20` on `C6`) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `Graphify` (`0/241`) |
 <!-- END:md.catalog_engines_table -->
 
 ---
@@ -55,7 +55,7 @@ No LLM in the loop. Both tools index the same commits of `twentyhq/twenty` (`24,
 ## Tested Participants & Versions
 
 <!-- BEGIN:md.catalog_participants -->
-1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.2.1` (Native Rust `v2.2.1` in Cases 03, 04 & 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
+1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.3.0` (Native Rust `v2.3.0` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
 2. **codebase-memory-mcp (`CBM`)**: `v0.12.1` (`win32-x64` Go + SQLite binary, `17` MCP tools)
 3. **Graphify (`graphifyy`)**: `v0.9.104` (Python 3.10, Tree-sitter + NetworkX `--code-only`, `10` MCP tools)
 4. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` (Case 02) + `view_file`

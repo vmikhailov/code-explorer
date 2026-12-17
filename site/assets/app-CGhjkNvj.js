@@ -172,7 +172,7 @@ Error generating stack: `+s.message+`
             <p class="big-number-label">faster time to answer</p>
             <p class="proof-note" data-bind="index.card_speed_copy">Answered in 1m 33s vs 9m 15s on twentyhq/twenty (7 vs 28 turns) and 4m 16s vs 29m 52s across 324 services (18 vs 285 turns).</p>
             <p class="proof-stat-inline">
-              <strong class="ok" data-bind="index.card_recall_stat">100% recall</strong> on paired architectural audits (<strong class="ok" data-bind="index.card_arch_recall">~75%</strong> across ORM queries, raw SQL tables, and message broker topics where AST-only indexers and <code>ripgrep</code> miss callers and services).
+              <strong class="ok" data-bind="index.card_recall_stat">100% recall</strong> on paired architectural audits (<strong class="ok" data-bind="index.card_arch_recall">~98%</strong> across ORM queries, raw SQL tables, and message broker topics where AST-only indexers and <code>ripgrep</code> miss callers and services).
             </p>
             <a href="/benchmarks" class="link-quiet">Explore all 10 benchmark reports</a>
           </div>
@@ -2164,14 +2164,14 @@ LIMIT 25</pre>
                 <td><strong><a href="/benchmarks/03-code-explorer-vs-codebase-memory-mcp">Case Study 03</a></strong><br><span class="tone-muted">twenty + immich</span></td>
                 <td>Cold indexing speed, RAM &amp; SQLite DB size, warm JSON-RPC query latency, basic code recall (130 items: routes, HTTP, calls, inheritance), and architecture recall (241 items: queues, ORM tables, SQL lineage).</td>
                 <td>CodeExplorer<br>vs<br>CBM</td>
-                <td class="cell-num" data-bind-html="catalog.cs03_outcome"><strong class="tone-ok">Scan: ~4.7× / ~2.6× faster</strong> (4.4s vs 20.6s; 37.1s vs 96.9s)<br><strong class="tone-ok">Basic Code: 69%</strong> vs 38% (90/130 vs 49/130)<br><strong class="tone-ok">DB &amp; Queues: ~75%</strong> vs 0% (180/241)</td>
+                <td class="cell-num" data-bind-html="catalog.cs03_outcome"><strong class="tone-ok">Scan: ~4.5× / ~2.7× faster</strong> (4.6s vs 20.6s; 35.4s vs 96.9s)<br><strong class="tone-ok">Basic Code: 76%</strong> vs 38% (99/130 vs 49/130)<br><strong class="tone-ok">DB &amp; Queues: ~98%</strong> vs 0% (235/241)</td>
                 <td><a href="/benchmarks/03-code-explorer-vs-codebase-memory-mcp" class="btn">Read Case 03</a></td>
               </tr>
               <tr>
                 <td><strong><a href="/benchmarks/04-code-explorer-vs-graphify">Case Study 04</a></strong><br><span class="tone-muted">twenty + immich</span></td>
                 <td>Monorepo indexing scalability from 461k LOC (<code>immich</code>) to 2.49M LOC (<code>twenty</code>), cold MCP server startup time, and graph recall across all 371 items.</td>
                 <td>CodeExplorer<br>vs<br>Graphify</td>
-                <td class="cell-win" data-bind-html="catalog.cs04_outcome"><strong>~25× faster scan</strong> on immich (4.4s vs 107.6s)<br><strong>&gt;73× faster</strong> on twenty (37.1s vs DNF &gt;45m)<br><strong>Basic Code: 69%</strong> vs 18% · <strong>DB &amp; Queues: ~75%</strong></td>
+                <td class="cell-win" data-bind-html="catalog.cs04_outcome"><strong>~24× faster scan</strong> on immich (4.6s vs 107.6s)<br><strong>&gt;77× faster</strong> on twenty (35.4s vs DNF &gt;45m)<br><strong>Basic Code: 76%</strong> vs 18% · <strong>DB &amp; Queues: ~98%</strong></td>
                 <td><a href="/benchmarks/04-code-explorer-vs-graphify" class="btn">Read Case 04</a></td>
               </tr>
             </tbody>
@@ -2179,7 +2179,7 @@ LIMIT 25</pre>
         </div>
 
         <div class="tradeoff-note" style="margin-top: var(--space-xl);" data-bind-html="catalog.participants_html">Tested participants &amp; versions across the benchmark suite:<br>
-          1. CodeExplorer (ce): v1.77.0 to v2.2.1 (Native Rust v2.2.1 in Cases 03, 04 &amp; 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, 19 MCP tools)<br>
+          1. CodeExplorer (ce): v1.77.0 to v2.3.0 (Native Rust v2.3.0 in Cases 03 &amp; 04, v2.2.1 in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, 19 MCP tools)<br>
           2. codebase-memory-mcp (CBM): v0.12.1 (win32-x64 Go + SQLite binary, 17 MCP tools)<br>
           3. Graphify (graphifyy): v0.9.104 (Python 3.10, Tree-sitter + NetworkX --code-only, 10 MCP tools)<br>
           4. Lexical CLI Baseline: ripgrep (rg v14.1.1) + Python 3.10 (Case 02) + view_file<br>
@@ -2937,7 +2937,7 @@ CRITICAL BENCHMARK RULES:
           </details>
         </div>
       </div>
-    </section>`},"/benchmarks/03-code-explorer-vs-codebase-memory-mcp":{routePath:"/benchmarks/03-code-explorer-vs-codebase-memory-mcp",pageKind:"benchmark-case",title:"Case Study 03: CodeExplorer vs codebase-memory-mcp (CBM) on twenty & immich",description:"Deterministic benchmark comparing CodeExplorer (v2.2.1, Native Rust) and codebase-memory-mcp (v0.12.1) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",canonical:"https://code-explorer.app/benchmarks/03-code-explorer-vs-codebase-memory-mcp",ogUrl:"https://code-explorer.app/benchmarks/03-code-explorer-vs-codebase-memory-mcp",ogTitle:"Case Study 03: CodeExplorer vs codebase-memory-mcp (CBM) on twenty & immich",ogDescription:"Deterministic benchmark comparing CodeExplorer (v2.2.1, Native Rust) and codebase-memory-mcp (v0.12.1) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",mainHtml:`<section class="hero-stage">
+    </section>`},"/benchmarks/03-code-explorer-vs-codebase-memory-mcp":{routePath:"/benchmarks/03-code-explorer-vs-codebase-memory-mcp",pageKind:"benchmark-case",title:"Case Study 03: CodeExplorer vs codebase-memory-mcp (CBM) on twenty & immich",description:"Deterministic benchmark comparing CodeExplorer (v2.3.0, Native Rust) and codebase-memory-mcp (v0.12.1) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",canonical:"https://code-explorer.app/benchmarks/03-code-explorer-vs-codebase-memory-mcp",ogUrl:"https://code-explorer.app/benchmarks/03-code-explorer-vs-codebase-memory-mcp",ogTitle:"Case Study 03: CodeExplorer vs codebase-memory-mcp (CBM) on twenty & immich",ogDescription:"Deterministic benchmark comparing CodeExplorer (v2.3.0, Native Rust) and codebase-memory-mcp (v0.12.1) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",mainHtml:`<section class="hero-stage">
       <div class="wrap">
         <div class="crumb-bar">
           <div class="crumb-trail">
@@ -2965,16 +2965,16 @@ CRITICAL BENCHMARK RULES:
 
         <div class="panels panels--4" style="margin-top: var(--space-xl);">
           <div class="panel panel--sunken">
-            <span class="reading tone-ok" data-bind="cs03.card_group_a">69% vs 38%</span>
+            <span class="reading tone-ok" data-bind="cs03.card_group_a">76% vs 38%</span>
             <h2 class="panel-title">Basic Code &amp; Call Graph</h2>
-            <p class="panel-copy">Across 130 basic items supported by both tools (routes, HTTP calls, DI method calls, class inheritance): ce scored 90/130 vs CBM 49/130 (6 wins, 1 tie, 1 loss).</p>
-            <code class="panel-code">90 / 130 vs 49 / 130</code>
+            <p class="panel-copy">Across 130 basic items supported by both tools (routes, HTTP calls, DI method calls, class inheritance): ce scored 99/130 vs CBM 49/130 (7 wins, 1 tie, 0 losses).</p>
+            <code class="panel-code">99 / 130 vs 49 / 130</code>
           </div>
           <div class="panel panel--sunken">
-            <span class="reading tone-accent" data-bind="cs03.card_group_b">~75%</span>
+            <span class="reading tone-accent" data-bind="cs03.card_group_b">~98%</span>
             <h2 class="panel-title">Queues, DB Tables &amp; SQL</h2>
-            <p class="panel-copy">Across 241 queue, ORM table, SQL lineage, and sub-project items: ce matched 180/241 (97% on twenty; immich&rsquo;s bespoke JobRepository/@OnJob wrapper is omitted by design).</p>
-            <code class="panel-code">180 / 241 verified items</code>
+            <p class="panel-copy">Across 241 queue, ORM table, SQL lineage, and sub-project items: ce matched 235/241 (96.8% on twenty, 98.3% on immich) via zero-hack static analysis. CBM does not model these.</p>
+            <code class="panel-code">235 / 241 verified items</code>
           </div>
           <div class="panel panel--sunken">
             <span class="reading tone-cool">1.6 ms</span>
@@ -2983,15 +2983,15 @@ CRITICAL BENCHMARK RULES:
             <code class="panel-code">24× to 45× faster Cypher query</code>
           </div>
           <div class="panel panel--sunken">
-            <span class="reading tone-ok" data-bind="cs03.card_scan">37s vs 97s</span>
+            <span class="reading tone-ok" data-bind="cs03.card_scan">35s vs 97s</span>
             <h2 class="panel-title">Faster Cold Indexing</h2>
-            <p class="panel-copy">ce indexed both repos faster with lower RAM and smaller DBs: 4.4s vs 20.6s on immich (~4.7×) and 37.1s vs 96.9s on twenty (~2.6×).</p>
-            <code class="panel-code">4.4s / 37.1s vs 20.6s / 96.9s</code>
+            <p class="panel-copy">ce indexed both repos faster with lower RAM and smaller DBs: 4.6s vs 20.6s on immich (~4.5×) and 35.4s vs 96.9s on twenty (~2.7×).</p>
+            <code class="panel-code">4.6s / 35.4s vs 20.6s / 96.9s</code>
           </div>
         </div>
 
         <div class="tradeoff-note" style="margin-top: var(--space-lg);" data-bind-html="cs03.participants_html">Tested participants:<br>
-          1. CodeExplorer (ce): v2.2.1 (Native Rust, SQLite + Cypher, 19 MCP tools)<br>
+          1. CodeExplorer (ce): v2.3.0 (Native Rust, SQLite + Cypher, 19 MCP tools)<br>
           2. codebase-memory-mcp (CBM): v0.12.1 (win32-x64 Go + SQLite binary, 17 MCP tools)<br>
           3. Target Repositories: twentyhq/twenty (commit 12e8fae4, 24,527 files, 2.49M LOC) &amp; immich-app/immich (commit 2153d22f, 3,205 files, 461k LOC)</div>
       </div>
@@ -3009,7 +3009,7 @@ CRITICAL BENCHMARK RULES:
         <div class="table-surface">
           <div class="table-caption-bar">
             <span>Group A: Basic Code &amp; Call Graph (130 Verified Items Supported by Both Tools, seed=42)</span>
-            <span class="measured">ce: 6 Wins, 1 Tie, 1 Loss vs CBM</span>
+            <span class="measured">ce: 7 Wins, 1 Tie, 0 Losses vs CBM</span>
           </div>
           <table class="bench-table">
             <thead>
@@ -3043,17 +3043,17 @@ CRITICAL BENCHMARK RULES:
                 <td>Outbound HTTP Client Calls (<code>C2</code>)</td>
                 <td><code>twenty</code></td>
                 <td class="cell-num">12</td>
-                <td class="cell-num">8% (1/12)</td>
-                <td class="cell-win">25% (3/12)</td>
-                <td><code>ce</code> v2 intentionally prunes unresolved variable-only <code>fetch(url)</code> calls to avoid speculative service-map noise.</td>
+                <td class="cell-win">50% (6/12)</td>
+                <td class="cell-num">25% (3/12)</td>
+                <td><code>ce</code> folds typed config-class defaults and template URLs into concrete hosts (<code>twenty.com</code>, <code>registry.npmjs.org</code>, <code>api.github.com</code>) while pruning opaque runtime-only URLs.</td>
               </tr>
               <tr>
                 <td>Outbound HTTP Client Calls (<code>C2</code>)</td>
                 <td><code>immich</code></td>
                 <td class="cell-num">6</td>
-                <td class="cell-win">17% (1/6)</td>
+                <td class="cell-win">33% (2/6)</td>
                 <td class="cell-loss">0% (0/6)</td>
-                <td><code>ce</code> resolves constant-folded URLs and prunes dynamic variable-only <code>fetch(url)</code> targets.</td>
+                <td><code>ce</code> resolves constant-folded URLs and standard WHATWG <code>new URL('predict', url)</code> calls (linking TypeScript directly to Python FastAPI <code>POST:/predict</code>), while pruning dynamic <code>fetch(url)</code>.</td>
               </tr>
               <tr>
                 <td>Function &amp; DI Service Call Graph (<code>C6</code>)</td>
@@ -3075,9 +3075,9 @@ CRITICAL BENCHMARK RULES:
                 <td>Class Inheritance &amp; <code>implements</code> (<code>C7</code>)</td>
                 <td><code>twenty</code></td>
                 <td class="cell-num">20</td>
-                <td class="cell-win">65% (13/20)</td>
+                <td class="cell-win">80% (16/20)</td>
                 <td class="cell-loss">20% (4/20)</td>
-                <td><code>ce</code> links cross-package base classes and generic TypeScript interfaces.</td>
+                <td><code>ce</code> links cross-package base classes, generic TypeScript interfaces, and workspace mixin factory bases.</td>
               </tr>
               <tr>
                 <td>Class Inheritance &amp; Mixins (<code>C7</code>)</td>
@@ -3091,17 +3091,17 @@ CRITICAL BENCHMARK RULES:
                 <td>Group A Total: Basic Code &amp; Call Graph</td>
                 <td>Both</td>
                 <td class="cell-num">130</td>
-                <td class="cell-win">69% (90/130)</td>
+                <td class="cell-win">76% (99/130)</td>
                 <td class="cell-num">38% (49/130)</td>
-                <td>On <code>immich</code> alone (66 GT): <code>ce</code> 67% (44/66) vs <code>CBM</code> 50% (33/66).</td>
+                <td>On <code>twenty</code>: 84% (54/64) vs 25% (16/64). On <code>immich</code> (66 GT): <code>ce</code> 68% (45/66) vs <code>CBM</code> 50% (33/66).</td>
               </tr>
               <tr class="row-total">
                 <td>Group B Total: Queues, DB Tables &amp; SQL Lineage</td>
                 <td>Both</td>
                 <td class="cell-num">241</td>
-                <td class="cell-win">74.7% (180/241)</td>
+                <td class="cell-win">97.5% (235/241)</td>
                 <td class="cell-loss">Not modeled (0/241)</td>
-                <td>96.8% on <code>twenty</code> (120/124); 98.4% on <code>immich</code> ORM, SQL lineage, schema &amp; services (60/61). Immich&rsquo;s bespoke <code>JobRepository</code>/<code>@OnJob</code> wrapper (0/56) is omitted by design.</td>
+                <td>96.8% on <code>twenty</code> (120/124) and 98.3% on <code>immich</code> (115/117): BullMQ producers &amp; consumers (including generic wrapper/metadata-reflection propagation), TypeORM/Kysely tables, SQL read/write lineage, and sub-projects.</td>
               </tr>
             </tbody>
           </table>
@@ -3114,7 +3114,7 @@ CRITICAL BENCHMARK RULES:
         <div class="band-head">
           <h2 class="band-title">2. Cold indexing speed, disk size, and memory.</h2>
           <p class="band-lede">
-            On Native Rust v2, CodeExplorer beats CBM on cold indexing speed, peak RAM, and SQLite DB size across both repositories: ~4.7× faster on immich (3,205 files) and ~2.6× faster on twenty (24,527 files), while running the full Layer 1 to 5 semantic pipeline.
+            On Native Rust v2, CodeExplorer beats CBM on cold indexing speed, peak RAM, and SQLite DB size across both repositories: ~4.5× faster on immich (3,205 files) and ~2.7× faster on twenty (24,527 files), while running the full Layer 1 to 5 semantic pipeline.
           </p>
         </div>
 
@@ -3137,28 +3137,28 @@ CRITICAL BENCHMARK RULES:
               <tr>
                 <td>Cold Index Wall Time</td>
                 <td><code>immich</code> (3.2k files)</td>
-                <td class="cell-win">4.38 s</td>
+                <td class="cell-win">4.56 s</td>
                 <td class="cell-num">20.60 s</td>
-                <td><strong>ce (4.70× faster)</strong></td>
+                <td><strong>ce (4.52× faster)</strong></td>
               </tr>
               <tr>
                 <td>Cold Index Wall Time</td>
                 <td><code>twenty</code> (24.5k files)</td>
-                <td class="cell-win">37.11 s (Layer 1 to 5 pipeline)</td>
+                <td class="cell-win">35.37 s (Layer 1 to 5 pipeline)</td>
                 <td class="cell-num">96.90 s (Layer 1 to 3 pipeline)</td>
-                <td><strong>ce (2.61× faster)</strong></td>
+                <td><strong>ce (2.74× faster)</strong></td>
               </tr>
               <tr>
                 <td>SQLite Database Size on Disk</td>
                 <td><code>immich</code> / <code>twenty</code></td>
-                <td class="cell-win">65.5 MB / 448.8 MB</td>
+                <td class="cell-win">67.2 MB / 449.5 MB</td>
                 <td class="cell-loss">282.0 MB / 842.5 MB</td>
-                <td><strong>ce (4.30× smaller on immich; 1.88× smaller on twenty)</strong></td>
+                <td><strong>ce (4.20× smaller on immich; 1.87× smaller on twenty)</strong></td>
               </tr>
               <tr>
                 <td>Peak Working Set (RAM)</td>
                 <td><code>immich</code> / <code>twenty</code></td>
-                <td class="cell-win">400.8 MB / 1,888.1 MB</td>
+                <td class="cell-win">402.3 MB / 1,892.8 MB</td>
                 <td class="cell-num">595.0 MB / 2,076.0 MB</td>
                 <td><strong>ce (lower peak RAM on both repos)</strong></td>
               </tr>
@@ -3201,21 +3201,21 @@ CRITICAL BENCHMARK RULES:
             <tbody>
               <tr>
                 <td>Cold MCP Startup (<code>initialize</code>)</td>
-                <td class="cell-win">7.9 ms / 7.7 ms (7.0 MB RSS)</td>
+                <td class="cell-win">7.6 ms / 7.9 ms (7.0 MB RSS)</td>
                 <td class="cell-num">&minus;</td>
                 <td>Native Rust binary initializes in under 8 ms with 7.0 to 12.2 MB RSS.</td>
               </tr>
               <tr>
                 <td>Architecture Overview (<code>get_architecture_map</code> / <code>get_architecture</code>)</td>
-                <td class="cell-win">39.2 ms (13.4 KB) / 256.7 ms (29.0 KB)</td>
+                <td class="cell-win">38.1 ms (13.4 KB) / 264.1 ms (29.1 KB)</td>
                 <td class="cell-num">117.5 ms (3.4 KB) / 286.9 ms (6.1 KB)</td>
-                <td><strong>ce 3.0× faster on immich, 1.12× faster on twenty</strong> while mapping sub-projects, DBs, ingress &amp; egress.</td>
+                <td><strong>ce 3.1× faster on immich, 1.09× faster on twenty</strong> while mapping sub-projects, DBs, ingress &amp; egress.</td>
               </tr>
               <tr>
                 <td>Graph Schema / Taxonomy (1st / Cached)</td>
-                <td class="cell-win">2.0 ms (1.7 ms cached) / 2.2 ms (1.8 ms cached)</td>
+                <td class="cell-win">2.0 ms (1.7 ms cached) / 2.1 ms (1.8 ms cached)</td>
                 <td class="cell-num">35.6 ms (40.9 ms 2nd) / 72.0 ms (75.3 ms 2nd)</td>
-                <td><strong>ce 18× to 33× faster (24× to 42× cached)</strong> with compact ontology summary (8.3 to 8.8 KB vs 1.0 KB).</td>
+                <td><strong>ce 18× to 34× faster (24× to 42× cached)</strong> with compact ontology summary (8.3 to 8.8 KB vs 1.0 KB).</td>
               </tr>
               <tr>
                 <td>Read-Only Cypher Query (<code>LIMIT 10</code>)</td>
@@ -3225,9 +3225,9 @@ CRITICAL BENCHMARK RULES:
               </tr>
               <tr>
                 <td>Inbound Callers by Method Name (<code>validate</code>)</td>
-                <td class="cell-win">2.3 ms (0.9 KB) / 2.5 ms (4.7 KB)</td>
+                <td class="cell-win">2.1 ms (0.9 KB) / 2.4 ms (4.7 KB)</td>
                 <td class="cell-loss">7.5 ms (18.6 KB ambiguous) / 6.5 ms (45.6 KB ambiguous)</td>
-                <td><strong>ce 2.6× to 3.3× faster and resolves callers in 1 turn</strong>; <code>CBM</code> returns 62 / 67 ambiguous candidates requiring a 2nd call.</td>
+                <td><strong>ce 2.7× to 3.6× faster and resolves callers in 1 turn</strong>; <code>CBM</code> returns 62 / 67 ambiguous candidates requiring a 2nd call.</td>
               </tr>
               <tr>
                 <td>Symbol Lookup by Name (<code>AuthService</code>)</td>
@@ -3237,13 +3237,13 @@ CRITICAL BENCHMARK RULES:
               </tr>
               <tr>
                 <td>File Outline (<code>auth.service.ts</code> / <code>auth.resolver.ts</code>)</td>
-                <td class="cell-num">13.2 ms (10.2 KB) / 71.1 ms (14.1 KB)</td>
+                <td class="cell-num">12.7 ms (10.2 KB) / 71.0 ms (14.1 KB)</td>
                 <td class="cell-num">17.3 ms (4.8 KB) / 40.5 ms (7.8 KB)</td>
-                <td><strong>ce 1.3× faster on immich; CBM 1.76× faster on twenty</strong> (CBM remains faster on 24.5k-file outline lookup).</td>
+                <td><strong>ce 1.4× faster on immich; CBM 1.75× faster on twenty</strong> (CBM remains faster on 24.5k-file outline lookup).</td>
               </tr>
               <tr>
                 <td>Unique Capabilities</td>
-                <td class="cell-num">VS Code extension, 32+ CI gates (<code>ce gate</code>), data lineage (5.2 to 7.2 ms), test impact, <code>.ce/detectors</code></td>
+                <td class="cell-num">VS Code extension, 32+ CI gates (<code>ce gate</code>), data lineage (5.2 to 7.4 ms), test impact, <code>.ce/detectors</code></td>
                 <td class="cell-num">Snapshot diffing (<code>compare_graphs</code>), OpenTelemetry overlay (<code>ingest_traces</code>), ADRs (<code>manage_adr</code>)</td>
                 <td>Complementary tool surfaces beyond core graph queries.</td>
               </tr>
@@ -3387,7 +3387,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
           </details>
         </div>
       </div>
-    </section>`},"/benchmarks/04-code-explorer-vs-graphify":{routePath:"/benchmarks/04-code-explorer-vs-graphify",pageKind:"benchmark-case",title:"Case Study 04: CodeExplorer vs Graphify on twenty & immich",description:"Deterministic benchmark comparing CodeExplorer (v2.2.1, Native Rust) and Graphify (v0.9.104) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",canonical:"https://code-explorer.app/benchmarks/04-code-explorer-vs-graphify",ogUrl:"https://code-explorer.app/benchmarks/04-code-explorer-vs-graphify",ogTitle:"Case Study 04: CodeExplorer vs Graphify on twenty & immich",ogDescription:"Deterministic benchmark comparing CodeExplorer (v2.2.1, Native Rust) and Graphify (v0.9.104) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",mainHtml:`<section class="hero-stage">
+    </section>`},"/benchmarks/04-code-explorer-vs-graphify":{routePath:"/benchmarks/04-code-explorer-vs-graphify",pageKind:"benchmark-case",title:"Case Study 04: CodeExplorer vs Graphify on twenty & immich",description:"Deterministic benchmark comparing CodeExplorer (v2.3.0, Native Rust) and Graphify (v0.9.104) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",canonical:"https://code-explorer.app/benchmarks/04-code-explorer-vs-graphify",ogUrl:"https://code-explorer.app/benchmarks/04-code-explorer-vs-graphify",ogTitle:"Case Study 04: CodeExplorer vs Graphify on twenty & immich",ogDescription:"Deterministic benchmark comparing CodeExplorer (v2.3.0, Native Rust) and Graphify (v0.9.104) across cold indexing, 371 ground-truth items (seed=42), and MCP server latency on twenty (2.49M LOC) and immich (461k LOC).",mainHtml:`<section class="hero-stage">
       <div class="wrap">
         <div class="crumb-bar">
           <div class="crumb-trail">
@@ -3415,22 +3415,22 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
 
         <div class="panels panels--4" style="margin-top: var(--space-xl);">
           <div class="panel panel--sunken">
-            <span class="reading tone-ok" data-bind-html="cs04.card_speedup">~25× / &gt;73×</span>
+            <span class="reading tone-ok" data-bind-html="cs04.card_speedup">~24× / &gt;77×</span>
             <h2 class="panel-title">Faster Cold Indexing</h2>
-            <p class="panel-copy">4.4s vs 107.6s on immich (3.2k files), and 37.1s vs DNF (&gt;45m timeout) on twenty (24.5k files).</p>
+            <p class="panel-copy">4.6s vs 107.6s on immich (3.2k files), and 35.4s vs DNF (&gt;45m timeout) on twenty (24.5k files).</p>
             <code class="panel-code">SQLite vs NetworkX JSON</code>
           </div>
           <div class="panel panel--sunken">
-            <span class="reading tone-accent" data-bind="cs04.card_group_a">69% vs 18%</span>
+            <span class="reading tone-accent" data-bind="cs04.card_group_a">76% vs 18%</span>
             <h2 class="panel-title">Basic Code &amp; Call Graph</h2>
-            <p class="panel-copy">Across 130 basic items: ce scored 90/130 vs Graphify 23/130 (on immich alone: ce 67% vs Graphify 35%).</p>
+            <p class="panel-copy">Across 130 basic items: ce scored 99/130 vs Graphify 23/130 (on immich alone: ce 68% vs Graphify 35%).</p>
             <code class="panel-code">6 wins, 2 ties, 0 losses</code>
           </div>
           <div class="panel panel--sunken">
-            <span class="reading tone-cool" data-bind="cs04.card_group_b">~75%</span>
+            <span class="reading tone-cool" data-bind="cs04.card_group_b">~98%</span>
             <h2 class="panel-title">Queues, DB Tables &amp; SQL</h2>
-            <p class="panel-copy">ce matched 180/241 items (97% on twenty; immich&rsquo;s bespoke JobRepository/@OnJob wrapper is omitted by design). Graphify does not index these.</p>
-            <code class="panel-code">180 / 241 verified items</code>
+            <p class="panel-copy">ce matched 235/241 items (96.8% on twenty, 98.3% on immich) via zero-hack static analysis. Graphify does not model these.</p>
+            <code class="panel-code">235 / 241 verified items</code>
           </div>
           <div class="panel panel--sunken">
             <span class="reading">100% Tie</span>
@@ -3441,7 +3441,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
         </div>
 
         <div class="tradeoff-note" style="margin-top: var(--space-lg);" data-bind-html="cs04.participants_html">Tested participants:<br>
-          1. CodeExplorer (ce): v2.2.1 (Native Rust, SQLite + Cypher, 19 MCP tools)<br>
+          1. CodeExplorer (ce): v2.3.0 (Native Rust, SQLite + Cypher, 19 MCP tools)<br>
           2. Graphify (graphifyy): v0.9.104 (Python 3.10, Tree-sitter + NetworkX --code-only, 10 MCP tools)<br>
           3. Target Repositories: twentyhq/twenty (commit 12e8fae4, 24,527 files, 2.49M LOC) &amp; immich-app/immich (commit 2153d22f, 3,205 files, 461k LOC)</div>
       </div>
@@ -3452,7 +3452,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
         <div class="band-head">
           <h2 class="band-title">1. Cold indexing &amp; scalability across repository sizes.</h2>
           <p class="band-lede">
-            On immich (3,205 files), both tools completed cleanly, with ce finishing ~25× faster. On twenty (24,527 files), Graphify&rsquo;s Python AST &amp; NetworkX pipeline stalled on a single CPU core in build_from_json and did not finish within the 45-minute timeout.
+            On immich (3,205 files), both tools completed cleanly, with ce finishing ~24× faster. On twenty (24,527 files), Graphify&rsquo;s Python AST &amp; NetworkX pipeline stalled on a single CPU core in build_from_json and did not finish within the 45-minute timeout.
           </p>
         </div>
 
@@ -3475,23 +3475,23 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
               <tr>
                 <td>Cold Index Wall Time</td>
                 <td><code>immich</code> (3.2k files)</td>
-                <td class="cell-win">4.38 s (65.5 MB SQLite DB)</td>
+                <td class="cell-win">4.56 s (67.2 MB SQLite DB)</td>
                 <td class="cell-loss">107.60 s (32.0 MB JSON / 52.3 MB dir)</td>
-                <td><strong>ce 24.6× faster</strong></td>
+                <td><strong>ce 23.6× faster</strong></td>
               </tr>
               <tr>
                 <td>Cold Index Wall Time</td>
                 <td><code>twenty</code> (24.5k files)</td>
-                <td class="cell-win">37.11 s (448.8 MB SQLite DB)</td>
+                <td class="cell-win">35.37 s (449.5 MB SQLite DB)</td>
                 <td class="cell-loss">DNF (&gt;2,740 s / &gt;45.6 min timeout)</td>
-                <td><strong>ce &gt;73.8× faster (Graphify timed out)</strong></td>
+                <td><strong>ce &gt;77.5× faster (Graphify timed out)</strong></td>
               </tr>
               <tr>
                 <td>Peak Working Set (RAM)</td>
                 <td><code>immich</code> / <code>twenty</code></td>
-                <td class="cell-win">400.8 MB / 1,888.1 MB</td>
+                <td class="cell-win">402.3 MB / 1,892.8 MB</td>
                 <td class="cell-loss">956.9 MB / 2,140.0 MB (stalled)</td>
-                <td><strong>ce 2.39× lower RAM on immich and lower RAM on twenty</strong></td>
+                <td><strong>ce 2.38× lower RAM on immich and lower RAM on twenty</strong></td>
               </tr>
               <tr>
                 <td>Parse Warnings / Errors</td>
@@ -3548,9 +3548,9 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
                 <td>Outbound HTTP Client Calls (<code>C2</code>)</td>
                 <td><code>immich</code></td>
                 <td class="cell-num">6</td>
-                <td class="cell-win">17% (1/6)</td>
+                <td class="cell-win">33% (2/6)</td>
                 <td class="cell-loss">0% (0/6)</td>
-                <td><code>ce</code> v2 resolves constant-folded URLs and prunes dynamic <code>fetch(url)</code>; Graphify does not extract outbound HTTP calls.</td>
+                <td><code>ce</code> resolves constant-folded URLs and WHATWG <code>new URL('predict', url)</code> (linking TypeScript directly to Python FastAPI <code>POST:/predict</code>), while pruning dynamic <code>fetch(url)</code>; Graphify does not extract outbound HTTP calls.</td>
               </tr>
               <tr>
                 <td>Function &amp; DI Service Call Graph (<code>C6</code>)</td>
@@ -3572,7 +3572,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
                 <td>All Basic Code Categories (<code>C1, C2, C6, C7</code>)</td>
                 <td><code>twenty</code></td>
                 <td class="cell-num">64</td>
-                <td class="cell-win">72% (46/64)</td>
+                <td class="cell-win">84% (54/64)</td>
                 <td class="cell-loss">0% (DNF)</td>
                 <td>Graphify timed out during cold indexing on <code>twenty</code>.</td>
               </tr>
@@ -3580,7 +3580,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
                 <td>Group A Total on <code>immich</code> Only (Both Tools Completed)</td>
                 <td><code>immich</code></td>
                 <td class="cell-num">66</td>
-                <td class="cell-win">67% (44/66)</td>
+                <td class="cell-win">68% (45/66)</td>
                 <td class="cell-num">35% (23/66)</td>
                 <td>Direct comparison on the repository where both indexers completed.</td>
               </tr>
@@ -3588,7 +3588,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
                 <td>Group A Combined Total (<code>immich</code> + <code>twenty</code>)</td>
                 <td>Both</td>
                 <td class="cell-num">130</td>
-                <td class="cell-win">69% (90/130)</td>
+                <td class="cell-win">76% (99/130)</td>
                 <td class="cell-loss">18% (23/130)</td>
                 <td>6 wins, 2 ties, 0 losses.</td>
               </tr>
@@ -3596,9 +3596,9 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
                 <td>Group B Total: Queues, DB Tables &amp; SQL Lineage</td>
                 <td>Both</td>
                 <td class="cell-num">241</td>
-                <td class="cell-win">74.7% (180/241)</td>
+                <td class="cell-win">97.5% (235/241)</td>
                 <td class="cell-loss">Not modeled (0/241)</td>
-                <td>96.8% on <code>twenty</code> (120/124) and 98.4% on <code>immich</code> non-custom-queue categories (60/61). Immich&rsquo;s bespoke <code>JobRepository</code>/<code>@OnJob</code> wrapper is omitted by design; Graphify parses raw <code>.sql</code> DDL only.</td>
+                <td>96.8% on <code>twenty</code> (120/124) and 98.3% on <code>immich</code> (115/117) via generic wrapper, DI-token, and metadata-reflection resolution; Graphify parses raw <code>.sql</code> DDL only.</td>
               </tr>
             </tbody>
           </table>
@@ -3611,7 +3611,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
         <div class="band-head">
           <h2 class="band-title">3. MCP server latency &amp; tool trade-offs on immich.</h2>
           <p class="band-lede">
-            Because Graphify loads graph.json into an in-memory Python NetworkX graph on startup, cold MCP initialization takes ~3.7 seconds (162.8 MB RSS) vs 7.9 ms (7.0 MB RSS) for ce&rsquo;s native Rust SQLite engine.
+            Because Graphify loads graph.json into an in-memory Python NetworkX graph on startup, cold MCP initialization takes ~3.7 seconds (162.8 MB RSS) vs 7.6 ms (7.0 MB RSS) for ce&rsquo;s native Rust SQLite engine.
           </p>
         </div>
 
@@ -3632,13 +3632,13 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
             <tbody>
               <tr>
                 <td>Cold MCP Init (<code>initialize</code>)</td>
-                <td class="cell-win">7.9 ms (7.0 MB RSS)</td>
+                <td class="cell-win">7.6 ms (7.0 MB RSS)</td>
                 <td class="cell-loss">3,682.9 ms (162.8 MB RSS)</td>
-                <td><strong>ce 466× faster startup</strong> with 23× lower memory.</td>
+                <td><strong>ce 485× faster startup</strong> with 23× lower memory.</td>
               </tr>
               <tr>
                 <td>Architecture / Hub Overview (<code>get_architecture_map</code> / <code>god_nodes</code>)</td>
-                <td class="cell-num">39.2 ms (13.4 KB, 29 sub-projects &amp; DBs)</td>
+                <td class="cell-num">38.1 ms (13.4 KB, 29 sub-projects &amp; DBs)</td>
                 <td class="cell-win">21.8 ms (0.7 KB, top 20 high-degree nodes)</td>
                 <td><strong>Graphify faster</strong> from in-memory NetworkX graph; <code>ce</code> maps sub-projects, DBs, ingress &amp; egress.</td>
               </tr>
@@ -3656,13 +3656,13 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
               </tr>
               <tr>
                 <td>Multi-Token Search (<code>authentication token validate</code>)</td>
-                <td class="cell-win">50.7 ms (2.9 KB, FTS5 hybrid search)</td>
+                <td class="cell-win">50.2 ms (2.9 KB, FTS5 hybrid search)</td>
                 <td class="cell-loss">333.8 ms (3.6 KB, depth-2 BFS)</td>
                 <td><strong>ce 6.6× faster</strong> via SQLite FTS5 index.</td>
               </tr>
               <tr>
                 <td>Inbound Callers by Name / ID (<code>validate</code>)</td>
-                <td class="cell-win">2.3 ms by name (0.9 KB)</td>
+                <td class="cell-win">2.1 ms by name (0.9 KB)</td>
                 <td class="cell-num">3.8 ms (<code>Ambiguous: 6 nodes</code>) / 2.4 ms by ID</td>
                 <td><strong>ce faster and resolves callers in 1 turn</strong>; Graphify needs disambiguation to 1 node ID first.</td>
               </tr>
@@ -3694,7 +3694,7 @@ MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function)-[:CALLS*0..3]-&gt;(pub:Functio
               <span class="prompt-drawer-toggle"></span>
             </summary>
             <div class="prompt-drawer-body">
-              <pre class="code-block"># CodeExplorer (ce v2.2.1) Cypher Queries:
+              <pre class="code-block"># CodeExplorer (ce v2.3.0) Cypher Queries:
 # C1 (Endpoints):
 MATCH (e:Endpoint)-[:EXPOSED_BY]-&gt;(f:Function) RETURN f.file_path, f.start_line, f.name, e.http_method, e.route_template
 # C2 (Outbound HTTP):

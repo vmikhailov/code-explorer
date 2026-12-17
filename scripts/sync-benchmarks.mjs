@@ -829,7 +829,7 @@ function buildBindings(data, rawMilestones01) {
 
     b['catalog.participants_html'] = [
       `Tested participants &amp; versions across the benchmark suite:<br>`,
-      `          1. CodeExplorer (ce): ${data.meta.tools.ce_suite_versions} (Native Rust v2.2.1 in Cases 03, 04 &amp; 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
+      `          1. CodeExplorer (ce): ${data.meta.tools.ce_suite_versions} (Native Rust ${data.cs03.ce_version} in Cases 03 &amp; 04, ${data.cs06.ce_version} in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
       `          2. codebase-memory-mcp (CBM): ${data.meta.tools.cbm_version} (win32-x64 Go + SQLite binary, ${data.meta.tools.cbm_mcp_tools} MCP tools)<br>`,
       `          3. Graphify (graphifyy): ${data.meta.tools.graphify_version} (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools)<br>`,
       `          4. Lexical CLI Baseline: ripgrep (rg ${data.meta.tools.ripgrep_version}) + Python ${data.meta.tools.python_version} (Case 02) + view_file<br>`,
@@ -1394,7 +1394,7 @@ function buildBindings(data, rawMilestones01) {
     ].join('\n');
 
     b['md.catalog_participants'] = [
-      `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (Native Rust \`v2.2.1\` in Cases 03, 04 & 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
+      `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (Native Rust \`${data.cs03.ce_version}\` in Cases 03 & 04, \`${data.cs06.ce_version}\` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
       `2. **codebase-memory-mcp (\`CBM\`)**: \`${data.meta.tools.cbm_version}\` (\`win32-x64\` Go + SQLite binary, \`${data.meta.tools.cbm_mcp_tools}\` MCP tools)`,
       `3. **Graphify (\`graphifyy\`)**: \`${data.meta.tools.graphify_version}\` (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX \`--code-only\`, \`${data.meta.tools.graphify_mcp_tools}\` MCP tools)`,
       `4. **Lexical CLI Baseline**: \`ripgrep\` (\`rg ${data.meta.tools.ripgrep_version}\`) + Python \`${data.meta.tools.python_version}\` (Case 02) + \`view_file\``,

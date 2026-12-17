@@ -3,7 +3,7 @@
   "meta": {
     "llm_model": "Gemini 3.8 Flash",
     "tools": {
-      "ce_suite_versions": "v1.77.0 to v2.2.1",
+      "ce_suite_versions": "v1.77.0 to v2.3.0",
       "ce_mcp_tools": 19,
       "ce_framework_parsers": 250,
       "ce_languages": 54,
@@ -257,7 +257,7 @@
     "id": "03-code-explorer-vs-codebase-memory-mcp",
     "status": "ready",
     "source_scores_csv": "benchmarks/03-code-explorer-vs-codebase-memory-mcp/results/scores.csv",
-    "ce_version": "v2.2.1",
+    "ce_version": "v2.3.0",
     "cbm_version": "v0.12.1",
     "repos": {
       "twenty": {
@@ -273,34 +273,34 @@
     },
     "indexing": {
       "immich": {
-        "ce_s": 4.38,
+        "ce_s": 4.56,
         "cbm_s": 20.6,
-        "ce_db_mb": 65.52,
+        "ce_db_mb": 67.19,
         "cbm_db_mb": 282,
-        "ce_ram_mb": 400.8,
+        "ce_ram_mb": 402.3,
         "cbm_ram_mb": 595
       },
       "twenty": {
-        "ce_s": 37.11,
+        "ce_s": 35.37,
         "cbm_s": 96.9,
-        "ce_db_mb": 448.83,
+        "ce_db_mb": 449.47,
         "cbm_db_mb": 842.5,
-        "ce_ram_mb": 1888.1,
+        "ce_ram_mb": 1892.8,
         "cbm_ram_mb": 2076
       }
     },
     "recall": {
       "group_a_gt": 130,
-      "group_a_ce_matched": 90,
+      "group_a_ce_matched": 99,
       "group_a_cbm_matched": 49,
-      "group_a_wins": 6,
+      "group_a_wins": 7,
       "group_a_ties": 1,
-      "group_a_losses": 1,
+      "group_a_losses": 0,
       "immich_gt": 66,
-      "immich_ce_matched": 44,
+      "immich_ce_matched": 45,
       "immich_cbm_matched": 33,
       "group_b_gt": 241,
-      "group_b_ce_matched": 180
+      "group_b_ce_matched": 235
     },
     "cypher_latency": {
       "ce_min_ms": 1.6,
@@ -313,7 +313,7 @@
     "id": "04-code-explorer-vs-graphify",
     "status": "ready",
     "source_scores_csv": "benchmarks/04-code-explorer-vs-graphify/results/scores.csv",
-    "ce_version": "v2.2.1",
+    "ce_version": "v2.3.0",
     "graphify_version": "v0.9.104",
     "repos": {
       "twenty": {
@@ -329,41 +329,41 @@
     },
     "indexing": {
       "immich": {
-        "ce_s": 4.38,
+        "ce_s": 4.56,
         "graphify_s": 107.6,
-        "ce_db_mb": 65.52,
+        "ce_db_mb": 67.19,
         "graphify_json_mb": 32,
         "graphify_dir_mb": 52.3,
-        "ce_ram_mb": 400.8,
+        "ce_ram_mb": 402.3,
         "graphify_ram_mb": 956.9
       },
       "twenty": {
-        "ce_s": 37.11,
+        "ce_s": 35.37,
         "graphify_timeout_s": 2740,
-        "ce_db_mb": 448.83,
-        "ce_ram_mb": 1888.1,
+        "ce_db_mb": 449.47,
+        "ce_ram_mb": 1892.8,
         "graphify_stalled_ram_mb": 2140
       }
     },
     "recall": {
       "group_a_gt": 130,
-      "group_a_ce_matched": 90,
+      "group_a_ce_matched": 99,
       "group_a_graphify_matched": 23,
       "group_a_wins": 6,
       "group_a_ties": 2,
       "group_a_losses": 0,
       "immich_gt": 66,
-      "immich_ce_matched": 44,
+      "immich_ce_matched": 45,
       "immich_graphify_matched": 23,
       "group_b_gt": 241,
-      "group_b_ce_matched": 180
+      "group_b_ce_matched": 235
     },
     "mcp_init": {
-      "ce_ms": 7.9,
+      "ce_ms": 7.6,
       "ce_rss_mb": 7,
       "graphify_ms": 3682.9,
       "graphify_rss_mb": 162.8,
-      "ce_search_ms": 50.7,
+      "ce_search_ms": 50.2,
       "graphify_search_ms": 333.8
     }
   },
