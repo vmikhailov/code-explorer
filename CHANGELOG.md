@@ -5,6 +5,33 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-17
+
+### Added
+- **Creation-Time Evidence Provenance (`ce-ontology`, `ce-indexing`, `ce-analysis`)**:
+  - Added typed `EvidenceKind`, `SymbolEvidenceProps` (`file_path`, `line`, `line_end`, `operation`, `evidence_kind`), and `RolledUpEvidenceProps` (`evidence_ids`, `evidence_count`, `evidence_truncated`, `cap = 200`) to `ce-ontology::EdgeData` inside `graph.db` v8 (zero new SQLite tables, zero duplicate edges; structural L1/L3 edges stay `EdgeData::None`).
+  - Recorded symbol-level provenance across all 26 language/infra hooks via `ce-semantics::typed_bridge` and `ce-indexing::semantics` (`SEMANTICS_VERSION = "v2.2"`), and aggregated rolled-up provenance across Layer 5 passes (`LateBindingPass`, `OrmSensitivityPass`, `DatabasesPass`, `DerivedEdgesPass`) for architectural `Service`/`Project` edges and `Type -> Table` links.
+  - Built shared `ce-analysis::evidence` batched lookup engine (`confidence: "recorded" | "inferred"`, call-site `edge.line` priority over enclosing symbol `start_line`) powering HTTP `/api/architecture/edge-evidence`, `/node-evidence`, and `/api/database/evidence`.
+- **CLI `ce evidence` & MCP `get_evidence` (`19` MCP Tools)**:
+  - Added `ce evidence edge|node|db` CLI subcommands and the `get_evidence` MCP tool so developers and AI agents can inspect exact `file:line` provenance backing architectural edges, semantic resources, and databases.
+- **Evidence-Driven In-Place Incremental Indexing (`ce-storage` + `ce-indexing`)**:
+  - Implemented `O(dirty files)` in-place WAL delta updates (`IndexedGraphWriter::apply_incremental_delta` and `pipeline/incremental.rs`) without sidecar snapshot caches: re-parses only modified/added files, preserves `nid`s and inbound edges from untouched files for surviving symbols, recomputes affected rolled-up Layer 5 `RolledUpEvidenceProps` from live symbol-level edges, automatically prunes orphaned shared Layer 4 resources (`ExternalService`, `Table`, `Topic`, `Query`, `Cache`, `Transaction`, `Policy`, `Job`, `Message`), maintains `identifier_fts` (`contentless_delete=1`), and preserves `intents` for unchanged files.
+  - Added fast `MetadataOnly` timestamp refresh when `mtime` changes without altering SHA-256 content hashes, with clean fallbacks for manifests, configs, router mounts, role-shifting endpoints, and bulk edits (`>= 20%`).
+- **`graph.db` v8 Numeric Enum Storage**:
+  - Compacted ontology enum properties to numeric codes in `graph.db` v8 with typed Cypher enum constant translation in `cypher-sql` and `ce-storage`.
+- **Inter-Procedural Broker Wrapper Propagation, Metadata-Key Reflection, DI Token Forwarding & Go Module Resolution**:
+  - Added backward inter-procedural `DynamicTopicSink` propagation in `CqrsPass` across `CALLS` and `IMPLEMENTS`/`INHERITS_FROM` wrapper boundaries (direct parameters, destructured objects, and array/collection wrappers), plus ECMAScript `Class.name` / Python `Class.__name__` reflection folding in `ConstantsPass` for declared `Type` nodes.
+  - Added **Metadata-Key Reflection Discovery** (`SetMetadata`/`Reflect.defineMetadata` ↔ `reflector.get*`/`Reflect.getMetadata` proven reachable to real broker consumer sinks) and **DI Token-Factory Forwarding** (`Inject(...)` parameter decorators bound to graph-proven broker wrapper types) in `CqrsPass`, emitting `SUBSCRIBES_TO` / `PUBLISHES_TO` + `EntryPoint(message-consumer)` with creation-time `SymbolEvidenceProps` and zero hardcoded application decorators.
+  - Added `lookup_inherited_var_type` (resolving inherited base-class fields on `this.field.method()`), Go `go.mod` module-path import & package-qualified call resolution in `SymbolResolutionPass`, TypeScript mixin `extends Mixin(Base)` lowering, NestJS `@MessagePattern`/`@EventPattern`/`@GrpcMethod` `EXPOSED_BY` links, and declarative `table_arg_methods` for Kysely query-builder table lineage.
+  - Replaced full-table scans in `get_architecture_map` (`query_project_architecture_props`) and MCP `get_file_outline` (`(f:File)<-[:DECLARED_IN]-(n)`) with indexed SQLite queries, and removed benchmark-specific catalog patterns in favor of pure framework contracts.
+
+### Fixed
+- **Undirected `OPTIONAL MATCH` Cartesian Product & Unbounded SQLite Memory (`cypher-sql`, `ce-storage`)**:
+  - Fixed a bug in `cypher-sql` where undirected `OPTIONAL MATCH (a)-[r]-(b)` lifted `b.nid = CASE WHEN ...` into `outer_extra_on` without preserving an inner link between `r` and `b`, causing SQLite to materialize a full `edges × nodes` Cartesian subquery. Added an outer-independent inner endpoint link, a Cartesian guard in `can_wrap_paren`, and an `EXISTS`-guarded flat `LEFT JOIN` rewrite for single-hop SQLite `OPTIONAL MATCH` (`O(deg(anchor))` index lookups, zero subquery materialization).
+  - Switched `ce-storage` SQLite connections from `PRAGMA temp_store = MEMORY` to `PRAGMA temp_store = FILE` and configured a default `2 GiB` `PRAGMA hard_heap_limit` (overridable via `CE_SQLITE_MAX_HEAP_MB`) so no complex Cypher query can exhaust host virtual memory.
+- **Zero-Change Fast Path with Custom Detectors**:
+  - Removed the stale `!discovery.custom_detectors.is_empty()` guard in `can_skip_unchanged_workspace` so workspaces with `.ce/detectors/*.yaml` hit the millisecond no-op fast path (invalidated accurately via `config_fingerprint`).
+
 ## [2.2.1] - 2026-12-16
 
 ### Added
