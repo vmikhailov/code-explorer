@@ -30,8 +30,8 @@ def main():
     base_url = f"https://github.com/vmikhailov/code-explorer/releases/download/v{version}"
 
     formula = f'''class Ce < Formula
-  desc "Codebase intelligence CLI and knowledge graph engine"
-  homepage "https://github.com/vmikhailov/code-explorer"
+  desc "See your architecture and control it deterministically — local code graph CLI and MCP server"
+  homepage "https://code-explorer.app"
   version "{version}"
   license "MIT"
 

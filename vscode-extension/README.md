@@ -9,7 +9,7 @@
 Under the hood, CodeExplorer runs **100% locally** via a platform-bundled native Rust engine (`ce`) backed by a single local SQLite database (`.ce/graph.db`) with a built-in Cypher query engine — zero cloud dependencies, zero Docker containers, and zero telemetry.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/docs/all_services.png" alt="CodeExplorer Macro Service Topology & Concentric Orbits" width="100%" />
+  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/all_services.png" alt="CodeExplorer Macro Service Topology & Concentric Orbits" width="100%" />
 </p>
 <p align="center">
   <em>Macro service topology projected across concentric architectural tiers with transitive message-broker routing.</em>
@@ -75,7 +75,7 @@ query: |
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/docs/selected_services.png" alt="Focused Sub-Graph Neighborhood & Custom Orbits" width="100%" />
+  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/selected_services.png" alt="Focused Sub-Graph Neighborhood & Custom Orbits" width="100%" />
 </p>
 <p align="center">
   <em>Focused sub-graph inspection isolating a service neighborhood, custom orbits, and transitive dependencies.</em>
@@ -97,7 +97,7 @@ query: |
 * **Cypher Query Bar**: Filter and highlight live subgraphs using Cypher queries directly from the cockpit toolbar.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/docs/project_flow.png" alt="Project Flow, Service Cards & C1 Context" width="100%" />
+  <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/project_flow.png" alt="Project Flow, Service Cards & C1 Context" width="100%" />
 </p>
 <p align="center">
   <em>Project Flow view showing upstream callers, exposed endpoints, downstream services, and database/broker lineage.</em>
