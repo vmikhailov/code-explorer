@@ -23,15 +23,18 @@
       "manage_service_blueprint",
       "get_evidence"
     ],
-    "graphify_tool_count": 10,
+    "graphify_tool_count": 13,
     "graphify_tools": [
       "query_graph",
+      "affected",
       "get_node",
+      "get_section",
       "get_neighbors",
       "get_community",
       "god_nodes",
       "graph_stats",
       "shortest_path",
+      "import_cycles",
       "list_prs",
       "get_pr_impact",
       "triage_prs"
@@ -46,9 +49,9 @@
       "graphify://questions"
     ],
     "ce_cold_init_ms": 9.2,
-    "graphify_cold_init_ms": 3682.9,
+    "graphify_cold_init_ms": 3496.0,
     "ce_server_rss_mb_after_init": 6.9,
-    "graphify_server_rss_mb_after_init": 162.8,
+    "graphify_server_rss_mb_after_init": 169.8,
     "operations": {
       "architecture_overview": {
         "ce": {
@@ -59,9 +62,8 @@
         },
         "graphify": {
           "tool": "god_nodes",
-          "ms": 21.8,
-          "kb": 0.7,
-          "preview": "God nodes (most connected):\n  1. AuthDto - 569 edges\n  2. GenerateSql() - 415 edges\n  3. svelte-i18n - 370 edges\n  4. Authenticated() - 357 edges\n  5. @immich/ui - 357 edges\n  6. Endpoint() - 334 edge"
+          "ms": 82.1,
+          "kb": 0.7
         }
       },
       "graph_schema_or_stats_first": {
@@ -73,9 +75,8 @@
         },
         "graphify": {
           "tool": "graph_stats",
-          "ms": 76.1,
-          "kb": 0.2,
-          "preview": "Nodes: 31725\nEdges: 76493\nCommunities: 896\nEXTRACTED: 96%\nINFERRED: 4%\nAMBIGUOUS: 0%\nBuilt at commit: 2153d22f34349de690cd98890ee4c635808da638 (matches HEAD)\n"
+          "ms": 74.5,
+          "kb": 0.2
         }
       },
       "graph_schema_or_stats_cached": {
@@ -87,9 +88,8 @@
         },
         "graphify": {
           "tool": "graph_stats",
-          "ms": 73.0,
-          "kb": 0.2,
-          "preview": "Nodes: 31725\nEdges: 76493\nCommunities: 896\nEXTRACTED: 96%\nINFERRED: 4%\nAMBIGUOUS: 0%\nBuilt at commit: 2153d22f34349de690cd98890ee4c635808da638 (matches HEAD)\n"
+          "ms": 78.4,
+          "kb": 0.2
         }
       },
       "symbol_lookup_AuthService_by_name": {
@@ -101,9 +101,8 @@
         },
         "graphify": {
           "tool": "get_node",
-          "ms": 3.7,
-          "kb": 0.6,
-          "preview": "Ambiguous: 'AuthService' matches 5 nodes in different files.\n  server/src/services/auth.service.ts\n    id: server_src_services_auth_service_authservice\n  authservice\n    id: authservice\n  mobile/lib/p"
+          "ms": 5.6,
+          "kb": 0.6
         }
       },
       "symbol_lookup_AuthService_by_id": {
@@ -115,9 +114,8 @@
         },
         "graphify": {
           "tool": "get_node",
-          "ms": 9.6,
-          "kb": 0.2,
-          "preview": "Node: AuthService\n  ID: server_src_services_auth_service_authservice\n  Source: server/src/services/auth.service.ts L59\n  Type: code\n  Community: 21\n  Degree: 55"
+          "ms": 3.0,
+          "kb": 0.2
         }
       },
       "inbound_callers_validate_by_name": {
@@ -129,9 +127,8 @@
         },
         "graphify": {
           "tool": "get_neighbors",
-          "ms": 3.8,
-          "kb": 0.9,
-          "preview": "Ambiguous: 'validate' matches 6 nodes in different files.\n  server/src/services/auth.service.ts\n    id: server_src_services_auth_service_authservice_validate\n  server/src/services/workflow-execution.s"
+          "ms": 2.9,
+          "kb": 0.9
         }
       },
       "inbound_callers_validate_by_id": {
@@ -143,9 +140,8 @@
         },
         "graphify": {
           "tool": "get_neighbors",
-          "ms": 2.4,
-          "kb": 0.7,
-          "preview": "Neighbors of .validate():\n  --> .getBearerToken() [calls] [EXTRACTED] at=server/src/services/auth.service.ts:L247\n  --> .getCookieToken() [calls] [EXTRACTED] at=server/src/services/auth.service.ts:L24"
+          "ms": 2.3,
+          "kb": 0.7
         }
       },
       "semantic_or_bfs_search": {
@@ -157,9 +153,8 @@
         },
         "graphify": {
           "tool": "query_graph",
-          "ms": 333.8,
-          "kb": 3.6,
-          "preview": "Graph: graphify-out/graph.json (31725 nodes) | Traversal: BFS depth=2 | Start: ['Authentication', 'validate()', 'token'] | 17 nodes found\n\nNODE Authentication [src=server/src/enum.ts loc=L1263 communi"
+          "ms": 513.0,
+          "kb": 3.6
         }
       },
       "call_chain_or_shortest_path": {
@@ -171,9 +166,8 @@
         },
         "graphify": {
           "tool": "shortest_path",
-          "ms": 279.0,
-          "kb": 0.3,
-          "preview": "Shortest path (3 hops):\n  .login() --calls [INFERRED 0.85]--> .login() <--method [EXTRACTED]-- AuthService --method [EXTRACTED]--> .validate()\nPath confidence: INFERRED (weakest hop 1: calls, score 0."
+          "ms": 264.4,
+          "kb": 0.3
         }
       },
       "project_deps_or_community": {
@@ -185,9 +179,8 @@
         },
         "graphify": {
           "tool": "get_community",
-          "ms": 3.5,
-          "kb": 6.3,
-          "preview": "[!] TRUNCATED: showing 100 of 671 lines (~2000-token budget). Raise the token budget to 13131 to get all 671 (token_budget=13131). Raise token_budget or use get_node for specific members\n\nCommunity 0 "
+          "ms": 5.9,
+          "kb": 6.3
         }
       },
       "file_outline": {
@@ -224,8 +217,9 @@
       }
     },
     "ce_server_rss_mb_after_queries": 12.0,
-    "graphify_server_rss_mb_after_queries": 268.2,
-    "ce_version": "v2.3.1"
+    "graphify_server_rss_mb_after_queries": 252.5,
+    "ce_version": "v2.3.1",
+    "graphify_version": "v0.9.130"
   },
   "twenty": {
     "repo": "twenty",

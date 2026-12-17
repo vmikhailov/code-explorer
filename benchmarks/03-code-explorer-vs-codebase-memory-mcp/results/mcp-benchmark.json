@@ -12,8 +12,8 @@
         },
         "cbm": {
           "tool": "get_architecture",
-          "ms": 117.5,
-          "kb": 3.4
+          "ms": 260.8,
+          "kb": 2.9
         }
       },
       "graph_schema_first_call": {
@@ -24,7 +24,7 @@
         },
         "cbm": {
           "tool": "get_graph_schema",
-          "ms": 35.6,
+          "ms": 77.3,
           "kb": 1.0
         }
       },
@@ -36,7 +36,7 @@
         },
         "cbm": {
           "tool": "get_graph_schema",
-          "ms": 40.9,
+          "ms": 81.9,
           "kb": 1.0
         }
       },
@@ -48,8 +48,8 @@
         },
         "cbm": {
           "tool": "search_graph",
-          "ms": 55.6,
-          "kb": 1.1
+          "ms": 126.7,
+          "kb": 0.9
         }
       },
       "inbound_callers_validate": {
@@ -60,8 +60,8 @@
         },
         "cbm": {
           "tool": "trace_path",
-          "ms": 7.5,
-          "kb": 18.6
+          "ms": 36.9,
+          "kb": 15.6
         }
       },
       "file_outline": {
@@ -72,8 +72,8 @@
         },
         "cbm": {
           "tool": "get_file_outline",
-          "ms": 17.3,
-          "kb": 4.8
+          "ms": 44.8,
+          "kb": 3.9
         }
       },
       "cypher_query_limit_10": {
@@ -84,7 +84,7 @@
         },
         "cbm": {
           "tool": "query_graph",
-          "ms": 38.1,
+          "ms": 69.8,
           "kb": 0.3
         }
       },
@@ -113,7 +113,11 @@
     "ce_version": "v2.3.1",
     "ce_cold_init_ms": 9.2,
     "ce_server_rss_mb_after_init": 6.9,
-    "ce_server_rss_mb_after_queries": 12.0
+    "ce_server_rss_mb_after_queries": 12.0,
+    "cbm_version": "v0.13.0",
+    "cbm_cold_init_ms": 4435.8,
+    "cbm_server_rss_mb_after_init": 27.3,
+    "cbm_server_rss_mb_after_queries": 28.1
   },
   "twenty": {
     "repo": "twenty",
@@ -128,8 +132,8 @@
         },
         "cbm": {
           "tool": "get_architecture",
-          "ms": 286.9,
-          "kb": 6.1
+          "ms": 525.2,
+          "kb": 5.6
         }
       },
       "graph_schema_first_call": {
@@ -140,7 +144,7 @@
         },
         "cbm": {
           "tool": "get_graph_schema",
-          "ms": 72.0,
+          "ms": 142.2,
           "kb": 1.0
         }
       },
@@ -152,7 +156,7 @@
         },
         "cbm": {
           "tool": "get_graph_schema",
-          "ms": 75.3,
+          "ms": 128.5,
           "kb": 1.0
         }
       },
@@ -164,7 +168,7 @@
         },
         "cbm": {
           "tool": "search_graph",
-          "ms": 97.5,
+          "ms": 231.1,
           "kb": 0.8
         }
       },
@@ -176,8 +180,8 @@
         },
         "cbm": {
           "tool": "trace_path",
-          "ms": 6.5,
-          "kb": 45.6
+          "ms": 31.1,
+          "kb": 42.3
         }
       },
       "file_outline": {
@@ -188,8 +192,8 @@
         },
         "cbm": {
           "tool": "get_file_outline",
-          "ms": 40.5,
-          "kb": 7.8
+          "ms": 125.6,
+          "kb": 6.7
         }
       },
       "cypher_query_limit_10": {
@@ -200,8 +204,8 @@
         },
         "cbm": {
           "tool": "query_graph",
-          "ms": 71.2,
-          "kb": 0.3
+          "ms": 125.9,
+          "kb": 0.4
         }
       },
       "data_lineage_user": {
@@ -229,6 +233,10 @@
     "ce_version": "v2.3.1",
     "ce_cold_init_ms": 9.2,
     "ce_server_rss_mb_after_init": 6.9,
-    "ce_server_rss_mb_after_queries": 12.1
+    "ce_server_rss_mb_after_queries": 12.1,
+    "cbm_version": "v0.13.0",
+    "cbm_cold_init_ms": 4883.5,
+    "cbm_server_rss_mb_after_init": 28.7,
+    "cbm_server_rss_mb_after_queries": 29.0
   }
 }

@@ -6,3 +6,5 @@ ce-2.3.0-immich	wall_s=4.56	peak_ram_mb=402.3	db_mb=67.19	nodes=100209	edges=295
 ce-2.3.0-twenty	wall_s=35.37	peak_ram_mb=1892.8	db_mb=449.47	nodes=586260	edges=1686488	state=Completed (engine=34.88s: L1+L2=699ms, L3+L4=13517ms, L5=9918ms, SQLitePersist=10720ms)
 ce-2.3.0-v9-immich	wall_s=4.83	peak_ram_mb=421.9	db_mb=67.24	nodes=100256	edges=296329	state=Completed (engine=4.69s: L1+L2=62ms, L3+L4=2064ms, L5=1229ms [5.4b_provenance=13ms], SQLitePersist=1331ms)
 ce-2.3.0-v9-twenty	wall_s=35.69	peak_ram_mb=2000.1	db_mb=449.74	nodes=586373	edges=1688587	state=Completed (engine=35.23s: L1+L2=732ms, L3+L4=13575ms, L5=10239ms [5.4b_provenance=107ms], SQLitePersist=10649ms)
+graphify-0.9.130-immich	wall_s=85.30	peak_ram_mb=1094.8	graph_json_mb=32.84	total_dir_mb=55.28	nodes=31924	edges=77453	communities=882	state=Completed (detect=15.9s, ast_extract=51.5s, semantic=0.4s)
+graphify-0.9.130-twenty	wall_s=>600.0	peak_ram_mb=3142.1	graph_json_mb=0.0	total_dir_mb=7.80	nodes=0	edges=0	state=TimedOut_DNF_10m (completed parallel AST extraction of 37,216 files, still hung in single-threaded Python post-processing without emitting graph.json)

@@ -1,11 +1,11 @@
 # Case Study 04: Comparative Evaluation of `CodeExplorer` (`ce`) vs `graphify` (`graphifyy`)
 
-> **Scope & Impartiality Disclosure**: This benchmark evaluates two open-source Model Context Protocol (MCP) codebase graph engines—**`CodeExplorer` (`ce` `v2.3.1`, Native Rust)** and **`graphify` (`graphifyy` `v0.9.104`, `safishamsi/graphify`)**—across the same two open-source TypeScript/polyglot monorepos and frozen ground-truth dataset used in [Case Study 03](../03-code-explorer-vs-codebase-memory-mcp/README.md) (`twentyhq/twenty` at `24,527` tracked files / `~2.49M` LOC and `immich-app/immich` at `3,205` tracked files / `~461k` LOC).
+> **Scope & Impartiality Disclosure**: This benchmark evaluates two open-source Model Context Protocol (MCP) codebase graph engines—**`CodeExplorer` (`ce` `v2.3.1`, Native Rust)** and **`graphify` (`graphifyy` `v0.9.130`, `Graphify-Labs/graphify`)**—across the same two open-source TypeScript/polyglot monorepos and frozen ground-truth dataset used in [Case Study 03](../03-code-explorer-vs-codebase-memory-mcp/README.md) (`twentyhq/twenty` at `24,527` tracked files / `~2.49M` LOC and `immich-app/immich` at `3,205` tracked files / `~461k` LOC).
 >
 > Because the two tools have fundamentally different architectures and goals—**`graphify`** is a Python + Tree-sitter + NetworkX structural knowledge-graph builder with Leiden community detection, docstring rationale extraction, and optional LLM multimodal synthesis (`graphify-out/graph.json`), whereas **`ce`** is a native compiled Rust **Layer 1–5 semantic and global architectural ontology engine** backed by SQLite (`graph.db` v9) and a Cypher-to-SQL compiler—we divide the evaluation into three distinct parts:
 > 1. **Part 1 — Head-to-Head on Common Ground (`C1`, `C2`, `C6`, `C7` + Cold Indexing Speed & Scalability):** Direct competition on structural and call-graph capabilities (`130` deterministically sampled ground-truth items).
 > 2. **Part 2 — Extended L4/L5 Architectural Capabilities (`C3`, `C4`, `C5`, `C8`, `C9`, `C10`, `C11`):** Evaluation of `ce` (and `graphify`'s SQL/manifest extractors where applicable) on message queues, ORM database tables, code-to-table read/write lineage, and monorepo sub-project boundaries (`241` ground-truth items).
-> 3. **Part 3 — MCP Server Tool Surface, Cold Startup, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools and resources exposed to AI agents (`19` consolidated tools in `ce v2` vs `10` tools + `6` resources in `graphify`), cold MCP initialization latency, memory footprint, and single-shot warm JSON-RPC round-trip latency.
+> 3. **Part 3 — MCP Server Tool Surface, Cold Startup, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools and resources exposed to AI agents (`19` consolidated tools in `ce v2` vs `13` tools + `6` resources in `graphify v0.9.130`), cold MCP initialization latency, memory footprint, and single-shot warm JSON-RPC round-trip latency.
 
 ---
 
@@ -13,7 +13,7 @@
 
 ### 1.1 Tools Under Test
 - **`ce` (`code-explorer` native binary)**: `v2.3.1` (Native Rust, 5-layer AST & architectural ontology pipeline, SQLite `graph.db` v9 backend, `19` consolidated MCP tools).
-- **`graphify` (`graphifyy[mcp,sql,terraform]`)**: `v0.9.104` (Python 3.10, Tree-sitter + NetworkX `graph.json` backend, Leiden community clustering, run in deterministic `--code-only --force` mode via `python -m graphify.cli extract <repo> --code-only --force`, `10` MCP tools + `6` MCP resources via `python -m graphify.serve`).
+- **`graphify` (`graphifyy[mcp,sql,terraform]`)**: `v0.9.130` (Python 3.12, Tree-sitter + NetworkX `graph.json` backend, Leiden community clustering, run in deterministic `--code-only --force` mode via `python -m graphify extract <repo> --code-only --force`, `13` MCP tools + `6` MCP resources via `python -m graphify.serve`).
 
 ### 1.2 Target Repositories (Pinned Commits)
 | Repository | Pinned Commit SHA | Scale | Primary Stack & Architecture |
@@ -29,15 +29,15 @@
 
 ## 2. Executive Summary
 
-| Benchmark Dimension | **`ce` (`v2.3.1`, Rust)** | **`graphify` (`v0.9.104`)** | Objective Assessment |
+| Benchmark Dimension | **`ce` (`v2.3.1`, Rust)** | **`graphify` (`v0.9.130`)** | Objective Assessment |
 | :--- | :---: | :---: | :--- |
-| **Cold Indexing Speed (`immich`, `3,205` files)** | **`4.83 s`** | `107.60 s` (1.8 min) | **`ce` is 22.3× faster than `graphify` on `immich`** (`4.83 s` vs `107.60 s`) and uses **`2.3×` less RAM** (`421.9 MB` vs `956.9 MB`) |
-| **Cold Indexing Speed (`twenty`, `24,527` files)** | **`35.69 s`** | **`DNF (>45 min / >2,740 s)`** | **`ce` finishes `twenty` in 35.7 s (`586,373` nodes, `1,688,587` edges)**; `graphify` hangs in single-threaded $O(U \times N)$ Python post-processing (`>76.8×` slower) |
+| **Cold Indexing Speed (`immich`, `3,205` files)** | **`4.83 s`** | `85.30 s` (1.42 min) | **`ce` is 17.7× faster than `graphify` on `immich`** (`4.83 s` vs `85.30 s`) and uses **`2.6×` less RAM** (`421.9 MB` vs `1,094.8 MB`) |
+| **Cold Indexing Speed (`twenty`, `24,527` files)** | **`35.69 s`** | **`DNF (>10 min / 600 s; >45 min on v0.9.104)`** | **`ce` finishes `twenty` in 35.7 s (`586,373` nodes, `1,688,587` edges)**; `graphify v0.9.130` completes AST extraction of `37,216` files and still hangs in single-threaded Python post-processing (`3,142 MB` RAM, `0` `graph.json`) |
 | **Part 1: Head-to-Head on `immich` (`C1, C2, C6, C7`)** | **66 / 66** (Recall **100**) | 23 / 66 (Recall **35**)* | **`ce` wins `C1` (`100` vs `0`*), `C2` (`100` vs `0`), and `C7` (`100` vs `15`)**; **Tie on `C6` Call Graph (`100` vs `100`)** |
 | **Part 1: Combined Recall (`twenty` + `immich`)** | **130 / 130** (Recall **100**) | 23 / 130 (Recall **18**) | **7 Wins, 1 Tie, 0 Losses** (`ce` achieves **100** micro-recall on both `twenty` (`64/64`) and `immich` (`66/66`)) |
 | **Part 2: L4/L5 Ontology Recall (`C3–C5, C8–C11`)** | **97.5** (`235 / 241`) | `0` (*Not modeled*) | **`96.8%` on `twenty` (`120/124`)** and **`98.3%` on `immich` (`115/117`)** via strictly generic zero-hack static analysis |
-| **Part 3: MCP Cold Startup (`immich`)** | **`9.2 ms`** (`6.9 MB` RSS) | `3,682.9 ms` (`162.8 MB` RSS) | **`ce` starts 400× faster and uses 24× less RAM** because it queries indexed SQLite on demand instead of loading `32 MB` JSON into NetworkX |
-| **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.4–50.9 ms` on `immich`) | **10 tools + 6 resources** (`2.4–334 ms`) | **`ce` wins every benchmarked MCP operation on `immich`**: `get_architecture_map` (`6.6 ms` vs `21.8 ms` `god_nodes`, `3.3×`), schema (`1.6 ms` vs `73.0 ms`), symbol lookup (`3.5 ms`), callers (`2.1 ms`), hybrid search (`50.9 ms` vs `333.8 ms`), call chain (`25.0 ms` vs `279.0 ms`), and `get_project_dependencies` (`3.1 ms` vs `3.5 ms` `get_community`) |
+| **Part 3: MCP Cold Startup (`immich`)** | **`9.2 ms`** (`6.9 MB` RSS) | `3,496.0 ms` (`169.8 MB` RSS) | **`ce` starts 380× faster and uses 25× less RAM** because it queries indexed SQLite on demand instead of loading `33 MB` JSON into NetworkX |
+| **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.4–50.9 ms` on `immich`) | **13 tools + 6 resources** (`2.0–513 ms`) | **`ce` wins every benchmarked MCP operation on `immich`**: `get_architecture_map` (`6.6 ms` vs `82.1 ms` `god_nodes`, `12.4×`), schema (`1.6 ms` vs `78.4 ms`), symbol lookup (`3.5 ms` vs `5.6 ms`), callers (`2.1 ms` vs `2.9 ms`), hybrid search (`50.9 ms` vs `513.0 ms`), call chain (`25.0 ms` vs `264.4 ms`), and `get_project_dependencies` (`3.1 ms` vs `5.9 ms` `get_community`) |
 
 *\*Note on `graphify` `C1` (`immich`): `graphify` does not model HTTP/GraphQL `Endpoint` or `Route` nodes (`0/20` strict recall), but it does emit generic `references` edges with `context="decorator"` from controller methods to `@Get`/`@Post` decorator identifiers, matching `20/20` handler methods by line without extracting HTTP methods or route URL paths.*
 
@@ -49,16 +49,16 @@
 
 Both tools were executed from a cold state (`--clear` for `ce`, `--code-only --force` after deleting `graphify-out/` for `graphify`) on the same Windows workstation:
 
-| Metric | `immich` — **`ce` (`v2.3.1`)** | `immich` — **`graphify`** | `twenty` — **`ce` (`v2.3.1`)** | `twenty` — **`graphify`** |
+| Metric | `immich` — **`ce` (`v2.3.1`)** | `immich` — **`graphify` (`v0.9.130`)** | `twenty` — **`ce` (`v2.3.1`)** | `twenty` — **`graphify` (`v0.9.130`)** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Repository Scale** | 3,205 tracked (`2,669` parsed files) | 3,205 tracked (`1,609` AST files) | 24,527 tracked (`36,569` parsed files) | 24,527 tracked (`24,048` TS/JS files) |
-| **Cold Index Wall Time** | **`4.83 s`** (`engine 4.69 s`) | `107.60 s` | **`35.69 s`** (`engine 35.23 s`) | **`>2,740 s` (>45.6 min, DNF)** |
-| **Speedup (`ce` vs `graphify`)** | **`22.3× faster`** | `1.0×` (baseline) | **`>76.8× faster`** | Timed out in single-threaded resolution |
-| **Peak Working Set (RAM)** | **`421.9 MB`** | `956.9 MB` | **`2,000.1 MB`** | `2,140.0 MB` (before timeout) |
-| **Output Artifact Size on Disk** | `67.24 MB` (`graph.db`) | `31.98 MB` (`graph.json`) / `52.31 MB` (`graphify-out/`) | `449.74 MB` (`graph.db`) | `8.10 MB` partial cache (`0` `graph.json`) |
-| **Graph Nodes Extracted** | `100,256` | `31,725` | `586,373` | *DNF* |
-| **Graph Edges Extracted** | `296,329` | `76,493` (`896` communities) | `1,688,587` | *DNF* |
-| **Parse / Analysis Warnings** | **0** | `9` syntax errors + `171` zero-symbol files | **0** | *DNF* |
+| **Repository Scale** | 3,205 tracked (`2,669` parsed files) | 3,205 tracked (`2,859` code files) | 24,527 tracked (`36,569` parsed files) | 24,527 tracked (`37,216` code files) |
+| **Cold Index Wall Time** | **`4.83 s`** (`engine 4.69 s`) | `85.30 s` | **`35.69 s`** (`engine 35.23 s`) | **`DNF (>600 s cap; >2,740 s on v0.9.104)`** |
+| **Speedup (`ce` vs `graphify`)** | **`17.7× faster`** | `1.0×` (baseline) | **`>16.8× faster`** (`>76.8×` uncapped) | Timed out in single-threaded resolution |
+| **Peak Working Set (RAM)** | **`421.9 MB`** | `1,094.8 MB` | **`2,000.1 MB`** | `3,142.1 MB` (before timeout) |
+| **Output Artifact Size on Disk** | `67.24 MB` (`graph.db`) | `32.84 MB` (`graph.json`) / `55.28 MB` (`graphify-out/`) | `449.74 MB` (`graph.db`) | `7.80 MB` partial cache (`0` `graph.json`) |
+| **Graph Nodes Extracted** | `100,256` | `31,924` | `586,373` | *DNF* |
+| **Graph Edges Extracted** | `296,329` | `77,453` (`882` communities) | `1,688,587` | *DNF* |
+| **Parse / Analysis Warnings** | **0** | `9` syntax errors + `213` zero-symbol files | **0** | *DNF* |
 
 ---
 
@@ -73,7 +73,7 @@ Both tools were executed from a cold state (`--clear` for `ce`, `--code-only --f
 | **C6** | Call Graph (Intra-Class + DI Service Calls) | `twenty` | 12 | **12 / 12** | **100** | 19 | *0 / 12 (DNF)* | *0* | *DNF* | **`ce`** |
 | **C6** | Call Graph (Intra-Class + DI Service Calls) | `immich` | 20 | **20 / 20** | **100** | 121 | **20 / 20** | **100** | 49 | **Tie** |
 | **C7** | Class Inheritance & `implements` | `twenty` | 20 | **20 / 20** | **100** | 2,139 | *0 / 20 (DNF)* | *0* | *DNF* | **`ce`** |
-| **C7** | Class Inheritance & `implements` | `immich` | 20 | **20 / 20** | **100** | 1,014 | 3 / 20 | 15 | 1,560 | **`ce`** |
+| **C7** | Class Inheritance & `implements` | `immich` | 20 | **20 / 20** | **100** | 1,014 | 3 / 20 | 15 | 1,569 | **`ce`** |
 
 #### Part 1 Aggregate Score Summary (`0–100` Scale)
 
@@ -100,7 +100,7 @@ Both tools were executed from a cold state (`--clear` for `ce`, `--code-only --f
 
 While `graphify` includes an optional `tree-sitter-sql` extractor (`graphifyy[sql]`) for raw `.sql` files and extracts `concept` nodes from `package.json` dependencies, it does not model ORM entities (`TypeORM`, `Kysely`), code-to-table `READS_FROM`/`WRITES_TO` lineage (`0/18` on `immich` C4 because `immich` defines its schema via Kysely TypeScript tables rather than `.sql` DDL files), message queues (`BullMQ` `@Process` / `sendQueueMessage`), or multi-hop architectural Cypher queries:
 
-| Category | Capability Tested | Repo | GT | **`ce` Matched / GT** | **`ce` Recall (`0–100`)** | **`ce` Total Extracted** | **`graphify` (`v0.9.104`)** |
+| Category | Capability Tested | Repo | GT | **`ce` Matched / GT** | **`ce` Recall (`0–100`)** | **`ce` Total Extracted** | **`graphify` (`v0.9.130`)** |
 | :--- | :--- | :--- | :-: | :---: | :---: | :---: | :---: |
 | **C3-producers** | Queue / Job Producers (`PUBLISHED_BY` / `PUBLISHES_TO`) | `twenty` | 19 | **19 / 19** | **100** | 356 producer links | *Not modeled (`0`)* |
 | **C3-producers** | Queue / Job Producers (`PUBLISHED_BY` / `PUBLISHES_TO`) | `immich` | 20 | **19 / 20** | **95** | 95 producer links | *Not modeled (`0`)* |
@@ -128,13 +128,13 @@ While `graphify` includes an optional `tree-sitter-sql` extractor (`graphifyy[sq
 
 To evaluate how AI coding agents interact with both servers over the Model Context Protocol, both MCP servers were spawned over stdio (`ce mcp --workspace <repo> --quiet` vs `python -m graphify.serve <graph.json>`) to measure cold initialization time, server RSS memory footprint, `tools/list` / `resources/list` schemas, and single-shot warm JSON-RPC round-trip latency (raw telemetry saved in [`results/mcp-benchmark.json`](./results/mcp-benchmark.json)).
 
-### 5.1 Functional Comparison of MCP Surfaces (`19` Tools in `ce v2` vs `10` Tools + `6` Resources in `graphify`)
+### 5.1 Functional Comparison of MCP Surfaces (`19` Tools in `ce v2` vs `13` Tools + `6` Resources in `graphify v0.9.130`)
 
-| # | Functional Category | **`ce` (`19` consolidated tools)** | **`graphify` (`10` tools + `6` resources)** | Comparison & Unique Strengths |
+| # | Functional Category | **`ce` (`19` consolidated tools)** | **`graphify` (`13` tools + `6` resources)** | Comparison & Unique Strengths |
 | :-: | :--- | :--- | :--- | :--- |
-| **1** | **Cold MCP Server Startup & Memory (`immich`)** | **`9.2 ms` (`6.9 MB` RSS)** | `3,682.9 ms` (`162.8 MB` RSS) | **`ce` starts 400× faster and uses 24× less memory:** `ce` connects to an indexed SQLite DB on demand; `graphify` loads the entire `32 MB` `graph.json` into a Python NetworkX graph and builds an in-memory trigram index on startup. |
-| **2** | **Architecture, Communities & Hub Analysis** | **3 tools:** `get_architecture_map` (`overview`/`c1`–`c3`/`mermaid`/`c4`), `get_workspace_clusters` (Leiden domain clustering), `manage_service_blueprint` | **3 tools + 4 resources:** `god_nodes`, `get_community`, `graph_stats` + `graphify://report`, `graphify://god-nodes`, `graphify://surprises`, `graphify://questions` | **Complementary:** both support Leiden clustering (`get_workspace_clusters` vs `get_community`); `ce` adds C4/Mermaid architecture maps and one-shot `get_task_context`; `graphify` adds cross-community surprise bridges (`graphify://surprises`). |
-| **3** | **Symbol Search & Graph Traversal** | **5 tools:** `find_symbol` (`substring` + `hybrid` FTS5/vector), `get_callers`, `get_call_chain`, `analyze_code_impact`, `get_file_outline` | **4 tools:** `query_graph` (BFS/DFS from trigram-matched nodes), `get_node`, `get_neighbors`, `shortest_path` | **`ce` for typed symbol/caller resolution; `graphify` for undirected shortest path:** `ce` resolves callers across all matching methods in 1 call (`get_callers` in `2.1 ms`); `graphify`'s `get_node`/`get_neighbors` return `"Ambiguous"` unless given internal slug IDs. |
+| **1** | **Cold MCP Server Startup & Memory (`immich`)** | **`9.2 ms` (`6.9 MB` RSS)** | `3,496.0 ms` (`169.8 MB` RSS, `252.5 MB` after queries) | **`ce` starts 380× faster and uses 25× less memory:** `ce` connects to an indexed SQLite DB on demand; `graphify` loads the entire `33 MB` `graph.json` into a Python NetworkX graph and builds an in-memory trigram index on startup. |
+| **2** | **Architecture, Communities & Hub Analysis** | **3 tools:** `get_architecture_map` (`overview`/`c1`–`c3`/`mermaid`/`c4`), `get_workspace_clusters` (Leiden domain clustering), `manage_service_blueprint` | **4 tools + 4 resources:** `god_nodes`, `get_community`, `graph_stats`, `import_cycles` + `graphify://report`, `graphify://god-nodes`, `graphify://surprises`, `graphify://questions` | **Complementary:** both support Leiden clustering (`get_workspace_clusters` vs `get_community`); `ce` adds C4/Mermaid architecture maps and one-shot `get_task_context`; `graphify` adds cross-community surprise bridges (`graphify://surprises`) and `import_cycles`. |
+| **3** | **Symbol Search & Graph Traversal** | **5 tools:** `find_symbol` (`substring` + `hybrid` FTS5/vector), `get_callers`, `get_call_chain`, `analyze_code_impact`, `get_file_outline` | **6 tools:** `query_graph` (BFS/DFS from trigram-matched nodes), `affected`, `get_node`, `get_section`, `get_neighbors`, `shortest_path` | **`ce` for typed symbol/caller resolution; `graphify` for undirected shortest path:** `ce` resolves callers across all matching methods in 1 call (`get_callers` in `2.1 ms`); `graphify`'s `get_node`/`get_neighbors` return `"Ambiguous"` unless given internal slug IDs. |
 | **4** | **Structured Query Language (Cypher)** | **1 tool:** `execute_custom_read_cypher` | *None (0 tools; keyword BFS/DFS only)* | **`ce` (exclusive):** Full read-only Cypher-to-SQL compiler over SQLite (`1.7 ms` execution). |
 | **5** | **Data Lineage, Microservice Contracts & Gates** | **6 tools:** `inspect_data_lineage`, `get_service_contracts`, `get_project_dependencies`, `check_semantic_gates`, `get_affected_tests`, `get_evidence` | *None (0 tools)* | **`ce` (exclusive L4/L5 & governance suite):** Database read/write lineage, service API/queue contracts, static test impact, and Semantic Invariant Gates (`SIG`). |
 | **6** | **GitHub Pull Request Triage & Blast Radius** | *Uses `get_affected_tests(gitDiff=...)` for local git diffs* | **3 tools:** `list_prs`, `get_pr_impact`, `triage_prs` | **`graphify` (unique GitHub PR workflow):** `graphify` integrates directly with GitHub PRs (`gh` / GitHub API) to rank open PRs by graph blast radius and review priority. |
@@ -144,18 +144,18 @@ To evaluate how AI coding agents interact with both servers over the Model Conte
 
 ### 5.2 Single-Shot Warm MCP Stdio Latency & Payload Comparison (`immich` & `twenty`)
 
-| MCP Operation | Repo | **`ce` Tool (`v2.3.1`)** | **`ce` Latency** | **`ce` Payload** | **`graphify` Tool** | **`graphify` Latency** | **`graphify` Payload** | Ergonomics & Output Notes |
+| MCP Operation | Repo | **`ce` Tool (`v2.3.1`)** | **`ce` Latency** | **`ce` Payload** | **`graphify` Tool (`v0.9.130`)** | **`graphify` Latency** | **`graphify` Payload** | Ergonomics & Output Notes |
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: | :---: | :--- |
-| **Cold MCP Init (`initialize`)** | `immich` | `ce mcp` | **`9.2 ms`** | **`6.9 MB` RSS** | `graphify.serve` | `3,682.9 ms` | `162.8 MB` RSS | **`ce` initializes 400× faster** with **24× lower RAM** (`9.2 ms` / `6.9 MB` on `twenty`) |
-| **Architecture / Hub Overview** | `immich` | `get_architecture_map` | **`6.6 ms`** | `14.0 KB` | `god_nodes` | `21.8 ms` | `0.7 KB` | **`ce` is 3.3× faster** while mapping all sub-projects, DBs, ingress & egress (vs top 20 high-degree nodes) |
+| **Cold MCP Init (`initialize`)** | `immich` | `ce mcp` | **`9.2 ms`** | **`6.9 MB` RSS** | `graphify.serve` | `3,496.0 ms` | `169.8 MB` RSS | **`ce` initializes 380× faster** with **25× lower RAM** (`9.2 ms` / `6.9 MB` on `twenty`) |
+| **Architecture / Hub Overview** | `immich` | `get_architecture_map` | **`6.6 ms`** | `14.0 KB` | `god_nodes` | `82.1 ms` | `0.7 KB` | **`ce` is 12.4× faster** while mapping all sub-projects, DBs, ingress & egress (vs top 20 high-degree nodes) |
 | **Architecture Overview** | `twenty` | `get_architecture_map` | **`11.8 ms`** | `30.4 KB` | *DNF* | — | — | `ce` maps 24.5k-file monorepo projects, DBs, and APIs in `11.8 ms` |
-| **Schema / Stats (1st call)** | `immich` | `get_taxonomy` | **`1.8 ms`** | `8.5 KB` | `graph_stats` | `76.1 ms` | `0.2 KB` | **`ce` is 42× faster** (`2.0 ms` on `twenty`) |
-| **Schema / Stats (Cached)** | `immich` | `get_taxonomy` | **`1.6 ms`** | `8.5 KB` | `graph_stats` | `73.0 ms` | `0.2 KB` | **`ce` is 46× faster** (`graphify` spawns `git rev-parse HEAD` on every `graph_stats` call) |
-| **Symbol Lookup by Name (`AuthService`)** | `immich` | `find_symbol` | **`3.5 ms`** | `2.5 KB` | `get_node(label=...)` | `3.7 ms` | `0.6 KB` (`Ambiguous`) | **`ce` is faster and returns complete matches in 1 call**; `graphify` returns `"Ambiguous: matches 5 nodes"` (`9.6 ms` by ID) |
-| **Inbound Callers by Name (`validate`)** | `immich` | `get_callers` | **`2.1 ms`** | `1.0 KB` | `get_neighbors(label=...)` | `3.8 ms` | `0.9 KB` (`Ambiguous`) | **`ce` is faster and resolves callers in 1 turn** (`2.4 ms` for `graphify` only after disambiguating to node ID) |
-| **Multi-Token Search (`authentication token validate`)** | `immich` | `find_symbol` (`hybrid`) | **`50.9 ms`** | `3.1 KB` | `query_graph` | `333.8 ms` | `3.6 KB` | **`ce` is 6.6× faster** via SQLite FTS5 + hybrid ranking |
-| **Call Chain / Shortest Path (`login` $\to$ `validate`)** | `immich` | `get_call_chain` | **`25.0 ms`** | `0.2 KB` (`No chain`) | `shortest_path` | `279.0 ms` | `0.3 KB` (`undirected`) | **`ce` is 11.2× faster** (directed call-chain check vs undirected 3-hop class traversal) |
-| **Project Deps / Community** | `immich` | `get_project_dependencies` | **`3.1 ms`** | `5.9 KB` | `get_community(0)` | `3.5 ms` | `6.3 KB` | **`ce` is faster (`3.1 ms` vs `3.5 ms`)** returning inter-project dependencies (`3.8 ms` on `twenty`) |
+| **Schema / Stats (1st call)** | `immich` | `get_taxonomy` | **`1.8 ms`** | `8.5 KB` | `graph_stats` | `74.5 ms` | `0.2 KB` | **`ce` is 41× faster** (`2.0 ms` on `twenty`) |
+| **Schema / Stats (Cached)** | `immich` | `get_taxonomy` | **`1.6 ms`** | `8.5 KB` | `graph_stats` | `78.4 ms` | `0.2 KB` | **`ce` is 49× faster** (`graphify` spawns `git rev-parse HEAD` on every `graph_stats` call) |
+| **Symbol Lookup by Name (`AuthService`)** | `immich` | `find_symbol` | **`3.5 ms`** | `2.5 KB` | `get_node(label=...)` | `5.6 ms` | `0.6 KB` (`Ambiguous`) | **`ce` is faster and returns complete matches in 1 call**; `graphify` returns `"Ambiguous"` (`3.0 ms` by ID) |
+| **Inbound Callers by Name (`validate`)** | `immich` | `get_callers` | **`2.1 ms`** | `1.0 KB` | `get_neighbors(label=...)` | `2.9 ms` | `0.9 KB` (`Ambiguous`) | **`ce` is faster and resolves callers in 1 turn** (`2.3 ms` for `graphify` only after disambiguating to node ID) |
+| **Multi-Token Search (`authentication token validate`)** | `immich` | `find_symbol` (`hybrid`) | **`50.9 ms`** | `3.1 KB` | `query_graph` | `513.0 ms` | `3.6 KB` | **`ce` is 10.1× faster** via SQLite FTS5 + hybrid ranking |
+| **Call Chain / Shortest Path (`login` $\to$ `validate`)** | `immich` | `get_call_chain` | **`25.0 ms`** | `0.2 KB` (`No chain`) | `shortest_path` | `264.4 ms` | `0.3 KB` (`undirected`) | **`ce` is 10.6× faster** (directed call-chain check vs undirected 3-hop class traversal) |
+| **Project Deps / Community** | `immich` | `get_project_dependencies` | **`3.1 ms`** | `5.9 KB` | `get_community(0)` | `5.9 ms` | `6.3 KB` | **`ce` is 1.9× faster (`3.1 ms` vs `5.9 ms`)** returning inter-project dependencies (`3.8 ms` on `twenty`) |
 | **File Outline (`auth.service.ts`)** | `immich` | `get_file_outline` | **`2.3 ms`** | `10.9 KB` | *N/A* | — | — | `ce`-exclusive: structured class/method outline in `2.3 ms` (`2.7 ms` on `twenty`) |
 | **Cypher Query (`LIMIT 10`)** | `immich` | `execute_custom_read_cypher` | **`1.7 ms`** | `0.2 KB` | *N/A* | — | — | `ce`-exclusive: `1.7 ms` on `immich` (`1.8 ms` on `twenty`) |
 | **Data Lineage (`user` substring)** | `immich` | `inspect_data_lineage` | **`7.4 ms`** | `34.5 KB` | *N/A* | — | — | `ce`-exclusive: traces SQL/ORM table readers & writers (`7.4 ms` on `immich`, `6.0 ms` on `twenty`) |
@@ -165,15 +165,15 @@ To evaluate how AI coding agents interact with both servers over the Model Conte
 
 ## 6. Impartial Summary of Trade-Offs
 
-### 6.1 Where `graphify` (`v0.9.104`) Excels
+### 6.1 Where `graphify` (`v0.9.130`) Excels
 1. **High-Recall TypeScript Intra-Class & DI Call Graph on Small/Medium Repos (`C6`: Tie `100` vs `100` on `immich`):** On `immich`, `graphify`'s `resolve_ts_member_calls` resolved 100% (`20/20`) of sampled intra-class and constructor-injected service method calls with a compact edge set (`49` target edges).
-2. **Unsupervised Leiden Community Detection & "Surprise" Bridge Analysis:** `graphify` clusters code graphs into communities (`896` on `immich`) using the Leiden algorithm and surfaces cross-community architectural bridges (`graphify://surprises`), auto-generated architectural questions (`graphify://questions`), and `rationale` nodes extracted from docstrings/comments (`# WHY:`, `# NOTE:`).
+2. **Unsupervised Leiden Community Detection & "Surprise" Bridge Analysis:** `graphify` clusters code graphs into communities (`882` on `immich`) using the Leiden algorithm and surfaces cross-community architectural bridges (`graphify://surprises`), auto-generated architectural questions (`graphify://questions`), and `rationale` nodes extracted from docstrings/comments (`# WHY:`, `# NOTE:`).
 3. **GitHub PR Triage (`list_prs`, `get_pr_impact`, `triage_prs`) & Knowledge Vault Exports:** `graphify` includes built-in MCP tools to fetch open GitHub PRs and rank them by structural blast radius, as well as exporters for Obsidian vaults, Wikipedia-style markdown articles, and interactive HTML graphs.
 
 ### 6.2 Where `CodeExplorer` (`ce` `v2.3.1`, Native Rust) Excels
-1. **Order-of-Magnitude Faster Indexing & Monorepo Scalability (`22.3×` faster on `immich`, `>76.8×` faster on `twenty`):** `ce v2` indexes `immich` in **`4.83 s`** (vs `graphify`'s `107.60 s`) and `twenty` (`24,527` tracked files) in **`35.69 s`** (`586,373` nodes, `1,688,587` edges), whereas `graphify` stalls for **>45 minutes** in single-threaded JS/TS re-parsing and $O(|\text{uses}| \times |\text{nodes}|)$ symbol resolution.
+1. **Order-of-Magnitude Faster Indexing & Monorepo Scalability (`17.7×` faster on `immich`, `DNF` on `twenty`):** `ce v2` indexes `immich` in **`4.83 s`** (vs `graphify v0.9.130`'s `85.30 s`) and `twenty` (`24,527` tracked files) in **`35.69 s`** (`586,373` nodes, `1,688,587` edges), whereas `graphify` still times out (`>10 min` cap on `v0.9.130`, `>45 min` uncapped on `v0.9.104`) in single-threaded Python symbol resolution without writing `graph.json`.
 2. **100% Part 1 Recall (`130/130`) & Rich L4/L5 Architectural Ontology (`97.5%` Part 2 — `235/241`):** `ce` achieves `100%` across every Part 1 category (REST/GraphQL/FastAPI endpoints, backward-sliced & dynamic outbound HTTP calls, intra-class/DI call graphs, and workspace + external `ImportedType` inheritance/mixins) alongside BullMQ producers, consumers, and enum/class topics (`95–100%` on both repos with zero repo-specific hardcoding), TypeORM/Kysely database tables (`100%` on both repos), code-to-table `READS_FROM`/`WRITES_TO` lineage (`6,704` non-test edges on `twenty`, `2,186` on `immich`), and monorepo sub-project boundaries.
-3. **400× Faster Cold MCP Startup, 24× Lower RAM, Sub-12 ms Architecture Maps & 1.7 ms Cypher Queries:** Because `ce v2.3.1` is a native Rust binary querying an indexed SQLite database rather than deserializing a multi-megabyte JSON file into NetworkX on startup, `ce mcp` initializes in **`9.2 ms`** (`6.9 MB` RSS vs `3,683 ms` and `162.8 MB` RSS for `graphify`), beats `graphify` on every measured MCP operation (`get_architecture_map` in `6.6 ms` on `immich` / `11.8 ms` on `twenty` vs `21.8 ms` `god_nodes`), resolves multi-match symbols (`validate`, `AuthService`) in a single round trip (`2.1–3.5 ms`), and executes Cypher queries in **`1.7–1.8 ms`**.
+3. **380× Faster Cold MCP Startup, 25× Lower RAM, Sub-12 ms Architecture Maps & 1.7 ms Cypher Queries:** Because `ce v2.3.1` is a native Rust binary querying an indexed SQLite database rather than deserializing a multi-megabyte JSON file into NetworkX on startup, `ce mcp` initializes in **`9.2 ms`** (`6.9 MB` RSS vs `3,496 ms` and `169.8 MB` RSS for `graphify v0.9.130`), beats `graphify` on every measured MCP operation (`get_architecture_map` in `6.6 ms` on `immich` / `11.8 ms` on `twenty` vs `82.1 ms` `god_nodes`), resolves multi-match symbols (`validate`, `AuthService`) in a single round trip (`2.1–3.5 ms`), and executes Cypher queries in **`1.7–1.8 ms`**.
 
 ### 6.3 Methodological Note: Deterministic Static Extraction (`--code-only`) vs Optional LLM Synthesis
 `graphify` offers two extraction stages: a deterministic Tree-sitter + NetworkX static pass (`extract --code-only`, which handles all source code files by default) and an optional LLM subagent pass intended primarily for unstructured documents, PDFs, images, and conceptual links (`SEMANTICALLY_SIMILAR`, `CONCEPTUALLY_RELATED`). Both tools were evaluated in their deterministic, zero-LLM static analysis modes for three reasons:
@@ -186,8 +186,8 @@ To evaluate how AI coding agents interact with both servers over the Model Conte
 ## 7. Repository Artifacts in This Folder
 
 - [`results/scores.csv`](./results/scores.csv) — Verified evaluation scorecard across all Part 1 and Part 2 evaluations (`0–100` integer Recall scale).
-- [`results/mcp-benchmark.json`](./results/mcp-benchmark.json) — Raw JSON-RPC stdio cold init, RSS memory, warm latency, payload size, and `tools/list` / `resources/list` telemetry for `ce v2.3.1` (`19` tools) and `graphify` (`10` tools + `6` resources).
-- [`results/graphify-summary.json`](./results/graphify-summary.json) — Extracted node, edge, relation, and context distributions from `graphify` (`v0.9.104`).
+- [`results/mcp-benchmark.json`](./results/mcp-benchmark.json) — Raw JSON-RPC stdio cold init, RSS memory, warm latency, payload size, and `tools/list` / `resources/list` telemetry for `ce v2.3.1` (`19` tools) and `graphify v0.9.130` (`13` tools + `6` resources).
+- [`results/graphify-summary.json`](./results/graphify-summary.json) — Extracted node, edge, relation, and context distributions from `graphify` (`v0.9.130`).
 - [`results/indexing-telemetry.txt`](./results/indexing-telemetry.txt) — Cold indexing wall-clock time, phase breakdown, peak working set (RAM), and artifact size measurements.
 - [`results/pinned-shas.txt`](./results/pinned-shas.txt) — Exact commit SHAs tested for `twenty` and `immich`.
 - [`groundtruth/`](./groundtruth/) — Deterministically sampled ground-truth CSVs (`twenty-c*.csv`, `immich-c*.csv`), Cypher query specs (`*-c11-queries.md`), and SHA256 freeze manifest (`FREEZE.txt`).

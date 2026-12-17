@@ -7,10 +7,11 @@
       "ce_mcp_tools": 19,
       "ce_framework_parsers": 250,
       "ce_languages": 54,
-      "cbm_version": "v0.12.1",
+      "cbm_version": "v0.13.0",
       "cbm_mcp_tools": 17,
-      "graphify_version": "v0.9.104",
-      "graphify_mcp_tools": 10,
+      "graphify_version": "v0.9.130",
+      "graphify_mcp_tools": 13,
+      "graphify_python_version": "3.12",
       "ripgrep_version": "v14.1.1",
       "python_version": "3.10"
     },
@@ -258,7 +259,7 @@
     "status": "ready",
     "source_scores_csv": "benchmarks/03-code-explorer-vs-codebase-memory-mcp/results/scores.csv",
     "ce_version": "v2.3.1",
-    "cbm_version": "v0.12.1",
+    "cbm_version": "v0.13.0",
     "repos": {
       "twenty": {
         "commit": "12e8fae4",
@@ -274,39 +275,39 @@
     "indexing": {
       "immich": {
         "ce_s": 4.83,
-        "cbm_s": 20.6,
+        "cbm_s": 17.57,
         "ce_db_mb": 67.24,
-        "cbm_db_mb": 282,
+        "cbm_db_mb": 224.88,
         "ce_ram_mb": 421.9,
-        "cbm_ram_mb": 595
+        "cbm_ram_mb": 660.3
       },
       "twenty": {
         "ce_s": 35.69,
-        "cbm_s": 96.9,
+        "cbm_s": 105.24,
         "ce_db_mb": 449.74,
-        "cbm_db_mb": 842.5,
+        "cbm_db_mb": 738.94,
         "ce_ram_mb": 2000.1,
-        "cbm_ram_mb": 2076
+        "cbm_ram_mb": 2354.8
       }
     },
     "recall": {
       "group_a_gt": 130,
       "group_a_ce_matched": 130,
-      "group_a_cbm_matched": 49,
+      "group_a_cbm_matched": 65,
       "group_a_wins": 8,
       "group_a_ties": 0,
       "group_a_losses": 0,
       "immich_gt": 66,
       "immich_ce_matched": 66,
-      "immich_cbm_matched": 33,
+      "immich_cbm_matched": 38,
       "group_b_gt": 241,
       "group_b_ce_matched": 235
     },
     "cypher_latency": {
       "ce_min_ms": 1.7,
       "ce_max_ms": 1.8,
-      "cbm_min_ms": 38.1,
-      "cbm_max_ms": 71.2
+      "cbm_min_ms": 69.8,
+      "cbm_max_ms": 125.9
     }
   },
   "cs04": {
@@ -314,7 +315,7 @@
     "status": "ready",
     "source_scores_csv": "benchmarks/04-code-explorer-vs-graphify/results/scores.csv",
     "ce_version": "v2.3.1",
-    "graphify_version": "v0.9.104",
+    "graphify_version": "v0.9.130",
     "repos": {
       "twenty": {
         "commit": "12e8fae4",
@@ -330,19 +331,19 @@
     "indexing": {
       "immich": {
         "ce_s": 4.83,
-        "graphify_s": 107.6,
+        "graphify_s": 85.3,
         "ce_db_mb": 67.24,
-        "graphify_json_mb": 32,
-        "graphify_dir_mb": 52.3,
+        "graphify_json_mb": 32.84,
+        "graphify_dir_mb": 55.28,
         "ce_ram_mb": 421.9,
-        "graphify_ram_mb": 956.9
+        "graphify_ram_mb": 1094.8
       },
       "twenty": {
         "ce_s": 35.69,
-        "graphify_timeout_s": 2740,
+        "graphify_timeout_s": 600,
         "ce_db_mb": 449.74,
         "ce_ram_mb": 2000.1,
-        "graphify_stalled_ram_mb": 2140
+        "graphify_stalled_ram_mb": 3142.1
       }
     },
     "recall": {
@@ -361,10 +362,10 @@
     "mcp_init": {
       "ce_ms": 9.2,
       "ce_rss_mb": 6.9,
-      "graphify_ms": 3682.9,
-      "graphify_rss_mb": 162.8,
+      "graphify_ms": 3496,
+      "graphify_rss_mb": 169.8,
       "ce_search_ms": 50.9,
-      "graphify_search_ms": 333.8
+      "graphify_search_ms": 513
     }
   },
   "cs05": {

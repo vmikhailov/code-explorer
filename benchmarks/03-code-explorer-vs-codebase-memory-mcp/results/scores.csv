@@ -2,11 +2,11 @@ repo,part,category,tool,gt_count,matched,recall,total_extracted,notes
 twenty,Part 1,c1,ce,20,20,100,1474,EXPOSED_BY endpoints: 1474
 twenty,Part 1,c1,cbm,20,0,0,4,HANDLES->Route: 4
 twenty,Part 1,c2,ce,12,12,100,289,HTTP call sites + ExternalService: 289 (concrete hosts + backward provenance + ArbitraryInternetResource fallback)
-twenty,Part 1,c2,cbm,12,3,25,196,HTTP_CALLS edges: 196
+twenty,Part 1,c2,cbm,12,3,25,186,HTTP_CALLS edges: 186
 twenty,Part 1,c6,ce,12,12,100,19,CALLS for target methods: 19
-twenty,Part 1,c6,cbm,12,9,75,10,CALLS for target methods: 10
+twenty,Part 1,c6,cbm,12,11,92,16,CALLS for target methods: 16
 twenty,Part 1,c7,ce,20,20,100,2139,INHERITS_FROM+IMPLEMENTS: 2139 (incl. external ImportedType bases)
-twenty,Part 1,c7,cbm,20,4,20,250,INHERITS+IMPLEMENTS: 250
+twenty,Part 1,c7,cbm,20,13,65,1391,INHERITS+IMPLEMENTS: 1391
 twenty,Part 2,c3-producers,ce,19,19,100,356,PUBLISHED_BY/PUBLISHES_TO edges: 356
 twenty,Part 2,c3-consumers,ce,19,19,100,436,SUBSCRIBED_BY/SUBSCRIBES_TO handler methods: 436
 twenty,Part 2,c4,ce,17,17,100,235,Table nodes: 235
@@ -18,9 +18,9 @@ twenty,Part 2,c11-queries,ce,6,6,100,62,6/6 expressible & executed in single Cyp
 immich,Part 1,c1,ce,20,20,100,653,EXPOSED_BY|TRIGGERS endpoints: 653
 immich,Part 1,c1,cbm,20,18,90,271,HANDLES->Route: 271
 immich,Part 1,c2,ce,6,6,100,78,HTTP call sites + ExternalService: 78 (server-uniqueness routes + backward provenance + ArbitraryInternetResource fallback)
-immich,Part 1,c2,cbm,6,0,0,48,HTTP_CALLS edges: 48
+immich,Part 1,c2,cbm,6,0,0,49,HTTP_CALLS edges: 49
 immich,Part 1,c6,ce,20,20,100,121,CALLS for target methods: 121
-immich,Part 1,c6,cbm,20,12,60,97,CALLS for target methods: 97
+immich,Part 1,c6,cbm,20,17,85,106,CALLS for target methods: 106
 immich,Part 1,c7,ce,20,20,100,1014,INHERITS_FROM+IMPLEMENTS: 1014 (incl. external ImportedType bases & mixins)
 immich,Part 1,c7,cbm,20,3,15,564,INHERITS+IMPLEMENTS: 564
 immich,Part 2,c3-producers,ce,20,19,95,95,PUBLISHED_BY/PUBLISHES_TO edges: 95

@@ -22,7 +22,7 @@ immich,Part 1,c2,graphify,6,0,0,0,No outbound HTTP / ExternalService relation mo
 immich,Part 1,c6,ce,20,20,100,121,CALLS for target methods: 121
 immich,Part 1,c6,graphify,20,20,100,49,calls/indirect_call/dispatches_to for target methods: 49
 immich,Part 1,c7,ce,20,20,100,1014,INHERITS_FROM+IMPLEMENTS: 1014 (incl. external ImportedType bases & mixins)
-immich,Part 1,c7,graphify,20,3,15,1560,inherits+implements+extends+mixes_in: 1560
+immich,Part 1,c7,graphify,20,3,15,1569,inherits+implements+extends+mixes_in: 1569
 immich,Part 2,c3-producers,ce,20,19,95,95,PUBLISHED_BY/PUBLISHES_TO edges: 95
 immich,Part 2,c3-consumers,ce,17,17,100,68,SUBSCRIBED_BY/SUBSCRIBES_TO handler methods: 68
 immich,Part 2,c4,ce,18,18,100,151,Table nodes: 151

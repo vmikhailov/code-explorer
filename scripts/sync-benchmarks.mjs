@@ -807,13 +807,16 @@ function buildBindings(data, rawMilestones01) {
       `          3. Target Repositories: twentyhq/twenty (commit ${c3.repos.twenty.commit}, ${fmtInt(c3.repos.twenty.files)} files, ${c3.repos.twenty.loc} LOC) &amp; immich-app/immich (commit ${c3.repos.immich.commit}, ${fmtInt(c3.repos.immich.files)} files, ${c3.repos.immich.loc} LOC)`,
     ].join('\n');
 
+    const grPyVer = data.meta.tools.graphify_python_version || data.meta.tools.python_version;
+    const grTimeoutMin = Math.round(c4.indexing.twenty.graphify_timeout_s / 60);
+
     b['cs04.card_speedup'] = `${fmtRoundMult(grImmichSpeedup)} / &gt;${Math.floor(grTwentyMinSpeedup)}×`;
     b['cs04.card_group_a'] = `${cePctA}% vs ${grPctA}%`;
     b['cs04.card_group_b'] = cePctBRound;
     b['cs04.participants_html'] = [
       `Tested participants:<br>`,
       `          1. CodeExplorer (ce): ${c4.ce_version} (Native Rust, SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
-      `          2. Graphify (graphifyy): ${c4.graphify_version} (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools)<br>`,
+      `          2. Graphify (graphifyy): ${c4.graphify_version} (Python ${grPyVer}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools + 6 resources)<br>`,
       `          3. Target Repositories: twentyhq/twenty (commit ${c4.repos.twenty.commit}, ${fmtInt(c4.repos.twenty.files)} files, ${c4.repos.twenty.loc} LOC) &amp; immich-app/immich (commit ${c4.repos.immich.commit}, ${fmtInt(c4.repos.immich.files)} files, ${c4.repos.immich.loc} LOC)`,
     ].join('\n');
 
@@ -824,14 +827,14 @@ function buildBindings(data, rawMilestones01) {
 
     b['catalog.cs04_outcome'] =
       `<strong>${fmtRoundMult(grImmichSpeedup)} faster scan</strong> on immich (${c4.indexing.immich.ce_s.toFixed(1)}s vs ${c4.indexing.immich.graphify_s.toFixed(1)}s)<br>` +
-      `<strong>&gt;${Math.floor(grTwentyMinSpeedup)}× faster</strong> on twenty (${c4.indexing.twenty.ce_s.toFixed(1)}s vs DNF &gt;45m)<br>` +
+      `<strong>&gt;${Math.floor(grTwentyMinSpeedup)}× faster</strong> on twenty (${c4.indexing.twenty.ce_s.toFixed(1)}s vs DNF &gt;${grTimeoutMin}m cap)<br>` +
       `<strong>Basic Code: ${cePctA}%</strong> vs ${grPctA}% · <strong>DB &amp; Queues: ${cePctBRound}</strong>`;
 
     b['catalog.participants_html'] = [
       `Tested participants &amp; versions across the benchmark suite:<br>`,
       `          1. CodeExplorer (ce): ${data.meta.tools.ce_suite_versions} (Native Rust ${data.cs03.ce_version} in Cases 03 &amp; 04, ${data.cs06.ce_version} in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
-      `          2. codebase-memory-mcp (CBM): ${data.meta.tools.cbm_version} (win32-x64 Go + SQLite binary, ${data.meta.tools.cbm_mcp_tools} MCP tools)<br>`,
-      `          3. Graphify (graphifyy): ${data.meta.tools.graphify_version} (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools)<br>`,
+      `          2. codebase-memory-mcp (CBM): ${data.cs03.cbm_version} in Case 03; ${data.cs01.cbm_version} in earlier agent runs (win32-x64 Go + SQLite binary, ${data.meta.tools.cbm_mcp_tools} MCP tools)<br>`,
+      `          3. Graphify (graphifyy): ${data.meta.tools.graphify_version} (Python ${grPyVer}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools + 6 resources)<br>`,
       `          4. Lexical CLI Baseline: ripgrep (rg ${data.meta.tools.ripgrep_version}) + Python ${data.meta.tools.python_version} (Case 02) + view_file<br>`,
       `          5. LLM Models: ${data.meta.llm_model} (Cases 01, 02, 05, 07 &amp; 08) &amp; ${data.cs09.model} (Case 09, symmetric system prompts across paired runs)<br>`,
       `          6. Pinned Target Commits: twentyhq/twenty @ ${data.cs01.repo.commit} (Case 01), twentyhq/twenty @ ${c3.repos.twenty.commit} (Cases 03, 04, 07, 08 &amp; 09), immich-app/immich @ ${c3.repos.immich.commit} (Cases 03 &amp; 04), ${data.cs05.repo.name} @ ${data.cs05.repo.commit} (Case 05), ${data.cs06.repo.name} @ ${data.cs06.repo.commit} (Case 06)`,
@@ -1395,10 +1398,13 @@ function buildBindings(data, rawMilestones01) {
       cs05Row,
     ].join('\n');
 
+    const grPyVerMd = data.meta.tools.graphify_python_version || data.meta.tools.python_version;
+    const grTimeoutMinMd = Math.round(data.cs04.indexing.twenty.graphify_timeout_s / 60);
+
     b['md.catalog_participants'] = [
       `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (Native Rust \`${data.cs03.ce_version}\` in Cases 03 & 04, \`${data.cs06.ce_version}\` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
-      `2. **codebase-memory-mcp (\`CBM\`)**: \`${data.meta.tools.cbm_version}\` (\`win32-x64\` Go + SQLite binary, \`${data.meta.tools.cbm_mcp_tools}\` MCP tools)`,
-      `3. **Graphify (\`graphifyy\`)**: \`${data.meta.tools.graphify_version}\` (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX \`--code-only\`, \`${data.meta.tools.graphify_mcp_tools}\` MCP tools)`,
+      `2. **codebase-memory-mcp (\`CBM\`)**: \`${data.cs03.cbm_version}\` in Case 03; \`${data.cs01.cbm_version}\` in earlier agent runs (\`win32-x64\` Go + SQLite binary, \`${data.meta.tools.cbm_mcp_tools}\` MCP tools)`,
+      `3. **Graphify (\`graphifyy\`)**: \`${data.meta.tools.graphify_version}\` (Python ${grPyVerMd}, Tree-sitter + NetworkX \`--code-only\`, \`${data.meta.tools.graphify_mcp_tools}\` MCP tools + 6 resources)`,
       `4. **Lexical CLI Baseline**: \`ripgrep\` (\`rg ${data.meta.tools.ripgrep_version}\`) + Python \`${data.meta.tools.python_version}\` (Case 02) + \`view_file\``,
       `5. **LLM Models**: \`${data.meta.llm_model}\` (Cases 01, 02, 05, 07 & 08) & \`${data.cs09.model}\` (Case 09, symmetric system prompts across paired runs)`,
       `6. **Pinned Target Commits**: \`twentyhq/twenty @ ${data.cs01.repo.commit}\` (Case 01), \`twentyhq/twenty @ ${data.cs03.repos.twenty.commit}\` (Cases 03, 04, 07, 08 & 09), \`immich-app/immich @ ${data.cs03.repos.immich.commit}\` (Cases 03 & 04), \`${data.cs05.repo.name} @ ${data.cs05.repo.commit}\` (Case 05), \`${data.cs06.repo.name} @ ${data.cs06.repo.commit}\` (Case 06)`,
@@ -1423,7 +1429,7 @@ function buildBindings(data, rawMilestones01) {
       `| Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (\`${c3.recall.group_a_gt}\` Items) | Group B: Queues, DB & SQL (\`${c3.recall.group_b_gt}\` Items) |`,
       `| :--- | :--- | :--- | :--- | :--- | :--- |`,
       `| **[Case Study 03: \`CodeExplorer\` vs \`codebase-memory-mcp\`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`CBM\` | **\`immich\`**: \`ce\` \`${c3.indexing.immich.ce_s.toFixed(2)}s\` (\`${c3.indexing.immich.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.immich.cbm_s.toFixed(2)}s\` (\`${c3.indexing.immich.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmImmRatio}×\` faster**<br>**\`twenty\`**: \`ce\` \`${c3.indexing.twenty.ce_s.toFixed(2)}s\` (\`${c3.indexing.twenty.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.twenty.cbm_s.toFixed(2)}s\` (\`${c3.indexing.twenty.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmTwRatio}×\` faster** | **\`${cePctA}%\` vs \`${cbmPctA}%\`**<br>\`ce\` \`${c3.recall.group_a_ce_matched}/${c3.recall.group_a_gt}\` vs \`CBM\` \`${c3.recall.group_a_cbm_matched}/${c3.recall.group_a_gt}\`<br>(\`${c3.recall.group_a_wins}\` wins, \`${c3.recall.group_a_ties}\` ${c3TiesLbl}, \`${c3.recall.group_a_losses}\` ${c3LossLbl}) | **\`${cePctBExact}%\` (\`${c3.recall.group_b_ce_matched}/${c3.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`CBM\` (\`0/${c3.recall.group_b_gt}\`) |`,
-      `| **[Case Study 04: \`CodeExplorer\` vs \`Graphify\`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`Graphify\` | **\`immich\`**: \`ce\` \`${c4.indexing.immich.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.immich.graphify_s.toFixed(2)}s\` (**\`${grImmRatio}×\` faster**)<br>**\`twenty\`**: \`ce\` \`${c4.indexing.twenty.ce_s.toFixed(2)}s\` vs \`Graphify\` **DNF (\`>45m\` timeout)** | **\`${cePctA}%\` vs \`${grPctA}%\`**<br>\`ce\` \`${c4.recall.group_a_ce_matched}/${c4.recall.group_a_gt}\` vs \`Graphify\` \`${c4.recall.group_a_graphify_matched}/${c4.recall.group_a_gt}\`<br>(On \`immich\`: \`${immCePct}%\` vs \`${immGrPct}%\`, tie \`20/20\` on \`C6\`) | **\`${cePctBExact}%\` (\`${c4.recall.group_b_ce_matched}/${c4.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`Graphify\` (\`0/${c4.recall.group_b_gt}\`) |`,
+      `| **[Case Study 04: \`CodeExplorer\` vs \`Graphify\`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`Graphify\` | **\`immich\`**: \`ce\` \`${c4.indexing.immich.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.immich.graphify_s.toFixed(2)}s\` (**\`${grImmRatio}×\` faster**)<br>**\`twenty\`**: \`ce\` \`${c4.indexing.twenty.ce_s.toFixed(2)}s\` vs \`Graphify\` **DNF (\`>${grTimeoutMinMd}m\` cap)** | **\`${cePctA}%\` vs \`${grPctA}%\`**<br>\`ce\` \`${c4.recall.group_a_ce_matched}/${c4.recall.group_a_gt}\` vs \`Graphify\` \`${c4.recall.group_a_graphify_matched}/${c4.recall.group_a_gt}\`<br>(On \`immich\`: \`${immCePct}%\` vs \`${immGrPct}%\`, tie \`20/20\` on \`C6\`) | **\`${cePctBExact}%\` (\`${c4.recall.group_b_ce_matched}/${c4.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`Graphify\` (\`0/${c4.recall.group_b_gt}\`) |`,
     ].join('\n');
 
     const rg5RecExact = ((c5.recall.rg_matched / c5.recall.gt_total) * 100).toFixed(1);

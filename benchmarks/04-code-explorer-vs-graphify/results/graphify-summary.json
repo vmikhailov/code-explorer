@@ -8,8 +8,8 @@
       "gt_count": 20,
       "matched": 20,
       "recall": 100,
-      "total_extracted": 895,
-      "notes": "EXPOSED_BY endpoints: 895"
+      "total_extracted": 1474,
+      "notes": "EXPOSED_BY endpoints: 1474"
     },
     {
       "repo": "twenty",
@@ -28,10 +28,10 @@
       "category": "c2",
       "tool": "ce",
       "gt_count": 12,
-      "matched": 6,
-      "recall": 50,
-      "total_extracted": 164,
-      "notes": "HTTP call sites + ExternalService: 164"
+      "matched": 12,
+      "recall": 100,
+      "total_extracted": 289,
+      "notes": "HTTP call sites + ExternalService: 289 (concrete hosts + backward provenance + ArbitraryInternetResource fallback)"
     },
     {
       "repo": "twenty",
@@ -52,8 +52,8 @@
       "gt_count": 12,
       "matched": 12,
       "recall": 100,
-      "total_extracted": 18,
-      "notes": "CALLS for target methods: 18"
+      "total_extracted": 19,
+      "notes": "CALLS for target methods: 19"
     },
     {
       "repo": "twenty",
@@ -72,10 +72,10 @@
       "category": "c7",
       "tool": "ce",
       "gt_count": 20,
-      "matched": 16,
-      "recall": 80,
-      "total_extracted": 1553,
-      "notes": "INHERITS_FROM+IMPLEMENTS: 1553"
+      "matched": 20,
+      "recall": 100,
+      "total_extracted": 2139,
+      "notes": "INHERITS_FROM+IMPLEMENTS: 2139 (incl. external ImportedType bases)"
     },
     {
       "repo": "twenty",
@@ -96,8 +96,8 @@
       "gt_count": 19,
       "matched": 19,
       "recall": 100,
-      "total_extracted": 165,
-      "notes": "PUBLISHED_BY edges: 165"
+      "total_extracted": 356,
+      "notes": "PUBLISHED_BY/PUBLISHES_TO edges: 356"
     },
     {
       "repo": "twenty",
@@ -107,8 +107,8 @@
       "gt_count": 19,
       "matched": 19,
       "recall": 100,
-      "total_extracted": 192,
-      "notes": "SUBSCRIBED_BY handler methods: 192"
+      "total_extracted": 436,
+      "notes": "SUBSCRIBED_BY/SUBSCRIBES_TO handler methods: 436"
     },
     {
       "repo": "twenty",
@@ -118,8 +118,8 @@
       "gt_count": 17,
       "matched": 17,
       "recall": 100,
-      "total_extracted": 164,
-      "notes": "Table nodes: 164"
+      "total_extracted": 235,
+      "notes": "Table nodes: 235"
     },
     {
       "repo": "twenty",
@@ -129,8 +129,8 @@
       "gt_count": 18,
       "matched": 18,
       "recall": 100,
-      "total_extracted": 17382,
-      "notes": "READS_FROM/WRITES_TO edges: 17382"
+      "total_extracted": 6704,
+      "notes": "READS_FROM/WRITES_TO edges: 6704"
     },
     {
       "repo": "twenty",
@@ -140,8 +140,8 @@
       "gt_count": 20,
       "matched": 20,
       "recall": 100,
-      "total_extracted": 357,
-      "notes": "Resolved enum topics (producer+consumer links): 357"
+      "total_extracted": 792,
+      "notes": "Resolved enum topics (producer+consumer links): 792"
     },
     {
       "repo": "twenty",
@@ -151,8 +151,8 @@
       "gt_count": 8,
       "matched": 8,
       "recall": 100,
-      "total_extracted": 46,
-      "notes": "Project nodes: 46"
+      "total_extracted": 24,
+      "notes": "Project nodes: 24"
     },
     {
       "repo": "twenty",
@@ -162,8 +162,8 @@
       "gt_count": 17,
       "matched": 13,
       "recall": 76,
-      "total_extracted": 1481,
-      "notes": "Entity+Member links via IMPLEMENTED_BY: 1481"
+      "total_extracted": 1695,
+      "notes": "Entity+Member links via IMPLEMENTED_BY: 1695"
     },
     {
       "repo": "twenty",
@@ -173,7 +173,7 @@
       "gt_count": 6,
       "matched": 6,
       "recall": 100,
-      "total_extracted": 76,
+      "total_extracted": 62,
       "notes": "6/6 expressible & executed in single Cypher query"
     },
     {
@@ -184,8 +184,8 @@
       "gt_count": 20,
       "matched": 20,
       "recall": 100,
-      "total_extracted": 321,
-      "notes": "EXPOSED_BY endpoints: 321"
+      "total_extracted": 653,
+      "notes": "EXPOSED_BY|TRIGGERS endpoints: 653"
     },
     {
       "repo": "immich",
@@ -204,10 +204,10 @@
       "category": "c2",
       "tool": "ce",
       "gt_count": 6,
-      "matched": 5,
-      "recall": 83,
-      "total_extracted": 34,
-      "notes": "HTTP call sites + ExternalService: 34"
+      "matched": 6,
+      "recall": 100,
+      "total_extracted": 78,
+      "notes": "HTTP call sites + ExternalService: 78 (server-uniqueness routes + backward provenance + ArbitraryInternetResource fallback)"
     },
     {
       "repo": "immich",
@@ -228,8 +228,8 @@
       "gt_count": 20,
       "matched": 20,
       "recall": 100,
-      "total_extracted": 119,
-      "notes": "CALLS for target methods: 119"
+      "total_extracted": 121,
+      "notes": "CALLS for target methods: 121"
     },
     {
       "repo": "immich",
@@ -248,10 +248,10 @@
       "category": "c7",
       "tool": "ce",
       "gt_count": 20,
-      "matched": 3,
-      "recall": 15,
-      "total_extracted": 140,
-      "notes": "INHERITS_FROM+IMPLEMENTS: 140"
+      "matched": 20,
+      "recall": 100,
+      "total_extracted": 1014,
+      "notes": "INHERITS_FROM+IMPLEMENTS: 1014 (incl. external ImportedType bases & mixins)"
     },
     {
       "repo": "immich",
@@ -261,8 +261,8 @@
       "gt_count": 20,
       "matched": 3,
       "recall": 15,
-      "total_extracted": 1560,
-      "notes": "inherits+implements+extends+mixes_in: 1560"
+      "total_extracted": 1569,
+      "notes": "inherits+implements+extends+mixes_in: 1569"
     },
     {
       "repo": "immich",
@@ -272,8 +272,8 @@
       "gt_count": 20,
       "matched": 19,
       "recall": 95,
-      "total_extracted": 101,
-      "notes": "PUBLISHED_BY edges: 101"
+      "total_extracted": 95,
+      "notes": "PUBLISHED_BY/PUBLISHES_TO edges: 95"
     },
     {
       "repo": "immich",
@@ -283,8 +283,8 @@
       "gt_count": 17,
       "matched": 17,
       "recall": 100,
-      "total_extracted": 135,
-      "notes": "SUBSCRIBED_BY handler methods: 135"
+      "total_extracted": 68,
+      "notes": "SUBSCRIBED_BY/SUBSCRIBES_TO handler methods: 68"
     },
     {
       "repo": "immich",
@@ -294,8 +294,8 @@
       "gt_count": 18,
       "matched": 18,
       "recall": 100,
-      "total_extracted": 100,
-      "notes": "Table nodes: 100"
+      "total_extracted": 151,
+      "notes": "Table nodes: 151"
     },
     {
       "repo": "immich",
@@ -305,8 +305,8 @@
       "gt_count": 10,
       "matched": 10,
       "recall": 100,
-      "total_extracted": 1206,
-      "notes": "READS_FROM/WRITES_TO edges: 1206"
+      "total_extracted": 2186,
+      "notes": "READS_FROM/WRITES_TO edges: 2186"
     },
     {
       "repo": "immich",
@@ -316,8 +316,8 @@
       "gt_count": 19,
       "matched": 19,
       "recall": 100,
-      "total_extracted": 236,
-      "notes": "Resolved enum topics (producer+consumer links): 236"
+      "total_extracted": 163,
+      "notes": "Resolved enum topics (producer+consumer links): 163"
     },
     {
       "repo": "immich",
@@ -327,8 +327,8 @@
       "gt_count": 7,
       "matched": 7,
       "recall": 100,
-      "total_extracted": 21,
-      "notes": "Project nodes: 21"
+      "total_extracted": 29,
+      "notes": "Project nodes: 29"
     },
     {
       "repo": "immich",
@@ -338,8 +338,8 @@
       "gt_count": 20,
       "matched": 19,
       "recall": 95,
-      "total_extracted": 608,
-      "notes": "Entity+Member links via IMPLEMENTED_BY: 608"
+      "total_extracted": 777,
+      "notes": "Entity+Member links via IMPLEMENTED_BY: 777"
     },
     {
       "repo": "immich",
@@ -349,7 +349,7 @@
       "gt_count": 6,
       "matched": 6,
       "recall": 100,
-      "total_extracted": 82,
+      "total_extracted": 68,
       "notes": "6/6 expressible & executed in single Cypher query"
     }
   ],
@@ -372,30 +372,30 @@
       }
     },
     "immich": {
-      "nodes": 31725,
-      "links": 76493,
+      "nodes": 31924,
+      "links": 77453,
       "relations": {
-        "imports": 17551,
-        "imports_from": 12609,
-        "contains": 12349,
-        "references": 10555,
-        "defines": 7625,
-        "calls": 7324,
-        "method": 3815,
+        "imports": 17881,
+        "imports_from": 12611,
+        "contains": 12408,
+        "references": 10664,
+        "defines": 7628,
+        "calls": 7535,
+        "method": 4076,
         "case_of": 1721,
-        "inherits": 1099,
-        "indirect_call": 415,
+        "inherits": 1108,
+        "indirect_call": 403,
         "declares": 337,
         "configures": 278,
         "implements": 241,
-        "uses": 200,
+        "uses": 182,
         "mixes_in": 152,
         "extends": 68,
         "rationale_for": 60,
         "exports": 36,
         "re_exports": 17,
         "dynamic_import": 17,
-        "dispatches_to": 10,
+        "dispatches_to": 16,
         "navigates": 6,
         "includes": 5,
         "depends_on": 2,
@@ -443,5 +443,6 @@
         "notes": "SQL DDL nodes from .sql files: 0"
       }
     }
-  }
+  },
+  "version": "0.9.130"
 }

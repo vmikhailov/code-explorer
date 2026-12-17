@@ -46,8 +46,8 @@ No LLM in the loop. Both tools index the same commits of `twentyhq/twenty` (`24,
 <!-- BEGIN:md.catalog_engines_table -->
 | Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (`130` Items) | Group B: Queues, DB & SQL (`241` Items) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **[Case Study 03: `CodeExplorer` vs `codebase-memory-mcp`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`CBM` | **`immich`**: `ce` `4.83s` (`67.2 MB`) vs `CBM` `20.60s` (`282.0 MB`) — **`4.27×` faster**<br>**`twenty`**: `ce` `35.69s` (`449.7 MB`) vs `CBM` `96.90s` (`842.5 MB`) — **`2.72×` faster** | **`100%` vs `38%`**<br>`ce` `130/130` vs `CBM` `49/130`<br>(`8` wins, `0` ties, `0` losses) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `CBM` (`0/241`) |
-| **[Case Study 04: `CodeExplorer` vs `Graphify`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`Graphify` | **`immich`**: `ce` `4.83s` vs `Graphify` `107.60s` (**`22.3×` faster**)<br>**`twenty`**: `ce` `35.69s` vs `Graphify` **DNF (`>45m` timeout)** | **`100%` vs `18%`**<br>`ce` `130/130` vs `Graphify` `23/130`<br>(On `immich`: `100%` vs `35%`, tie `20/20` on `C6`) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `Graphify` (`0/241`) |
+| **[Case Study 03: `CodeExplorer` vs `codebase-memory-mcp`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`CBM` | **`immich`**: `ce` `4.83s` (`67.2 MB`) vs `CBM` `17.57s` (`224.9 MB`) — **`3.64×` faster**<br>**`twenty`**: `ce` `35.69s` (`449.7 MB`) vs `CBM` `105.24s` (`738.9 MB`) — **`2.95×` faster** | **`100%` vs `50%`**<br>`ce` `130/130` vs `CBM` `65/130`<br>(`8` wins, `0` ties, `0` losses) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `CBM` (`0/241`) |
+| **[Case Study 04: `CodeExplorer` vs `Graphify`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | `twentyhq/twenty` (`24,527` files, `2.49M` LOC)<br>&<br>`immich-app/immich` (`3,205` files, `461k` LOC) | `CodeExplorer`<br>vs<br>`Graphify` | **`immich`**: `ce` `4.83s` vs `Graphify` `85.30s` (**`17.7×` faster**)<br>**`twenty`**: `ce` `35.69s` vs `Graphify` **DNF (`>10m` cap)** | **`100%` vs `18%`**<br>`ce` `130/130` vs `Graphify` `23/130`<br>(On `immich`: `100%` vs `35%`, tie `20/20` on `C6`) | **`97.5%` (`235/241`)**<br>vs<br>Not modeled in `Graphify` (`0/241`) |
 <!-- END:md.catalog_engines_table -->
 
 ---
@@ -56,8 +56,8 @@ No LLM in the loop. Both tools index the same commits of `twentyhq/twenty` (`24,
 
 <!-- BEGIN:md.catalog_participants -->
 1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.3.1` (Native Rust `v2.3.1` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
-2. **codebase-memory-mcp (`CBM`)**: `v0.12.1` (`win32-x64` Go + SQLite binary, `17` MCP tools)
-3. **Graphify (`graphifyy`)**: `v0.9.104` (Python 3.10, Tree-sitter + NetworkX `--code-only`, `10` MCP tools)
+2. **codebase-memory-mcp (`CBM`)**: `v0.13.0` in Case 03; `v0.12.1` in earlier agent runs (`win32-x64` Go + SQLite binary, `17` MCP tools)
+3. **Graphify (`graphifyy`)**: `v0.9.130` (Python 3.12, Tree-sitter + NetworkX `--code-only`, `13` MCP tools + 6 resources)
 4. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` (Case 02) + `view_file`
 5. **LLM Models**: `Gemini 3.8 Flash` (Cases 01, 02, 05, 07 & 08) & `Gemini 4 Argon (Medium)` (Case 09, symmetric system prompts across paired runs)
 6. **Pinned Target Commits**: `twentyhq/twenty @ b9ef7107` (Case 01), `twentyhq/twenty @ 12e8fae4` (Cases 03, 04, 07, 08 & 09), `immich-app/immich @ 2153d22f` (Cases 03 & 04), `OrchardCMS/OrchardCore @ 05ad2d9a` (Case 05), `argoproj/argo-cd @ 58eefc9` (Case 06)
