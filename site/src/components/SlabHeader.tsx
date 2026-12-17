@@ -5,7 +5,6 @@ export interface SlabHeaderProps {
 }
 
 const HOME_ROUTE = '/';
-const ARCH_ROUTE = '/architectures';
 const ONT_ROUTE = '/ontology';
 const BENCH_ROUTE = '/benchmarks';
 const BENCH_PREFIX = '/benchmarks/';
@@ -94,7 +93,6 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
   }, [currentRoute]);
 
   const isHome = currentRoute === HOME_ROUTE;
-  const isArch = currentRoute === ARCH_ROUTE;
   const isOnt = currentRoute === ONT_ROUTE;
   const isBench = currentRoute === BENCH_ROUTE || currentRoute.startsWith(BENCH_PREFIX);
   const isBlog = currentRoute === BLOG_ROUTE || currentRoute.startsWith(BLOG_PREFIX);
@@ -128,11 +126,6 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
               </li>
               <li className="nav-anchor-item">
                 <a href={gatesHref}>Gates</a>
-              </li>
-              <li>
-                <a href="/architectures" aria-current={isArch ? 'page' : undefined}>
-                  Architectures
-                </a>
               </li>
               <li>
                 <a href="/ontology" aria-current={isOnt ? 'page' : undefined}>
@@ -230,15 +223,6 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
               <li>
                 <a href={gatesHref} onClick={() => setMenuOpen(false)}>
                   Gates
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/architectures"
-                  aria-current={isArch ? 'page' : undefined}
-                  onClick={() => setMenuOpen(false)}
-                >
-                  Architectures
                 </a>
               </li>
               <li>

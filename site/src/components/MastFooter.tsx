@@ -61,9 +61,6 @@ export const MastFooter: React.FC<MastFooterProps> = ({
           <a href="/ontology">Graph ontology</a>
         </li>
         <li>
-          <a href="/architectures">Architecture gate packs</a>
-        </li>
-        <li>
           <a
             href="https://github.com/vmikhailov/homebrew-tap"
             target="_blank"
