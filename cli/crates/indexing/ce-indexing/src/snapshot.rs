@@ -161,6 +161,19 @@ pub struct CachedFileSemantics {
     pub first_top_level_line: Option<u32>,
 }
 
+/// Parameter-level annotation captured during Layer 3 extraction (for L5 DI token analysis).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalParamDecorator {
+    pub function: LocalNodeIdx,
+    pub param_pos: u16,
+    pub param_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_type: Option<String>,
+    pub decorator_name: String,
+    pub arg0: String,
+    pub line: u32,
+}
+
 /// Pure Layer 3 extraction result for one file (`LocalNodeIdx(0)` is reserved for the `File` node).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Layer3FilePayload {
@@ -182,6 +195,8 @@ pub struct Layer3FilePayload {
     pub config_kv: Vec<ConfigEntry>,
     pub type_hints: Vec<(LocalNodeIdx, TypeScratchHints)>,
     pub fn_hints: Vec<(LocalNodeIdx, FunctionScratchHints)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_decorators: Vec<LocalParamDecorator>,
     pub semantics: CachedFileSemantics,
 }
 

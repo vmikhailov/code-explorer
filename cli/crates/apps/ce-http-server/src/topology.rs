@@ -4226,7 +4226,7 @@ pub fn format_domain_display_name(canonical: &str) -> String {
 }
 
 fn is_aspire_orchestrator(node: &TopoNode) -> bool {
-    if matches!(
+    matches!(
         node.props
             .get("framework")
             .map(|s| s.to_ascii_lowercase())
@@ -4238,15 +4238,7 @@ fn is_aspire_orchestrator(node: &TopoNode) -> bool {
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
         Some("buildorchestrator")
-    ) {
-        return true;
-    }
-    let clean = node
-        .name
-        .trim()
-        .trim_end_matches(".csproj")
-        .to_ascii_lowercase();
-    clean == "apphost" || clean.ends_with(".apphost")
+    )
 }
 
 fn is_test_or_docs_project_or_domain(

@@ -190,6 +190,7 @@ impl GraphPass for DatabasesPass {
                         EdgeData::UsesDb(UsesDbEdgeProps {
                             via: Some("orm".to_owned()),
                             provider,
+                            ..Default::default()
                         }),
                     )
                     .is_some()
@@ -298,6 +299,7 @@ impl GraphPass for DatabasesPass {
                         EdgeData::UsesDb(UsesDbEdgeProps {
                             via: Some("package".to_owned()),
                             provider: Some(eng.as_str().to_owned()),
+                            ..Default::default()
                         }),
                     )
                     .is_some()
@@ -393,6 +395,7 @@ impl GraphPass for DatabasesPass {
                             EdgeData::UsesDb(UsesDbEdgeProps {
                                 via: Some("sql".to_owned()),
                                 provider,
+                                ..Default::default()
                             }),
                         )
                         .is_some()
@@ -422,6 +425,7 @@ impl GraphPass for DatabasesPass {
                     EdgeData::UsesDb(UsesDbEdgeProps {
                         via: Some("sql".to_owned()),
                         provider,
+                        ..Default::default()
                     }),
                 )
                 .is_some()
@@ -499,6 +503,7 @@ impl GraphPass for DatabasesPass {
                         EdgeData::UsesDb(UsesDbEdgeProps {
                             via: via.clone(),
                             provider: provider.clone(),
+                            ..Default::default()
                         }),
                     )
                     .is_some()
@@ -534,6 +539,9 @@ impl GraphPass for DatabasesPass {
 
         // 5. Canonical cloud hosting (`Database -[:HOSTED_IN]-> Cloud`, `ExternalService -[:HOSTED_IN]-> Cloud`).
         link_cloud_providers(ctx, sem_struct, &mut stats);
+        // 6. Populate rolled-up provenance (`evidence_ids`, `evidence_count`, `evidence_truncated`)
+        //    on `Project -[:USES_DB]-> Database` and `Project -[:OWNS]-> Table`.
+        record_project_db_rolled_up_evidence(ctx.graph);
         let d8 = t8.elapsed().as_millis();
 
         if prof {
@@ -1552,6 +1560,7 @@ fn materialize_dbcontext_databases(ctx: &mut PassContext<'_>, stats: &mut PassSt
                 EdgeData::UsesDb(UsesDbEdgeProps {
                     via: Some("efcore".to_owned()),
                     provider,
+                    ..Default::default()
                 }),
             )
             .is_some()
@@ -2201,6 +2210,100 @@ fn link_entity_fk_references(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
             .is_some()
         {
             stats.edges_added += 1;
+        }
+    }
+}
+
+/// Populates creation-time `RolledUpEvidenceProps` (`evidence_ids`, `evidence_count`,
+/// `evidence_truncated`) on existing `Project -[:USES_DB]-> Database` and
+/// `Project -[:OWNS]-> Table` edges from contributing symbol-level edges.
+fn record_project_db_rolled_up_evidence(graph: &mut crate::graph::WorkGraph) {
+    use ce_ontology::{RolledUpEvidenceProps, DEFAULT_EVIDENCE_CAP};
+
+    let mut table_to_dbs: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    let dbs = graph.collect_kind(NodeKind::Database);
+    for &db_idx in &dbs {
+        for e1 in graph.out_edges(db_idx) {
+            if e1.kind != RelationshipKind::Contains {
+                continue;
+            }
+            let k1 = graph.node(e1.to).kind();
+            if k1 == NodeKind::Table {
+                table_to_dbs.entry(e1.to).or_default().push(db_idx);
+            } else if k1 == NodeKind::DbSchema {
+                for e2 in graph.out_edges(e1.to) {
+                    if e2.kind == RelationshipKind::Contains
+                        && graph.node(e2.to).kind() == NodeKind::Table
+                    {
+                        table_to_dbs.entry(e2.to).or_default().push(db_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pending: Vec<(NodeIdx, RelationshipKind, NodeIdx, String)> = Vec::new();
+
+    for &db_idx in &dbs {
+        let db_id = graph.node(db_idx).id.clone();
+        for e in graph.in_edges(db_idx) {
+            let fk = graph.node(e.from).kind();
+            if matches!(
+                fk,
+                NodeKind::Function | NodeKind::Type | NodeKind::Query | NodeKind::File
+            ) && matches!(
+                e.kind,
+                RelationshipKind::UsesDb
+                    | RelationshipKind::Configures
+                    | RelationshipKind::QueriesDb
+                    | RelationshipKind::ReadsFrom
+                    | RelationshipKind::WritesTo
+            ) && let Some(proj) = graph.owner_project(e.from)
+            {
+                let identity =
+                    RolledUpEvidenceProps::format_edge_identity(&graph.node(e.from).id, e.kind, &db_id);
+                pending.push((proj, RelationshipKind::UsesDb, db_idx, identity));
+            }
+        }
+    }
+
+    for tbl_idx in graph.collect_kind(NodeKind::Table) {
+        let tbl_id = graph.node(tbl_idx).id.clone();
+        let owner_dbs = table_to_dbs.get(&tbl_idx);
+        for e in graph.in_edges(tbl_idx) {
+            let fk = graph.node(e.from).kind();
+            if matches!(
+                fk,
+                NodeKind::Function | NodeKind::Type | NodeKind::Query | NodeKind::File
+            ) && matches!(
+                e.kind,
+                RelationshipKind::ReadsFrom
+                    | RelationshipKind::WritesTo
+                    | RelationshipKind::PersistedIn
+                    | RelationshipKind::Configures
+            ) && let Some(proj) = graph.owner_project(e.from)
+            {
+                let identity = RolledUpEvidenceProps::format_edge_identity(
+                    &graph.node(e.from).id,
+                    e.kind,
+                    &tbl_id,
+                );
+                pending.push((proj, RelationshipKind::Owns, tbl_idx, identity.clone()));
+                if let Some(db_list) = owner_dbs {
+                    for &db_idx in db_list {
+                        pending.push((proj, RelationshipKind::UsesDb, db_idx, identity.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    for (from, kind, to, identity) in pending {
+        if let Some(eidx) = graph.get_edge(from, kind, to) {
+            graph
+                .edge_mut(eidx)
+                .data
+                .record_rolled_up_identity(identity, DEFAULT_EVIDENCE_CAP);
         }
     }
 }

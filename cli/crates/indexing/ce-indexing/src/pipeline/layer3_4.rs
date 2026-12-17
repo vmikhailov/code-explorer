@@ -15,7 +15,8 @@ use rayon::prelude::*;
 use crate::discovery::{read_file_and_hash, DiscoveredFile, DiscoveryResult};
 use crate::extract::{extract_layer3_from_uast, Layer3ExtractInput};
 use crate::graph::scratch::{
-    AnalysisScratch, CallSliceSignal, FnParamSignal, RouteMount, ScratchUnresolvedRef, VarBinding,
+    AnalysisScratch, CallSliceSignal, DecoratorSiteSignal, FnParamSignal, ParamDecoratorSignal,
+    RouteMount, ScratchUnresolvedRef, VarBinding,
 };
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
@@ -25,7 +26,7 @@ use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::semantics::{enrich_file_layer4, SemanticFileContext, SemanticsRegistry};
 use crate::snapshot::{FileSnapshot, LocalNodeIdx, SnapshotNodeRef};
 
-enum FileWorkOutcome {
+pub(crate) enum FileWorkOutcome {
     Ready {
         rel_path: String,
         owner_idx: Option<usize>,
@@ -456,7 +457,7 @@ pub fn run_layers_3_and_4(
     registry_entries
 }
 
-fn outcome_path(o: &FileWorkOutcome) -> &str {
+pub(crate) fn outcome_path(o: &FileWorkOutcome) -> &str {
     match o {
         FileWorkOutcome::Ready { rel_path, .. } => rel_path,
         FileWorkOutcome::UnparsedTracked { entry, .. } => &entry.relative_path,
@@ -465,7 +466,7 @@ fn outcome_path(o: &FileWorkOutcome) -> &str {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_one_file(
+pub(crate) fn process_one_file(
     options: &IndexOptions,
     discovery: &DiscoveryResult,
     df: &DiscoveredFile,
@@ -862,6 +863,43 @@ fn merge_file_snapshot(
     for (loc, hint) in l3.fn_hints {
         if let Some(nidx) = resolve_local(loc) {
             scratch.fn_hints.insert(nidx, hint);
+        }
+    }
+    for dec in l3.semantics.decorators {
+        if let Some(target) = resolve_local(dec.target) {
+            let owner = resolve_local(dec.owner);
+            let args = dec
+                .args
+                .into_iter()
+                .map(|a| {
+                    if let Some(sv) = a.string_value {
+                        format!("\"{sv}\"")
+                    } else {
+                        a.raw
+                    }
+                })
+                .collect();
+            scratch.decorator_sites.push(DecoratorSiteSignal {
+                target,
+                owner,
+                name: dec.name,
+                args,
+                is_type_level: dec.is_type_level,
+                line: dec.line,
+            });
+        }
+    }
+    for pd in l3.param_decorators {
+        if let Some(function) = resolve_local(pd.function) {
+            scratch.param_decorators.push(ParamDecoratorSignal {
+                function,
+                param_pos: pd.param_pos,
+                param_name: pd.param_name,
+                param_type: pd.param_type,
+                decorator_name: pd.decorator_name,
+                arg0: pd.arg0,
+                line: pd.line,
+            });
         }
     }
 
@@ -1349,7 +1387,7 @@ fn topological_project_waves(ownership: &OwnershipIndex, graph: &WorkGraph) -> V
 /// Merges a deterministically sorted batch of per-file outcomes into `graph` + `scratch`
 /// and drops all `FileSnapshot`s immediately upon return to minimize peak memory usage.
 #[allow(clippy::too_many_arguments)]
-fn merge_outcomes_batch(
+pub(crate) fn merge_outcomes_batch(
     outcomes: Vec<FileWorkOutcome>,
     ownership: &OwnershipIndex,
     run_l4: bool,

@@ -624,6 +624,20 @@ fn apply_ts_decorator_semantics<'a>(
         let low = i.to_ascii_lowercase();
         low.contains("graphql") || low.contains("@apollo/server")
     });
+    let has_bullmq = out.imports.iter().any(|i| {
+        let low = i.to_ascii_lowercase();
+        low.contains("bullmq") || low.contains("@nestjs/bull")
+    }) || ctx.project_packages.iter().any(|p| {
+        let low = p.to_ascii_lowercase();
+        low == "bullmq" || low == "@nestjs/bullmq" || low == "@nestjs/bull"
+    });
+    let has_event_emitter = out.imports.iter().any(|i| {
+        let low = i.to_ascii_lowercase();
+        low.contains("@nestjs/event-emitter") || low.contains("eventemitter2")
+    }) || ctx
+        .project_packages
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("@nestjs/event-emitter"));
     let is_routing_controllers = out
         .imports
         .iter()
@@ -867,6 +881,13 @@ fn apply_ts_decorator_semantics<'a>(
                 }
                 out.parsed
                     .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+                if !dec.target_id.is_empty() {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        &dec.target_id,
+                        RelationshipKind::ExposedBy,
+                    ));
+                }
             }
             "GrpcMethod" | "GrpcStreamMethod" => {
                 let svc = first_string_arg(&dec.args).unwrap_or_else(|| dec.target_name.clone());
@@ -900,6 +921,13 @@ fn apply_ts_decorator_semantics<'a>(
                 }
                 out.parsed
                     .add_edge(ExtractedEdge::new(file_id, &ep_id, RelationshipKind::Exposes));
+                if !dec.target_id.is_empty() {
+                    out.parsed.add_edge(ExtractedEdge::new(
+                        &ep_id,
+                        &dec.target_id,
+                        RelationshipKind::ExposedBy,
+                    ));
+                }
             }
             "Entity" | "ViewEntity" | "Table" if dec.is_type_level => {
                 let table = first_string_arg(&dec.args)
@@ -926,7 +954,7 @@ fn apply_ts_decorator_semantics<'a>(
                     }
                 }
             }
-            "Processor" => {
+            "Processor" if has_bullmq => {
                 let queue_spec = first_string_arg(&dec.args)
                     .map(|s| (s, false))
                     .or_else(|| extract_obj_prop_string(&dec.args, "queueName").map(|s| (s, false)))
@@ -943,6 +971,7 @@ fn apply_ts_decorator_semantics<'a>(
                         let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, &queue_target)
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
+                            .with_line_range(dec.line, dec.line)
                             .with_prop("broker", json!("bullmq"))
                             .with_prop("channel", json!(queue_target));
                         if is_symbolic {
@@ -955,11 +984,78 @@ fn apply_ts_decorator_semantics<'a>(
                     } else {
                         file_id
                     };
-                    out.parsed.add_edge(ExtractedEdge::new(
-                        sub_src,
-                        &tid,
-                        RelationshipKind::SubscribesTo,
-                    ));
+                    out.parsed.add_edge(
+                        ExtractedEdge::new(sub_src, &tid, RelationshipKind::SubscribesTo)
+                            .with_prop("line", json!(dec.line)),
+                    );
+                }
+            }
+            "OnQueueEvent" | "OnWorkerEvent" if has_bullmq => {
+                let ev_spec = first_string_arg(&dec.args)
+                    .map(|s| (s, false))
+                    .or_else(|| {
+                        dec.args.first().and_then(|a| {
+                            let r = a.raw.trim();
+                            is_valid_ts_ident_path(r).then(|| (r.to_owned(), true))
+                        })
+                    });
+                if let Some((topic_target, is_sym)) = ev_spec {
+                    let tid = ids::topic_id("bullmq", &topic_target);
+                    if seen_nodes.insert(tid.clone()) {
+                        let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, &topic_target)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(dec.line, dec.line)
+                            .with_prop("broker", json!("bullmq"))
+                            .with_prop("channel", json!(topic_target));
+                        if is_sym {
+                            tn = tn.with_prop("target_kind", json!("symbol_expr"));
+                        }
+                        out.parsed.add_node(tn);
+                    }
+                    let sub_src = if !dec.target_id.is_empty() {
+                        dec.target_id.as_str()
+                    } else {
+                        file_id
+                    };
+                    out.parsed.add_edge(
+                        ExtractedEdge::new(sub_src, &tid, RelationshipKind::SubscribesTo)
+                            .with_prop("line", json!(dec.line)),
+                    );
+                }
+            }
+            "OnEvent" if has_event_emitter => {
+                let ev_spec = first_string_arg(&dec.args)
+                    .map(|s| (s, false))
+                    .or_else(|| {
+                        dec.args.first().and_then(|a| {
+                            let r = a.raw.trim();
+                            is_valid_ts_ident_path(r).then(|| (r.to_owned(), true))
+                        })
+                    });
+                if let Some((topic_target, is_sym)) = ev_spec {
+                    let tid = ids::topic_id("event-emitter", &topic_target);
+                    if seen_nodes.insert(tid.clone()) {
+                        let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, &topic_target)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_line_range(dec.line, dec.line)
+                            .with_prop("broker", json!("event-emitter"))
+                            .with_prop("channel", json!(topic_target));
+                        if is_sym {
+                            tn = tn.with_prop("target_kind", json!("symbol_expr"));
+                        }
+                        out.parsed.add_node(tn);
+                    }
+                    let sub_src = if !dec.target_id.is_empty() {
+                        dec.target_id.as_str()
+                    } else {
+                        file_id
+                    };
+                    out.parsed.add_edge(
+                        ExtractedEdge::new(sub_src, &tid, RelationshipKind::SubscribesTo)
+                            .with_prop("line", json!(dec.line)),
+                    );
                 }
             }
             _ => {}
@@ -1773,27 +1869,44 @@ fn apply_ts_call_semantics<'a>(
                 url,
                 call.line,
             );
-        } else if call.method == "Worker"
+        } else if matches!(call.method, "Worker" | "Queue")
             && out.imports.iter().any(|i| {
                 let l = i.to_ascii_lowercase();
                 l == "bullmq" || l == "bull" || l == "@nestjs/bullmq" || l == "@nestjs/bull"
             })
-            && let Some(qname) = first_string_arg(&call.args)
         {
-            let tid = ids::topic_id("bullmq", &qname);
-            if seen_nodes.insert(tid.clone()) {
-                out.parsed.add_node(
-                    ExtractedNode::new(&tid, NodeKind::Topic, &qname)
+            let target_spec = first_string_arg(&call.args)
+                .map(|s| (s, false))
+                .or_else(|| {
+                    call.args.first().and_then(|a| {
+                        let r = a.raw.trim();
+                        is_valid_ts_ident_path(r).then(|| (r.to_owned(), true))
+                    })
+                });
+            if let Some((qname, is_sym)) = target_spec {
+                let tid = ids::topic_id("bullmq", &qname);
+                if seen_nodes.insert(tid.clone()) {
+                    let mut tn = ExtractedNode::new(&tid, NodeKind::Topic, &qname)
                         .with_path(ctx.file_path)
                         .with_file_path(ctx.file_path)
-                        .with_prop("broker", json!("bullmq")),
+                        .with_line_range(call.line, call.line)
+                        .with_prop("broker", json!("bullmq"))
+                        .with_prop("channel", json!(qname));
+                    if is_sym {
+                        tn = tn.with_prop("target_kind", json!("symbol_expr"));
+                    }
+                    out.parsed.add_node(tn);
+                }
+                let rel = if call.method == "Worker" {
+                    RelationshipKind::SubscribesTo
+                } else {
+                    RelationshipKind::PublishesTo
+                };
+                out.parsed.add_edge(
+                    ExtractedEdge::new(&call.enclosing_id, &tid, rel)
+                        .with_prop("line", json!(call.line)),
                 );
             }
-            out.parsed.add_edge(ExtractedEdge::new(
-                &call.enclosing_id,
-                &tid,
-                RelationshipKind::SubscribesTo,
-            ));
         } else if matches!(
             call.method,
             "findMany"
@@ -3512,7 +3625,7 @@ fn apply_ts_uast_extra_semantics<'a>(
         l == "ai" || l.starts_with("@ai-sdk/")
     });
 
-    // Pass A: collect injected BullMQ queues (`@InjectMessageQueue`), field/var bindings
+    // Pass A: collect injected BullMQ queues (`@InjectQueue`), field/var bindings
     // (`this.x = config.getString('KEY')`, `this.x = 'lit'`, `this.topic = pubsub.topic(...)`,
     // `q = rabbit.createQueue(...)`, `this.client = axios.create({ baseURL: ... })`).
     let mut injected_queues: FxHashMap<(String, String), (String, bool)> = FxHashMap::default();
@@ -3611,10 +3724,8 @@ fn apply_ts_uast_extra_semantics<'a>(
                                     } = &an.payload
                                 {
                                     let dn = short_name(arena.slice_trimmed(*aname, src));
-                                    if matches!(
-                                        dn,
-                                        "InjectMessageQueue" | "InjectQueue" | "InjectBullQueue"
-                                    ) && let Some(&arg0) = arena.children_of(*arguments).first()
+                                    if dn == "InjectQueue"
+                                        && let Some(&arg0) = arena.children_of(*arguments).first()
                                         && let Some(spec) =
                                             eval_config_or_str(arena, arg0, src, field_consts)
                                     {
@@ -4004,8 +4115,8 @@ fn apply_ts_uast_extra_semantics<'a>(
                 let args = arena.children_of(*arguments);
                 let (line, _) = node.span.start_pos_1based();
 
-                // 1. BullMQ `@InjectMessageQueue` field `.add` / `.addBulk` / `.addJob`
-                if matches!(meth, "add" | "addBulk" | "addJob")
+                // 1. BullMQ `@InjectQueue` field `.add` / `.addBulk` / `.upsertJobScheduler`
+                if matches!(meth, "add" | "addBulk" | "upsertJobScheduler")
                     && let Some(ty) = enc_type
                     && let Some((qname, is_sym)) =
                         injected_queues.get(&(ty.to_owned(), recv.to_owned()))
@@ -5953,7 +6064,11 @@ mod tests {
         let ctx = SemanticFileContext::new("payments.controller.ts", src);
         let mut out = UastExtractOutput {
             parsed: crate::ParsedFile::new("payments.controller.ts", "typescript"),
-            imports: vec!["@nestjs/common".to_owned(), "stripe".to_owned()],
+            imports: vec![
+                "@nestjs/common".to_owned(),
+                "@nestjs/bullmq".to_owned(),
+                "stripe".to_owned(),
+            ],
             semantics: crate::FileSemantics {
                 decorators: vec![
                     DecoratorSite {

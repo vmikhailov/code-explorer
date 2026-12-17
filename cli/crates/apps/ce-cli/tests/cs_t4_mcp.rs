@@ -472,6 +472,7 @@ fn test_tools_list_omits_domain_and_bounded_context_tools_and_satisfies_tdqs() {
         "get_task_context",
         "get_workspace_clusters",
         "manage_service_blueprint",
+        "get_evidence",
     ];
     assert_eq!(tool_names.len(), expected.len(), "tool_names={tool_names:?}");
     for exp in expected {

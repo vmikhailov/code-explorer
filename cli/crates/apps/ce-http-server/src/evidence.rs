@@ -559,9 +559,23 @@ fn build_edge_evidence(
             "targetId": primary_tgt,
             "edgeKind": edge_kind.unwrap_or("UNSPECIFIED"),
             "totalCount": 0,
+            "evidenceCount": 0,
+            "evidenceTruncated": false,
+            "confidence": "recorded",
             "items": [],
             "warnings": []
         }));
+    }
+
+    const MAX_EVIDENCE_ITEMS: usize = 150;
+    if let Ok(Some(recorded)) = ce_analysis::resolve_recorded_edge_evidence(
+        &store,
+        sources,
+        targets,
+        edge_kind,
+        MAX_EVIDENCE_ITEMS,
+    ) {
+        return serde_json::to_value(recorded).map_err(|e| e.to_string());
     }
 
     let resolved_sources: Vec<ResolvedEndpointRef> = sources
@@ -575,7 +589,6 @@ fn build_edge_evidence(
 
     let mut items: Vec<Value> = Vec::new();
     let mut seen: HashSet<(String, String, String, String, i64)> = HashSet::new();
-    const MAX_EVIDENCE_ITEMS: usize = 150;
 
     for src in &resolved_sources {
         for tgt in &resolved_targets {
@@ -624,6 +637,9 @@ fn build_edge_evidence(
         "targetId": primary_tgt,
         "edgeKind": edge_kind.unwrap_or("UNSPECIFIED"),
         "totalCount": items.len(),
+        "evidenceCount": items.len(),
+        "evidenceTruncated": false,
+        "confidence": "inferred",
         "items": items,
         "warnings": []
     }))
@@ -810,11 +826,16 @@ fn collect_direct_pair_evidence(
         let bprops = parse_props_obj(r.get(7));
         let eprops = parse_props_obj(r.get(8));
 
-        let ls = extract_i64(&aprops, "start_line")
-            .or_else(|| extract_i64(&eprops, "line"))
+        let ls = extract_i64(&eprops, "line")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&aprops, "start_line").filter(|&n| n > 0))
             .unwrap_or(1)
             .max(1);
-        let le = extract_i64(&aprops, "end_line").unwrap_or(ls).max(ls);
+        let le = extract_i64(&eprops, "line_end")
+            .filter(|&n| n > 0)
+            .or_else(|| extract_i64(&aprops, "end_line").filter(|&n| n > 0))
+            .unwrap_or(ls)
+            .max(ls);
         let is_pub_rel = matches!(
             rel_enum,
             Some(
@@ -865,7 +886,11 @@ fn collect_direct_pair_evidence(
         )) {
             continue;
         }
-        let ev_kind = classify_evidence_kind(rel_enum, bkind_enum);
+        let ev_kind = eprops
+            .get("evidence_kind")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| classify_evidence_kind(rel_enum, bkind_enum));
         items.push(json!({
             "id": aid,
             "kind": ev_kind,
@@ -874,7 +899,11 @@ fn collect_direct_pair_evidence(
             "filePath": fp,
             "lineStart": ls,
             "lineEnd": le,
-            "confidence": "recorded",
+            "confidence": if eprops.contains_key("evidence_kind") || eprops.contains_key("line") {
+                "recorded"
+            } else {
+                "inferred"
+            },
             "callerSymbol": aname,
             "targetSymbol": bname,
             "serviceName": src.clean_lower,
@@ -1081,6 +1110,12 @@ fn build_node_evidence(
     requested_kind: Option<&str>,
 ) -> Result<Value, String> {
     let store = ctx.open_store()?;
+    const MAX_NODE_EVIDENCE: usize = 150;
+    if let Ok(Some(recorded)) =
+        ce_analysis::resolve_recorded_node_evidence(&store, ids, requested_kind, MAX_NODE_EVIDENCE)
+    {
+        return serde_json::to_value(recorded).map_err(|e| e.to_string());
+    }
     let primary = ids.first().map_or("", String::as_str);
     let wk_sql = node_kinds_in_sql(PROJECT_AND_WORKLOAD_KINDS);
     let ep_kinds = node_kinds_in_sql(&[
@@ -1097,7 +1132,6 @@ fn build_node_evidence(
     let mut primary_node_name: Option<String> = None;
     let mut items: Vec<Value> = Vec::new();
     let mut seen: HashSet<(String, String, String, i64)> = HashSet::new();
-    const MAX_NODE_EVIDENCE: usize = 150;
 
     for raw_id in ids {
         if items.len() >= MAX_NODE_EVIDENCE {
@@ -1304,8 +1338,16 @@ fn build_database_evidence(
             "engine": "Database",
             "schema": "",
             "totalCount": 0,
+            "evidenceCount": 0,
+            "evidenceTruncated": false,
+            "confidence": "recorded",
             "items": []
         }));
+    }
+    if let Ok(Some(recorded)) =
+        ce_analysis::resolve_recorded_database_evidence(&store, db_id, service, 150)
+    {
+        return serde_json::to_value(recorded).map_err(|e| e.to_string());
     }
 
     let svc_pref = service

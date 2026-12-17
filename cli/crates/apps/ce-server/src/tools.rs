@@ -751,5 +751,70 @@ fn build_tool_definitions() -> Vec<ToolDefinition> {
                 open_world_hint: false,
             },
         },
+        ToolDefinition {
+            name: "get_evidence",
+            title: "Inspect Creation-Time Architectural Evidence",
+            description: "Inspect exact file:line symbol-level provenance backing an architectural edge (`mode='edge'`), semantic resource or service node (`mode='node'`), or database (`mode='database'`). Answers why a service calls an external service, endpoint, topic, or database with confidence='recorded'|'inferred'.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["edge", "node", "database"],
+                        "description": "Evidence lookup mode: 'edge' (source -> target provenance), 'node' (L4 resource or service provenance), or 'database' (database usage provenance)."
+                    },
+                    "sourceId": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Source service/project/type ID or name (required when mode='edge')."
+                    },
+                    "targetId": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Target service/external-service/topic/database/table ID or name (required when mode='edge')."
+                    },
+                    "edgeKind": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional relationship kind filter (e.g. 'SERVICE_CALL', 'USES_DB', 'PUBLISHES_TO', 'SUBSCRIBES_TO', 'DEPENDS_ON')."
+                    },
+                    "nodeId": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Target node ID or name (required when mode='node' or mode='database')."
+                    },
+                    "nodeKind": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional node kind filter when mode='node' (e.g. 'ExternalService', 'Table', 'Topic', 'Service')."
+                    },
+                    "service": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional service/project filter when mode='database'."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 50,
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "Maximum evidence items to return."
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "default": "text",
+                        "description": "Output format: compact 'text' (default, token-efficient) or structured 'json'."
+                    },
+                    "workspacePath": {
+                        "type": ["string", "null"],
+                        "default": null,
+                        "description": "Optional absolute path to the workspace root directory."
+                    }
+                }
+            }),
+            annotations: ToolAnnotations::READ_ONLY,
+        },
     ]
 }

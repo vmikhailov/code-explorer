@@ -1,7 +1,8 @@
 //! Stage 5.6e: ORM entity-to-table linking (`PersistedIn`) and data sensitivity classification.
 
 use ce_ontology::{
-    ArtifactRole, DataSensitivity, EdgeData, NodeData, NodeKind, RelationshipKind, TypeKind,
+    ArtifactRole, DataSensitivity, EdgeData, EvidenceKind, NodeData, NodeKind, RelationshipKind,
+    SymbolEvidenceProps, TypeKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -131,13 +132,23 @@ impl GraphPass for OrmSensitivityPass {
                             if !projects_related(type_proj, tbl_proj) {
                                 continue;
                             }
+                            let mut orm_ev =
+                                SymbolEvidenceProps::new(EvidenceKind::Orm).with_operation("ORM");
+                            if let Some(fp) = ctx.graph.node(tidx).file_path.as_deref() {
+                                orm_ev = orm_ev.with_file(fp);
+                            }
+                            if let NodeData::Type(tp) = ctx.graph.data(tidx)
+                                && tp.start_line > 0
+                            {
+                                orm_ev = orm_ev.with_line(tp.start_line);
+                            }
                             if ctx
                                 .graph
                                 .add_edge(
                                     tidx,
                                     tbl_idx,
                                     RelationshipKind::PersistedIn,
-                                    EdgeData::None,
+                                    EdgeData::Semantic(orm_ev),
                                 )
                                 .is_some()
                             {

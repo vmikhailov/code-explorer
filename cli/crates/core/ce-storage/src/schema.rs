@@ -10,29 +10,54 @@ const MMAP_SIZE: i64 = 2_147_483_648;
 #[cfg(not(target_pointer_width = "64"))]
 const MMAP_SIZE: i64 = 268_435_456;
 
-/// Applies read-only performance and safety pragmas matching `SqliteReadConnectionPool.cs`.
+/// Default SQLite hard heap limit (2 GiB) to prevent runaway queries or giant temp B-trees
+/// from exhausting host OS virtual memory. Overridable via `CE_SQLITE_MAX_HEAP_MB` (`0` disables).
+const DEFAULT_SQLITE_MAX_HEAP_MB: u64 = 2048;
+
+/// Resolves the configured SQLite `PRAGMA hard_heap_limit` in bytes (`0` = unlimited).
+pub fn sqlite_hard_heap_limit_bytes() -> u64 {
+    match std::env::var("CE_SQLITE_MAX_HEAP_MB") {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(DEFAULT_SQLITE_MAX_HEAP_MB)
+            .saturating_mul(1024 * 1024),
+        Err(_) => DEFAULT_SQLITE_MAX_HEAP_MB * 1024 * 1024,
+    }
+}
+
+/// Applies read-only performance and safety pragmas.
+///
+/// Uses `temp_store = FILE` and `hard_heap_limit` so large sorts, aggregations, or
+/// materialized subqueries spill to OS temp files or fail gracefully instead of exhausting RAM.
 pub fn apply_read_only_pragmas(conn: &Connection) -> Result<()> {
+    let heap_limit = sqlite_hard_heap_limit_bytes();
     let sql = format!(
         "PRAGMA query_only = ON;\n\
          PRAGMA busy_timeout = 5000;\n\
          PRAGMA cache_size = -64000;\n\
-         PRAGMA temp_store = MEMORY;\n\
-         PRAGMA mmap_size = {MMAP_SIZE};"
+         PRAGMA temp_store = FILE;\n\
+         PRAGMA mmap_size = {MMAP_SIZE};\n\
+         PRAGMA hard_heap_limit = {heap_limit};"
     );
     conn.execute_batch(&sql)?;
     Ok(())
 }
 
-/// Applies read-write WAL, mmap, and cache pragmas matching `SqliteGraphClient.Schema.cs`.
+/// Applies read-write WAL, mmap, and cache pragmas.
+///
+/// Uses `temp_store = FILE` and `hard_heap_limit` to bound SQLite memory growth.
 pub fn apply_read_write_pragmas(conn: &Connection) -> Result<()> {
+    let heap_limit = sqlite_hard_heap_limit_bytes();
     let sql = format!(
         "PRAGMA journal_mode = WAL;\n\
          PRAGMA synchronous = NORMAL;\n\
          PRAGMA busy_timeout = 5000;\n\
          PRAGMA cache_size = -131072;\n\
-         PRAGMA temp_store = MEMORY;\n\
+         PRAGMA temp_store = FILE;\n\
          PRAGMA mmap_size = {MMAP_SIZE};\n\
-         PRAGMA auto_vacuum = INCREMENTAL;"
+         PRAGMA auto_vacuum = INCREMENTAL;\n\
+         PRAGMA hard_heap_limit = {heap_limit};"
     );
     conn.execute_batch(&sql)?;
     Ok(())

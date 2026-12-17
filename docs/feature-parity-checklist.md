@@ -24,7 +24,7 @@
 | **Пайплайн L1–L5** | 67 файлов `Layers/` (`L1..L5`) | 14 пассов + `layer1/2/3_4` + `typed_bridge` + `ce_bridge` | **~99%** (`130/130` lib + `63/63` integration tests, `inc_noop_ok 100%`, `0 PROP diffs`) |
 | **Built-in SIG Gates (`starter_gates`)** | `62` SIG ID (`55` общих + `7` self-hosting C# v1) | `58` SIG ID (`55` общих + `3` новых; self-hosting в `.codeexplorer/gates/SIG-RS-*` — **11/11 PASS**) | **100% пользовательских** (`55/55`) |
 | **CLI команды** | `35` verbs (вкл. скрытые alias) | `34` commands + `2` alias (`coverage`, `domain`, `domains`, `ingest`, +`blueprint`) | **100% команд** |
-| **MCP tools (`ce mcp`)** | `17` tools | `18` tools (+`manage_service_blueprint`) | **100%+** |
+| **MCP tools (`ce mcp`)** | `17` tools | `19` tools (+`manage_service_blueprint`, +`get_evidence`) | **100%+** |
 | **HTTP REST & WebSocket (`ce serve`)** | `26` HTTP routes / `22` WS cmds | `31` `/api/*` routes / все `22` WS cmds (полный VS Code protocol audit + E2E, `ParserRegistry` инъецируется из `ce-cli`) | **100%+** |
 | **Service Blueprint (`ce-blueprint`)** | Нет | 4-stage `Extract -> Rearchitect -> Dump -> Follow` (CLI + MCP) | **v2-only (готово)** |
 

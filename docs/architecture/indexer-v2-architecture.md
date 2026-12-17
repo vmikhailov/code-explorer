@@ -41,11 +41,10 @@
 flowchart TD
     FS["Workspace Filesystem"]
     P0["Phase 0: Discovery & Fast Metadata Diff<br/>(single ignore-aware walk + content_hash)"]
-    Cache[("SQLite file_registry<br/>ManifestSnapshot & FileSnapshot cache")]
-
+    Cache[("SQLite graph.db (v8)<br/>file_registry + Creation-Time Evidence")]
     P1["Phase 1 (Layer 1): Physical Topology<br/>Workspace, FilesStructure, Folder, File, GitSettings"]
     P2["Phase 2 (Layer 2): Manifest UAST & Project Resolution<br/>ProjectParser -> UastArena -> project_resolver<br/>(Deepest-Match Ownership + Cross-Manifest Inheritance)"]
-    P3["Phase 3 (Layer 3): Streaming File Extraction<br/>3-Tier Dispatch -> thread-local UastArena -> FileSnapshot<br/>(Rayon global pool; unchanged files loaded from cache)"]
+    P3["Phase 3 (Layer 3): Streaming File Extraction<br/>3-Tier Dispatch -> thread-local UastArena -> Per-File Delta<br/>(Rayon global pool; incremental mode parses only dirty files)"]
 
     Gate3{"max_layer <= 3?"}
 
@@ -55,8 +54,8 @@ flowchart TD
 
     WG["Assemble Deterministic WorkGraph + AnalysisScratch<br/>(snapshots merged in sorted rel_path order; NodeIdx handles)"]
     P5["Phase 5 (Layer 5): Explicit GraphPass DAG<br/>5.1 Route Prefixes -> 5.2 Constants -> 5.3 Symbols -> 5.4 Arg Prop<br/>-> 5.5 Late Binding -> 5.6 Domain Enrichers -> 5.7 Complexity<br/>-> 5.8 Attribution -> 5.9 Derived & Structural Edges"]
-    P6["Phase 6: Drop AnalysisScratch, Project ScanProfile & Persist<br/>Direct NodeIdx -> nid bulk insert + merge-sort indices + FTS5<br/>(Atomic temp-file swap on full rebuild)"]
-    DB[("graph.db<br/>(v7-compatible tables)")]
+    P6["Phase 6: Drop AnalysisScratch, Project ScanProfile & Persist<br/>Direct NodeIdx -> nid bulk insert + merge-sort indices + FTS5<br/>(Atomic temp-file swap on full rebuild; in-place WAL delta on incremental)"]
+    DB[("graph.db<br/>(SQLite v8)")]
 
     FS --> P0
     Cache <--> P0
@@ -65,8 +64,7 @@ flowchart TD
     Gate3 -- "no" --> P4 --> Gate4
     Gate4 -- "yes" --> P6
     Gate4 -- "no" --> WG --> P5 --> P6 --> DB
-    P3 -. "save new snapshots" .-> Cache
-    P2 -. "save manifest snapshots" .-> Cache
+    P6 -. "update file_registry + L5 evidence" .-> Cache
 ```
 
 ### Phase Summary & Layer Stop Points
@@ -76,8 +74,8 @@ flowchart TD
 | **0. Discovery** | — | `workspace_root`, `ScanOptions`, `file_registry` | Classified file list (`Unchanged`, `Modified`, `Added`, `Deleted`) split into manifests vs source/config files | Parallel or fast single walk (`ignore` crate) | `O(files)` paths & hashes |
 | **1. Physical Topology** | Layer 1 | Discovered directory & file list | `Workspace`, `FilesStructure`, `Folder`, `File`, `GitSettings`, `ScanIssue` | Single-threaded deterministic sort | Compact `NodeIdx` vectors |
 | **2. Project Discovery & Inheritance** | Layer 2 | Manifest files (`Added`/`Modified` parsed via `ProjectParser`; `Unchanged` loaded from cache) | `ProjectsStructure`, `Project`, `Package`, `Project -> Project` edges, `OwnershipIndex` (deepest-match), resolved `project_packages` | Parallel manifest parse (Rayon), deterministic `project_resolver` merge | `O(manifests)` arenas (dropped immediately after snapshot) |
-| **3. Streaming Syntax Extraction** | Layer 3 | Owned/root source & config files + `OwnershipIndex` | One `FileSnapshot` per file (typed L3 `NodeData`, local edges, L3 scratch signals, `FileSemantics` inputs) | Single global Rayon thread pool; thread-local `UastArena` reused via `clear()` | **`O(threads)` live `UastArena`s** — never whole-project UAST |
-| **4. Semantic Enrichment** | Layer 4 | `FileSnapshot` + `UastArena` (for changed files or files whose owner's `project_packages` changed) + `SemanticsRegistry` | Typed L4 `NodeData` (`Endpoint`, `EntryPoint`, `ExternalService`, `Table`, `Query`, `Topic`, `CloudService`, `Cache`, ...) + `FileSemanticSnapshot` | Same Rayon pass as Phase 3 when fresh; fast re-run on cached UAST/semantics when only manifest deps changed | Streaming per file; **zero `std::fs`** |
+| **3. Streaming Syntax Extraction** | Layer 3 | Owned/root source & config files + `OwnershipIndex` | Per-file typed L3 `NodeData`, local edges, L3 scratch signals, `FileSemantics` inputs | Single global Rayon thread pool; thread-local `UastArena` reused via `clear()` | **`O(threads)` live `UastArena`s** — never whole-project UAST |
+| **4. Semantic Enrichment** | Layer 4 | Per-file L3 output + `UastArena` + `SemanticsRegistry` | Typed L4 `NodeData` (`Endpoint`, `EntryPoint`, `ExternalService`, `Table`, `Query`, `Topic`, `CloudService`, `Cache`, ...) + symbol-level `SymbolEvidenceProps` edges | Same Rayon pass as Phase 3 (incremental mode runs only on dirty files) | Streaming per file; **zero `std::fs`** |
 | **5. Global Resolution & Post-Index** | Layer 5 | Deterministic `WorkGraph` + `AnalysisScratch` assembled from all snapshots (sorted by `rel_path`) | Resolved cross-file/cross-project edges, late-bound calls, grounded targets, operational nodes, loop complexity, layer attribution, derived edges | Deterministic sequential `GraphPass` DAG (internal read-only parallel scans via Rayon where profitable) | `O(nodes + edges)` dense typed structs (no `serde_json::Value` maps) |
 | **6. Persist** | — | `WorkGraph` (`AnalysisScratch` dropped!) + `ScanProfile` | `graph.db` (`nodes`, `edges`, `file_registry`, `metadata`, preserved `intents`, contentless `identifier_fts`) | Single SQLite write transaction (indices built post-insert via merge-sort) | Streaming serialization straight into SQLite JSONB |
 
@@ -365,58 +363,35 @@ Parallelism in Phases 2–4 MUST NEVER affect graph output:
 
 ---
 
-## 7. Incremental Indexing via Per-File `FileSnapshot` Cache
+## 7. Creation-Time Evidence & In-Place Incremental Indexing (`graph.db` v8)
 
-To achieve **both** fast incremental re-scans (avoiding re-parsing unchanged files) **and** 100% accurate global Layer 5 semantics (zero stale cross-file calls, folded constants, late-bound routes, or loop depths), `ce-indexer-v2` caches compact per-file snapshots in SQLite `file_registry`.
+Rather than duplicating the graph into a separate snapshot cache (which scales `O(workspace)` on every single-file edit), `ce-indexing` records **creation-time provenance directly in `graph.db` v8** and performs **`O(dirty files)` in-place WAL delta updates** against `graph.db` itself.
 
-### 7.1 Snapshot Structure & Separation of L3 vs L4
+### 7.1 Creation-Time Evidence Model (`ce-ontology::EdgeData`)
 
-```rust
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 1;
+Zero new SQLite tables and zero duplicate `EVIDENCED_BY` edges are added:
 
-/// Cached pure extraction output for a single source/config file.
-/// Uses file-local `LocalNodeIdx(u32)` handles so merging into `WorkGraph` is pure integer rebasing.
-#[derive(Serialize, Deserialize)]
-pub struct FileSnapshot {
-    pub format_version: u32,
-    pub parser_id: String,
-    pub content_hash: String,
-    /// Layer 3 syntax nodes, local edges, and raw `FileSemantics` inputs.
-    pub layer3: Layer3FilePayload,
-    /// Hash of `(owner_project_id, sorted project_packages, semantics_version)`.
-    /// If only `project_packages` changed, L4 is re-run without re-parsing `layer3`!
-    pub layer4_context_hash: String,
-    /// Layer 4 semantic nodes/edges and scratch records emitted for this file.
-    pub layer4: Option<Layer4FilePayload>,
-}
+- **Layer 4 symbol-level semantic edges** (`SERVICE_CALL`, `CALLS_ENDPOINT`, `PUBLISHES_TO`, `SUBSCRIBES_TO`, `READS_FROM`, `WRITES_TO`, `QUERIES_DB`, `PERSISTED_IN`, `CONFIGURES`, `EXPOSED_BY`, etc.) carry typed `SymbolEvidenceProps` (`file_path`, `line`, `line_end`, `operation`, `evidence_kind: EvidenceKind`) directly in `edges.properties` JSONB.
+- **Layer 5 rolled-up edges** (`Service`/`Project` → `Service`/`ExternalService`/`Database`/`Topic`/`Table`/`Package` and `Type` → `Table`) carry `RolledUpEvidenceProps` (`evidence_ids` as canonical `"from_id|KIND|to_id"` strings capped at `DEFAULT_EVIDENCE_CAP = 200`, exact `evidence_count`, and `evidence_truncated`).
+- **Structural L1/L3 edges** (`CONTAINS`, `HAS_METHOD`, `HAS_MEMBER`, `HAS_PARAMETER`, ...) remain `EdgeData::None` (`NULL` in SQLite, zero heap overhead).
+- Consumers (`ce-analysis::evidence`, HTTP `/api/architecture/*-evidence`, CLI `ce evidence`, and MCP `get_evidence`) hydrate recorded `evidence_ids` in bounded batched SQL queries (`confidence: "recorded"`), preferring call-site `edge.line` over enclosing symbol `start_line`.
 
-/// Cached pure extraction output for a single project/workspace manifest file.
-#[derive(Serialize, Deserialize)]
-pub struct ManifestSnapshot {
-    pub format_version: u32,
-    pub parser_id: String,
-    pub content_hash: String,
-    pub rel_path: String,
-    /// Compact project/workspace/property-sheet declaration extracted from manifest UastArena.
-    pub declaration: ParsedManifestData,
-}
-```
+### 7.2 In-Place Evidence-Driven Incremental Algorithm (`pipeline/incremental.rs` + `ce-storage/src/incremental.rs`)
 
-> [!TIP]
-> **Decoupled L3 vs L4 cache invalidation:** Adding a NuGet or npm package to `.csproj` / `package.json` invalidates only `layer4_context_hash` for files inside that project — unchanged `.cs`/`.ts` files **do not** need Tree-sitter re-parsing unless their own `content_hash` changed (for files whose `layer4` is driven purely by cached `FileSemantics`; files needing a UAST hook re-parse on demand).
-
-### 7.2 Incremental Execution Algorithm
-
-1. **Fast Metadata Scan (Phase 0):** Compare each discovered file's `(size_bytes, last_modified_utc)` against `file_registry`. Compute SHA-256 `content_hash` only when size/mtime changed or the file is new.
-2. **Cache Invalidation Rules:**
-   - Missing row, `format_version != SNAPSHOT_FORMAT_VERSION`, different `parser_id`, or different `content_hash` → **Full file re-parse** (L3 + L4).
-   - Any manifest or property sheet (`Directory.Build.props`, `Directory.Packages.props`, `.sln`, `Cargo.toml`, `package.json`, `pnpm-workspace.yaml`) added/modified/deleted → re-parse only the changed manifest(s), re-run `ce-semantics::project_resolver` across all `ManifestSnapshot`s, recompute `OwnershipIndex` and `layer4_context_hash`.
-   - Same `content_hash`, different `layer4_context_hash` → **Re-run L4 only** (re-parse only if the platform hook requires live `&UastArena`).
-   - Deleted files → drop their rows from `file_registry`.
-   - **Zero-change fast path:** If 0 manifests and 0 files changed (and `max_layer` + `profile` match `metadata`), return immediately in milliseconds.
-3. **Parallel Re-Parse & Cache Hydration:** Parse only dirty files in parallel on the global Rayon pool; deserialize cached snapshots for unchanged files.
-4. **Full In-Memory Layer 5 Pass DAG:** Merge all snapshots into `WorkGraph` in sorted `rel_path` order and run Stages 5.1–5.9 in RAM. Because `WorkGraph` uses dense typed structs and `NodeIdx(u32)` handles (no disk I/O, no Tree-sitter, no `serde_json::Value`), full Layer 5 executes in a fraction of parse time and guarantees **`incremental_scan == clean_full_scan`**.
-5. **Preserve `intents` Table:** Before committing the updated graph, preserve existing `intents` rows whose `(file_path, content_hash)` still match so LLM-generated semantic intent caches are never lost.
+1. **Fast Metadata Diff (Phase 0):** Compare `(size_bytes, last_modified_utc)` against `file_registry` and verify `config_fingerprint` (which includes `.ce/settings.json` and `.ce/detectors/*.yaml`), `semantics_version`, `scan_profile`, and `max_layer`.
+   - **Zero-change fast path:** 0 changed/deleted files → exit immediately in milliseconds.
+   - **Timestamp-only fast path:** For mtime-changed files whose SHA-256 `content_hash` still matches `file_registry`, update `file_registry` timestamps in-place without parsing or mutating the graph.
+2. **Scope Guards & Clean Fallbacks:**
+   - Manifest edits (`.csproj`, `Cargo.toml`, `package.json`, `pom.xml`, ...), router-mount/global-prefix edits, cross-service/role-shifting `Endpoint` changes, or bulk edits (`≥ 20%` or `> 200` files) fall back cleanly to an atomic full rebuild.
+   - Project-scoped config edits expand to the owning `Project`'s source files.
+3. **O(dirty) Hydrate + Parse + Local L5:**
+   - Hydrate only the lightweight project/L4 skeleton and symbol candidates referenced by `scratch.unresolved_refs` from `graph.db`.
+   - Re-parse **only** added/modified files (L3 + L4) and run local Layer 5 passes (`Constants`, `SymbolResolution`, `ArgPropagation`, `LateBinding`, `CQRS`, `Transactions`, `Caches`, `JobsPolicies`, `OrmSensitivity`).
+4. **Single-Transaction WAL Delta Commit & L5 Reconciliation (`IndexedGraphWriter::apply_incremental_delta`):**
+   - Preserve existing `nid`s (and all inbound edges from untouched files) for surviving canonical `id`s; delete vanished file-owned nodes, update `identifier_fts` (`contentless_delete=1`), and preserve `intents` for unchanged files.
+   - Recompute affected rolled-up `RolledUpEvidenceProps` from **all live symbol-level edges** in `graph.db` (removing rolled-up edges when `evidence_count` drops to `0`, and remaining exact even when `evidence_truncated == true`).
+   - Automatically prune orphaned shared Layer 4 resources (`ExternalService`, `Table`, `Topic`, `Query`, `Procedure`, `Cache`, `Transaction`, `Policy`, `Job`, `Message`) whose live incoming symbol-level evidence drops to `0`.
+   - Refresh `file_registry` and `taxonomy_v2_json` in `metadata` before committing the WAL transaction.
 
 ---
 
@@ -430,12 +405,10 @@ pub struct ManifestSnapshot {
 | :--- | :--- |
 | `nodes` | `nid` = compacted `1..=N` from `NodeIdx`; `id`, `kind`, `name`, `path`, `file_path`; `properties` = `serde_json` serialized `NodeData` stored via SQLite `jsonb(?)`. |
 | `edges` | `from_id`, `to_id` = remapped integer `nid`s (zero string lookup!); `kind`; `properties` = `NULL` for `EdgeData::None` else `jsonb(?)`. |
-| `file_registry` | `relative_path`, `content_hash`, `last_modified_utc`, `size_bytes`, `project_path`, `snapshot_json` (stores serialized `FileSnapshot` / `ManifestSnapshot`). |
-| `metadata` | Writes `fts_mode = "contentless_nid"`, `indexer_engine = "v2"`, `ontology_schema = "canonical-v2"`, `snapshot_format_version`, `scan_profile`, `max_layer`, `last_scan_utc`. |
-| `intents` | Preserved for unchanged `(file_path, content_hash)` entries across rebuilds. |
-| `identifier_fts` | Contentless FTS5 trigram index (`rowid = nodes.nid`, `full_name`) populated in the same transaction. |
-
-*(Optional future optimization: store `FileSnapshot` as compressed binary in a `snapshot_blob BLOB` column if profiling shows JSON deserialization overhead on 10K+ file monorepos.)*
+| `file_registry` | `relative_path`, `content_hash`, `last_modified_utc`, `size_bytes`, `project_path` (no duplicated AST/snapshot cache blobs — `graph.db` itself is the incremental store). |
+| `metadata` | Writes `fts_mode = "contentless_nid"`, `indexer_engine = "v2"`, `ontology_schema = "canonical-v2"`, `semantics_version = "v2.2"`, `config_fingerprint`, `scan_profile`, `max_layer`, `last_scan_utc`, `taxonomy_v2_json`. |
+| `intents` | Preserved for unchanged `(file_path, content_hash)` entries across both incremental deltas and full rebuilds. |
+| `identifier_fts` | Contentless FTS5 trigram index (`contentless_delete=1`, `rowid = nodes.nid`, `full_name`) updated in-place on incremental commits and bulk-built on full rebuilds. |
 
 ### 8.2 Bulk Write & Crash Safety
 

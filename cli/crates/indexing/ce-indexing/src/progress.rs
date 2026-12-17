@@ -192,7 +192,7 @@ struct PhaseWeights {
 
 impl PhaseWeights {
     fn for_max_layer(max_layer: OntologyLayer) -> Self {
-        // Empirically calibrated across 19 diverse repos + large enterprise monorepos (pow3, BlueYonder):
+        // Empirically calibrated across 19 diverse repos + large multi-hundred-project enterprise monorepos:
         //   Discovery ~9%, Layer 1 ~0.5%, Layer 2 ~1.5%,
         //   Layer 3 parse ~36%, Layer 3 symbol/arg resolution ~19%,
         //   Layer 4 services & links ~6%, Persist (SQLite + indices + FTS) ~28%.

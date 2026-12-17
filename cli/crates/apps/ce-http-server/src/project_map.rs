@@ -5258,16 +5258,12 @@ fn is_ignored_pm_file(path: &str, parsers: &ce_parser_sdk::ParserRegistry) -> bo
         || (parsers.match_manifest_parser(norm).is_some()
             && !parsers.manifest_is_also_source(norm))
         || ce_parser_sdk::is_default_skipped_file(norm)
-        || ce_semantics::typed_bridge::is_generated_api_client_path(norm)
+        || ce_semantics::typed_bridge::is_generated_artifact_path(norm)
     {
         return true;
     }
     let segs: Vec<&str> = norm.split('/').collect();
     let fname = segs[segs.len() - 1];
-    let fl = fname.to_ascii_lowercase();
-    if fl.ends_with(".d.ts") || fl.ends_with(".g.cs") || fl.ends_with(".designer.cs") {
-        return true;
-    }
     if let Some(dot) = fname.rfind('.')
         && ce_semantics::KnownUnparsedExtensions::is_known(&fname[dot..])
     {

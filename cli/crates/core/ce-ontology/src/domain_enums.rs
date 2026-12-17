@@ -240,7 +240,7 @@ impl BrokerKind {
 
     #[inline]
     pub const fn is_in_process(self) -> bool {
-        matches!(self, Self::EventEmitter | Self::SocketIo)
+        matches!(self, Self::MediatR | Self::EventEmitter | Self::SocketIo)
     }
 
     #[inline]
@@ -266,7 +266,7 @@ impl BrokerKind {
             "pulsar" => Some(Self::Pulsar),
             "bullmq" => Some(Self::BullMq),
             "queue" | "generic" => Some(Self::Generic),
-            "eventemitter" => Some(Self::EventEmitter),
+            "eventemitter" | "event-emitter" | "in-memory" | "in_memory" => Some(Self::EventEmitter),
             "socketio" => Some(Self::SocketIo),
             _ => None,
         }

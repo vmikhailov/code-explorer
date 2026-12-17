@@ -71,6 +71,27 @@ impl GraphStore {
         self.execute_sql(&sql, &BTreeMap::new())
     }
 
+    /// Loads persisted project/module classification properties via `idx_nodes_kind` (`WHERE kind IN (...)`)
+    /// so `get_architecture_map` never scans the full `nodes` table.
+    pub fn query_project_architecture_props(&self, kinds: &[NodeKind]) -> Result<QueryResult> {
+        if kinds.is_empty() {
+            return Ok(QueryResult::default());
+        }
+        let kinds_sql = join_i32_csv(kinds.iter().map(|k| k.id()));
+        let sql = format!(
+            "SELECT nid, \
+                    COALESCE(json_extract(properties, '$.layer'), ''), \
+                    COALESCE(json_extract(properties, '$.is_test'), 0), \
+                    COALESCE(json_extract(properties, '$.role'), ''), \
+                    COALESCE(json_extract(properties, '$.primary_role'), ''), \
+                    COALESCE(json_extract(properties, '$.project_type'), ''), \
+                    COALESCE(json_extract(properties, '$.is_library'), 0), \
+                    ce_node_kind(kind) \
+             FROM nodes WHERE kind IN ({kinds_sql})"
+        );
+        self.execute_sql(&sql, &BTreeMap::new())
+    }
+
     /// Loads `(from_id, to_id)` edges of `rel_kind` between nodes of `project_kinds`.
     pub fn query_edges_between_kinds(
         &self,

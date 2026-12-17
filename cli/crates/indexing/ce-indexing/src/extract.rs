@@ -361,19 +361,19 @@ impl<'a> Extractor<'a> {
                     .next()
                     .unwrap_or("")
                     .trim();
+                let al_top = self.arena.slice_trimmed(*alias, self.source);
                 if !target.is_empty() {
                     self.out.semantics.imports.push(target.to_owned());
                     self.out.unresolved_refs.push(LocalUnresolvedRef {
                         source: FILE_LOCAL,
                         target_name: target.to_owned(),
-                        receiver: None,
+                        receiver: (!al_top.is_empty()).then(|| al_top.to_owned()),
                         kind: RelationshipKind::DependsOn,
                         line: Some(span.start_line.saturating_add(1)),
                         col: Some(span.start_col.saturating_add(1)),
                         call_props: None,
                     });
                 }
-                let al_top = self.arena.slice_trimmed(*alias, self.source);
                 if !al_top.is_empty() {
                     self.imported_symbols.insert(al_top.to_owned());
                     if !mod_stem.is_empty() {
@@ -1036,6 +1036,7 @@ impl<'a> Extractor<'a> {
                         EdgeData::None,
                     );
                     self.record_decorator_literals(*p_ann, fn_local, is_test);
+                    self.record_param_decorators(*p_ann, fn_local, position, pname, ptype.as_deref());
                     self.out.fn_params.push(LocalFnParam {
                         function: fn_local,
                         position,
@@ -1233,9 +1234,15 @@ impl<'a> Extractor<'a> {
         let dt = type_ref
             .map(|t| self.type_ref_text(t))
             .filter(|s| !s.is_empty());
+        let is_upper_const = name.len() >= 2
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && name.bytes().any(|b| b.is_ascii_uppercase());
         let is_const = matches!(kind, MemberSyntaxKind::Constant | MemberSyntaxKind::EnumMember)
             || modifiers.contains(SyntaxModifiers::CONST);
         let is_const_like = is_const
+            || is_upper_const
             || modifiers.contains(SyntaxModifiers::STATIC)
             || modifiers.contains(SyntaxModifiers::READONLY)
             || parent == FILE_LOCAL;
@@ -2486,6 +2493,58 @@ impl<'a> Extractor<'a> {
             None
         } else {
             Some(preview)
+        }
+    }
+
+    fn record_param_decorators(
+        &mut self,
+        range: NodeRange,
+        fn_local: LocalNodeIdx,
+        param_pos: u16,
+        param_name: &str,
+        param_type: Option<&str>,
+    ) {
+        let short_type = param_type
+            .map(strip_generics)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        for &aid in self.arena.children_of(range) {
+            let Some(an) = self.arena.get(aid) else {
+                continue;
+            };
+            let NodePayload::Annotation { name, arguments } = &an.payload else {
+                continue;
+            };
+            let dname = self.arena.slice_trimmed(*name, self.source);
+            if dname.is_empty() {
+                continue;
+            }
+            let Some(&first_arg) = self.arena.children_of(*arguments).first() else {
+                continue;
+            };
+            let expr_id = match self.arena.get(first_arg).map(|n| &n.payload) {
+                Some(NodePayload::Argument {
+                    expression: Some(e),
+                    ..
+                }) => *e,
+                _ => first_arg,
+            };
+            let arg0 = self
+                .eval_string_literal(expr_id)
+                .or_else(|| self.resolve_object_arg_raw(expr_id))
+                .unwrap_or_else(|| self.node_preview(expr_id));
+            if arg0.is_empty() {
+                continue;
+            }
+            self.out.param_decorators.push(crate::snapshot::LocalParamDecorator {
+                function: fn_local,
+                param_pos,
+                param_name: param_name.to_owned(),
+                param_type: short_type.clone(),
+                decorator_name: dname.to_owned(),
+                arg0,
+                line: an.span.start_line.saturating_add(1),
+            });
         }
     }
 

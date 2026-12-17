@@ -189,6 +189,29 @@ fn resolve_dotted_entity_token(
         return Some(val);
     }
 
+    // Fall back across canonical role aliases (e.g. `{callee.name}` when query uses `callee AS target`).
+    let role_group = if CANONICAL_TARGET_ROLES
+        .iter()
+        .any(|&cand| entity_key.eq_ignore_ascii_case(cand))
+    {
+        Some(CANONICAL_TARGET_ROLES)
+    } else if CANONICAL_SOURCE_ROLES
+        .iter()
+        .any(|&cand| entity_key.eq_ignore_ascii_case(cand))
+    {
+        Some(CANONICAL_SOURCE_ROLES)
+    } else {
+        None
+    };
+    if let Some(roles) = role_group
+        && let Some(node) = graph_nodes
+            .iter()
+            .find(|n| roles.iter().any(|&r| n.prop_name.eq_ignore_ascii_case(r)))
+        && let Some(val) = resolve_node_prop_token(node, prop_key)
+    {
+        return Some(val);
+    }
+
     if let Some(edge) = graph_edges
         .iter()
         .find(|e| e.prop_name.eq_ignore_ascii_case(entity_key))

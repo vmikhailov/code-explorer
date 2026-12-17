@@ -6,6 +6,7 @@ pub mod call_lineage_queries;
 pub mod error;
 pub mod functions;
 pub mod hybrid_search;
+pub mod incremental;
 pub mod queries;
 pub mod schema;
 pub mod security;
@@ -30,6 +31,9 @@ pub use types::{
 pub use workspace_paths::{
     CE_DATA_DIR_ENV, CE_DIR, GRAPH_DB_FILE, LEGACY_CE_DIR, WorkspacePaths,
     custom_ce_data_dir_override, resolve_ce_data_dir,
+};
+pub use incremental::{
+    DeltaEdge, DeltaNode, IncrementalGraphDelta, IncrementalWriteStats,
 };
 pub use writer_v2::{
     FileRegistryEntry, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord,

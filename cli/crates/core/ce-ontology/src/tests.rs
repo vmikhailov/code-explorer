@@ -301,3 +301,57 @@ fn compile_with_graph_db_schema_config_resolves_kinds_and_promoted_cols() {
         multi_rel_compiled.sql
     );
 }
+
+#[test]
+fn evidence_kind_and_rolled_up_provenance_roundtrip_and_cap() {
+    let mut rolled = RolledUpEvidenceProps::default();
+    let id1 = RolledUpEvidenceProps::format_edge_identity(
+        "fn:src/pay.rs:pay",
+        RelationshipKind::ServiceCall,
+        "ext:stripe",
+    );
+    assert_eq!(id1, "fn:src/pay.rs:pay|SERVICE_CALL|ext:stripe");
+    assert_eq!(
+        RolledUpEvidenceProps::parse_edge_identity(&id1),
+        Some(("fn:src/pay.rs:pay", RelationshipKind::ServiceCall, "ext:stripe"))
+    );
+
+    rolled.record(id1.clone(), 2);
+    // Duplicate is ignored.
+    rolled.record(id1, 2);
+    assert_eq!(rolled.evidence_count, 1);
+    assert_eq!(rolled.evidence_ids.len(), 1);
+    assert!(!rolled.evidence_truncated);
+
+    rolled.record("fn:src/refund.rs:refund|SERVICE_CALL|ext:stripe".to_owned(), 2);
+    rolled.record("fn:src/void.rs:void|SERVICE_CALL|ext:stripe".to_owned(), 2);
+    assert_eq!(rolled.evidence_count, 3);
+    assert_eq!(rolled.evidence_ids.len(), 2);
+    assert!(rolled.evidence_truncated);
+
+    let mut other = RolledUpEvidenceProps::default();
+    other.record("fn:src/refund.rs:refund|SERVICE_CALL|ext:stripe".to_owned(), 2);
+    other.record("fn:src/charge.rs:charge|SERVICE_CALL|ext:stripe".to_owned(), 2);
+    rolled.merge_from(&other, 2);
+    assert_eq!(rolled.evidence_count, 4);
+    assert_eq!(rolled.evidence_ids.len(), 2);
+    assert!(rolled.evidence_truncated);
+
+    let flat_json = serde_json::to_value(EdgeData::RolledUp(rolled).as_flat_properties())
+        .expect("serialize flat rolled-up props");
+    assert_eq!(flat_json["evidence_count"], 4);
+    assert_eq!(flat_json["evidence_truncated"], true);
+    assert_eq!(flat_json["evidence_ids"].as_array().map(Vec::len), Some(2));
+
+    let sym = SymbolEvidenceProps::new(EvidenceKind::HttpCall)
+        .with_file("src/pay.rs")
+        .with_line(42)
+        .with_operation("POST");
+    let sym_json = serde_json::to_value(EdgeData::Semantic(sym).as_flat_properties())
+        .expect("serialize flat symbol evidence props");
+    assert_eq!(sym_json["file_path"], "src/pay.rs");
+    assert_eq!(sym_json["line"], 42);
+    assert_eq!(sym_json["operation"], "POST");
+    assert_eq!(sym_json["evidence_kind"], "http_call");
+    assert_eq!("http_call".parse::<EvidenceKind>(), Ok(EvidenceKind::HttpCall));
+}

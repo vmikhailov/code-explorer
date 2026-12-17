@@ -175,12 +175,13 @@ fn build_twenty_monorepo(tag: &str) -> TempWorkspace {
         "packages/server/src/queues/email.sender.ts",
         r#"
 import { Injectable } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
 import { MessageQueue } from './message-queue.constants';
 @Injectable()
 export class EmailSenderService {
-    constructor(@InjectMessageQueue(MessageQueue.emailQueue) private readonly messageQueueService: MessageQueueService) {}
+    constructor(@InjectQueue(MessageQueue.emailQueue) private readonly emailQueue: Queue) {}
     async sendWelcomeEmail(to: string) {
-        await this.messageQueueService.add('SendEmailJob', { to });
+        await this.emailQueue.add('SendEmailJob', { to });
     }
 }
 "#,
@@ -188,9 +189,9 @@ export class EmailSenderService {
     ws.write(
         "packages/server/src/queues/email.processor.ts",
         r#"
-import { Processor } from './queue.decorator';
+import { Processor } from '@nestjs/bullmq';
 import { MessageQueue } from './message-queue.constants';
-@Processor({ queueName: MessageQueue.emailQueue })
+@Processor(MessageQueue.emailQueue)
 export class EmailProcessor {
     async process() {}
 }

@@ -7,14 +7,15 @@
 
 use ce_ontology::{
     ArtifactRole, BrokerKind, CacheEngineKind, CacheProps, CallEdgeProps, CallLiteralProps,
-    CallLiteralRole, CloudProps, ContainerProps, CounterProps, CqrsMessageRole, DataSensitivity,
-    DatabaseCategoryKind, DatabaseEngineKind, DatabaseProps, DbSchemaProps, DocumentProps,
-    DomainProps, EdgeData, EndpointProps, EndpointProtocol, EndpointVerb, EntryPointProps,
-    ExternalServiceProps, FileProps, FunctionKind, FunctionProps, GraphNode, JobProps,
-    LiteralKind, MemberKind, MemberProps, MessageProps, NodeData, NodeKind, PackageProps,
-    ParameterNature, PipelineProps, PolicyProps, ProjectLayer, ProjectProps, QueryProps,
-    RelationshipKind, ServiceCallEdgeProps, TableProps, TargetRefKind, TopicProps,
-    TransactionProps, TypeKind, TypeProps, UsesDbEdgeProps, Visibility,
+    CallLiteralRole, CloudProps, ContainerProps, CounterProps, CqrsMessageRole,
+    DataAccessEdgeProps, DataSensitivity, DatabaseCategoryKind, DatabaseEngineKind, DatabaseProps,
+    DbSchemaProps, DocumentProps, DomainProps, EdgeData, EndpointProps, EndpointProtocol,
+    EndpointVerb, EntryPointProps, EvidenceKind, ExternalServiceProps, FileProps, FunctionKind,
+    FunctionProps, GraphNode, JobProps, LiteralKind, MemberKind, MemberProps, MessageProps,
+    NodeData, NodeKind, PackageProps, ParameterNature, PipelineProps, PolicyProps, ProjectLayer,
+    ProjectProps, QueryProps, RelationshipKind, ServiceCallEdgeProps, SymbolEvidenceProps,
+    TableProps, TargetRefKind, TopicProps, TransactionProps, TypeKind, TypeProps, UsesDbEdgeProps,
+    Visibility,
 };
 use std::sync::LazyLock;
 
@@ -940,6 +941,7 @@ pub fn convert_parsed_file_delta(
             dropped_ids.insert(node.id);
         }
     }
+    let file_path = pf.file_path.clone();
     for edge in pf.edges.into_iter().skip(base_edges) {
         if !dropped_ids.is_empty()
             && (dropped_ids.contains(&edge.from_id) || dropped_ids.contains(&edge.to_id))
@@ -948,7 +950,7 @@ pub fn convert_parsed_file_delta(
         }
         delta
             .edges
-            .push(convert_extracted_edge(edge, &node_kinds));
+            .push(convert_extracted_edge(edge, &node_kinds, &file_path));
     }
     for uref in pf.unresolved_refs.into_iter().skip(base_urefs) {
         delta.unresolved_refs.push(TypedUnresolvedRef {
@@ -1383,19 +1385,41 @@ fn read_call_edge_arg_flow(edge: &ExtractedEdge) -> Option<String> {
 fn convert_extracted_edge(
     edge: ExtractedEdge,
     node_kinds: &FxHashMap<String, NodeKind>,
+    default_file_path: &str,
 ) -> TypedLayer4Edge {
     let line = edge
         .properties
         .iter()
         .find(|(k, _)| k == "line" || k == "start_line")
         .and_then(|(_, v)| v.as_u64())
-        .map(|n| n as u32);
+        .map(|n| n as u32)
+        .filter(|&n| n > 0);
+    let line_end = edge
+        .properties
+        .iter()
+        .find(|(k, _)| k == "line_end" || k == "end_line")
+        .and_then(|(_, v)| v.as_u64())
+        .map(|n| n as u32)
+        .filter(|&n| n > 0);
     let col = edge
         .properties
         .iter()
         .find(|(k, _)| k == "col" || k == "start_col")
         .and_then(|(_, v)| v.as_u64())
         .map(|n| n as u32);
+    let explicit_file = edge_prop_str(&edge, "file_path")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let resolved_file = explicit_file.or_else(|| {
+        (!default_file_path.is_empty()).then(|| default_file_path.to_owned())
+    });
+    let explicit_ev_kind =
+        edge_prop_str(&edge, "evidence_kind").and_then(|s| s.parse::<EvidenceKind>().ok());
+    let explicit_op = edge_prop_str(&edge, "operation")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let to_kind = node_kinds.get(&edge.to_id).copied();
+
     let data = if matches!(edge.kind, RelationshipKind::Calls | RelationshipKind::Instantiates)
         && !edge.properties.is_empty()
     {
@@ -1403,23 +1427,118 @@ fn convert_extracted_edge(
     } else if edge.kind == RelationshipKind::ServiceCall {
         let http_method = edge_prop_str(&edge, "http_method").map(str::to_owned);
         let url = edge_prop_str(&edge, "url").map(str::to_owned);
-        if http_method.is_some() || url.is_some() || line.is_some() {
-            EdgeData::ServiceCall(ServiceCallEdgeProps {
-                http_method,
-                url,
-                line,
-            })
-        } else {
-            EdgeData::None
-        }
+        let evidence_kind = explicit_ev_kind.or_else(|| {
+            match edge_prop_str(&edge, "protocol")
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("grpc") => Some(EvidenceKind::GrpcCall),
+                Some("wcf" | "soap") => Some(EvidenceKind::WcfCall),
+                _ => Some(EvidenceKind::HttpCall),
+            }
+        });
+        EdgeData::ServiceCall(ServiceCallEdgeProps {
+            http_method,
+            url,
+            file_path: resolved_file,
+            line,
+            line_end,
+            evidence_kind,
+            ..Default::default()
+        })
     } else if edge.kind == RelationshipKind::UsesDb {
         let via = edge_prop_str(&edge, "via").map(str::to_owned);
         let provider = edge_prop_str(&edge, "provider").map(str::to_owned);
         if via.is_some() || provider.is_some() {
-            EdgeData::UsesDb(UsesDbEdgeProps { via, provider })
+            EdgeData::UsesDb(UsesDbEdgeProps {
+                via,
+                provider,
+                ..Default::default()
+            })
         } else {
             EdgeData::None
         }
+    } else if matches!(
+        edge.kind,
+        RelationshipKind::ReadsFrom | RelationshipKind::WritesTo | RelationshipKind::QueriesDb
+    ) {
+        let evidence_kind = explicit_ev_kind.or(Some(match edge.kind {
+            RelationshipKind::QueriesDb => EvidenceKind::Query,
+            _ if to_kind == Some(NodeKind::Table) => EvidenceKind::Table,
+            _ => EvidenceKind::Query,
+        }));
+        let operation = explicit_op.or_else(|| match edge.kind {
+            RelationshipKind::ReadsFrom => Some("SELECT".to_owned()),
+            RelationshipKind::WritesTo => Some("WRITE".to_owned()),
+            _ => None,
+        });
+        EdgeData::DataAccess(DataAccessEdgeProps {
+            file_path: resolved_file,
+            operation,
+            line,
+            line_end,
+            evidence_kind,
+            ..Default::default()
+        })
+    } else if matches!(
+        edge.kind,
+        RelationshipKind::CallsEndpoint
+            | RelationshipKind::PublishesTo
+            | RelationshipKind::Publishes
+            | RelationshipKind::Produces
+            | RelationshipKind::SubscribesTo
+            | RelationshipKind::Subscribes
+            | RelationshipKind::Consumes
+            | RelationshipKind::Handles
+            | RelationshipKind::PersistedIn
+            | RelationshipKind::Configures
+            | RelationshipKind::Exposes
+            | RelationshipKind::ExposedBy
+            | RelationshipKind::HasEntrypoint
+            | RelationshipKind::ReadsCache
+            | RelationshipKind::InvalidatesCache
+            | RelationshipKind::ExecutesInTx
+            | RelationshipKind::GuardedBy
+            | RelationshipKind::Triggers
+    ) {
+        let inferred_kind = match edge.kind {
+            RelationshipKind::CallsEndpoint => EvidenceKind::HttpCall,
+            RelationshipKind::PublishesTo
+            | RelationshipKind::Publishes
+            | RelationshipKind::Produces => EvidenceKind::Publish,
+            RelationshipKind::SubscribesTo
+            | RelationshipKind::Subscribes
+            | RelationshipKind::Consumes
+            | RelationshipKind::Handles => EvidenceKind::Subscribe,
+            RelationshipKind::PersistedIn => EvidenceKind::Orm,
+            RelationshipKind::Configures => EvidenceKind::Config,
+            RelationshipKind::Exposes | RelationshipKind::ExposedBy => EvidenceKind::Endpoint,
+            RelationshipKind::HasEntrypoint => EvidenceKind::Entrypoint,
+            RelationshipKind::ReadsCache | RelationshipKind::InvalidatesCache => EvidenceKind::Cache,
+            RelationshipKind::ExecutesInTx => EvidenceKind::Transaction,
+            RelationshipKind::GuardedBy => EvidenceKind::Policy,
+            RelationshipKind::Triggers => EvidenceKind::Job,
+            _ => EvidenceKind::TypeReference,
+        };
+        let operation = explicit_op.or_else(|| match edge.kind {
+            RelationshipKind::PublishesTo
+            | RelationshipKind::Publishes
+            | RelationshipKind::Produces => Some("PUBLISH".to_owned()),
+            RelationshipKind::SubscribesTo
+            | RelationshipKind::Subscribes
+            | RelationshipKind::Consumes
+            | RelationshipKind::Handles => Some("SUBSCRIBE".to_owned()),
+            RelationshipKind::PersistedIn => Some("ORM".to_owned()),
+            RelationshipKind::Configures => Some("CONFIG".to_owned()),
+            _ => None,
+        });
+        EdgeData::Semantic(SymbolEvidenceProps {
+            file_path: resolved_file,
+            line,
+            line_end,
+            operation,
+            evidence_kind: explicit_ev_kind.or(Some(inferred_kind)),
+        })
     } else {
         EdgeData::None
     };
@@ -2596,6 +2715,18 @@ pub fn is_generated_api_client_path(path: &str) -> bool {
     let b = path.as_bytes();
     (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.ts"))
         || (b.len() >= 7 && b[b.len() - 7..].eq_ignore_ascii_case(b".gen.js"))
+}
+
+/// Returns `true` when a file path denotes a generated declaration or designer artifact
+/// (e.g. TypeScript `.d.ts`, C# `.g.cs` / `.designer.cs`, or generated API clients).
+pub fn is_generated_artifact_path(path: &str) -> bool {
+    if is_generated_api_client_path(path) {
+        return true;
+    }
+    let b = path.as_bytes();
+    (b.len() >= 5 && b[b.len() - 5..].eq_ignore_ascii_case(b".d.ts"))
+        || (b.len() >= 5 && b[b.len() - 5..].eq_ignore_ascii_case(b".g.cs"))
+        || (b.len() >= 12 && b[b.len() - 12..].eq_ignore_ascii_case(b".designer.cs"))
 }
 
 /// Returns `true` when a project's canonical role string represents a network-callable service/worker

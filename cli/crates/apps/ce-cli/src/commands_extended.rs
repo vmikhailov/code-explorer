@@ -584,7 +584,11 @@ pub fn cmd_gate_ratchet(
         parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
     };
     let res = ce_http_server::mutations::ratchet_gates(&ctx, gate)?;
-    let count = res.get("updatedCount").and_then(Value::as_u64).unwrap_or(0);
+    let count = res
+        .get("updatedGatesCount")
+        .or_else(|| res.get("updatedCount"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     println!("Successfully ratcheted down and updated baselines for {count} gate(s).");
     Ok(ExitCode::SUCCESS)
 }
@@ -944,6 +948,8 @@ pub fn print_single_gate_summary(res: &ce_gates::GateCheckResult) {
     let color = use_ansi_colors();
     let (badge, status_color) = if res.status.is_failed() {
         ("[FAIL]", StatusColor::Red)
+    } else if res.status == ce_gates::GateCheckStatus::Warning {
+        ("[WARN]", StatusColor::Yellow)
     } else if !res.tolerated_violations.is_empty() {
         ("[TOLERATED]", StatusColor::Yellow)
     } else {
@@ -989,6 +995,8 @@ fn print_single_gate_details_inner(
     let color = use_ansi_colors();
     let (badge, status_color) = if res.status.is_failed() {
         ("[FAIL]", StatusColor::Red)
+    } else if res.status == ce_gates::GateCheckStatus::Warning {
+        ("[WARN]", StatusColor::Yellow)
     } else if !res.tolerated_violations.is_empty() {
         ("[TOLERATED]", StatusColor::Yellow)
     } else {

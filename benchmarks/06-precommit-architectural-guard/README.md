@@ -1,6 +1,6 @@
 # Case Study 06: Automated Pre-Commit Architectural Guard (Showcase)
 
-Automated pre-commit / pull-request architectural quality guard showcase on the open-source Kubernetes continuous delivery platform [`argoproj/argo-cd`](https://github.com/argoproj/argo-cd) (`18` subsystems, `4,216` files, `45,616` graph nodes, `134,005` relationships) using **CodeExplorer Semantic Invariant Gates (`ce gate check` / `ce gate details`)** to enforce 6 production architectural invariant rules.
+Automated pre-commit / pull-request architectural quality guard showcase on the open-source Kubernetes continuous delivery platform [`argoproj/argo-cd`](https://github.com/argoproj/argo-cd) (`7` manifest projects, `4,803` indexed files, `97,879` graph nodes, `269,852` relationships; cold scan `5.25 s`) using **CodeExplorer `v2.2.1` (Native Rust) Semantic Invariant Gates (`ce gate check` / `ce gate details`)** to enforce 6 production architectural invariant rules.
 
 ---
 
@@ -17,7 +17,7 @@ Engineering teams use architectural fitness functions ("Architecture as Code") t
 ### The CodeExplorer Solution (`ce gate check`)
 CodeExplorer provides native **Semantic Invariant Gates (SIG)**:
 - Declarative OpenCypher structural invariant rules with SHA-256 baseline ratchets.
-- Evaluated deterministically via `ce gate check` in **422 milliseconds** (`330 ms` pure query execution) across the entire repository graph.
+- Evaluated deterministically in parallel via `ce gate check` in **55 milliseconds** (`163 ms` summed across worker threads; `52 ms` CLI table run) across the entire repository graph.
 - Zero LLM tokens, `$0.00` cost, and deterministic binary exit codes (`0` for PASS, `1` for FAIL) suitable for pre-commit git hooks and GitHub Actions.
 
 ---
@@ -33,40 +33,40 @@ CodeExplorer provides native **Semantic Invariant Gates (SIG)**:
 | **SIG-P-B-105** | **Notification Subsystem DB Decoupling** | Module $\times$ Boundaries | `util/notification` direct `db.NewDB` calls | **FAIL** | 2 call sites |
 | **SIG-M-B-106** | **Authentication Bypass Audit** | Method $\times$ Boundaries | Server endpoints implementing `AuthFuncOverride` | **WARN** | 4 endpoints |
 
-**Outcome**: Evaluated all 6 rules in **422 ms** (`330 ms` query sum) with **0 tokens** &rarr; Deterministic Exit Code **`1`** (Pull Request Blocked).
+**Outcome**: Evaluated all 6 rules in **55 ms** parallel wall-clock (`163 ms` summed query time across threads) with **0 tokens** &rarr; Deterministic Exit Code **`1`** (Pull Request Blocked).
 
 ---
 
 ## 3. Evaluation Telemetry Scorecard
 
-Measured on `argoproj/argo-cd @ 6d689fa3` ([`results/metrics.json`](./results/metrics.json)):
+Measured on `argoproj/argo-cd @ 58eefc9` with `ce v2.2.1` Native Rust ([`results/metrics.json`](./results/metrics.json)):
 
 | Gate ID | Rule Name | Query Time | Result | Action |
 | :--- | :--- | :---: | :---: | :--- |
-| **SIG-P-B-101** | Reverse Layer Inversion Shield | 58 ms | ❌ FAIL | Block merge (3 direct cross-layer package calls) |
-| **SIG-C-R-102** | God Type Complexity Limit | 206 ms | ❌ FAIL | Block merge (12 types exceed 30 methods) |
-| **SIG-P-B-103** | GitOps Engine Layer Isolation | 27 ms | ✅ PASS | Compliant (0 upward calls into host services) |
-| **SIG-P-B-104** | Storage Abstraction Boundary | 29 ms | ✅ PASS | Compliant (secrets access encapsulated in `util/db`) |
-| **SIG-P-B-105** | Notification Subsystem DB Decoupling | 2 ms | ❌ FAIL | Block merge (2 direct `db.NewDB` instantiations) |
-| **SIG-M-B-106** | Public Authentication Bypass Audit | 8 ms | ⚠️ WARN | Audit required (4 legitimate public bypasses) |
-| **Total Suite** | **All 6 Invariant Gates (incl. SQLite/YAML init)** | **422 ms** (`330 ms` queries) | ❌ **FAIL** | **Exit Code 1 (`17` errors + `4` warnings)** |
+| **SIG-P-B-101** | Reverse Layer Inversion Shield | 36 ms | ❌ FAIL | Block merge (3 direct cross-layer package calls) |
+| **SIG-C-R-102** | God Type Complexity Limit | 18 ms | ❌ FAIL | Block merge (12 types exceed 30 methods) |
+| **SIG-P-B-103** | GitOps Engine Layer Isolation | 29 ms | ✅ PASS | Compliant (0 upward calls into host services) |
+| **SIG-P-B-104** | Storage Abstraction Boundary | 50 ms | ✅ PASS | Compliant (secrets access encapsulated in `util/db`) |
+| **SIG-P-B-105** | Notification Subsystem DB Decoupling | 29 ms | ❌ FAIL | Block merge (2 direct `db.NewDB` instantiations) |
+| **SIG-M-B-106** | Public Authentication Bypass Audit | 1 ms | ⚠️ WARN | Audit required (4 legitimate public bypasses) |
+| **Total Suite** | **All 6 Invariant Gates (parallel execution)** | **55 ms** (`163 ms` thread sum) | ❌ **FAIL** | **Exit Code 1 (`17` errors + `4` warnings)** |
 
 ---
 
 ## 4. Brownfield Adoption & Monotonic SHA-256 Ratchet Lifecycle
 
-In a mature 4,216-file repository like `argoproj/argo-cd`, teams cannot freeze feature pull requests for weeks to refactor `SettingsManager` (`70` methods) and `ApplicationController` (`64` methods) on Day 1. CodeExplorer solves brownfield adoption via **line-shift-immune SHA-256 baseline ratchets**:
+In a mature 4,803-file repository like `argoproj/argo-cd`, teams cannot freeze feature pull requests for weeks to refactor `ApplicationController` (`83` methods) and `SettingsManager` (`75` methods) on Day 1. CodeExplorer solves brownfield adoption via **line-shift-immune SHA-256 baseline ratchets**:
 
 $$\text{Fingerprint} = \text{SHA256}(\text{GateId} \parallel \text{FilePath} \parallel \text{Symbol} \parallel \text{Target} \parallel \text{Occurrence})$$
 
-We executed the complete 4-phase lifecycle live on `argoproj/argo-cd @ 6d689fa3` ([`results/ratchet-lifecycle-output.txt`](./results/ratchet-lifecycle-output.txt)):
+We executed the complete 4-phase lifecycle live on `argoproj/argo-cd @ 58eefc9` ([`results/ratchet-lifecycle-output.txt`](./results/ratchet-lifecycle-output.txt)):
 
 | Lifecycle Phase | Engineering Scenario on `argo-cd` | CLI Command | Gate Latency | Findings (`new` vs `tolerated`) | Exit Code & Outcome |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| **Phase 1: Day 0 Audit** | Evaluate 6 rules on unbaselined `argo-cd` | `ce gate check` | **422 ms** | `21 new` (`17` errors + `4` warnings) | **`Exit 1`** — Discovers full baseline debt |
-| **Phase 2: Baseline Freeze & Line-Shift Test** | Freeze debt into `.codeexplorer/baselines/*.json`, then insert `+15` comment lines at top of `service.go` (`66` &rarr; `81`, `89` &rarr; `104`) | `ce gate ratchet --update`<br>`ce gate check --scan` | **356 ms**<br>(`2.63 s` w/ scan) | `0 new`, `21 tolerated` | **`Exit 0`** — CI turns green immediately; zero false alarms when line numbers shift |
-| **Phase 3: Pre-Commit / PR Regression Block** | Developer PR adds `GetClusterSecretCount` calling `db.NewDB` at `util/notification/argocd/service.go:188:14` | `ce gate check`<br>`ce gate details --new` | **196 ms**<br>(`3 ms` details) | **`1 new`** on `SIG-P-B-105`, `21 tolerated` | **`Exit 1`** — Blocks PR and prints *only* the single new violation |
-| **Phase 4: Monotonic Debt Tightening** | Engineer refactors `GetCommitMetadata` to use injected `ArgoDB` (dropping `SIG-P-B-105` from `2` &rarr; `1` violation) | `ce gate check`<br>`ce gate ratchet --update` | **183 ms** | `0 new`, `20 tolerated` (`1` ratchet opportunity) | **`Exit 0`** — Prompts & locks ceiling down (`allowedViolations: 2` &rarr; `1`) |
+| **Phase 1: Day 0 Audit** | Evaluate 6 rules on unbaselined `argo-cd` | `ce gate check` | **55 ms** | `21 new` (`17` errors + `4` warnings) | **`Exit 1`** — Discovers full baseline debt |
+| **Phase 2: Baseline Freeze & Line-Shift Test** | Freeze debt into `.ce/baselines/*.json`, then insert `+15` comment lines at top of `service.go` (`66` &rarr; `81`, `89` &rarr; `104`) | `ce gate ratchet --update`<br>`ce gate check --scan` | **50 ms**<br>(`470 ms` w/ incremental scan) | `0 new`, `21 tolerated` | **`Exit 0`** — CI turns green immediately; zero false alarms when line numbers shift |
+| **Phase 3: Pre-Commit / PR Regression Block** | Developer PR adds `GetClusterSecretCount` calling `db.NewDB` at `util/notification/argocd/service.go:188:14` | `ce gate check`<br>`ce gate details` | **52 ms**<br>(`27 ms` gate details) | **`1 new`** on `SIG-P-B-105`, `21 tolerated` | **`Exit 1`** — Blocks PR and prints *only* the single new violation |
+| **Phase 4: Monotonic Debt Tightening** | Engineer refactors `GetCommitMetadata` to use injected `ArgoDB` (dropping `SIG-P-B-105` from `2` &rarr; `1` violation) | `ce gate check`<br>`ce gate ratchet --update` | **55 ms** | `0 new`, `20 tolerated` (`1` ratchet opportunity) | **`Exit 0`** — Prompts & locks ceiling down (`allowedViolations: 2` &rarr; `1`) |
 
 ---
 
@@ -80,15 +80,15 @@ Pinpoints the exact 3 direct package-level function calls where foundational `ut
 
 ### Rule 2: God Type Complexity Limit (`SIG-C-R-102`) — FAIL (`12` violations)
 Identifies 12 production types across Go and TypeScript (`11` Go structs + `1` Angular service class) exceeding the 30-method threshold:
-1. `SettingsManager` (`util/settings/settings.go`): **70 methods**
-2. `ApplicationController` (`controller/appcontroller.go`): **64 methods**
-3. `client` (`pkg/apiclient/apiclient.go`): **61 methods**
-4. `Server` (`server/application/application.go`): **59 methods**
-5. `nativeGitClient` (`util/git/client.go`): **50 methods**
-6. `store` (`gitops-engine/pkg/cache/cluster.go`): **44 methods**
-7. `ArgoCDSettings` (`util/settings/settings.go`): **38 methods**
-8. `ApplicationsService` (`ui/src/app/shared/services/applications-service.ts`): **36 methods**
-9. `db` (`util/db/repository.go`): **35 methods**
+1. `ApplicationController` (`controller/appcontroller.go`): **83 methods**
+2. `SettingsManager` (`util/settings/settings.go`): **75 methods**
+3. `client` (`pkg/apiclient/apiclient.go`): **64 methods**
+4. `db` (`util/db/db.go`): **60 methods**
+5. `Server` (`server/application/application.go`): **59 methods**
+6. `nativeGitClient` (`util/git/client.go`): **51 methods**
+7. `store` (`gitops-engine/pkg/cache/cluster.go`): **45 methods**
+8. `ArgoCDSettings` (`util/settings/settings.go`): **38 methods**
+9. `ApplicationsService` (`ui/src/app/shared/services/applications-service.ts`): **36 methods**
 10. `Service` (`reposerver/repository/repository.go`): **35 methods**
 11. `syncContext` (`gitops-engine/pkg/sync/sync_context.go`): **35 methods**
 12. `Cache` (`reposerver/cache/cache.go`): **34 methods**

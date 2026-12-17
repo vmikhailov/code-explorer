@@ -319,6 +319,7 @@ pub struct IndexStats {
     pub files_skipped: usize,
     pub projects_discovered: usize,
     pub was_noop_fast_path: bool,
+    pub was_incremental: bool,
     pub unresolved_refs_total: usize,
     pub unresolved_refs_resolved: usize,
     pub nodes_written: usize,

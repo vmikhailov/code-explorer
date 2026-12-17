@@ -1,8 +1,9 @@
 //! Stage 5.6a: CQRS `Message` materialization, handler/publisher wiring, and canonical `Topic` edge bridging.
 
 use ce_ontology::{
-    CqrsMessageRole, EdgeData, FunctionKind, GraphNode, MessageProps, NodeData, NodeKind,
-    RelationshipKind, TypeKind,
+    BrokerKind, CqrsMessageRole, EdgeData, EntryPointProps, EvidenceKind, FunctionKind, GraphNode,
+    MessageProps, NodeData, NodeKind, RelationshipKind, SymbolEvidenceProps, TargetRefKind,
+    TopicProps, TypeKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -469,6 +470,18 @@ impl GraphPass for CqrsPass {
         //    the canonical `Topic` & `Message`.
         bridge_topic_edges(ctx.graph, &mut stats);
         propagate_wrapper_publishes(ctx.graph, &ctx.scratch.type_hints, &mut stats);
+        let broker_wrapper_fns =
+            propagate_broker_wrapper_sinks(ctx, &declared_types, &fn_params_by_fn, &mut stats);
+        let consumer_wrapper_fns =
+            propagate_metadata_reflection_consumers(ctx, &declared_types, &mut stats);
+        propagate_di_token_broker_bindings(
+            ctx,
+            &declared_types,
+            &fn_params_by_fn,
+            &broker_wrapper_fns,
+            &consumer_wrapper_fns,
+            &mut stats,
+        );
 
         stats
     }
@@ -834,6 +847,1521 @@ fn propagate_wrapper_publishes(
             stats.edges_added += 1;
         }
     }
+}
+
+type FnParamsMap = FxHashMap<NodeIdx, Vec<(u16, String, Option<String>)>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BrokerSinkParam {
+    broker: Option<BrokerKind>,
+    param_pos: u16,
+    prop_key: Option<String>,
+}
+
+/// Propagates parameterized broker publish sinks (`fn(topic)` / `fn({ key: topic })` /
+/// `fn(items)` -> `broker.publish(item.key)`) backward across `CALLS` and `IMPLEMENTS`
+/// wrapper boundaries, materializing concrete `(Caller)-[:PUBLISHES_TO]->(Topic)` edges
+/// whenever a non-test caller supplies a literal, constant/enum, or language-spec reflected
+/// type name (`Class.name` / `Class.__name__`).
+fn propagate_broker_wrapper_sinks(
+    ctx: &mut PassContext<'_>,
+    declared_types: &FxHashMap<String, NodeIdx>,
+    fn_params_by_fn: &FnParamsMap,
+    stats: &mut PassStats,
+) -> FxHashMap<NodeIdx, Option<BrokerKind>> {
+    let mut proved_fns: FxHashMap<NodeIdx, Option<BrokerKind>> = FxHashMap::default();
+    if ctx.scratch.dynamic_topic_sinks.is_empty() || ctx.scratch.call_slices.is_empty() {
+        return proved_fns;
+    }
+
+    let declared_type_names: FxHashSet<String> = declared_types.keys().cloned().collect();
+
+    // 1. Seed direct broker publish sinks whose unresolved channel expression references a parameter.
+    let mut wrappers: FxHashMap<NodeIdx, Vec<BrokerSinkParam>> = FxHashMap::default();
+    for sink in &ctx.scratch.dynamic_topic_sinks {
+        if sink.is_consumer
+            || !ctx.graph.is_alive(sink.publisher)
+            || is_test_node(ctx.graph, sink.publisher)
+        {
+            continue;
+        }
+        proved_fns.entry(sink.publisher).or_insert(sink.broker);
+        let Some(params) = fn_params_by_fn.get(&sink.publisher) else {
+            continue;
+        };
+        if let Some((param_pos, prop_key)) =
+            match_expr_to_param(&sink.raw_channel, params, &declared_type_names)
+        {
+            insert_sink_param(
+                &mut wrappers,
+                sink.publisher,
+                BrokerSinkParam {
+                    broker: sink.broker,
+                    param_pos,
+                    prop_key,
+                },
+            );
+        }
+    }
+    if wrappers.is_empty() {
+        return proved_fns;
+    }
+
+    // 2. Pre-index `impl_fn -> iface_fns` across `Implements` / `InheritsFrom` boundaries.
+    let impl_to_iface = build_impl_to_iface_methods(ctx.graph);
+
+    // 3. Index `call_slices` only for functions that call at least one wrapper (rebuilt per hop
+    //    incrementally so we never scan unrelated callers).
+    let mut slices_by_caller: FxHashMap<NodeIdx, Vec<usize>> = FxHashMap::default();
+    let mut indexed_callers: FxHashSet<NodeIdx> = FxHashSet::default();
+    let collect_caller_slices = |wrapper_set: &FxHashMap<NodeIdx, Vec<BrokerSinkParam>>,
+                                     graph: &WorkGraph,
+                                     slices_by_caller: &mut FxHashMap<NodeIdx, Vec<usize>>,
+                                     indexed_callers: &mut FxHashSet<NodeIdx>| {
+        let mut new_callers: FxHashSet<NodeIdx> = FxHashSet::default();
+        for &wfn in wrapper_set.keys() {
+            for e in graph.in_edges(wfn) {
+                if e.kind == RelationshipKind::Calls
+                    && graph.node(e.from).kind() == NodeKind::Function
+                    && !is_test_node(graph, e.from)
+                    && indexed_callers.insert(e.from)
+                {
+                    new_callers.insert(e.from);
+                }
+            }
+        }
+        if new_callers.is_empty() {
+            return;
+        }
+        for (idx, cs) in ctx.scratch.call_slices.iter().enumerate() {
+            if new_callers.contains(&cs.caller) {
+                slices_by_caller.entry(cs.caller).or_default().push(idx);
+            }
+        }
+    };
+
+    // Fixed-point backward propagation across interfaces and thin wrapper functions (max 3 hops).
+    for _round in 0..3 {
+        let mut changed = false;
+
+        // 3a. Lift concrete implementation sinks to their interface / base methods.
+        let cur_wrappers: Vec<(NodeIdx, Vec<BrokerSinkParam>)> = wrappers
+            .iter()
+            .map(|(&k, v)| (k, v.clone()))
+            .collect();
+        for (impl_fn, specs) in &cur_wrappers {
+            if let Some(ifaces) = impl_to_iface.get(impl_fn) {
+                for &iface_fn in ifaces {
+                    for sp in specs {
+                        if insert_sink_param(&mut wrappers, iface_fn, sp.clone()) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        collect_caller_slices(
+            &wrappers,
+            ctx.graph,
+            &mut slices_by_caller,
+            &mut indexed_callers,
+        );
+
+        // 3b. Propagate from wrapper callees to wrapper callers that forward a parameter.
+        let mut new_entries: Vec<(NodeIdx, BrokerSinkParam)> = Vec::new();
+        let wrapper_keys: Vec<NodeIdx> = wrappers.keys().copied().collect();
+        for wfn in wrapper_keys {
+            let Some(w_specs) = wrappers.get(&wfn) else {
+                continue;
+            };
+            let w_name = ctx.graph.node(wfn).name.as_str();
+            for e in ctx.graph.in_edges(wfn) {
+                if e.kind != RelationshipKind::Calls
+                    || ctx.graph.node(e.from).kind() != NodeKind::Function
+                    || is_test_node(ctx.graph, e.from)
+                {
+                    continue;
+                }
+                let caller = e.from;
+                let Some(caller_params) = fn_params_by_fn.get(&caller) else {
+                    continue;
+                };
+                let Some(slice_idxs) = slices_by_caller.get(&caller) else {
+                    continue;
+                };
+                for &si in slice_idxs {
+                    let cs = &ctx.scratch.call_slices[si];
+                    if cs.callee_name != w_name {
+                        continue;
+                    }
+                    for sp in w_specs {
+                        if cs.arg_index != sp.param_pos {
+                            continue;
+                        }
+                        if let Some((c_pos, c_prop)) = forward_arg_to_caller_param(
+                            &cs.raw_expr,
+                            sp.prop_key.as_deref(),
+                            caller_params,
+                            &declared_type_names,
+                        ) {
+                            new_entries.push((
+                                caller,
+                                BrokerSinkParam {
+                                    broker: sp.broker,
+                                    param_pos: c_pos,
+                                    prop_key: c_prop,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for (caller, sp) in new_entries {
+            if insert_sink_param(&mut wrappers, caller, sp) {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    collect_caller_slices(
+        &wrappers,
+        ctx.graph,
+        &mut slices_by_caller,
+        &mut indexed_callers,
+    );
+
+    // 4. Build lightweight constant + declared-type lookup for concrete topic materialization.
+    let mut local_consts: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+    let mut global_consts: FxHashMap<String, Option<String>> = FxHashMap::default();
+    for (&fidx, entries) in &ctx.scratch.const_tables {
+        let f_is_test = is_test_node(ctx.graph, fidx);
+        for e in entries {
+            let v = e.value.trim();
+            if v.is_empty()
+                || v.len() > 160
+                || ce_semantics::canonical::is_unresolved_template_topic(v)
+            {
+                continue;
+            }
+            local_consts.insert((fidx, e.name.clone()), v.to_owned());
+            if e.is_exported && !f_is_test {
+                match global_consts.get_mut(&e.name) {
+                    None => {
+                        global_consts.insert(e.name.clone(), Some(v.to_owned()));
+                    }
+                    Some(slot) if slot.as_deref() != Some(v) => {
+                        *slot = None;
+                    }
+                    _ => {}
+                }
+                if let Some((_, short)) = e.name.rsplit_once('.') {
+                    match global_consts.get_mut(short) {
+                        None => {
+                            global_consts.insert(short.to_owned(), Some(v.to_owned()));
+                        }
+                        Some(slot) if slot.as_deref() != Some(v) => {
+                            *slot = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Materialize concrete `(Caller)-[:PUBLISHES_TO]->(Topic)` edges.
+    let mut topic_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Topic) {
+        topic_by_name
+            .entry(ctx.graph.node(tidx).name.to_ascii_lowercase())
+            .or_insert(tidx);
+    }
+
+    let mut additions: Vec<(NodeIdx, Option<BrokerKind>, String, u32)> = Vec::new();
+    let mut seen_add: FxHashSet<(NodeIdx, String)> = FxHashSet::default();
+    for (&wfn, w_specs) in &wrappers {
+        let w_name = ctx.graph.node(wfn).name.as_str();
+        for e in ctx.graph.in_edges(wfn) {
+            if e.kind != RelationshipKind::Calls
+                || ctx.graph.node(e.from).kind() != NodeKind::Function
+                || is_test_node(ctx.graph, e.from)
+            {
+                continue;
+            }
+            let caller = e.from;
+            let caller_params = fn_params_by_fn.get(&caller);
+            let Some(slice_idxs) = slices_by_caller.get(&caller) else {
+                continue;
+            };
+            let owner_file = ctx.graph.owner_file(caller);
+            let owner_lang = owner_file.and_then(|f| match ctx.graph.data(f) {
+                NodeData::File(fp) => fp.language.as_deref(),
+                _ => None,
+            });
+            for &si in slice_idxs {
+                let cs = &ctx.scratch.call_slices[si];
+                if cs.callee_name != w_name {
+                    continue;
+                }
+                for sp in w_specs {
+                    if cs.arg_index != sp.param_pos {
+                        continue;
+                    }
+                    let resolved_list: Vec<String> = match sp.prop_key.as_deref() {
+                        None => {
+                            let raw_t = cs.raw_expr.trim();
+                            if caller_params.is_some_and(|ps| {
+                                match_expr_to_param(raw_t, ps, &declared_type_names).is_some()
+                            }) {
+                                Vec::new()
+                            } else if let Some(ref rv) = cs.resolved_value {
+                                if let Some(inner) =
+                                    crate::passes::constants::unwrap_single_placeholder(rv)
+                                {
+                                    resolve_concrete_topic_value(
+                                        inner,
+                                        owner_file,
+                                        owner_lang,
+                                        &local_consts,
+                                        &global_consts,
+                                        &declared_type_names,
+                                    )
+                                    .into_iter()
+                                    .collect()
+                                } else {
+                                    validate_concrete_topic_value(rv).into_iter().collect()
+                                }
+                            } else {
+                                resolve_concrete_topic_value(
+                                    raw_t,
+                                    owner_file,
+                                    owner_lang,
+                                    &local_consts,
+                                    &global_consts,
+                                    &declared_type_names,
+                                )
+                                .into_iter()
+                                .collect()
+                            }
+                        }
+                        Some(k) => extract_all_prop_exprs_from_arg(&cs.raw_expr, k)
+                            .into_iter()
+                            .filter(|cand| {
+                                !caller_params.is_some_and(|ps| {
+                                    match_expr_to_param(cand, ps, &declared_type_names).is_some()
+                                })
+                            })
+                            .filter_map(|cand| {
+                                resolve_concrete_topic_value(
+                                    &cand,
+                                    owner_file,
+                                    owner_lang,
+                                    &local_consts,
+                                    &global_consts,
+                                    &declared_type_names,
+                                )
+                            })
+                            .collect(),
+                    };
+                    for resolved in resolved_list {
+                        if seen_add.insert((caller, resolved.to_ascii_lowercase())) {
+                            additions.push((caller, sp.broker, resolved, cs.line));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
+    for (caller, broker, topic_name, call_line) in additions {
+        let low = topic_name.to_ascii_lowercase();
+        let caller_fp = ctx.graph.node(caller).file_path.clone();
+        let topic_idx = if let Some(&existing) = topic_by_name.get(&low) {
+            existing
+        } else {
+            let mut tnode = GraphNode::new(
+                ids::topic_id(&topic_name),
+                topic_name.clone(),
+                NodeData::Topic(TopicProps {
+                    broker,
+                    channel: Some(topic_name.clone()),
+                    target_kind: TargetRefKind::Concrete,
+                }),
+            );
+            tnode.file_path = caller_fp.clone();
+            let (tidx, inserted) = ctx.graph.add_node_or_get(tnode);
+            if inserted {
+                ctx.graph.set_owner(
+                    tidx,
+                    ctx.graph.owner_file(caller),
+                    ctx.graph.owner_project(caller),
+                    0,
+                );
+                stats.nodes_added += 1;
+                if let Some(ss) = sem_struct
+                    && ctx
+                        .graph
+                        .add_edge(ss, tidx, RelationshipKind::Contains, EdgeData::None)
+                        .is_some()
+                {
+                    stats.edges_added += 1;
+                }
+            }
+            topic_by_name.insert(low, tidx);
+            tidx
+        };
+        let evidence = EdgeData::Semantic(SymbolEvidenceProps {
+            file_path: caller_fp,
+            line: (call_line > 0).then_some(call_line),
+            line_end: (call_line > 0).then_some(call_line),
+            operation: Some("publish".to_owned()),
+            evidence_kind: Some(EvidenceKind::Publish),
+        });
+        if ctx
+            .graph
+            .add_edge(caller, topic_idx, RelationshipKind::PublishesTo, evidence)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+
+    for (&wfn, specs) in &wrappers {
+        let broker = specs.iter().find_map(|s| s.broker);
+        proved_fns.entry(wfn).or_insert(broker);
+    }
+    proved_fns
+}
+
+type TopicConstTables = (
+    FxHashMap<(NodeIdx, String), String>,
+    FxHashMap<String, Option<String>>,
+);
+
+/// Builds per-file and unambiguous workspace-wide constant lookup tables for topic resolution.
+fn build_topic_const_tables(ctx: &PassContext<'_>) -> TopicConstTables {
+    let mut local_consts: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
+    let mut global_consts: FxHashMap<String, Option<String>> = FxHashMap::default();
+    for (&fidx, entries) in &ctx.scratch.const_tables {
+        let f_is_test = is_test_node(ctx.graph, fidx);
+        for e in entries {
+            let v = e.value.trim();
+            if v.is_empty() || v.contains('{') {
+                continue;
+            }
+            local_consts.insert((fidx, e.name.clone()), v.to_owned());
+            if let Some((_, short)) = e.name.rsplit_once('.') {
+                local_consts
+                    .entry((fidx, short.to_owned()))
+                    .or_insert_with(|| v.to_owned());
+            }
+            if e.is_exported && !f_is_test {
+                match global_consts.get_mut(&e.name) {
+                    None => {
+                        global_consts.insert(e.name.clone(), Some(v.to_owned()));
+                    }
+                    Some(slot) if slot.as_deref() != Some(v) => {
+                        *slot = None;
+                    }
+                    _ => {}
+                }
+                if let Some((_, short)) = e.name.rsplit_once('.') {
+                    match global_consts.get_mut(short) {
+                        None => {
+                            global_consts.insert(short.to_owned(), Some(v.to_owned()));
+                        }
+                        Some(slot) if slot.as_deref() != Some(v) => {
+                            *slot = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (local_consts, global_consts)
+}
+
+/// Resolves the enclosing named `Function` for an expression/call site (walking out of anonymous
+/// returned arrow functions such as `export function Processor(opts) { return (target) => SetMetadata(...); }`).
+fn enclosing_named_function(graph: &WorkGraph, mut fn_idx: NodeIdx) -> Option<NodeIdx> {
+    for _ in 0..4 {
+        let name = graph.node(fn_idx).name.as_str();
+        let is_anon = name.is_empty()
+            || name.starts_with('<')
+            || name.starts_with("anon")
+            || name.contains('#')
+            || name == "=>";
+        if !is_anon {
+            return Some(fn_idx);
+        }
+        let parent = graph
+            .in_edges(fn_idx)
+            .find(|e| e.kind == RelationshipKind::Declares && graph.node(e.from).kind() == NodeKind::Function)
+            .map(|e| e.from)?;
+        fn_idx = parent;
+    }
+    None
+}
+
+/// Maps every `Function` to its owning `Type` (via incoming `HasMethod` edge).
+fn build_fn_owner_type_map(graph: &WorkGraph) -> FxHashMap<NodeIdx, NodeIdx> {
+    let mut map = FxHashMap::default();
+    for tidx in graph.nodes_of_kind(NodeKind::Type) {
+        for e in graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::HasMethod
+                && graph.node(e.to).kind() == NodeKind::Function
+            {
+                map.entry(e.to).or_insert(tidx);
+            }
+        }
+    }
+    map
+}
+
+/// Canonicalizes a metadata key argument (`SetMetadata(KEY, ...)` / `reflector.get(KEY, ...)`)
+/// so definitions and reflection readers match whether the key folded to a constant or remained symbolic.
+fn canonicalize_metadata_key(
+    cs: &crate::graph::scratch::CallSliceSignal,
+    owner_file: Option<NodeIdx>,
+    owner_lang: Option<&str>,
+    local_consts: &FxHashMap<(NodeIdx, String), String>,
+    global_consts: &FxHashMap<String, Option<String>>,
+    declared_type_names: &FxHashSet<String>,
+) -> Option<String> {
+    if let Some(rv) = cs.resolved_value.as_deref()
+        && !rv.trim().is_empty()
+        && !rv.contains('{')
+    {
+        return Some(rv.trim().to_ascii_lowercase());
+    }
+    if let Some(resolved) = resolve_concrete_topic_value(
+        &cs.raw_expr,
+        owner_file,
+        owner_lang,
+        local_consts,
+        global_consts,
+        declared_type_names,
+    ) {
+        return Some(resolved.to_ascii_lowercase());
+    }
+    let (expr, _) = unwrap_arg_expr_or_literal(&cs.raw_expr);
+    let clean = expr.trim();
+    if clean.is_empty() || clean.len() > 160 {
+        return None;
+    }
+    Some(clean.to_ascii_lowercase())
+}
+
+/// Ensures a canonical `Topic` node exists in `graph` and returns its `NodeIdx`.
+fn ensure_canonical_topic(
+    graph: &mut WorkGraph,
+    topic_by_name: &mut FxHashMap<String, NodeIdx>,
+    sem_struct: Option<NodeIdx>,
+    anchor_node: NodeIdx,
+    broker: Option<BrokerKind>,
+    topic_name: &str,
+    stats: &mut PassStats,
+) -> NodeIdx {
+    let low = topic_name.to_ascii_lowercase();
+    if let Some(&existing) = topic_by_name.get(&low) {
+        return existing;
+    }
+    let mut tnode = GraphNode::new(
+        ids::topic_id(topic_name),
+        topic_name.to_owned(),
+        NodeData::Topic(TopicProps {
+            broker,
+            channel: Some(topic_name.to_owned()),
+            target_kind: TargetRefKind::Concrete,
+        }),
+    );
+    tnode.file_path = graph.node(anchor_node).file_path.clone();
+    let (tidx, inserted) = graph.add_node_or_get(tnode);
+    if inserted {
+        graph.set_owner(
+            tidx,
+            graph.owner_file(anchor_node),
+            graph.owner_project(anchor_node),
+            0,
+        );
+        stats.nodes_added += 1;
+        if let Some(ss) = sem_struct
+            && graph
+                .add_edge(ss, tidx, RelationshipKind::Contains, EdgeData::None)
+                .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+    topic_by_name.insert(low, tidx);
+    tidx
+}
+
+/// Pattern 1: Metadata-Key Reflection Discovery (`Decorator -> SetMetadata(KEY) <-> reflector.get(KEY) -> Broker Consumer Sink`).
+///
+/// Discovers custom application/framework consumer decorators without hardcoding their names:
+/// 1. Finds decorator factory functions that call `SetMetadata(KEY, ...)` / `Reflect.defineMetadata(KEY, ...)`.
+/// 2. Finds reflection readers calling `reflector.get*(KEY, ...)` / `Reflect.getMetadata(KEY, ...)`.
+/// 3. Proves a `KEY` is a message-broker consumer key ONLY when the reader function (or its owning
+///    type / callers within 4 hops across `CALLS` and `IMPLEMENTS`) reaches a real broker consumer
+///    sink (e.g. `new Worker(...)`, `channel.consume(...)`, `consumer.subscribe(...)`).
+/// 4. Materializes `(Target)-[:SUBSCRIBES_TO]->(Topic)` + `EntryPoint(message-consumer)` with
+///    exact creation-time `SymbolEvidenceProps` for every non-test `@Decorator(...)` site.
+fn propagate_metadata_reflection_consumers(
+    ctx: &mut PassContext<'_>,
+    declared_types: &FxHashMap<String, NodeIdx>,
+    stats: &mut PassStats,
+) -> FxHashMap<NodeIdx, Option<BrokerKind>> {
+    let mut consumer_sink_fns: FxHashMap<NodeIdx, Option<BrokerKind>> = FxHashMap::default();
+
+    // Seed direct consumer broker sinks (both unresolved symbolic sinks and concrete live sinks).
+    for sink in &ctx.scratch.dynamic_topic_sinks {
+        if sink.is_consumer
+            && ctx.graph.is_alive(sink.publisher)
+            && !is_test_node(ctx.graph, sink.publisher)
+        {
+            consumer_sink_fns.entry(sink.publisher).or_insert(sink.broker);
+        }
+    }
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Topic) {
+        let broker = match ctx.graph.data(tidx) {
+            NodeData::Topic(tp) => tp.broker,
+            _ => None,
+        };
+        if broker.is_some_and(BrokerKind::is_in_process) {
+            continue;
+        }
+        for e in ctx.graph.in_edges(tidx) {
+            if matches!(
+                e.kind,
+                RelationshipKind::SubscribesTo
+                    | RelationshipKind::Consumes
+                    | RelationshipKind::SubscribedBy
+            ) && ctx.graph.node(e.from).kind() == NodeKind::Function
+                && !is_test_node(ctx.graph, e.from)
+            {
+                consumer_sink_fns.entry(e.from).or_insert(broker);
+            }
+        }
+    }
+
+    if consumer_sink_fns.is_empty()
+        || ctx.scratch.call_slices.is_empty()
+        || ctx.scratch.decorator_sites.is_empty()
+    {
+        return consumer_sink_fns;
+    }
+
+    // Propagate consumer sink reachability backward across `IMPLEMENTS` and `CALLS` (max 4 hops).
+    let impl_to_iface = build_impl_to_iface_methods(ctx.graph);
+    for _ in 0..4 {
+        let mut to_add: Vec<(NodeIdx, Option<BrokerKind>)> = Vec::new();
+        for (&sfn, &broker) in &consumer_sink_fns {
+            if let Some(ifaces) = impl_to_iface.get(&sfn) {
+                for &ifn in ifaces {
+                    if !consumer_sink_fns.contains_key(&ifn) {
+                        to_add.push((ifn, broker));
+                    }
+                }
+            }
+            for e in ctx.graph.in_edges(sfn) {
+                if e.kind == RelationshipKind::Calls
+                    && ctx.graph.node(e.from).kind() == NodeKind::Function
+                    && !is_test_node(ctx.graph, e.from)
+                    && !consumer_sink_fns.contains_key(&e.from)
+                {
+                    to_add.push((e.from, broker));
+                }
+            }
+        }
+        if to_add.is_empty() {
+            break;
+        }
+        for (f, b) in to_add {
+            consumer_sink_fns.entry(f).or_insert(b);
+        }
+    }
+
+    let fn_owner_type = build_fn_owner_type_map(ctx.graph);
+    let mut consumer_sink_types: FxHashMap<NodeIdx, Option<BrokerKind>> = FxHashMap::default();
+    for (&sfn, &broker) in &consumer_sink_fns {
+        if let Some(&ty) = fn_owner_type.get(&sfn) {
+            consumer_sink_types.entry(ty).or_insert(broker);
+        }
+    }
+
+    let declared_type_names: FxHashSet<String> = declared_types.keys().cloned().collect();
+    let (local_consts, global_consts) = build_topic_const_tables(ctx);
+
+    // 1. Collect `metadata_key -> Vec<decorator_name>` from `SetMetadata` / `defineMetadata` calls,
+    //    and `(reader_fn, metadata_key)` from `reflector.get*` / `Reflect.getMetadata` calls.
+    let mut key_to_decorators: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    let mut reflector_reads: Vec<(NodeIdx, String)> = Vec::new();
+
+    for cs in &ctx.scratch.call_slices {
+        if cs.arg_index != 0 || !ctx.graph.is_alive(cs.caller) || is_test_node(ctx.graph, cs.caller)
+        {
+            continue;
+        }
+        let owner_file = ctx.graph.owner_file(cs.caller);
+        let owner_lang = owner_file.and_then(|f| match ctx.graph.data(f) {
+            NodeData::File(fp) => fp.language.as_deref(),
+            _ => None,
+        });
+
+        let is_set_meta = cs.callee_name == "SetMetadata"
+            || (cs.callee_name == "defineMetadata"
+                && cs
+                    .receiver
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case("Reflect")));
+        if is_set_meta {
+            if let Some(dec_fn) = enclosing_named_function(ctx.graph, cs.caller)
+                && let Some(key) = canonicalize_metadata_key(
+                    cs,
+                    owner_file,
+                    owner_lang,
+                    &local_consts,
+                    &global_consts,
+                    &declared_type_names,
+                )
+            {
+                let dec_name = ctx.graph.node(dec_fn).name.clone();
+                let list = key_to_decorators.entry(key).or_default();
+                if !list.contains(&dec_name) {
+                    list.push(dec_name);
+                }
+            }
+            continue;
+        }
+
+        let is_get_meta = (matches!(
+            cs.callee_name.as_str(),
+            "get" | "getAll" | "getAllAndOverride" | "getAllAndMerge"
+        ) && cs
+            .receiver
+            .as_deref()
+            .is_some_and(|r| r.to_ascii_lowercase().contains("reflector")))
+            || (cs.callee_name == "getMetadata"
+                && cs
+                    .receiver
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case("Reflect")));
+        if is_get_meta
+            && let Some(key) = canonicalize_metadata_key(
+                cs,
+                owner_file,
+                owner_lang,
+                &local_consts,
+                &global_consts,
+                &declared_type_names,
+            )
+        {
+            reflector_reads.push((cs.caller, key));
+        }
+    }
+
+    if key_to_decorators.is_empty() || reflector_reads.is_empty() {
+        return consumer_sink_fns;
+    }
+
+    // 2. Prove which metadata keys flow into a broker consumer sink.
+    let mut proven_decorators: FxHashMap<String, Option<BrokerKind>> = FxHashMap::default();
+    for (reader_fn, key) in reflector_reads {
+        let Some(dec_names) = key_to_decorators.get(&key) else {
+            continue;
+        };
+        let mut proven_broker: Option<Option<BrokerKind>> = None;
+
+        // Direct or same-type proof (e.g. `JobRepository.setup` + `JobRepository.startWorkers`).
+        if let Some(&b) = consumer_sink_fns.get(&reader_fn) {
+            proven_broker = Some(b);
+        } else if let Some(&ty) = fn_owner_type.get(&reader_fn)
+            && let Some(&b) = consumer_sink_types.get(&ty)
+        {
+            proven_broker = Some(b);
+        } else {
+            // Walk callers of `reader_fn` up to 3 hops to check if a consumer dispatcher calls it
+            // (e.g. `MessageQueueMetadataAccessor.getProcessorMetadata` <- `MessageQueueExplorer.explore`).
+            let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+            let mut frontier: Vec<NodeIdx> = vec![reader_fn];
+            visited.insert(reader_fn);
+            for _ in 0..3 {
+                let mut next = Vec::new();
+                for cur in frontier {
+                    for e in ctx.graph.in_edges(cur) {
+                        if e.kind == RelationshipKind::Calls
+                            && ctx.graph.node(e.from).kind() == NodeKind::Function
+                            && !is_test_node(ctx.graph, e.from)
+                            && visited.insert(e.from)
+                        {
+                            if let Some(&b) = consumer_sink_fns.get(&e.from) {
+                                proven_broker = Some(b);
+                                break;
+                            }
+                            if let Some(&ty) = fn_owner_type.get(&e.from)
+                                && let Some(&b) = consumer_sink_types.get(&ty)
+                            {
+                                proven_broker = Some(b);
+                                break;
+                            }
+                            next.push(e.from);
+                        }
+                    }
+                    if proven_broker.is_some() {
+                        break;
+                    }
+                }
+                if proven_broker.is_some() || next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+        }
+
+        if let Some(broker) = proven_broker {
+            for dname in dec_names {
+                proven_decorators.entry(dname.clone()).or_insert(broker);
+            }
+        }
+    }
+
+    if proven_decorators.is_empty() {
+        return consumer_sink_fns;
+    }
+
+    // 3. Materialize consumer `Topic` + `SUBSCRIBES_TO` + `EntryPoint(message-consumer)` for
+    //    every non-test `@Decorator(...)` site whose decorator was proven above.
+    let mut topic_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Topic) {
+        topic_by_name
+            .entry(ctx.graph.node(tidx).name.to_ascii_lowercase())
+            .or_insert(tidx);
+    }
+
+    let mut additions: Vec<(NodeIdx, Option<BrokerKind>, String, u32)> = Vec::new();
+    let mut seen_add: FxHashSet<(NodeIdx, String)> = FxHashSet::default();
+
+    for dec in &ctx.scratch.decorator_sites {
+        if !ctx.graph.is_alive(dec.target) || is_test_node(ctx.graph, dec.target) {
+            continue;
+        }
+        let short_dec = dec.name.rsplit(['.', ':']).next().unwrap_or(&dec.name).trim();
+        let Some(&broker) = proven_decorators.get(short_dec) else {
+            continue;
+        };
+        let Some(arg0) = dec.args.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+
+        let owner_file = ctx.graph.owner_file(dec.target);
+        let owner_lang = owner_file.and_then(|f| match ctx.graph.data(f) {
+            NodeData::File(fp) => fp.language.as_deref(),
+            _ => None,
+        });
+
+        let resolved_topics: Vec<String> = if arg0.starts_with('{') {
+            const PRIMARY_KEYS: &[&str] = &["name", "jobName", "topic", "channel"];
+            const QUEUE_KEYS: &[&str] = &["queueName", "queue"];
+            let mut found: Vec<String> = PRIMARY_KEYS
+                .iter()
+                .flat_map(|k| extract_all_prop_exprs_from_arg(arg0, k))
+                .filter_map(|cand| {
+                    resolve_concrete_topic_value(
+                        &cand,
+                        owner_file,
+                        owner_lang,
+                        &local_consts,
+                        &global_consts,
+                        &declared_type_names,
+                    )
+                })
+                .collect();
+            if found.is_empty() {
+                found = QUEUE_KEYS
+                    .iter()
+                    .flat_map(|k| extract_all_prop_exprs_from_arg(arg0, k))
+                    .filter_map(|cand| {
+                        resolve_concrete_topic_value(
+                            &cand,
+                            owner_file,
+                            owner_lang,
+                            &local_consts,
+                            &global_consts,
+                            &declared_type_names,
+                        )
+                    })
+                    .collect();
+            }
+            found
+        } else {
+            resolve_concrete_topic_value(
+                arg0,
+                owner_file,
+                owner_lang,
+                &local_consts,
+                &global_consts,
+                &declared_type_names,
+            )
+            .into_iter()
+            .collect()
+        };
+
+        for topic_name in resolved_topics {
+            if seen_add.insert((dec.target, topic_name.to_ascii_lowercase())) {
+                additions.push((dec.target, broker, topic_name, dec.line));
+            }
+        }
+    }
+
+    let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
+    for (target, broker, topic_name, dec_line) in additions {
+        let topic_idx = ensure_canonical_topic(
+            ctx.graph,
+            &mut topic_by_name,
+            sem_struct,
+            target,
+            broker,
+            &topic_name,
+            stats,
+        );
+        let target_fp = ctx.graph.node(target).file_path.clone();
+        let evidence = EdgeData::Semantic(SymbolEvidenceProps {
+            file_path: target_fp.clone(),
+            line: (dec_line > 0).then_some(dec_line),
+            line_end: (dec_line > 0).then_some(dec_line),
+            operation: Some("subscribe".to_owned()),
+            evidence_kind: Some(EvidenceKind::Subscribe),
+        });
+        if ctx
+            .graph
+            .add_edge(target, topic_idx, RelationshipKind::SubscribesTo, evidence)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+
+        // Materialize corresponding `EntryPoint(kind = "message-consumer")` -> `TRIGGERS` -> `target`.
+        let owner_proj = ctx.graph.owner_project(target);
+        let proj_name = owner_proj
+            .map(|p| ctx.graph.node(p).name.clone())
+            .unwrap_or_else(|| "default".to_owned());
+        let broker_label = broker.map(BrokerKind::as_str).unwrap_or("queue");
+        let ep_id = ids::entrypoint_id(&proj_name, "message-consumer", &topic_name);
+        let mut ep_node = GraphNode::new(
+            ep_id,
+            format!("{broker_label}:{topic_name}"),
+            NodeData::EntryPoint(EntryPointProps {
+                kind: "message-consumer".to_owned(),
+                project_name: Some(proj_name),
+                line: dec_line,
+                android_component: None,
+                is_launcher: false,
+            }),
+        );
+        ep_node.file_path = target_fp.clone();
+        let (ep_idx, ep_inserted) = ctx.graph.add_node_or_get(ep_node);
+        if ep_inserted {
+            ctx.graph
+                .set_owner(ep_idx, ctx.graph.owner_file(target), owner_proj, 0);
+            stats.nodes_added += 1;
+            if let Some(ss) = sem_struct
+                && ctx
+                    .graph
+                    .add_edge(ss, ep_idx, RelationshipKind::Contains, EdgeData::None)
+                    .is_some()
+            {
+                stats.edges_added += 1;
+            }
+        }
+        let ep_ev = EdgeData::Semantic(SymbolEvidenceProps {
+            file_path: target_fp,
+            line: (dec_line > 0).then_some(dec_line),
+            line_end: (dec_line > 0).then_some(dec_line),
+            operation: Some("message-consumer".to_owned()),
+            evidence_kind: Some(EvidenceKind::Entrypoint),
+        });
+        if ctx
+            .graph
+            .add_edge(ep_idx, target, RelationshipKind::Triggers, ep_ev)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+
+    consumer_sink_fns
+}
+
+/// Pattern 2: DI Token-Factory Forwarding (`@CustomInject(queue) svc: BrokerWrapper`).
+///
+/// Discovers custom DI parameter decorators without hardcoding their names:
+/// 1. Finds decorator functions that delegate to `Inject(...)` (e.g. `Inject(getQueueToken(queueName))`)
+///    using one of their parameters.
+/// 2. Collects every `Type` (and its base/interface `Type`s) proven by the graph to wrap a real
+///    message-broker publish or consume sink.
+/// 3. For every non-test parameter decorated with a discovered DI decorator whose declared type is
+///    a proven broker wrapper, resolves the decorator argument via workspace constants/enums and
+///    emits `(Function)-[:PUBLISHES_TO]->(Topic)` with creation-time `SymbolEvidenceProps`.
+fn propagate_di_token_broker_bindings(
+    ctx: &mut PassContext<'_>,
+    declared_types: &FxHashMap<String, NodeIdx>,
+    fn_params_by_fn: &FnParamsMap,
+    broker_wrapper_fns: &FxHashMap<NodeIdx, Option<BrokerKind>>,
+    consumer_wrapper_fns: &FxHashMap<NodeIdx, Option<BrokerKind>>,
+    stats: &mut PassStats,
+) {
+    if ctx.scratch.param_decorators.is_empty()
+        || ctx.scratch.call_slices.is_empty()
+        || (broker_wrapper_fns.is_empty() && consumer_wrapper_fns.is_empty())
+    {
+        return;
+    }
+
+    // 1. Collect DI parameter-decorator factories calling `Inject(...)`.
+    let mut di_decorators: FxHashSet<String> = FxHashSet::default();
+    for cs in &ctx.scratch.call_slices {
+        if cs.callee_name != "Inject"
+            || cs.arg_index != 0
+            || !ctx.graph.is_alive(cs.caller)
+            || is_test_node(ctx.graph, cs.caller)
+        {
+            continue;
+        }
+        let Some(dec_fn) = enclosing_named_function(ctx.graph, cs.caller) else {
+            continue;
+        };
+        let Some(params) = fn_params_by_fn.get(&dec_fn) else {
+            continue;
+        };
+        if params.is_empty() {
+            continue;
+        }
+        let raw = cs.raw_expr.trim();
+        let references_param = params.iter().any(|(_, pname, _)| {
+            let p = pname.trim();
+            !p.is_empty() && raw.contains(p)
+        });
+        if references_param {
+            di_decorators.insert(ctx.graph.node(dec_fn).name.clone());
+        }
+    }
+    if di_decorators.is_empty() {
+        return;
+    }
+
+    // 2. Collect all `Type` names proven to wrap a broker sink (directly, via methods, or via
+    //    `Implements`/`InheritsFrom`).
+    let fn_owner_type = build_fn_owner_type_map(ctx.graph);
+    let mut broker_type_nodes: FxHashMap<NodeIdx, Option<BrokerKind>> = FxHashMap::default();
+    for (&fidx, &broker) in broker_wrapper_fns.iter().chain(consumer_wrapper_fns.iter()) {
+        if let Some(&ty) = fn_owner_type.get(&fidx) {
+            broker_type_nodes.entry(ty).or_insert(broker);
+        }
+    }
+    // Lift across `Implements` / `InheritsFrom` (e.g. `BullMQDriver` -> `MessageQueueDriver`).
+    let mut extra_types: Vec<(NodeIdx, Option<BrokerKind>)> = Vec::new();
+    for (&ty, &broker) in &broker_type_nodes {
+        for e in ctx.graph.out_edges(ty) {
+            if matches!(
+                e.kind,
+                RelationshipKind::Implements | RelationshipKind::InheritsFrom
+            ) && ctx.graph.node(e.to).kind() == NodeKind::Type
+            {
+                extra_types.push((e.to, broker));
+            }
+        }
+    }
+    for (ty, broker) in extra_types {
+        broker_type_nodes.entry(ty).or_insert(broker);
+    }
+
+    let mut broker_type_names: FxHashMap<String, Option<BrokerKind>> = FxHashMap::default();
+    for (ty, broker) in broker_type_nodes {
+        broker_type_names
+            .entry(ctx.graph.node(ty).name.clone())
+            .or_insert(broker);
+    }
+    if broker_type_names.is_empty() {
+        return;
+    }
+
+    // 3. Resolve decorated constructor/function parameters whose type is a proven broker wrapper.
+    let declared_type_names: FxHashSet<String> = declared_types.keys().cloned().collect();
+    let (local_consts, global_consts) = build_topic_const_tables(ctx);
+
+    let mut topic_by_name: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for tidx in ctx.graph.nodes_of_kind(NodeKind::Topic) {
+        topic_by_name
+            .entry(ctx.graph.node(tidx).name.to_ascii_lowercase())
+            .or_insert(tidx);
+    }
+
+    let mut additions: Vec<(NodeIdx, Option<BrokerKind>, String, u32)> = Vec::new();
+    let mut seen_add: FxHashSet<(NodeIdx, String)> = FxHashSet::default();
+
+    for pd in &ctx.scratch.param_decorators {
+        if !ctx.graph.is_alive(pd.function) || is_test_node(ctx.graph, pd.function) {
+            continue;
+        }
+        let short_dec = pd
+            .decorator_name
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(&pd.decorator_name)
+            .trim();
+        if !di_decorators.contains(short_dec) {
+            continue;
+        }
+        let Some(ptype) = pd.param_type.as_deref() else {
+            continue;
+        };
+        let Some(&broker) = broker_type_names.get(ptype) else {
+            continue;
+        };
+
+        let owner_file = ctx.graph.owner_file(pd.function);
+        let owner_lang = owner_file.and_then(|f| match ctx.graph.data(f) {
+            NodeData::File(fp) => fp.language.as_deref(),
+            _ => None,
+        });
+        let Some(topic_name) = resolve_concrete_topic_value(
+            &pd.arg0,
+            owner_file,
+            owner_lang,
+            &local_consts,
+            &global_consts,
+            &declared_type_names,
+        ) else {
+            continue;
+        };
+
+        if seen_add.insert((pd.function, topic_name.to_ascii_lowercase())) {
+            additions.push((pd.function, broker, topic_name, pd.line));
+        }
+    }
+
+    let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
+    for (fn_idx, broker, topic_name, line) in additions {
+        let topic_idx = ensure_canonical_topic(
+            ctx.graph,
+            &mut topic_by_name,
+            sem_struct,
+            fn_idx,
+            broker,
+            &topic_name,
+            stats,
+        );
+        let fp = ctx.graph.node(fn_idx).file_path.clone();
+        let evidence = EdgeData::Semantic(SymbolEvidenceProps {
+            file_path: fp,
+            line: (line > 0).then_some(line),
+            line_end: (line > 0).then_some(line),
+            operation: Some("inject_queue".to_owned()),
+            evidence_kind: Some(EvidenceKind::Publish),
+        });
+        if ctx
+            .graph
+            .add_edge(fn_idx, topic_idx, RelationshipKind::PublishesTo, evidence)
+            .is_some()
+        {
+            stats.edges_added += 1;
+        }
+    }
+}
+
+fn insert_sink_param(
+    map: &mut FxHashMap<NodeIdx, Vec<BrokerSinkParam>>,
+    fn_idx: NodeIdx,
+    spec: BrokerSinkParam,
+) -> bool {
+    let list = map.entry(fn_idx).or_default();
+    if list.contains(&spec) {
+        false
+    } else {
+        list.push(spec);
+        true
+    }
+}
+
+fn build_impl_to_iface_methods(graph: &WorkGraph) -> FxHashMap<NodeIdx, Vec<NodeIdx>> {
+    let mut type_methods: FxHashMap<(NodeIdx, String), Vec<NodeIdx>> = FxHashMap::default();
+    for tidx in graph.nodes_of_kind(NodeKind::Type) {
+        for e in graph.out_edges(tidx) {
+            if e.kind == RelationshipKind::HasMethod
+                && graph.node(e.to).kind() == NodeKind::Function
+            {
+                type_methods
+                    .entry((tidx, graph.node(e.to).name.clone()))
+                    .or_default()
+                    .push(e.to);
+            }
+        }
+    }
+    let mut impl_to_iface: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    for impl_ty in graph.nodes_of_kind(NodeKind::Type) {
+        for e in graph.out_edges(impl_ty) {
+            if !matches!(
+                e.kind,
+                RelationshipKind::Implements | RelationshipKind::InheritsFrom
+            ) || graph.node(e.to).kind() != NodeKind::Type
+            {
+                continue;
+            }
+            let iface_ty = e.to;
+            for me in graph.out_edges(iface_ty) {
+                if me.kind == RelationshipKind::HasMethod
+                    && graph.node(me.to).kind() == NodeKind::Function
+                {
+                    let mname = graph.node(me.to).name.clone();
+                    if let Some(impl_fns) = type_methods.get(&(impl_ty, mname)) {
+                        for &imf in impl_fns {
+                            let list = impl_to_iface.entry(imf).or_default();
+                            if !list.contains(&me.to) {
+                                list.push(me.to);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    impl_to_iface
+}
+
+fn match_expr_to_param(
+    raw_expr: &str,
+    params: &[(u16, String, Option<String>)],
+    declared_type_names: &FxHashSet<String>,
+) -> Option<(u16, Option<String>)> {
+    let (expr, is_sym) = unwrap_arg_expr_or_literal(raw_expr);
+    if !is_sym || expr.is_empty() {
+        return None;
+    }
+    // 1. Direct parameter match or destructured object parameter `{ prop, ... }`.
+    for (pos, pname, _) in params {
+        let p = pname.trim();
+        if p == expr {
+            return Some((*pos, None));
+        }
+        if let Some(orig_key) = destructured_binding_key(p, expr) {
+            return Some((*pos, Some(orig_key)));
+        }
+    }
+    // 2. Property access `<base>.<prop>` matching either a direct parameter or an element of a
+    //    collection/array parameter (`for (const item of items) ... item.name`).
+    if let Some((base, prop)) = expr.split_once('.')
+        && !base.is_empty()
+        && !prop.is_empty()
+        && !prop.contains('.')
+    {
+        for (pos, pname, _) in params {
+            if pname.trim() == base {
+                return Some((*pos, Some(prop.to_owned())));
+            }
+        }
+        if !declared_type_names.contains(base) {
+            for (pos, pname, dtype) in params {
+                if is_collection_param_for_elem(pname.trim(), dtype.as_deref(), base, params.len()) {
+                    return Some((*pos, Some(prop.to_owned())));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn destructured_binding_key(param_pattern: &str, ident: &str) -> Option<String> {
+    let inner = param_pattern
+        .trim()
+        .strip_prefix('{')?
+        .strip_suffix('}')?;
+    for part in inner.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (key, local) = match item.split_once(':') {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (item, item),
+        };
+        let key_clean = key.split('=').next().unwrap_or(key).trim();
+        let local_clean = local.split('=').next().unwrap_or(local).trim();
+        if local_clean == ident && !key_clean.is_empty() {
+            return Some(key_clean.to_owned());
+        }
+    }
+    None
+}
+
+fn is_collection_param_for_elem(
+    pname: &str,
+    dtype: Option<&str>,
+    elem_ident: &str,
+    total_params: usize,
+) -> bool {
+    if pname.is_empty()
+        || !pname
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    {
+        return false;
+    }
+    let Some(t) = dtype.map(str::trim) else {
+        return false;
+    };
+    let is_array_slice = t.strip_suffix("[]").is_some() || t.strip_prefix("[]").is_some();
+    let is_generic = t.contains('<') && t.contains('>');
+    if !is_array_slice && !is_generic {
+        return false;
+    }
+    let prefix_match = pname.len() > elem_ident.len() && pname.starts_with(elem_ident);
+    let elem_is_local = elem_ident
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b == b'_');
+    prefix_match || (is_array_slice && total_params == 1 && elem_is_local)
+}
+
+fn forward_arg_to_caller_param(
+    raw_arg: &str,
+    expected_prop: Option<&str>,
+    caller_params: &[(u16, String, Option<String>)],
+    declared_type_names: &FxHashSet<String>,
+) -> Option<(u16, Option<String>)> {
+    let arg = raw_arg.trim();
+    if arg.is_empty() {
+        return None;
+    }
+    match expected_prop {
+        None => match_expr_to_param(arg, caller_params, declared_type_names),
+        Some(prop) => {
+            // Unwrap single-element array literal `[item]` -> `item` preserving `prop`.
+            if let Some(inner) = arg.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let inner = inner.trim();
+                if let Some((c_pos, None)) =
+                    match_expr_to_param(inner, caller_params, declared_type_names)
+                {
+                    return Some((c_pos, Some(prop.to_owned())));
+                }
+            }
+            // Direct pass-through of the struct/object parameter itself (`forward(item)`).
+            if let Some((c_pos, None)) =
+                match_expr_to_param(arg, caller_params, declared_type_names)
+            {
+                return Some((c_pos, Some(prop.to_owned())));
+            }
+            // Object literal forwarding (`{ queueName: this.q, jobName }` or `{ jobName: x }`).
+            if arg.starts_with('{') {
+                for val_expr in extract_all_prop_exprs_from_arg(arg, prop) {
+                    if let Some(matched) =
+                        match_expr_to_param(&val_expr, caller_params, declared_type_names)
+                    {
+                        return Some(matched);
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Extracts all value expressions assigned to property `key` inside object literal(s) in `raw`
+/// (handles `{ key: expr }`, `{ key: 'lit' }`, JS shorthand `{ key, ... }`, arrays of objects,
+/// and `.map(x => ({ key: expr }))`).
+fn extract_all_prop_exprs_from_arg(raw: &str, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let kbytes = key.as_bytes();
+    if kbytes.is_empty() || bytes.len() < kbytes.len() {
+        return out;
+    }
+    let mut i = 0usize;
+    let mut in_quote: Option<u8> = None;
+    let mut brace_depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' && q != b'`' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            brace_depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            brace_depth = brace_depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+        if brace_depth > 0 && bytes[i..].starts_with(kbytes) {
+            let before_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[i - 1], b'_' | b'.' | b'$'));
+            let after_idx = i + kbytes.len();
+            let after_ok = after_idx == bytes.len()
+                || !(bytes[after_idx].is_ascii_alphanumeric() || bytes[after_idx] == b'_');
+            if before_ok && after_ok {
+                let mut j = after_idx;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b':' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() {
+                        if matches!(bytes[j], b'\'' | b'"' | b'`') {
+                            let q = bytes[j];
+                            let start = j;
+                            j += 1;
+                            while j < bytes.len() {
+                                if bytes[j] == b'\\' && q != b'`' && j + 1 < bytes.len() {
+                                    j += 2;
+                                    continue;
+                                }
+                                if bytes[j] == q {
+                                    j += 1;
+                                    break;
+                                }
+                                j += 1;
+                            }
+                            out.push(raw[start..j].trim().to_owned());
+                            i = j;
+                            continue;
+                        }
+                        let start = j;
+                        while j < bytes.len()
+                            && (bytes[j].is_ascii_alphanumeric()
+                                || matches!(bytes[j], b'_' | b'.' | b'$'))
+                        {
+                            j += 1;
+                        }
+                        let mut peek = j;
+                        while peek < bytes.len() && bytes[peek].is_ascii_whitespace() {
+                            peek += 1;
+                        }
+                        let expr = raw[start..j].trim();
+                        if !expr.is_empty() && bytes.get(peek) != Some(&b'(') {
+                            out.push(expr.to_owned());
+                        }
+                        i = j;
+                        continue;
+                    }
+                } else if j < bytes.len() && matches!(bytes[j], b',' | b'}') {
+                    // JS/TS shorthand property `{ jobName, ... }` -> value expression is `jobName`.
+                    out.push(key.to_owned());
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn resolve_concrete_topic_value(
+    raw: &str,
+    owner_file: Option<NodeIdx>,
+    owner_lang: Option<&str>,
+    local_consts: &FxHashMap<(NodeIdx, String), String>,
+    global_consts: &FxHashMap<String, Option<String>>,
+    declared_type_names: &FxHashSet<String>,
+) -> Option<String> {
+    let (expr, is_sym) = unwrap_arg_expr_or_literal(raw);
+    if expr.is_empty() {
+        return None;
+    }
+    let resolved = if !is_sym {
+        expr.to_owned()
+    } else if let Some(v) = owner_file
+        .and_then(|f| local_consts.get(&(f, expr.to_owned())))
+        .cloned()
+        .or_else(|| global_consts.get(expr).and_then(|o| o.clone()))
+    {
+        v
+    } else {
+        crate::passes::constants::resolve_type_name_reflection(
+            expr,
+            owner_lang,
+            declared_type_names,
+        )?
+        .to_owned()
+    };
+    validate_concrete_topic_value(&resolved)
+}
+
+/// Unwraps `extract.rs`-normalized object/argument values:
+/// - `"{JobName.FileDelete}"` or `{JobName.FileDelete}` -> `("JobName.FileDelete", true)` (symbolic)
+/// - `"orders.created"` / `'orders.created'` -> `("orders.created", false)` (concrete literal)
+/// - `JobName.FileDelete` (unquoted raw expr) -> `("JobName.FileDelete", true)` (symbolic)
+fn unwrap_arg_expr_or_literal(raw: &str) -> (&str, bool) {
+    let t = raw.trim();
+    if let Some(unq) = unquote_simple_str(t) {
+        if let Some(inner) = crate::passes::constants::unwrap_single_placeholder(unq) {
+            (inner, true)
+        } else {
+            (unq, false)
+        }
+    } else if let Some(inner) = crate::passes::constants::unwrap_single_placeholder(t) {
+        (inner, true)
+    } else {
+        (t, true)
+    }
+}
+
+fn validate_concrete_topic_value(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    if clean.is_empty()
+        || clean.len() > 128
+        || ce_semantics::canonical::is_unresolved_template_topic(clean)
+        || matches!(
+            clean.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "undefined" | "placeholder"
+        )
+        || clean.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return None;
+    }
+    Some(clean.to_owned())
+}
+
+fn unquote_simple_str(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 2 {
+        return None;
+    }
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if first == last && matches!(first, b'\'' | b'"' | b'`') {
+        let inner = &raw[1..raw.len() - 1];
+        if !inner.contains("${") {
+            return Some(inner.trim());
+        }
+    }
+    None
 }
 
 fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
@@ -1391,5 +2919,569 @@ mod tests {
             .out_edges(handler_fn)
             .any(|e| e.to == topic_idx && e.kind == RelationshipKind::SubscribesTo));
         assert_eq!(g.nodes_of_kind(NodeKind::Message).count(), 1);
+    }
+
+    #[test]
+    fn broker_wrapper_sinks_propagate_across_interface_destructured_and_array_wrappers() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/queues.ts",
+            "queues.ts",
+            NodeData::File(ce_ontology::FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (job_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:SyncBillingJob",
+            "SyncBillingJob",
+            NodeData::Type(TypeProps::default()),
+        ));
+        g.set_owner(job_ty, Some(fidx), None, 0);
+
+        // 1. Interface + destructured options wrapper chain:
+        //    cronCaller -> svc.schedule({ jobName: SyncBillingJob.name })
+        //               -> IDriver.schedule({ queueName, jobName })
+        //               -> Driver.schedule({ queueName, jobName }) [broker sink: jobName]
+        let (iface_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:IDriver",
+            "IDriver",
+            NodeData::Type(TypeProps {
+                kind: TypeKind::Interface,
+                ..Default::default()
+            }),
+        ));
+        let (impl_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:Driver",
+            "Driver",
+            NodeData::Type(TypeProps::default()),
+        ));
+        g.add_edge(impl_ty, iface_ty, RelationshipKind::Implements, EdgeData::None);
+
+        let (iface_sched, _) = g.add_node_or_get(GraphNode::new(
+            "fn:IDriver.schedule",
+            "schedule",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (impl_sched, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Driver.schedule",
+            "schedule",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        g.add_edge(iface_ty, iface_sched, RelationshipKind::HasMethod, EdgeData::None);
+        g.add_edge(impl_ty, impl_sched, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (svc_sched, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Svc.schedule",
+            "schedule",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (cron_caller, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Cron.run",
+            "run",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        for f in [iface_sched, impl_sched, svc_sched, cron_caller] {
+            g.set_owner(f, Some(fidx), None, 0);
+        }
+        g.add_edge(svc_sched, iface_sched, RelationshipKind::Calls, EdgeData::None);
+        g.add_edge(cron_caller, svc_sched, RelationshipKind::Calls, EdgeData::None);
+
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: impl_sched,
+            position: 0,
+            name: "{ queueName, jobName, data }".into(),
+            data_type: None,
+            nature: None,
+        });
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: svc_sched,
+            position: 0,
+            name: "{ jobName, data }".into(),
+            data_type: None,
+            nature: None,
+        });
+        scratch.dynamic_topic_sinks.push(crate::graph::scratch::DynamicTopicSink {
+            publisher: impl_sched,
+            broker: Some(BrokerKind::BullMq),
+            raw_channel: "jobName".into(),
+            is_consumer: false,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: svc_sched,
+            callee_name: "schedule".into(),
+            receiver: Some("this.driver".into()),
+            arg_index: 0,
+            raw_expr: "{ queueName: \"{this.q}\", jobName: \"{jobName}\", data: \"{data}\" }".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 10,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: cron_caller,
+            callee_name: "schedule".into(),
+            receiver: Some("this.svc".into()),
+            arg_index: 0,
+            raw_expr: "{ jobName: \"{SyncBillingJob.name}\", data: {} }".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 20,
+        });
+
+        // 2. Array-element wrapper chain:
+        //    deleteCaller -> repo.enqueue({ name: JobEnum.FileDelete })
+        //                 -> repo.enqueueAll([item])
+        //                 -> broker.add(item.name) [broker sink: item.name]
+        let (enqueue_all, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Repo.enqueueAll",
+            "enqueueAll",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (enqueue_one, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Repo.enqueue",
+            "enqueue",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (delete_caller, _) = g.add_node_or_get(GraphNode::new(
+            "fn:AssetSvc.delete",
+            "delete",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (batch_caller, _) = g.add_node_or_get(GraphNode::new(
+            "fn:TagSvc.syncTags",
+            "syncTags",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (destructured_caller, _) = g.add_node_or_get(GraphNode::new(
+            "fn:NotifySvc.onShow",
+            "onShow",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (job_enum_ty, _) = g.add_node_or_get(GraphNode::new(
+            "ty:JobEnum",
+            "JobEnum",
+            NodeData::Type(TypeProps::default()),
+        ));
+        for f in [
+            enqueue_all,
+            enqueue_one,
+            delete_caller,
+            batch_caller,
+            destructured_caller,
+            job_enum_ty,
+        ] {
+            g.set_owner(f, Some(fidx), None, 0);
+        }
+        g.add_edge(enqueue_one, enqueue_all, RelationshipKind::Calls, EdgeData::None);
+        g.add_edge(delete_caller, enqueue_one, RelationshipKind::Calls, EdgeData::None);
+        g.add_edge(batch_caller, enqueue_all, RelationshipKind::Calls, EdgeData::None);
+        g.add_edge(destructured_caller, enqueue_one, RelationshipKind::Calls, EdgeData::None);
+
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: enqueue_all,
+            position: 0,
+            name: "items".into(),
+            data_type: Some("JobItem[]".into()),
+            nature: None,
+        });
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: enqueue_one,
+            position: 0,
+            name: "item".into(),
+            data_type: Some("JobItem".into()),
+            nature: None,
+        });
+        // Single-param array & destructured-generic callers must NOT mistake enum/type member
+        // access (`JobEnum.FileDelete`) for an element variable of their own parameter.
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: batch_caller,
+            position: 0,
+            name: "assetIds".into(),
+            data_type: Some("string[]".into()),
+            nature: None,
+        });
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: destructured_caller,
+            position: 0,
+            name: "{ assetId }".into(),
+            data_type: Some("ArgOf<'Show'>".into()),
+            nature: None,
+        });
+        scratch.dynamic_topic_sinks.push(crate::graph::scratch::DynamicTopicSink {
+            publisher: enqueue_all,
+            broker: Some(BrokerKind::BullMq),
+            raw_channel: "item.name".into(),
+            is_consumer: false,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: enqueue_one,
+            callee_name: "enqueueAll".into(),
+            receiver: Some("this".into()),
+            arg_index: 0,
+            raw_expr: "[item]".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 30,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: delete_caller,
+            callee_name: "enqueue".into(),
+            receiver: Some("this.repo".into()),
+            arg_index: 0,
+            raw_expr: "{ name: \"{JobEnum.FileDelete}\", data: { id } }".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 40,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: batch_caller,
+            callee_name: "enqueueAll".into(),
+            receiver: Some("this.repo".into()),
+            arg_index: 0,
+            raw_expr: "assetIds.map((id) => ({ name: JobEnum.FileDelete, data: { id } }))".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 45,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: destructured_caller,
+            callee_name: "enqueue".into(),
+            receiver: Some("this.repo".into()),
+            arg_index: 0,
+            raw_expr: "{ name: \"{JobEnum.FileDelete}\", data: { id: assetId } }".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 50,
+        });
+        scratch.const_tables.insert(
+            fidx,
+            vec![crate::graph::scratch::ConstEntry {
+                name: "JobEnum.FileDelete".into(),
+                value: "file-delete".into(),
+                is_exported: true,
+                is_call_derived: false,
+            }],
+        );
+
+        run_pass(&mut g, &mut scratch);
+
+        let billing_topic = g
+            .get_by_id(&ids::topic_id("SyncBillingJob"))
+            .expect("SyncBillingJob topic materialized via interface + destructured wrapper");
+        assert_eq!(g.node(billing_topic).name, "SyncBillingJob");
+        assert!(g
+            .out_edges(cron_caller)
+            .any(|e| e.to == billing_topic && e.kind == RelationshipKind::PublishesTo));
+
+        let delete_topic = g
+            .get_by_id(&ids::topic_id("file-delete"))
+            .expect("file-delete topic materialized via array wrapper + enum");
+        assert_eq!(g.node(delete_topic).name, "file-delete");
+        for caller in [delete_caller, batch_caller, destructured_caller] {
+            assert!(g
+                .out_edges(caller)
+                .any(|e| e.to == delete_topic && e.kind == RelationshipKind::PublishesTo));
+        }
+    }
+
+    #[test]
+    fn metadata_reflection_and_di_token_patterns_materialize_topics_without_false_positives() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/queues.ts",
+            "queues.ts",
+            NodeData::File(ce_ontology::FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:server",
+            "server",
+            NodeData::Project(ce_ontology::ProjectProps::default()),
+        ));
+
+        // --- Pattern 1A: Same-type reflector + consumer sink (@CustomJob -> SetMetadata(JOB_KEY) <-> Repo.setup/startWorkers) ---
+        let (job_dec_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:CustomJob",
+            "CustomJob",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (audit_dec_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:AuditEvent",
+            "AuditEvent",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (repo_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:WorkerRepo",
+            "WorkerRepo",
+            NodeData::Type(ce_ontology::TypeProps::default()),
+        ));
+        let (repo_setup, _) = g.add_node_or_get(GraphNode::new(
+            "fn:WorkerRepo.setup",
+            "setup",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (repo_start, _) = g.add_node_or_get(GraphNode::new(
+            "fn:WorkerRepo.startWorkers",
+            "startWorkers",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (audit_repo_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:AuditRepo",
+            "AuditRepo",
+            NodeData::Type(ce_ontology::TypeProps::default()),
+        ));
+        let (audit_setup, _) = g.add_node_or_get(GraphNode::new(
+            "fn:AuditRepo.setup",
+            "setup",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (handler_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:MediaSvc.handleThumb",
+            "handleThumb",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (audit_handler_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:AuditSvc.onAudit",
+            "onAudit",
+            NodeData::Function(FunctionProps::default()),
+        ));
+
+        // --- Pattern 2: DI token-factory decorator (@InjectQueueToken(QueueEnum.Email) svc: QueueWrapper) ---
+        let (inject_dec_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:InjectQueueToken",
+            "InjectQueueToken",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (wrapper_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:QueueWrapper",
+            "QueueWrapper",
+            NodeData::Type(ce_ontology::TypeProps::default()),
+        ));
+        let (wrapper_add, _) = g.add_node_or_get(GraphNode::new(
+            "fn:QueueWrapper.add",
+            "add",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        let (cfg_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:ConfigService",
+            "ConfigService",
+            NodeData::Type(ce_ontology::TypeProps::default()),
+        ));
+        let (svc_ctor, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Mailer.constructor",
+            "constructor",
+            NodeData::Function(FunctionProps {
+                kind: FunctionKind::Constructor,
+                ..Default::default()
+            }),
+        ));
+
+        for n in [
+            job_dec_fn,
+            audit_dec_fn,
+            repo_ty,
+            repo_setup,
+            repo_start,
+            audit_repo_ty,
+            audit_setup,
+            handler_fn,
+            audit_handler_fn,
+            inject_dec_fn,
+            wrapper_ty,
+            wrapper_add,
+            cfg_ty,
+            svc_ctor,
+        ] {
+            g.set_owner(n, Some(fidx), Some(pidx), 0);
+        }
+        g.add_edge(repo_ty, repo_setup, RelationshipKind::HasMethod, EdgeData::None);
+        g.add_edge(repo_ty, repo_start, RelationshipKind::HasMethod, EdgeData::None);
+        g.add_edge(audit_repo_ty, audit_setup, RelationshipKind::HasMethod, EdgeData::None);
+        g.add_edge(wrapper_ty, wrapper_add, RelationshipKind::HasMethod, EdgeData::None);
+
+        // Consumer sink on WorkerRepo.startWorkers, publish sink on QueueWrapper.add.
+        scratch.dynamic_topic_sinks.push(crate::graph::scratch::DynamicTopicSink {
+            publisher: repo_start,
+            broker: Some(BrokerKind::BullMq),
+            raw_channel: "queueName".into(),
+            is_consumer: true,
+        });
+        scratch.dynamic_topic_sinks.push(crate::graph::scratch::DynamicTopicSink {
+            publisher: wrapper_add,
+            broker: Some(BrokerKind::BullMq),
+            raw_channel: "jobName".into(),
+            is_consumer: false,
+        });
+
+        // SetMetadata & reflector.get slices
+        scratch.call_slices.push(CallSliceSignal {
+            caller: job_dec_fn,
+            callee_name: "SetMetadata".into(),
+            receiver: None,
+            arg_index: 0,
+            raw_expr: "MetaKey.JobConfig".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 5,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: audit_dec_fn,
+            callee_name: "SetMetadata".into(),
+            receiver: None,
+            arg_index: 0,
+            raw_expr: "MetaKey.AuditConfig".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 8,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: repo_setup,
+            callee_name: "get".into(),
+            receiver: Some("reflector".into()),
+            arg_index: 0,
+            raw_expr: "MetaKey.JobConfig".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 20,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: audit_setup,
+            callee_name: "get".into(),
+            receiver: Some("reflector".into()),
+            arg_index: 0,
+            raw_expr: "MetaKey.AuditConfig".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 25,
+        });
+
+        // Decorator usage sites
+        scratch.decorator_sites.push(crate::graph::scratch::DecoratorSiteSignal {
+            target: handler_fn,
+            owner: None,
+            name: "CustomJob".into(),
+            args: vec!["{ name: JobEnum.ThumbGen, queue: QueueEnum.Media }".into()],
+            is_type_level: false,
+            line: 42,
+        });
+        scratch.decorator_sites.push(crate::graph::scratch::DecoratorSiteSignal {
+            target: audit_handler_fn,
+            owner: None,
+            name: "AuditEvent".into(),
+            args: vec!["{ name: \"UserLoggedIn\" }".into()],
+            is_type_level: false,
+            line: 55,
+        });
+
+        // Pattern 2 DI decorator + parameter usages (one broker wrapper, one non-broker ConfigService)
+        scratch.fn_params.push(crate::graph::scratch::FnParamSignal {
+            function: inject_dec_fn,
+            position: 0,
+            name: "queueName".into(),
+            data_type: Some("QueueEnum".into()),
+            nature: None,
+        });
+        scratch.call_slices.push(CallSliceSignal {
+            caller: inject_dec_fn,
+            callee_name: "Inject".into(),
+            receiver: None,
+            arg_index: 0,
+            raw_expr: "getToken(queueName)".into(),
+            resolved_value: None,
+            role: CallLiteralRole::Business,
+            line: 60,
+        });
+        scratch.param_decorators.push(crate::graph::scratch::ParamDecoratorSignal {
+            function: svc_ctor,
+            param_pos: 0,
+            param_name: "queue".into(),
+            param_type: Some("QueueWrapper".into()),
+            decorator_name: "InjectQueueToken".into(),
+            arg0: "QueueEnum.Email".into(),
+            line: 70,
+        });
+        scratch.param_decorators.push(crate::graph::scratch::ParamDecoratorSignal {
+            function: svc_ctor,
+            param_pos: 1,
+            param_name: "cfg".into(),
+            param_type: Some("ConfigService".into()),
+            decorator_name: "InjectQueueToken".into(),
+            arg0: "QueueEnum.FakeNonBroker".into(),
+            line: 71,
+        });
+
+        scratch.const_tables.insert(
+            fidx,
+            vec![
+                crate::graph::scratch::ConstEntry {
+                    name: "JobEnum.ThumbGen".into(),
+                    value: "thumb-gen".into(),
+                    is_exported: true,
+                    is_call_derived: false,
+                },
+                crate::graph::scratch::ConstEntry {
+                    name: "QueueEnum.Email".into(),
+                    value: "email-queue".into(),
+                    is_exported: true,
+                    is_call_derived: false,
+                },
+                crate::graph::scratch::ConstEntry {
+                    name: "QueueEnum.FakeNonBroker".into(),
+                    value: "fake-non-broker".into(),
+                    is_exported: true,
+                    is_call_derived: false,
+                },
+            ],
+        );
+
+        run_pass(&mut g, &mut scratch);
+
+        // Pattern 1: @CustomJob materialized Topic("thumb-gen") + SUBSCRIBES_TO + EntryPoint
+        let thumb_topic = g
+            .get_by_id(&ids::topic_id("thumb-gen"))
+            .expect("reflection-proven @CustomJob must materialize thumb-gen topic");
+        assert!(g.out_edges(handler_fn).any(|e| {
+            e.to == thumb_topic
+                && e.kind == RelationshipKind::SubscribesTo
+                && matches!(
+                    &e.data,
+                    EdgeData::Semantic(ev) if ev.line == Some(42) && ev.evidence_kind == Some(EvidenceKind::Subscribe)
+                )
+        }));
+        assert!(
+            g.get_by_id(&ids::entrypoint_id("server", "message-consumer", "thumb-gen"))
+                .is_some(),
+            "message-consumer EntryPoint must be materialized"
+        );
+
+        // Pattern 1 negative check: @AuditEvent has no broker sink -> MUST NOT create Topic
+        assert!(
+            g.get_by_id(&ids::topic_id("UserLoggedIn")).is_none(),
+            "non-broker @AuditEvent must NOT materialize a broker Topic"
+        );
+
+        // Pattern 2: @InjectQueueToken on QueueWrapper materialized Topic("email-queue") + PUBLISHES_TO
+        let email_topic = g
+            .get_by_id(&ids::topic_id("email-queue"))
+            .expect("DI token forwarding on proven broker wrapper must materialize email-queue");
+        assert!(g.out_edges(svc_ctor).any(|e| {
+            e.to == email_topic
+                && e.kind == RelationshipKind::PublishesTo
+                && matches!(
+                    &e.data,
+                    EdgeData::Semantic(ev) if ev.line == Some(70) && ev.evidence_kind == Some(EvidenceKind::Publish)
+                )
+        }));
+
+        // Pattern 2 negative check: ConfigService is NOT a broker wrapper -> MUST NOT create Topic
+        assert!(
+            g.get_by_id(&ids::topic_id("fake-non-broker")).is_none(),
+            "DI decorator on non-broker parameter type must NOT materialize a Topic"
+        );
     }
 }

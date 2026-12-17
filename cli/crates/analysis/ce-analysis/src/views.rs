@@ -1497,11 +1497,7 @@ fn prefixed_id(prefix: &str, raw: &str) -> String {
 }
 
 fn is_library_layer_or_path(p: &ProjectArchitectureEntry) -> bool {
-    p.is_library
-        || p.layer == ce_ontology::ProjectLayer::CoreDomain.label()
-        || p.path.starts_with("libs/")
-        || p.path.starts_with("packages/")
-        || p.name.to_ascii_lowercase().ends_with(".common")
+    p.is_library || p.layer == ce_ontology::ProjectLayer::CoreDomain.label()
 }
 
 fn sanitize_id(raw: &str) -> String {

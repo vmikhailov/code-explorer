@@ -208,15 +208,21 @@ impl<'a> AnalysisService<'a> {
             is_library: bool,
         }
         let mut props_by_nid: FxHashMap<i64, PersistedProjProps> = FxHashMap::default();
-        if let Ok(props_res) = self.store.execute_cypher(
-            "MATCH (p) \
-             WHERE p:Project OR p:Service OR p:App OR p:Worker OR p:CliTool \
-                OR p:Library OR p:SharedLibrary OR p:Test OR p:TestSuite \
-             RETURN p.nid, coalesce(p.layer, ''), coalesce(p.is_test, false), \
-                    coalesce(p.role, ''), coalesce(p.primary_role, ''), \
-                    coalesce(p.project_type, ''), coalesce(p.is_library, false), labels(p)[0]",
-            &BTreeMap::new(),
-        ) {
+        const ALL_MODULE_PROP_KINDS: &[NodeKind] = &[
+            NodeKind::Project,
+            NodeKind::Service,
+            NodeKind::App,
+            NodeKind::Worker,
+            NodeKind::CliTool,
+            NodeKind::Library,
+            NodeKind::SharedLibrary,
+            NodeKind::Test,
+            NodeKind::TestSuite,
+        ];
+        if let Ok(props_res) = self
+            .store
+            .query_project_architecture_props(ALL_MODULE_PROP_KINDS)
+        {
             for row in &props_res.rows {
                 let nid = val_i64(&row[0]);
                 if nid <= 0 {
@@ -277,8 +283,7 @@ impl<'a> AnalysisService<'a> {
                 let is_library = props.is_some_and(|p| p.is_library)
                     || layer == ce_ontology::ProjectLayer::CoreDomain.label()
                     || meta.path.starts_with("libs/")
-                    || meta.path.starts_with("packages/")
-                    || meta.name.to_ascii_lowercase().ends_with(".common");
+                    || meta.path.starts_with("packages/");
                 projects.push(ProjectArchitectureEntry {
                     name: meta.name.clone(),
                     language: meta.language.clone(),

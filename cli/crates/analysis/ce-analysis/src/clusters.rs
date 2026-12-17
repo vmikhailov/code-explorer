@@ -821,12 +821,8 @@ fn parse_cluster_unit_row(row: &[serde_json::Value]) -> (i64, ClusterUnitDto) {
     )
 }
 
-fn is_library_unit_candidate(id: &str, lower_name: &str, path: &str) -> bool {
-    id.contains(":lib:")
-        || lower_name.ends_with(".common")
-        || lower_name.contains("shared")
-        || path.starts_with("libs/")
-        || path.starts_with("packages/")
+fn is_library_unit_candidate(id: &str, _lower_name: &str, path: &str) -> bool {
+    id.contains(":lib:") || path.starts_with("libs/") || path.starts_with("packages/")
 }
 
 fn build_cluster_dto(

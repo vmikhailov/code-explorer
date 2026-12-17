@@ -90,7 +90,7 @@ ce configure all
 
 ## CLI & MCP Surface
 
-CodeExplorer exposes the same 18 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
+CodeExplorer exposes the same 19 tools across the terminal CLI (`ce <command> [--json]`) and the `stdio` Model Context Protocol server (`ce mcp`).
 
 ```json
 {
@@ -123,6 +123,7 @@ CodeExplorer exposes the same 18 tools across the terminal CLI (`ce <command> [-
 | `ce gate [check\|anomalies]` | `check_semantic_gates` | Evaluate Semantic Invariant Gates (`SIG-*`), baselines, or dead-code/god-object checks. |
 | `ce query "<cypher>"` | `execute_custom_read_cypher` | Execute read-only Cypher queries or saved `.ce/queries/` templates. |
 | `ce blueprint <cmd>` | `manage_service_blueprint` | Extract, rearchitect, dump, and track service migration blueprints. |
+| `ce evidence <edge\|node\|db>` | `get_evidence` | Inspect creation-time `file:line` provenance backing architectural edges, resources, and databases. |
 
 *Additional workspace helpers*: `ce doctor` (`--issues`, `--gaps`, `--report`, `--anonymize` for index health, parse errors, and framework/XML coverage gaps), `ce detector [list|validate|schema]` (pluggable `.ce/detectors/*.yaml` Layer-4 detectors), `ce status` (node/edge summary), `ce export` (standalone Mermaid/C4 diagrams), `ce serve` (WebSocket/HTTP server for VS Code), and `ce clear` (reset index).
 
@@ -246,7 +247,7 @@ Reproducible benchmarks across brownfield feature tasks, multi-hop architectural
 | **[Case 01: Monorepo Deep Audit](./benchmarks/01-agent-audit-ce-vs-cbm-on-twenty/README.md)** | `twentyhq/twenty` (`24.5k` files, TS/NestJS) | `CBM` | **`6.0×` faster** (`1m 33s` vs `9m 15s`) · **`7.0×` fewer tokens** (`242K` vs `1.68M`) | **`100%` vs `3.4%` native graph recall** (`381/381` from `graph.db`, `0` file reads) |
 | **[Case 02: 324-Service Audit](./benchmarks/02-enterprise-microservices-deep-audit/README.md)** | Multi-Repo (`324` services, `13.8k` files) | `ripgrep` + Python | **`7.00×` faster** (`4m 16s` vs `29m 52s`) · **`25.07×` fewer tokens** (`686K` vs `17.19M`) | **`100%` vs `82%` recall** (`18` vs `285` turns; `rg` missed `9` services) |
 | **[Case 05: .NET Monolith Audit](./benchmarks/05-polyglot-architecture-and-blast-radius/README.md)** | `OrchardCore` (`334` projects, `7.8k` files) | `ripgrep` | **`2.51×` faster** (`4m 25s` vs `11m 04s`) · **`4.12×` fewer tokens** (`3.91M` vs `16.10M`) | **`100%` vs `92.7%` recall** (`331/331` vs `307/331`; `3.25×` fewer file reads) |
-| **[Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md): Graph Engine Recall** | `immich` & `twenty` (`371` ground-truth items) | `CBM` & `graphify` | `17.6s` (`immich`) / `147.3s` (`twenty`) cold index · `4.3–4.7 ms` Cypher | **Code (`L1–L3`): `78%`** vs `38%` (`CBM`) / `18%` (`graphify`) · **DB & Queues (`L4–L5`): `97.5%`** |
+| **[Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md): Graph Engine Recall** | `immich` & `twenty` (`371` ground-truth items) | `CBM` & `graphify` | `4.4s` (`immich`) / `37.1s` (`twenty`) cold index · `1.6 ms` Cypher | **Code (`L1–L3`): `69%`** vs `38%` (`CBM`) / `18%` (`graphify`) · **DB & Queues (`L4–L5`): `74.7%`** |
 <!-- END:md.root_summary_table -->
 
 ---

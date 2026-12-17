@@ -8,8 +8,11 @@ pub mod compact;
 pub mod profile;
 pub mod scratch;
 
-use ce_ontology::{EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind};
-use rustc_hash::{FxHashMap, FxHashSet};
+use ce_ontology::{
+    EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind, RolledUpEvidenceProps,
+    DEFAULT_EVIDENCE_CAP,
+};
+use rustc_hash::FxHashMap;
 
 /// 4-byte dense node handle into [`WorkGraph`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,7 +57,7 @@ pub struct WorkGraph {
     alive_edge_count: usize,
 
     id_to_idx: FxHashMap<String, NodeIdx>,
-    edge_dedup: FxHashSet<(NodeIdx, RelationshipKind, NodeIdx)>,
+    edge_index: FxHashMap<(NodeIdx, RelationshipKind, NodeIdx), EdgeIdx>,
     by_kind: [Vec<NodeIdx>; NodeKind::SLOT_COUNT],
     out_edges: Vec<Vec<EdgeIdx>>,
     in_edges: Vec<Vec<EdgeIdx>>,
@@ -80,7 +83,7 @@ impl WorkGraph {
             edges: Vec::new(),
             alive_edge_count: 0,
             id_to_idx: FxHashMap::default(),
-            edge_dedup: FxHashSet::default(),
+            edge_index: FxHashMap::default(),
             by_kind: std::array::from_fn(|_| Vec::new()),
             out_edges: Vec::new(),
             in_edges: Vec::new(),
@@ -192,10 +195,11 @@ impl WorkGraph {
         if !self.is_alive(from) || !self.is_alive(to) {
             return None;
         }
-        if !self.edge_dedup.insert((from, kind, to)) {
+        if self.edge_index.contains_key(&(from, kind, to)) {
             return None;
         }
         let eidx = EdgeIdx(self.edges.len() as u32);
+        self.edge_index.insert((from, kind, to), eidx);
         self.edges.push(GraphEdge {
             from,
             to,
@@ -207,6 +211,69 @@ impl WorkGraph {
         self.in_edges[to.index()].push(eidx);
         self.alive_edge_count += 1;
         Some(eidx)
+    }
+
+    /// Adds a directed edge or merges `RolledUpEvidenceProps` into the existing edge for `(from, kind, to)`.
+    ///
+    /// Returns `(eidx, true)` when a new edge was created, or `(eidx, false)` when an existing edge
+    /// was enriched with `contributing_identity`.
+    pub fn add_or_merge_rolled_up_edge(
+        &mut self,
+        from: NodeIdx,
+        to: NodeIdx,
+        kind: RelationshipKind,
+        default_data: EdgeData,
+        contributing_identity: String,
+    ) -> Option<(EdgeIdx, bool)> {
+        if !self.is_alive(from) || !self.is_alive(to) {
+            return None;
+        }
+        if let Some(&eidx) = self.edge_index.get(&(from, kind, to)) {
+            self.edges[eidx.index()]
+                .data
+                .record_rolled_up_identity(contributing_identity, DEFAULT_EVIDENCE_CAP);
+            return Some((eidx, false));
+        }
+        let mut data = default_data;
+        data.record_rolled_up_identity(contributing_identity, DEFAULT_EVIDENCE_CAP);
+        let eidx = self.add_edge(from, to, kind, data)?;
+        Some((eidx, true))
+    }
+
+    /// Adds a directed edge or merges an entire [`RolledUpEvidenceProps`] payload into the existing
+    /// edge for `(from, kind, to)`.
+    pub fn add_or_merge_rolled_up_from(
+        &mut self,
+        from: NodeIdx,
+        to: NodeIdx,
+        kind: RelationshipKind,
+        default_data: EdgeData,
+        other: &RolledUpEvidenceProps,
+    ) -> Option<(EdgeIdx, bool)> {
+        if !self.is_alive(from) || !self.is_alive(to) {
+            return None;
+        }
+        if let Some(&eidx) = self.edge_index.get(&(from, kind, to)) {
+            self.edges[eidx.index()]
+                .data
+                .merge_rolled_up_from(other, DEFAULT_EVIDENCE_CAP);
+            return Some((eidx, false));
+        }
+        let mut data = default_data;
+        data.merge_rolled_up_from(other, DEFAULT_EVIDENCE_CAP);
+        let eidx = self.add_edge(from, to, kind, data)?;
+        Some((eidx, true))
+    }
+
+    /// Returns the alive [`EdgeIdx`] for `(from, kind, to)` if present.
+    #[inline]
+    pub fn get_edge(&self, from: NodeIdx, kind: RelationshipKind, to: NodeIdx) -> Option<EdgeIdx> {
+        self.edge_index.get(&(from, kind, to)).copied()
+    }
+
+    #[inline]
+    pub fn edge_mut(&mut self, idx: EdgeIdx) -> &mut GraphEdge {
+        &mut self.edges[idx.index()]
     }
 
     /// Updates a node's canonical string ID in **`O(1)`** with **zero** edge rewriting.
@@ -243,7 +310,11 @@ impl WorkGraph {
                 let (to, kind, data) = (e.to, e.kind, e.data.clone());
                 self.tombstone_edge(eidx);
                 if to != duplicate && to != canonical {
-                    self.add_edge(canonical, to, kind, data);
+                    if let Some(rolled) = data.rolled_up().cloned() {
+                        self.add_or_merge_rolled_up_from(canonical, to, kind, data, &rolled);
+                    } else {
+                        self.add_edge(canonical, to, kind, data);
+                    }
                 }
             }
         }
@@ -254,7 +325,11 @@ impl WorkGraph {
                 let (from, kind, data) = (e.from, e.kind, e.data.clone());
                 self.tombstone_edge(eidx);
                 if from != duplicate && from != canonical {
-                    self.add_edge(from, canonical, kind, data);
+                    if let Some(rolled) = data.rolled_up().cloned() {
+                        self.add_or_merge_rolled_up_from(from, canonical, kind, data, &rolled);
+                    } else {
+                        self.add_edge(from, canonical, kind, data);
+                    }
                 }
             }
         }
@@ -292,7 +367,7 @@ impl WorkGraph {
         }
         let e = &mut self.edges[i];
         e.alive = false;
-        self.edge_dedup.remove(&(e.from, e.kind, e.to));
+        self.edge_index.remove(&(e.from, e.kind, e.to));
         self.alive_edge_count -= 1;
         true
     }
@@ -391,7 +466,7 @@ impl WorkGraph {
 
     #[inline]
     pub fn has_edge(&self, from: NodeIdx, kind: RelationshipKind, to: NodeIdx) -> bool {
-        self.edge_dedup.contains(&(from, kind, to))
+        self.edge_index.contains_key(&(from, kind, to))
     }
 
     #[inline]

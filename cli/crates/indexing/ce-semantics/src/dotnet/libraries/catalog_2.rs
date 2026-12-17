@@ -210,8 +210,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     "Publish",
                     "PublishAsync",
                     "PublishEventAsync",
-                    "PublishThroughEventBusAsync",
-                    "AddAndSaveEventAsync",
                 ],
                 subscribe_methods: &["BasicConsume", "BasicConsumeAsync", "QueueBind", "Subscribe"],
                 receiver_hints: &["channel", "model", "rabbit", "eventbus", "bus", "broker"],

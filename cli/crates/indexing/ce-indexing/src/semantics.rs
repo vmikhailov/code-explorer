@@ -6,9 +6,11 @@
 use std::sync::Arc;
 
 use ce_ontology::{
-    BrokerKind, CacheEngineKind, CallLiteralRole, DatabaseEngineKind, EdgeData, EndpointProtocol,
-    EndpointProps, EndpointVerb, EntryPointProps, ExternalServiceProps, FunctionKind, GraphNode,
-    NodeData, ParameterNature, QueryProps, RelationshipKind, TableProps, TargetRefKind, TopicProps,
+    BrokerKind, CacheEngineKind, CallLiteralRole, DataAccessEdgeProps, DatabaseEngineKind,
+    EdgeData, EndpointProtocol, EndpointProps, EndpointVerb, EntryPointProps, EvidenceKind,
+    ExternalServiceProps, FunctionKind, GraphNode, NodeData, ParameterNature, QueryProps,
+    RelationshipKind, ServiceCallEdgeProps, SymbolEvidenceProps, TableProps, TargetRefKind,
+    TopicProps,
 };
 use ce_parser_sdk::ParserId;
 use ce_uast::enricher::ScopeAnalysisProfile;
@@ -24,7 +26,7 @@ use crate::snapshot::{
 };
 
 /// Bump whenever declarative Layer 4 semantics behavior changes to invalidate cached L4 payloads.
-pub const SEMANTICS_VERSION: &str = "v2.1";
+pub const SEMANTICS_VERSION: &str = "v2.2";
 
 /// Declarative per-language semantic vocabulary consumed by `extract.rs` and Layer 5 passes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -503,17 +505,23 @@ fn apply_decorator_endpoints(
             .with_path(ctx.rel_path)
             .with_file_path(ctx.rel_path),
         );
+        let ep_ev = EdgeData::Semantic(
+            SymbolEvidenceProps::new(EvidenceKind::Endpoint)
+                .with_file(ctx.rel_path)
+                .with_line(dec.line)
+                .with_operation(rule.verb.as_str()),
+        );
         l4.edges.push(Layer4Edge {
             from: SnapshotNodeRef::Layer4(idx),
             to: SnapshotNodeRef::Layer3(dec.target),
             kind: RelationshipKind::Triggers,
-            data: EdgeData::None,
+            data: ep_ev.clone(),
         });
         l4.edges.push(Layer4Edge {
             from: SnapshotNodeRef::Layer4(idx),
             to: SnapshotNodeRef::Layer3(dec.target),
             kind: RelationshipKind::ExposedBy,
-            data: EdgeData::None,
+            data: ep_ev,
         });
     }
 }
@@ -630,6 +638,7 @@ fn apply_entity_set_tables(
                 data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
                     via: Some(wrapper.to_owned()),
                     provider: None,
+                    ..Default::default()
                 }),
             });
             db_hints.has_entity = true;
@@ -675,11 +684,25 @@ fn apply_sql_sites(
             )
             .with_file_path(ctx.rel_path),
         );
+        let sql_op = (!sql.operation.is_empty() && sql.operation != "UNKNOWN")
+            .then(|| sql.operation.clone());
+        let sql_ev_kind = if matches!(sql.operation.as_str(), "CREATE" | "ALTER" | "DROP") {
+            EvidenceKind::Migration
+        } else {
+            EvidenceKind::Query
+        };
+        let query_access = EdgeData::DataAccess(DataAccessEdgeProps {
+            file_path: Some(ctx.rel_path.to_owned()),
+            operation: sql_op.clone(),
+            line: (sql.line > 0).then_some(sql.line),
+            evidence_kind: Some(sql_ev_kind),
+            ..Default::default()
+        });
         l4.edges.push(Layer4Edge {
             from: SnapshotNodeRef::Layer3(sql.enclosing),
             to: SnapshotNodeRef::Layer4(q_idx),
             kind: RelationshipKind::QueriesDb,
-            data: EdgeData::None,
+            data: query_access,
         });
         db_hints.has_sql_literal = true;
 
@@ -702,17 +725,30 @@ fn apply_sql_sites(
                 )
                 .with_file_path(ctx.rel_path),
             );
+            let tbl_access = EdgeData::DataAccess(DataAccessEdgeProps {
+                file_path: Some(ctx.rel_path.to_owned()),
+                operation: sql_op.clone().or_else(|| {
+                    match op.rel_kind {
+                        RelationshipKind::ReadsFrom => Some("SELECT".to_owned()),
+                        RelationshipKind::WritesTo => Some("WRITE".to_owned()),
+                        _ => None,
+                    }
+                }),
+                line: (sql.line > 0).then_some(sql.line),
+                evidence_kind: Some(sql_ev_kind),
+                ..Default::default()
+            });
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::Layer3(sql.enclosing),
                 to: SnapshotNodeRef::Layer4(t_idx),
                 kind: op.rel_kind,
-                data: EdgeData::None,
+                data: tbl_access.clone(),
             });
             l4.edges.push(Layer4Edge {
                 from: SnapshotNodeRef::Layer4(q_idx),
                 to: SnapshotNodeRef::Layer4(t_idx),
                 kind: op.rel_kind,
-                data: EdgeData::None,
+                data: tbl_access,
             });
             if matches!(op.rel_kind, RelationshipKind::ReadsFrom | RelationshipKind::WritesTo) {
                 l4.edges.push(Layer4Edge {
@@ -984,7 +1020,14 @@ fn apply_call_semantics(
                 from: SnapshotNodeRef::Layer3(call.enclosing),
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::ServiceCall,
-                data: EdgeData::None,
+                data: EdgeData::ServiceCall(ServiceCallEdgeProps {
+                    http_method: verb.map(|v| v.as_str().to_owned()),
+                    url: Some(target.to_owned()),
+                    file_path: Some(ctx.rel_path.to_owned()),
+                    line: (call.line > 0).then_some(call.line),
+                    evidence_kind: Some(EvidenceKind::HttpCall),
+                    ..Default::default()
+                }),
             });
         }
 
@@ -1055,7 +1098,12 @@ fn emit_call_rule_action(
                     from: SnapshotNodeRef::Layer4(idx),
                     to: SnapshotNodeRef::Layer3(call.enclosing),
                     kind: RelationshipKind::ExposedBy,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Endpoint)
+                            .with_file(ctx.rel_path)
+                            .with_line(call.line)
+                            .with_operation(verb.as_str()),
+                    ),
                 });
             }
         }
@@ -1093,11 +1141,22 @@ fn emit_call_rule_action(
                     )
                     .with_file_path(ctx.rel_path),
                 );
+                let sc_kind = match protocol {
+                    EndpointProtocol::Grpc => EvidenceKind::GrpcCall,
+                    _ => EvidenceKind::HttpCall,
+                };
                 l4.edges.push(Layer4Edge {
                     from: SnapshotNodeRef::Layer3(call.enclosing),
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::ServiceCall,
-                    data: EdgeData::None,
+                    data: EdgeData::ServiceCall(ServiceCallEdgeProps {
+                        http_method: verb.map(|v| v.as_str().to_owned()),
+                        url: Some(target.to_owned()),
+                        file_path: Some(ctx.rel_path.to_owned()),
+                        line: (call.line > 0).then_some(call.line),
+                        evidence_kind: Some(sc_kind),
+                        ..Default::default()
+                    }),
                 });
             }
         }
@@ -1125,7 +1184,12 @@ fn emit_call_rule_action(
                     from: SnapshotNodeRef::Layer3(call.enclosing),
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::PublishesTo,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Publish)
+                            .with_file(ctx.rel_path)
+                            .with_line(call.line)
+                            .with_operation("PUBLISH"),
+                    ),
                 });
             }
         }
@@ -1153,7 +1217,12 @@ fn emit_call_rule_action(
                     from: SnapshotNodeRef::Layer3(call.enclosing),
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::SubscribesTo,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Subscribe)
+                            .with_file(ctx.rel_path)
+                            .with_line(call.line)
+                            .with_operation("SUBSCRIBE"),
+                    ),
                 });
             }
         }
@@ -1179,6 +1248,7 @@ fn emit_call_rule_action(
                 data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
                     via: (!call.method.is_empty()).then(|| call.method.clone()),
                     provider: Some(engine.as_str().to_owned()),
+                    ..Default::default()
                 }),
             });
         }
@@ -1200,7 +1270,12 @@ fn emit_call_rule_action(
                 from: SnapshotNodeRef::Layer3(call.enclosing),
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::Configures,
-                data: EdgeData::None,
+                data: EdgeData::Semantic(
+                    SymbolEvidenceProps::new(EvidenceKind::Cache)
+                        .with_file(ctx.rel_path)
+                        .with_line(call.line)
+                        .with_operation("CONFIG"),
+                ),
             });
         }
     }
@@ -1246,7 +1321,11 @@ fn emit_dotenv_redis_db(ctx: &SemanticFileContext<'_>, l4: &mut Layer4FilePayloa
         from: SnapshotNodeRef::File,
         to: SnapshotNodeRef::Layer4(r_idx),
         kind: RelationshipKind::Configures,
-        data: EdgeData::None,
+        data: EdgeData::Semantic(
+            SymbolEvidenceProps::new(EvidenceKind::Config)
+                .with_file(ctx.rel_path)
+                .with_operation("CONFIG"),
+        ),
     });
 }
 
@@ -1288,7 +1367,12 @@ pub(crate) fn apply_config_kv_semantics(
                     from: SnapshotNodeRef::File,
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::Configures,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Config)
+                            .with_file(ctx.rel_path)
+                            .with_line(entry.line)
+                            .with_operation("CONFIG"),
+                    ),
                 });
                 continue;
             }
@@ -1316,7 +1400,12 @@ pub(crate) fn apply_config_kv_semantics(
                     from: SnapshotNodeRef::File,
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::Configures,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Config)
+                            .with_file(ctx.rel_path)
+                            .with_line(entry.line)
+                            .with_operation("CONFIG"),
+                    ),
                 });
                 continue;
             }
@@ -1341,7 +1430,12 @@ pub(crate) fn apply_config_kv_semantics(
                 from: SnapshotNodeRef::File,
                 to: SnapshotNodeRef::Layer4(idx),
                 kind: RelationshipKind::Configures,
-                data: EdgeData::None,
+                data: EdgeData::Semantic(
+                    SymbolEvidenceProps::new(EvidenceKind::Config)
+                        .with_file(ctx.rel_path)
+                        .with_line(entry.line)
+                        .with_operation("CONFIG"),
+                ),
             });
             if is_redis_dotenv {
                 emit_dotenv_redis_db(ctx, l4);
@@ -1692,6 +1786,7 @@ fn apply_single_custom_detector(
                 data: EdgeData::UsesDb(ce_ontology::UsesDbEdgeProps {
                     via: Some(dec.name.clone()),
                     provider: None,
+                    ..Default::default()
                 }),
             });
         }
@@ -1727,7 +1822,12 @@ fn apply_single_custom_detector(
                     from: SnapshotNodeRef::Layer3(dec.target),
                     to: SnapshotNodeRef::Layer4(idx),
                     kind: RelationshipKind::SubscribesTo,
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(EvidenceKind::Subscribe)
+                            .with_file(ctx.rel_path)
+                            .with_line(dec.line)
+                            .with_operation("SUBSCRIBE"),
+                    ),
                 });
             }
         }
@@ -1776,7 +1876,16 @@ fn apply_single_custom_detector(
                     } else {
                         RelationshipKind::SubscribesTo
                     },
-                    data: EdgeData::None,
+                    data: EdgeData::Semantic(
+                        SymbolEvidenceProps::new(if is_pub {
+                            EvidenceKind::Publish
+                        } else {
+                            EvidenceKind::Subscribe
+                        })
+                        .with_file(ctx.rel_path)
+                        .with_line(call.line)
+                        .with_operation(if is_pub { "PUBLISH" } else { "SUBSCRIBE" }),
+                    ),
                 });
             }
         }

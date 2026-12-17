@@ -80,6 +80,61 @@ impl GraphPass for SymbolResolutionPass {
             });
             if let Some(sf) = src_file_for_ns {
                 table.record_namespace_import(sf, &uref.target_name);
+                if is_go_file(ctx.graph, sf)
+                    && let Some(target_dir) = table.resolve_go_local_package_dir(&uref.target_name)
+                    && let Some(dir_files) = table.go_files_by_dir.get(&target_dir).cloned()
+                    && !dir_files.is_empty()
+                {
+                    let pkg_ident = uref
+                        .receiver
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| table.go_dir_pkg_name.get(&target_dir).cloned())
+                        .unwrap_or_else(|| go_default_pkg_ident(&uref.target_name));
+                    if !pkg_ident.is_empty() && pkg_ident != "_" && pkg_ident != "." {
+                        table
+                            .go_import_dirs
+                            .insert((sf, pkg_ident.clone()), target_dir.clone());
+                    }
+                    for &fidx in &dir_files {
+                        if fidx != sf {
+                            table.record_file_import(sf, fidx);
+                        }
+                    }
+                    let preferred_name = format!("{}.go", pkg_ident.to_ascii_lowercase());
+                    let dir_base = target_dir.rsplit('/').next().unwrap_or(&target_dir);
+                    let dir_name = format!("{dir_base}.go");
+                    let rep = dir_files
+                        .iter()
+                        .copied()
+                        .find(|&f| {
+                            ctx.graph
+                                .node(f)
+                                .path
+                                .as_deref()
+                                .and_then(|p| {
+                                    p.replace('\\', "/")
+                                        .rsplit('/')
+                                        .next()
+                                        .map(str::to_ascii_lowercase)
+                                })
+                                .is_some_and(|n| n == dir_name || n == preferred_name)
+                        })
+                        .unwrap_or(dir_files[0]);
+                    if rep != uref.source {
+                        stats.refs_resolved += 1;
+                        if ctx
+                            .graph
+                            .add_edge(uref.source, rep, uref.kind, EdgeData::None)
+                            .is_some()
+                        {
+                            stats.edges_added += 1;
+                        }
+                    }
+                    continue;
+                }
             }
             if let Some(target_idx) = table.resolve(
                 ctx.graph,
@@ -408,6 +463,7 @@ impl GraphPass for SymbolResolutionPass {
                 let access_data = EdgeData::DataAccess(DataAccessEdgeProps {
                     operation: Some(uref.target_name.clone()),
                     line: uref.line,
+                    ..Default::default()
                 });
                 if ctx
                     .graph
@@ -695,6 +751,14 @@ struct SymbolIndex {
     friend_projects: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// Ecosystems that declare explicit local `Project -[:DEPENDS_ON]-> Project` edges in this workspace.
     strict_ecosystems: FxHashSet<String>,
+    /// Go workspace modules sorted by module path length descending: `(module_path_low, proj_dir_low)`.
+    go_module_roots: Vec<(String, String)>,
+    /// Lowercase directory path -> non-test `.go` `File` nodes in that Go package directory.
+    go_files_by_dir: FxHashMap<String, Vec<NodeIdx>>,
+    /// Lowercase directory path -> declared Go `package <name>` identifier from non-test `.go` files.
+    go_dir_pkg_name: FxHashMap<String, String>,
+    /// `(src_file, local_pkg_ident)` -> lowercase target Go package directory path, populated in Pass 1.
+    go_import_dirs: FxHashMap<(NodeIdx, String), String>,
 }
 
 impl SymbolIndex {
@@ -724,6 +788,9 @@ impl SymbolIndex {
         let mut type_persisted_tables: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         let mut barrel_files: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut files_with_fns: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut go_module_roots: Vec<(String, String)> = Vec::new();
+        let mut go_files_by_dir: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        let mut go_dir_pkg_name: FxHashMap<String, String> = FxHashMap::default();
 
         for tidx in graph.nodes_of_kind(NodeKind::Type) {
             let n = graph.node(tidx);
@@ -827,6 +894,17 @@ impl SymbolIndex {
             fns_by_name.entry(name).or_default().push(fidx);
             if let Some(owner_f) = graph.owner_file(fidx) {
                 files_with_fns.insert(owner_f);
+                if let NodeData::Function(fp) = graph.data(fidx)
+                    && let Some(ref ns) = fp.namespace
+                    && !ns.is_empty()
+                    && is_non_test_go_file(graph, owner_f)
+                    && let Some(fpath) = graph.node(owner_f).path.as_deref()
+                {
+                    let dir = file_dir_low(fpath);
+                    go_dir_pkg_name
+                        .entry(dir)
+                        .or_insert_with(|| ns.clone());
+                }
             }
         }
         for tbl_idx in graph.nodes_of_kind(NodeKind::Table) {
@@ -845,6 +923,10 @@ impl SymbolIndex {
                 let norm = p.replace('\\', "/");
                 let lower = norm.to_ascii_lowercase();
                 files_by_path.insert(lower.clone(), file_idx);
+                if is_non_test_go_file(graph, file_idx) {
+                    let dir = lower.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                    go_files_by_dir.entry(dir.to_owned()).or_default().push(file_idx);
+                }
                 if let Some(fname) = lower.rsplit('/').next() {
                     files_by_filename.entry(fname.to_owned()).or_default().push(file_idx);
                 }
@@ -946,6 +1028,23 @@ impl SymbolIndex {
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
+            if src_eco.is_some_and(|e| e.eq_ignore_ascii_case("go"))
+                && let NodeData::Project(pp) = graph.data(pidx)
+                && let Some(ref mod_path) = pp.package_name
+            {
+                let mp = mod_path.trim().trim_matches('/').to_ascii_lowercase();
+                if !mp.is_empty() {
+                    let pdir = graph
+                        .node(pidx)
+                        .path
+                        .as_deref()
+                        .unwrap_or("")
+                        .replace('\\', "/")
+                        .trim_matches('/')
+                        .to_ascii_lowercase();
+                    go_module_roots.push((mp, pdir));
+                }
+            }
             for e in graph.out_edges(pidx) {
                 if !matches!(
                     e.kind,
@@ -1007,6 +1106,8 @@ impl SymbolIndex {
             }
         }
 
+        go_module_roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+
         Self {
             types_by_name,
             fns_by_name,
@@ -1037,11 +1138,50 @@ impl SymbolIndex {
             reachable_projects,
             friend_projects,
             strict_ecosystems,
+            go_module_roots,
+            go_files_by_dir,
+            go_dir_pkg_name,
+            go_import_dirs: FxHashMap::default(),
         }
     }
 
     fn record_file_import(&mut self, src_file: NodeIdx, dst_file: NodeIdx) {
         self.imported_files.entry(src_file).or_default().insert(dst_file);
+    }
+
+    fn resolve_go_local_package_dir(&self, raw_spec: &str) -> Option<String> {
+        let spec_low = raw_spec
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+        if spec_low.is_empty() {
+            return None;
+        }
+        for (mod_path, proj_dir) in &self.go_module_roots {
+            if spec_low == *mod_path {
+                if self.go_files_by_dir.contains_key(proj_dir) {
+                    return Some(proj_dir.clone());
+                }
+            } else if let Some(rest) = spec_low
+                .strip_prefix(mod_path.as_str())
+                .and_then(|s| s.strip_prefix('/'))
+            {
+                let dir = if proj_dir.is_empty() {
+                    rest.to_owned()
+                } else {
+                    format!("{proj_dir}/{rest}")
+                };
+                if self.go_files_by_dir.contains_key(&dir) {
+                    return Some(dir);
+                }
+            }
+        }
+        if spec_low.contains('/') && self.go_files_by_dir.contains_key(&spec_low) {
+            return Some(spec_low);
+        }
+        None
     }
 
     fn record_namespace_import(&mut self, src_file: NodeIdx, raw_spec: &str) {
@@ -1266,7 +1406,6 @@ impl SymbolIndex {
         match kind {
             RelationshipKind::UsesType
             | RelationshipKind::OfType
-            | RelationshipKind::InheritsFrom
             | RelationshipKind::Implements
             | RelationshipKind::ImplementedBy
             | RelationshipKind::Declares
@@ -1277,6 +1416,25 @@ impl SymbolIndex {
                     .get(clean)
                     .or_else(|| self.types_by_name.get(target_name))?;
                 self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+            }
+            RelationshipKind::InheritsFrom => {
+                let clean = clean_type_name(target_name);
+                if let Some(cands) = self
+                    .types_by_name
+                    .get(clean)
+                    .or_else(|| self.types_by_name.get(target_name))
+                    && let Some(hit) =
+                        self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
+                {
+                    return Some(hit);
+                }
+                // Class mixin factory pattern (`class X extends MixinFactory(...)` in JS/TS/Python):
+                // the base expression lowers to the factory function name.
+                let fn_cands = self
+                    .fns_by_name
+                    .get(clean)
+                    .or_else(|| self.fns_by_name.get(target_name))?;
+                self.pick_best(graph, source, fn_cands, src_file, src_proj, src_family, false)
             }
             RelationshipKind::Instantiates => {
                 let clean = clean_type_name(target_name);
@@ -1448,24 +1606,39 @@ impl SymbolIndex {
                         }
                     }
 
-                    // Resolve receiver via function-local, enclosing-type, partial-type, or file-level `var_bindings`.
+                    // Resolve receiver via function-local, enclosing-type, partial-type,
+                    // inherited base-type, or file-level `var_bindings`.
                     let owner_ty_opt = self.fn_owner_type.get(&source).copied();
                     let bound_opt = self
                         .var_types
                         .get(&(source, clean_recv.to_owned()))
+                        .map(String::as_str)
                         .or_else(|| {
-                            owner_ty_opt.and_then(|t| self.var_types.get(&(t, clean_recv.to_owned())))
+                            owner_ty_opt.and_then(|t| {
+                                self.var_types
+                                    .get(&(t, clean_recv.to_owned()))
+                                    .map(String::as_str)
+                            })
                         })
                         .or_else(|| {
                             owner_ty_opt.and_then(|t| {
                                 self.partial_var_types
                                     .get(&(graph.node(t).name.clone(), clean_recv.to_owned()))
+                                    .map(String::as_str)
                             })
                         })
                         .or_else(|| {
-                            src_file.and_then(|f| self.var_types.get(&(f, clean_recv.to_owned())))
+                            owner_ty_opt.and_then(|t| {
+                                self.lookup_inherited_var_type(graph, t, clean_recv)
+                            })
                         })
-                        .map(String::as_str);
+                        .or_else(|| {
+                            src_file.and_then(|f| {
+                                self.var_types
+                                    .get(&(f, clean_recv.to_owned()))
+                                    .map(String::as_str)
+                            })
+                        });
                     let bound_type = bound_opt.unwrap_or(clean_recv);
 
                     let short_ty = clean_type_name(bound_type);
@@ -1695,6 +1868,46 @@ impl SymbolIndex {
             }
             _ => None,
         }
+    }
+
+    fn lookup_inherited_var_type(
+        &self,
+        graph: &WorkGraph,
+        start_ty: NodeIdx,
+        field: &str,
+    ) -> Option<&str> {
+        let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut frontier: Vec<NodeIdx> = vec![start_ty];
+        visited.insert(start_ty);
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for ty in frontier {
+                for e in graph.out_edges(ty) {
+                    if matches!(
+                        e.kind,
+                        RelationshipKind::InheritsFrom | RelationshipKind::Implements
+                    ) && graph.node(e.to).kind() == NodeKind::Type
+                        && visited.insert(e.to)
+                    {
+                        if let Some(t) = self.var_types.get(&(e.to, field.to_owned())) {
+                            return Some(t.as_str());
+                        }
+                        if let Some(t) = self
+                            .partial_var_types
+                            .get(&(graph.node(e.to).name.clone(), field.to_owned()))
+                        {
+                            return Some(t.as_str());
+                        }
+                        next.push(e.to);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        None
     }
 
     fn owner_type_of(&self, idx: NodeIdx) -> Option<NodeIdx> {
@@ -2235,6 +2448,13 @@ impl SymbolIndex {
             return Some(hit);
         }
 
+        // Go non-relative imports are either local module packages (resolved in Pass 1 via
+        // `go_module_roots`), external `go.mod` modules (resolved above), or Go stdlib — never
+        // fuzzy-match Go stdlib names like `"context"` or `"sync"` to unrelated local files.
+        if src_file.is_some_and(|f| is_go_file(graph, f)) && !self.go_module_roots.is_empty() {
+            return None;
+        }
+
         // 4. Stem / directory-index match for language module paths (`foo::bar`, `pkg.mod`).
         let trimmed = clean.trim_start_matches("../");
         let colon_root = if trimmed.contains("::") {
@@ -2298,6 +2518,17 @@ impl SymbolIndex {
                 }
             }
         }
+        // Subpath module prefix walk for Go (`k8s.io/apimachinery/pkg/labels` -> `k8s.io/apimachinery`).
+        let mut prefix = low.as_str();
+        while let Some((head, _)) = prefix.rsplit_once('/') {
+            if head.is_empty() {
+                break;
+            }
+            if let Some(&pkg) = self.project_packages.get(&(proj, head.to_owned())) {
+                return Some(pkg);
+            }
+            prefix = head;
+        }
         // Root crate / module / package segment (`tree_sitter::Node` -> `tree_sitter`, `lodash/fp` -> `lodash`).
         let root = low
             .split("::")
@@ -2338,6 +2569,28 @@ impl SymbolIndex {
         } else {
             trimmed.split('.').filter(|s| !s.is_empty()).collect()
         };
+        if segments.len() == 1
+            && let Some(sf) = src_file
+            && let Some(target_dir) = self.go_import_dirs.get(&(sf, trimmed.to_owned()))
+        {
+            let dir_fns: Vec<NodeIdx> = candidates
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    graph.is_alive(c)
+                        && !self.fn_owner_type.contains_key(&c)
+                        && graph
+                            .owner_file(c)
+                            .and_then(|f| graph.node(f).path.as_deref())
+                            .is_some_and(|p| file_dir_low(p) == *target_dir)
+                })
+                .collect();
+            if !dir_fns.is_empty() {
+                return self.pick_best(
+                    graph, source, &dir_fns, src_file, src_proj, src_family, false,
+                );
+            }
+        }
         let root_norm = segments.first()?.to_ascii_lowercase().replace('-', "_");
         if ce_semantics::lexicon::is_rust_stdlib_crate_root(&root_norm) {
             return None;
@@ -2600,6 +2853,43 @@ fn same_or_partial_type(graph: &WorkGraph, a: NodeIdx, b: NodeIdx) -> bool {
             (ta.is_partial || tb.is_partial) && ta.namespace == tb.namespace
         }
         _ => false,
+    }
+}
+
+fn is_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
+    matches!(
+        graph.data(fidx),
+        NodeData::File(fp) if fp.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("go"))
+    )
+}
+
+fn is_non_test_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
+    matches!(
+        graph.data(fidx),
+        NodeData::File(fp)
+            if fp.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("go")) && !fp.is_test
+    )
+}
+
+fn file_dir_low(path: &str) -> String {
+    let norm = path.replace('\\', "/").to_ascii_lowercase();
+    norm.rsplit_once('/').map(|(d, _)| d).unwrap_or("").to_owned()
+}
+
+fn go_default_pkg_ident(spec: &str) -> String {
+    let clean = spec
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+        .trim_end_matches('/');
+    let mut parts = clean.rsplit('/');
+    let last = parts.next().unwrap_or("");
+    let is_major_ver = last.len() >= 2
+        && last.starts_with('v')
+        && last[1..].bytes().all(|b| b.is_ascii_digit());
+    if is_major_ver {
+        parts.next().unwrap_or(last).to_owned()
+    } else {
+        last.to_owned()
     }
 }
 
@@ -3210,5 +3500,177 @@ mod tests {
         assert!(!g.out_edges(derived_fn).any(|e| e.to == priv_fn));
         assert!(!g.out_edges(other_fn).any(|e| e.to == prot_fn));
         assert!(!g.out_edges(other_fn).any(|e| e.to == test_fn));
+    }
+
+    #[test]
+    fn inherited_field_receiver_call_resolves_via_base_class() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (f_repo, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/job.repository.ts",
+            "job.repository.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f_base, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/base.service.ts",
+            "base.service.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f_child, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/asset.service.ts",
+            "asset.service.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+
+        let (repo_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:JobRepository",
+            "JobRepository",
+            NodeData::Type(TypeProps::default()),
+        ));
+        let (repo_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:JobRepository.queue",
+            "queue",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        g.set_owner(repo_ty, Some(f_repo), None, 0);
+        g.set_owner(repo_fn, Some(f_repo), None, 0);
+        g.add_edge(repo_ty, repo_fn, RelationshipKind::HasMethod, EdgeData::None);
+
+        let (base_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:BaseService",
+            "BaseService",
+            NodeData::Type(TypeProps::default()),
+        ));
+        let (base_ctor, _) = g.add_node_or_get(GraphNode::new(
+            "fn:BaseService.constructor",
+            "constructor",
+            NodeData::Function(FunctionProps {
+                kind: ce_ontology::FunctionKind::Constructor,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(base_ty, Some(f_base), None, 0);
+        g.set_owner(base_ctor, Some(f_base), None, 0);
+        g.add_edge(base_ty, base_ctor, RelationshipKind::HasMethod, EdgeData::None);
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: base_ctor,
+            var_name: "jobRepository".into(),
+            type_name: "JobRepository".into(),
+        });
+
+        let (child_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:AssetService",
+            "AssetService",
+            NodeData::Type(TypeProps::default()),
+        ));
+        let (child_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:AssetService.delete",
+            "delete",
+            NodeData::Function(FunctionProps::default()),
+        ));
+        g.set_owner(child_ty, Some(f_child), None, 0);
+        g.set_owner(child_fn, Some(f_child), None, 0);
+        g.add_edge(child_ty, child_fn, RelationshipKind::HasMethod, EdgeData::None);
+
+        // Inheritance resolved in Pass 2A; call on inherited `this.jobRepository.queue()` in Pass 2B.
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: child_ty,
+            target_name: "BaseService".into(),
+            receiver: None,
+            kind: RelationshipKind::InheritsFrom,
+            line: Some(1),
+            col: None,
+            runtime_family: 2,
+        });
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: child_fn,
+            target_name: "queue".into(),
+            receiver: Some("this.jobRepository".into()),
+            kind: RelationshipKind::Calls,
+            line: Some(10),
+            col: None,
+            runtime_family: 2,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        assert!(
+            g.out_edges(child_fn)
+                .any(|e| e.to == repo_fn && e.kind == RelationshipKind::Calls),
+            "this.jobRepository.queue() in subclass must resolve via BaseService field"
+        );
+    }
+
+    #[test]
+    fn inherits_from_resolves_mixin_factory_function_when_not_a_type() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:app",
+            "app",
+            NodeData::Project(ProjectProps::default()),
+        ));
+        let (f_mixin, _) = g.add_node_or_get(GraphNode::new(
+            "file:mixin.ts",
+            "mixin.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f_child, _) = g.add_node_or_get(GraphNode::new(
+            "file:handler.ts",
+            "handler.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(f_mixin, None, Some(pidx), 2);
+        g.set_owner(f_child, None, Some(pidx), 2);
+
+        let (mixin_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:ActionHandlerMixin",
+            "ActionHandlerMixin",
+            NodeData::Function(FunctionProps {
+                visibility: ce_ontology::Visibility::Public,
+                ..Default::default()
+            }),
+        ));
+        let (child_ty, _) = g.add_node_or_get(GraphNode::new(
+            "ty:DeleteHandler",
+            "DeleteHandler",
+            NodeData::Type(TypeProps::default()),
+        ));
+        g.set_owner(mixin_fn, Some(f_mixin), Some(pidx), 2);
+        g.set_owner(child_ty, Some(f_child), Some(pidx), 2);
+
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: child_ty,
+            target_name: "ActionHandlerMixin".into(),
+            receiver: None,
+            kind: RelationshipKind::InheritsFrom,
+            line: Some(5),
+            col: None,
+            runtime_family: 2,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        assert!(
+            g.out_edges(child_ty)
+                .any(|e| e.to == mixin_fn && e.kind == RelationshipKind::InheritsFrom),
+            "class extending a mixin factory function must resolve InheritsFrom edge"
+        );
     }
 }

@@ -1,5 +1,6 @@
 //! Top-level Phase 0 → Phase 6 pipeline orchestrator for `ce-indexing`.
 
+pub mod incremental;
 pub mod layer1;
 pub mod layer2;
 pub mod layer3_4;
@@ -84,6 +85,24 @@ pub fn execute_pipeline(
         }
         tracker.complete("Workspace unchanged — skipped rebuild.", 0);
         return Ok(stats);
+    }
+
+    // In-place Evidence-driven incremental path when only a subset of source files changed.
+    if effective_opts.subtree_root.is_none()
+        && let Some(ref reg) = prev_registry
+        && let incremental::IncrementalOutcome::Completed(inc_stats) =
+            incremental::try_incremental_update(
+                &effective_opts,
+                &discovery,
+                reg,
+                parsers,
+                semantics,
+                started,
+                phases.discovery_ms,
+                &tracker,
+            )?
+    {
+        return Ok(*inc_stats);
     }
     tracker.end_phase(
         ProgressPhase::Discovery,
@@ -419,7 +438,7 @@ fn can_skip_unchanged_workspace(
     discovery: &DiscoveryResult,
     prev: &StoredFileRegistry,
 ) -> bool {
-    if !discovery.custom_detectors.is_empty() || !discovery.deleted_paths.is_empty() {
+    if !discovery.deleted_paths.is_empty() {
         return false;
     }
     let meta = &prev.metadata;
@@ -830,7 +849,7 @@ fn deserialize_props<T: serde::de::DeserializeOwned>(val: &serde_json::Value) ->
     }
 }
 
-fn deserialize_edge_data(kind: RelationshipKind, val: &serde_json::Value) -> EdgeData {
+pub(crate) fn deserialize_edge_data(kind: RelationshipKind, val: &serde_json::Value) -> EdgeData {
     use ce_ontology::*;
     let is_empty = match val {
         serde_json::Value::Null => true,
@@ -853,19 +872,49 @@ fn deserialize_edge_data(kind: RelationshipKind, val: &serde_json::Value) -> Edg
         RelationshipKind::UsesDb => deserialize_props::<UsesDbEdgeProps>(val)
             .map(EdgeData::UsesDb)
             .unwrap_or(EdgeData::None),
-        RelationshipKind::DependsOn => deserialize_props::<DependencyEdgeProps>(val)
-            .map(EdgeData::Dependency)
+        RelationshipKind::DependsOn | RelationshipKind::Tests => {
+            deserialize_props::<DependencyEdgeProps>(val)
+                .map(EdgeData::Dependency)
+                .unwrap_or(EdgeData::None)
+        }
+        RelationshipKind::ReadsFrom
+        | RelationshipKind::WritesTo
+        | RelationshipKind::QueriesDb
+        | RelationshipKind::AccessedBy => deserialize_props::<DataAccessEdgeProps>(val)
+            .map(EdgeData::DataAccess)
             .unwrap_or(EdgeData::None),
         RelationshipKind::PassesLiteral => deserialize_props::<LiteralArgEdgeProps>(val)
             .map(EdgeData::LiteralArg)
             .unwrap_or(EdgeData::None),
-        _ => EdgeData::None,
+        _ => {
+            if val.get("evidence_ids").is_some() || val.get("evidence_count").is_some() {
+                deserialize_props::<RolledUpEvidenceProps>(val)
+                    .map(EdgeData::RolledUp)
+                    .unwrap_or(EdgeData::None)
+            } else if val.get("evidence_kind").is_some()
+                || val.get("file_path").is_some()
+                || val.get("operation").is_some()
+                || val.get("line").is_some()
+            {
+                deserialize_props::<SymbolEvidenceProps>(val)
+                    .map(EdgeData::Semantic)
+                    .unwrap_or(EdgeData::None)
+            } else {
+                EdgeData::None
+            }
+        }
     }
 }
 
-fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> Option<NodeData> {
+pub(crate) fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> Option<NodeData> {
     use ce_ontology::*;
     match kind {
+        NodeKind::Workspace => deserialize_props::<WorkspaceProps>(val).map(NodeData::Workspace),
+        NodeKind::FilesStructure => Some(NodeData::FilesStructure),
+        NodeKind::ProjectsStructure => Some(NodeData::ProjectsStructure),
+        NodeKind::SyntaxStructure => Some(NodeData::SyntaxStructure),
+        NodeKind::SemanticStructure => Some(NodeData::SemanticStructure),
+        NodeKind::LogicalStructure => Some(NodeData::LogicalStructure),
         NodeKind::Folder => deserialize_props::<FolderProps>(val).map(NodeData::Folder),
         NodeKind::File => deserialize_props::<FileProps>(val).map(NodeData::File),
         NodeKind::GitSettings => deserialize_props::<GitSettingsProps>(val).map(NodeData::GitSettings),

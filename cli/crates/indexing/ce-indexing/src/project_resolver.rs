@@ -614,6 +614,7 @@ fn materialize_pending_packages(
                     version: resolved_ver,
                     scope: dep.scope.clone(),
                     is_workspace_inherited: inherited,
+                    ..Default::default()
                 }),
             );
         }

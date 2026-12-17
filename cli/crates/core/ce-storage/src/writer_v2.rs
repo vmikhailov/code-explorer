@@ -273,7 +273,7 @@ fn write_into_connection(
          PRAGMA journal_mode = OFF;\n\
          PRAGMA synchronous = OFF;\n\
          PRAGMA locking_mode = EXCLUSIVE;\n\
-         PRAGMA temp_store = MEMORY;\n\
+         PRAGMA temp_store = FILE;\n\
          PRAGMA cache_size = -262144;\n\
          PRAGMA threads = 4;",
     )?;

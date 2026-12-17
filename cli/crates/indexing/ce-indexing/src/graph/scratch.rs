@@ -114,6 +114,42 @@ pub struct FunctionScratchHints {
     pub local_max_loop_depth: u16,
 }
 
+/// Unresolved parameterized broker publish/consume sink (`fn(param) -> broker.publish(param)` or
+/// `new Worker(queueName, ...)`) captured before Stage 5.2 tombstones unresolved placeholder
+/// `Topic` nodes, so Stage 5.6a can propagate concrete caller topics across wrapper functions,
+/// interfaces, reflection metadata decorators, and DI token factories.
+#[derive(Debug, Clone)]
+pub struct DynamicTopicSink {
+    pub publisher: NodeIdx,
+    pub broker: Option<ce_ontology::BrokerKind>,
+    pub raw_channel: String,
+    pub is_consumer: bool,
+}
+
+/// Class- or method-level decorator site forwarded from Layer 3 for L5 metadata reflection analysis.
+#[derive(Debug, Clone)]
+pub struct DecoratorSiteSignal {
+    pub target: NodeIdx,
+    pub owner: Option<NodeIdx>,
+    pub name: String,
+    pub args: Vec<String>,
+    pub is_type_level: bool,
+    pub line: u32,
+}
+
+/// Parameter-level decorator site (e.g. `constructor(@InjectToken(arg) svc: Wrapper)`)
+/// forwarded from Layer 3 for L5 DI token-factory resolution.
+#[derive(Debug, Clone)]
+pub struct ParamDecoratorSignal {
+    pub function: NodeIdx,
+    pub param_pos: u16,
+    pub param_name: String,
+    pub param_type: Option<String>,
+    pub decorator_name: String,
+    pub arg0: String,
+    pub line: u32,
+}
+
 /// Ephemeral container holding all inter-pass L2–L5 indexing metadata.
 #[derive(Debug, Default)]
 pub struct AnalysisScratch {
@@ -129,4 +165,7 @@ pub struct AnalysisScratch {
     pub type_hints: FxHashMap<NodeIdx, TypeScratchHints>,
     pub fn_hints: FxHashMap<NodeIdx, FunctionScratchHints>,
     pub call_site_props: FxHashMap<(NodeIdx, Option<u32>, Option<u32>, String), CallEdgeProps>,
+    pub dynamic_topic_sinks: Vec<DynamicTopicSink>,
+    pub decorator_sites: Vec<DecoratorSiteSignal>,
+    pub param_decorators: Vec<ParamDecoratorSignal>,
 }

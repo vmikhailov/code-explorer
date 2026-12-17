@@ -25,7 +25,8 @@ pub use domain_enums::{
 };
 pub use edge_data::{
     CallEdgeProps, ConfidenceEdgeProps, DataAccessEdgeProps, DependencyEdgeProps, EdgeData,
-    FlatEdgeProperties, LiteralArgEdgeProps, ServiceCallEdgeProps, UsesDbEdgeProps,
+    EvidenceKind, FlatEdgeProperties, LiteralArgEdgeProps, RolledUpEvidenceProps,
+    ServiceCallEdgeProps, SymbolEvidenceProps, UsesDbEdgeProps, DEFAULT_EVIDENCE_CAP,
 };
 pub use endpoint_verb::EndpointVerb;
 pub use layer::OntologyLayer;

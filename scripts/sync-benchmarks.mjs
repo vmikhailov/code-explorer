@@ -338,6 +338,8 @@ function ingestRawSources(data) {
       const m06 = JSON.parse(fs.readFileSync(m06Path, 'utf8'));
       if (m06.gate_check || data.cs06.status === 'ready') {
         data.cs06.status = 'ready';
+        if (m06.ce_version) data.cs06.ce_version = m06.ce_version;
+        if (m06.commit) data.cs06.repo.commit = m06.commit;
         if (m06.repository_scale) {
           data.cs06.repo.projects = m06.repository_scale.total_projects;
           data.cs06.repo.files = m06.repository_scale.source_files;
@@ -790,15 +792,17 @@ function buildBindings(data, rawMilestones01) {
     const cePctBExact = ((c3.recall.group_b_ce_matched / c3.recall.group_b_gt) * 100).toFixed(1);
     const cePctBRound = `~${Math.round((c3.recall.group_b_ce_matched / c3.recall.group_b_gt) * 100)}%`;
 
+    const cbmImmichSpeedup = c3.indexing.immich.cbm_s / c3.indexing.immich.ce_s;
+    const cbmTwentySpeedup = c3.indexing.twenty.cbm_s / c3.indexing.twenty.ce_s;
     const grImmichSpeedup = c4.indexing.immich.graphify_s / c4.indexing.immich.ce_s;
     const grTwentyMinSpeedup = c4.indexing.twenty.graphify_timeout_s / c4.indexing.twenty.ce_s;
 
     b['cs03.card_group_a'] = `${cePctA}% vs ${cbmPctA}%`;
     b['cs03.card_group_b'] = cePctBRound;
-    b['cs03.card_scan'] = `${Math.round(c3.indexing.twenty.cbm_s)}s vs ${Math.round(c3.indexing.twenty.ce_s)}s`;
+    b['cs03.card_scan'] = `${Math.round(c3.indexing.twenty.ce_s)}s vs ${Math.round(c3.indexing.twenty.cbm_s)}s`;
     b['cs03.participants_html'] = [
       `Tested participants:<br>`,
-      `          1. CodeExplorer (ce): ${c3.ce_version} (.NET 10, SQLite + OpenCypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
+      `          1. CodeExplorer (ce): ${c3.ce_version} (Native Rust, SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
       `          2. codebase-memory-mcp (CBM): ${c3.cbm_version} (win32-x64 Go + SQLite binary, ${data.meta.tools.cbm_mcp_tools} MCP tools)<br>`,
       `          3. Target Repositories: twentyhq/twenty (commit ${c3.repos.twenty.commit}, ${fmtInt(c3.repos.twenty.files)} files, ${c3.repos.twenty.loc} LOC) &amp; immich-app/immich (commit ${c3.repos.immich.commit}, ${fmtInt(c3.repos.immich.files)} files, ${c3.repos.immich.loc} LOC)`,
     ].join('\n');
@@ -808,24 +812,24 @@ function buildBindings(data, rawMilestones01) {
     b['cs04.card_group_b'] = cePctBRound;
     b['cs04.participants_html'] = [
       `Tested participants:<br>`,
-      `          1. CodeExplorer (ce): ${c4.ce_version} (.NET 10, SQLite + OpenCypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
+      `          1. CodeExplorer (ce): ${c4.ce_version} (Native Rust, SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
       `          2. Graphify (graphifyy): ${c4.graphify_version} (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools)<br>`,
       `          3. Target Repositories: twentyhq/twenty (commit ${c4.repos.twenty.commit}, ${fmtInt(c4.repos.twenty.files)} files, ${c4.repos.twenty.loc} LOC) &amp; immich-app/immich (commit ${c4.repos.immich.commit}, ${fmtInt(c4.repos.immich.files)} files, ${c4.repos.immich.loc} LOC)`,
     ].join('\n');
 
     b['catalog.cs03_outcome'] =
+      `<strong class="tone-ok">Scan: ${fmtRoundMult(cbmImmichSpeedup)} / ${fmtRoundMult(cbmTwentySpeedup)} faster</strong> (${c3.indexing.immich.ce_s.toFixed(1)}s vs ${c3.indexing.immich.cbm_s.toFixed(1)}s; ${c3.indexing.twenty.ce_s.toFixed(1)}s vs ${c3.indexing.twenty.cbm_s.toFixed(1)}s)<br>` +
       `<strong class="tone-ok">Basic Code: ${cePctA}%</strong> vs ${cbmPctA}% (${c3.recall.group_a_ce_matched}/${c3.recall.group_a_gt} vs ${c3.recall.group_a_cbm_matched}/${c3.recall.group_a_gt})<br>` +
-      `<strong class="tone-ok">DB &amp; Queues: ${cePctBRound}</strong> vs 0% (${c3.recall.group_b_ce_matched}/${c3.recall.group_b_gt})<br>` +
-      `<strong class="tone-accent">Scan:</strong> ce faster on immich; CBM faster on twenty`;
+      `<strong class="tone-ok">DB &amp; Queues: ${cePctBRound}</strong> vs 0% (${c3.recall.group_b_ce_matched}/${c3.recall.group_b_gt})`;
 
     b['catalog.cs04_outcome'] =
-      `<strong>${fmtRoundMult(grImmichSpeedup)} faster scan</strong> on immich (~${Math.round(c4.indexing.immich.ce_s)}s vs ~${Math.round(c4.indexing.immich.graphify_s)}s)<br>` +
-      `<strong>&gt;${Math.floor(grTwentyMinSpeedup)}× faster</strong> on twenty (~${Math.round(c4.indexing.twenty.ce_s)}s vs DNF &gt;45m)<br>` +
+      `<strong>${fmtRoundMult(grImmichSpeedup)} faster scan</strong> on immich (${c4.indexing.immich.ce_s.toFixed(1)}s vs ${c4.indexing.immich.graphify_s.toFixed(1)}s)<br>` +
+      `<strong>&gt;${Math.floor(grTwentyMinSpeedup)}× faster</strong> on twenty (${c4.indexing.twenty.ce_s.toFixed(1)}s vs DNF &gt;45m)<br>` +
       `<strong>Basic Code: ${cePctA}%</strong> vs ${grPctA}% · <strong>DB &amp; Queues: ${cePctBRound}</strong>`;
 
     b['catalog.participants_html'] = [
       `Tested participants &amp; versions across the benchmark suite:<br>`,
-      `          1. CodeExplorer (ce): ${data.meta.tools.ce_suite_versions} (.NET 10 &amp; .NET 11, SQLite + OpenCypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
+      `          1. CodeExplorer (ce): ${data.meta.tools.ce_suite_versions} (Native Rust v2.2.1 in Cases 03, 04 &amp; 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, ${data.meta.tools.ce_mcp_tools} MCP tools)<br>`,
       `          2. codebase-memory-mcp (CBM): ${data.meta.tools.cbm_version} (win32-x64 Go + SQLite binary, ${data.meta.tools.cbm_mcp_tools} MCP tools)<br>`,
       `          3. Graphify (graphifyy): ${data.meta.tools.graphify_version} (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX --code-only, ${data.meta.tools.graphify_mcp_tools} MCP tools)<br>`,
       `          4. Lexical CLI Baseline: ripgrep (rg ${data.meta.tools.ripgrep_version}) + Python ${data.meta.tools.python_version} (Case 02) + view_file<br>`,
@@ -930,14 +934,14 @@ function buildBindings(data, rawMilestones01) {
     const avgQueryMs = Math.round(t6.query_sum_ms / t6.total_gates);
 
     b['cs06.meta_desc'] =
-      `Pre-Commit Architectural Guard walkthrough on ${c6.repo.name} (${c6.repo.projects} subsystems, ${fmtInt(c6.repo.files)} files): ` +
+      `Pre-Commit Architectural Guard walkthrough on ${c6.repo.name} (${c6.repo.projects} projects, ${fmtInt(c6.repo.files)} files): ` +
       `CodeExplorer evaluates ${t6.total_gates} production invariant rules in ${t6.duration_ms} ms with zero LLM tokens ($0.00) and non-zero CI exit codes on violations.`;
 
-    b['cs06.crumb_scale'] = `${c6.repo.projects} subsystems, ${fmtInt(c6.repo.files)} files`;
+    b['cs06.crumb_scale'] = `${c6.repo.projects} projects, ${fmtInt(c6.repo.files)} files`;
 
     b['cs06.card_speedup'] = `${t6.duration_ms} ms`;
     b['cs06.card_speed_copy'] =
-      `Evaluates all ${t6.total_gates} production architectural gates across ${fmtInt(c6.repo.files)} files in ${t6.duration_ms} ms (${t6.query_sum_ms} ms pure query execution).`;
+      `Evaluates all ${t6.total_gates} production architectural gates across ${fmtInt(c6.repo.files)} files in ${t6.duration_ms} ms parallel wall-clock (${t6.query_sum_ms} ms summed across threads).`;
     b['cs06.card_turns_footer'] = `${avgQueryMs} ms average query time per gate`;
 
     b['cs06.card_tokens'] = `0`;
@@ -957,13 +961,13 @@ function buildBindings(data, rawMilestones01) {
 
     b['cs06.participants_html'] = [
       `Evaluated system &amp; configuration:<br>`,
-      `          1. CodeExplorer (ce): ${c6.ce_version} (.NET 11, SQLite + OpenCypher, Semantic Invariant Gates &amp; SHA-256 Baseline Ratchet, ${fmtInt(c6.repo.graph_nodes)} nodes, ${fmtInt(c6.repo.graph_edges)} edges)<br>`,
-      `          2. Evaluation Mode: 4-Phase CLI Lifecycle (ce gate check + ce gate ratchet --update + ce gate details --new): 0 tokens, $0.00<br>`,
-      `          3. Target Repository: ${c6.repo.name} (commit ${c6.repo.commit}, ${c6.repo.projects} subsystems, ${fmtInt(c6.repo.files)} files)`,
+      `          1. CodeExplorer (ce): ${c6.ce_version} (Native Rust, SQLite + Cypher, Semantic Invariant Gates &amp; SHA-256 Baseline Ratchet, ${fmtInt(c6.repo.graph_nodes)} nodes, ${fmtInt(c6.repo.graph_edges)} edges)<br>`,
+      `          2. Evaluation Mode: 4-Phase CLI Lifecycle (ce gate check + ce gate ratchet --update + ce gate details): 0 tokens, $0.00<br>`,
+      `          3. Target Repository: ${c6.repo.name} (commit ${c6.repo.commit}, ${c6.repo.projects} projects, ${fmtInt(c6.repo.files)} files)`,
     ].join('\n');
 
     b['catalog.cs06_outcome'] =
-      `<strong class="tone-ok">${t6.duration_ms} ms native build check</strong><br>` +
+      `<strong class="tone-ok">${t6.duration_ms} ms native parallel check</strong><br>` +
       `<strong class="tone-ok">0 tokens ($0.00)</strong> · 4-phase SHA-256 ratchet<br>` +
       `<strong>${t6.total_gates} of ${t6.total_gates} gates evaluated</strong> (${t6.passed_count} PASS, ${t6.warning_count} WARN, ${t6.failed_count} FAIL)`;
   }
@@ -1347,7 +1351,7 @@ function buildBindings(data, rawMilestones01) {
       `| **[Case Study 07: Real-Life Feature Implementation & Self-Healing](./07-agent-feature-ce-vs-cbm-on-twenty/README.md)**<br>Implement \`suspendWorkspaceAdminPanel\` GraphQL mutation, service orchestration & unit tests on \`twentyhq/twenty\` (4 repo-wide architectural gates, zero rule hints) | \`${c7.repo.name}\`<br>\`${c7.repo.packages}\` packages, \`${fmtInt(c7.repo.files)}\` files, \`${c7.repo.loc}\` LOC (TS, NestJS, GraphQL, TypeORM, BullMQ) | \`CodeExplorer\`<br>vs<br>\`CBM\` | **\`${sp7}×\` faster end-to-end**<br>\`${fmtDurShort(ce7.wall_clock_s)}\` vs \`${fmtDurShort(cbm7.wall_clock_s)}\` (\`${fmtDurShort(ce7.init_impl_s)}\` vs \`${fmtDurShort(cbm7.init_impl_s)}\` initial draft, \`${sp7Init}×\` faster)<br>\`${ce7.turns}\` turns vs \`${cbm7.turns}\` turns | **\`${tk7}×\` fewer est. tokens**<br>\`${fmtInt(ce7.cum_input_tokens)}\` vs \`${fmtInt(cbm7.cum_input_tokens)}\`<br>(\`${ce7.read_file_calls}\` vs \`${cbm7.read_file_calls}\` file reads) | **\`4/4 PASS\` vs \`1 new\` violation (\`SIG-TWENTY-003\`)**<br>Both passed unit tests (\`4/4\` vs \`3/3\`) & \`oxlint\`; pre-configured gate caught copied legacy coupling from \`workspace.service.ts:989\` (\`[TOL]\` -> \`[NEW]\`) & \`ce\` refactored in \`1\` turn |`;
 
     const cs06Row =
-      `| **[Case Study 06: Pre-Commit Architectural Guard (Walkthrough)](./06-precommit-architectural-guard/README.md)**<br>6 invariant gates + 4-phase brownfield SHA-256 ratchet lifecycle (Day 0 audit, line-shift-immune baseline freeze, PR regression block & monotonic debt tightening) | \`${c6.repo.name}\`<br>\`${c6.repo.projects}\` subsystems, \`${fmtInt(c6.repo.files)}\` files (Go, TypeScript, K8s) | \`CodeExplorer\` (\`ce gate check\` & \`ratchet\`) | **\`${t6.duration_ms} ms\`** Day 0 check<br>**\`183–356 ms\`** ratcheted checks | **\`0\` tokens**<br>(**\`$0.00\`**) | **4-phase deterministic lifecycle**<br>Freezes \`${t6.blocking_errors}\` legacy errors + \`${t6.audited_warnings}\` warnings (\`Exit 0\`), blocks \`1 new\` PR leak (\`Exit 1\`), tightens ceiling |`;
+      `| **[Case Study 06: Pre-Commit Architectural Guard (Walkthrough)](./06-precommit-architectural-guard/README.md)**<br>6 invariant gates + 4-phase brownfield SHA-256 ratchet lifecycle (Day 0 audit, line-shift-immune baseline freeze, PR regression block & monotonic debt tightening) | \`${c6.repo.name}\`<br>\`${c6.repo.projects}\` projects, \`${fmtInt(c6.repo.files)}\` files (Go, TypeScript, K8s) | \`CodeExplorer\` (\`ce gate check\` & \`ratchet\`) | **\`${t6.duration_ms} ms\`** Day 0 check<br>**\`50–55 ms\`** ratcheted checks (\`470 ms\` w/ incremental scan) | **\`0\` tokens**<br>(**\`$0.00\`**) | **4-phase deterministic lifecycle**<br>Freezes \`${t6.blocking_errors}\` legacy errors + \`${t6.audited_warnings}\` warnings (\`Exit 0\`), blocks \`1 new\` PR leak (\`Exit 1\`), tightens ceiling |`;
 
     const c8 = data.cs08;
     const ce8 = c8.telemetry.ce;
@@ -1390,7 +1394,7 @@ function buildBindings(data, rawMilestones01) {
     ].join('\n');
 
     b['md.catalog_participants'] = [
-      `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (.NET 10 & .NET 11, SQLite + OpenCypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
+      `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (Native Rust \`v2.2.1\` in Cases 03, 04 & 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
       `2. **codebase-memory-mcp (\`CBM\`)**: \`${data.meta.tools.cbm_version}\` (\`win32-x64\` Go + SQLite binary, \`${data.meta.tools.cbm_mcp_tools}\` MCP tools)`,
       `3. **Graphify (\`graphifyy\`)**: \`${data.meta.tools.graphify_version}\` (Python ${data.meta.tools.python_version}, Tree-sitter + NetworkX \`--code-only\`, \`${data.meta.tools.graphify_mcp_tools}\` MCP tools)`,
       `4. **Lexical CLI Baseline**: \`ripgrep\` (\`rg ${data.meta.tools.ripgrep_version}\`) + Python \`${data.meta.tools.python_version}\` (Case 02) + \`view_file\``,
@@ -1405,8 +1409,25 @@ function buildBindings(data, rawMilestones01) {
     const grPctA = Math.round((c4.recall.group_a_graphify_matched / c4.recall.group_a_gt) * 100);
     const cePctBExact = ((c3.recall.group_b_ce_matched / c3.recall.group_b_gt) * 100).toFixed(1);
     const gtTotal34 = c3.recall.group_a_gt + c3.recall.group_b_gt;
+    const cbmImmRatio = (c3.indexing.immich.cbm_s / c3.indexing.immich.ce_s).toFixed(2);
+    const cbmTwRatio = (c3.indexing.twenty.cbm_s / c3.indexing.twenty.ce_s).toFixed(2);
+    const grImmRatio = (c4.indexing.immich.graphify_s / c4.indexing.immich.ce_s).toFixed(1);
+    const immCePct = Math.round((c4.recall.immich_ce_matched / c4.recall.immich_gt) * 100);
+    const immGrPct = Math.round((c4.recall.immich_graphify_matched / c4.recall.immich_gt) * 100);
+
+    b['md.catalog_engines_table'] = [
+      `| Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (\`${c3.recall.group_a_gt}\` Items) | Group B: Queues, DB & SQL (\`${c3.recall.group_b_gt}\` Items) |`,
+      `| :--- | :--- | :--- | :--- | :--- | :--- |`,
+      `| **[Case Study 03: \`CodeExplorer\` vs \`codebase-memory-mcp\`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`CBM\` | **\`immich\`**: \`ce\` \`${c3.indexing.immich.ce_s.toFixed(2)}s\` (\`${c3.indexing.immich.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.immich.cbm_s.toFixed(2)}s\` (\`${c3.indexing.immich.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmImmRatio}×\` faster**<br>**\`twenty\`**: \`ce\` \`${c3.indexing.twenty.ce_s.toFixed(2)}s\` (\`${c3.indexing.twenty.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.twenty.cbm_s.toFixed(2)}s\` (\`${c3.indexing.twenty.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmTwRatio}×\` faster** | **\`${cePctA}%\` vs \`${cbmPctA}%\`**<br>\`ce\` \`${c3.recall.group_a_ce_matched}/${c3.recall.group_a_gt}\` vs \`CBM\` \`${c3.recall.group_a_cbm_matched}/${c3.recall.group_a_gt}\`<br>(\`${c3.recall.group_a_wins}\` wins, \`${c3.recall.group_a_ties}\` tie, \`${c3.recall.group_a_losses}\` loss) | **\`${cePctBExact}%\` (\`${c3.recall.group_b_ce_matched}/${c3.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`CBM\` (\`0/${c3.recall.group_b_gt}\`) |`,
+      `| **[Case Study 04: \`CodeExplorer\` vs \`Graphify\`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`Graphify\` | **\`immich\`**: \`ce\` \`${c4.indexing.immich.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.immich.graphify_s.toFixed(2)}s\` (**\`${grImmRatio}×\` faster**)<br>**\`twenty\`**: \`ce\` \`${c4.indexing.twenty.ce_s.toFixed(2)}s\` vs \`Graphify\` **DNF (\`>45m\` timeout)** | **\`${cePctA}%\` vs \`${grPctA}%\`**<br>\`ce\` \`${c4.recall.group_a_ce_matched}/${c4.recall.group_a_gt}\` vs \`Graphify\` \`${c4.recall.group_a_graphify_matched}/${c4.recall.group_a_gt}\`<br>(On \`immich\`: \`${immCePct}%\` vs \`${immGrPct}%\`, tie \`20/20\` on \`C6\`) | **\`${cePctBExact}%\` (\`${c4.recall.group_b_ce_matched}/${c4.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`Graphify\` (\`0/${c4.recall.group_b_gt}\`) |`,
+    ].join('\n');
 
     const rg5RecExact = ((c5.recall.rg_matched / c5.recall.gt_total) * 100).toFixed(1);
+
+    const cypherMsLabel =
+      c3.cypher_latency.ce_min_ms === c3.cypher_latency.ce_max_ms
+        ? `${c3.cypher_latency.ce_min_ms} ms`
+        : `${c3.cypher_latency.ce_min_ms}–${c3.cypher_latency.ce_max_ms} ms`;
 
     b['md.root_summary_table'] = [
       `| Case Study | Codebase | Baseline | Speed & Tokens | Recall & Governance |`,
@@ -1416,7 +1437,7 @@ function buildBindings(data, rawMilestones01) {
       `| **[Case 01: Monorepo Deep Audit](./benchmarks/01-agent-audit-ce-vs-cbm-on-twenty/README.md)** | \`${c1.repo.name}\` (\`${(c1.repo.files / 1000).toFixed(1)}k\` files, TS/NestJS) | \`CBM\` | **\`${sp1}×\` faster** (\`${fmtDurShort(ce1.time_to_answer_s)}\` vs \`${fmtDurShort(cbm1.time_to_answer_s)}\`) · **\`${tk1}×\` fewer tokens** (\`${fmtCompactTokens(ce1.cum_input_tokens, 1)}\` vs \`${fmtCompactTokens(cbm1.cum_input_tokens, 2)}\`) | **\`${ce1Rec}%\` vs \`${cbm1Rec}%\` native graph recall** (\`${c1.recall.ce_matched}/${c1.recall.gt_total}\` from \`graph.db\`, \`${c1.effort_details.ce_file_reads}\` file reads) |`,
       `| **[Case 02: ${c2.repo.services}-Service Audit](./benchmarks/02-enterprise-microservices-deep-audit/README.md)** | Multi-Repo (\`${c2.repo.services}\` services, \`${(c2.repo.files / 1000).toFixed(1)}k\` files) | \`ripgrep\` + Python | **\`${sp2}×\` faster** (\`${fmtDurShort(ce2.time_to_answer_s, true)}\` vs \`${fmtDurShort(rg2.time_to_answer_s, true)}\`) · **\`${tk2}×\` fewer tokens** (\`${fmtCompactTokens(ce2.cum_input_est_tokens, 2)}\` vs \`${fmtCompactTokens(rg2.cum_input_est_tokens, 2)}\`) | **\`${c2.recall.ce_pct}\` vs \`82%\` recall** (\`${ce2.turns}\` vs \`${rg2.turns}\` turns; \`rg\` missed \`${c2.recall.rg_missed_services}\` services) |`,
       `| **[Case 05: .NET Monolith Audit](./benchmarks/05-polyglot-architecture-and-blast-radius/README.md)** | \`OrchardCore\` (\`${c5.repo.projects}\` projects, \`${(c5.repo.files / 1000).toFixed(1)}k\` files) | \`ripgrep\` | **\`${sp5}×\` faster** (\`${fmtDurShort(ce5.time_to_answer_s, true)}\` vs \`${fmtDurShort(rg5.time_to_answer_s, true)}\`) · **\`${tk5}×\` fewer tokens** (\`${fmtCompactTokens(ce5.cum_input_tokens, 2)}\` vs \`${fmtCompactTokens(rg5.cum_input_tokens, 2)}\`) | **\`${c5.recall.ce_pct}\` vs \`${rg5RecExact}%\` recall** (\`${c5.recall.ce_matched}/${c5.recall.gt_total}\` vs \`${c5.recall.rg_matched}/${c5.recall.gt_total}\`; \`${rd5}×\` fewer file reads) |`,
-      `| **[Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md): Graph Engine Recall** | \`immich\` & \`twenty\` (\`${gtTotal34}\` ground-truth items) | \`CBM\` & \`graphify\` | \`${c3.indexing.immich.ce_s.toFixed(1)}s\` (\`immich\`) / \`${c3.indexing.twenty.ce_s.toFixed(1)}s\` (\`twenty\`) cold index · \`${c3.cypher_latency.ce_min_ms}–${c3.cypher_latency.ce_max_ms} ms\` Cypher | **Code (\`L1–L3\`): \`${cePctA}%\`** vs \`${cbmPctA}%\` (\`CBM\`) / \`${grPctA}%\` (\`graphify\`) · **DB & Queues (\`L4–L5\`): \`${cePctBExact}%\`** |`,
+      `| **[Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md): Graph Engine Recall** | \`immich\` & \`twenty\` (\`${gtTotal34}\` ground-truth items) | \`CBM\` & \`graphify\` | \`${c3.indexing.immich.ce_s.toFixed(1)}s\` (\`immich\`) / \`${c3.indexing.twenty.ce_s.toFixed(1)}s\` (\`twenty\`) cold index · \`${cypherMsLabel}\` Cypher | **Code (\`L1–L3\`): \`${cePctA}%\`** vs \`${cbmPctA}%\` (\`CBM\`) / \`${grPctA}%\` (\`graphify\`) · **DB & Queues (\`L4–L5\`): \`${cePctBExact}%\`** |`,
     ].join('\n');
   }
 

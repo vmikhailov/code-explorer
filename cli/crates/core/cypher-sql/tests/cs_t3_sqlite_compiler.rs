@@ -1669,3 +1669,129 @@ fn labels_zero_comparison_preserves_case_sensitivity() {
     let rows = execute_cypher(&conn, cypher, BTreeMap::new());
     assert_eq!(rows[0]["cnt"].as_i64(), Some(0));
 }
+
+fn explain_query_plan(conn: &Connection, cypher: &str) -> Vec<String> {
+    let compiled = compile_with_options(cypher, BTreeMap::new(), v7_schema_config())
+        .unwrap_or_else(|e| panic!("compile failed: {e}\nQuery:\n{cypher}"));
+    let mut stmt = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", compiled.sql))
+        .unwrap_or_else(|e| panic!("EXPLAIN failed: {e}\nSQL:\n{}", compiled.sql));
+    stmt.query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+#[test]
+fn undirected_optional_match_avoids_cartesian_product_and_preserves_semantics() {
+    let conn = setup_seeded_db();
+    insert_node(&conn, "tbl:apikey", "Table", json!({"name": "api_key"}));
+    insert_node(&conn, "tbl:orphan", "Table", json!({"name": "orphan_key"}));
+    insert_node(&conn, "ty:apikey", "Type", json!({"name": "ApiKeyEntity"}));
+    insert_node(&conn, "ty:other", "Type", json!({"name": "ApiKeyDto"}));
+    insert_node(&conn, "fn:reader", "Function", json!({"name": "ReadApiKey"}));
+
+    // Outgoing edge Table -> Type
+    insert_edge(&conn, "tbl:apikey", "ty:apikey", "IMPLEMENTED_BY", None);
+    // Incoming edge Type -> Table
+    insert_edge(&conn, "ty:other", "tbl:apikey", "DEPENDS_ON", None);
+    // Non-matching edge Function -> Table (must NOT produce (tbl:orphan, r, NULL)!)
+    insert_edge(&conn, "fn:reader", "tbl:orphan", "READS_FROM", None);
+
+    let cypher = r#"
+        MATCH (t:Table)
+        OPTIONAL MATCH (t)-[r]-(ty:Type)
+        RETURN t.name AS tbl, type(r) AS rel, ty.name AS tyName
+        ORDER BY tbl ASC, tyName ASC
+    "#;
+
+    let plan = explain_query_plan(&conn, cypher);
+    assert!(
+        !plan.iter().any(|p| p.contains("MATERIALIZE SUBQUERY")),
+        "undirected OPTIONAL MATCH must not materialize full-graph subquery, plan={plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|p| p == "SCAN r"),
+        "undirected OPTIONAL MATCH must not full-scan edges (Cartesian product), plan={plan:?}"
+    );
+
+    let rows = execute_cypher(&conn, cypher, BTreeMap::new());
+    // tbl:apikey matches both outgoing IMPLEMENTED_BY and incoming DEPENDS_ON;
+    // tbl:orphan has only a Function edge (not Type), so both rel and tyName must be NULL.
+    assert_eq!(rows.len(), 3, "rows={rows:?}");
+    let orphan = rows.iter().find(|r| r["tbl"] == "orphan_key").unwrap();
+    assert!(orphan["rel"].is_null(), "orphan rel must be NULL: {orphan:?}");
+    assert!(orphan["tyName"].is_null(), "orphan tyName must be NULL: {orphan:?}");
+
+    let mut apikey_pairs: Vec<(String, String)> = rows
+        .iter()
+        .filter(|r| r["tbl"] == "api_key")
+        .map(|r| {
+            (
+                r["rel"].as_str().unwrap().to_string(),
+                r["tyName"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    apikey_pairs.sort();
+    assert_eq!(
+        apikey_pairs,
+        vec![
+            ("DEPENDS_ON".to_string(), "ApiKeyDto".to_string()),
+            ("IMPLEMENTED_BY".to_string(), "ApiKeyEntity".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn undirected_optional_match_reverse_anchor_and_multihop_avoid_cartesian_product() {
+    let conn = setup_seeded_db();
+    insert_node(&conn, "tbl:apikey", "Table", json!({"name": "api_key"}));
+    insert_node(&conn, "tbl:orphan", "Table", json!({"name": "orphan_key"}));
+    insert_node(&conn, "ty:apikey", "Type", json!({"name": "ApiKeyEntity"}));
+    insert_node(&conn, "fn:verify", "Function", json!({"name": "VerifyKey"}));
+    insert_edge(&conn, "tbl:apikey", "ty:apikey", "IMPLEMENTED_BY", None);
+    insert_edge(&conn, "ty:apikey", "fn:verify", "HAS_METHOD", None);
+
+    // Reverse anchor: `(ty:Type)-[r]-(t)` where `t` is pre-existing.
+    let cypher_rev = r#"
+        MATCH (t:Table)
+        OPTIONAL MATCH (ty:Type)-[r]-(t)
+        RETURN t.name AS tbl, type(r) AS rel, ty.name AS tyName
+        ORDER BY tbl ASC
+    "#;
+    let plan_rev = explain_query_plan(&conn, cypher_rev);
+    assert!(
+        !plan_rev.iter().any(|p| p.contains("MATERIALIZE SUBQUERY") || p == "SCAN r"),
+        "reverse undirected OPTIONAL MATCH plan={plan_rev:?}"
+    );
+    let rows_rev = execute_cypher(&conn, cypher_rev, BTreeMap::new());
+    assert_eq!(rows_rev.len(), 2, "rows_rev={rows_rev:?}");
+    assert_eq!(rows_rev[0]["tbl"], "api_key");
+    assert_eq!(rows_rev[0]["rel"], "IMPLEMENTED_BY");
+    assert_eq!(rows_rev[0]["tyName"], "ApiKeyEntity");
+    assert_eq!(rows_rev[1]["tbl"], "orphan_key");
+    assert!(rows_rev[1]["rel"].is_null());
+    assert!(rows_rev[1]["tyName"].is_null());
+
+    // Multi-hop undirected OPTIONAL MATCH (uses parenthesized LEFT JOIN).
+    let cypher_multi = r#"
+        MATCH (t:Table)
+        OPTIONAL MATCH (t)-[r]-(ty:Type)-[:HAS_METHOD]->(m:Function)
+        RETURN t.name AS tbl, ty.name AS tyName, m.name AS fnName
+        ORDER BY tbl ASC
+    "#;
+    let plan_multi = explain_query_plan(&conn, cypher_multi);
+    assert!(
+        !plan_multi.iter().any(|p| p == "SCAN r"),
+        "multi-hop undirected OPTIONAL MATCH must not Cartesian-scan edges, plan={plan_multi:?}"
+    );
+    let rows_multi = execute_cypher(&conn, cypher_multi, BTreeMap::new());
+    assert_eq!(rows_multi.len(), 2, "rows_multi={rows_multi:?}");
+    assert_eq!(rows_multi[0]["tbl"], "api_key");
+    assert_eq!(rows_multi[0]["tyName"], "ApiKeyEntity");
+    assert_eq!(rows_multi[0]["fnName"], "VerifyKey");
+    assert_eq!(rows_multi[1]["tbl"], "orphan_key");
+    assert!(rows_multi[1]["tyName"].is_null());
+    assert!(rows_multi[1]["fnName"].is_null());
+}

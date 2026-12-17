@@ -1078,6 +1078,82 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<Box<BlueprintCommand>>,
     },
+
+    /// Inspect creation-time file:line evidence backing architectural edges, nodes, and databases
+    #[command(display_order = HelpGroup::Architecture.order(9))]
+    Evidence {
+        #[command(subcommand)]
+        action: Option<Box<EvidenceCommand>>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EvidenceCommand {
+    /// Inspect symbol-level evidence backing a directed edge (`source -> target`)
+    Edge {
+        /// Source service, project, or type ID/name
+        source: String,
+        /// Target service, external service, topic, database, or table ID/name
+        target: String,
+        /// Optional relationship kind filter (e.g. SERVICE_CALL, USES_DB, PUBLISHES_TO)
+        #[arg(short = 'k', long)]
+        kind: Option<String>,
+        /// Maximum evidence items to return
+        #[arg(short = 'l', long, default_value_t = 50)]
+        limit: usize,
+        /// Output format ('text', 'json', 'yaml')
+        #[arg(short = 'f', long, default_value = "text")]
+        format: String,
+        /// Path to workspace directory
+        #[arg(long, short = 'd')]
+        dir: Option<PathBuf>,
+        /// Path to .ce/graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+    },
+
+    /// Inspect symbol-level evidence backing a semantic resource or service node
+    Node {
+        /// Target node ID or name
+        id: String,
+        /// Optional node kind filter (e.g. ExternalService, Table, Topic, Service)
+        #[arg(short = 'k', long)]
+        kind: Option<String>,
+        /// Maximum evidence items to return
+        #[arg(short = 'l', long, default_value_t = 50)]
+        limit: usize,
+        /// Output format ('text', 'json', 'yaml')
+        #[arg(short = 'f', long, default_value = "text")]
+        format: String,
+        /// Path to workspace directory
+        #[arg(long, short = 'd')]
+        dir: Option<PathBuf>,
+        /// Path to .ce/graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+    },
+
+    /// Inspect code/config evidence backing database usage
+    #[command(visible_alias = "database")]
+    Db {
+        /// Database ID or name
+        database: String,
+        /// Optional service or project filter
+        #[arg(short = 's', long)]
+        service: Option<String>,
+        /// Maximum evidence items to return
+        #[arg(short = 'l', long, default_value_t = 50)]
+        limit: usize,
+        /// Output format ('text', 'json', 'yaml')
+        #[arg(short = 'f', long, default_value = "text")]
+        format: String,
+        /// Path to workspace directory
+        #[arg(long, short = 'd')]
+        dir: Option<PathBuf>,
+        /// Path to .ce/graph.db
+        #[arg(long, alias = "db-path")]
+        db: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -570,7 +570,88 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             None => print_subcommand_help(Some("blueprint")),
             Some(act) => blueprint_cmd::cmd_blueprint(*act),
         },
+        Command::Evidence { action } => match action {
+            None => print_subcommand_help(Some("evidence")),
+            Some(act) => cmd_evidence(*act),
+        },
     }
+}
+
+fn cmd_evidence(action: cli::EvidenceCommand) -> Result<ExitCode, String> {
+    match action {
+        cli::EvidenceCommand::Edge {
+            source,
+            target,
+            kind,
+            limit,
+            format,
+            dir,
+            db,
+        } => {
+            let (_, store) = open_store(db.as_deref(), dir.as_deref())?;
+            let report = ce_analysis::get_edge_evidence(
+                &store,
+                &[source],
+                &[target],
+                kind.as_deref(),
+                limit,
+            )
+            .map_err(|e| e.to_string())?;
+            print_evidence_output(&report, &format, || {
+                ce_analysis::format_edge_evidence_text(&report)
+            })
+        }
+        cli::EvidenceCommand::Node {
+            id,
+            kind,
+            limit,
+            format,
+            dir,
+            db,
+        } => {
+            let (_, store) = open_store(db.as_deref(), dir.as_deref())?;
+            let report = ce_analysis::get_node_evidence(&store, &[id], kind.as_deref(), limit)
+                .map_err(|e| e.to_string())?;
+            print_evidence_output(&report, &format, || {
+                ce_analysis::format_node_evidence_text(&report)
+            })
+        }
+        cli::EvidenceCommand::Db {
+            database,
+            service,
+            limit,
+            format,
+            dir,
+            db,
+        } => {
+            let (_, store) = open_store(db.as_deref(), dir.as_deref())?;
+            let report =
+                ce_analysis::get_database_evidence(&store, &database, service.as_deref(), limit)
+                    .map_err(|e| e.to_string())?;
+            print_evidence_output(&report, &format, || {
+                ce_analysis::format_database_evidence_text(&report)
+            })
+        }
+    }
+}
+
+fn print_evidence_output<T: Serialize>(
+    value: &T,
+    format: &str,
+    text_fn: impl FnOnce() -> String,
+) -> Result<ExitCode, String> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" => {
+            print_formatted(value, OutputFormat::Json)?;
+        }
+        "yaml" => {
+            print_formatted(value, OutputFormat::Yaml)?;
+        }
+        _ => {
+            print!("{}", text_fn());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn open_store(db: Option<&Path>, workspace: Option<&Path>) -> Result<(ce_server::WorkspacePaths, GraphStore), String> {

@@ -597,54 +597,112 @@ impl<'a> Compiler<'a> {
         let can_wrap_paren = is_optional
             && self.joins.len() - joins_before >= 2
             && self.schema.dialect.name() != "clickhouse"
-            && self.joins[joins_before + 1..].iter().all(|j| {
-                if j.on.is_empty() {
-                    return false;
-                }
-                !pre_existing_vars.iter().any(|pv| {
-                    let esc = self.escape_var(pv);
-                    let needle = format!("{}.", esc);
-                    j.on.contains(&needle)
-                })
-            });
+            && self.joins[joins_before + 1..]
+                .iter()
+                .enumerate()
+                .all(|(rel_idx, j)| {
+                    if j.on.is_empty() {
+                        return false;
+                    }
+                    // No inner join ON clause may reference pre-existing outer variables.
+                    if pre_existing_vars.iter().any(|pv| {
+                        let esc = self.escape_var(pv);
+                        let needle = format!("{}.", esc);
+                        j.on.contains(&needle)
+                    }) {
+                        return false;
+                    }
+                    // Invariant: every inner join in a parenthesized `LEFT JOIN (a JOIN b ON ...)`
+                    // must join against at least one earlier alias in the parenthesized group,
+                    // otherwise SQLite/Postgres materializes a Cartesian product before applying
+                    // the outer ON clause.
+                    let abs_idx = joins_before + 1 + rel_idx;
+                    self.joins[joins_before..abs_idx].iter().any(|prev| {
+                        !prev.alias.is_empty() && j.on.contains(&format!("{}.", prev.alias))
+                    })
+                });
 
         if can_wrap_paren {
             let opt_joins = self.joins.split_off(joins_before);
-            let mut inner_sql = String::new();
-            let first = &opt_joins[0];
-            inner_sql.push_str(&first.table);
-            if !first.alias.is_empty() {
-                inner_sql.push(' ');
-                inner_sql.push_str(&first.alias);
-            }
-            for j in &opt_joins[1..] {
-                inner_sql.push_str("\n  JOIN ");
-                inner_sql.push_str(&j.table);
-                if !j.alias.is_empty() {
-                    inner_sql.push(' ');
-                    inner_sql.push_str(&j.alias);
+            let can_use_sqlite_exists_flat = self.schema.dialect.name() == "sqlite"
+                && opt_joins.len() == 2
+                && opt_joins[0].table == self.schema.edges_table
+                && opt_joins[1].table == self.schema.nodes_table
+                && !opt_joins[0].alias.is_empty()
+                && !opt_joins[1].alias.is_empty();
+
+            if can_use_sqlite_exists_flat {
+                // On SQLite, `LEFT JOIN (edges r JOIN nodes n ON ...) ON ...` forces SQLite to
+                // materialize the entire `(r JOIN n)` subquery across the whole database before
+                // filtering by the outer anchor. Rewriting single-hop OPTIONAL MATCH into an
+                // EXISTS-guarded flat LEFT JOIN preserves exact all-or-nothing OPTIONAL MATCH
+                // semantics while letting SQLite use O(deg(anchor)) index lookups with zero
+                // subquery materialization.
+                let mut rel_join = opt_joins[0].clone();
+                let mut node_join = opt_joins[1].clone();
+
+                let mut node_conds = Vec::new();
+                if !node_join.on.is_empty() && node_join.on != "1=1" {
+                    node_conds.push(node_join.on.clone());
                 }
-                if !j.on.is_empty() {
-                    inner_sql.push_str(" ON ");
-                    inner_sql.push_str(&j.on);
+                node_conds.extend(outer_extra_on);
+                let combined_node_on = if node_conds.is_empty() {
+                    "1=1".to_string()
+                } else {
+                    node_conds.join(" AND ")
+                };
+
+                let exists_guard = format!(
+                    "EXISTS (SELECT 1 FROM {} {} WHERE {})",
+                    node_join.table, node_join.alias, combined_node_on
+                );
+                if rel_join.on.is_empty() || rel_join.on == "1=1" {
+                    rel_join.on = exists_guard;
+                } else {
+                    rel_join.on.push_str(" AND ");
+                    rel_join.on.push_str(&exists_guard);
                 }
-            }
-            let mut outer_conds = Vec::new();
-            if !first.on.is_empty() && first.on != "1=1" {
-                outer_conds.push(first.on.clone());
-            }
-            outer_conds.extend(outer_extra_on);
-            let outer_on = if outer_conds.is_empty() {
-                "1=1".to_string()
+                node_join.on = combined_node_on;
+
+                self.joins.push(rel_join);
+                self.joins.push(node_join);
             } else {
-                outer_conds.join(" AND ")
-            };
-            self.joins.push(JoinModel {
-                join_type: "LEFT JOIN".to_string(),
-                table: format!("(\n  {}\n)", inner_sql),
-                alias: String::new(),
-                on: outer_on,
-            });
+                let mut inner_sql = String::new();
+                let first = &opt_joins[0];
+                inner_sql.push_str(&first.table);
+                if !first.alias.is_empty() {
+                    inner_sql.push(' ');
+                    inner_sql.push_str(&first.alias);
+                }
+                for j in &opt_joins[1..] {
+                    inner_sql.push_str("\n  JOIN ");
+                    inner_sql.push_str(&j.table);
+                    if !j.alias.is_empty() {
+                        inner_sql.push(' ');
+                        inner_sql.push_str(&j.alias);
+                    }
+                    if !j.on.is_empty() {
+                        inner_sql.push_str(" ON ");
+                        inner_sql.push_str(&j.on);
+                    }
+                }
+                let mut outer_conds = Vec::new();
+                if !first.on.is_empty() && first.on != "1=1" {
+                    outer_conds.push(first.on.clone());
+                }
+                outer_conds.extend(outer_extra_on);
+                let outer_on = if outer_conds.is_empty() {
+                    "1=1".to_string()
+                } else {
+                    outer_conds.join(" AND ")
+                };
+                self.joins.push(JoinModel {
+                    join_type: "LEFT JOIN".to_string(),
+                    table: format!("(\n  {}\n)", inner_sql),
+                    alias: String::new(),
+                    on: outer_on,
+                });
+            }
         } else if !outer_extra_on.is_empty() && self.joins.len() > joins_before
             && let Some(last) = self.joins.last_mut() {
                 if last.on.is_empty() || last.on == "1=1" {
@@ -1286,6 +1344,19 @@ impl<'a> Compiler<'a> {
                         && self.schema.dialect.name() != "clickhouse"
                         && pre_existing_vars.contains(prev_var)
                     {
+                        // Always retain an outer-independent link between `esc_rel` and
+                        // `target_id_sql` inside `target_on_conds` so any parenthesized
+                        // `LEFT JOIN (edges JOIN nodes)` can never degrade into a Cartesian
+                        // product (`edges × nodes`).
+                        target_on_conds.push(format!(
+                            "({} = {}.{} OR {} = {}.{})",
+                            target_id_sql,
+                            esc_rel,
+                            self.schema.edge_from_col,
+                            target_id_sql,
+                            esc_rel,
+                            self.schema.edge_to_col
+                        ));
                         outer_extra_on.push(cond);
                     } else {
                         target_on_conds.push(cond);
@@ -1374,6 +1445,19 @@ impl<'a> Compiler<'a> {
                         && self.schema.dialect.name() != "clickhouse"
                         && pre_existing_vars.contains(target_var)
                     {
+                        // Always retain an outer-independent link between `esc_rel` and
+                        // `prev_id_sql` inside `prev_on_conds` so any parenthesized
+                        // `LEFT JOIN (edges JOIN nodes)` can never degrade into a Cartesian
+                        // product (`edges × nodes`).
+                        prev_on_conds.push(format!(
+                            "({} = {}.{} OR {} = {}.{})",
+                            prev_id_sql,
+                            esc_rel,
+                            self.schema.edge_from_col,
+                            prev_id_sql,
+                            esc_rel,
+                            self.schema.edge_to_col
+                        ));
                         outer_extra_on.push(cond);
                     } else {
                         prev_on_conds.push(cond);

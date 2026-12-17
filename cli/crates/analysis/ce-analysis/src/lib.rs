@@ -7,6 +7,7 @@ pub mod calls;
 pub mod clusters;
 pub mod context_pack;
 pub mod error;
+pub mod evidence;
 pub mod helpers;
 pub mod impact;
 pub mod leiden;
@@ -29,6 +30,13 @@ pub use context_pack::{
     OwningModuleEntry, TableOwnershipSummary, extract_search_concepts,
 };
 pub use error::{AnalysisError, Result};
+pub use evidence::{
+    DatabaseEvidenceReport, EdgeEvidenceReport, EvidenceConfidence, EvidenceItem,
+    NodeEvidenceReport, format_database_evidence_text, format_edge_evidence_text,
+    format_node_evidence_text, get_database_evidence, get_edge_evidence, get_node_evidence,
+    resolve_recorded_database_evidence, resolve_recorded_edge_evidence,
+    resolve_recorded_node_evidence,
+};
 pub use models::{
     AffectedTestEntry, AffectedTestGroup, AffectedTestsReport, ArchitectureMapReport,
     CallChainNode, CallChainPath, CallChainReport, CallerEntry, CallersReport, ChangedHunk,

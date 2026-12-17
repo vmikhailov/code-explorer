@@ -1,10 +1,40 @@
 //! Stage 5.9: Materializes canonical inverse & cross-project derived edges.
 
-use ce_ontology::{EdgeData, NodeKind, RelationshipKind};
+use ce_ontology::{
+    DataAccessEdgeProps, DependencyEdgeProps, EdgeData, NodeKind, RelationshipKind,
+    RolledUpEvidenceProps, ServiceCallEdgeProps, UsesDbEdgeProps,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::NodeIdx;
 use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
+
+enum RolledUpEvidencePayload {
+    Single(String),
+    Merged(RolledUpEvidenceProps),
+}
+
+struct RolledUpPending {
+    from: NodeIdx,
+    to: NodeIdx,
+    kind: RelationshipKind,
+    default_data: EdgeData,
+    payload: RolledUpEvidencePayload,
+}
+
+fn default_rolled_up_data(kind: RelationshipKind) -> EdgeData {
+    match kind {
+        RelationshipKind::ServiceCall => EdgeData::ServiceCall(ServiceCallEdgeProps::default()),
+        RelationshipKind::UsesDb => EdgeData::UsesDb(UsesDbEdgeProps::default()),
+        RelationshipKind::ReadsFrom | RelationshipKind::WritesTo => {
+            EdgeData::DataAccess(DataAccessEdgeProps::default())
+        }
+        RelationshipKind::DependsOn | RelationshipKind::Tests => {
+            EdgeData::Dependency(DependencyEdgeProps::default())
+        }
+        _ => EdgeData::RolledUp(RolledUpEvidenceProps::default()),
+    }
+}
 
 pub struct DerivedEdgesPass;
 
@@ -24,6 +54,7 @@ impl GraphPass for DerivedEdgesPass {
     ) -> PassStats {
         let mut stats = PassStats::default();
         let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+        let mut rolled_up: Vec<RolledUpPending> = Vec::new();
 
         // Map `Project` -> its semantic role node (`Service`, `Worker`, `App`, `Library`, `CliTool`, `TestSuite`).
         let mut proj_to_role: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
@@ -48,19 +79,32 @@ impl GraphPass for DerivedEdgesPass {
             }
         }
 
-        let push_proj_edge = |list: &mut Vec<(NodeIdx, NodeIdx, RelationshipKind)>,
+        let push_proj_edge = |list: &mut Vec<RolledUpPending>,
                                   src_proj: NodeIdx,
                                   dst_proj: NodeIdx,
-                                  kind: RelationshipKind| {
+                                  kind: RelationshipKind,
+                                  identity: String| {
             if src_proj == dst_proj {
                 return;
             }
-            list.push((src_proj, dst_proj, kind));
+            list.push(RolledUpPending {
+                from: src_proj,
+                to: dst_proj,
+                kind,
+                default_data: default_rolled_up_data(kind),
+                payload: RolledUpEvidencePayload::Single(identity.clone()),
+            });
             if let (Some(&src_role), Some(&dst_role)) =
                 (proj_to_role.get(&src_proj), proj_to_role.get(&dst_proj))
                 && src_role != dst_role
             {
-                list.push((src_role, dst_role, kind));
+                list.push(RolledUpPending {
+                    from: src_role,
+                    to: dst_role,
+                    kind,
+                    default_data: default_rolled_up_data(kind),
+                    payload: RolledUpEvidencePayload::Single(identity),
+                });
             }
         };
 
@@ -243,7 +287,25 @@ impl GraphPass for DerivedEdgesPass {
                         if src_kind == NodeKind::Function
                             && let Some(&owner_ty) = fn_to_owner_type.get(&e.from)
                         {
-                            to_add.push((owner_ty, e.to, e.kind));
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            let default_data = match &e.data {
+                                EdgeData::DataAccess(da) => EdgeData::DataAccess(DataAccessEdgeProps {
+                                    operation: da.operation.clone(),
+                                    ..Default::default()
+                                }),
+                                _ => default_rolled_up_data(e.kind),
+                            };
+                            rolled_up.push(RolledUpPending {
+                                from: owner_ty,
+                                to: e.to,
+                                kind: e.kind,
+                                default_data,
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                             to_add.push((e.to, owner_ty, RelationshipKind::AccessedBy));
                         }
                     }
@@ -277,7 +339,18 @@ impl GraphPass for DerivedEdgesPass {
                         if dst_kind == NodeKind::Topic
                             && let Some(role_idx) = src_role_opt
                         {
-                            to_add.push((role_idx, e.to, RelationshipKind::PublishesTo));
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            rolled_up.push(RolledUpPending {
+                                from: role_idx,
+                                to: e.to,
+                                kind: RelationshipKind::PublishesTo,
+                                default_data: default_rolled_up_data(RelationshipKind::PublishesTo),
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                         }
                     }
                     RelationshipKind::SubscribesTo | RelationshipKind::Consumes => {
@@ -294,21 +367,68 @@ impl GraphPass for DerivedEdgesPass {
                         if dst_kind == NodeKind::Topic
                             && let Some(role_idx) = src_role_opt
                         {
-                            to_add.push((role_idx, e.to, RelationshipKind::SubscribesTo));
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            rolled_up.push(RolledUpPending {
+                                from: role_idx,
+                                to: e.to,
+                                kind: RelationshipKind::SubscribesTo,
+                                default_data: default_rolled_up_data(RelationshipKind::SubscribesTo),
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                         }
                     }
                     RelationshipKind::Owns
                         if src_kind == NodeKind::Project && dst_kind == NodeKind::Table =>
                     {
                         if let Some(role_idx) = src_role_opt {
-                            to_add.push((role_idx, e.to, RelationshipKind::Owns));
+                            if let Some(existing_rolled) = e.data.rolled_up() {
+                                rolled_up.push(RolledUpPending {
+                                    from: role_idx,
+                                    to: e.to,
+                                    kind: RelationshipKind::Owns,
+                                    default_data: default_rolled_up_data(RelationshipKind::Owns),
+                                    payload: RolledUpEvidencePayload::Merged(existing_rolled.clone()),
+                                });
+                            } else {
+                                to_add.push((role_idx, e.to, RelationshipKind::Owns));
+                            }
                         }
                     }
                     RelationshipKind::UsesDb
                         if src_kind == NodeKind::Project && dst_kind == NodeKind::Database =>
                     {
                         if let Some(role_idx) = src_role_opt {
-                            to_add.push((role_idx, e.to, RelationshipKind::UsesDb));
+                            let base_data = match &e.data {
+                                EdgeData::UsesDb(u) => EdgeData::UsesDb(UsesDbEdgeProps {
+                                    via: u.via.clone(),
+                                    provider: u.provider.clone(),
+                                    ..Default::default()
+                                }),
+                                _ => default_rolled_up_data(RelationshipKind::UsesDb),
+                            };
+                            if let Some(existing_rolled) = e.data.rolled_up() {
+                                rolled_up.push(RolledUpPending {
+                                    from: role_idx,
+                                    to: e.to,
+                                    kind: RelationshipKind::UsesDb,
+                                    default_data: base_data,
+                                    payload: RolledUpEvidencePayload::Merged(existing_rolled.clone()),
+                                });
+                            } else {
+                                rolled_up.push(RolledUpPending {
+                                    from: role_idx,
+                                    to: e.to,
+                                    kind: RelationshipKind::UsesDb,
+                                    default_data: base_data,
+                                    payload: RolledUpEvidencePayload::Merged(
+                                        RolledUpEvidenceProps::default(),
+                                    ),
+                                });
+                            }
                         }
                     }
                     RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
@@ -316,7 +436,18 @@ impl GraphPass for DerivedEdgesPass {
                             to_add.push((e.to, e.from, RelationshipKind::CalledBy));
                         }
                         if let Some(role_idx) = src_role_opt {
-                            to_add.push((role_idx, e.to, RelationshipKind::ServiceCall));
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            rolled_up.push(RolledUpPending {
+                                from: role_idx,
+                                to: e.to,
+                                kind: RelationshipKind::ServiceCall,
+                                default_data: default_rolled_up_data(RelationshipKind::ServiceCall),
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                         }
                     }
                     RelationshipKind::ServiceCall
@@ -326,14 +457,39 @@ impl GraphPass for DerivedEdgesPass {
                             (proj_to_role.get(&e.from), proj_to_role.get(&e.to))
                             && sr != dr
                         {
-                            to_add.push((sr, dr, RelationshipKind::ServiceCall));
+                            if let Some(existing_rolled) = e.data.rolled_up() {
+                                rolled_up.push(RolledUpPending {
+                                    from: sr,
+                                    to: dr,
+                                    kind: RelationshipKind::ServiceCall,
+                                    default_data: default_rolled_up_data(
+                                        RelationshipKind::ServiceCall,
+                                    ),
+                                    payload: RolledUpEvidencePayload::Merged(
+                                        existing_rolled.clone(),
+                                    ),
+                                });
+                            } else {
+                                to_add.push((sr, dr, RelationshipKind::ServiceCall));
+                            }
                         }
                     }
                     RelationshipKind::CallsEndpoint => {
                         if let (Some(sp), Some(dp)) =
                             (ctx.graph.owner_project(e.from), ctx.graph.owner_project(e.to))
                         {
-                            push_proj_edge(&mut to_add, sp, dp, RelationshipKind::ServiceCall);
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            push_proj_edge(
+                                &mut rolled_up,
+                                sp,
+                                dp,
+                                RelationshipKind::ServiceCall,
+                                identity,
+                            );
                             if src_kind == NodeKind::Function
                                 && let Some(&dst_role) = proj_to_role.get(&dp)
                                 && ctx.graph.node(dst_role).kind() == NodeKind::Service
@@ -349,18 +505,51 @@ impl GraphPass for DerivedEdgesPass {
                             (proj_to_role.get(&e.from), proj_to_role.get(&e.to))
                             && sr != dr
                         {
-                            if ctx.graph.node(sr).kind() == NodeKind::TestSuite {
-                                to_add.push((sr, dr, RelationshipKind::Tests));
-                            } else {
-                                to_add.push((sr, dr, RelationshipKind::DependsOn));
-                            }
+                            let target_rel =
+                                if ctx.graph.node(sr).kind() == NodeKind::TestSuite {
+                                    RelationshipKind::Tests
+                                } else {
+                                    RelationshipKind::DependsOn
+                                };
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            rolled_up.push(RolledUpPending {
+                                from: sr,
+                                to: dr,
+                                kind: target_rel,
+                                default_data: default_rolled_up_data(target_rel),
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                         }
                     }
                     RelationshipKind::DependsOn
                         if src_kind == NodeKind::Project && dst_kind == NodeKind::Package =>
                     {
                         if let Some(role_idx) = src_role_opt {
-                            to_add.push((role_idx, e.to, RelationshipKind::DependsOn));
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(e.from).id,
+                                e.kind,
+                                &ctx.graph.node(e.to).id,
+                            );
+                            let default_data = match &e.data {
+                                EdgeData::Dependency(d) => EdgeData::Dependency(DependencyEdgeProps {
+                                    version: d.version.clone(),
+                                    scope: d.scope.clone(),
+                                    is_workspace_inherited: d.is_workspace_inherited,
+                                    ..Default::default()
+                                }),
+                                _ => default_rolled_up_data(RelationshipKind::DependsOn),
+                            };
+                            rolled_up.push(RolledUpPending {
+                                from: role_idx,
+                                to: e.to,
+                                kind: RelationshipKind::DependsOn,
+                                default_data,
+                                payload: RolledUpEvidencePayload::Single(identity),
+                            });
                         }
                     }
                     RelationshipKind::QueriesDb
@@ -511,11 +700,12 @@ impl GraphPass for DerivedEdgesPass {
 
             // Roll up `USES_DB` from libraries to dependent workloads (`CliTool`, `Service`, `App`, `Worker`) up to depth 3.
             let mut role_deps: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-            let mut role_dbs: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-            for &(from, to, kind) in &to_add {
-                if kind == RelationshipKind::DependsOn
+            let mut role_dbs: FxHashMap<NodeIdx, Vec<(NodeIdx, RolledUpEvidenceProps)>> =
+                FxHashMap::default();
+            for item in &rolled_up {
+                if item.kind == RelationshipKind::DependsOn
                     && matches!(
-                        ctx.graph.node(from).kind(),
+                        ctx.graph.node(item.from).kind(),
                         NodeKind::Service
                             | NodeKind::App
                             | NodeKind::Worker
@@ -523,7 +713,7 @@ impl GraphPass for DerivedEdgesPass {
                             | NodeKind::Library
                     )
                     && matches!(
-                        ctx.graph.node(to).kind(),
+                        ctx.graph.node(item.to).kind(),
                         NodeKind::Service
                             | NodeKind::App
                             | NodeKind::Worker
@@ -531,11 +721,20 @@ impl GraphPass for DerivedEdgesPass {
                             | NodeKind::Library
                     )
                 {
-                    role_deps.entry(from).or_default().push(to);
-                } else if kind == RelationshipKind::UsesDb
-                    && ctx.graph.node(to).kind() == NodeKind::Database
+                    role_deps.entry(item.from).or_default().push(item.to);
+                } else if item.kind == RelationshipKind::UsesDb
+                    && ctx.graph.node(item.to).kind() == NodeKind::Database
                 {
-                    role_dbs.entry(from).or_default().push(to);
+                    let mut ev = RolledUpEvidenceProps::default();
+                    match &item.payload {
+                        RolledUpEvidencePayload::Single(id) => {
+                            ev.record(id.clone(), ce_ontology::DEFAULT_EVIDENCE_CAP);
+                        }
+                        RolledUpEvidencePayload::Merged(m) => {
+                            ev.merge_from(m, ce_ontology::DEFAULT_EVIDENCE_CAP);
+                        }
+                    }
+                    role_dbs.entry(item.from).or_default().push((item.to, ev));
                 }
             }
             for &role_idx in proj_to_role.values() {
@@ -559,8 +758,14 @@ impl GraphPass for DerivedEdgesPass {
                     if d > 0
                         && let Some(dbs) = role_dbs.get(&r)
                     {
-                        for &db_idx in dbs {
-                            to_add.push((role_idx, db_idx, RelationshipKind::UsesDb));
+                        for (db_idx, db_ev) in dbs {
+                            rolled_up.push(RolledUpPending {
+                                from: role_idx,
+                                to: *db_idx,
+                                kind: RelationshipKind::UsesDb,
+                                default_data: default_rolled_up_data(RelationshipKind::UsesDb),
+                                payload: RolledUpEvidencePayload::Merged(db_ev.clone()),
+                            });
                         }
                     }
                     if d < 3
@@ -693,6 +898,34 @@ impl GraphPass for DerivedEdgesPass {
                         }
                     }
                 }
+            }
+        }
+
+        for item in rolled_up {
+            let created = match item.payload {
+                RolledUpEvidencePayload::Single(id) => ctx
+                    .graph
+                    .add_or_merge_rolled_up_edge(
+                        item.from,
+                        item.to,
+                        item.kind,
+                        item.default_data,
+                        id,
+                    )
+                    .is_some_and(|(_, added)| added),
+                RolledUpEvidencePayload::Merged(ev) => ctx
+                    .graph
+                    .add_or_merge_rolled_up_from(
+                        item.from,
+                        item.to,
+                        item.kind,
+                        item.default_data,
+                        &ev,
+                    )
+                    .is_some_and(|(_, added)| added),
+            };
+            if created {
+                stats.edges_added += 1;
             }
         }
 

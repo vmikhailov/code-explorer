@@ -1050,6 +1050,105 @@ impl CodeExplorerDispatcher {
             )),
         }
     }
+
+    fn handle_get_evidence(&self, args: &Value) -> CallToolResult {
+        let Some(mode) = str_arg(args, "mode") else {
+            return CallToolResult::error(
+                "Parameter 'mode' is required ('edge', 'node', or 'database').",
+            );
+        };
+        let (_, store) = require_store!(self, args);
+        let limit = usize_arg(args, "limit", 50, 1, 200);
+        let as_json = str_arg(args, "format").is_some_and(|f| f.eq_ignore_ascii_case("json"));
+
+        match mode.to_ascii_lowercase().as_str() {
+            "edge" => {
+                let Some(src) = str_arg(args, "sourceId") else {
+                    return CallToolResult::error(
+                        "Parameter 'sourceId' is required for mode='edge'.",
+                    );
+                };
+                let Some(tgt) = str_arg(args, "targetId") else {
+                    return CallToolResult::error(
+                        "Parameter 'targetId' is required for mode='edge'.",
+                    );
+                };
+                let edge_kind = str_arg(args, "edgeKind");
+                match ce_analysis::get_edge_evidence(
+                    &store,
+                    &[src.to_owned()],
+                    &[tgt.to_owned()],
+                    edge_kind,
+                    limit,
+                ) {
+                    Ok(report) => {
+                        if as_json {
+                            match serde_json::to_string_pretty(&report) {
+                                Ok(s) => CallToolResult::text(s),
+                                Err(e) => CallToolResult::error(e.to_string()),
+                            }
+                        } else {
+                            CallToolResult::text(ce_analysis::format_edge_evidence_text(&report))
+                        }
+                    }
+                    Err(e) => CallToolResult::error(format!("Edge evidence lookup failed: {e}")),
+                }
+            }
+            "node" => {
+                let Some(node_id) = str_arg(args, "nodeId") else {
+                    return CallToolResult::error(
+                        "Parameter 'nodeId' is required for mode='node'.",
+                    );
+                };
+                let node_kind = str_arg(args, "nodeKind");
+                match ce_analysis::get_node_evidence(
+                    &store,
+                    &[node_id.to_owned()],
+                    node_kind,
+                    limit,
+                ) {
+                    Ok(report) => {
+                        if as_json {
+                            match serde_json::to_string_pretty(&report) {
+                                Ok(s) => CallToolResult::text(s),
+                                Err(e) => CallToolResult::error(e.to_string()),
+                            }
+                        } else {
+                            CallToolResult::text(ce_analysis::format_node_evidence_text(&report))
+                        }
+                    }
+                    Err(e) => CallToolResult::error(format!("Node evidence lookup failed: {e}")),
+                }
+            }
+            "database" | "db" => {
+                let Some(db_id) = str_arg(args, "nodeId").or_else(|| str_arg(args, "targetId"))
+                else {
+                    return CallToolResult::error(
+                        "Parameter 'nodeId' (database name or ID) is required for mode='database'.",
+                    );
+                };
+                let service = str_arg(args, "service").or_else(|| str_arg(args, "sourceId"));
+                match ce_analysis::get_database_evidence(&store, db_id, service, limit) {
+                    Ok(report) => {
+                        if as_json {
+                            match serde_json::to_string_pretty(&report) {
+                                Ok(s) => CallToolResult::text(s),
+                                Err(e) => CallToolResult::error(e.to_string()),
+                            }
+                        } else {
+                            CallToolResult::text(ce_analysis::format_database_evidence_text(&report))
+                        }
+                    }
+                    Err(e) => {
+                        CallToolResult::error(format!("Database evidence lookup failed: {e}"))
+                    }
+                }
+            }
+            other => CallToolResult::error(format!(
+                "Unsupported mode '{other}'. Expected: 'edge', 'node', or 'database'."
+            )),
+        }
+    }
 }
 
 impl ToolDispatcher for CodeExplorerDispatcher {
@@ -1077,6 +1176,7 @@ impl ToolDispatcher for CodeExplorerDispatcher {
             "get_task_context" => self.handle_get_task_context(args),
             "get_workspace_clusters" => self.handle_get_workspace_clusters(args),
             "manage_service_blueprint" => self.handle_manage_service_blueprint(args),
+            "get_evidence" => self.handle_get_evidence(args),
             _ => CallToolResult::error(format!("Unknown tool: {name}")),
         }
     }

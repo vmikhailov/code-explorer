@@ -1338,7 +1338,10 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
                 2u8
             } else if kid == NodeKind::Topic.id() {
                 let is_internal = json_val_is_true(r.get(4))
-                    || matches!(r.get(5).and_then(Value::as_str), Some("mediatr" | "in-memory"));
+                    || r.get(5)
+                        .and_then(Value::as_str)
+                        .and_then(ce_ontology::BrokerKind::from_label)
+                        .is_some_and(ce_ontology::BrokerKind::is_in_process);
                 if is_internal {
                     continue;
                 }
@@ -1893,10 +1896,11 @@ fn query_service_group_items(
                         .get("is_internal")
                         .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
                         .unwrap_or(false)
-                        || matches!(
-                            props.get("broker_type").and_then(Value::as_str),
-                            Some("mediatr" | "in-memory")
-                        );
+                        || props
+                            .get("broker_type")
+                            .and_then(Value::as_str)
+                            .and_then(ce_ontology::BrokerKind::from_label)
+                            .is_some_and(ce_ontology::BrokerKind::is_in_process);
                     if is_topic_group && is_internal {
                         return None;
                     }

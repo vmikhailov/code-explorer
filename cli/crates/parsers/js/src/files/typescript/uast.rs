@@ -549,7 +549,12 @@ fn lower_heritage_clause(
         let c = cursor.node();
         let cid = c.kind_id();
         if c.is_named() && !is_kind(cid, k.comment) && !is_kind(cid, k.type_arguments) {
-            let tr = alloc_type_ref(arena, c, k);
+            let base_node = if is_kind(cid, k.call_expression) {
+                c.child_by_field_name("function").unwrap_or(c)
+            } else {
+                c
+            };
+            let tr = alloc_type_ref(arena, base_node, k);
             out_bases.push(arena.alloc(
                 ts_node_span(c),
                 NodePayload::BaseTypeClause {

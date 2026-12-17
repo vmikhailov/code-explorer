@@ -253,6 +253,9 @@ pub struct DeclarativeExtension {
     pub base_type_rules: &'static [BaseTypeRule],
     pub decorator_rules: &'static [DecoratorRule],
     pub method_convention_rules: &'static [MethodConventionRule],
+    /// Query-builder methods whose first string literal argument names a SQL table
+    /// (e.g. Kysely `selectFrom`/`insertInto`/`updateTable`/`deleteFrom`/`innerJoin`, Knex `from`/`into`/`table`).
+    pub table_arg_methods: &'static [&'static str],
 }
 
 impl DeclarativeExtension {
@@ -271,6 +274,7 @@ impl DeclarativeExtension {
         base_type_rules: &[],
         decorator_rules: &[],
         method_convention_rules: &[],
+        table_arg_methods: &[],
     };
 }
 
@@ -763,6 +767,20 @@ fn apply_data_store_rules(
                 ds_query_id.as_deref(),
                 pf,
             );
+            if !ext.table_arg_methods.is_empty()
+                && ext
+                    .table_arg_methods
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(call.method))
+            {
+                maybe_emit_query_builder_table(
+                    call,
+                    is_write,
+                    ctx.file_path,
+                    ds_query_id.as_deref(),
+                    pf,
+                );
+            }
         }
     }
     emitted_ds_query
@@ -797,6 +815,57 @@ fn maybe_emit_dataset_node(
         ExtractedNode::new(&ds_id, NodeKind::DataSet, ds_name).with_prop("engine", json!(db_engine)),
     );
     pf.add_edge(ExtractedEdge::new(db_id, &ds_id, RelationshipKind::Contains));
+}
+
+fn maybe_emit_query_builder_table(
+    call: &CallSite<'_>,
+    is_write: bool,
+    file_path: &str,
+    query_id: Option<&str>,
+    pf: &mut ParsedFile,
+) {
+    let Some(raw) = call
+        .args
+        .first()
+        .and_then(|a| a.string_value.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !looks_like_sql(s))
+    else {
+        return;
+    };
+    // Strip optional SQL alias such as `"activity as a"` -> `"activity"`.
+    let base = raw
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'));
+    if base.is_empty()
+        || !base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return;
+    }
+    let tid = ids::table_id(base);
+    pf.add_node(
+        ExtractedNode::new(&tid, NodeKind::Table, base)
+            .with_path(file_path)
+            .with_file_path(file_path)
+            .with_line_range(call.line, call.line),
+    );
+    let rel = if is_write {
+        RelationshipKind::WritesTo
+    } else {
+        RelationshipKind::ReadsFrom
+    };
+    if let Some(qid) = query_id {
+        pf.add_edge(ExtractedEdge::new(qid, &tid, rel).with_prop("line", json!(call.line)));
+    }
+    if !call.enclosing_id.is_empty() {
+        pf.add_edge(
+            ExtractedEdge::new(&call.enclosing_id, &tid, rel).with_prop("line", json!(call.line)),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -946,6 +1015,14 @@ fn extract_bigquery_table_from_receiver(recv: &str) -> Option<String> {
 }
 
 fn extract_named_prop_from_object_literal(raw_obj: &str, key: &str) -> Option<String> {
+    extract_named_prop_value_from_object_literal(raw_obj, key, false).map(|(v, _)| v)
+}
+
+fn extract_named_prop_value_from_object_literal(
+    raw_obj: &str,
+    key: &str,
+    allow_symbolic_ident: bool,
+) -> Option<(String, bool)> {
     let mut rest = raw_obj;
     while let Some(idx) = rest.find(key) {
         let before_ok = idx == 0
@@ -964,9 +1041,25 @@ fn extract_named_prop_from_object_literal(raw_obj: &str, key: &str) -> Option<St
                         continue;
                     }
                     if vb[i] == q as u8 {
-                        return Some(val[1..i].trim().to_owned());
+                        let s = val[1..i].trim();
+                        if !s.is_empty() {
+                            return Some((s.to_owned(), false));
+                        }
+                        break;
                     }
                     i += 1;
+                }
+            } else if allow_symbolic_ident {
+                let end = val
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+                    .unwrap_or(val.len());
+                let sym = val[..end].trim();
+                let next_ch = val[end..].trim_start().chars().next();
+                if !sym.is_empty()
+                    && next_ch != Some('(')
+                    && is_symbolic_topic_expr(sym)
+                {
+                    return Some((sym.to_owned(), true));
                 }
             }
         }
@@ -1252,21 +1345,31 @@ fn format_sink_query_name(
     }
 }
 
-fn extract_topic_from_object_or_builder(raw: &str) -> Option<String> {
+fn extract_topic_from_object_or_builder(raw: &str) -> Option<(String, bool)> {
     const OBJ_KEYS: &[&str] = &[
-        "topicName", "TopicArn", "topicArn", "QueueUrl", "queueUrl", "topic", "queue", "channel",
+        "topicName",
+        "TopicArn",
+        "topicArn",
+        "QueueUrl",
+        "queueUrl",
+        "topic",
+        "queue",
+        "channel",
+        "jobName",
+        "name",
     ];
     const BUILDER_KEYS: &[&str] = &["topicArn", "queueUrl", "topic"];
     if raw.starts_with('{')
         && let Some(found) = OBJ_KEYS
             .iter()
-            .find_map(|k| extract_named_prop_from_object_literal(raw, k))
+            .find_map(|k| extract_named_prop_value_from_object_literal(raw, k, true))
     {
         return Some(found);
     }
     BUILDER_KEYS
         .iter()
         .find_map(|k| extract_builder_method_str_arg(raw, k))
+        .map(|s| (s, false))
 }
 
 #[inline]
@@ -1300,24 +1403,28 @@ fn resolve_rule_topic_entry(
     call: &CallSite<'_>,
     is_pub: bool,
 ) -> Option<(String, ce_ontology::TargetRefKind)> {
-    if let Some(s) = call
+    let target_arg = call
         .args
         .get(rule.topic_arg_index)
+        .or_else(|| (rule.topic_arg_index > 0).then(|| call.args.first()).flatten());
+    if let Some(s) = target_arg
         .and_then(|a| a.string_value.as_deref())
         .filter(|s| !s.is_empty())
     {
         return Some((s.to_owned(), topic_ref_kind(s)));
     }
-    if let Some(s) = call
-        .args
-        .get(rule.topic_arg_index)
+    if let Some((s, is_sym)) = target_arg
         .map(|a| a.raw.trim())
         .and_then(extract_topic_from_object_or_builder)
     {
-        let kind = topic_ref_kind(&s);
+        let kind = if is_sym {
+            ce_ontology::TargetRefKind::SymbolExpr
+        } else {
+            topic_ref_kind(&s)
+        };
         return Some((s, kind));
     }
-    if let Some(raw) = call.args.get(rule.topic_arg_index).map(|a| a.raw.trim()) {
+    if let Some(raw) = target_arg.map(|a| a.raw.trim()) {
         if is_symbolic_topic_expr(raw) {
             return Some((raw.to_owned(), ce_ontology::TargetRefKind::SymbolExpr));
         }
@@ -1453,7 +1560,7 @@ fn apply_outbound_http_rules(
         let extracted_obj_url = if raw_arg0.starts_with('{') {
             extract_url_from_object_literal(raw_arg0)
         } else {
-            None
+            extract_url_from_new_url_ctor(raw_arg0)
         };
         let arg0_str = extracted_obj_url
             .as_deref()
@@ -1470,7 +1577,7 @@ fn apply_outbound_http_rules(
             .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
 
         // Support `(verb, url, ...)` signatures such as `request('PATCH', url)` or `requestWithRetry('DELETE', routeKey)`
-        let (http_method, url) = if call.args.len() > rule.url_arg_index + 1
+        let (mut http_method, url) = if call.args.len() > rule.url_arg_index + 1
             && let Some(v) = ce_ontology::EndpointVerb::from_token_ci(arg0_str)
             && v != ce_ontology::EndpointVerb::Any
         {
@@ -1486,6 +1593,25 @@ fn apply_outbound_http_rules(
         } else {
             (infer_http_method(call.method), arg0_str)
         };
+        // Standard Fetch / HTTP RequestInit options object: `fetch(url, { method: 'POST', ... })`
+        // or `request({ url, method: 'PUT' })`.
+        if matches!(http_method, "GET" | "ANY" | "REQUEST") {
+            let opts_raw = if raw_arg0.starts_with('{') {
+                Some(raw_arg0)
+            } else {
+                call.args
+                    .get(rule.url_arg_index + 1)
+                    .map(|a| a.raw.trim())
+                    .filter(|s| s.starts_with('{'))
+            };
+            if let Some(opts) = opts_raw
+                && let Some(m) = extract_named_prop_from_object_literal(opts, "method")
+                && let Some(v) = ce_ontology::EndpointVerb::from_token_ci(&m)
+                && v != ce_ontology::EndpointVerb::Any
+            {
+                http_method = v.as_str();
+            }
+        }
 
         if url.is_empty() || url == "/" || url.contains('\n') || url.len() > 500 {
             continue;
@@ -1519,6 +1645,43 @@ fn apply_outbound_http_rules(
         };
         let _ = emitted;
     }
+}
+
+fn extract_url_from_new_url_ctor(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let after_new = trimmed.strip_prefix("new ").map(str::trim_start).unwrap_or(trimmed);
+    let inner = after_new
+        .strip_prefix("URL(")
+        .and_then(|s| s.strip_suffix(')'))?
+        .trim();
+    let q = inner.as_bytes().first().copied()?;
+    if !matches!(q, b'\'' | b'"' | b'`') {
+        return None;
+    }
+    let bytes = inner.as_bytes();
+    let mut i = 1usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && q != b'`' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == q {
+            let lit = inner[1..i].trim();
+            if lit.is_empty() || lit.contains('\n') || lit.contains(' ') {
+                return None;
+            }
+            if lit.starts_with("http://") || lit.starts_with("https://") {
+                return Some(lit.to_owned());
+            }
+            let rest = inner[i + 1..].trim_start();
+            if rest.starts_with(',') {
+                return Some(format!("/{}", lit.trim_start_matches('/')));
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
 }
 
 fn extract_url_from_object_literal(raw_obj: &str) -> Option<String> {
@@ -1755,20 +1918,30 @@ fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
         };
         return OutboundTarget::Concrete { service_name: host };
     }
-    let path_part = strip_leading_template_var(trimmed);
-    if path_part.starts_with('/') {
-        let sanitized = sanitize_template_route_path(path_part);
+    // Preserve leading template-variable expressions (`${apiBase}/validate`, `{baseUrl}/items`)
+    // as `TemplateExpr` so L5 `ConstantsPass` can fold `{apiBase}` to a concrete external host,
+    // while `LateBindingPass` still extracts `host_hint + route` if it stays symbolic.
+    if trimmed.starts_with('/') {
+        let sanitized = sanitize_template_route_path(trimmed);
         if sanitized.len() <= 120 {
             return OutboundTarget::Unresolved {
                 target: sanitized,
                 kind: ce_ontology::TargetRefKind::RelativeRoute,
             };
         }
-    } else if trimmed.starts_with("${") && path_part.starts_with("${") {
-        return OutboundTarget::Unresolved {
-            target: "/*".to_owned(),
-            kind: ce_ontology::TargetRefKind::RelativeRoute,
-        };
+    } else if trimmed.starts_with("${") || trimmed.starts_with('{') {
+        let path_part = strip_leading_template_var(trimmed);
+        if path_part.starts_with('/') {
+            return OutboundTarget::Unresolved {
+                target: trimmed.to_owned(),
+                kind: ce_ontology::TargetRefKind::TemplateExpr,
+            };
+        } else if trimmed.starts_with("${") && path_part.starts_with("${") {
+            return OutboundTarget::Unresolved {
+                target: "/*".to_owned(),
+                kind: ce_ontology::TargetRefKind::RelativeRoute,
+            };
+        }
     }
     if let Some(concat_path) = extract_concat_route_suffix(trimmed) {
         return OutboundTarget::Unresolved {
@@ -2731,6 +2904,62 @@ mod tests {
         apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod);
         assert_eq!(pf_prod.nodes.len(), 1);
         assert_eq!(pf_prod.nodes[0].kind, NodeKind::ExternalService);
+
+        // WHATWG `new URL('predict', url)` + Fetch `RequestInit { method: 'POST' }`
+        let fetch_ext = DeclarativeExtension {
+            id: "fetch",
+            name: "Fetch API",
+            is_built_in: true,
+            outbound_http_rules: &[OutboundHttpRule {
+                methods: &["fetch"],
+                receiver_hints: &[],
+                url_arg_index: 0,
+                service_label: "http",
+            }],
+            ..DeclarativeExtension::EMPTY
+        };
+        let call_new_url = CallSite {
+            receiver: "",
+            method: "fetch",
+            full_callee: "fetch",
+            args: vec![
+                CallArg {
+                    raw: "new URL('predict', url)",
+                    string_value: None,
+                    is_numeric: false,
+                },
+                CallArg {
+                    raw: "{ method: 'POST', body: formData }",
+                    string_value: None,
+                    is_numeric: false,
+                },
+            ],
+            line: 171,
+            col: 1,
+            enclosing_id: "fn:predict".to_owned(),
+        };
+        let mut pf_fetch = ParsedFile::new("src/ml.repository.ts", "typescript");
+        apply_outbound_http_rules(&fetch_ext, &call_new_url, "", &prod_ctx, &mut pf_fetch);
+        assert_eq!(pf_fetch.nodes.len(), 1);
+        assert_eq!(pf_fetch.nodes[0].name, "/predict");
+        let prop = |k: &str| {
+            pf_fetch.nodes[0]
+                .properties
+                .iter()
+                .find(|(pk, _)| pk == k)
+                .and_then(|(_, v)| v.as_str())
+        };
+        assert_eq!(prop("http_method"), Some("POST"));
+        assert_eq!(prop("target_kind"), Some("relative_route"));
+
+        // Leading template variable `{apiUrl}/validate` must remain `TemplateExpr` for L5 folding.
+        assert!(matches!(
+            classify_outbound_target("{apiUrl}/validate", "http"),
+            OutboundTarget::Unresolved {
+                ref target,
+                kind: ce_ontology::TargetRefKind::TemplateExpr,
+            } if target == "{apiUrl}/validate"
+        ));
     }
 
     #[test]

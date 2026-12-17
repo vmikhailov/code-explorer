@@ -1,7 +1,8 @@
 //! Stage 5.5: Target grounding & late-binding of `ExternalService` calls to internal `Endpoint`s.
 
 use ce_ontology::{
-    EdgeData, EndpointProtocol, EndpointVerb, NodeData, NodeKind, RelationshipKind, TargetRefKind,
+    EdgeData, EndpointProtocol, EndpointVerb, EvidenceKind, NodeData, NodeKind, RelationshipKind,
+    RolledUpEvidenceProps, ServiceCallEdgeProps, SymbolEvidenceProps, TargetRefKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -390,6 +391,13 @@ impl GraphPass for LateBindingPass {
                     }
                     for ep_idx in caller_eps {
                         bound_any_ep = true;
+                        let call_ep_ev = build_calls_endpoint_evidence(
+                            ctx.graph,
+                            Some(ext_idx),
+                            caller,
+                            None,
+                            eff_verb,
+                        );
                         if ctx
                             .graph
                             .add_edge(
@@ -408,7 +416,7 @@ impl GraphPass for LateBindingPass {
                                 caller,
                                 ep_idx,
                                 RelationshipKind::CallsEndpoint,
-                                EdgeData::None,
+                                call_ep_ev,
                             )
                             .is_some()
                         {
@@ -417,17 +425,21 @@ impl GraphPass for LateBindingPass {
                         if let Some(caller_proj) = ctx.graph.owner_project(caller)
                             && let Some(ep_proj) = ctx.graph.owner_project(ep_idx)
                             && caller_proj != ep_proj
-                            && ctx
-                                .graph
-                                .add_edge(
-                                    caller_proj,
-                                    ep_proj,
-                                    RelationshipKind::ServiceCall,
-                                    EdgeData::None,
-                                )
-                                .is_some()
                         {
-                            stats.edges_added += 1;
+                            let identity = RolledUpEvidenceProps::format_edge_identity(
+                                &ctx.graph.node(caller).id,
+                                RelationshipKind::CallsEndpoint,
+                                &ctx.graph.node(ep_idx).id,
+                            );
+                            if let Some((_, true)) = ctx.graph.add_or_merge_rolled_up_edge(
+                                caller_proj,
+                                ep_proj,
+                                RelationshipKind::ServiceCall,
+                                EdgeData::ServiceCall(ServiceCallEdgeProps::default()),
+                                identity,
+                            ) {
+                                stats.edges_added += 1;
+                            }
                         }
                     }
                 }
@@ -454,13 +466,20 @@ impl GraphPass for LateBindingPass {
                         {
                             continue;
                         }
+                        let call_ep_ev = build_calls_endpoint_evidence(
+                            ctx.graph,
+                            Some(ext_idx),
+                            caller,
+                            None,
+                            edge_verb.or(Some(ep_verb)),
+                        );
                         if ctx
                             .graph
                             .add_edge(
                                 caller,
                                 ep_idx,
                                 RelationshipKind::CallsEndpoint,
-                                EdgeData::None,
+                                call_ep_ev,
                             )
                             .is_some()
                         {
@@ -668,8 +687,12 @@ fn finalize_or_prune_external_service(
                 .graph
                 .owner_project(ext_idx)
                 .or_else(|| callers.iter().find_map(|&c| ctx.graph.owner_project(c)));
+            let has_concrete_segment = raw_target
+                .split('/')
+                .any(|seg| !seg.is_empty() && !is_param_segment(seg));
             let keep_spa_template = !bound_any_ep
                 && raw_target.contains('/')
+                && has_concrete_segment
                 && (raw_name.eq_ignore_ascii_case("unknown-service")
                     || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
                 && spa_proj.is_some_and(|p| {
@@ -752,7 +775,7 @@ fn bind_resolved_call_slices<F>(
 ) where
     F: FnMut(&str) -> Option<NodeIdx>,
 {
-    let mut slice_ep_edges: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    let mut slice_ep_edges: Vec<(NodeIdx, NodeIdx, u32, Option<EndpointVerb>)> = Vec::new();
     let mut slice_route_cache: FxHashMap<String, Vec<usize>> = FxHashMap::default();
     if !endpoints.is_empty() {
         for cs in &ctx.scratch.call_slices {
@@ -809,19 +832,69 @@ fn bind_resolved_call_slices<F>(
                     && distinct.len() == 1
                     && (slice_verb.is_some() || distinct_verbs.len() == 1))
             {
-                slice_ep_edges.push((cs.caller, cands[0].idx));
+                slice_ep_edges.push((cs.caller, cands[0].idx, cs.line, slice_verb));
             }
         }
     }
-    for (caller, ep_idx) in slice_ep_edges {
+    for (caller, ep_idx, line, verb) in slice_ep_edges {
+        let call_ep_ev =
+            build_calls_endpoint_evidence(ctx.graph, None, caller, (line > 0).then_some(line), verb);
         if ctx
             .graph
-            .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, EdgeData::None)
+            .add_edge(caller, ep_idx, RelationshipKind::CallsEndpoint, call_ep_ev)
             .is_some()
         {
             stats.edges_added += 1;
         }
     }
+}
+
+fn build_calls_endpoint_evidence(
+    graph: &crate::graph::WorkGraph,
+    ext_idx: Option<NodeIdx>,
+    caller: NodeIdx,
+    line_override: Option<u32>,
+    verb_override: Option<EndpointVerb>,
+) -> EdgeData {
+    let mut ev_kind = EvidenceKind::HttpCall;
+    let mut file_path = graph.node(caller).file_path.clone();
+    let mut line = line_override;
+    let mut operation = verb_override
+        .filter(|v| !matches!(v, EndpointVerb::Any | EndpointVerb::All))
+        .map(|v| v.as_str().to_owned());
+
+    if let Some(ext) = ext_idx {
+        let ext_node = graph.node(ext);
+        if file_path.is_none() {
+            file_path = ext_node.file_path.clone();
+        }
+        if let NodeData::ExternalService(es) = &ext_node.data {
+            if matches!(es.protocol, EndpointProtocol::Grpc) {
+                ev_kind = EvidenceKind::GrpcCall;
+            }
+            if line.is_none() && es.line > 0 {
+                line = Some(es.line);
+            }
+            if operation.is_none()
+                && let Some(v) = es.http_method
+                && !matches!(v, EndpointVerb::Any | EndpointVerb::All)
+            {
+                operation = Some(v.as_str().to_owned());
+            }
+        }
+    }
+
+    let mut props = SymbolEvidenceProps::new(ev_kind);
+    if let Some(fp) = file_path {
+        props = props.with_file(fp);
+    }
+    if let Some(l) = line {
+        props = props.with_line(l);
+    }
+    if let Some(op) = operation {
+        props = props.with_operation(op);
+    }
+    EdgeData::Semantic(props)
 }
 
 fn materialize_contract_first_endpoints(

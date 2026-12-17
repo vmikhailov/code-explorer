@@ -5,14 +5,15 @@
 //! template interpolation (`${CONST}` / `{CONST}`), and route prefix resolution
 //! while remaining strictly language-agnostic.
 
-use ce_ontology::{MemberKind, NodeData, NodeKind, TargetRefKind};
+use ce_ontology::{MemberKind, NodeData, NodeKind, RelationshipKind, TargetRefKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Upper bound (in bytes) for any folded constant/template/concat value.
 /// Guards against exponential "billion laughs" DAG expansion in template strings.
 const MAX_FOLDED_LEN: usize = 4096;
 
-use crate::graph::NodeIdx;
+use crate::graph::scratch::DynamicTopicSink;
+use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids::{self, normalize_route};
 use crate::passes::{GraphPass, PassContext, PassProgress, PassStats};
 
@@ -38,29 +39,11 @@ impl GraphPass for ConstantsPass {
         progress.report(0.05, || "Indexing workspace constants...".to_owned());
         let lookup = ConstLookup::build(ctx);
         let build_ms = t_build.elapsed().as_millis();
-        if lookup.is_empty() {
-            for idx in ctx.graph.collect_kind(NodeKind::Topic) {
-                let (raw_ch, target_kind) = match ctx.graph.data(idx) {
-                    NodeData::Topic(tp) => (
-                        tp.channel
-                            .as_deref()
-                            .unwrap_or(&ctx.graph.node(idx).name)
-                            .trim()
-                            .to_owned(),
-                        tp.target_kind,
-                    ),
-                    _ => continue,
-                };
-                if (target_kind == TargetRefKind::SymbolExpr
-                    || ce_semantics::canonical::is_unresolved_template_topic(&raw_ch))
-                    && ctx.graph.tombstone_node(idx)
-                {
-                    stats.nodes_pruned += 1;
-                }
-            }
-            stats.summary = Some(format!("Folded {} constants", stats.refs_resolved));
-            return stats;
-        }
+        let declared_type_names: FxHashSet<String> = ctx
+            .graph
+            .nodes_of_kind(NodeKind::Type)
+            .map(|tidx| ctx.graph.node(tidx).name.clone())
+            .collect();
 
         // 1. Fold unresolved `call_slices` and interpolated literals in `call_slices`.
         let t_cs = std::time::Instant::now();
@@ -74,11 +57,47 @@ impl GraphPass for ConstantsPass {
                 progress.report(frac, || format!("Folding constants ({pct}%)..."));
             }
             let owner_file = ctx.graph.owner_file(cs.caller);
+            let owner_lang = file_language(ctx.graph, owner_file);
             let folded = match cs.resolved_value.as_deref() {
-                None => lookup.fold_expr_opts(owner_file, &cs.raw_expr, true),
-                Some(existing) if existing.contains('{') => lookup
-                    .fold_template_opts(owner_file, existing, true, true, true)
-                    .filter(|v| v != existing),
+                None => {
+                    let trimmed = cs.raw_expr.trim();
+                    lookup
+                        .resolve_exact_qualified(owner_file, trimmed)
+                        .or_else(|| {
+                            resolve_type_name_reflection(trimmed, owner_lang, &declared_type_names)
+                                .map(str::to_owned)
+                        })
+                        .or_else(|| {
+                            (!lookup.is_empty())
+                                .then(|| lookup.fold_expr_opts(owner_file, &cs.raw_expr, true))
+                                .flatten()
+                        })
+                }
+                Some(existing) if existing.contains('{') => {
+                    let single_ph = unwrap_single_placeholder(existing);
+                    single_ph
+                        .and_then(|inner| {
+                            lookup
+                                .resolve_exact_qualified(owner_file, inner)
+                                .or_else(|| {
+                                    resolve_type_name_reflection(
+                                        inner,
+                                        owner_lang,
+                                        &declared_type_names,
+                                    )
+                                    .map(str::to_owned)
+                                })
+                        })
+                        .or_else(|| {
+                            (!lookup.is_empty())
+                                .then(|| {
+                                    lookup
+                                        .fold_template_opts(owner_file, existing, true, true, true)
+                                        .filter(|v| v != existing)
+                                })
+                                .flatten()
+                        })
+                }
                 Some(_) => None,
             };
             if let Some(val) = folded {
@@ -106,6 +125,24 @@ impl GraphPass for ConstantsPass {
                     TargetRefKind::Concrete | TargetRefKind::RelativeRoute => None,
                     TargetRefKind::SymbolExpr => lookup
                         .resolve_ident_opts(owner_file, es.target.trim(), true, true)
+                        .map(|v| {
+                            if v.contains('{') || v.contains('+') {
+                                lookup
+                                    .fold_expr_opts(owner_file, &v, true)
+                                    .or_else(|| {
+                                        v.contains('{')
+                                            .then(|| {
+                                                lookup.fold_template_opts(
+                                                    owner_file, &v, false, false, true,
+                                                )
+                                            })
+                                            .flatten()
+                                    })
+                                    .unwrap_or(v)
+                            } else {
+                                v
+                            }
+                        })
                         .filter(|v| {
                             is_plausible_folded_target(v, es.target.trim())
                                 && (v.starts_with('/')
@@ -218,7 +255,8 @@ impl GraphPass for ConstantsPass {
         let topic_nodes = ctx.graph.collect_kind(NodeKind::Topic);
         for idx in topic_nodes {
             let owner_file = ctx.graph.owner_file(idx);
-            let (raw_ch, target_kind) = match ctx.graph.data(idx) {
+            let owner_lang = file_language(ctx.graph, owner_file);
+            let (raw_ch, target_kind, broker) = match ctx.graph.data(idx) {
                 NodeData::Topic(tp) => (
                     tp.channel
                         .as_deref()
@@ -226,8 +264,13 @@ impl GraphPass for ConstantsPass {
                         .trim()
                         .to_owned(),
                     tp.target_kind,
+                    tp.broker,
                 ),
                 _ => continue,
+            };
+            let is_valid_topic = |v: &String| {
+                is_plausible_folded_target(v, &raw_ch)
+                    && !ce_semantics::canonical::is_unresolved_template_topic(v)
             };
             let folded = match target_kind {
                 TargetRefKind::RelativeRoute => continue,
@@ -235,7 +278,7 @@ impl GraphPass for ConstantsPass {
                     if raw_ch.starts_with('{') && raw_ch.ends_with('}') {
                         lookup
                             .fold_template_opts(owner_file, &raw_ch, true, true, true)
-                            .filter(|v| is_plausible_folded_target(v, &raw_ch))
+                            .filter(is_valid_topic)
                     } else {
                         continue;
                     }
@@ -245,26 +288,57 @@ impl GraphPass for ConstantsPass {
                         lookup.fold_template_opts(owner_file, &raw_ch, true, true, true)
                     } else {
                         lookup
-                            .resolve_ident_opts(owner_file, &raw_ch, true, true)
+                            .resolve_exact_qualified(owner_file, &raw_ch)
                             .or_else(|| {
-                                let tail = raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
-                                let snake = camel_to_upper_snake(tail);
-                                (snake != tail)
-                                    .then(|| lookup.resolve_ident_opts(owner_file, &snake, true, true))
-                                    .flatten()
+                                resolve_type_name_reflection(
+                                    &raw_ch,
+                                    owner_lang,
+                                    &declared_type_names,
+                                )
+                                .map(str::to_owned)
+                            })
+                            .or_else(|| {
+                                lookup
+                                    .resolve_ident_opts(owner_file, &raw_ch, true, true)
+                                    .or_else(|| {
+                                        let tail =
+                                            raw_ch.rsplit(['.', ':']).next().unwrap_or(&raw_ch);
+                                        let snake = camel_to_upper_snake(tail);
+                                        (snake != tail)
+                                            .then(|| {
+                                                lookup.resolve_ident_opts(
+                                                    owner_file, &snake, true, true,
+                                                )
+                                            })
+                                            .flatten()
+                                    })
                             })
                     };
-                    val.filter(|v| is_plausible_folded_target(v, &raw_ch))
+                    val.filter(is_valid_topic)
                 }
                 TargetRefKind::TemplateExpr => {
-                    let val = if raw_ch.contains('{') {
+                    let val = if let Some(inner) = unwrap_single_placeholder(&raw_ch) {
+                        lookup
+                            .resolve_exact_qualified(owner_file, inner)
+                            .or_else(|| {
+                                resolve_type_name_reflection(
+                                    inner,
+                                    owner_lang,
+                                    &declared_type_names,
+                                )
+                                .map(str::to_owned)
+                            })
+                            .or_else(|| {
+                                lookup.fold_template_opts(owner_file, &raw_ch, true, true, true)
+                            })
+                    } else if raw_ch.contains('{') {
                         lookup.fold_template_opts(owner_file, &raw_ch, true, true, true)
                     } else if raw_ch.contains('+') {
                         lookup.fold_concat_opts(owner_file, &raw_ch, true)
                     } else {
                         None
                     };
-                    val.filter(|v| is_plausible_folded_target(v, &raw_ch))
+                    val.filter(is_valid_topic)
                 }
             };
             if let Some(val) = folded {
@@ -281,12 +355,45 @@ impl GraphPass for ConstantsPass {
                     stats.nodes_pruned += 1;
                 }
                 stats.refs_resolved += 1;
-            } else if (target_kind == TargetRefKind::SymbolExpr
-                || ce_semantics::canonical::is_unresolved_template_topic(&raw_ch))
-                && ctx.graph.tombstone_node(idx)
+            } else if target_kind == TargetRefKind::SymbolExpr
+                || ce_semantics::canonical::is_unresolved_template_topic(&raw_ch)
             {
-                // Prune unresolved symbolic or template topic placeholders (e.g. `{this.options.queue}`).
-                stats.nodes_pruned += 1;
+                // Preserve parameterized broker publish sinks for Stage 5.6a wrapper propagation
+                // before tombstoning the unresolved placeholder `Topic` node.
+                if !raw_ch.is_empty() {
+                    let clean_ch = unwrap_single_placeholder(&raw_ch)
+                        .unwrap_or(&raw_ch)
+                        .to_owned();
+                    let endpoints: Vec<(NodeIdx, bool)> = ctx
+                        .graph
+                        .in_edges(idx)
+                        .filter_map(|e| {
+                            if ctx.graph.node(e.from).kind() != NodeKind::Function {
+                                return None;
+                            }
+                            match e.kind {
+                                RelationshipKind::Publishes
+                                | RelationshipKind::PublishesTo
+                                | RelationshipKind::Produces => Some((e.from, false)),
+                                RelationshipKind::SubscribesTo
+                                | RelationshipKind::Consumes
+                                | RelationshipKind::SubscribedBy => Some((e.from, true)),
+                                _ => None,
+                            }
+                        })
+                        .collect();
+                    for (publisher, is_consumer) in endpoints {
+                        ctx.scratch.dynamic_topic_sinks.push(DynamicTopicSink {
+                            publisher,
+                            broker,
+                            raw_channel: clean_ch.clone(),
+                            is_consumer,
+                        });
+                    }
+                }
+                if ctx.graph.tombstone_node(idx) {
+                    stats.nodes_pruned += 1;
+                }
             }
         }
 
@@ -997,6 +1104,30 @@ impl ConstLookup {
         self.resolve_ident_opts(owner_file, raw, allow_config, false)
     }
 
+    fn resolve_exact_qualified(&self, owner_file: Option<NodeIdx>, raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(f) = owner_file
+            && let Some(v) = self.local.get(&(f, trimmed.to_owned()))
+            && !self.non_literal_locals.contains(&(f, trimmed.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        if let Some(dir) = owner_file.and_then(|f| self.file_dirs.get(&f))
+            && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), trimmed.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        if let Some(pidx) = owner_file.and_then(|f| self.file_projs.get(&f)).copied()
+            && let Some(Some(v)) = self.proj_local.get(&(pidx, trimmed.to_owned()))
+        {
+            return Some(v.clone());
+        }
+        self.global.get(trimmed).and_then(|o| o.clone())
+    }
+
     fn resolve_ident_opts(
         &self,
         owner_file: Option<NodeIdx>,
@@ -1101,6 +1232,15 @@ impl ConstLookup {
                     && let Some(cfg_v) = self.resolve_config_key(&v)
                 {
                     return Some(cfg_v);
+                }
+                if is_ident_expr(&v)
+                    && v != trimmed
+                    && let Some(val) = owner_proj
+                        .and_then(|pidx| self.proj_local.get(&(pidx, v.clone())))
+                        .and_then(|o| o.clone())
+                        .or_else(|| self.global.get(&v).and_then(|o| o.clone()))
+                {
+                    return Some(val);
                 }
                 return Some(v);
             }
@@ -1535,7 +1675,7 @@ fn ingest_destructured_binding(
     {
         base = unwrapped.trim();
     }
-    if base.is_empty() {
+    if base.is_empty() || !is_ident_expr(base) {
         return false;
     }
     let mut added = false;
@@ -1704,6 +1844,48 @@ fn is_ident_expr(s: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_' || first == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+}
+
+pub(crate) fn unwrap_single_placeholder(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    let inner = t.strip_prefix('{')?.strip_suffix('}')?.trim();
+    if !inner.is_empty() && !inner.contains(['{', '}']) {
+        Some(inner)
+    } else {
+        None
+    }
+}
+
+fn file_language(graph: &WorkGraph, owner_file: Option<NodeIdx>) -> Option<&str> {
+    let fidx = owner_file?;
+    match graph.data(fidx) {
+        NodeData::File(fp) => fp.language.as_deref(),
+        _ => None,
+    }
+}
+
+/// Evaluates standard language-spec type-name reflection expressions when the prefix
+/// is an actual declared `Type` node in the workspace graph:
+/// - ECMAScript / TypeScript `Function.prototype.name`: `MyJob.name` -> `"MyJob"`
+/// - Python PEP 3155 `__name__`: `MyJob.__name__` -> `"MyJob"`
+pub(crate) fn resolve_type_name_reflection<'a>(
+    raw: &'a str,
+    lang: Option<&str>,
+    declared_types: &FxHashSet<String>,
+) -> Option<&'a str> {
+    let trimmed = raw.trim();
+    let prefix = match lang {
+        Some("python") => trimmed.strip_suffix(".__name__")?,
+        Some("typescript" | "javascript" | "tsx" | "jsx") | None => trimmed
+            .strip_suffix(".name")
+            .or_else(|| trimmed.strip_suffix(".__name__"))?,
+        _ => return None,
+    };
+    if !prefix.is_empty() && !prefix.contains('.') && declared_types.contains(prefix) {
+        Some(prefix)
+    } else {
+        None
+    }
 }
 
 fn is_plausible_folded_target(val: &str, original: &str) -> bool {
@@ -2314,5 +2496,173 @@ mod tests {
         assert!(!g.is_alive(tpl_idx), "{{this.options.queue}} must be pruned");
         assert!(!g.is_alive(dbl_idx), "{{{{...}}}} template must be pruned");
         assert!(g.is_alive(ok_idx), "concrete topic must remain");
+    }
+
+    #[test]
+    fn ecmascript_type_name_reflection_and_destructured_type_annotation_guard() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (fidx, _) = g.add_node_or_get(GraphNode::new(
+            "file:src/service.ts",
+            "service.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (job_ty, _) = g.add_node_or_get(GraphNode::new(
+            "type:CreateWebhookJob",
+            "CreateWebhookJob",
+            NodeData::Type(ce_ontology::TypeProps::default()),
+        ));
+        g.set_owner(job_ty, Some(fidx), None, 0);
+
+        let (pub_fn, _) = g.add_node_or_get(GraphNode::new(
+            "fn:Svc.enqueue",
+            "enqueue",
+            NodeData::Function(ce_ontology::FunctionProps::default()),
+        ));
+        g.set_owner(pub_fn, Some(fidx), None, 0);
+
+        // Inline TS destructured type annotation garbage + real destructured binding `{ name } = member`
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: pub_fn,
+            var_name: "{ isEnabled, name }".into(),
+            type_name: "boolean;\n  }".into(),
+        });
+        scratch.var_bindings.push(crate::graph::scratch::VarBinding {
+            scope: pub_fn,
+            var_name: "{ name }".into(),
+            type_name: "workspaceMember".into(),
+        });
+
+        // 1. Declared class reflection `CreateWebhookJob.name` -> `"CreateWebhookJob"`
+        let (reflected_topic, _) = g.add_node_or_get(GraphNode::new(
+            "ws:top:bullmq:CreateWebhookJob.name",
+            "CreateWebhookJob.name",
+            NodeData::Topic(TopicProps {
+                broker: Some(ce_ontology::BrokerKind::BullMq),
+                channel: Some("CreateWebhookJob.name".into()),
+                target_kind: TargetRefKind::SymbolExpr,
+            }),
+        ));
+        g.set_owner(reflected_topic, Some(fidx), None, 0);
+
+        // 2. Non-type instance property `item.name` -> MUST NOT fold to `{workspaceMember.name}`;
+        //    must be captured as DynamicTopicSink and tombstoned.
+        let (param_topic, _) = g.add_node_or_get(GraphNode::new(
+            "ws:top:bullmq:item.name",
+            "item.name",
+            NodeData::Topic(TopicProps {
+                broker: Some(ce_ontology::BrokerKind::BullMq),
+                channel: Some("item.name".into()),
+                target_kind: TargetRefKind::SymbolExpr,
+            }),
+        ));
+        g.set_owner(param_topic, Some(fidx), None, 0);
+        g.add_edge(pub_fn, param_topic, RelationshipKind::Publishes, ce_ontology::EdgeData::None);
+
+        run_pass(&mut g, &mut scratch);
+
+        assert!(g.is_alive(reflected_topic));
+        assert_eq!(g.node(reflected_topic).name, "CreateWebhookJob");
+        assert!(!g.is_alive(param_topic), "unresolved param topic must be tombstoned");
+        assert_eq!(scratch.dynamic_topic_sinks.len(), 1);
+        assert_eq!(scratch.dynamic_topic_sinks[0].publisher, pub_fn);
+        assert_eq!(scratch.dynamic_topic_sinks[0].raw_channel, "item.name");
+    }
+
+    #[test]
+    fn config_getter_resolves_typed_class_default_into_external_service_template() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:server",
+            "server",
+            NodeData::Project(ce_ontology::ProjectProps::default()),
+        ));
+        let (f_cfg, _) = g.add_node_or_get(GraphNode::new(
+            "file:config-variables.ts",
+            "config-variables.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f_svc, _) = g.add_node_or_get(GraphNode::new(
+            "file:plan.service.ts",
+            "plan.service.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(f_cfg, None, Some(pidx), 2);
+        g.set_owner(f_svc, None, Some(pidx), 2);
+
+        scratch.const_tables.insert(
+            f_cfg,
+            vec![ConstEntry {
+                name: "ENTERPRISE_API_URL".into(),
+                value: "https://api.example.com/enterprise".into(),
+                is_exported: true,
+                is_call_derived: false,
+            }],
+        );
+        scratch.const_tables.insert(
+            f_svc,
+            vec![
+                ConstEntry {
+                    name: "apiUrl".into(),
+                    value: "ENTERPRISE_API_URL".into(),
+                    is_exported: false,
+                    is_call_derived: true,
+                },
+                ConstEntry {
+                    name: "validateUrl".into(),
+                    value: "{apiUrl}/validate".into(),
+                    is_exported: false,
+                    is_call_derived: false,
+                },
+            ],
+        );
+
+        let (ext_tpl, _) = g.add_node_or_get(GraphNode::new(
+            "ws:es:template:{apiUrl}/validate",
+            "{apiUrl}/validate",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: Some(EndpointVerb::Post),
+                target: "{apiUrl}/validate".into(),
+                target_kind: TargetRefKind::TemplateExpr,
+                ..Default::default()
+            }),
+        ));
+        let (ext_sym, _) = g.add_node_or_get(GraphNode::new(
+            "ws:es:sym:validateUrl",
+            "validateUrl",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                http_method: Some(EndpointVerb::Post),
+                target: "validateUrl".into(),
+                target_kind: TargetRefKind::SymbolExpr,
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(ext_tpl, Some(f_svc), Some(pidx), 2);
+        g.set_owner(ext_sym, Some(f_svc), Some(pidx), 2);
+
+        run_pass(&mut g, &mut scratch);
+
+        for ext in [ext_tpl, ext_sym] {
+            match g.data(ext) {
+                NodeData::ExternalService(es) => {
+                    assert_eq!(es.target, "https://api.example.com/enterprise/validate");
+                    assert_eq!(es.target_kind, TargetRefKind::Concrete);
+                    assert_eq!(es.service_name.as_deref(), Some("api.example.com"));
+                }
+                _ => panic!("expected ExternalService"),
+            }
+        }
     }
 }

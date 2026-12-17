@@ -1336,7 +1336,7 @@ fn apply_csharp_library_expansion_enhancements<'a>(
         }
         if matches!(
             c.method,
-            "Publish" | "PublishAsync" | "PublishEventAsync" | "PublishThroughEventBusAsync"
+            "Publish" | "PublishAsync" | "PublishEventAsync"
         ) && (recv_low.contains("eventbus") || recv_low == "bus" || recv_low == "_bus")
             && let Some(arg0) = c.args.first()
         {
