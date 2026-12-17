@@ -147,7 +147,7 @@ You need a local, queryable graph of the codebase that connects code symbols to 
       "label": "WRITES_TO [NEW]",
       "status": "violation",
       "views": ["all", "before"],
-      "curve": 18,
+      "curve": -28,
       "note": "Blocked by SIG-TWENTY-003 (Exit 1) before merge"
     },
     {

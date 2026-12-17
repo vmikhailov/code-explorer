@@ -1,29 +1,55 @@
 /**
- * Native CodeExplorer JSON graph renderer for ```ce-graph blocks in blog articles.
- * Renders crisp vector SVG in CodeExplorer's own star-chart / ontology visual style
- * (dot-grid canvas, module capsules, typed node glyphs, Bezier edges, interactive view pills,
- * hover highlighting, and inspector footer bar) with zero external runtime dependencies.
+ * Native CodeExplorer JSON Architecture Graph Renderer (` ```ce-graph ` blocks).
+ *
+ * Uses the exact same semantic visual grammar as CodeExplorer's VS Code Extension
+ * (`iconRegistry.ts`, `ontologyCanvasRenderer.ts`, `UniversalGraphMap.tsx`) and
+ * `/ontology`:
+ * - 3 semantic node shapes:
+ *   - `ellipse`: code, workloads, logical entities (Service, App, Type, Function, Module, Domain)
+ *   - `round-rectangle`: data stores, brokers, external boundaries (Table, Database, Topic, Cache, ExternalService)
+ *   - `round-hexagon`: collapsed clusters / groups (`Group`)
+ * - Exact CodeExplorer `bgColor`, white rim stroke, and 64x64 normalized white vector glyphs
+ * - Compact dark slate label pill below each token + optional rim badge at top-right (-42 deg)
+ * - Rim-to-rim Bezier curves with notched arrowheads and dark monospace edge pills
+ * - `#0b101b` deep space canvas with 32px spatial dot matrix and interactive ego-hover + view toggles
  */
+
+export type CeNodeTone = 'default' | 'ok' | 'violation' | 'tolerated' | 'warn' | 'bad';
+export type CeEdgeTone = 'default' | 'ok' | 'violation' | 'tolerated' | 'warn' | 'bad';
+export type CeNodeShape = 'ellipse' | 'round-rectangle' | 'round-hexagon';
+
+type NormalizedTone = 'default' | 'ok' | 'violation' | 'tolerated';
+
+function normalizeTone(raw?: string): NormalizedTone {
+  if (raw === 'ok') return 'ok';
+  if (raw === 'violation' || raw === 'bad') return 'violation';
+  if (raw === 'tolerated' || raw === 'warn') return 'tolerated';
+  return 'default';
+}
 
 export interface CeGraphGroup {
   id: string;
   label: string;
-  subtitle?: string;
   col: number;
   row: number;
   colSpan?: number;
   rowSpan?: number;
+  tone?: CeNodeTone;
 }
 
 export interface CeGraphNode {
   id: string;
   label: string;
-  kind: 'Service' | 'Table' | 'Database' | 'Endpoint' | 'Topic' | 'Function' | 'ExternalService';
-  group: string;
+  subtitle?: string;
   meta?: string;
-  badge?: string;
-  tone?: 'default' | 'ok' | 'bad' | 'warn';
+  kind: string;
+  group: string;
   order?: number;
+  badge?: string;
+  tone?: CeNodeTone;
+  status?: CeNodeTone;
+  detail?: string;
+  note?: string;
 }
 
 export interface CeGraphEdge {
@@ -31,15 +57,19 @@ export interface CeGraphEdge {
   from: string;
   to: string;
   label: string;
-  status?: 'default' | 'ok' | 'violation' | 'tolerated';
-  note?: string;
+  tone?: CeEdgeTone;
+  status?: CeEdgeTone;
+  dashed?: boolean;
   views?: string[];
+  detail?: string;
+  note?: string;
   curve?: number;
 }
 
 export interface CeGraphView {
   id: string;
   label: string;
+  hint?: string;
 }
 
 export interface CeGraphSpec {
@@ -51,87 +81,272 @@ export interface CeGraphSpec {
   edges: CeGraphEdge[];
 }
 
+interface EntityVisualSpec {
+  code: string;
+  bgColor: string;
+  borderColor: string;
+  shape: CeNodeShape;
+  rawIconSvg: string;
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Authentic CodeExplorer icon registry (synced with vscode-extension/src/webview/domain/iconRegistry.ts)
+const ENTITY_ICON_SPECS: Record<string, EntityVisualSpec> = {
+  Domain: {
+    code: 'DOM',
+    bgColor: '#4338ca',
+    borderColor: '#312e81',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<circle cx="32" cy="24" r="11" /><ellipse cx="32" cy="24" rx="5.2" ry="11" /><line x1="21" y1="24" x2="43" y2="24" />',
+  },
+  BoundedContext: {
+    code: 'CTX',
+    bgColor: '#7c3aed',
+    borderColor: '#4c1d95',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="20" y="14" width="24" height="20" rx="4" stroke-dasharray="4 2.5" /><circle cx="28" cy="24" r="3" /><circle cx="36" cy="24" r="3" />',
+  },
+  Group: {
+    code: 'GRP',
+    bgColor: '#4f46e5',
+    borderColor: '#a5b4fc',
+    shape: 'round-hexagon',
+    rawIconSvg:
+      '<circle cx="32" cy="15.5" r="3.6" /><circle cx="22" cy="30.5" r="3.6" /><circle cx="42" cy="30.5" r="3.6" /><path d="M29.8 18.6 L24.2 27.4 M34.2 18.6 L39.8 27.4 M25.8 30.5 L38.2 30.5" />',
+  },
+  Service: {
+    code: 'SVC',
+    bgColor: '#e53935',
+    borderColor: '#7f1d1d',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<path d="M32 12 L43 18 L43 30 L32 36 L21 30 L21 18 Z" /><path d="M32 24 L32 36 M32 24 L21 18 M32 24 L43 18" />',
+  },
+  Workload: {
+    code: 'WKL',
+    bgColor: '#6d28d9',
+    borderColor: '#4c1d95',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<polygon points="32 13 44 19 32 25 20 19" /><path d="M20 24.5 L32 30.5 L44 24.5" /><path d="M20 29.5 L32 35.5 L44 29.5" />',
+  },
+  App: {
+    code: 'APP',
+    bgColor: '#0288d1',
+    borderColor: '#01579b',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="19" y="14" width="26" height="19" rx="2.5" /><line x1="19" y1="20.5" x2="45" y2="20.5" /><circle cx="23.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><circle cx="26.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><circle cx="29.5" cy="17.2" r="0.9" fill="#ffffff" stroke="none" /><rect x="23" y="24" width="6" height="5.5" rx="1" stroke-width="1.8" /><line x1="32.5" y1="24.5" x2="40.5" y2="24.5" stroke-width="1.8" /><line x1="32.5" y1="28.5" x2="37.5" y2="28.5" stroke-width="1.8" />',
+  },
+  Worker: {
+    code: 'WRK',
+    bgColor: '#c026d3',
+    borderColor: '#86198f',
+    shape: 'ellipse',
+    rawIconSvg: '<path d="M34 12.5 L23.5 24 L31.5 24 L29 35.5 L40.5 23 L32.5 23 Z" />',
+  },
+  CliTool: {
+    code: 'CLI',
+    bgColor: '#d97706',
+    borderColor: '#92400e',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="19" y="14.5" width="26" height="19" rx="3" /><path d="M24.5 21 L29 24 L24.5 27" /><line x1="32" y1="27" x2="38" y2="27" />',
+  },
+  Module: {
+    code: 'MOD',
+    bgColor: '#2563eb',
+    borderColor: '#1e40af',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="21" y="14" width="9" height="9" rx="1.8" /><rect x="34" y="14" width="9" height="9" rx="1.8" /><rect x="21" y="26.5" width="9" height="9" rx="1.8" /><rect x="34" y="26.5" width="9" height="9" rx="1.8" />',
+  },
+  Library: {
+    code: 'LIB',
+    bgColor: '#4b5563',
+    borderColor: '#1f2937',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="20.5" y="14.5" width="5.5" height="19.5" rx="1" /><rect x="28.5" y="14.5" width="5.5" height="19.5" rx="1" /><path d="M36.5 15.5 L42 14.5 L44 33 L38.5 34 Z" />',
+  },
+  TestSuite: {
+    code: 'TST',
+    bgColor: '#059669',
+    borderColor: '#065f46',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<path d="M32 13 L43 17 V24.5 C43 30.5 32 35.5 32 35.5 C32 35.5 21 30.5 21 24.5 V17 Z" /><path d="M27 24 L30.5 27.5 L37 21" stroke-width="2.6" />',
+  },
+  Endpoint: {
+    code: 'EPT',
+    bgColor: '#0891b2',
+    borderColor: '#155e75',
+    shape: 'ellipse',
+    rawIconSvg: '<circle cx="23.5" cy="24" r="3.8" /><path d="M27.5 24 H42 M37 19 L42 24 L37 29" />',
+  },
+  Database: {
+    code: 'DB',
+    bgColor: '#7b1fa2',
+    borderColor: '#4a148c',
+    shape: 'round-rectangle',
+    rawIconSvg:
+      '<ellipse cx="32" cy="16" rx="11" ry="3.8" /><path d="M21 16 v15 a11 3.8 0 0 0 22 0 v-15" /><path d="M21 23.5 a11 3.8 0 0 0 22 0" />',
+  },
+  Table: {
+    code: 'TBL',
+    bgColor: '#9333ea',
+    borderColor: '#581c87',
+    shape: 'round-rectangle',
+    rawIconSvg:
+      '<rect x="19" y="14" width="26" height="20" rx="2.5" /><line x1="19" y1="20.5" x2="45" y2="20.5" /><line x1="19" y1="27" x2="45" y2="27" /><line x1="28" y1="20.5" x2="28" y2="34" />',
+  },
+  Query: {
+    code: 'QRY',
+    bgColor: '#a855f7',
+    borderColor: '#6b21a8',
+    shape: 'round-rectangle',
+    rawIconSvg:
+      '<circle cx="29.5" cy="22" r="7.5" /><line x1="35" y1="27.5" x2="42" y2="34.5" stroke-width="2.6" />',
+  },
+  Cache: {
+    code: 'CCH',
+    bgColor: '#db2777',
+    borderColor: '#831843',
+    shape: 'round-rectangle',
+    rawIconSvg:
+      '<rect x="21" y="14" width="22" height="20" rx="2.5" /><path d="M33 17.5 L27.5 24.5 H32 L30.5 30.5 L36.5 23.5 H32 Z" stroke-width="1.8" />',
+  },
+  Topic: {
+    code: 'MSG',
+    bgColor: '#f59e0b',
+    borderColor: '#b45309',
+    shape: 'round-rectangle',
+    rawIconSvg: '<rect x="19.5" y="15.5" width="25" height="17" rx="2.5" /><path d="M20.5 17 L32 25 L43.5 17" />',
+  },
+  ExternalService: {
+    code: 'EXT',
+    bgColor: '#0d9488',
+    borderColor: '#115e59',
+    shape: 'round-rectangle',
+    rawIconSvg:
+      '<circle cx="30" cy="25" r="9.5" /><path d="M21 25 H39 M30 15.5 A5 9.5 0 0 1 30 34.5 M30 15.5 A5 9.5 0 0 0 30 34.5" stroke-width="1.8" /><path d="M36 14 H43 V21 M43 14 L35.5 21.5" stroke-width="2.2" />',
+  },
+  Type: {
+    code: 'CLS',
+    bgColor: '#6366f1',
+    borderColor: '#3730a3',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<path d="M26 14 C22.5 14 22 16 22 18.5 V21.5 C22 23 20.5 24 19 24 C20.5 24 22 25 22 26.5 V29.5 C22 32 22.5 34 26 34" /><path d="M38 14 C41.5 14 42 16 42 18.5 V21.5 C42 23 43.5 24 45 24 C43.5 24 42 25 42 26.5 V29.5 C42 32 41.5 34 38 34" /><rect x="29" y="21" width="6" height="6" rx="1.2" transform="rotate(45 32 24)" />',
+  },
+  Function: {
+    code: 'FN',
+    bgColor: '#3b82f6',
+    borderColor: '#1d4ed8',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<path d="M37 14 C33 14 31.5 16 31 20 L29 31 C28.5 34 27 35.5 24 35.5" /><line x1="25" y1="23.5" x2="36.5" y2="23.5" />',
+  },
+  Project: {
+    code: 'PRJ',
+    bgColor: '#334155',
+    borderColor: '#0f172a',
+    shape: 'ellipse',
+    rawIconSvg:
+      '<rect x="20" y="14" width="24" height="20" rx="2.5" /><line x1="20" y1="20.5" x2="44" y2="20.5" /><path d="M25 26 H33 M25 30 H38" stroke-width="1.9" />',
+  },
+  File: {
+    code: 'FIL',
+    bgColor: '#64748b',
+    borderColor: '#334155',
+    shape: 'round-rectangle',
+    rawIconSvg: '<path d="M23 13.5 H35 L41 19.5 V34.5 H23 Z" /><path d="M35 13.5 V19.5 H41" />',
+  },
+  Folder: {
+    code: 'DIR',
+    bgColor: '#475569',
+    borderColor: '#1e293b',
+    shape: 'round-rectangle',
+    rawIconSvg: '<path d="M20 16.5 H28 L30.5 19.5 H44 V33.5 H20 Z" />',
+  },
+};
+
+function getEntityVisual(kind: string): EntityVisualSpec {
+  return (
+    ENTITY_ICON_SPECS[kind] ||
+    ENTITY_ICON_SPECS[
+      Object.keys(ENTITY_ICON_SPECS).find((k) => k.toLowerCase() === kind.toLowerCase()) || ''
+    ] ||
+    ENTITY_ICON_SPECS.Service
+  );
+}
+
+// Authentic CodeExplorer edge palette (ontologyCanvasRenderer + flowEdgeRenderer + SIG tones)
+const EDGE_STYLE: Record<
+  NormalizedTone,
+  { stroke: string; pillBorder: string; pillText: string }
+> = {
+  default: {
+    stroke: '#38bdf8',
+    pillBorder: 'rgba(125, 211, 252, 0.42)',
+    pillText: '#e2e8f0',
+  },
+  ok: {
+    stroke: '#34d399',
+    pillBorder: 'rgba(52, 211, 153, 0.56)',
+    pillText: '#a7f3d0',
+  },
+  violation: {
+    stroke: '#f87171',
+    pillBorder: 'rgba(248, 113, 113, 0.65)',
+    pillText: '#fecaca',
+  },
+  tolerated: {
+    stroke: '#fbbf24',
+    pillBorder: 'rgba(251, 191, 36, 0.56)',
+    pillText: '#fde68a',
+  },
+};
+
+const TONE_HALO: Record<NormalizedTone, { fill: string; ring: string; badgeText: string; badgeBorder: string }> = {
+  default: {
+    fill: 'rgba(248, 250, 252, 0.14)',
+    ring: 'rgba(226, 232, 240, 0.88)',
+    badgeText: '#cbd5e1',
+    badgeBorder: 'rgba(148, 163, 184, 0.45)',
+  },
+  ok: {
+    fill: 'rgba(52, 211, 153, 0.24)',
+    ring: '#34d399',
+    badgeText: '#6ee7b7',
+    badgeBorder: 'rgba(52, 211, 153, 0.6)',
+  },
+  violation: {
+    fill: 'rgba(248, 113, 113, 0.26)',
+    ring: '#f87171',
+    badgeText: '#fca5a5',
+    badgeBorder: 'rgba(248, 113, 113, 0.65)',
+  },
+  tolerated: {
+    fill: 'rgba(251, 191, 36, 0.24)',
+    ring: '#fbbf24',
+    badgeText: '#fcd34d',
+    badgeBorder: 'rgba(251, 191, 36, 0.6)',
+  },
+};
 
 function el<K extends keyof SVGElementTagNameMap>(
   tag: K,
-  attrs: Record<string, string | number> = {},
+  attrs: Record<string, string | number | undefined> = {},
 ): SVGElementTagNameMap[K] {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
-    node.setAttribute(k, String(v));
+    if (v !== undefined) node.setAttribute(k, String(v));
   }
   return node;
-}
-
-function kindColor(kind: CeGraphNode['kind']): string {
-  switch (kind) {
-    case 'Table':
-    case 'Database':
-      return 'var(--db)';
-    case 'Topic':
-      return 'var(--queue)';
-    case 'Endpoint':
-      return 'var(--signal)';
-    case 'Function':
-      return 'var(--edge)';
-    case 'ExternalService':
-      return 'var(--ont-c-cloud)';
-    case 'Service':
-    default:
-      return 'var(--svc)';
-  }
-}
-
-function edgeColor(status: CeGraphEdge['status']): string {
-  switch (status) {
-    case 'ok':
-      return 'var(--ok)';
-    case 'violation':
-      return 'var(--bad)';
-    case 'tolerated':
-      return 'var(--signal)';
-    default:
-      return 'var(--ink-3)';
-  }
-}
-
-function appendKindGlyph(parent: SVGGElement, kind: CeGraphNode['kind'], cx: number, cy: number): void {
-  const g = el('g', {
-    transform: `translate(${cx - 8}, ${cy - 8})`,
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': '1.6',
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  });
-
-  if (kind === 'Table' || kind === 'Database') {
-    g.append(
-      el('ellipse', { cx: 8, cy: 4, rx: 5.5, ry: 2.2 }),
-      el('path', { d: 'M2.5 4v8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2V4' }),
-      el('path', { d: 'M2.5 8c0 1.2 2.5 2.2 5.5 2.2s5.5-1 5.5-2.2' }),
-    );
-  } else if (kind === 'Topic') {
-    g.append(
-      el('path', { d: 'M3 5h10M3 8h7M3 11h10' }),
-      el('circle', { cx: 12.5, cy: 8, r: 1.5, fill: 'currentColor', stroke: 'none' }),
-    );
-  } else if (kind === 'Endpoint') {
-    g.append(
-      el('circle', { cx: 4, cy: 8, r: 2 }),
-      el('path', { d: 'M6 8h7M10.5 5.5L13 8l-2.5 2.5' }),
-    );
-  } else {
-    // Service / Function / default: hexagonal / server module glyph
-    g.append(
-      el('rect', { x: 2.5, y: 3, width: 11, height: 4.2, rx: 1.2 }),
-      el('rect', { x: 2.5, y: 9, width: 11, height: 4.2, rx: 1.2 }),
-      el('circle', { cx: 5, cy: 5.1, r: 0.7, fill: 'currentColor', stroke: 'none' }),
-      el('circle', { cx: 5, cy: 11.1, r: 0.7, fill: 'currentColor', stroke: 'none' }),
-    );
-  }
-  parent.append(g);
 }
 
 interface BoxRect {
@@ -141,27 +356,33 @@ interface BoxRect {
   h: number;
 }
 
+interface NodeTokenPos {
+  cx: number;
+  cy: number;
+  r: number;
+  shape: CeNodeShape;
+  labelBottomY: number;
+}
+
+const TOKEN_RADIUS = 24;
+
 function layoutGraph(spec: CeGraphSpec): {
   width: number;
   height: number;
   groupRects: Map<string, BoxRect>;
-  nodeRects: Map<string, BoxRect>;
+  nodePositions: Map<string, NodeTokenPos>;
 } {
   const maxCol = Math.max(0, ...spec.groups.map((g) => g.col + (g.colSpan || 1) - 1));
   const maxRow = Math.max(0, ...spec.groups.map((g) => g.row + (g.rowSpan || 1) - 1));
 
   const padX = 28;
   const padY = 24;
-  const colW = 336;
-  const colGap = 164;
-  const nodeH = 66;
-  const nodeGap = 44;
-  const groupHeadH = 38;
-  const groupPadX = 18;
-  const groupPadBottom = 18;
-  const rowGap = 24;
+  const colW = 300;
+  const colGap = 210;
+  const rowGap = 28;
+  const slotH = 172;
+  const groupHeadH = 34;
 
-  // Group nodes by group id
   const nodesByGroup = new Map<string, CeGraphNode[]>();
   for (const g of spec.groups) nodesByGroup.set(g.id, []);
   for (const n of spec.nodes) {
@@ -172,22 +393,21 @@ function layoutGraph(spec: CeGraphSpec): {
     arr.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   }
 
-  // Determine uniform row height from single-row groups
-  const rowHeights: number[] = Array(maxRow + 1).fill(groupHeadH + nodeH + groupPadBottom);
+  // Row heights: each single-row slot comfortably holds 1 icon token + bottom pill + subtitle
+  const rowHeights: number[] = Array(maxRow + 1).fill(slotH);
   for (const g of spec.groups) {
     const span = g.rowSpan || 1;
     const count = Math.max(1, (nodesByGroup.get(g.id) || []).length);
-    const needed = groupHeadH + count * nodeH + Math.max(0, count - 1) * nodeGap + groupPadBottom;
-    if (span === 1) {
+    if (span === 1 && count > 1) {
+      const needed = groupHeadH + count * 144 + 24;
       rowHeights[g.row] = Math.max(rowHeights[g.row], needed);
     }
   }
-  // Ensure multi-row spanning groups have enough total height
   for (const g of spec.groups) {
     const span = g.rowSpan || 1;
     if (span <= 1) continue;
     const count = Math.max(1, (nodesByGroup.get(g.id) || []).length);
-    const needed = groupHeadH + count * nodeH + Math.max(0, count - 1) * nodeGap + groupPadBottom;
+    const needed = groupHeadH + count * 144 + 24;
     let avail = 0;
     for (let r = g.row; r < g.row + span; r += 1) avail += rowHeights[r];
     avail += (span - 1) * rowGap;
@@ -197,17 +417,17 @@ function layoutGraph(spec: CeGraphSpec): {
   }
 
   const rowY: number[] = [];
-  let cy = padY;
+  let curY = padY;
   for (let r = 0; r <= maxRow; r += 1) {
-    rowY.push(cy);
-    cy += rowHeights[r] + rowGap;
+    rowY.push(curY);
+    curY += rowHeights[r] + rowGap;
   }
 
   const totalW = padX * 2 + (maxCol + 1) * colW + maxCol * colGap;
-  const totalH = cy - rowGap + padY;
+  const totalH = curY - rowGap + padY;
 
   const groupRects = new Map<string, BoxRect>();
-  const nodeRects = new Map<string, BoxRect>();
+  const nodePositions = new Map<string, NodeTokenPos>();
 
   for (const g of spec.groups) {
     const cSpan = g.colSpan || 1;
@@ -221,77 +441,137 @@ function layoutGraph(spec: CeGraphSpec): {
     groupRects.set(g.id, { x: gx, y: gy, w: gw, h: gh });
 
     const nodes = nodesByGroup.get(g.id) || [];
-    const innerTop = gy + groupHeadH;
-    const innerAvail = gh - groupHeadH - groupPadBottom;
-    const stackH = nodes.length * nodeH + Math.max(0, nodes.length - 1) * nodeGap;
-    const startY = innerTop + Math.max(0, Math.round((innerAvail - stackH) / 2));
+    const centerX = gx + gw / 2;
 
     nodes.forEach((n, idx) => {
-      nodeRects.set(n.id, {
-        x: gx + groupPadX,
-        y: startY + idx * (nodeH + nodeGap),
-        w: gw - groupPadX * 2,
-        h: nodeH,
+      const vis = getEntityVisual(n.kind);
+      let cy: number;
+      if (rSpan === nodes.length && rSpan > 1) {
+        // Align each stacked node horizontally with its corresponding row slot
+        const targetRow = g.row + idx;
+        cy = rowY[targetRow] + 74;
+      } else if (nodes.length === 1) {
+        cy = gy + 74;
+      } else {
+        const innerTop = gy + groupHeadH + 36;
+        const innerBot = gy + gh - 72;
+        const step = nodes.length > 1 ? (innerBot - innerTop) / (nodes.length - 1) : 0;
+        cy = innerTop + idx * step;
+      }
+      const sub = n.subtitle || n.meta;
+      const labelBottomY = cy + TOKEN_RADIUS + (sub ? 52 : 34);
+      nodePositions.set(n.id, {
+        cx: centerX,
+        cy,
+        r: TOKEN_RADIUS,
+        shape: vis.shape,
+        labelBottomY,
       });
     });
   }
 
-  return { width: totalW, height: totalH, groupRects, nodeRects };
+  return { width: totalW, height: totalH, groupRects, nodePositions };
 }
 
-function buildEdgePath(
-  from: BoxRect,
-  to: BoxRect,
+function buildRimEdge(
+  from: NodeTokenPos,
+  to: NodeTokenPos,
   sameGroup: boolean,
   curveOffset = 0,
-): { d: string; lx: number; ly: number } {
+): { d: string; mx: number; my: number; endAngle: number; tipX: number; tipY: number } {
   if (sameGroup) {
-    // Vertical connection inside the same module capsule
-    const x1 = from.x + from.w * 0.5;
-    const y1 = from.y + from.h;
-    const x2 = to.x + to.w * 0.5;
-    const y2 = to.y;
+    // Vertical connection inside the same module capsule: start cleanly below top node's label
+    const x1 = from.cx;
+    const y1 = from.labelBottomY + 6;
+    const x2 = to.cx;
+    const y2 = to.cy - to.r - 5;
     const midY = (y1 + y2) / 2;
     return {
-      d: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
-      lx: (x1 + x2) / 2,
-      ly: midY,
+      d: `M ${x1} ${y1} L ${x2} ${y2}`,
+      mx: (x1 + x2) / 2,
+      my: midY,
+      endAngle: Math.atan2(y2 - y1, x2 - x1),
+      tipX: x2,
+      tipY: y2,
     };
   }
 
-  const goingRight = to.x >= from.x;
-  const x1 = goingRight ? from.x + from.w : from.x;
-  const y1 = from.y + from.h * 0.5 + curveOffset * 0.35;
-  const x2 = goingRight ? to.x : to.x + to.w;
-  const y2 = to.y + to.h * 0.5 + curveOffset * 0.35;
-  const dx = Math.abs(x2 - x1);
-  const c = Math.max(48, dx * 0.48);
-  const cx1 = goingRight ? x1 + c : x1 - c;
-  const cy1 = y1 + curveOffset;
-  const cx2 = goingRight ? x2 - c : x2 + c;
-  const cy2 = y2 + curveOffset;
+  // Rim-to-rim quadratic Bezier matching ontologyCanvasRenderer.ts
+  const dx = to.cx - from.cx;
+  const dy = to.cy - from.cy;
+  const dist = Math.hypot(dx, dy) || 1;
+  const nx = -dy / dist;
+  const ny = dx / dist;
 
-  // Point on cubic Bezier at t = 0.5
-  const lx = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2;
-  const ly = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2;
+  const cpx = (from.cx + to.cx) / 2 + nx * curveOffset;
+  const cpy = (from.cy + to.cy) / 2 + ny * curveOffset;
+
+  const svx = cpx - from.cx;
+  const svy = cpy - from.cy;
+  const sLen = Math.hypot(svx, svy) || 1;
+  const sx = from.cx + (svx / sLen) * (from.r + 3);
+  const sy = from.cy + (svy / sLen) * (from.r + 3);
+
+  const evx = to.cx - cpx;
+  const evy = to.cy - cpy;
+  const eLen = Math.hypot(evx, evy) || 1;
+  const tx = to.cx - (evx / eLen) * (to.r + 6);
+  const ty = to.cy - (evy / eLen) * (to.r + 6);
+
+  // Midpoint of quadratic Bezier at t = 0.5
+  const mx = 0.25 * sx + 0.5 * cpx + 0.25 * tx;
+  const my = 0.25 * sy + 0.5 * cpy + 0.25 * ty;
+  const endAngle = Math.atan2(evy, evx);
+
   return {
-    d: `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`,
-    lx,
-    ly,
+    d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cpx.toFixed(1)} ${cpy.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}`,
+    mx,
+    my,
+    endAngle,
+    tipX: tx,
+    tipY: ty,
   };
+}
+
+function buildTokenShapeElement(
+  shape: CeNodeShape,
+  cx: number,
+  cy: number,
+  r: number,
+  attrs: Record<string, string | number | undefined>,
+): SVGElement {
+  if (shape === 'round-rectangle') {
+    return el('rect', {
+      x: cx - r,
+      y: cy - r,
+      width: r * 2,
+      height: r * 2,
+      rx: Math.round(r * 0.42),
+      ...attrs,
+    });
+  }
+  if (shape === 'round-hexagon') {
+    const pts: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const a = (Math.PI / 3) * i;
+      pts.push(`${(cx + Math.cos(a) * r * 1.08).toFixed(1)},${(cy + Math.sin(a) * r * 1.08).toFixed(1)}`);
+    }
+    return el('polygon', { points: pts.join(' '), ...attrs });
+  }
+  return el('circle', { cx, cy, r, ...attrs });
 }
 
 let graphUid = 0;
 
 function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
   const uid = ++graphUid;
-  const { width, height, groupRects, nodeRects } = layoutGraph(spec);
+  const { width, height, groupRects, nodePositions } = layoutGraph(spec);
   const views = spec.views && spec.views.length > 0 ? spec.views : [];
   let activeView = views[0]?.id || 'all';
 
   figure.innerHTML = '';
 
-  // Header bar with title + view switcher pills
+  // Top HUD bar with title + view filter pills
   const head = document.createElement('div');
   head.className = 'ce-graph-head';
 
@@ -314,9 +594,9 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
       btn.type = 'button';
       btn.role = 'tab';
       btn.className = 'ce-graph-pill';
+      btn.dataset.view = v.id;
       btn.textContent = v.label;
-      btn.dataset.viewId = v.id;
-      btn.setAttribute('aria-selected', String(v.id === activeView));
+      btn.setAttribute('aria-selected', v.id === activeView ? 'true' : 'false');
       pillGroup.append(btn);
       pills.push(btn);
     }
@@ -329,399 +609,490 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
   stage.className = 'ce-graph-stage';
 
   const svg = el('svg', {
+    class: 'ce-graph-svg',
     viewBox: `0 0 ${width} ${height}`,
     role: 'img',
-    'aria-label': spec.title || 'CodeExplorer architecture graph',
-    class: 'ce-graph-svg',
+    'aria-label': spec.title || 'CodeExplorer architecture diagram',
   });
 
-  // Defs: dot-grid pattern + crisp directional arrow markers
+  // Defs: 32px spatial dot grid (exact ontologyCanvasRenderer pattern) + drop shadow
   const defs = el('defs');
   const pat = el('pattern', {
     id: `ce-dot-grid-${uid}`,
-    width: 20,
-    height: 20,
+    width: 32,
+    height: 32,
     patternUnits: 'userSpaceOnUse',
   });
-  pat.append(el('circle', { cx: 10, cy: 10, r: 1, fill: 'var(--ont-grid-dot)' }));
+  pat.append(el('rect', { x: 1, y: 1, width: 1.5, height: 1.5, fill: 'rgba(148, 163, 184, 0.14)' }));
   defs.append(pat);
-
-  const markerColors: Array<[string, string]> = [
-    ['default', 'var(--ink-3)'],
-    ['ok', 'var(--ok)'],
-    ['violation', 'var(--bad)'],
-    ['tolerated', 'var(--signal)'],
-  ];
-  for (const [status, color] of markerColors) {
-    const marker = el('marker', {
-      id: `ce-arrow-${status}-${uid}`,
-      viewBox: '0 0 10 10',
-      refX: 8.5,
-      refY: 5,
-      markerWidth: 6.5,
-      markerHeight: 6.5,
-      orient: 'auto-start-reverse',
-    });
-    marker.append(el('path', { d: 'M 1 1.5 L 9 5 L 1 8.5 z', fill: color }));
-    defs.append(marker);
-  }
   svg.append(defs);
 
-  // Background dot grid
-  svg.append(
-    el('rect', { x: 0, y: 0, width, height, fill: 'var(--ont-canvas-bg)' }),
-    el('rect', { x: 0, y: 0, width, height, fill: `url(#ce-dot-grid-${uid})` }),
-  );
+  // Deep space canvas backdrop
+  svg.append(el('rect', { x: 0, y: 0, width, height, fill: '#0b101b' }));
+  svg.append(el('rect', { x: 0, y: 0, width, height, fill: `url(#ce-dot-grid-${uid})` }));
 
-  // 1. Module capsules
   const groupsLayer = el('g', { class: 'ce-graph-groups' });
+  const edgesLayer = el('g', { class: 'ce-graph-edges' });
+  const nodesLayer = el('g', { class: 'ce-graph-nodes' });
+  const edgePillsLayer = el('g', { class: 'ce-graph-edge-pills' });
+  svg.append(groupsLayer, edgesLayer, nodesLayer, edgePillsLayer);
+
+  const nodeMap = new Map<string, CeGraphNode>();
+  for (const n of spec.nodes) nodeMap.set(n.id, n);
+
+  // 1. Subtle dashed module boundary capsules
   for (const g of spec.groups) {
     const r = groupRects.get(g.id);
     if (!r) continue;
-    const grp = el('g', { class: 'ce-graph-capsule' });
+    const isOk = g.tone === 'ok';
+    const isWarn = g.tone === 'tolerated';
+    const isBad = g.tone === 'violation';
+
+    const capsuleBorder = isOk
+      ? 'rgba(52, 211, 153, 0.28)'
+      : isWarn
+        ? 'rgba(251, 191, 36, 0.28)'
+        : isBad
+          ? 'rgba(248, 113, 113, 0.32)'
+          : 'rgba(148, 163, 184, 0.22)';
+
+    const grp = el('g', { class: 'ce-graph-group', 'data-group': g.id });
     grp.append(
       el('rect', {
         x: r.x,
         y: r.y,
         width: r.w,
         height: r.h,
-        rx: 14,
-        fill: 'var(--bg-raise)',
-        'fill-opacity': '0.55',
-        stroke: 'var(--line-strong)',
-        'stroke-width': '1',
+        rx: 12,
+        fill: 'rgba(15, 23, 42, 0.34)',
+        stroke: capsuleBorder,
+        'stroke-width': 1,
+        'stroke-dasharray': '5 4',
       }),
+    );
+
+    // Compact top-left module badge pill
+    const lblText = g.label;
+    const lblW = Math.max(88, Math.round(lblText.length * 6.4 + 18));
+    grp.append(
       el('rect', {
-        x: r.x,
-        y: r.y,
-        width: r.w,
-        height: 30,
-        rx: 14,
-        fill: 'var(--bg-raise-2)',
-        'fill-opacity': '0.65',
-      }),
-      el('line', {
-        x1: r.x,
-        y1: r.y + 30,
-        x2: r.x + r.w,
-        y2: r.y + 30,
-        stroke: 'var(--line)',
-        'stroke-width': '1',
+        x: r.x + 12,
+        y: r.y - 10,
+        width: lblW,
+        height: 20,
+        rx: 6,
+        fill: '#0f172a',
+        stroke: capsuleBorder,
+        'stroke-width': 1,
       }),
     );
     const label = el('text', {
-      x: r.x + 14,
-      y: r.y + 19,
-      fill: 'var(--ink-3)',
+      x: r.x + 12 + lblW / 2,
+      y: r.y + 3.5,
+      'text-anchor': 'middle',
+      fill: '#94a3b8',
+      'font-size': 10.5,
       'font-family': 'var(--font-mono)',
-      'font-size': '11.5',
+      'letter-spacing': '0.02em',
     });
-    label.textContent = g.label;
+    label.textContent = lblText;
     grp.append(label);
     groupsLayer.append(grp);
   }
-  svg.append(groupsLayer);
 
-  // 2. Edges layer
-  const edgesLayer = el('g', { class: 'ce-graph-edges' });
-  const nodeById = new Map(spec.nodes.map((n) => [n.id, n]));
-  const edgeEls: Array<{ edge: CeGraphEdge; g: SVGGElement }> = [];
+  // 2. Rim-to-rim Bezier edges + notched arrowheads + dark monospace edge pills
+  interface EdgeBinding {
+    edge: CeGraphEdge;
+    lineGroup: SVGGElement;
+    pillGroup: SVGGElement;
+  }
+  const edgeBindings: EdgeBinding[] = [];
 
-  spec.edges.forEach((edge, idx) => {
-    const fromRect = nodeRects.get(edge.from);
-    const toRect = nodeRects.get(edge.to);
-    const fromNode = nodeById.get(edge.from);
-    const toNode = nodeById.get(edge.to);
-    if (!fromRect || !toRect || !fromNode || !toNode) return;
+  for (const edge of spec.edges) {
+    const fromPos = nodePositions.get(edge.from);
+    const toPos = nodePositions.get(edge.to);
+    const fromNode = nodeMap.get(edge.from);
+    const toNode = nodeMap.get(edge.to);
+    if (!fromPos || !toPos || !fromNode || !toNode) continue;
 
-    const status = edge.status || 'default';
-    const color = edgeColor(status);
+    const tone = normalizeTone(edge.status || edge.tone);
+    const style = EDGE_STYLE[tone];
+    const isDashed = edge.dashed ?? tone === 'tolerated';
     const sameGroup = fromNode.group === toNode.group;
-    const { d, lx, ly } = buildEdgePath(fromRect, toRect, sameGroup, edge.curve || 0);
+    const { d, mx, my, endAngle, tipX, tipY } = buildRimEdge(fromPos, toPos, sameGroup, edge.curve || 0);
 
-    const eg = el('g', {
-      class: `ce-graph-edge ce-graph-edge--${status}`,
-      'data-edge-index': idx,
+    const lineGroup = el('g', {
+      class: `ce-graph-edge ce-graph-edge--${tone}`,
+      'data-from': edge.from,
+      'data-to': edge.to,
     });
 
-    // Wide invisible hit area for effortless hovering
-    const hitPath = el('path', {
-      d,
-      fill: 'none',
-      stroke: 'transparent',
-      'stroke-width': '16',
-    });
-    const pathAttrs: Record<string, string | number> = {
-      d,
-      fill: 'none',
-      stroke: color,
-      'stroke-width': status === 'violation' || status === 'ok' ? '2.25' : '1.75',
-      'marker-end': `url(#ce-arrow-${status}-${uid})`,
-    };
-    if (status === 'tolerated') {
-      pathAttrs['stroke-dasharray'] = '6 5';
-    }
-    const visPath = el('path', pathAttrs);
+    // Wide transparent hit area
+    lineGroup.append(
+      el('path', {
+        d,
+        fill: 'none',
+        stroke: 'transparent',
+        'stroke-width': 16,
+      }),
+    );
 
-    // Crisp pill label on the edge midpoint
-    const pillText = edge.label;
-    const pillW = Math.max(66, pillText.length * 7.2 + 18);
-    const pillH = 22;
-    const pillRect = el('rect', {
-      x: lx - pillW / 2,
-      y: ly - pillH / 2,
-      width: pillW,
-      height: pillH,
-      rx: 11,
-      fill: 'var(--bg)',
-      stroke: color,
-      'stroke-width': '1',
+    // Luminous curve
+    lineGroup.append(
+      el('path', {
+        class: 'ce-graph-edge-line',
+        d,
+        fill: 'none',
+        stroke: style.stroke,
+        'stroke-width': 1.8,
+        'stroke-dasharray': isDashed ? '5 4' : undefined,
+        'stroke-linecap': 'round',
+      }),
+    );
+
+    // Authentic ontologyCanvasRenderer notched chevron arrowhead
+    const arrowDeg = (endAngle * 180) / Math.PI;
+    const arrow = el('path', {
+      d: 'M 0 0 L -8.5 -4.4 L -6.4 0 L -8.5 4.4 Z',
+      fill: style.stroke,
+      transform: `translate(${tipX.toFixed(1)} ${tipY.toFixed(1)}) rotate(${arrowDeg.toFixed(1)})`,
     });
-    const pillLabel = el('text', {
-      x: lx,
-      y: ly + 4,
+    lineGroup.append(arrow);
+
+    // Compact dark monospace edge pill rendered above nodes/edges
+    const pillGroup = el('g', {
+      class: `ce-graph-edge ce-graph-edge-pill ce-graph-edge--${tone}`,
+      'data-from': edge.from,
+      'data-to': edge.to,
+    });
+    const pillW = Math.max(52, Math.round(edge.label.length * 6.5 + 16));
+    const pillH = 19;
+    pillGroup.append(
+      el('rect', {
+        x: mx - pillW / 2,
+        y: my - pillH / 2,
+        width: pillW,
+        height: pillH,
+        rx: 5,
+        fill: 'rgba(15, 23, 42, 0.94)',
+        stroke: style.pillBorder,
+        'stroke-width': 1,
+      }),
+    );
+    const pillText = el('text', {
+      x: mx,
+      y: my + 3.5,
       'text-anchor': 'middle',
-      fill: color,
+      fill: style.pillText,
+      'font-size': 10,
       'font-family': 'var(--font-mono)',
-      'font-size': '10.5',
-      'font-weight': '500',
+      'font-weight': 500,
     });
-    pillLabel.textContent = pillText;
+    pillText.textContent = edge.label;
+    pillGroup.append(pillText);
 
-    eg.append(hitPath, visPath, pillRect, pillLabel);
-    edgesLayer.append(eg);
-    edgeEls.push({ edge, g: eg });
-  });
-  svg.append(edgesLayer);
+    edgesLayer.append(lineGroup);
+    edgePillsLayer.append(pillGroup);
+    edgeBindings.push({ edge, lineGroup, pillGroup });
+  }
 
-  // 3. Nodes layer
-  const nodesLayer = el('g', { class: 'ce-graph-nodes' });
-  const nodeEls = new Map<string, SVGGElement>();
+  // 3. Authentic CodeExplorer 3-shape icon tokens + bottom label pills + rim badges
+  interface NodeBinding {
+    node: CeGraphNode;
+    el: SVGGElement;
+  }
+  const nodeBindings: NodeBinding[] = [];
 
   for (const node of spec.nodes) {
-    const r = nodeRects.get(node.id);
-    if (!r) continue;
-    const color = kindColor(node.kind);
-    const borderStroke =
-      node.tone === 'ok'
-        ? 'var(--ok)'
-        : node.tone === 'bad'
-          ? 'var(--bad)'
-          : node.tone === 'warn'
-            ? 'var(--signal)'
-            : 'var(--line-strong)';
+    const pos = nodePositions.get(node.id);
+    if (!pos) continue;
+    const vis = getEntityVisual(node.kind);
+    const tone = normalizeTone(node.status || node.tone);
+    const halo = TONE_HALO[tone];
 
-    const ng = el('g', { class: 'ce-graph-node', 'data-node-id': node.id });
-    ng.append(
-      el('rect', {
-        x: r.x,
-        y: r.y,
-        width: r.w,
-        height: r.h,
-        rx: 10,
-        fill: 'var(--bg-raise)',
-        stroke: borderStroke,
-        'stroke-width': node.tone && node.tone !== 'default' ? '1.5' : '1',
-      }),
-      el('circle', {
-        cx: r.x + 26,
-        cy: r.y + r.h / 2,
-        r: 15,
-        fill: color,
-        'fill-opacity': '0.16',
-        stroke: color,
-        'stroke-opacity': '0.55',
-        'stroke-width': '1',
-      }),
-    );
-
-    const glyphHost = el('g', { color });
-    appendKindGlyph(glyphHost, node.kind, r.x + 26, r.y + r.h / 2);
-    ng.append(glyphHost);
-
-    const nameText = el('text', {
-      x: r.x + 50,
-      y: r.y + (node.meta ? 28 : 37),
-      fill: 'var(--ink)',
-      'font-family': 'var(--font-sans)',
-      'font-size': '14',
-      'font-weight': '500',
+    const g = el('g', {
+      class: `ce-graph-node ce-graph-node--${tone}`,
+      'data-node': node.id,
+      tabindex: '0',
+      role: 'group',
+      'aria-label': `${node.label} (${node.kind})`,
     });
-    nameText.textContent = node.label;
-    ng.append(nameText);
 
-    if (node.meta) {
-      const metaText = el('text', {
-        x: r.x + 50,
-        y: r.y + 47,
-        fill: 'var(--ink-3)',
-        'font-family': 'var(--font-mono)',
-        'font-size': '11',
-      });
-      metaText.textContent = node.meta;
-      ng.append(metaText);
+    // Subtle colored status halo around non-default nodes (or on hover)
+    if (tone !== 'default') {
+      g.append(
+        buildTokenShapeElement(vis.shape, pos.cx, pos.cy, pos.r + 7, {
+          fill: halo.fill,
+        }),
+      );
+      g.append(
+        buildTokenShapeElement(vis.shape, pos.cx, pos.cy, pos.r + 4.5, {
+          fill: 'none',
+          stroke: halo.ring,
+          'stroke-width': 1.25,
+          'stroke-dasharray': tone === 'tolerated' ? '4 3' : undefined,
+          opacity: 0.85,
+        }),
+      );
     }
 
-    const kindBadgeText = node.badge || node.kind;
-    const kbW = Math.max(46, kindBadgeText.length * 6.8 + 14);
-    ng.append(
-      el('rect', {
-        x: r.x + r.w - kbW - 10,
-        y: r.y + 10,
-        width: kbW,
-        height: 19,
-        rx: 6,
-        fill: 'var(--bg-sunk)',
-        stroke: 'var(--line)',
-        'stroke-width': '1',
+    // Solid colored CodeExplorer icon token + crisp white outer rim
+    g.append(
+      buildTokenShapeElement(vis.shape, pos.cx, pos.cy, pos.r, {
+        fill: vis.bgColor,
+        stroke: 'rgba(226, 232, 240, 0.88)',
+        'stroke-width': 1.8,
       }),
     );
-    const kbLabel = el('text', {
-      x: r.x + r.w - kbW / 2 - 10,
-      y: r.y + 23,
-      'text-anchor': 'middle',
-      fill: color,
-      'font-family': 'var(--font-mono)',
-      'font-size': '10',
-    });
-    kbLabel.textContent = kindBadgeText;
-    ng.append(kbLabel);
 
-    nodesLayer.append(ng);
-    nodeEls.set(node.id, ng);
+    // Exact 64x64 normalized white vector glyph from iconRegistry.ts
+    const glyphSize = pos.r * 1.24;
+    const iconSvg = el('svg', {
+      x: pos.cx - glyphSize / 2,
+      y: pos.cy - glyphSize / 2,
+      width: glyphSize,
+      height: glyphSize,
+      viewBox: '14 6.5 36 36',
+    });
+    const iconGroup = el('g', {
+      stroke: '#f8fafc',
+      'stroke-width': 2.4,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      fill: 'none',
+      opacity: 0.97,
+    });
+    iconGroup.innerHTML = vis.rawIconSvg;
+    iconSvg.append(iconGroup);
+    g.append(iconSvg);
+
+    // Top-right rim badge pill (exact ontologyCanvasRenderer -42 deg placement)
+    const rimBadge = node.badge || vis.code;
+    const badgeW = Math.max(24, Math.round(rimBadge.length * 6.2 + 11));
+    const badgeH = 17;
+    const bx = pos.cx + pos.r * 0.72 - badgeW / 2 + 6;
+    const by = pos.cy - pos.r * 0.76 - badgeH / 2;
+    g.append(
+      el('rect', {
+        x: bx,
+        y: by,
+        width: badgeW,
+        height: badgeH,
+        rx: 8.5,
+        fill: '#0f172a',
+        stroke: halo.badgeBorder,
+        'stroke-width': 1.1,
+      }),
+    );
+    const bTxt = el('text', {
+      x: bx + badgeW / 2,
+      y: by + badgeH / 2 + 3.2,
+      'text-anchor': 'middle',
+      fill: halo.badgeText,
+      'font-size': 9.5,
+      'font-family': 'var(--font-mono)',
+      'font-weight': 500,
+    });
+    bTxt.textContent = rimBadge;
+    g.append(bTxt);
+
+    // Centered dark slate label pill below the token (exact all_services.png / selected_services.png look)
+    const namePillW = Math.min(274, Math.max(96, Math.round(node.label.length * 7.6 + 18)));
+    const namePillH = 22;
+    const nameY = pos.cy + pos.r + 10;
+    g.append(
+      el('rect', {
+        x: pos.cx - namePillW / 2,
+        y: nameY,
+        width: namePillW,
+        height: namePillH,
+        rx: 5,
+        fill: 'rgba(15, 23, 42, 0.92)',
+        stroke:
+          tone === 'default'
+            ? 'rgba(148, 163, 184, 0.24)'
+            : halo.badgeBorder,
+        'stroke-width': 1,
+      }),
+    );
+    const nameTxt = el('text', {
+      x: pos.cx,
+      y: nameY + 14.5,
+      'text-anchor': 'middle',
+      fill: '#f1f5f9',
+      'font-size': 12.2,
+      'font-weight': 500,
+      'font-family': 'var(--font-sans)',
+    });
+    nameTxt.textContent = node.label;
+    g.append(nameTxt);
+
+    const subtitleText = node.subtitle || node.meta;
+    if (subtitleText) {
+      const subTxt = el('text', {
+        x: pos.cx,
+        y: nameY + namePillH + 14,
+        'text-anchor': 'middle',
+        fill: '#94a3b8',
+        'font-size': 10.5,
+        'font-family': 'var(--font-mono)',
+      });
+      subTxt.textContent = subtitleText;
+      g.append(subTxt);
+    }
+
+    nodesLayer.append(g);
+    nodeBindings.push({ node, el: g });
   }
-  svg.append(nodesLayer);
+
   stage.append(svg);
   figure.append(stage);
 
-  // Footer legend + live hover inspector status
+  // Footer with compact legend + interactive provenance status
   const foot = document.createElement('div');
   foot.className = 'ce-graph-foot';
 
   const legend = document.createElement('div');
   legend.className = 'ce-graph-legend';
-  legend.innerHTML = [
-    '<span class="ce-graph-key ce-graph-key--ok">Owning path</span>',
-    '<span class="ce-graph-key ce-graph-key--bad">[NEW] Blocked</span>',
-    '<span class="ce-graph-key ce-graph-key--warn">[TOL] Baseline</span>',
-  ].join('');
+  legend.innerHTML =
+    '<span class="ce-graph-key ce-graph-key--ok">Owning path</span>' +
+    '<span class="ce-graph-key ce-graph-key--bad">[NEW] Blocked</span>' +
+    '<span class="ce-graph-key ce-graph-key--warn">[TOL] Baseline</span>';
 
-  const statusText = document.createElement('span');
-  statusText.className = 'ce-graph-status';
-  const defaultStatus = spec.subtitle || 'Hover any node or edge to inspect architectural provenance';
-  statusText.textContent = defaultStatus;
+  const status = document.createElement('div');
+  status.className = 'ce-graph-status';
+  const defaultStatus =
+    views.find((v) => v.id === activeView)?.hint ||
+    spec.subtitle ||
+    'Hover any node or edge to inspect rule status.';
+  status.textContent = defaultStatus;
 
-  foot.append(legend, statusText);
+  foot.append(legend, status);
   figure.append(foot);
 
-  // View filtering + hover focus logic
+  // View filtering + ego-hover highlighting
   let hoveredNodeId: string | null = null;
-  let hoveredEdgeIdx: number | null = null;
+  let hoveredEdge: CeGraphEdge | null = null;
 
-  const updateVisualState = () => {
-    const visibleEdgeIndices = new Set<number>();
-    edgeEls.forEach(({ edge }, idx) => {
-      const inView = !edge.views || edge.views.length === 0 || activeView === 'all' || edge.views.includes(activeView);
-      if (inView) visibleEdgeIndices.add(idx);
-    });
+  const isEdgeInView = (edge: CeGraphEdge): boolean =>
+    !edge.views || edge.views.length === 0 || edge.views.includes(activeView);
 
-    edgeEls.forEach(({ edge, g }, idx) => {
-      const inView = visibleEdgeIndices.has(idx);
-      if (!inView) {
-        g.style.opacity = '0.09';
-        return;
-      }
-      if (hoveredEdgeIdx !== null) {
-        g.style.opacity = hoveredEdgeIdx === idx ? '1' : '0.2';
-      } else if (hoveredNodeId !== null) {
-        const connected = edge.from === hoveredNodeId || edge.to === hoveredNodeId;
-        g.style.opacity = connected ? '1' : '0.18';
-      } else {
-        g.style.opacity = '1';
-      }
-    });
+  const applyState = (): void => {
+    const activeNodes = new Set<string>();
+    for (const { edge, lineGroup, pillGroup } of edgeBindings) {
+      const inView = isEdgeInView(edge);
+      lineGroup.style.display = inView ? '' : 'none';
+      pillGroup.style.display = inView ? '' : 'none';
+      if (!inView) continue;
 
-    nodeEls.forEach((ng, nid) => {
-      if (hoveredEdgeIdx !== null) {
-        const e = edgeEls[hoveredEdgeIdx]?.edge;
-        ng.style.opacity = e && (e.from === nid || e.to === nid) ? '1' : '0.35';
-      } else if (hoveredNodeId !== null) {
-        const linked =
-          nid === hoveredNodeId ||
-          edgeEls.some(
-            ({ edge }, idx) =>
-              visibleEdgeIndices.has(idx) &&
-              ((edge.from === hoveredNodeId && edge.to === nid) ||
-                (edge.to === hoveredNodeId && edge.from === nid)),
-          );
-        ng.style.opacity = linked ? '1' : '0.32';
-      } else {
-        ng.style.opacity = '1';
+      let opacity = '1';
+      if (hoveredEdge) {
+        opacity = hoveredEdge === edge ? '1' : '0.18';
+      } else if (hoveredNodeId) {
+        const incident = edge.from === hoveredNodeId || edge.to === hoveredNodeId;
+        opacity = incident ? '1' : '0.16';
+        if (incident) {
+          activeNodes.add(edge.from);
+          activeNodes.add(edge.to);
+        }
       }
-    });
+      lineGroup.style.opacity = opacity;
+      pillGroup.style.opacity = opacity;
+    }
+
+    if (hoveredEdge) {
+      activeNodes.add(hoveredEdge.from);
+      activeNodes.add(hoveredEdge.to);
+    }
+    if (hoveredNodeId) {
+      activeNodes.add(hoveredNodeId);
+    }
+
+    for (const { node, el: nodeEl } of nodeBindings) {
+      const dim = (hoveredNodeId || hoveredEdge) && !activeNodes.has(node.id);
+      nodeEl.style.opacity = dim ? '0.28' : '1';
+    }
+
+    if (hoveredEdge) {
+      status.textContent =
+        hoveredEdge.note ||
+        hoveredEdge.detail ||
+        `${hoveredEdge.from} -[${hoveredEdge.label}]-> ${hoveredEdge.to}`;
+    } else if (hoveredNodeId) {
+      const n = nodeMap.get(hoveredNodeId);
+      const sub = n?.note || n?.detail || n?.subtitle || n?.meta;
+      status.textContent = sub ? `${n?.label} (${n?.kind}): ${sub}` : `${n?.label} (${n?.kind})`;
+    } else {
+      status.textContent =
+        views.find((v) => v.id === activeView)?.hint ||
+        spec.subtitle ||
+        'Hover any node or edge to inspect rule status.';
+    }
   };
 
-  edgeEls.forEach(({ edge, g }, idx) => {
-    g.addEventListener('mouseenter', () => {
-      hoveredEdgeIdx = idx;
+  for (const btn of pills) {
+    btn.addEventListener('click', () => {
+      activeView = btn.dataset.view || 'all';
+      for (const b of pills) {
+        b.setAttribute('aria-selected', b.dataset.view === activeView ? 'true' : 'false');
+      }
       hoveredNodeId = null;
-      statusText.textContent = edge.note
-        ? `${edge.from} -[${edge.label}]-> ${edge.to}: ${edge.note}`
-        : `${edge.from} -[${edge.label}]-> ${edge.to}`;
-      updateVisualState();
+      hoveredEdge = null;
+      applyState();
     });
-    g.addEventListener('mouseleave', () => {
-      hoveredEdgeIdx = null;
-      statusText.textContent = defaultStatus;
-      updateVisualState();
-    });
-  });
+  }
 
-  for (const node of spec.nodes) {
-    const ng = nodeEls.get(node.id);
-    if (!ng) continue;
-    ng.addEventListener('mouseenter', () => {
+  for (const { node, el: nodeEl } of nodeBindings) {
+    const enter = () => {
       hoveredNodeId = node.id;
-      hoveredEdgeIdx = null;
-      statusText.textContent = node.meta
-        ? `${node.kind} ${node.label} (${node.meta})`
-        : `${node.kind} ${node.label}`;
-      updateVisualState();
-    });
-    ng.addEventListener('mouseleave', () => {
+      hoveredEdge = null;
+      applyState();
+    };
+    const leave = () => {
       hoveredNodeId = null;
-      statusText.textContent = defaultStatus;
-      updateVisualState();
-    });
+      applyState();
+    };
+    nodeEl.addEventListener('mouseenter', enter);
+    nodeEl.addEventListener('mouseleave', leave);
+    nodeEl.addEventListener('focus', enter);
+    nodeEl.addEventListener('blur', leave);
   }
 
-  for (const pill of pills) {
-    pill.addEventListener('click', () => {
-      activeView = pill.dataset.viewId || 'all';
-      pills.forEach((p) => p.setAttribute('aria-selected', String(p === pill)));
-      hoveredEdgeIdx = null;
+  for (const { edge, lineGroup, pillGroup } of edgeBindings) {
+    const enter = () => {
+      hoveredEdge = edge;
       hoveredNodeId = null;
-      statusText.textContent = defaultStatus;
-      updateVisualState();
-    });
+      applyState();
+    };
+    const leave = () => {
+      hoveredEdge = null;
+      applyState();
+    };
+    lineGroup.addEventListener('mouseenter', enter);
+    lineGroup.addEventListener('mouseleave', leave);
+    pillGroup.addEventListener('mouseenter', enter);
+    pillGroup.addEventListener('mouseleave', leave);
   }
 
-  updateVisualState();
+  applyState();
 }
 
-export function renderBlogCeGraphs(container: HTMLElement): void {
-  const figures = Array.from(
-    container.querySelectorAll<HTMLElement>('figure.blog-ce-graph[data-ce-graph]'),
-  );
+export function renderBlogCeGraphs(root: HTMLElement | null): void {
+  if (!root || typeof window === 'undefined') return;
+  const figures = Array.from(root.querySelectorAll<HTMLElement>('figure.blog-ce-graph[data-ce-graph]'));
   for (const fig of figures) {
+    if (fig.dataset.ceRendered === 'true') continue;
     const raw = fig.getAttribute('data-ce-graph');
     if (!raw) continue;
     try {
       const spec = JSON.parse(raw) as CeGraphSpec;
+      if (!Array.isArray(spec.groups) || !Array.isArray(spec.nodes) || !Array.isArray(spec.edges)) {
+        continue;
+      }
       mountCeGraph(fig, spec);
-      fig.classList.add('is-rendered');
+      fig.dataset.ceRendered = 'true';
     } catch {
-      // Leave fallback JSON preview if spec is malformed
+      // Leave JSON fallback code block visible
     }
   }
 }
