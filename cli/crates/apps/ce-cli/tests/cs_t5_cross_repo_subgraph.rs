@@ -282,6 +282,14 @@ public class RealmController {
 from fastapi import FastAPI
 app = FastAPI()
 
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+@app.get("/realms/{realm_id}")
+def get_realm(realm_id: str):
+    return {"realm": realm_id}
+
 @app.post("/api/v1/agents/register")
 def register_agent():
     return {"status": "registered"}

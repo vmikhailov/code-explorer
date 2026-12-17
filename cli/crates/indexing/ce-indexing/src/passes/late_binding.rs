@@ -755,9 +755,10 @@ fn finalize_or_prune_external_service(
             .to_ascii_lowercase();
         if (is_disallowed_loopback_host(&host_key)
             || (!is_rpc
+                && es_protocol != EndpointProtocol::GraphQl
                 && is_loopback_host(&host_key)
                 && !bound_any_ep
-                && target_path.is_none()))
+                && target_path.is_none_or(is_trivial_single_segment_path)))
             && ctx.graph.tombstone_node(ext_idx)
         {
             stats.nodes_pruned += 1;
@@ -1558,6 +1559,11 @@ fn is_disallowed_loopback_host(host: &str) -> bool {
 #[inline]
 fn is_loopback_host(host: &str) -> bool {
     ce_semantics::lexicon::is_loopback_host(host)
+}
+
+#[inline]
+fn is_trivial_single_segment_path(path: &str) -> bool {
+    path.split('/').filter(|s| !s.is_empty()).count() <= 1
 }
 
 fn is_placeholder_service_ext(raw_target: &str, raw_name: &str) -> bool {
