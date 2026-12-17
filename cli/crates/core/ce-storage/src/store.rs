@@ -214,14 +214,47 @@ impl GraphStore {
     }
 
     /// Returns `(total_nodes, total_edges)` counts from `nodes` and `edges`.
+    /// Uses the atomically persisted `taxonomy_v2_json` metadata snapshot in O(1) when present,
+    /// falling back to `COUNT(*)` scans for synthetic/legacy databases.
     pub fn get_graph_counts(&self) -> Result<(u64, u64)> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if let Ok(cached_json) = conn.query_row(
+            "SELECT value FROM metadata WHERE key = ?1 LIMIT 1;",
+            rusqlite::params![META_TAXONOMY_KEY],
+            |r| r.get::<_, String>(0),
+        ) && let Ok(cached) = serde_json::from_str::<Taxonomy>(&cached_json)
+        {
+            return Ok((cached.total_nodes, cached.total_edges));
+        }
         let (nodes, edges): (i64, i64) = conn.query_row(
             "SELECT (SELECT count(*) FROM nodes), (SELECT count(*) FROM edges);",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok((nodes.max(0) as u64, edges.max(0) as u64))
+    }
+
+    /// Returns the precomputed count of nodes with `kind` from `taxonomy_v2_json` in O(1),
+    /// or `None` when the metadata snapshot is absent.
+    pub fn get_cached_kind_count(&self, kind: NodeKind) -> Result<Option<u64>> {
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let Ok(cached_json) = conn.query_row(
+            "SELECT value FROM metadata WHERE key = ?1 LIMIT 1;",
+            rusqlite::params![META_TAXONOMY_KEY],
+            |r| r.get::<_, String>(0),
+        ) else {
+            return Ok(None);
+        };
+        let Ok(cached) = serde_json::from_str::<Taxonomy>(&cached_json) else {
+            return Ok(None);
+        };
+        let kind_id = kind.id();
+        let count = cached
+            .node_kinds
+            .iter()
+            .find(|nk| nk.kind_id == kind_id)
+            .map_or(0, |nk| nk.count);
+        Ok(Some(count))
     }
 
     /// Fast index-only node counts grouped by `NodeKind` (uses covering `idx_nodes_kind`).

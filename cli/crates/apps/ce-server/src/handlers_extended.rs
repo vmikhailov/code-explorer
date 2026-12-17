@@ -120,73 +120,9 @@ pub fn get_file_outline(
     raw_path: &str,
 ) -> CallToolResult {
     let norm = normalize_rel_path(&paths.root, raw_path);
-    let empty_params = BTreeMap::new();
-    let has_files = store
-        .query_node_count_by_kind(ce_ontology::NodeKind::File)
-        .unwrap_or(0)
-        > 0;
-    let res = if has_files && !norm.is_empty() && norm != "." {
-        let escaped = norm.replace('\'', "''");
-        let exact_cypher = format!(
-            "MATCH (f:File)<-[:DECLARED_IN]-(n) \
-             WHERE f.path = '{escaped}' \
-               AND (n:Type OR n:Function OR n:Member OR n:Endpoint) \
-             RETURN n.name AS name, labels(n) AS type, \
-                    coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
-                    n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
-             ORDER BY startLine LIMIT 500"
-        );
-        match store.execute_cypher(&exact_cypher, &empty_params) {
-            Ok(r) if !r.rows.is_empty() => r,
-            Ok(_) => {
-                let dir_cypher = format!(
-                    "MATCH (f:File)<-[:DECLARED_IN]-(n) \
-                     WHERE f.path STARTS WITH '{escaped}/' \
-                       AND (n:Type OR n:Function OR n:Member OR n:Endpoint) \
-                     RETURN n.name AS name, labels(n) AS type, \
-                            coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
-                            n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
-                     ORDER BY f.path, startLine LIMIT 500"
-                );
-                match store.execute_cypher(&dir_cypher, &empty_params) {
-                    Ok(r) => r,
-                    Err(e) => return CallToolResult::error(format!("Failed to query outline: {e}")),
-                }
-            }
-            Err(e) => return CallToolResult::error(format!("Failed to query outline: {e}")),
-        }
-    } else {
-        let cypher = if has_files {
-            "MATCH (f:File)<-[:DECLARED_IN]-(n) \
-             WHERE n:Type OR n:Function OR n:Member OR n:Endpoint \
-             RETURN n.name AS name, labels(n) AS type, \
-                    coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
-                    n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
-             ORDER BY f.path, startLine LIMIT 500"
-                .to_owned()
-        } else if norm.is_empty() || norm == "." {
-            "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
-             AND n.file_path IS NOT NULL \
-             RETURN n.name AS name, labels(n) AS type, \
-                    coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
-                    n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
-             ORDER BY n.file_path, startLine LIMIT 500"
-                .to_owned()
-        } else {
-            let escaped = norm.replace('\'', "''");
-            format!(
-                "MATCH (n) WHERE (n:Type OR n:Function OR n:Member OR n:Endpoint) \
-                 AND (n.file_path = '{escaped}' OR n.file_path STARTS WITH '{escaped}/') \
-                 RETURN n.name AS name, labels(n) AS type, \
-                        coalesce(n.start_line, n.line, 0) AS startLine, coalesce(n.end_line, n.line, 0) AS endLine, \
-                        n.id AS symbol, coalesce(n.sub_kind, n.kind, '') AS subKind \
-                 ORDER BY n.file_path, startLine LIMIT 500"
-            )
-        };
-        match store.execute_cypher(&cypher, &empty_params) {
-            Ok(r) => r,
-            Err(e) => return CallToolResult::error(format!("Failed to query outline: {e}")),
-        }
+    let res = match store.query_file_outline(&norm, 500) {
+        Ok(r) => r,
+        Err(e) => return CallToolResult::error(format!("Failed to query outline: {e}")),
     };
 
     let rows: Vec<Vec<Value>> = res

@@ -45,6 +45,9 @@ impl GraphStore {
 
     /// Returns total count of nodes matching `kind`.
     pub fn query_node_count_by_kind(&self, kind: NodeKind) -> Result<u64> {
+        if let Some(count) = self.get_cached_kind_count(kind)? {
+            return Ok(count);
+        }
         let sql = format!("SELECT COUNT(*) FROM nodes WHERE kind = {}", kind.id());
         let res = self.execute_sql(&sql, &BTreeMap::new())?;
         Ok(res
@@ -93,6 +96,8 @@ impl GraphStore {
     }
 
     /// Loads `(from_id, to_id)` edges of `rel_kind` between nodes of `project_kinds`.
+    /// Drives from the small `project_kinds` set (`CROSS JOIN`) so SQLite never scans
+    /// all edges of `rel_kind` (e.g. hundreds of thousands of file-level `DEPENDS_ON` edges).
     pub fn query_edges_between_kinds(
         &self,
         rel_kind: RelationshipKind,
@@ -103,10 +108,11 @@ impl GraphStore {
         }
         let kinds_sql = join_i32_csv(project_kinds.iter().map(|k| k.id()));
         let sql = format!(
-            "SELECT e.from_id, e.to_id FROM edges e \
-             JOIN nodes p1 ON e.from_id = p1.nid \
+            "SELECT e.from_id, e.to_id \
+             FROM nodes p1 \
+             CROSS JOIN edges e ON e.from_id = p1.nid \
              JOIN nodes p2 ON e.to_id = p2.nid \
-             WHERE e.kind = {} AND p1.kind IN ({kinds_sql}) AND p2.kind IN ({kinds_sql})",
+             WHERE p1.kind IN ({kinds_sql}) AND e.kind = {} AND p2.kind IN ({kinds_sql})",
             rel_kind.id()
         );
         self.execute_sql(&sql, &BTreeMap::new())
@@ -128,6 +134,9 @@ impl GraphStore {
     }
 
     /// Loads `(from_id, target_name)` for edges of `rel_kinds` from `source_kinds` to `target_kinds`.
+    /// Drives from the small `target_kinds` set (`Endpoint`/`ExternalService`/`Database`) via
+    /// `idx_nodes_kind_name` + `idx_edges_to_kind_from` (`CROSS JOIN`) so SQLite never scans
+    /// hundreds of thousands of `CONTAINS` edges across files and folders.
     pub fn query_project_edge_targets(
         &self,
         rel_kinds: &[RelationshipKind],
@@ -146,16 +155,19 @@ impl GraphStore {
             ""
         };
         let sql = format!(
-            "SELECT e.from_id, COALESCE(t.name, '') FROM edges e \
-             JOIN nodes p ON e.from_id = p.nid \
-             JOIN nodes t ON e.to_id = t.nid \
-             WHERE e.kind IN ({rel_sql}) AND p.kind IN ({src_sql}) AND t.kind IN ({tgt_sql}) \
+            "SELECT e.from_id, COALESCE(t.name, '') \
+             FROM nodes t \
+             CROSS JOIN edges e ON e.to_id = t.nid \
+             CROSS JOIN nodes p ON e.from_id = p.nid \
+             WHERE t.kind IN ({tgt_sql}) AND e.kind IN ({rel_sql}) AND p.kind IN ({src_sql}) \
              AND t.name IS NOT NULL AND t.name != ''{extra}"
         );
         self.execute_sql(&sql, &BTreeMap::new())
     }
 
     /// Loads project dependency rows `(project_name, dep_name, dep_kind, version, dep_type, pkg_name, raw_name)`.
+    /// Drives from `nodes p` (`CROSS JOIN`) so SQLite probes `edges` per project instead of scanning
+    /// all file-level `DEPENDS_ON` edges.
     pub fn query_project_dependencies_by_kinds(&self, kinds: &[NodeKind]) -> Result<QueryResult> {
         if kinds.is_empty() {
             return Ok(QueryResult::default());
@@ -169,14 +181,110 @@ impl GraphStore {
              COALESCE(json_extract(e.properties, '$.dependency_type'), json_extract(e.properties, '$.scope'), ''), \
              COALESCE(json_extract(p.properties, '$.package_name'), ''), \
              COALESCE(json_extract(p.properties, '$.raw_name'), '') \
-             FROM edges e \
-             JOIN nodes p ON e.from_id = p.nid \
+             FROM nodes p \
+             CROSS JOIN edges e ON e.from_id = p.nid \
              JOIN nodes dep ON e.to_id = dep.nid \
-             WHERE e.kind = {} AND p.kind IN ({kinds_sql}) \
+             WHERE p.kind IN ({kinds_sql}) AND e.kind = {} \
              AND p.name IS NOT NULL AND dep.name IS NOT NULL",
             RelationshipKind::DependsOn.id()
         );
         self.execute_sql(&sql, &BTreeMap::new())
+    }
+
+    /// Loads structural AST outline rows `(name, node_kind, start_line, end_line, id, sub_kind)`
+    /// for a file path or directory prefix using `idx_nodes_kind_path` + `idx_edges_to_kind_from`.
+    pub fn query_file_outline(&self, norm_path: &str, limit: usize) -> Result<QueryResult> {
+        let file_kind = NodeKind::File.id();
+        let decl_rel = RelationshipKind::DeclaredIn.id();
+        let sym_kinds = join_i32_csv(
+            [
+                NodeKind::Type,
+                NodeKind::Function,
+                NodeKind::Member,
+                NodeKind::Endpoint,
+            ]
+            .into_iter()
+            .map(|k| k.id()),
+        );
+        let has_files = self.query_node_count_by_kind(NodeKind::File)? > 0;
+        let select_cols = "SELECT n.name, ce_node_kind(n.kind), \
+            COALESCE(json_extract(n.properties, '$.start_line'), json_extract(n.properties, '$.line'), 0) AS start_line, \
+            COALESCE(json_extract(n.properties, '$.end_line'), json_extract(n.properties, '$.line'), 0), \
+            n.id, \
+            COALESCE(json_extract(n.properties, '$.sub_kind'), ce_node_prop_decode(n.kind, 'kind', json_extract(n.properties, '$.kind')), '')";
+
+        if has_files && !norm_path.is_empty() && norm_path != "." {
+            // 1. Exact file path lookup via covering `idx_nodes_kind_path (kind, path)`.
+            let exact_sql = format!(
+                "{select_cols} \
+                 FROM nodes f \
+                 CROSS JOIN edges e ON e.to_id = f.nid \
+                 CROSS JOIN nodes n ON e.from_id = n.nid \
+                 WHERE f.kind = {file_kind} AND f.path = @path \
+                   AND e.kind = {decl_rel} AND n.kind IN ({sym_kinds}) \
+                 ORDER BY start_line LIMIT {limit}"
+            );
+            let mut params = BTreeMap::new();
+            params.insert("path".to_string(), Value::String(norm_path.to_string()));
+            let exact_res = self.execute_sql(&exact_sql, &params)?;
+            if !exact_res.rows.is_empty() {
+                return Ok(exact_res);
+            }
+
+            // 2. Directory prefix range scan via `idx_nodes_kind_path (kind, path >= prefix AND path < prefix_end)`.
+            let prefix = format!("{norm_path}/");
+            let prefix_end = format!("{norm_path}0"); // ASCII '/' (47) + 1 = '0' (48)
+            let dir_sql = format!(
+                "{select_cols} \
+                 FROM nodes f \
+                 CROSS JOIN edges e ON e.to_id = f.nid \
+                 CROSS JOIN nodes n ON e.from_id = n.nid \
+                 WHERE f.kind = {file_kind} AND f.path >= @prefix AND f.path < @prefix_end \
+                   AND e.kind = {decl_rel} AND n.kind IN ({sym_kinds}) \
+                 ORDER BY f.path, start_line LIMIT {limit}"
+            );
+            let mut dir_params = BTreeMap::new();
+            dir_params.insert("prefix".to_string(), Value::String(prefix));
+            dir_params.insert("prefix_end".to_string(), Value::String(prefix_end));
+            return self.execute_sql(&dir_sql, &dir_params);
+        }
+
+        if has_files {
+            let sql = format!(
+                "{select_cols} \
+                 FROM nodes f \
+                 CROSS JOIN edges e ON e.to_id = f.nid \
+                 CROSS JOIN nodes n ON e.from_id = n.nid \
+                 WHERE f.kind = {file_kind} AND e.kind = {decl_rel} AND n.kind IN ({sym_kinds}) \
+                 ORDER BY f.path, start_line LIMIT {limit}"
+            );
+            return self.execute_sql(&sql, &BTreeMap::new());
+        }
+
+        if norm_path.is_empty() || norm_path == "." {
+            let sql = format!(
+                "{select_cols} \
+                 FROM nodes n \
+                 WHERE n.kind IN ({sym_kinds}) AND n.file_path IS NOT NULL \
+                 ORDER BY n.file_path, start_line LIMIT {limit}"
+            );
+            return self.execute_sql(&sql, &BTreeMap::new());
+        }
+
+        let prefix = format!("{norm_path}/");
+        let prefix_end = format!("{norm_path}0");
+        let sql = format!(
+            "{select_cols} \
+             FROM nodes n \
+             WHERE n.kind IN ({sym_kinds}) \
+               AND (n.file_path = @path OR (n.file_path >= @prefix AND n.file_path < @prefix_end)) \
+             ORDER BY n.file_path, start_line LIMIT {limit}"
+        );
+        let mut params = BTreeMap::new();
+        params.insert("path".to_string(), Value::String(norm_path.to_string()));
+        params.insert("prefix".to_string(), Value::String(prefix));
+        params.insert("prefix_end".to_string(), Value::String(prefix_end));
+        self.execute_sql(&sql, &params)
     }
 
     /// Loads candidate changed symbols for `get_affected_tests`.
