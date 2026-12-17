@@ -45,10 +45,10 @@ Error generating stack: `+s.message+`
           <p class="hero-lede">
             CodeExplorer gives you and your coding agent the ability to see your architecture and control it deterministically. Turn any codebase into a live map of how your services, APIs, queues, and data actually connect, completely locally, without your code ever leaving your machine.
           </p>
-          <div class="hero-actions" role="group" aria-label="Install CodeExplorer">
-            <span class="hero-install-label">Install:</span>
-            <a href="#install" class="btn btn--primary" data-install-tab="Homebrew">CLI</a>
-            <a href="#install" class="btn" data-install-tab="VS Code">VS Code</a>
+          <div class="hero-actions" role="group" aria-label="Get started with CodeExplorer">
+            <a href="#install" class="btn btn--primary" data-install-tab="Homebrew">Install CLI</a>
+            <a href="#install" class="btn" data-install-tab="VS Code">VS Code Extension</a>
+            <a href="/benchmarks" class="link-quiet hero-bench-link">Benchmarks</a>
           </div>
           <ul class="hero-facts">
             <li>Open source, MIT</li>
