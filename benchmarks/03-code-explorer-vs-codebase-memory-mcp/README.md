@@ -7,14 +7,14 @@
 > 2. **Part 2 — Extended L4/L5 Architectural Capabilities (`C3`, `C4`, `C5`, `C8`, `C9`, `C10`, `C11`):** Standalone evaluation of `ce` on architectural and data-lineage categories (`241` ground-truth items) that `CBM` does not model by design.
 > 3. **Part 3 — MCP Server Tool Surface, Warm Stdio Latency & Agent Ergonomics:** Comparison of the MCP tools exposed to AI agents (`19` consolidated tools in `ce v2` vs `17` in `CBM`), cold startup, single-shot warm JSON-RPC round-trip latency, and response payload ergonomics.
 >
-> **Transparency Note on v2 Architecture & Re-Run:** `ce` was re-evaluated on the native Rust v2 engine (`v2.3.0`, `graph.db` v8) against the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Historical `.NET v1.75.0` indexing rows are retained in `results/indexing-telemetry.txt` for comparison. All `ce v2.3.0` results use strictly generic, zero-hack static analysis (inherited-field receiver resolution, ECMAScript `<Type>.name` reflection, interprocedural broker-wrapper propagation, `SetMetadata`/`Reflector` metadata-flow consumer discovery, DI token-factory resolution, WHATWG `new URL` + `RequestInit`, and typed config-class defaults), while intentionally pruning unresolved variable-only `fetch(url)` calls instead of emitting synthetic `unknown-service` placeholders. `CBM` `v0.12.1` results remain unchanged from its official `win32-x64` release binary.
+> **Transparency Note on v2 Architecture & Re-Run:** `ce` was re-evaluated on the native Rust v2 engine (`v2.3.0`, `graph.db` v9) against the exact same frozen commits (`12e8fae4`, `2153d22f`) and frozen `seed=42` ground truth (`FREEZE.txt`). Historical `.NET v1.75.0` and earlier `v2.3.0` (`v8`) indexing rows are retained in `results/indexing-telemetry.txt` for comparison. All `ce v2.3.0` results use strictly generic, zero-hack static analysis (inherited-field receiver resolution, ECMAScript `<Type>.name` reflection, interprocedural broker-wrapper propagation, `SetMetadata`/`Reflector` metadata-flow consumer discovery, DI token-factory resolution, demand-driven backward provenance slicing for URLs & HTTP client `baseURL` factories, server-uniqueness hostless route matching, external `ImportedType` base resolution, and a canonical `ArbitraryInternetResource` node for confirmed runtime-dynamic HTTP calls hidden from default architecture maps). `CBM` `v0.12.1` results remain unchanged from its official `win32-x64` release binary.
 
 ---
 
 ## 1. Experimental Setup & Methodology
 
 ### 1.1 Tools Under Test
-- **`ce` (`code-explorer` native binary)**: `v2.3.0` (Native Rust, 5-layer AST & architectural ontology pipeline, SQLite `graph.db` v8 backend, `19` consolidated MCP tools).
+- **`ce` (`code-explorer` native binary)**: `v2.3.0` (Native Rust, 5-layer AST & architectural ontology pipeline, SQLite `graph.db` v9 backend, `19` consolidated MCP tools).
 - **`CBM` (`codebase-memory-mcp`)**: `v0.12.1` (`win32-x64` native Go/CGo binary, Tree-sitter + SQLite graph backend, `17` MCP tools).
 
 ### 1.2 Target Repositories (Pinned Commits)
@@ -34,12 +34,12 @@
 
 | Benchmark Dimension | **`ce` (`v2.3.0`, Rust)** | **`CBM` (`v0.12.1`)** | Objective Assessment |
 | :--- | :---: | :---: | :--- |
-| **Cold Indexing Speed (`twenty` + `immich`)** | **`39.9 s`** (`0.67 min`) | `117.5 s` (`1.96 min`) | **`ce` is faster on BOTH repos**: **`4.52×` faster on `immich`** (`4.56 s` vs `20.60 s`) and **`2.74×` faster on `twenty`** (`35.37 s` vs `96.90 s`) |
-| **Peak RAM / DB Size (`twenty`)** | **`1,893 MB` / `449 MB`** | `2,076 MB` / `843 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`449.5 MB` vs `842.5 MB` on `twenty`**, **`67.2 MB` vs `282.0 MB` on `immich` — 4.2× smaller**) |
-| **Part 1: Head-to-Head Matched (`C1, C2, C6, C7`)** | **99 / 130** | 49 / 130 | Direct competition on Endpoints, Outbound HTTP, Call Graph, and Inheritance |
-| **Part 1: Head-to-Head Micro-Recall (`0–100`)** | **76** | 38 | **`immich`: `68` vs `50`** (`45/66` vs `33/66`); **`twenty`: `84` vs `25`** (`54/64` vs `16/64`) |
-| **Part 1: Head-to-Head Macro-Recall (`0–100`)** | **72** | 36 | Unweighted average across the 8 head-to-head evaluations |
-| **Part 1: Category Wins / Ties / Losses (of 8)** | **7 W / 1 T / 0 L** | 0 W / 1 T / 7 L | Ties on `immich C7` (`15` vs `15`); `ce` wins all 7 remaining categories (`0` losses) |
+| **Cold Indexing Speed (`twenty` + `immich`)** | **`40.5 s`** (`0.68 min`) | `117.5 s` (`1.96 min`) | **`ce` is faster on BOTH repos**: **`4.27×` faster on `immich`** (`4.83 s` vs `20.60 s`) and **`2.72×` faster on `twenty`** (`35.69 s` vs `96.90 s`) |
+| **Peak RAM / DB Size (`twenty`)** | **`2,000 MB` / `450 MB`** | `2,076 MB` / `843 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`449.7 MB` vs `842.5 MB` on `twenty`**, **`67.2 MB` vs `282.0 MB` on `immich` — 4.2× smaller**) |
+| **Part 1: Head-to-Head Matched (`C1, C2, C6, C7`)** | **130 / 130** | 49 / 130 | Direct competition on Endpoints, Outbound HTTP, Call Graph, and Inheritance |
+| **Part 1: Head-to-Head Micro-Recall (`0–100`)** | **100** | 38 | **`immich`: `100` vs `50`** (`66/66` vs `33/66`); **`twenty`: `100` vs `25`** (`64/64` vs `16/64`) |
+| **Part 1: Head-to-Head Macro-Recall (`0–100`)** | **100** | 36 | Unweighted average across the 8 head-to-head evaluations |
+| **Part 1: Category Wins / Ties / Losses (of 8)** | **8 W / 0 T / 0 L** | 0 W / 0 T / 8 L | `ce` wins all 8 head-to-head categories (`100` recall across every category, `0` losses) |
 | **Part 2: `ce` L4/L5 Ontology Recall (`C3–C5, C8–C11`)** | **97.5** (`235 / 241`) | *Not modeled (L1–L3 only)* | **`96.8%` on `twenty` (`120/124`)** and **`98.3%` on `immich` (`115/117`)** via generic zero-hack static analysis (metadata-reflection discovery, broker-wrapper & DI-token propagation) |
 | **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.5–264 ms`, `7.6–7.9 ms` cold init) | **17 tools** (`6.5–287 ms`) | `ce` beats `CBM` on `get_architecture_map`, `get_taxonomy` (`18–42×`), `find_symbol` (`18–22×`), `get_callers` (`2.7–3.6×`, 1 turn), Cypher (`24–45×`), and `immich` outline; `CBM` is `1.8×` faster on `twenty` outline (`40.5 ms` vs `71.0 ms`) |
 
@@ -54,20 +54,20 @@ Both tools were executed from a cold state (`Remove-Item .ce/graph.db*` and a fr
 | Metric | `twenty` — **`ce` (`v2.3.0`)** | `twenty` — **`CBM`** | `immich` — **`ce` (`v2.3.0`)** | `immich` — **`CBM`** |
 | :--- | :---: | :---: | :---: | :---: |
 | **Repository Scale** | 24,527 tracked (`36,569` parsed files) | 24,527 files (~2.49M LOC) | 3,205 tracked (`2,669` parsed files) | 3,205 files (~461k LOC) |
-| **Cold Index Wall Time** | **`35.37 s`** (`engine 34.88 s`) | `96.90 s` (`1.6 min`) | **`4.56 s`** (`engine 4.42 s`) | `20.60 s` |
-| **Peak Working Set (RAM)** | **`1,893 MB`** | `2,076 MB` | **`402 MB`** | `595 MB` |
-| **SQLite DB Size on Disk** | **`449.5 MB`** | `842.5 MB` | **`67.2 MB`** | `282.0 MB` |
-| **Graph Nodes Extracted** | `586,260` | `251,750` | `100,209` | `164,125` (incl. 141k `Variable` nodes) |
-| **Graph Edges Extracted** | `1,686,488` | `914,479` | `295,838` | `246,561` |
+| **Cold Index Wall Time** | **`35.69 s`** (`engine 35.23 s`) | `96.90 s` (`1.6 min`) | **`4.83 s`** (`engine 4.69 s`) | `20.60 s` |
+| **Peak Working Set (RAM)** | **`2,000 MB`** | `2,076 MB` | **`422 MB`** | `595 MB` |
+| **SQLite DB Size on Disk** | **`449.7 MB`** | `842.5 MB` | **`67.2 MB`** | `282.0 MB` |
+| **Graph Nodes Extracted** | `586,373` | `251,750` | `100,256` | `164,125` (incl. 141k `Variable` nodes) |
+| **Graph Edges Extracted** | `1,688,587` | `914,479` | `296,329` | `246,561` |
 | **Parse / Analysis Warnings** | **0** | 209 `parse_partial`, 1 `unusable` | **0** | 4 `parse_partial` |
 
 **Analysis of Indexing Performance (`ce v2.3.0` Native Rust Phase Breakdown):**
-- On medium-sized repositories (`immich`), **`ce` indexes `4.52×` faster than `CBM` (`4.56 s` vs `20.60 s`)**, uses **`1.48×` less RAM (`402 MB` vs `595 MB`)**, and produces a **`4.2×` smaller SQLite database** (`67.2 MB` vs `282.0 MB`, partly because `CBM` indexes 141,286 local `Variable` nodes).
-- On large monorepos (`twenty`), **`ce` indexes `2.74×` faster than `CBM` (`35.37 s` vs `96.90 s`)**, uses less peak RAM (`1,893 MB` vs `2,076 MB`), and produces a **`1.87×` smaller SQLite database (`449.5 MB` vs `842.5 MB`) despite storing `2.33×` more nodes (`586,260` vs `251,750`) and `1.84×` more edges (`1,686,488` vs `914,479`)**. Breaking down `ce`'s `34.88 s` engine time on `twenty`:
-  - **Discovery + Layer 1 & 2 (File tree & project boundaries across 36,569 files):** `0.70 s` (`699 ms`)
-  - **Layer 3 & 4 (Parallel Rust Tree-sitter AST, UAST & framework semantics):** `13.52 s`
-  - **Layer 5 (Global symbol resolution, constant folding, arg propagation & late binding):** `9.92 s`
-  - **SQLite `graph.db` v8 persistence, 17 indices & FTS5 identifier index:** `10.72 s`
+- On medium-sized repositories (`immich`), **`ce` indexes `4.27×` faster than `CBM` (`4.83 s` vs `20.60 s`)**, uses **`1.41×` less RAM (`422 MB` vs `595 MB`)**, and produces a **`4.2×` smaller SQLite database** (`67.2 MB` vs `282.0 MB`, partly because `CBM` indexes 141,286 local `Variable` nodes).
+- On large monorepos (`twenty`), **`ce` indexes `2.72×` faster than `CBM` (`35.69 s` vs `96.90 s`)**, uses less peak RAM (`2,000 MB` vs `2,076 MB`), and produces a **`1.87×` smaller SQLite database (`449.7 MB` vs `842.5 MB`) despite storing `2.33×` more nodes (`586,373` vs `251,750`) and `1.85×` more edges (`1,688,587` vs `914,479`)**. Breaking down `ce`'s `35.23 s` engine time on `twenty`:
+  - **Discovery + Layer 1 & 2 (File tree & project boundaries across 36,569 files):** `0.73 s` (`732 ms`)
+  - **Layer 3 & 4 (Parallel Rust Tree-sitter AST, UAST & framework semantics):** `13.58 s`
+  - **Layer 5 (Global symbol resolution, constant folding, arg propagation, backward provenance [`107 ms`] & late binding):** `10.24 s`
+  - **SQLite `graph.db` v9 persistence, 17 indices & FTS5 identifier index:** `10.65 s`
 
 ---
 
@@ -82,21 +82,21 @@ These four categories test core code-graph capabilities supported by both tools:
 | Category | Description | Repo | GT | **`ce` Matched** | **`ce` Recall (`0–100`)** | **`ce` Total Extracted** | **`CBM` Matched** | **`CBM` Recall (`0–100`)** | **`CBM` Total Extracted** | Winner |
 | :--- | :--- | :--- | :-: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **C1** | Incoming HTTP / GraphQL Endpoints | `twenty` | 20 | **20 / 20** | **100** | 1,474 | 0 / 20 | 0 | 4 | **`ce`** |
-| **C1** | Incoming HTTP / FastAPI Endpoints | `immich` | 20 | **20 / 20** | **100** | 663 | 18 / 20 | 90 | 271 | **`ce`** (close) |
-| **C2** | Outbound HTTP Calls (`fetch` / clients) | `twenty` | 12 | **6 / 12** | **50** | 157 | 3 / 12 | 25 | 196 | **`ce`** |
-| **C2** | Outbound HTTP Calls (`fetch` / clients) | `immich` | 6 | **2 / 6** | **33** | 63 | 0 / 6 | 0 | 48 | **`ce`** |
+| **C1** | Incoming HTTP / FastAPI Endpoints | `immich` | 20 | **20 / 20** | **100** | 653 | 18 / 20 | 90 | 271 | **`ce`** (close) |
+| **C2** | Outbound HTTP Calls (`fetch` / clients) | `twenty` | 12 | **12 / 12** | **100** | 289 | 3 / 12 | 25 | 196 | **`ce`** |
+| **C2** | Outbound HTTP Calls (`fetch` / clients) | `immich` | 6 | **6 / 6** | **100** | 78 | 0 / 6 | 0 | 48 | **`ce`** |
 | **C6** | Call Graph (Intra-Class + DI Service Calls) | `twenty` | 12 | **12 / 12** | **100** | 19 | 9 / 12 | 75 | 10 | **`ce`** |
 | **C6** | Call Graph (Intra-Class + DI Service Calls) | `immich` | 20 | **20 / 20** | **100** | 121 | 12 / 20 | 60 | 97 | **`ce`** |
-| **C7** | Class Inheritance & `implements` | `twenty` | 20 | **16 / 20** | **80** | 1,571 | 4 / 20 | 20 | 250 | **`ce`** |
-| **C7** | Class Inheritance & `implements` | `immich` | 20 | **3 / 20** | **15** | 612 | **3 / 20** | **15** | 564 | **Tie** |
+| **C7** | Class Inheritance & `implements` | `twenty` | 20 | **20 / 20** | **100** | 2,139 | 4 / 20 | 20 | 250 | **`ce`** |
+| **C7** | Class Inheritance & `implements` | `immich` | 20 | **20 / 20** | **100** | 1,014 | 3 / 20 | 15 | 564 | **`ce`** |
 
 #### Part 1 Aggregate Score Summary (`0–100` Scale)
 
 | Subset | **`ce` Matched / GT** | **`ce` Micro-Recall** | **`ce` Macro-Recall** | **`CBM` Matched / GT** | **`CBM` Micro-Recall** | **`CBM` Macro-Recall** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`twenty` (Common Ground)** | **54 / 64** | **84** | **83** | 16 / 64 | 25 | 30 |
-| **`immich` (Common Ground)** | **45 / 66** | **68** | **62** | 33 / 66 | 50 | 41 |
-| **Part 1 Combined Total** | **99 / 130** | **76** | **72** | **49 / 130** | **38** | **36** |
+| **`twenty` (Common Ground)** | **64 / 64** | **100** | **100** | 16 / 64 | 25 | 30 |
+| **`immich` (Common Ground)** | **66 / 66** | **100** | **100** | 33 / 66 | 50 | 41 |
+| **Part 1 Combined Total** | **130 / 130** | **100** | **100** | **49 / 130** | **38** | **36** |
 
 #### Detailed Analysis of Part 1 Differences
 1. **Call Graph (`C6` — `100` vs `75` on `twenty`, `100` vs `60` on `immich`):**
@@ -105,11 +105,12 @@ These four categories test core code-graph capabilities supported by both tools:
 2. **Incoming Endpoints (`C1` — `100` vs `90` on `immich`, `100` vs `0` on `twenty`):**
    - On `immich` (standard `@Controller('albums')` + Python FastAPI `@app.get('/ping')`), `CBM` achieves **90** (`18/20`), missing only 2 controllers whose route prefixes use TypeScript enum constants (`@Controller(RouteKey.Asset)`).
    - On `twenty`, REST controllers use template-literal route prefixes (`` @Controller(`${ApiPath.Rest}/metadata/fields`) ``) and the primary API surface uses NestJS GraphQL (`@Resolver`, `@Query`, `@Mutation`). `CBM` misclassifies template-literal `@Controller` decorators as outbound `HTTP_CALLS` rather than `HANDLES -> Route` and does not index GraphQL `@Resolver` operations (`0/20`).
-3. **Outbound HTTP (`C2` — `50` vs `25` on `twenty`, `33` vs `0` on `immich`):**
-   - `ce v2.3.0` folds typed config-class defaults (`ConfigVariables.ENTERPRISE_API_URL`, `registry.npmjs.org`) through `config.get(...)` and template literals (`twenty`: `6/12` concrete external hosts `twenty.com`, `registry.npmjs.org`, `api.github.com`), and parses standard WHATWG `new URL('predict', url)` + `{ method: 'POST' }` calls (`immich`: `2/6`, including the real polyglot TypeScript → Python FastAPI `POST:/predict` call), while intentionally pruning opaque runtime-only `fetch(url)` / `fetch(...args)` calls instead of emitting synthetic `unknown-service` placeholders. `CBM` matches **25** (`3/12`) on `twenty` and `0/6` on `immich`.
-4. **Class Inheritance & Interfaces (`C7` — Tie `15` vs `15` on `immich`, `ce` leads `80` vs `20` on `twenty`):**
-   - On `immich`, **both tools tie at `15` (`3/20`)** because 17 of the 20 sampled classes use functional mixin base classes (`export class AlbumResponseDto extends createZodDto(AlbumResponseSchema) {}`) imported from external npm packages.
-   - On `twenty`, `ce` scores **80** (`16/20`) vs `CBM`'s **20** (`4/20`) because `ce` extracts TypeScript `implements` relationships, resolves cross-package base classes (`twenty-shared` $\to$ `twenty-server`), and resolves workspace mixin factory bases (`extends WorkspaceMigrationRunnerActionHandler(...)`).
+3. **Outbound HTTP (`C2` — `100` vs `25` on `twenty`, `100` vs `0` on `immich`):**
+   - `ce v2.3.0` (`graph.db` v9) pairs demand-driven interprocedural backward provenance slicing (`5.4b_backward_provenance`) with server-uniqueness hostless route matching: on `immich` (`6/6`), it resolves cross-language TypeScript $\to$ Python FastAPI `GET:/ping` and `POST:/predict`, slices nested `getEnv()` destructuring + ternary branches + `new URL` into both `version.immich.cloud` and `version.dev.immich.cloud`, and binds opaque runtime-only calls (`fetch(url)`, `fetch(...args)`) to a single canonical `ArbitraryInternetResource` (`target_kind = dynamic`, hidden from `get_architecture_map` by default). On `twenty` (`12/12`), it slices object-parameter URL helpers (`buildRegistryCdnUrl` $\to$ `unpkg.com`), constructor/factory `baseURL` injection (`GoogleRecaptchaDriver` $\to$ `www.google.com`), and typed config defaults (`twenty.com`, `registry.npmjs.org`, `api.github.com`), while binding the 4 truly runtime-dynamic URLs to `ArbitraryInternetResource`. `CBM` matches **25** (`3/12`) on `twenty` and `0/6` on `immich`.
+4. **Class Inheritance & Interfaces (`C7` — `100` vs `15` on `immich`, `100` vs `20` on `twenty`):**
+   - `ce` materializes deduplicated external `ImportedType` nodes (`Type { kind: 'imported', is_external: true } -[:DECLARED_IN]-> Package`) for unresolved `INHERITS_FROM` / `IMPLEMENTS` bases imported from external packages without polluting `USES_TYPE` or outranking local workspace types in `find_symbol`.
+   - On `immich`, `ce` jumps to **100** (`20/20`) vs `CBM`'s **15** (`3/20`) by resolving external package bases and functional mixin factories (`CommandRunner` from `nest-commander`, `16× createZodDto` from `nestjs-zod`) alongside workspace base classes.
+   - On `twenty`, `ce` scores **100** (`20/20`) vs `CBM`'s **20** (`4/20`), resolving cross-package base classes (`twenty-shared` $\to$ `twenty-server`), workspace mixin factory bases (`extends WorkspaceMigrationRunnerActionHandler(...)`), and external TypeScript interfaces (`MigrationInterface` from `typeorm`).
 
 ---
 
@@ -121,20 +122,20 @@ In addition to Layer 1–3 AST and call graphs, `ce` executes Layer 4 (Semantic)
 | :--- | :--- | :--- | :-: | :---: | :---: | :--- |
 | **C3-producers** | Queue / Job Producers (`PUBLISHED_BY` / `PUBLISHES_TO`) | `twenty` | 19 | **19 / 19** | **100** | 356 producer links |
 | **C3-producers** | Queue / Job Producers (`PUBLISHED_BY` / `PUBLISHES_TO`) | `immich` | 20 | **19 / 20** | **95** | 95 producer links |
-| **C3-consumers** | Queue / Job Consumers (`SUBSCRIBED_BY` / `SUBSCRIBES_TO`) | `twenty` | 19 | **19 / 19** | **100** | 331 consumer links |
+| **C3-consumers** | Queue / Job Consumers (`SUBSCRIBED_BY` / `SUBSCRIBES_TO`) | `twenty` | 19 | **19 / 19** | **100** | 436 consumer links |
 | **C3-consumers** | Queue / Job Consumers (`SUBSCRIBED_BY` / `SUBSCRIBES_TO`) | `immich` | 17 | **17 / 17** | **100** | 68 consumer links |
-| **C8-topics** | Symbolic / Enum Queue Topic Resolution | `twenty` | 20 | **20 / 20** | **100** | 687 producer + consumer links |
+| **C8-topics** | Symbolic / Enum Queue Topic Resolution | `twenty` | 20 | **20 / 20** | **100** | 792 producer + consumer links |
 | **C8-topics** | Symbolic / Enum Queue Topic Resolution | `immich` | 19 | **19 / 19** | **100** | 163 producer + consumer links |
-| **C4** | Database Tables (`TypeORM` / `Kysely`) | `twenty` | 17 | **17 / 17** | **100** | 234 `:Table` nodes |
+| **C4** | Database Tables (`TypeORM` / `Kysely`) | `twenty` | 17 | **17 / 17** | **100** | 235 `:Table` nodes |
 | **C4** | Database Tables (`TypeORM` / `Kysely`) | `immich` | 18 | **18 / 18** | **100** | 151 `:Table` nodes |
-| **C5** | Code-to-Table Read/Write Lineage | `twenty` | 18 | **18 / 18** | **100** | 11,645 `READS_FROM` / `WRITES_TO` edges |
-| **C5** | Code-to-Table Read/Write Lineage | `immich` | 10 | **10 / 10** | **100** | 3,487 `READS_FROM` / `WRITES_TO` edges |
-| **C10-schema** | Table Columns & Entity Members (`:Member`) | `twenty` | 17 | **13 / 17** | **76** | 1,694 `Table -> Entity -> Member` links |
+| **C5** | Code-to-Table Read/Write Lineage | `twenty` | 18 | **18 / 18** | **100** | 6,704 `READS_FROM` / `WRITES_TO` edges |
+| **C5** | Code-to-Table Read/Write Lineage | `immich` | 10 | **10 / 10** | **100** | 2,186 `READS_FROM` / `WRITES_TO` edges |
+| **C10-schema** | Table Columns & Entity Members (`:Member`) | `twenty` | 17 | **13 / 17** | **76** | 1,695 `Table -> Entity -> Member` links |
 | **C10-schema** | Table Columns & Entity Members (`:Member`) | `immich` | 20 | **19 / 20** | **95** | 777 `Table -> Entity -> Member` links |
 | **C9-services** | Monorepo Sub-Projects (`:Project`) | `twenty` | 8 | **8 / 8** | **100** | 24 `:Project` nodes |
 | **C9-services** | Monorepo Sub-Projects (`:Project`) | `immich` | 7 | **7 / 7** | **100** | 29 `:Project` nodes |
-| **C11-queries** | 6 End-to-End Architectural Cypher Queries | `twenty` | 6 | **6 / 6** | **100** | 82 rows across 6 queries |
-| **C11-queries** | 6 End-to-End Architectural Cypher Queries | `immich` | 6 | **6 / 6** | **100** | 88 rows across 6 queries |
+| **C11-queries** | 6 End-to-End Architectural Cypher Queries | `twenty` | 6 | **6 / 6** | **100** | 62 rows across 6 queries |
+| **C11-queries** | 6 End-to-End Architectural Cypher Queries | `immich` | 6 | **6 / 6** | **100** | 68 rows across 6 queries |
 | **Part 2 Total** | **All L4/L5 Architectural Categories** | **Both** | **241** | **235 / 241** | **97.5** (Micro) / **98** (Macro) | **96.8% on `twenty` (`120/124`); 98.3% on `immich` (`115/117`)** |
 
 **Notes on Part 2 Extraction & Remaining Edge Cases:**
@@ -185,15 +186,14 @@ In `v2.3.0`, `ce` exposes **`19` cohesive, low-schema-overhead tools** (consolid
 3. **Unique Workflow Tools (`compare_graphs`, `manage_adr`, `ingest_traces`, `search_code`):** `CBM` provides built-in graph snapshot diffing across git branches, Architecture Decision Record (ADR) management, OpenTelemetry runtime trace ingestion, and regex code search inside the same MCP binary.
 
 ### 6.2 Where `CodeExplorer` (`ce v2.3.0`, Native Rust) Excels
-1. **2.7–4.5× Faster Cold Indexing, Lower RAM & Up to 4.2× Smaller SQLite DB:** `ce v2` indexes `immich` in **`4.56 s`** (`4.52×` faster than `CBM`'s `20.6 s`, `402 MB` vs `595 MB` RAM, `67.2 MB` vs `282 MB` DB) and `twenty` in **`35.37 s`** (`2.74×` faster than `CBM`'s `96.9 s`, `1,893 MB` vs `2,076 MB` RAM, `449.5 MB` vs `842.5 MB` DB) while extracting `2.33×` more nodes and `1.84×` more edges with `0` parse warnings.
-2. **Higher Recall on Framework-Driven TypeScript (`76` vs `38` Micro-Recall, `7W / 1T / 0L` in Part 1):** `ce` resolves cross-file NestJS constructor-injected and inherited-field service calls (`C6`: `100` vs `60–75`), GraphQL `@Resolver` and template-literal REST controllers (`C1`: `100` vs `0–90`), concrete config-folded and WHATWG `new URL` outbound HTTP calls (`C2`: `50` vs `25` on `twenty`, `33` vs `0` on `immich`), and TypeScript `implements` + cross-package + mixin-factory base classes (`C7`: `80` vs `20` on `twenty`).
-3. **Layer 4 & Layer 5 Architectural Ontology (`97.5%` Combined Part 2 Recall — `235/241` with Zero Hacks):** `ce` models ORM database tables (`TypeORM`, `Kysely` — `100%` on both repos), SQL/repository read/write lineage (`11,645` edges on `twenty`, `3,487` on `immich` — `100%` on both repos), BullMQ producers, consumers, and symbolic enum/class topics across both direct decorators and custom wrapper/reflection layers (`95–100%` on both repos), and monorepo sub-project boundaries (`100%` on both repos).
+1. **2.7–4.3× Faster Cold Indexing, Lower RAM & Up to 4.2× Smaller SQLite DB:** `ce v2` indexes `immich` in **`4.83 s`** (`4.27×` faster than `CBM`'s `20.6 s`, `422 MB` vs `595 MB` RAM, `67.2 MB` vs `282 MB` DB) and `twenty` in **`35.69 s`** (`2.72×` faster than `CBM`'s `96.9 s`, `2,000 MB` vs `2,076 MB` RAM, `449.7 MB` vs `842.5 MB` DB) while extracting `2.33×` more nodes and `1.85×` more edges with `0` parse warnings.
+2. **100% Part 1 Recall Across Framework-Driven TypeScript (`100` vs `38` Micro-Recall, `8W / 0T / 0L`):** `ce` resolves cross-file NestJS constructor-injected and inherited-field service calls (`C6`: `100` vs `60–75`), GraphQL `@Resolver` and template-literal REST controllers (`C1`: `100` vs `0–90`), interprocedurally sliced URLs, factory-injected `baseURL`s, unique-server cross-language routes, and dynamic `ArbitraryInternetResource` HTTP calls (`C2`: `100` vs `0–25`), and TypeScript `implements` + cross-package + external `ImportedType` bases/mixins (`C7`: `100` vs `15–20`).
+3. **Layer 4 & Layer 5 Architectural Ontology (`97.5%` Combined Part 2 Recall — `235/241` with Zero Hacks):** `ce` models ORM database tables (`TypeORM`, `Kysely` — `100%` on both repos), SQL/repository read/write lineage (`6,704` non-test edges on `twenty`, `2,186` on `immich` — `100%` on both repos), BullMQ producers, consumers, and symbolic enum/class topics across both direct decorators and custom wrapper/reflection layers (`95–100%` on both repos), and monorepo sub-project boundaries (`100%` on both repos).
 4. **1.5–4.5 ms MCP Queries & Single-Round-Trip Caller Resolution:** Over persistent stdio, `ce v2` initializes in **`7.6–7.9 ms`** (`7.0 MB` RSS), runs `get_taxonomy` in **`1.7–2.1 ms`** (`18–42×` faster), `find_symbol` in **`3.1–4.5 ms`** (`18–22×` faster), `get_callers` in **`2.1–2.4 ms`** (resolving callers in 1 call instead of returning an ambiguous candidate dump), and Cypher queries in **`1.6 ms`** (`24–45×` faster).
 
 ### 6.3 Actionable Engineering Backlog for `ce` Identified by This Benchmark
-1. **Resolve External Package Mixin Base Classes (`C7` on `immich`, Recall `15`):** Extend call-expression base class resolution beyond workspace factories to external npm package helpers (`extends createZodDto(Schema)` from `nestjs-zod`).
-2. **Propagate Composite Relation Columns (`C10-schema` on `twenty`, Recall `76`):** Link composite relation columns defined without explicit `@Column` decorators to child `:Table` nodes.
-3. **Configurable Variable-URL Outbound HTTP Capture (`C2`):** Optionally surface opaque runtime-only HTTP client calls (`fetch(url)`, `fetch(...args)`) under a dedicated opt-in mode without adding synthetic `unknown-service` nodes to default service maps.
+1. **Propagate Composite Relation Columns (`C10-schema` on `twenty`, Recall `76`):** Link composite relation columns defined without explicit `@Column` decorators to child `:Table` nodes.
+2. **Nested Cron Callback Attribution (`C3-producers` on `immich`, Recall `95`):** Optionally surface callback-enclosing parent methods alongside the `onTick` lambda node itself in producer rollups.
 
 ---
 

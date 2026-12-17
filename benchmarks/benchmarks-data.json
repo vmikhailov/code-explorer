@@ -273,31 +273,31 @@
     },
     "indexing": {
       "immich": {
-        "ce_s": 4.56,
+        "ce_s": 4.83,
         "cbm_s": 20.6,
-        "ce_db_mb": 67.19,
+        "ce_db_mb": 67.24,
         "cbm_db_mb": 282,
-        "ce_ram_mb": 402.3,
+        "ce_ram_mb": 421.9,
         "cbm_ram_mb": 595
       },
       "twenty": {
-        "ce_s": 35.37,
+        "ce_s": 35.69,
         "cbm_s": 96.9,
-        "ce_db_mb": 449.47,
+        "ce_db_mb": 449.74,
         "cbm_db_mb": 842.5,
-        "ce_ram_mb": 1892.8,
+        "ce_ram_mb": 2000.1,
         "cbm_ram_mb": 2076
       }
     },
     "recall": {
       "group_a_gt": 130,
-      "group_a_ce_matched": 99,
+      "group_a_ce_matched": 130,
       "group_a_cbm_matched": 49,
-      "group_a_wins": 7,
-      "group_a_ties": 1,
+      "group_a_wins": 8,
+      "group_a_ties": 0,
       "group_a_losses": 0,
       "immich_gt": 66,
-      "immich_ce_matched": 45,
+      "immich_ce_matched": 66,
       "immich_cbm_matched": 33,
       "group_b_gt": 241,
       "group_b_ce_matched": 235
@@ -329,31 +329,31 @@
     },
     "indexing": {
       "immich": {
-        "ce_s": 4.56,
+        "ce_s": 4.83,
         "graphify_s": 107.6,
-        "ce_db_mb": 67.19,
+        "ce_db_mb": 67.24,
         "graphify_json_mb": 32,
         "graphify_dir_mb": 52.3,
-        "ce_ram_mb": 402.3,
+        "ce_ram_mb": 421.9,
         "graphify_ram_mb": 956.9
       },
       "twenty": {
-        "ce_s": 35.37,
+        "ce_s": 35.69,
         "graphify_timeout_s": 2740,
-        "ce_db_mb": 449.47,
-        "ce_ram_mb": 1892.8,
+        "ce_db_mb": 449.74,
+        "ce_ram_mb": 2000.1,
         "graphify_stalled_ram_mb": 2140
       }
     },
     "recall": {
       "group_a_gt": 130,
-      "group_a_ce_matched": 99,
+      "group_a_ce_matched": 130,
       "group_a_graphify_matched": 23,
-      "group_a_wins": 6,
-      "group_a_ties": 2,
+      "group_a_wins": 7,
+      "group_a_ties": 1,
       "group_a_losses": 0,
       "immich_gt": 66,
-      "immich_ce_matched": 45,
+      "immich_ce_matched": 66,
       "immich_graphify_matched": 23,
       "group_b_gt": 241,
       "group_b_ce_matched": 235
