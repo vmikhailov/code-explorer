@@ -185,13 +185,6 @@ jobs:
         if: startsWith(matrix.rid, 'linux-')
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lld
 
-      - name: Cache Cargo Dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "cli -> target"
-          key: ${{ matrix.rid }}
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
       - name: Build Native Release Binary (${{ matrix.rust_target }})
         shell: bash
         run: |
