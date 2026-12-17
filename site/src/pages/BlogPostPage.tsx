@@ -45,6 +45,8 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
               <nav className="blog-crumb" aria-label="Breadcrumb">
                 <a href="/blog">Blog</a>
                 <span aria-hidden="true">/</span>
+                <a href={`/blog?section=${post.section}`}>{post.sectionLabel}</a>
+                <span aria-hidden="true">/</span>
                 <time dateTime={post.date}>{post.dateDisplay}</time>
               </nav>
 
@@ -55,6 +57,11 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                   <span>{post.author}</span>
                   <time dateTime={post.date}>{post.dateDisplay}</time>
                   <span>{post.readingMinutes} min read</span>
+                  {post.repo && post.repoUrl && (
+                    <a href={post.repoUrl} target="_blank" rel="noopener">
+                      {post.repo}
+                    </a>
+                  )}
                 </div>
                 {post.tags.length > 0 && (
                   <div className="blog-tags blog-tags--header" aria-label="Article tags">
@@ -86,9 +93,15 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                   >
                     GitHub repository
                   </a>
-                  <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty" className="link-quiet">
-                    Case Study 08
-                  </a>
+                  {post.repo && post.repoUrl ? (
+                    <a href={post.repoUrl} target="_blank" rel="noopener" className="link-quiet">
+                      Target repo ({post.repo})
+                    </a>
+                  ) : (
+                    <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty" className="link-quiet">
+                      Case Study 08
+                    </a>
+                  )}
                   <a href="/rss.xml" className="link-quiet">
                     RSS
                   </a>
@@ -107,9 +120,15 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                   ))}
                 </ol>
                 <div className="blog-toc-links">
-                  <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty">
-                    Benchmark data (Case 08)
-                  </a>
+                  {post.repo && post.repoUrl ? (
+                    <a href={post.repoUrl} target="_blank" rel="noopener">
+                      Target repo ({post.repo})
+                    </a>
+                  ) : (
+                    <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty">
+                      Benchmark data (Case 08)
+                    </a>
+                  )}
                   <a
                     href="https://github.com/vmikhailov/code-explorer"
                     target="_blank"
