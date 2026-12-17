@@ -389,14 +389,14 @@ p code, th code {
 .nav-actions {
   display: flex;
   align-items: center;
-  gap: var(--s-3);
+  gap: var(--s-5);
   flex-shrink: 0;
 }
 
 .nav-meta {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--s-1);
 }
 
 .nav-icon-link {
@@ -547,6 +547,9 @@ p code, th code {
   }
   .nav-bar {
     grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-3);
+  }
+  .nav-actions {
     gap: var(--s-3);
   }
   .nav-burger {
