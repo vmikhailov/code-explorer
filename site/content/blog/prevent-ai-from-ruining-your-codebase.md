@@ -73,30 +73,94 @@ Four pieces make this practical on a real brownfield repo.
 
 You need a local, queryable graph of the codebase that connects code symbols to architectural boundaries: HTTP and GraphQL endpoints, services, queues, and which functions read or write which database tables.
 
-```mermaid
-flowchart TD
-  subgraph admin["core-modules/admin-panel"]
-    APB["AdminPanelBillingService"]
-  end
-  subgraph workspace["core-modules/workspace"]
-    WS["WorkspaceService (legacy)"]
-  end
-  subgraph email["core-modules/emailing-domain"]
-    EDS["EmailingDomainService"]
-    TBL[("Table: emailingDomain")]
-  end
-
-  APB == "CALLS (refactored)" ==> EDS
-  EDS == "WRITES_TO (owner)" ==> TBL
-  APB -- "WRITES_TO (NEW, Exit 1)" --> TBL
-  WS -. "WRITES_TO (TOL baseline)" .-> TBL
-
-  style TBL fill:#1b132b,stroke:#b67cff,color:#eaeef6
-  style EDS fill:#0d211b,stroke:#46d68f,color:#eaeef6
-  linkStyle 0 stroke:#46d68f,stroke-width:2.5px
-  linkStyle 1 stroke:#46d68f,stroke-width:2px
-  linkStyle 2 stroke:#ff6b6b,stroke-width:2.5px
-  linkStyle 3 stroke:#ffb224,stroke-width:1.5px,stroke-dasharray:5 5
+```ce-graph
+{
+  "title": "SIG-TWENTY-003: Cross-Module Table Encapsulation (twentyhq/twenty)",
+  "subtitle": "Hover any node or edge to inspect rule status, or toggle Before / After gate",
+  "views": [
+    { "id": "all", "label": "All paths" },
+    { "id": "before", "label": "Before gate (Fail)" },
+    { "id": "after", "label": "After gate (Pass)" }
+  ],
+  "groups": [
+    { "id": "admin", "label": "core-modules/admin-panel", "col": 0, "row": 0 },
+    { "id": "workspace", "label": "core-modules/workspace", "col": 0, "row": 1 },
+    { "id": "email", "label": "core-modules/emailing-domain", "col": 1, "row": 0, "rowSpan": 2 }
+  ],
+  "nodes": [
+    {
+      "id": "apb",
+      "label": "AdminPanelBillingService",
+      "kind": "Service",
+      "group": "admin",
+      "meta": "suspendWorkspace()"
+    },
+    {
+      "id": "ws",
+      "label": "WorkspaceService",
+      "kind": "Service",
+      "group": "workspace",
+      "badge": "legacy",
+      "tone": "warn",
+      "meta": "deleteWorkspace()"
+    },
+    {
+      "id": "eds",
+      "label": "EmailingDomainService",
+      "kind": "Service",
+      "group": "email",
+      "badge": "owner",
+      "tone": "ok",
+      "meta": "suspendEmailingDomainsByWorkspaceId()",
+      "order": 0
+    },
+    {
+      "id": "tbl",
+      "label": "emailingDomain",
+      "kind": "Table",
+      "group": "email",
+      "meta": "TypeORM entity table",
+      "order": 1
+    }
+  ],
+  "edges": [
+    {
+      "from": "apb",
+      "to": "eds",
+      "label": "CALLS",
+      "status": "ok",
+      "views": ["all", "after"],
+      "curve": -16,
+      "note": "Refactored delegation to owning domain service"
+    },
+    {
+      "from": "eds",
+      "to": "tbl",
+      "label": "WRITES_TO",
+      "status": "ok",
+      "views": ["all", "after"],
+      "note": "Canonical table owner mutation"
+    },
+    {
+      "from": "apb",
+      "to": "tbl",
+      "label": "WRITES_TO [NEW]",
+      "status": "violation",
+      "views": ["all", "before"],
+      "curve": 18,
+      "note": "Blocked by SIG-TWENTY-003 (Exit 1) before merge"
+    },
+    {
+      "from": "ws",
+      "to": "tbl",
+      "label": "WRITES_TO [TOL]",
+      "status": "tolerated",
+      "views": ["all", "before", "after"],
+      "curve": 10,
+      "note": "Pre-existing legacy shortcut frozen in ratchet baseline"
+    }
+  ]
+}
 ```
 
 ### 2. Express invariants as zero-match queries

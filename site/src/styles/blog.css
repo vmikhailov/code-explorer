@@ -439,6 +439,131 @@
   gap: var(--s-5);
 }
 
+/* Native CodeExplorer JSON Architecture Graph (ce-graph) */
+.page-blog .blog-ce-graph {
+  margin: var(--s-6) 0;
+  background: var(--bg-sunk);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.page-blog .ce-graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 12px 16px;
+  background: var(--bg-raise);
+  border-bottom: 1px solid var(--line);
+}
+
+.page-blog .ce-graph-title {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.page-blog .ce-graph-views {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.page-blog .ce-graph-pill {
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  background: var(--bg-sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--s-2);
+  padding: 4px 12px;
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.page-blog .ce-graph-pill:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.page-blog .ce-graph-pill[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--bg-raise-2);
+  border-color: var(--signal);
+}
+
+.page-blog .ce-graph-stage {
+  overflow-x: auto;
+  background: var(--ont-canvas-bg);
+}
+
+.page-blog .ce-graph-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.page-blog .ce-graph-edge,
+.page-blog .ce-graph-node {
+  transition: opacity 160ms var(--ease);
+  cursor: pointer;
+}
+
+.page-blog .ce-graph-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 12px 16px;
+  background: var(--bg-raise);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+
+.page-blog .ce-graph-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-4);
+  color: var(--ink-3);
+}
+
+.page-blog .ce-graph-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-blog .ce-graph-key::before {
+  content: "";
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ink-3);
+}
+
+.page-blog .ce-graph-key--ok::before { background: var(--ok); }
+.page-blog .ce-graph-key--bad::before { background: var(--bad); }
+.page-blog .ce-graph-key--warn::before { background: var(--signal); }
+
+.page-blog .ce-graph-status {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.page-blog .ce-graph-fallback {
+  margin: 0;
+  padding: 16px 20px;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--ink-3);
+  overflow-x: auto;
+}
+
 /* Crisp vector Mermaid architecture diagrams & lightbox */
 .page-blog .blog-mermaid {
   margin: var(--s-6) 0;

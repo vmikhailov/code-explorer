@@ -185,6 +185,24 @@ function createMarkdownRenderer() {
       },
       code({ text, lang }) {
         const cleanLang = (lang || '').trim().split(/\s+/)[0].toLowerCase();
+        if (cleanLang === 'ce-graph') {
+          let parsed;
+          try {
+            parsed = JSON.parse(text);
+          } catch (err) {
+            throw new Error(`Invalid ce-graph JSON block: ${err.message}`);
+          }
+          const compactJson = JSON.stringify(parsed);
+          const title = escapeHtml(parsed.title || 'Architecture graph');
+          return [
+            `<figure class="blog-ce-graph" data-ce-graph="${escapeAttr(compactJson)}">`,
+            `  <div class="ce-graph-head"><span class="ce-graph-title">${title}</span></div>`,
+            '  <div class="ce-graph-stage"><pre class="ce-graph-fallback"><code>' +
+              escapeHtml(text) +
+              '</code></pre></div>',
+            '</figure>\n',
+          ].join('\n');
+        }
         if (cleanLang === 'mermaid') {
           return [
             '<figure class="blog-mermaid" data-mermaid="true">',
@@ -322,6 +340,7 @@ function loadPosts() {
 
     const bodyHtml = String(markdownEngine.parse(body)).trim();
     const hasMermaid = bodyHtml.includes('data-mermaid="true"');
+    const hasCeGraph = bodyHtml.includes('data-ce-graph=');
     const toc = extractToc(body);
 
     posts.push({
@@ -336,6 +355,7 @@ function loadPosts() {
       ogImage,
       readingMinutes,
       hasMermaid,
+      hasCeGraph,
       toc,
       bodyHtml,
     });
@@ -404,6 +424,7 @@ export interface BlogPost {
   ogImage: string;
   readingMinutes: number;
   hasMermaid: boolean;
+  hasCeGraph: boolean;
   toc: BlogTocItem[];
   bodyHtml: string;
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { BLOG_POSTS_BY_ROUTE } from '../generated/blogData';
 import { renderBlogMermaidBlocks } from '../utils/mermaidRenderer';
+import { renderBlogCeGraphs } from '../utils/ceGraphRenderer';
 
 export interface BlogPostPageProps {
   routePath: string;
@@ -11,10 +12,15 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
   const proseRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!post?.hasMermaid || !proseRef.current) return;
-    renderBlogMermaidBlocks(proseRef.current).catch(() => {
-      // Fall back silently to readable Mermaid source block
-    });
+    if (!post || !proseRef.current) return;
+    if (post.hasCeGraph) {
+      renderBlogCeGraphs(proseRef.current);
+    }
+    if (post.hasMermaid) {
+      renderBlogMermaidBlocks(proseRef.current).catch(() => {
+        // Fall back silently to readable Mermaid source block
+      });
+    }
   }, [post]);
 
   if (!post) {
