@@ -4226,19 +4226,17 @@ pub fn format_domain_display_name(canonical: &str) -> String {
 }
 
 fn is_aspire_orchestrator(node: &TopoNode) -> bool {
-    matches!(
-        node.props
-            .get("framework")
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref(),
-        Some("aspire")
-    ) || matches!(
-        node.props
+    node.props
+        .get("framework")
+        .is_some_and(|s| s.eq_ignore_ascii_case("aspire"))
+        || node
+            .props
+            .get("project_type")
+            .is_some_and(|s| s.eq_ignore_ascii_case("aspire"))
+        || node
+            .props
             .get("role")
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref(),
-        Some("buildorchestrator")
-    )
+            .is_some_and(|s| s.eq_ignore_ascii_case("buildorchestrator"))
 }
 
 fn is_test_or_docs_project_or_domain(

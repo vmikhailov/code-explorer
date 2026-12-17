@@ -227,6 +227,7 @@ impl RolledUpEvidenceProps {
         if other.is_empty() {
             return;
         }
+        let base_total = self.evidence_count.max(self.evidence_ids.len() as u32);
         let mut added_unique = 0u32;
         for id in &other.evidence_ids {
             if self.evidence_ids.iter().any(|existing| existing == id) {
@@ -240,7 +241,6 @@ impl RolledUpEvidenceProps {
         let other_beyond_listed = other
             .evidence_count
             .saturating_sub(other.evidence_ids.len() as u32);
-        let base_total = self.evidence_count.max(self.evidence_ids.len() as u32);
         let new_total = base_total
             .saturating_add(added_unique)
             .saturating_add(other_beyond_listed);

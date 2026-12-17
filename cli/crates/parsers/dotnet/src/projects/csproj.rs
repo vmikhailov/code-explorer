@@ -234,6 +234,8 @@ impl ProjectParser for CsprojParser {
                 "docker-compose"
             } else if is_njsproj {
                 "nodejs"
+            } else if is_aspire_apphost {
+                "aspire"
             } else {
                 match sdk_val {
                     Some(s) if s.contains("Web") => "aspnet",

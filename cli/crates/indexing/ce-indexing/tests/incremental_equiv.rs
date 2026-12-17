@@ -209,7 +209,8 @@ fn full_pipeline_and_incremental_equivalence() {
         assert_eq!(topic_cnt, 1, "L4 re-enrichment should emit Topic once package is added");
     }
 
-    // 4. Modify 1 file, add 1 file, delete 1 file -> incremental scan MUST equal clean `--clear` full scan!
+    // 4a. Modify 1 source file (upgrading `Email` -> `PasswordHash`, keeping cross-file loop caller)
+    //     -> TRUE in-place incremental update (`files_parsed == 1`) MUST equal clean `--clear` full scan!
     ws.write(
         "Core/Order.dcs",
         "ns Demo.Core\n\
@@ -222,6 +223,38 @@ fn full_pipeline_and_incremental_equivalence() {
            end\n\
          end\n",
     );
+
+    let s4a = indexer
+        .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
+        .expect("in-place incremental source edit");
+    assert!(!s4a.was_noop_fast_path);
+    assert!(s4a.was_incremental, "1-file source edit must take in-place incremental path");
+    assert_eq!(
+        s4a.files_parsed, 1,
+        "in-place incremental scan must re-parse only the 1 modified source file"
+    );
+
+    let clean_inc_db = ws.db_path("clean_inc.db");
+    indexer
+        .scan(
+            &IndexOptions::new(&ws.root, &clean_inc_db)
+                .with_clear(true)
+                .with_gitignore(false),
+        )
+        .expect("clean full scan after 4a");
+    let (inc_nodes_a, inc_edges_a) = harness::dump_canonical_graph(&inc_db);
+    let (clean_nodes_a, clean_edges_a) = harness::dump_canonical_graph(&clean_inc_db);
+    assert_eq!(
+        inc_nodes_a, clean_nodes_a,
+        "in-place incremental edit nodes must equal clean full scan"
+    );
+    assert_eq!(
+        inc_edges_a, clean_edges_a,
+        "in-place incremental edit edges must equal clean full scan"
+    );
+
+    // 4b. Add 1 new source file -> TRUE in-place incremental update (`files_parsed == 1`) MUST equal
+    //     clean `--clear` full scan!
     ws.write(
         "Core/Audit.dcs",
         "ns Demo.Core\n\
@@ -230,13 +263,44 @@ fn full_pipeline_and_incremental_equivalence() {
            end\n\
          end\n",
     );
+
+    let s4b_add = indexer
+        .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
+        .expect("in-place incremental source add");
+    assert!(!s4b_add.was_noop_fast_path);
+    assert!(s4b_add.was_incremental, "1-file source add must take in-place incremental path");
+    assert_eq!(
+        s4b_add.files_parsed, 1,
+        "in-place incremental scan must parse only the 1 added source file"
+    );
+
+    let clean_add_db = ws.db_path("clean_add.db");
+    indexer
+        .scan(
+            &IndexOptions::new(&ws.root, &clean_add_db)
+                .with_clear(true)
+                .with_gitignore(false),
+        )
+        .expect("clean full scan after 4b");
+    let (inc_nodes_b, inc_edges_b) = harness::dump_canonical_graph(&inc_db);
+    let (clean_nodes_b, clean_edges_b) = harness::dump_canonical_graph(&clean_add_db);
+    assert_eq!(
+        inc_nodes_b, clean_nodes_b,
+        "in-place incremental add nodes must equal clean full scan"
+    );
+    assert_eq!(
+        inc_edges_b, clean_edges_b,
+        "in-place incremental add edges must equal clean full scan"
+    );
+
+    // 4c. Delete `Api/SyncJob.dcs` (removes `Api`'s only `Job`, crossing the `Worker` secondary
+    //     role boundary) -> graph MUST still equal clean `--clear` full scan!
     ws.remove("Api/SyncJob.dcs");
 
-    let s4 = indexer
+    let s4c = indexer
         .scan(&IndexOptions::new(&ws.root, &inc_db).with_gitignore(false))
-        .expect("source edit rescan");
-    assert!(!s4.was_noop_fast_path);
-    assert!(s4.files_parsed >= 5, "rescan re-parses workspace cleanly");
+        .expect("job deletion rescan");
+    assert!(!s4c.was_noop_fast_path);
 
     let clean_db = ws.db_path("clean.db");
     indexer
@@ -249,8 +313,8 @@ fn full_pipeline_and_incremental_equivalence() {
 
     let (inc_nodes, inc_edges) = harness::dump_canonical_graph(&inc_db);
     let (clean_nodes, clean_edges) = harness::dump_canonical_graph(&clean_db);
-    assert_eq!(inc_nodes, clean_nodes, "incremental nodes must equal clean full scan");
-    assert_eq!(inc_edges, clean_edges, "incremental edges must equal clean full scan");
+    assert_eq!(inc_nodes, clean_nodes, "post-deletion nodes must equal clean full scan");
+    assert_eq!(inc_edges, clean_edges, "post-deletion edges must equal clean full scan");
 
     // Confirm upgraded sensitivity from `Email` (pii) -> `PasswordHash` (secret) propagated accurately.
     let store = GraphStore::open_read_only(&inc_db).expect("open inc db");

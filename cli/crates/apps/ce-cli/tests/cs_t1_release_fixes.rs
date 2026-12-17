@@ -408,6 +408,7 @@ fn configuration_parser_stamps_from_config_and_config_key() {
 
 #[test]
 fn is_aspire_orchestrator_detects_apphost() {
+    // 1. Metadata-based exclusion via framework/project_type/role (zero name-suffix heuristics).
     let ws = TempWorkspace::new("v14614_aspire");
     {
         let store = GraphStore::open(&ws.db).expect("open writable store");
@@ -415,8 +416,8 @@ fn is_aspire_orchestrator_detects_apphost() {
         store
             .seed_test_sql(&format!(
                 "INSERT INTO nodes (nid, id, kind, name, path, file_path, properties) VALUES
-                  (1, 'ws:p:1', {proj_k}, 'FoodDelivery.AppHost', 'src/FoodDelivery.AppHost', 'src/FoodDelivery.AppHost', jsonb('{{\"role\":\"App\",\"is_library\":\"false\"}}')),
-                  (2, 'ws:p:2', {proj_k}, 'AppHost', 'src/AppHost', 'src/AppHost', jsonb('{{\"role\":\"App\",\"is_library\":\"false\"}}')),
+                  (1, 'ws:p:1', {proj_k}, 'FoodDelivery.AppHost', 'src/FoodDelivery.AppHost', 'src/FoodDelivery.AppHost', jsonb('{{\"role\":\"App\",\"project_type\":\"aspire\",\"is_library\":\"false\"}}')),
+                  (2, 'ws:p:2', {proj_k}, 'Orchestrator', 'src/Orchestrator', 'src/Orchestrator', jsonb('{{\"role\":\"BuildOrchestrator\",\"is_library\":\"false\"}}')),
                   (3, 'ws:p:3', {proj_k}, 'CustomerService', 'src/CustomerService', 'src/CustomerService', jsonb('{{\"role\":\"App\",\"is_library\":\"false\"}}'));"
             ))
             .expect("seed apphost");
@@ -426,11 +427,11 @@ fn is_aspire_orchestrator_detects_apphost() {
         .expect("build_domain_architecture");
     assert!(
         !dom.nodes.iter().any(|e| e.name.contains("FoodDelivery.AppHost")),
-        "FoodDelivery.AppHost orchestrator must be excluded from domain architecture nodes"
+        "Aspire project_type orchestrator must be excluded from domain architecture nodes"
     );
     assert!(
-        !dom.nodes.iter().any(|e| e.name == "AppHost"),
-        "AppHost orchestrator must be excluded from domain architecture nodes"
+        !dom.nodes.iter().any(|e| e.name == "Orchestrator"),
+        "BuildOrchestrator role must be excluded from domain architecture nodes"
     );
 
     let customer_svc = dom
@@ -439,6 +440,39 @@ fn is_aspire_orchestrator_detects_apphost() {
         .find(|e| e.name == "CustomerService")
         .expect("CustomerService");
     assert_eq!(customer_svc.zone, "ingress");
+
+    // 2. End-to-end csproj SDK detection: Aspire.AppHost.Sdk stamps project_type = "aspire"
+    //    regardless of project name, excluding it from domain architecture nodes.
+    let ws2 = TempWorkspace::new("v14614_aspire_e2e");
+    ws2.write(
+        "src/LocalDev/LocalDev.csproj",
+        r#"<Project Sdk="Aspire.AppHost.Sdk/9.0.0"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>"#,
+    );
+    ws2.write(
+        "src/LocalDev/Program.cs",
+        "var builder = DistributedApplication.CreateBuilder(args); builder.Build().Run();",
+    );
+    ws2.write(
+        "src/Orders/Orders.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    ws2.write(
+        "src/Orders/Program.cs",
+        "var app = WebApplication.CreateBuilder(args).Build(); app.MapGet(\"/orders\", () => \"ok\"); app.Run();",
+    );
+    let store2 = ws2.scan();
+    let dom2 = build_domain_architecture(&store2, &ws2.root, true)
+        .expect("build_domain_architecture e2e");
+    assert!(
+        !dom2.nodes.iter().any(|e| e.name.contains("LocalDev")),
+        "Aspire.AppHost.Sdk project must be excluded from domain architecture nodes: {:?}",
+        dom2.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+    assert!(
+        dom2.nodes.iter().any(|e| e.name.contains("Orders")),
+        "Web API project must remain in domain architecture nodes: {:?}",
+        dom2.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
 }
 
 // ============================================================================

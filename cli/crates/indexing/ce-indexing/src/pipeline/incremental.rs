@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use ce_ontology::{
-    node_kinds_in_sql, rel_kinds_in_sql, EdgeData, FileProps, FolderProps, GraphNode, NodeData,
-    NodeKind, OntologyLayer, ProjectSyntaxProps, RelationshipKind, PROJECT_ROLE_KINDS,
+    node_kinds_in_sql, rel_kinds_in_sql, DataSensitivity, EdgeData, FileProps, FolderProps,
+    GraphNode, NodeData, NodeKind, OntologyLayer, ProjectSyntaxProps, RelationshipKind,
+    PROJECT_ROLE_KINDS,
 };
 use ce_parser_sdk::{ParserId, ParserRegistry};
 use ce_storage::{
@@ -277,6 +278,11 @@ pub fn try_incremental_update(
     let mut existing_folders = load_existing_folders(&store, &files_to_parse, &mut graph, &mut hydrated_nodes);
     let mut affected_project_ids: FxHashSet<String> = FxHashSet::default();
     let mut dirty_file_indices: FxHashSet<NodeIdx> = FxHashSet::default();
+    let root_norm = options
+        .workspace_root
+        .to_string_lossy()
+        .replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
 
     for df in &files_to_parse {
         let parent_idx = ensure_folder_chain(
@@ -285,15 +291,22 @@ pub fn try_incremental_update(
             &mut existing_folders,
             &mut graph,
         );
+        let full_path = if root_trimmed.is_empty() {
+            df.rel_path.clone()
+        } else {
+            format!("{root_trimmed}/{}", df.rel_path)
+        };
         let file_id = ids::file_id(&df.rel_path);
         let (fidx, _) = graph.add_node_or_get(
             GraphNode::new(
                 file_id,
                 df.file_name.clone(),
                 NodeData::File(FileProps {
+                    full_path,
                     extension: df.extension.clone(),
                     size_bytes: df.size_bytes,
                     artifact_role: df.artifact_role,
+                    is_test: ce_parser_sdk::is_test_file_path(&df.rel_path),
                     ..Default::default()
                 }),
             )
@@ -402,6 +415,7 @@ pub fn try_incremental_update(
 
     // 7. Hydrate ONLY symbol candidates referenced by `scratch.unresolved_refs` and run local L5!
     let l5_t = Instant::now();
+    let mut modified_shared_nodes: FxHashSet<NodeIdx> = FxHashSet::default();
     if options.max_layer >= OntologyLayer::L5 {
         hydrate_referenced_symbol_targets(
             &store,
@@ -410,6 +424,26 @@ pub fn try_incremental_update(
             &mut graph,
             &mut hydrated_nodes,
         );
+
+        let old_table_sens: FxHashMap<NodeIdx, DataSensitivity> = graph
+            .nodes_of_kind(NodeKind::Table)
+            .filter(|n| hydrated_nodes.contains(n))
+            .filter_map(|n| match graph.data(n) {
+                NodeData::Table(tp) => Some((n, tp.sensitivity)),
+                _ => None,
+            })
+            .collect();
+        let sens_reset_tables = hydrate_table_sensitivity_peers(
+            &store,
+            &all_dirty_paths,
+            &mut graph,
+            &mut hydrated_nodes,
+        );
+        for &tbl_idx in &sens_reset_tables {
+            if let NodeData::Table(tp) = graph.data_mut(tbl_idx) {
+                tp.sensitivity = DataSensitivity::Unspecified;
+            }
+        }
 
         let mut pctx = PassContext {
             graph: &mut graph,
@@ -427,7 +461,30 @@ pub fn try_incremental_update(
         let _ = TransactionsPass.run(&mut pctx);
         let _ = CachesPass.run(&mut pctx);
         let _ = JobsPoliciesPass.run(&mut pctx);
+
+        // If dirty files crossed a project `Job` boundary (`0 <-> >0`), `AttributionPass` may add
+        // or remove the `Worker` primary/secondary role -> fall back to a full scan.
+        let new_dirty_jobs: FxHashSet<String> = pctx
+            .graph
+            .nodes_of_kind(NodeKind::Job)
+            .filter(|n| !hydrated_nodes.contains(n))
+            .map(|n| pctx.graph.node(n).id.clone())
+            .collect();
+        let job_boundary_crossed = (!old_dirty_endpoints.job_ids.is_empty()
+            && new_dirty_jobs.is_empty())
+            || (old_dirty_endpoints.job_ids.is_empty() && !new_dirty_jobs.is_empty());
+        if job_boundary_crossed {
+            return Ok(IncrementalOutcome::FallbackFullScan);
+        }
+
         let _ = OrmSensitivityPass.run(&mut pctx);
+        for (tbl_idx, old_sens) in old_table_sens {
+            if let NodeData::Table(tp) = graph.data(tbl_idx)
+                && tp.sensitivity != old_sens
+            {
+                modified_shared_nodes.insert(tbl_idx);
+            }
+        }
 
         // Attach newly discovered Tables to owning Project's existing Database / DbSchema.
         link_new_tables_to_existing_databases(
@@ -450,6 +507,7 @@ pub fn try_incremental_update(
         options,
         &graph,
         &hydrated_nodes,
+        &modified_shared_nodes,
         &all_dirty_paths,
         &dirty_deleted,
         updated_registry_entries,
@@ -542,6 +600,7 @@ fn hydrate_workspace_skeleton(
         NodeKind::Table,
         NodeKind::Database,
         NodeKind::DbSchema,
+        NodeKind::DataSet,
         NodeKind::Topic,
         NodeKind::ExternalService,
         NodeKind::Cache,
@@ -797,18 +856,21 @@ fn ensure_folder_chain(
 
 struct OldEndpointsSnapshot {
     endpoint_ids: FxHashSet<String>,
+    job_ids: FxHashSet<String>,
     had_external_callers: bool,
 }
 
 fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEndpointsSnapshot {
     let mut out = OldEndpointsSnapshot {
         endpoint_ids: FxHashSet::default(),
+        job_ids: FxHashSet::default(),
         had_external_callers: false,
     };
     if dirty_paths.is_empty() {
         return out;
     }
     let n_fp = ce_ontology::node_file_path_sql("n");
+    let fn_fp = ce_ontology::node_file_path_sql("fn");
     for chunk in dirty_paths.chunks(150) {
         let mut params = BTreeMap::new();
         let mut ph = Vec::with_capacity(chunk.len());
@@ -828,6 +890,23 @@ fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEnd
                 if let (Some(nid), Some(id)) = (row[0].as_i64(), row[1].as_str()) {
                     out.endpoint_ids.insert(id.to_owned());
                     ep_nids.push(nid);
+                }
+            }
+        }
+        // Snapshot `Job` nodes linked to functions in dirty files (`(Job)-[:TRIGGERS]->(Function)`).
+        let job_sql = format!(
+            "SELECT DISTINCT j.id FROM edges e \
+             JOIN nodes j ON j.nid = e.from_id AND j.kind = {} \
+             JOIN nodes fn ON fn.nid = e.to_id \
+             WHERE e.kind = {} AND {fn_fp} IN ({});",
+            NodeKind::Job.id(),
+            RelationshipKind::Triggers.id(),
+            ph.join(", ")
+        );
+        if let Ok(res) = store.execute_sql(&job_sql, &params) {
+            for row in &res.rows {
+                if let Some(id) = row[0].as_str() {
+                    out.job_ids.insert(id.to_owned());
                 }
             }
         }
@@ -1070,6 +1149,7 @@ fn link_new_tables_to_existing_databases(
 fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<NodeIdx>) {
     let mut mirrors: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
     let mut fn_to_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+    let mut member_to_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
     for tidx in graph.nodes_of_kind(NodeKind::Type) {
         if hydrated_nodes.contains(&tidx) {
             continue;
@@ -1079,6 +1159,10 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
                 && graph.node(e.to).kind() == NodeKind::Function
             {
                 fn_to_owner_type.insert(e.to, tidx);
+            } else if matches!(e.kind, RelationshipKind::HasMember | RelationshipKind::Declares)
+                && graph.node(e.to).kind() == NodeKind::Member
+            {
+                member_to_owner_type.insert(e.to, tidx);
             }
         }
     }
@@ -1091,6 +1175,35 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
         for e in graph.out_edges(nidx) {
             let dst_kind = graph.node(e.to).kind();
             match e.kind {
+                RelationshipKind::UsesType | RelationshipKind::Instantiates
+                    if src_kind == NodeKind::Function && dst_kind == NodeKind::Type =>
+                {
+                    if let Some(&owner_ty) = fn_to_owner_type.get(&e.from)
+                        && owner_ty != e.to
+                    {
+                        mirrors.push((owner_ty, e.to, RelationshipKind::UsesType));
+                    }
+                }
+                RelationshipKind::OfType | RelationshipKind::UsesType
+                    if src_kind == NodeKind::Member && dst_kind == NodeKind::Type =>
+                {
+                    if let Some(&owner_ty) = member_to_owner_type.get(&e.from)
+                        && owner_ty != e.to
+                    {
+                        mirrors.push((owner_ty, e.to, RelationshipKind::UsesType));
+                    }
+                }
+                RelationshipKind::Calls
+                    if src_kind == NodeKind::Function && dst_kind == NodeKind::Function =>
+                {
+                    if let (Some(&src_ty), Some(&dst_ty)) = (
+                        fn_to_owner_type.get(&e.from),
+                        fn_to_owner_type.get(&e.to),
+                    ) && src_ty != dst_ty
+                    {
+                        mirrors.push((src_ty, dst_ty, RelationshipKind::Calls));
+                    }
+                }
                 RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
                     if src_kind == NodeKind::Function {
                         mirrors.push((e.to, e.from, RelationshipKind::CalledBy));
@@ -1157,11 +1270,140 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
     }
 }
 
+/// Hydrates sibling untouched `Type`s (and their `Member`s) for any `Table` that was linked via
+/// `PersistedIn` to a `Type` in `dirty_paths`, returning the `NodeIdx` of affected `Table`s whose
+/// `sensitivity` should be recomputed from scratch by `OrmSensitivityPass` (covering both upgrades
+/// and downgrades).
+fn hydrate_table_sensitivity_peers(
+    store: &GraphStore,
+    dirty_paths: &[String],
+    graph: &mut WorkGraph,
+    hydrated_nodes: &mut FxHashSet<NodeIdx>,
+) -> Vec<NodeIdx> {
+    let mut reset_tables: FxHashSet<NodeIdx> = FxHashSet::default();
+    if dirty_paths.is_empty() {
+        return Vec::new();
+    }
+    let t_fp = ce_ontology::node_file_path_sql("t");
+    let mut affected_table_nids: FxHashSet<i64> = FxHashSet::default();
+    for chunk in dirty_paths.chunks(150) {
+        let mut params = BTreeMap::new();
+        let mut ph = Vec::with_capacity(chunk.len());
+        for (i, p) in chunk.iter().enumerate() {
+            let k = format!("p{i}");
+            ph.push(format!("@{k}"));
+            params.insert(k, json!(p));
+        }
+        let sql = format!(
+            "SELECT DISTINCT tbl.nid, tbl.id FROM edges e \
+             JOIN nodes t ON t.nid = e.from_id AND t.kind = {} \
+             JOIN nodes tbl ON tbl.nid = e.to_id AND tbl.kind = {} \
+             WHERE e.kind = {} AND {t_fp} IN ({});",
+            NodeKind::Type.id(),
+            NodeKind::Table.id(),
+            RelationshipKind::PersistedIn.id(),
+            ph.join(", ")
+        );
+        if let Ok(res) = store.execute_sql(&sql, &params) {
+            for row in &res.rows {
+                if let (Some(tbl_nid), Some(tbl_id)) = (row[0].as_i64(), row[1].as_str())
+                    && let Some(tbl_idx) = graph.get_by_id(tbl_id)
+                {
+                    affected_table_nids.insert(tbl_nid);
+                    reset_tables.insert(tbl_idx);
+                }
+            }
+        }
+    }
+    if affected_table_nids.is_empty() {
+        return Vec::new();
+    }
+
+    // Hydrate untouched sibling `Type`s + their `Member`s on those tables so recomputation keeps
+    // any sensitivity contributed by untouched files.
+    let dirty_set: FxHashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
+    let tbl_list = affected_table_nids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let peer_sql = format!(
+        "SELECT DISTINCT t.nid, t.id, coalesce(t.name, ''), coalesce({t_fp}, ''), json(t.properties), tbl.id \
+         FROM edges e \
+         JOIN nodes t ON t.nid = e.from_id AND t.kind = {} \
+         JOIN nodes tbl ON tbl.nid = e.to_id AND tbl.kind = {} \
+         WHERE e.kind = {} AND tbl.nid IN ({tbl_list});",
+        NodeKind::Type.id(),
+        NodeKind::Table.id(),
+        RelationshipKind::PersistedIn.id(),
+    );
+    let mut sibling_type_nids: FxHashMap<i64, NodeIdx> = FxHashMap::default();
+    if let Ok(res) = store.execute_sql(&peer_sql, &BTreeMap::new()) {
+        for row in &res.rows {
+            let Some(tnid) = row[0].as_i64() else { continue };
+            let tid = row[1].as_str().unwrap_or("");
+            let tname = row[2].as_str().unwrap_or("");
+            let tfp = row[3].as_str().unwrap_or("");
+            let tbl_id = row[5].as_str().unwrap_or("");
+            if dirty_set.contains(tfp) {
+                continue;
+            }
+            let Some(tbl_idx) = graph.get_by_id(tbl_id) else {
+                continue;
+            };
+            let Some(data) = deserialize_node_data(NodeKind::Type, &row[4]) else {
+                continue;
+            };
+            let (tidx, inserted) = graph.add_node_or_get(GraphNode::new(tid, tname, data));
+            if inserted {
+                hydrated_nodes.insert(tidx);
+            }
+            graph.add_edge(tidx, tbl_idx, RelationshipKind::PersistedIn, EdgeData::None);
+            sibling_type_nids.insert(tnid, tidx);
+        }
+    }
+    if !sibling_type_nids.is_empty() {
+        let type_list = sibling_type_nids
+            .keys()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mem_sql = format!(
+            "SELECT e.from_id, m.id, coalesce(m.name, ''), json(m.properties) \
+             FROM edges e \
+             JOIN nodes m ON m.nid = e.to_id AND m.kind = {} \
+             WHERE e.from_id IN ({type_list}) AND e.kind IN ({});",
+            NodeKind::Member.id(),
+            rel_kinds_in_sql(&[RelationshipKind::HasMember, RelationshipKind::Declares]),
+        );
+        if let Ok(res) = store.execute_sql(&mem_sql, &BTreeMap::new()) {
+            for row in &res.rows {
+                let Some(tnid) = row[0].as_i64() else { continue };
+                let Some(&tidx) = sibling_type_nids.get(&tnid) else {
+                    continue;
+                };
+                let mid = row[1].as_str().unwrap_or("");
+                let mname = row[2].as_str().unwrap_or("");
+                let Some(data) = deserialize_node_data(NodeKind::Member, &row[3]) else {
+                    continue;
+                };
+                let (midx, inserted) = graph.add_node_or_get(GraphNode::new(mid, mname, data));
+                if inserted {
+                    hydrated_nodes.insert(midx);
+                }
+                graph.add_edge(tidx, midx, RelationshipKind::HasMember, EdgeData::None);
+            }
+        }
+    }
+    reset_tables.into_iter().collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_incremental_delta(
     options: &IndexOptions,
     graph: &WorkGraph,
     hydrated_nodes: &FxHashSet<NodeIdx>,
+    modified_shared_nodes: &FxHashSet<NodeIdx>,
     all_dirty_paths: &[String],
     deleted_paths: &[String],
     updated_registry_entries: Vec<FileRegistryEntry>,
@@ -1173,13 +1415,35 @@ fn build_incremental_delta(
     let mut affected_resource_ids: FxHashSet<String> = FxHashSet::default();
     let mut affected_type_ids: Vec<String> = Vec::new();
 
+    // Match `compact_for_persistence` deduplication of `(path, file_path)` for `File` nodes and
+    // nodes with a surviving `DECLARED_IN -> File` edge so incremental and full graphs stay identical.
+    let total_nodes = graph.raw_node_count();
+    let raw_nodes = graph.raw_nodes();
+    let mut defined_in_file_path: Vec<Option<&str>> = vec![None; total_nodes];
+    for edge in graph.raw_edges() {
+        if !edge.alive || edge.kind != RelationshipKind::DeclaredIn {
+            continue;
+        }
+        let from_idx = edge.from.index();
+        let to_idx = edge.to.index();
+        if defined_in_file_path[from_idx].is_some() || !graph.is_raw_node_alive(to_idx) {
+            continue;
+        }
+        let target = &raw_nodes[to_idx];
+        if target.kind() == NodeKind::File && should_persist_node(target, options.profile) {
+            defined_in_file_path[from_idx] = target.path.as_deref();
+        }
+    }
+
     for nidx in graph.alive_nodes() {
         let node = graph.node(nidx);
         if !should_persist_node(node, options.profile) {
             continue;
         }
         persisted_indices.insert(nidx);
-        if hydrated_nodes.contains(&nidx) {
+        let is_hydrated = hydrated_nodes.contains(&nidx);
+        let is_modified_shared = modified_shared_nodes.contains(&nidx);
+        if is_hydrated && !is_modified_shared {
             continue;
         }
 
@@ -1190,6 +1454,7 @@ fn build_incremental_delta(
                 | NodeKind::Table
                 | NodeKind::Database
                 | NodeKind::DbSchema
+                | NodeKind::DataSet
                 | NodeKind::Topic
                 | NodeKind::Cache
                 | NodeKind::Transaction
@@ -1206,19 +1471,44 @@ fn build_incremental_delta(
         if is_shared && kind != NodeKind::Folder {
             affected_resource_ids.insert(node.id.clone());
         }
-        if kind == NodeKind::Type {
+        if kind == NodeKind::Type && !is_hydrated {
             affected_type_ids.push(node.id.clone());
         }
+
+        let (dedup_path, dedup_fp) = if kind == NodeKind::File {
+            let p = node.path.as_deref();
+            let fp = if node.file_path.as_deref() == p {
+                None
+            } else {
+                node.file_path.as_deref()
+            };
+            (p.map(str::to_owned), fp.map(str::to_owned))
+        } else if let Some(target_fp) = defined_in_file_path[nidx.index()] {
+            let fp = if node.file_path.as_deref() == Some(target_fp) {
+                None
+            } else {
+                node.file_path.as_deref()
+            };
+            let p = if node.path.as_deref() == Some(target_fp) {
+                None
+            } else {
+                node.path.as_deref()
+            };
+            (p.map(str::to_owned), fp.map(str::to_owned))
+        } else {
+            (node.path.clone(), node.file_path.clone())
+        };
 
         let props_json = serde_json::to_string(&node.data.as_flat_properties())?;
         upserted_nodes.push(DeltaNode {
             id: node.id.clone(),
             kind,
             name: node.name.clone(),
-            path: node.path.clone(),
-            file_path: node.file_path.clone(),
+            path: dedup_path,
+            file_path: dedup_fp,
             properties_json: props_json,
-            owned_by_dirty_files: !is_shared,
+            owned_by_dirty_files: !is_shared && !is_hydrated,
+            update_properties_only: is_modified_shared,
         });
     }
 

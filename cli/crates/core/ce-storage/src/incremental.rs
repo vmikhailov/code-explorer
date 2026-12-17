@@ -36,6 +36,9 @@ pub struct DeltaNode {
     /// dirty-file node's `id` disappears, it is deleted). `false` for shared Layer 4 resources
     /// (`ExternalService`, `Table`, `Database`, `Topic`, etc.), `Folder`s, or structural nodes.
     pub owned_by_dirty_files: bool,
+    /// `true` when an existing shared node (e.g. `Table` whose ORM `sensitivity` changed) should
+    /// have its stored columns/properties refreshed in-place without clearing its untouched edges.
+    pub update_properties_only: bool,
 }
 
 /// Owned directed edge record referencing canonical string node IDs.
@@ -179,6 +182,12 @@ impl IndexedGraphWriter {
                     )?;
                     surviving_dirty_nids.insert(existing_nid);
                     stats.nodes_updated += 1;
+                } else if node.update_properties_only {
+                    update_existing_node_properties(&tx, existing_nid, node, &empty_jsonb)?;
+                    stats.nodes_updated += 1;
+                    if is_shared_l4_resource_kind(node.kind) {
+                        affected_resources.insert(existing_nid);
+                    }
                 } else if is_shared_l4_resource_kind(node.kind) {
                     affected_resources.insert(existing_nid);
                 }
@@ -281,6 +290,10 @@ impl IndexedGraphWriter {
             }
         }
 
+        // 6b. Reconcile cross-file `caller_loop_depth` / `effective_loop_depth` for dirty functions
+        //     and any downstream `CALLS` callees whose propagated depth changes.
+        reconcile_caller_loop_depths(&tx, &surviving_dirty_nids)?;
+
         // 7. Evidence-driven L5 reconciliation: recompute rolled-up edges from live symbol-level
         //    edges for every affected `(Project/Role, Resource)` and prune orphaned shared L4 nodes.
         reconcile_rolled_up_evidence(
@@ -290,6 +303,7 @@ impl IndexedGraphWriter {
             &affected_ep_targets,
             &delta.affected_type_ids,
         )?;
+        reconcile_query_and_sink_derived_edges(&tx, &surviving_dirty_nids, &affected_resources)?;
         stats.orphan_resources_pruned = prune_orphaned_l4_resources(&tx, &affected_resources)?;
 
         // 8. Refresh `file_registry`, stale `intents`, and `metadata` (`taxonomy_v2_json`).
@@ -366,6 +380,7 @@ fn is_shared_l4_resource_kind(kind: NodeKind) -> bool {
             | NodeKind::Table
             | NodeKind::Database
             | NodeKind::DbSchema
+            | NodeKind::DataSet
             | NodeKind::Topic
             | NodeKind::Cache
             | NodeKind::Transaction
@@ -424,6 +439,7 @@ fn is_semantic_evidence_rel(kind: RelationshipKind) -> bool {
             | RelationshipKind::Configures
             | RelationshipKind::UsesDb
             | RelationshipKind::ReadsCache
+            | RelationshipKind::WritesCache
             | RelationshipKind::InvalidatesCache
             | RelationshipKind::ExecutesInTx
             | RelationshipKind::GuardedBy
@@ -585,6 +601,11 @@ fn collect_pre_mutation_affected(
          JOIN nodes n ON n.nid = e.to_id \
          WHERE e.from_id = ?1",
     )?;
+    let mut stmt_in = tx.prepare_cached(
+        "SELECT e.from_id, e.kind, n.kind FROM edges e \
+         JOIN nodes n ON n.nid = e.from_id \
+         WHERE e.to_id = ?1",
+    )?;
     let mut stmt_proj = tx.prepare_cached(
         "SELECT e.from_id FROM edges e \
          JOIN nodes p ON p.nid = e.from_id \
@@ -606,6 +627,28 @@ fn collect_pre_mutation_affected(
                 {
                     resources.insert(to_nid);
                 }
+            }
+        }
+        // Capture reverse-oriented shared L4 resources (e.g. `(Job)-[:TRIGGERS]->(Function)`,
+        // `(Cache)-[:ACCESSED_BY]->(Function)`).
+        for row in stmt_in.query_map(params![nid], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?))
+        })? {
+            let (from_nid, rel_id, from_kind_id) = row?;
+            if let Some(rel) = RelationshipKind::from_id(rel_id)
+                && matches!(
+                    rel,
+                    RelationshipKind::Triggers
+                        | RelationshipKind::ExposedBy
+                        | RelationshipKind::AccessedBy
+                        | RelationshipKind::CalledBy
+                        | RelationshipKind::PublishedBy
+                        | RelationshipKind::SubscribedBy
+                )
+                && let Some(fk) = NodeKind::from_id(from_kind_id)
+                && is_shared_l4_resource_kind(fk)
+            {
+                resources.insert(from_nid);
             }
         }
         for row in stmt_proj.query_map(
@@ -670,6 +713,23 @@ fn resolve_or_lookup_nid(
         return Ok(Some(nid));
     }
     Ok(None)
+}
+
+fn update_existing_node_properties(
+    tx: &Transaction<'_>,
+    nid: i64,
+    node: &DeltaNode,
+    empty_jsonb: &[u8],
+) -> Result<()> {
+    if node.properties_json.is_empty() || node.properties_json == "{}" {
+        let mut stmt = tx.prepare_cached("UPDATE nodes SET properties = ?2 WHERE nid = ?1")?;
+        stmt.execute(params![nid, empty_jsonb])?;
+    } else {
+        let mut stmt =
+            tx.prepare_cached("UPDATE nodes SET properties = jsonb(?2) WHERE nid = ?1")?;
+        stmt.execute(params![nid, node.properties_json.as_str()])?;
+    }
+    Ok(())
 }
 
 fn update_existing_node(
@@ -1174,7 +1234,8 @@ fn reconcile_type_table_edges(tx: &Transaction<'_>, type_nid: i64) -> Result<()>
         stmt_del.execute(params![type_nid, rel.id(), NodeKind::Table.id()])?;
 
         let sql = format!(
-            "SELECT DISTINCT fn.id, t.nid, t.id FROM edges hm \
+            "SELECT DISTINCT fn.id, t.nid, t.id, coalesce(json_extract(acc.properties, '$.operation'), '') \
+             FROM edges hm \
              JOIN nodes fn ON fn.nid = hm.to_id AND fn.kind = {fn_kind} \
              JOIN edges acc ON acc.from_id = fn.nid AND acc.kind = ?2 \
              JOIN nodes t ON t.nid = acc.to_id AND t.kind = {tbl_kind} \
@@ -1184,22 +1245,29 @@ fn reconcile_type_table_edges(tx: &Transaction<'_>, type_nid: i64) -> Result<()>
             tbl_kind = NodeKind::Table.id(),
             has_method = RelationshipKind::HasMethod.id(),
         );
-        let mut by_table: FxHashMap<i64, RolledUpEvidenceProps> = FxHashMap::default();
+        let mut by_table: FxHashMap<i64, (RolledUpEvidenceProps, Option<String>)> = FxHashMap::default();
         {
             let mut stmt = tx.prepare(&sql)?;
             for row in stmt.query_map(params![type_nid, rel.id()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             })? {
-                let (fn_id, tbl_nid, tbl_id) = row?;
+                let (fn_id, tbl_nid, tbl_id, op) = row?;
                 let ident = RolledUpEvidenceProps::format_edge_identity(&fn_id, rel, &tbl_id);
-                by_table
-                    .entry(tbl_nid)
-                    .or_default()
-                    .record(ident, DEFAULT_EVIDENCE_CAP);
+                let entry = by_table.entry(tbl_nid).or_default();
+                entry.0.record(ident, DEFAULT_EVIDENCE_CAP);
+                if entry.1.is_none() && !op.is_empty() {
+                    entry.1 = Some(op);
+                }
             }
         }
-        for (tbl_nid, rolled) in by_table {
+        for (tbl_nid, (rolled, operation)) in by_table {
             let props = ce_ontology::DataAccessEdgeProps {
+                operation,
                 rolled_up: rolled,
                 ..Default::default()
             };
@@ -1283,6 +1351,224 @@ fn upsert_edge(
     Ok(())
 }
 
+/// Recomputes `caller_loop_depth` and `effective_loop_depth` for dirty functions (and any
+/// downstream `CALLS` callees whose propagated depth changes), matching `ComplexityPass`
+/// (`MAX_LOOP_DEPTH_CAP = 8`) across untouched cross-file callers.
+fn reconcile_caller_loop_depths(
+    tx: &Transaction<'_>,
+    surviving_dirty_nids: &FxHashSet<i64>,
+) -> Result<()> {
+    if surviving_dirty_nids.is_empty() {
+        return Ok(());
+    }
+    const MAX_LOOP_DEPTH_CAP: i64 = 8;
+    let fn_kind = NodeKind::Function.id();
+    let calls_rel = RelationshipKind::Calls.id();
+
+    let mut stmt_fn = tx.prepare_cached(
+        "SELECT CAST(COALESCE(json_extract(properties, '$.caller_loop_depth'), 0) AS INTEGER), \
+                CAST(COALESCE(json_extract(properties, '$.effective_loop_depth'), 0) AS INTEGER) \
+         FROM nodes WHERE nid = ?1 AND kind = ?2",
+    )?;
+    let mut stmt_max_caller = tx.prepare_cached(
+        "SELECT COALESCE(MAX(CAST(COALESCE(json_extract(c.properties, '$.effective_loop_depth'), 0) AS INTEGER)), 0) \
+         FROM edges e \
+         JOIN nodes c ON c.nid = e.from_id AND c.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind = ?3 AND e.from_id != ?1",
+    )?;
+    let mut stmt_callees = tx.prepare_cached(
+        "SELECT e.to_id FROM edges e \
+         JOIN nodes dst ON dst.nid = e.to_id AND dst.kind = ?2 \
+         WHERE e.from_id = ?1 AND e.kind = ?3 AND e.to_id != ?1",
+    )?;
+    let mut stmt_upd = tx.prepare_cached(
+        "UPDATE nodes \
+         SET properties = jsonb_set(properties, '$.caller_loop_depth', ?2, '$.effective_loop_depth', ?3) \
+         WHERE nid = ?1",
+    )?;
+
+    let mut frontier: Vec<i64> = surviving_dirty_nids.iter().copied().collect();
+    for _ in 0..MAX_LOOP_DEPTH_CAP {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: FxHashSet<i64> = FxHashSet::default();
+        for fn_nid in frontier {
+            let mut rows = stmt_fn.query(params![fn_nid, fn_kind])?;
+            let Some(row) = rows.next()? else {
+                continue;
+            };
+            let cur_in: i64 = row.get(0)?;
+            let cur_eff: i64 = row.get(1)?;
+            drop(rows);
+
+            let local_depth = (cur_eff - cur_in).max(0);
+            let max_caller_eff: i64 =
+                stmt_max_caller.query_row(params![fn_nid, fn_kind, calls_rel], |r| r.get(0))?;
+            let new_in = max_caller_eff.clamp(0, MAX_LOOP_DEPTH_CAP);
+            let new_eff = (local_depth + new_in).min(MAX_LOOP_DEPTH_CAP);
+            if new_in != cur_in || new_eff != cur_eff {
+                stmt_upd.execute(params![fn_nid, new_in, new_eff])?;
+                for callee_row in
+                    stmt_callees.query_map(params![fn_nid, fn_kind, calls_rel], |r| r.get::<_, i64>(0))?
+                {
+                    next_frontier.insert(callee_row?);
+                }
+            }
+        }
+        frontier = next_frontier.into_iter().collect();
+    }
+    Ok(())
+}
+
+/// Recomputes `(Database)-[:ACCESSED_BY]->(Query)` and `(Query|Database)-[:TRANSITIVELY_CALLS]->(Function)`
+/// for dirty queries and affected databases, matching `DerivedEdgesPass`.
+fn reconcile_query_and_sink_derived_edges(
+    tx: &Transaction<'_>,
+    surviving_dirty_nids: &FxHashSet<i64>,
+    affected_resources: &FxHashSet<i64>,
+) -> Result<()> {
+    const MAX_SINK_CALLER_DEPTH: usize = 8;
+    const MAX_CALLERS_PER_SINK: usize = 256;
+
+    let mut dirty_queries: Vec<i64> = Vec::new();
+    for &nid in surviving_dirty_nids {
+        if let Some((_, NodeKind::Query)) = lookup_id_and_kind(tx, nid)? {
+            dirty_queries.push(nid);
+        }
+    }
+
+    let mut affected_dbs: FxHashSet<i64> = FxHashSet::default();
+    for &rid in affected_resources {
+        if let Some((_, kind)) = lookup_id_and_kind(tx, rid)? {
+            match kind {
+                NodeKind::Database => {
+                    affected_dbs.insert(rid);
+                }
+                NodeKind::Table => {
+                    for db_nid in lookup_table_parent_databases(tx, rid)? {
+                        affected_dbs.insert(db_nid);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 1. Link `(Database)-[:ACCESSED_BY]->(Query)` for dirty queries touching tables in that DB.
+    if !dirty_queries.is_empty() {
+        let mut stmt_qtbl = tx.prepare_cached(&format!(
+            "SELECT DISTINCT e.to_id FROM edges e \
+             JOIN nodes t ON t.nid = e.to_id AND t.kind = {} \
+             WHERE e.from_id = ?1 AND e.kind IN ({})",
+            NodeKind::Table.id(),
+            rel_kinds_in_sql(&[RelationshipKind::ReadsFrom, RelationshipKind::WritesTo]),
+        ))?;
+        for &qnid in &dirty_queries {
+            for row in stmt_qtbl.query_map(params![qnid], |r| r.get::<_, i64>(0))? {
+                let tbl_nid = row?;
+                for db_nid in lookup_table_parent_databases(tx, tbl_nid)? {
+                    upsert_edge(tx, db_nid, qnid, RelationshipKind::AccessedBy, None)?;
+                    affected_dbs.insert(db_nid);
+                }
+            }
+        }
+    }
+
+    // 2. Recompute `(sink)-[:TRANSITIVELY_CALLS]->(Function)` for dirty queries and affected DBs.
+    let fn_kind = NodeKind::Function.id();
+    let calls_rel = RelationshipKind::Calls.id();
+    let queries_db_rel = RelationshipKind::QueriesDb.id();
+    let tc_rel = RelationshipKind::TransitivelyCalls.id();
+    let accessed_by_rel = RelationshipKind::AccessedBy.id();
+    let direct_db_rels = rel_kinds_in_sql(&[
+        RelationshipKind::QueriesDb,
+        RelationshipKind::ReadsFrom,
+        RelationshipKind::WritesTo,
+        RelationshipKind::UsesDb,
+    ]);
+
+    let mut stmt_del_tc = tx.prepare_cached(
+        "DELETE FROM edges WHERE from_id = ?1 AND kind = ?2",
+    )?;
+    let mut stmt_q_direct = tx.prepare_cached(
+        "SELECT DISTINCT e.from_id FROM edges e \
+         JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind = ?3",
+    )?;
+    let mut stmt_db_direct = tx.prepare_cached(&format!(
+        "SELECT DISTINCT e.from_id FROM edges e \
+         JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind IN ({direct_db_rels}) \
+         UNION \
+         SELECT DISTINCT qe.from_id FROM edges acc \
+         JOIN nodes q ON q.nid = acc.to_id AND q.kind = {q_kind} \
+         JOIN edges qe ON qe.to_id = q.nid AND qe.kind = {queries_db_rel} \
+         JOIN nodes fn ON fn.nid = qe.from_id AND fn.kind = ?2 \
+         WHERE acc.from_id = ?1 AND acc.kind = {accessed_by_rel}",
+        q_kind = NodeKind::Query.id(),
+    ))?;
+    let mut stmt_callers = tx.prepare_cached(
+        "SELECT DISTINCT e.from_id FROM edges e \
+         JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind = ?3",
+    )?;
+
+    let mut sinks: Vec<(i64, bool)> = Vec::new();
+    for qnid in dirty_queries {
+        sinks.push((qnid, false));
+    }
+    for db_nid in affected_dbs {
+        sinks.push((db_nid, true));
+    }
+
+    for (sink_nid, is_db) in sinks {
+        stmt_del_tc.execute(params![sink_nid, tc_rel])?;
+        let mut visited: FxHashSet<i64> = FxHashSet::default();
+        let mut frontier: Vec<(i64, usize)> = Vec::new();
+        if is_db {
+            for row in stmt_db_direct.query_map(params![sink_nid, fn_kind], |r| r.get::<_, i64>(0))? {
+                let fn_nid = row?;
+                if visited.insert(fn_nid) {
+                    frontier.push((fn_nid, 1));
+                }
+            }
+        } else {
+            for row in stmt_q_direct
+                .query_map(params![sink_nid, fn_kind, queries_db_rel], |r| r.get::<_, i64>(0))?
+            {
+                let fn_nid = row?;
+                if visited.insert(fn_nid) {
+                    frontier.push((fn_nid, 1));
+                }
+            }
+        }
+        let mut cursor = 0usize;
+        while cursor < frontier.len() && visited.len() < MAX_CALLERS_PER_SINK {
+            let (fn_nid, depth) = frontier[cursor];
+            cursor += 1;
+            if depth >= MAX_SINK_CALLER_DEPTH {
+                continue;
+            }
+            for row in stmt_callers
+                .query_map(params![fn_nid, fn_kind, calls_rel], |r| r.get::<_, i64>(0))?
+            {
+                let caller = row?;
+                if visited.insert(caller) {
+                    if visited.len() >= MAX_CALLERS_PER_SINK {
+                        break;
+                    }
+                    frontier.push((caller, depth + 1));
+                }
+            }
+        }
+        for fn_nid in visited {
+            upsert_edge(tx, sink_nid, fn_nid, RelationshipKind::TransitivelyCalls, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes shared Layer 4 resources whose incoming symbol-level evidence count dropped to zero.
 fn prune_orphaned_l4_resources(
     tx: &Transaction<'_>,
@@ -1308,12 +1594,17 @@ fn prune_orphaned_l4_resources(
         RelationshipKind::Configures,
         RelationshipKind::UsesDb,
         RelationshipKind::ReadsCache,
+        RelationshipKind::WritesCache,
         RelationshipKind::InvalidatesCache,
         RelationshipKind::ExecutesInTx,
         RelationshipKind::GuardedBy,
         RelationshipKind::Calls,
         RelationshipKind::ExposedBy,
         RelationshipKind::Triggers,
+    ]);
+    let reverse_evidence_rels = rel_kinds_in_sql(&[
+        RelationshipKind::Triggers,
+        RelationshipKind::ExposedBy,
     ]);
     let sym_kinds = node_kinds_in_sql(&[
         NodeKind::Function,
@@ -1328,6 +1619,10 @@ fn prune_orphaned_l4_resources(
            SELECT 1 FROM edges e \
            JOIN nodes src ON src.nid = e.from_id AND src.kind IN ({sym_kinds}) \
            WHERE e.to_id = ?1 AND e.kind IN ({evidence_rels}) \
+         ) OR EXISTS ( \
+           SELECT 1 FROM edges e \
+           JOIN nodes dst ON dst.nid = e.to_id AND dst.kind IN ({sym_kinds}) \
+           WHERE e.from_id = ?1 AND e.kind IN ({reverse_evidence_rels}) \
          )"
     );
     let mut stmt_check = tx.prepare(&check_sql)?;
