@@ -55,7 +55,7 @@ No LLM in the loop. Both tools index the same commits of `twentyhq/twenty` (`24,
 ## Tested Participants & Versions
 
 <!-- BEGIN:md.catalog_participants -->
-1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.3.0` (Native Rust `v2.3.0` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
+1. **CodeExplorer (`ce`)**: `v1.77.0 to v2.3.1` (Native Rust `v2.3.1` in Cases 03 & 04, `v2.2.1` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, `19` MCP tools)
 2. **codebase-memory-mcp (`CBM`)**: `v0.12.1` (`win32-x64` Go + SQLite binary, `17` MCP tools)
 3. **Graphify (`graphifyy`)**: `v0.9.104` (Python 3.10, Tree-sitter + NetworkX `--code-only`, `10` MCP tools)
 4. **Lexical CLI Baseline**: `ripgrep` (`rg v14.1.1`) + Python `3.10` (Case 02) + `view_file`

@@ -3,7 +3,7 @@
   "meta": {
     "llm_model": "Gemini 3.8 Flash",
     "tools": {
-      "ce_suite_versions": "v1.77.0 to v2.3.0",
+      "ce_suite_versions": "v1.77.0 to v2.3.1",
       "ce_mcp_tools": 19,
       "ce_framework_parsers": 250,
       "ce_languages": 54,
@@ -257,7 +257,7 @@
     "id": "03-code-explorer-vs-codebase-memory-mcp",
     "status": "ready",
     "source_scores_csv": "benchmarks/03-code-explorer-vs-codebase-memory-mcp/results/scores.csv",
-    "ce_version": "v2.3.0",
+    "ce_version": "v2.3.1",
     "cbm_version": "v0.12.1",
     "repos": {
       "twenty": {
@@ -303,8 +303,8 @@
       "group_b_ce_matched": 235
     },
     "cypher_latency": {
-      "ce_min_ms": 1.6,
-      "ce_max_ms": 1.6,
+      "ce_min_ms": 1.7,
+      "ce_max_ms": 1.8,
       "cbm_min_ms": 38.1,
       "cbm_max_ms": 71.2
     }
@@ -313,7 +313,7 @@
     "id": "04-code-explorer-vs-graphify",
     "status": "ready",
     "source_scores_csv": "benchmarks/04-code-explorer-vs-graphify/results/scores.csv",
-    "ce_version": "v2.3.0",
+    "ce_version": "v2.3.1",
     "graphify_version": "v0.9.104",
     "repos": {
       "twenty": {
@@ -359,11 +359,11 @@
       "group_b_ce_matched": 235
     },
     "mcp_init": {
-      "ce_ms": 7.6,
-      "ce_rss_mb": 7,
+      "ce_ms": 9.2,
+      "ce_rss_mb": 6.9,
       "graphify_ms": 3682.9,
       "graphify_rss_mb": 162.8,
-      "ce_search_ms": 50.2,
+      "ce_search_ms": 50.9,
       "graphify_search_ms": 333.8
     }
   },

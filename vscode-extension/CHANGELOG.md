@@ -5,6 +5,24 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-17
+
+### Added
+- **External `ImportedType` Bases, Polyglot `ValueExpr` Backward Provenance Slicer & `ArbitraryInternetResource` (`graph.db` v9)**:
+  - Materialized deduplicated external `ImportedType` nodes (`TypeKind::Imported`, `is_external = true`, `DECLARED_IN -> Package`) for unresolved `INHERITS_FROM` / `IMPLEMENTS` bases and functional mixins imported from external packages without polluting `USES_TYPE` or outranking local workspace types in `find_symbol`.
+  - Added polyglot `ValueExpr` IR and demand-driven interprocedural `5.4b_backward_provenance` slicer to trace outbound HTTP URLs, nested config/env destructuring, ternary branches, helper parameters, and constructor/factory `baseURL` injection across files.
+  - Replaced hardcoded probe-route lists with generic server-uniqueness hostless route matching across workspace services, and introduced a canonical `ArbitraryInternetResource` fallback (`target_kind = dynamic`, excluded from `get_architecture_map` by default) for confirmed runtime-dynamic HTTP calls.
+
+### Changed
+- **Indexed SQLite Query Plans & O(1) Graph Counts (`ce-storage`, `ce-server`)**:
+  - Updated `get_graph_counts` and `query_node_count_by_kind` to read persisted O(1) node/edge/kind counts from `metadata.taxonomy_v2_json` (falling back to `COUNT(*)` only for legacy/synthetic DBs).
+  - Flipped `query_project_edge_targets`, `query_edges_between_kinds`, `query_project_dependencies_by_kinds`, and `query_file_outline` to explicit `CROSS JOIN` plans driven by the selective indexed side (`idx_nodes_kind_name`, `idx_nodes_kind_path`, `idx_edges_to_kind_from`, `idx_edges_from_kind_to`), cutting `get_architecture_map` latency by 5.8–22×, `get_file_outline` by 5.5–26×, and `get_project_dependencies` by up to 7.8× on large monorepos.
+
+### Fixed
+- **Evidence Provenance, Aspire Metadata & Incremental Equivalence (`ce-indexing`, `ce-storage`, `ce-analysis`, `ce-http-server`)**:
+  - Fixed .NET Aspire `project_type` metadata preservation, `RolledUpEvidenceProps` merge count accounting, full incremental graph equivalence, `lineStart = 1` fallback for file-backed evidence, and symbol call-site enrichment on manifest `DEPENDS_ON` edges.
+  - Pruned unbound non-RPC/non-GraphQL single-segment loopback `ExternalService` placeholders while preserving valid GraphQL/gRPC and unique-server cross-service endpoint bindings.
+
 ## [2.3.0] - 2026-12-17
 
 ### Added
@@ -77,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Zero-Debt Architectural Gates (`14 / 14` Gates Passing with `0` Violations)**:
-  - Eliminated all remaining baselined string-matching and path-heuristic violations across `SIG-RS-C-004`, `SIG-RS-C-005`, and `SIG-RS-C-006` via externalized lexicon tables and typed enum dispatch across indexing, HTTP server, and VS Code extension views.
+  - Eliminated all remaining baselined string-matching and path-heuristic violations across `SIG-RS-C-004`, `SIG-RS-C-005`, and `SIG-RS-C-006` via externalized lexicon tables (`semantic_lexicon.txt`, `sql_lexicon.txt`, `cloud_catalog.txt`, `known_extensions.txt`, `generic_test_dirs.txt`, `modifier_tokens.txt`) and typed enum dispatch across indexing, HTTP server, and VS Code extension views.
 - **Updated Documentation**:
   - Updated `README.md`, `docs/supported-languages.md`, `docs/architecture/parser-architecture.md`, `vscode-extension/README.md`, and `gemini-extension.json` for the 90-file / 46-project parser registry and Top-3 cloud parity.
 

@@ -1,6 +1,6 @@
 {
   "name": "code-explorer",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "See your architecture and control it deterministically: cross-service API, queue, and SQL data lineage, blast-radius impact, and Cypher architecture gates across 90 languages and infra formats.",
   "author": {
     "name": "Slava Mikhailov",

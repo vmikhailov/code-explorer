@@ -7,8 +7,8 @@
       "architecture_overview": {
         "ce": {
           "tool": "get_architecture_map",
-          "ms": 38.1,
-          "kb": 13.4
+          "ms": 6.6,
+          "kb": 14.0
         },
         "cbm": {
           "tool": "get_architecture",
@@ -19,8 +19,8 @@
       "graph_schema_first_call": {
         "ce": {
           "tool": "get_taxonomy",
-          "ms": 2.0,
-          "kb": 8.3
+          "ms": 1.8,
+          "kb": 8.5
         },
         "cbm": {
           "tool": "get_graph_schema",
@@ -31,8 +31,8 @@
       "graph_schema_cached_call": {
         "ce": {
           "tool": "get_taxonomy",
-          "ms": 1.7,
-          "kb": 8.3
+          "ms": 1.6,
+          "kb": 8.5
         },
         "cbm": {
           "tool": "get_graph_schema",
@@ -43,8 +43,8 @@
       "symbol_search_AuthService": {
         "ce": {
           "tool": "find_symbol",
-          "ms": 3.1,
-          "kb": 2.3
+          "ms": 3.5,
+          "kb": 2.5
         },
         "cbm": {
           "tool": "search_graph",
@@ -56,7 +56,7 @@
         "ce": {
           "tool": "get_callers",
           "ms": 2.1,
-          "kb": 0.9
+          "kb": 1.0
         },
         "cbm": {
           "tool": "trace_path",
@@ -67,8 +67,8 @@
       "file_outline": {
         "ce": {
           "tool": "get_file_outline",
-          "ms": 12.7,
-          "kb": 10.2
+          "ms": 2.3,
+          "kb": 10.9
         },
         "cbm": {
           "tool": "get_file_outline",
@@ -79,8 +79,8 @@
       "cypher_query_limit_10": {
         "ce": {
           "tool": "execute_custom_read_cypher",
-          "ms": 1.6,
-          "kb": 0.1
+          "ms": 1.7,
+          "kb": 0.2
         },
         "cbm": {
           "tool": "query_graph",
@@ -92,28 +92,28 @@
         "ce": {
           "tool": "inspect_data_lineage",
           "ms": 7.4,
-          "kb": 33.9
+          "kb": 34.5
         }
       },
       "project_dependencies": {
         "ce": {
           "tool": "get_project_dependencies",
-          "ms": 5.0,
-          "kb": 5.6
+          "ms": 3.1,
+          "kb": 5.9
         }
       },
       "semantic_gates": {
         "ce": {
           "tool": "check_semantic_gates",
-          "ms": 1.7,
+          "ms": 1.4,
           "kb": 0.2
         }
       }
     },
-    "ce_version": "v2.3.0",
-    "ce_cold_init_ms": 7.6,
-    "ce_server_rss_mb_after_init": 7.0,
-    "ce_server_rss_mb_after_queries": 12.2
+    "ce_version": "v2.3.1",
+    "ce_cold_init_ms": 9.2,
+    "ce_server_rss_mb_after_init": 6.9,
+    "ce_server_rss_mb_after_queries": 12.0
   },
   "twenty": {
     "repo": "twenty",
@@ -123,8 +123,8 @@
       "architecture_overview": {
         "ce": {
           "tool": "get_architecture_map",
-          "ms": 264.1,
-          "kb": 29.1
+          "ms": 11.8,
+          "kb": 30.4
         },
         "cbm": {
           "tool": "get_architecture",
@@ -135,8 +135,8 @@
       "graph_schema_first_call": {
         "ce": {
           "tool": "get_taxonomy",
-          "ms": 2.1,
-          "kb": 8.8
+          "ms": 2.0,
+          "kb": 9.0
         },
         "cbm": {
           "tool": "get_graph_schema",
@@ -147,8 +147,8 @@
       "graph_schema_cached_call": {
         "ce": {
           "tool": "get_taxonomy",
-          "ms": 1.8,
-          "kb": 8.8
+          "ms": 1.7,
+          "kb": 9.0
         },
         "cbm": {
           "tool": "get_graph_schema",
@@ -160,7 +160,7 @@
         "ce": {
           "tool": "find_symbol",
           "ms": 4.5,
-          "kb": 1.1
+          "kb": 1.2
         },
         "cbm": {
           "tool": "search_graph",
@@ -171,8 +171,8 @@
       "inbound_callers_validate": {
         "ce": {
           "tool": "get_callers",
-          "ms": 2.4,
-          "kb": 4.7
+          "ms": 2.5,
+          "kb": 4.9
         },
         "cbm": {
           "tool": "trace_path",
@@ -183,8 +183,8 @@
       "file_outline": {
         "ce": {
           "tool": "get_file_outline",
-          "ms": 71.0,
-          "kb": 14.1
+          "ms": 2.7,
+          "kb": 14.9
         },
         "cbm": {
           "tool": "get_file_outline",
@@ -195,8 +195,8 @@
       "cypher_query_limit_10": {
         "ce": {
           "tool": "execute_custom_read_cypher",
-          "ms": 1.6,
-          "kb": 0.2
+          "ms": 1.8,
+          "kb": 0.3
         },
         "cbm": {
           "tool": "query_graph",
@@ -207,15 +207,15 @@
       "data_lineage_user": {
         "ce": {
           "tool": "inspect_data_lineage",
-          "ms": 5.2,
-          "kb": 16.5
+          "ms": 6.0,
+          "kb": 16.8
         }
       },
       "project_dependencies": {
         "ce": {
           "tool": "get_project_dependencies",
-          "ms": 29.8,
-          "kb": 5.3
+          "ms": 3.8,
+          "kb": 5.5
         }
       },
       "semantic_gates": {
@@ -226,9 +226,9 @@
         }
       }
     },
-    "ce_version": "v2.3.0",
-    "ce_cold_init_ms": 7.9,
-    "ce_server_rss_mb_after_init": 7.0,
-    "ce_server_rss_mb_after_queries": 12.2
+    "ce_version": "v2.3.1",
+    "ce_cold_init_ms": 9.2,
+    "ce_server_rss_mb_after_init": 6.9,
+    "ce_server_rss_mb_after_queries": 12.1
   }
 }
