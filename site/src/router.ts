@@ -1,4 +1,4 @@
-import { ROUTES_DATA } from './generated/routesData';
+import { ALL_ROUTES_DATA } from './allRoutes';
 
 const DEFAULT_ROUTE = '/';
 const SLASH_CHAR = '/';
@@ -17,7 +17,7 @@ export function normalizeRoute(pathname: string): string {
       ? withLeadingSlash.slice(0, -1)
       : withLeadingSlash;
 
-  if (ROUTES_DATA[withoutTrailingSlash]) {
+  if (ALL_ROUTES_DATA[withoutTrailingSlash]) {
     return withoutTrailingSlash;
   }
 
@@ -40,7 +40,7 @@ export function extractRouteFromHref(
       ? rawPath.slice(0, -1)
       : rawPath;
 
-  const isKnown = Boolean(ROUTES_DATA[candidate]);
+  const isKnown = Boolean(ALL_ROUTES_DATA[candidate]);
   return {
     route: isKnown ? candidate : DEFAULT_ROUTE,
     hash: resolved.hash,

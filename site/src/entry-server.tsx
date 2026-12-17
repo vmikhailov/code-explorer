@@ -1,10 +1,11 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { App } from './App';
-import { ROUTES_DATA } from './generated/routesData';
+import { ALL_ROUTES_DATA } from './allRoutes';
+import { BLOG_POSTS } from './generated/blogData';
 
 export function renderRoute(routePath: string): string {
   return renderToString(<App initialPath={routePath} />);
 }
 
-export { ROUTES_DATA };
+export { ALL_ROUTES_DATA as ROUTES_DATA, BLOG_POSTS };

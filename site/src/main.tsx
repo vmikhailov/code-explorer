@@ -12,7 +12,12 @@ if (container) {
   const initialPath = window.location.pathname;
   const normalizedInitial = normalizeRoute(initialPath);
   const appElement = <App initialPath={initialPath} />;
-  if (container.hasChildNodes() && normalizedInitial === HOME_ROUTE) {
+  const prerenderedRoute = container.getAttribute('data-prerendered');
+  const canHydrate =
+    container.hasChildNodes() &&
+    (prerenderedRoute === normalizedInitial ||
+      (!prerenderedRoute && normalizedInitial === HOME_ROUTE));
+  if (canHydrate) {
     hydrateRoot(container, appElement);
   } else {
     container.innerHTML = '';

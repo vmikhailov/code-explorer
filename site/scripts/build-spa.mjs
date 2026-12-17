@@ -23,6 +23,9 @@ function escapeHtml(str) {
 console.log('0. Syncing Ontology SPA data from proto/ontology-schema.json...');
 execSync('node scripts/sync-ontology-site.mjs', { cwd: repoRoot, stdio: 'inherit' });
 
+console.log('0b. Syncing Markdown blog posts, RSS feed, and sitemap...');
+execSync('node scripts/sync-blog.mjs', { cwd: siteDir, stdio: 'inherit' });
+
 console.log('1. Building Vite client bundle...');
 execSync('npx vite build', { cwd: siteDir, stdio: 'inherit' });
 
@@ -65,16 +68,20 @@ for (const file of assetFiles) {
   );
 }
 
-console.log(`3. Writing SPA entry index.html with ${cssFile} and ${jsFile}...`);
+console.log(`3. Writing prerendered HTML pages with ${cssFile} and ${jsFile}...`);
 const ssrModuleUrl = pathToFileURL(
   path.join(siteDir, '.prerender', 'entry-server.js'),
 ).href;
-const { renderRoute, ROUTES_DATA } = await import(ssrModuleUrl);
+const { renderRoute, ROUTES_DATA, BLOG_POSTS } = await import(ssrModuleUrl);
 
-const meta = ROUTES_DATA['/'];
-const appHtml = renderRoute('/');
+function buildHtmlDocument(routePath, meta, appHtml) {
+  const ogType = meta.ogType || 'website';
+  const ogImage = meta.ogImage || 'https://code-explorer.app/all_services.png';
+  const publishedMeta = meta.publishedTime
+    ? `\n  <meta property="article:published_time" content="${escapeAttr(meta.publishedTime)}">`
+    : '';
 
-const html = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -85,33 +92,65 @@ const html = `<!DOCTYPE html>
   <meta name="robots" content="index, follow">
   <meta name="theme-color" content="#090D18">
   <link rel="canonical" href="${escapeAttr(meta.canonical)}">
+  <link rel="alternate" type="application/rss+xml" title="CodeExplorer Blog" href="/rss.xml">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
   <link rel="apple-touch-icon" href="/icon-512.png">
 
-  <meta property="og:type" content="website">
+  <meta property="og:type" content="${escapeAttr(ogType)}">
   <meta property="og:site_name" content="CodeExplorer">
   <meta property="og:title" content="${escapeAttr(meta.ogTitle || meta.title)}">
   <meta property="og:description" content="${escapeAttr(meta.ogDescription || meta.description)}">
   <meta property="og:url" content="${escapeAttr(meta.canonical)}">
-  <meta property="og:image" content="https://code-explorer.app/all_services.png">
+  <meta property="og:image" content="${escapeAttr(ogImage)}">${publishedMeta}
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeAttr(meta.twitterTitle || meta.ogTitle || meta.title)}">
   <meta name="twitter:description" content="${escapeAttr(meta.twitterDescription || meta.ogDescription || meta.description)}">
-  <meta name="twitter:image" content="https://code-explorer.app/all_services.png">
+  <meta name="twitter:image" content="${escapeAttr(ogImage)}">
 
   <link rel="stylesheet" href="/fonts/fonts.css?v=1">
   <link rel="stylesheet" href="/assets/${cssFile}">
 </head>
 <body>
-  <div id="root">${appHtml}</div>
+  <div id="root" data-prerendered="${escapeAttr(routePath)}">${appHtml}</div>
   <script type="module" src="/assets/${jsFile}"></script>
 </body>
 </html>
 `;
+}
 
-fs.writeFileSync(path.join(siteDir, 'index.html'), html, 'utf8');
+// 3a. Root SPA entry
+const rootMeta = ROUTES_DATA['/'];
+fs.writeFileSync(
+  path.join(siteDir, 'index.html'),
+  buildHtmlDocument('/', rootMeta, renderRoute('/')),
+  'utf8',
+);
+
+// 3b. Prerendered /blog and /blog/<slug> pages for instant SEO & social previews
+const blogOutDir = path.join(siteDir, 'blog');
+fs.rmSync(blogOutDir, { recursive: true, force: true });
+fs.mkdirSync(blogOutDir, { recursive: true });
+
+const blogIndexMeta = ROUTES_DATA['/blog'];
+fs.writeFileSync(
+  path.join(blogOutDir, 'index.html'),
+  buildHtmlDocument('/blog', blogIndexMeta, renderRoute('/blog')),
+  'utf8',
+);
+
+for (const post of BLOG_POSTS) {
+  const postDir = path.join(blogOutDir, post.slug);
+  fs.mkdirSync(postDir, { recursive: true });
+  const postMeta = ROUTES_DATA[post.routePath];
+  fs.writeFileSync(
+    path.join(postDir, 'index.html'),
+    buildHtmlDocument(post.routePath, postMeta, renderRoute(post.routePath)),
+    'utf8',
+  );
+}
+
 fs.rmSync(path.join(siteDir, 'dist'), { recursive: true, force: true });
 fs.rmSync(path.join(siteDir, '.prerender'), { recursive: true, force: true });
-console.log('4. Pure SPA build complete (site/index.html + site/assets/*).');
+console.log(`4. Build complete (site/index.html, site/blog/* [${BLOG_POSTS.length} post(s)], site/rss.xml, site/assets/*).`);

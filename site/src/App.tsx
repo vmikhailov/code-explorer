@@ -6,7 +6,9 @@ import { OntologyPage } from './pages/OntologyPage';
 import { BenchmarksPage } from './pages/BenchmarksPage';
 import { BenchmarkCasePage } from './pages/BenchmarkCasePage';
 import { PrivacyPage } from './pages/PrivacyPage';
-import { ROUTES_DATA } from './generated/routesData';
+import { BlogIndexPage } from './pages/BlogIndexPage';
+import { BlogPostPage } from './pages/BlogPostPage';
+import { ALL_ROUTES_DATA } from './allRoutes';
 import { extractRouteFromHref, normalizeRoute } from './router';
 
 export interface AppProps {
@@ -17,6 +19,8 @@ const HOME_ROUTE = '/';
 const ARCH_ROUTE = '/architectures';
 const ONTOLOGY_ROUTE = '/ontology';
 const BENCHMARKS_ROUTE = '/benchmarks';
+const BLOG_ROUTE = '/blog';
+const BLOG_PREFIX = '/blog/';
 const PRIVACY_ROUTE = '/privacy';
 
 const POPSTATE_EVENT = 'popstate';
@@ -49,7 +53,7 @@ export const App: React.FC<AppProps> = ({ initialPath }) => {
   );
 
   useEffect(() => {
-    const entry = ROUTES_DATA[currentRoute];
+    const entry = ALL_ROUTES_DATA[currentRoute];
     if (entry && typeof document !== 'undefined') {
       document.title = entry.title;
     }
@@ -138,6 +142,10 @@ export const App: React.FC<AppProps> = ({ initialPath }) => {
     pageView = <OntologyPage />;
   } else if (currentRoute === BENCHMARKS_ROUTE) {
     pageView = <BenchmarksPage />;
+  } else if (currentRoute === BLOG_ROUTE) {
+    pageView = <BlogIndexPage />;
+  } else if (currentRoute.startsWith(BLOG_PREFIX)) {
+    pageView = <BlogPostPage routePath={currentRoute} />;
   } else if (currentRoute === PRIVACY_ROUTE) {
     pageView = <PrivacyPage />;
   } else {

@@ -52,6 +52,12 @@ export const MastFooter: React.FC<MastFooterProps> = ({
           <a href="/benchmarks">Benchmarks</a>
         </li>
         <li>
+          <a href="/blog">Blog</a>
+        </li>
+        <li>
+          <a href="/rss.xml">RSS Feed</a>
+        </li>
+        <li>
           <a href="/ontology">Graph ontology</a>
         </li>
         <li>

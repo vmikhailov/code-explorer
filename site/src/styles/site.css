@@ -3,6 +3,7 @@
 @import "./ontology.css";
 @import "./architectures.css";
 @import "./privacy.css";
+@import "./blog.css";
 
 #root {
   display: contents;

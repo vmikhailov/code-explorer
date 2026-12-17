@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>CodeExplorer Blog</title>
+    <link>https://code-explorer.app/blog</link>
+    <description>Engineering notes on architecture governance, coding agents, deterministic CI gates, and real-world brownfield benchmarks.</description>
+    <language>en-us</language>
+    <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>How to Prevent AI from Ruining Your Codebase</title>
+      <link>https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</guid>
+      <pubDate>Thu, 17 Dec 2026 12:00:00 GMT</pubDate>
+      <description>Coding agents pass unit tests while quietly copying legacy architectural shortcuts. Here is what happened across four tasks on a 2.5M-LOC monorepo, why prompts and code graphs alone failed, and how Cypher gates with ratchet baselines fixed it.</description>
+    </item>
+  </channel>
+</rss>

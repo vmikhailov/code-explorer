@@ -393,6 +393,36 @@ p code, th code {
   flex-shrink: 0;
 }
 
+.nav-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-icon-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-3);
+  text-decoration: none;
+  transition: color 160ms var(--ease), background-color 160ms var(--ease);
+}
+
+.nav-icon-link:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--bg-raise-2) 70%, transparent);
+}
+
+.nav-github-icon {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  display: block;
+}
+
 .nav-version {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -1113,5 +1143,11 @@ details.prompt-drawer[open] > summary .prompt-drawer-toggle::before {
 @media (max-width: 760px) {
   .footer-links {
     grid-template-columns: repeat(2, max-content);
+  }
+}
+
+@media (max-width: 420px) {
+  .footer-links {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

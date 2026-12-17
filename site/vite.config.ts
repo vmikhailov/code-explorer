@@ -26,6 +26,8 @@ export default defineConfig({
             url === '/ontology.html' ||
             url === '/benchmarks' ||
             url === '/benchmarks.html' ||
+            url === '/blog' ||
+            url.startsWith('/blog/') ||
             url === '/privacy' ||
             url === '/privacy.html' ||
             url.startsWith('/benchmarks/0')
