@@ -9,6 +9,8 @@ mod hcl_ast;
 mod hcl_lexer;
 mod hcl_parser;
 
+use rustc_hash::FxHashMap;
+
 use ce_parser_sdk::{FileParser, ParseContext, ParseResult, ParserId, ProjectParser};
 use ce_uast::{
     DependencyScope, MemberSyntaxKind, NodeId, NodePayload, NodeRange, ProjectRefKind,
@@ -24,7 +26,7 @@ pub const PROJECT_ID: ParserId = ParserId("infra.terraform");
 pub const TERRAFORM_PREFERRED_PARSERS: &[ParserId] = &[ID];
 
 /// Stateless Layer 2 manifest parser for Terraform / OpenTofu / Terragrunt directories
-/// (`*.tf`, `*.tofu`, `terragrunt.hcl`). Files are also parsed in Layer 3 as HCL source.
+/// (`*.tf`, `*.tofu`, `terragrunt.hcl`, `root.hcl`). Files are also parsed in Layer 3 as HCL source.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TerraformProjectParser;
 
@@ -40,7 +42,7 @@ impl ProjectParser for TerraformProjectParser {
     }
 
     fn manifest_patterns(&self) -> &'static [&'static str] {
-        &["*.tf", "*.tofu", "terragrunt.hcl"]
+        &["*.tf", "*.tofu", "terragrunt.hcl", "root.hcl"]
     }
 
     fn manifest_is_also_source(&self, _file_name: &str) -> bool {
@@ -65,21 +67,63 @@ impl ProjectParser for TerraformProjectParser {
         let mut props = Vec::new();
         let mut is_test = ctx.file_path.to_ascii_lowercase().ends_with(".tftest.hcl");
 
+        let fname = ctx.file_name();
+        let is_root_hcl = fname.eq_ignore_ascii_case("root.hcl");
+        let is_terragrunt_hcl = fname.eq_ignore_ascii_case("terragrunt.hcl");
+
+        if is_root_hcl {
+            push_build_prop(&mut arena, &mut props, doc_span, "hierarchy_role", "root");
+        } else if is_terragrunt_hcl {
+            push_build_prop(
+                &mut arena,
+                &mut props,
+                doc_span,
+                "hierarchy_role",
+                "aggregatable",
+            );
+        }
+
         if !TerraformParser.should_skip_file(ctx.file_path) {
             let hcl = hcl_parser::parse_hcl(ctx.source);
+            let locals = collect_manifest_locals(&hcl);
+            let mut parent_refs_seen: Vec<String> = Vec::new();
+
             for block in &hcl.blocks {
                 match block.header.as_str() {
                     "terraform" => {
+                        let bspan = li.span_for_line(block.start_line);
                         if let Some(rv) = block
                             .find_attribute("required_version")
                             .and_then(|a| extract_hcl_string(&a.value))
                         {
-                            let k = arena.intern_str("required_version");
-                            let v = arena.intern_str(rv);
-                            props.push(arena.alloc(
-                                li.span_for_line(block.start_line),
-                                NodePayload::BuildProperty { key: k, value: v },
-                            ));
+                            push_build_prop(&mut arena, &mut props, bspan, "required_version", rv);
+                        }
+                        if let Some(src_attr) = block.find_attribute("source") {
+                            let sspan = li.span_for_line(src_attr.line);
+                            let mut parent_files = Vec::new();
+                            collect_find_in_parent_folders(&src_attr.value, &mut parent_files);
+                            for pf in parent_files {
+                                if !parent_refs_seen.contains(&pf) {
+                                    parent_refs_seen.push(pf.clone());
+                                    push_build_prop(
+                                        &mut arena,
+                                        &mut props,
+                                        sspan,
+                                        "parent_manifest_ref",
+                                        &pf,
+                                    );
+                                }
+                            }
+                            if let Some(src_val) = resolve_hcl_path_expr(&src_attr.value, &locals) {
+                                push_module_source_dep(
+                                    &src_val,
+                                    None,
+                                    sspan,
+                                    &mut arena,
+                                    &mut deps,
+                                    &mut proj_refs,
+                                );
+                            }
                         }
                         for nb in &block.nested_blocks {
                             if nb.header == "required_providers" {
@@ -119,54 +163,77 @@ impl ProjectParser for TerraformProjectParser {
                         }
                     }
                     "module" => {
-                        if let Some(src_val) = block
-                            .find_attribute("source")
-                            .and_then(|a| extract_hcl_string(&a.value))
+                        if let Some(src_attr) = block.find_attribute("source")
+                            && let Some(src_val) = resolve_hcl_path_expr(&src_attr.value, &locals)
                         {
                             let span = li.span_for_line(block.start_line);
-                            if src_val.starts_with("./") || src_val.starts_with("../") {
-                                let target_s = arena.intern_str(src_val);
-                                proj_refs.push(arena.alloc(
-                                    span,
-                                    NodePayload::ProjectReference {
-                                        target_path: target_s,
-                                        alias: SourceSlice::EMPTY,
-                                        kind: ProjectRefKind::ProjectRef,
-                                    },
-                                ));
-                            } else {
-                                let name_s = arena.intern_str(src_val);
-                                let ver_s = block
-                                    .find_attribute("version")
-                                    .and_then(|a| extract_hcl_string(&a.value))
-                                    .map(|v| arena.intern_str(v))
-                                    .unwrap_or(SourceSlice::EMPTY);
-                                deps.push(arena.alloc(
-                                    span,
-                                    NodePayload::PackageDependency {
-                                        name: name_s,
-                                        version: ver_s,
-                                        scope: DependencyScope::Runtime,
-                                        is_workspace_inherited: false,
-                                    },
-                                ));
-                            }
+                            let explicit_ver = block
+                                .find_attribute("version")
+                                .and_then(|a| extract_hcl_string(&a.value));
+                            push_module_source_dep(
+                                &src_val,
+                                explicit_ver,
+                                span,
+                                &mut arena,
+                                &mut deps,
+                                &mut proj_refs,
+                            );
                         }
                     }
                     "dependency" => {
-                        if let Some(cp) = block
-                            .find_attribute("config_path")
-                            .and_then(|a| extract_hcl_string(&a.value))
+                        if let Some(cp_attr) = block.find_attribute("config_path")
+                            && let Some(cp) = resolve_hcl_path_expr(&cp_attr.value, &locals)
                         {
-                            let target_s = arena.intern_str(cp);
-                            proj_refs.push(arena.alloc(
-                                li.span_for_line(block.start_line),
-                                NodePayload::ProjectReference {
-                                    target_path: target_s,
-                                    alias: SourceSlice::EMPTY,
-                                    kind: ProjectRefKind::ProjectRef,
-                                },
-                            ));
+                            push_local_project_ref(
+                                &cp,
+                                li.span_for_line(cp_attr.line),
+                                &mut arena,
+                                &mut proj_refs,
+                            );
+                        }
+                    }
+                    "dependencies" => {
+                        if let Some(paths_attr) = block.find_attribute("paths")
+                            && let HclExpr::Tuple { elements, .. } = &paths_attr.value
+                        {
+                            for elem in elements {
+                                if let Some(cp) = resolve_hcl_path_expr(elem, &locals) {
+                                    push_local_project_ref(
+                                        &cp,
+                                        li.span_for_line(elem.line()),
+                                        &mut arena,
+                                        &mut proj_refs,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "include" => {
+                        if let Some(path_attr) = block.find_attribute("path") {
+                            let ispan = li.span_for_line(path_attr.line);
+                            let mut parent_files = Vec::new();
+                            collect_find_in_parent_folders(&path_attr.value, &mut parent_files);
+                            for pf in parent_files {
+                                if !parent_refs_seen.contains(&pf) {
+                                    parent_refs_seen.push(pf.clone());
+                                    push_build_prop(
+                                        &mut arena,
+                                        &mut props,
+                                        ispan,
+                                        "parent_manifest_ref",
+                                        &pf,
+                                    );
+                                }
+                            }
+                            if let Some(inc_path) = resolve_hcl_path_expr(&path_attr.value, &locals)
+                            {
+                                push_local_project_ref(
+                                    &inc_path,
+                                    ispan,
+                                    &mut arena,
+                                    &mut proj_refs,
+                                );
+                            }
                         }
                     }
                     "test" | "mock_provider" | "run" => {
@@ -175,12 +242,24 @@ impl ProjectParser for TerraformProjectParser {
                     _ => {}
                 }
             }
+
+            // Extract `read_terragrunt_config(...)` cross-config path references from all blocks/attrs.
+            let mut rtc_paths = Vec::new();
+            collect_read_terragrunt_config_paths(&hcl, &locals, &mut rtc_paths);
+            for (rtc_path, line) in rtc_paths {
+                push_local_project_ref(
+                    &rtc_path,
+                    li.span_for_line(line),
+                    &mut arena,
+                    &mut proj_refs,
+                );
+            }
         }
 
         let proj_name = tf_parent_dir_name(ctx.file_path);
         let name_s = arena.intern_str(&proj_name);
         let eco_s = arena.intern_str("terraform");
-        let ptype_s = arena.intern_str(if ctx.file_name().eq_ignore_ascii_case("terragrunt.hcl") {
+        let ptype_s = arena.intern_str(if is_terragrunt_hcl || is_root_hcl {
             "terragrunt"
         } else if ctx.file_path.ends_with(".tofu") {
             "opentofu"
@@ -226,6 +305,422 @@ impl ProjectParser for TerraformProjectParser {
     }
 }
 
+fn push_build_prop(
+    arena: &mut UastArena,
+    props: &mut Vec<NodeId>,
+    span: TextSpan,
+    key: &str,
+    value: &str,
+) {
+    let k = arena.intern_str(key);
+    let v = arena.intern_str(value);
+    props.push(arena.alloc(span, NodePayload::BuildProperty { key: k, value: v }));
+}
+
+fn collect_manifest_locals(hcl: &hcl_ast::HclFile) -> FxHashMap<String, String> {
+    let mut locals = FxHashMap::default();
+    for block in &hcl.blocks {
+        if block.header == "locals" {
+            for attr in &block.attributes {
+                if !attr.name.is_empty()
+                    && let Some(val) = attr.value.try_get_string_literal()
+                {
+                    locals.insert(attr.name.clone(), val.to_owned());
+                }
+            }
+        }
+    }
+    // Second pass for simple interpolated locals referencing earlier literal locals.
+    let snapshot = locals.clone();
+    for block in &hcl.blocks {
+        if block.header == "locals" {
+            for attr in &block.attributes {
+                if !attr.name.is_empty()
+                    && !locals.contains_key(&attr.name)
+                    && let Some(val) = resolve_hcl_path_expr(&attr.value, &snapshot)
+                {
+                    locals.insert(attr.name.clone(), val);
+                }
+            }
+        }
+    }
+    locals
+}
+
+fn collect_find_in_parent_folders(expr: &HclExpr, out: &mut Vec<String>) {
+    match expr {
+        HclExpr::Call {
+            function_name,
+            arguments,
+            ..
+        } => {
+            if function_name == "find_in_parent_folders" {
+                let target = arguments
+                    .first()
+                    .and_then(|a| a.try_get_string_literal())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("terragrunt.hcl");
+                out.push(target.to_owned());
+            }
+            for arg in arguments {
+                collect_find_in_parent_folders(arg, out);
+            }
+        }
+        HclExpr::Template { interpolations, .. } => {
+            for interp in interpolations {
+                collect_find_in_parent_folders(interp, out);
+            }
+        }
+        HclExpr::Tuple { elements, .. } => {
+            for el in elements {
+                collect_find_in_parent_folders(el, out);
+            }
+        }
+        HclExpr::ObjectExpr { entries, .. } => {
+            for entry in entries {
+                collect_find_in_parent_folders(&entry.value, out);
+            }
+        }
+        HclExpr::Complex {
+            sub_expressions, ..
+        } => {
+            for sub in sub_expressions {
+                collect_find_in_parent_folders(sub, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_hcl_path_expr(expr: &HclExpr, locals: &FxHashMap<String, String>) -> Option<String> {
+    match expr {
+        HclExpr::Literal {
+            kind: HclLiteralKind::String | HclLiteralKind::Heredoc,
+            value,
+            ..
+        } if !value.is_empty() => Some(expand_terragrunt_template(value, locals)),
+        HclExpr::Traversal { parts, .. } if parts.len() == 2 && parts[0] == "local" => {
+            locals.get(&parts[1]).cloned()
+        }
+        HclExpr::Template { raw_value, .. } if !raw_value.is_empty() => {
+            let expanded = expand_terragrunt_template(raw_value, locals);
+            let before_query = expanded.split('?').next().unwrap_or(&expanded);
+            if before_query.contains("${") || before_query.contains("%{") {
+                None
+            } else {
+                Some(expanded)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn expand_terragrunt_template(raw: &str, locals: &FxHashMap<String, String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = find_matching_brace(after) else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = after[..end].trim();
+        if let Some(local_key) = inner.strip_prefix("local.")
+            && let Some(val) = locals.get(local_key.trim())
+        {
+            out.push_str(val);
+        } else if inner == "get_terragrunt_dir()" || inner == "get_original_terragrunt_dir()" {
+            out.push('.');
+        } else if inner == "get_repo_root()" {
+            out.push_str("$(RepoRoot)");
+        } else if inner.starts_with("get_parent_terragrunt_dir(")
+            || (inner.starts_with("dirname(") && inner.contains("find_in_parent_folders("))
+        {
+            out.push_str("$(ParentRoot)");
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut in_quote = false;
+    let mut prev_escape = false;
+    for (i, ch) in s.char_indices() {
+        if in_quote {
+            if prev_escape {
+                prev_escape = false;
+            } else if ch == '\\' {
+                prev_escape = true;
+            } else if ch == '"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quote = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_local_or_macro_path(path: &str) -> bool {
+    path.starts_with("./")
+        || path.starts_with("../")
+        || path.starts_with("$(ParentRoot)")
+        || path.starts_with("$(RepoRoot)")
+}
+
+fn normalize_local_tf_path(raw: &str) -> String {
+    let without_query = raw.split('?').next().unwrap_or(raw).trim();
+    let slash = without_query.replace('\\', "/");
+    // Normalize Terraform double-slash module subdirectory delimiter (`../mod//sub` -> `../mod/sub`).
+    let mut out = slash.replace("//", "/");
+    while out.contains("//") {
+        out = out.replace("//", "/");
+    }
+    out
+}
+
+fn push_local_project_ref(
+    raw_path: &str,
+    span: TextSpan,
+    arena: &mut UastArena,
+    proj_refs: &mut Vec<NodeId>,
+) {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || !is_local_or_macro_path(trimmed) {
+        return;
+    }
+    let clean = normalize_local_tf_path(trimmed);
+    if clean.is_empty() {
+        return;
+    }
+    let target_s = arena.intern_str(&clean);
+    proj_refs.push(arena.alloc(
+        span,
+        NodePayload::ProjectReference {
+            target_path: target_s,
+            alias: SourceSlice::EMPTY,
+            kind: ProjectRefKind::ProjectRef,
+        },
+    ));
+}
+
+struct ParsedGitSource {
+    target_path: String,
+    repo_name: String,
+}
+
+fn parse_git_module_source(base: &str) -> Option<ParsedGitSource> {
+    let trimmed = base.trim();
+    let after_git = trimmed.strip_prefix("git::").unwrap_or(trimmed);
+    let is_git_like = trimmed.starts_with("git::")
+        || after_git.starts_with("https://")
+        || after_git.starts_with("http://")
+        || after_git.starts_with("ssh://")
+        || after_git.starts_with("git@")
+        || after_git.starts_with("github.com/")
+        || after_git.starts_with("gitlab.com/")
+        || after_git.starts_with("bitbucket.org/");
+    if !is_git_like {
+        return None;
+    }
+
+    // Split repo URL from Terraform `//subdir` module path (ignoring scheme `://`).
+    let scheme_end = after_git.find("://").map(|i| i + 3).unwrap_or(0);
+    let (repo_url, subdir_opt) = match after_git[scheme_end..].find("//") {
+        Some(rel_pos) => {
+            let split_at = scheme_end + rel_pos;
+            let sub = after_git[split_at + 2..].trim_matches('/');
+            (&after_git[..split_at], (!sub.is_empty()).then_some(sub))
+        }
+        None => (after_git, None),
+    };
+
+    let normalized = repo_url.trim_end_matches('/').replace(':', "/");
+    let raw_repo = normalized.rsplit('/').next()?.trim();
+    let repo_name = raw_repo.strip_suffix(".git").unwrap_or(raw_repo).trim();
+    if repo_name.is_empty() || repo_name.contains("${") {
+        return None;
+    }
+
+    let target_path = match subdir_opt {
+        Some(sub) => format!("/{repo_name}/{sub}"),
+        None => format!("/{repo_name}"),
+    };
+    Some(ParsedGitSource {
+        target_path,
+        repo_name: repo_name.to_owned(),
+    })
+}
+
+fn extract_query_version(query: &str) -> Option<&str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && (k.eq_ignore_ascii_case("ref") || k.eq_ignore_ascii_case("version"))
+            && !v.trim().is_empty()
+            && !v.contains("${")
+        {
+            return Some(v.trim());
+        }
+    }
+    None
+}
+
+fn push_module_source_dep(
+    raw_source: &str,
+    explicit_version: Option<&str>,
+    span: TextSpan,
+    arena: &mut UastArena,
+    deps: &mut Vec<NodeId>,
+    proj_refs: &mut Vec<NodeId>,
+) {
+    let trimmed = raw_source.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let (base, query_opt) = match trimmed.split_once('?') {
+        Some((b, q)) => (b.trim(), Some(q)),
+        None => (trimmed, None),
+    };
+    if base.is_empty() || base.contains("${") {
+        return;
+    }
+
+    if is_local_or_macro_path(base) {
+        push_local_project_ref(base, span, arena, proj_refs);
+        return;
+    }
+
+    if let Some(git) = parse_git_module_source(base) {
+        let target_s = arena.intern_str(&git.target_path);
+        let alias_s = arena.intern_str(&git.repo_name);
+        proj_refs.push(arena.alloc(
+            span,
+            NodePayload::ProjectReference {
+                target_path: target_s,
+                alias: alias_s,
+                kind: ProjectRefKind::ProjectRef,
+            },
+        ));
+        return;
+    }
+
+    // Terraform Registry (`tfr:///namespace/name/provider` or `namespace/name/provider`).
+    let clean_name = base
+        .strip_prefix("tfr:///")
+        .or_else(|| base.strip_prefix("tfr://registry.terraform.io/"))
+        .or_else(|| base.strip_prefix("tfr://"))
+        .unwrap_or(base)
+        .trim_matches('/');
+    if clean_name.is_empty() {
+        return;
+    }
+    let ver = explicit_version.or_else(|| query_opt.and_then(extract_query_version));
+    let name_s = arena.intern_str(clean_name);
+    let ver_s = match ver {
+        Some(v) => arena.intern_str(v),
+        None => SourceSlice::EMPTY,
+    };
+    deps.push(arena.alloc(
+        span,
+        NodePayload::PackageDependency {
+            name: name_s,
+            version: ver_s,
+            scope: DependencyScope::Runtime,
+            is_workspace_inherited: false,
+        },
+    ));
+}
+
+fn collect_read_terragrunt_config_paths(
+    hcl: &hcl_ast::HclFile,
+    locals: &FxHashMap<String, String>,
+    out: &mut Vec<(String, u32)>,
+) {
+    fn visit_expr(
+        expr: &HclExpr,
+        locals: &FxHashMap<String, String>,
+        out: &mut Vec<(String, u32)>,
+    ) {
+        match expr {
+            HclExpr::Call {
+                function_name,
+                arguments,
+                line,
+            } => {
+                if function_name == "read_terragrunt_config"
+                    && let Some(first) = arguments.first()
+                    && let Some(path) = resolve_hcl_path_expr(first, locals)
+                    && is_local_or_macro_path(&path)
+                {
+                    out.push((path, *line));
+                }
+                for arg in arguments {
+                    visit_expr(arg, locals, out);
+                }
+            }
+            HclExpr::Tuple { elements, .. } => {
+                for el in elements {
+                    visit_expr(el, locals, out);
+                }
+            }
+            HclExpr::ObjectExpr { entries, .. } => {
+                for entry in entries {
+                    visit_expr(&entry.value, locals, out);
+                }
+            }
+            HclExpr::Template { interpolations, .. } => {
+                for interp in interpolations {
+                    visit_expr(interp, locals, out);
+                }
+            }
+            HclExpr::Complex {
+                sub_expressions, ..
+            } => {
+                for sub in sub_expressions {
+                    visit_expr(sub, locals, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_block(
+        block: &HclBlock,
+        locals: &FxHashMap<String, String>,
+        out: &mut Vec<(String, u32)>,
+    ) {
+        for attr in &block.attributes {
+            visit_expr(&attr.value, locals, out);
+        }
+        for nb in &block.nested_blocks {
+            visit_block(nb, locals, out);
+        }
+    }
+
+    for block in &hcl.blocks {
+        visit_block(block, locals, out);
+    }
+    for attr in &hcl.attributes {
+        visit_expr(&attr.value, locals, out);
+    }
+}
+
 fn extract_hcl_string(expr: &HclExpr) -> Option<&str> {
     match expr {
         HclExpr::Literal {
@@ -241,11 +736,15 @@ fn tf_parent_dir_name(file_path: &str) -> String {
     let trimmed = file_path.trim_matches(['/', '\\']);
     let mut parts = trimmed.rsplit(['/', '\\']);
     let _fname = parts.next();
-    parts
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("terraform-root")
-        .to_owned()
+    let Some(parent) = parts.next().filter(|s| !s.is_empty()) else {
+        return "terraform-root".to_owned();
+    };
+    if parent.eq_ignore_ascii_case("terragrunt")
+        && let Some(grandparent) = parts.next().filter(|s| !s.is_empty())
+    {
+        return format!("{grandparent}/{parent}");
+    }
+    parent.to_owned()
 }
 
 /// Pure UAST HCL2 / Terraform / OpenTofu / Terragrunt parser.
@@ -760,6 +1259,34 @@ fn lower_block(
             out.push(tid);
         }
         "terraform" => {
+            if let Some(src_attr) = block.find_attribute("source") {
+                let sspan = li.span_for_line(src_attr.line);
+                let mut anns = vec![make_tag_ann(arena, sspan, "tf:attr", &["terraform.source"])];
+                if let Some(summary) = src_attr.value.format_value_summary() {
+                    anns.push(make_tag_ann(arena, sspan, "tf:val", &[&summary]));
+                }
+                push_ref_anns(
+                    arena,
+                    sspan,
+                    &src_attr.value.collect_references("source"),
+                    &mut anns,
+                );
+                let annotations = arena.push_children(&anns);
+                let name_slice = arena.intern_str("terraform.source");
+                let mid = arena.alloc(
+                    sspan,
+                    NodePayload::MemberDeclaration {
+                        kind: MemberSyntaxKind::Field,
+                        name: name_slice,
+                        modifiers: SyntaxModifiers::PUBLIC,
+                        type_ref: None,
+                        initializer: None,
+                        annotations,
+                    },
+                );
+                arena.set_parents(annotations, mid);
+                out.push(mid);
+            }
             for nested in &block.nested_blocks {
                 if nested.header == "required_providers" {
                     for attr in &nested.attributes {
@@ -857,6 +1384,117 @@ mod tests {
         assert_eq!(
             tf_role_and_test("infra/smoke.tftest.hcl", test_src),
             (ProjectRoleHint::TestSuite, true)
+        );
+    }
+
+    #[test]
+    fn terragrunt_manifest_recognizes_root_hcl_and_extracts_all_block_dependencies() {
+        assert!(TerraformProjectParser.manifest_patterns().contains(&"root.hcl"));
+        assert!(
+            TerraformProjectParser
+                .manifest_patterns()
+                .contains(&"terragrunt.hcl")
+        );
+
+        let root_src = "locals {\n  region = \"eu-west-1\"\n}\n";
+        let (root_arena, _) = TerraformProjectParser
+            .parse_manifest_to_uast(&ParseContext::new(
+                "worka-booking-api/terragrunt/root.hcl",
+                root_src,
+            ))
+            .expect("parse root.hcl");
+        let mut root_name = String::new();
+        let mut root_ptype = String::new();
+        let mut root_props = Vec::new();
+        for n in &root_arena.nodes {
+            match &n.payload {
+                NodePayload::ProjectDeclaration {
+                    name, project_type, ..
+                } => {
+                    root_name = root_arena.slice_trimmed(*name, root_src).to_owned();
+                    root_ptype = root_arena.slice_trimmed(*project_type, root_src).to_owned();
+                }
+                NodePayload::BuildProperty { key, value } => {
+                    root_props.push((
+                        root_arena.slice_trimmed(*key, root_src).to_owned(),
+                        root_arena.slice_trimmed(*value, root_src).to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(root_name, "worka-booking-api/terragrunt");
+        assert_eq!(root_ptype, "terragrunt");
+        assert!(root_props.contains(&("hierarchy_role".to_owned(), "root".to_owned())));
+
+        let leaf_src = r#"
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+include "shared" {
+  path = "../../../../shared/common.hcl"
+}
+
+locals {
+  mod_src    = "git::https://github.com/iwg/worka-terraform-modules.git//modules/alb?ref=v1.2.0"
+  env_common = read_terragrunt_config("../../../_envcommon/alb.hcl")
+}
+
+terraform {
+  source = local.mod_src
+}
+
+dependency "vpc" {
+  config_path = "../vpc"
+}
+
+dependencies {
+  paths = ["../iam", "../../../../shared-infra/kms"]
+}
+"#;
+        let (leaf_arena, _) = TerraformProjectParser
+            .parse_manifest_to_uast(&ParseContext::new(
+                "worka-booking-api/terragrunt/eu-west-1/dev/alb/terragrunt.hcl",
+                leaf_src,
+            ))
+            .expect("parse leaf terragrunt.hcl");
+        let mut refs = Vec::new();
+        let mut props = Vec::new();
+        for n in &leaf_arena.nodes {
+            match &n.payload {
+                NodePayload::ProjectReference { target_path, .. } => {
+                    refs.push(leaf_arena.slice_trimmed(*target_path, leaf_src).to_owned());
+                }
+                NodePayload::BuildProperty { key, value } => {
+                    props.push((
+                        leaf_arena.slice_trimmed(*key, leaf_src).to_owned(),
+                        leaf_arena.slice_trimmed(*value, leaf_src).to_owned(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert!(props.contains(&("hierarchy_role".to_owned(), "aggregatable".to_owned())));
+        assert!(props.contains(&("parent_manifest_ref".to_owned(), "root.hcl".to_owned())));
+        assert!(
+            refs.iter()
+                .any(|r| r == "/worka-terraform-modules/modules/alb"),
+            "missing git module ref: {refs:?}"
+        );
+        assert!(refs.iter().any(|r| r == "../vpc"), "missing dependency ref: {refs:?}");
+        assert!(refs.iter().any(|r| r == "../iam"), "missing dependencies.paths ref: {refs:?}");
+        assert!(
+            refs.iter().any(|r| r == "../../../../shared-infra/kms"),
+            "missing cross-tree dependencies.paths ref: {refs:?}"
+        );
+        assert!(
+            refs.iter().any(|r| r == "../../../../shared/common.hcl"),
+            "missing direct include.path ref: {refs:?}"
+        );
+        assert!(
+            refs.iter().any(|r| r == "../../../_envcommon/alb.hcl"),
+            "missing read_terragrunt_config ref: {refs:?}"
         );
     }
 }

@@ -1188,22 +1188,388 @@ fn sample_projects_terraform_full_scan_extracts_hybrid_python_tf_terragrunt_incl
     let proj_names: BTreeSet<String> = query_strings(&store, "MATCH (p:Project) RETURN p.name")
         .into_iter()
         .collect();
-    for expected in [
-        "aws-infra",
-        "hybrid-python-tf",
-        "terragrunt-live",
-        "bngteam",
-        "frontend-p360",
-    ] {
+    for expected in ["aws-infra", "hybrid-python-tf", "terragrunt-live"] {
         assert!(
             proj_names.contains(expected),
             "missing sample tf project `{expected}`, got {proj_names:?}"
         );
     }
+    for aggregated_leaf in ["bngteam", "frontend-p360"] {
+        assert!(
+            !proj_names.contains(aggregated_leaf),
+            "leaf terragrunt unit `{aggregated_leaf}` must be aggregated into `terragrunt-live`, got {proj_names:?}"
+        );
+    }
+    let proj_deps = query_pairs(
+        &store,
+        "MATCH (a:Project)-[:DEPENDS_ON]->(b:Project) RETURN a.name, b.name",
+    );
+    assert!(
+        proj_deps
+            .iter()
+            .any(|(a, b)| a == "terragrunt-live" && b == "aws-infra"),
+        "expected projected DEPENDS_ON terragrunt-live -> aws-infra, got {proj_deps:?}"
+    );
+    let leaf_members = query_strings(
+        &store,
+        "MATCH (m:Member) WHERE m.name STARTS WITH 'inputs.' RETURN m.name",
+    );
+    assert!(
+        leaf_members.iter().any(|n| n == "inputs.workgroup_name"),
+        "expected Layer 4 leaf inputs under aggregated project, got {leaf_members:?}"
+    );
 
     let hybrid_rows = query_rows(
         &store,
         "MATCH (cr:CloudResource {name: 'aws_s3_bucket.dataset'})-[:DEPENDS_ON]->(loc:Member {name: 'local.bucket_name'})-[:DEPENDS_ON]->(v:Member {name: 'var.dataset_name'}) RETURN cr.start_line, cr.end_line",
     );
     assert_eq!(hybrid_rows.len(), 1, "got {hybrid_rows:?}");
+}
+
+#[test]
+fn terragrunt_hierarchical_tree_aggregates_into_root_project_projects_deduped_deps_and_keeps_l4_enrichment()
+{
+    let ws = TempWorkspace::new("tg_agg_tree");
+
+    // Shared external modules repo in multi-repo workspace
+    ws.write(
+        "worka-terraform-modules/modules/alb/main.tf",
+        r#"variable "vpc_id" {
+  type = string
+}
+
+resource "aws_lb" "main" {
+  name = "booking-alb"
+}
+"#,
+    );
+    ws.write(
+        "worka-terraform-modules/modules/ecs/main.tf",
+        r#"variable "alb_arn" {
+  type = string
+}
+
+resource "aws_ecs_cluster" "main" {
+  name = "booking-ecs"
+}
+"#,
+    );
+
+    // Local repo Terraform module alongside Terragrunt tree
+    ws.write(
+        "worka-booking-api/terraform/shared-iam/main.tf",
+        r#"resource "aws_iam_role" "service" {
+  name = "booking-role"
+}
+"#,
+    );
+
+    // Terragrunt v0.68+ root.hcl tree (2 envs x 2 units = 4 leaves -> must become 1 :Project)
+    ws.write(
+        "worka-booking-api/terragrunt/root.hcl",
+        r#"locals {
+  account = "worka"
+}
+"#,
+    );
+    for env in ["dev", "prd"] {
+        ws.write(
+            &format!("worka-booking-api/terragrunt/eu-west-1/{env}/alb/terragrunt.hcl"),
+            r#"include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "git::https://github.com/iwg/worka-terraform-modules.git//modules/alb?ref=v1.2.0"
+}
+
+inputs = {
+  vpc_id = "vpc-123"
+}
+"#,
+        );
+        ws.write(
+            &format!("worka-booking-api/terragrunt/eu-west-1/{env}/ecs/terragrunt.hcl"),
+            r#"include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+
+terraform {
+  source = "git::https://github.com/iwg/worka-terraform-modules.git//modules/ecs?ref=v1.2.0"
+}
+
+dependency "alb" {
+  config_path = "../alb"
+}
+
+dependencies {
+  paths = ["../alb", "../../../../terraform/shared-iam"]
+}
+
+inputs = {
+  alb_arn = dependency.alb.outputs.arn
+}
+"#,
+        );
+    }
+
+    // Second repo using classic root terragrunt.hcl
+    ws.write(
+        "worka-payment-service/terragrunt/terragrunt.hcl",
+        "locals {\n  service = \"payments\"\n}\n",
+    );
+    for env in ["dev", "prd"] {
+        ws.write(
+            &format!("worka-payment-service/terragrunt/eu-west-1/{env}/alb/terragrunt.hcl"),
+            r#"include "root" {
+  path = find_in_parent_folders()
+}
+
+terraform {
+  source = "git::https://github.com/iwg/worka-terraform-modules.git//modules/alb?ref=v1.2.0"
+}
+"#,
+        );
+    }
+
+    let store = ws.scan();
+    let tg_projects = query_pairs(
+        &store,
+        "MATCH (p:Project) WHERE p.project_type = 'terragrunt' RETURN p.name, p.path ORDER BY p.path",
+    );
+    assert_eq!(
+        tg_projects,
+        vec![
+            (
+                "worka-booking-api/terragrunt".to_owned(),
+                "worka-booking-api/terragrunt".to_owned()
+            ),
+            (
+                "worka-payment-service/terragrunt".to_owned(),
+                "worka-payment-service/terragrunt".to_owned()
+            ),
+        ],
+        "expected exactly 1 Terragrunt :Project per Terragrunt root, got {tg_projects:?}"
+    );
+
+    // Deduplicated inter-project dependencies projected from leaf terragrunt.hcl files
+    let booking_deps = query_pairs(
+        &store,
+        "MATCH (a:Project {path: 'worka-booking-api/terragrunt'})-[:DEPENDS_ON]->(b:Project) RETURN b.name, b.path ORDER BY b.path",
+    );
+    assert_eq!(
+        booking_deps,
+        vec![
+            (
+                "shared-iam".to_owned(),
+                "worka-booking-api/terraform/shared-iam".to_owned()
+            ),
+            (
+                "alb".to_owned(),
+                "worka-terraform-modules/modules/alb".to_owned()
+            ),
+            (
+                "ecs".to_owned(),
+                "worka-terraform-modules/modules/ecs".to_owned()
+            ),
+        ],
+        "expected deduplicated cross-project deps without self-loops, got {booking_deps:?}"
+    );
+
+    // All leaf files belong to the aggregated parent project
+    let owned_files = query_strings(
+        &store,
+        "MATCH (p:Project {path: 'worka-booking-api/terragrunt'})-[:CONTAINS]->(f:File) RETURN f.path ORDER BY f.path",
+    );
+    assert!(
+        owned_files
+            .iter()
+            .any(|p| p == "worka-booking-api/terragrunt/eu-west-1/dev/alb/terragrunt.hcl")
+            && owned_files
+                .iter()
+                .any(|p| p == "worka-booking-api/terragrunt/eu-west-1/prd/ecs/terragrunt.hcl"),
+        "expected leaf terragrunt.hcl files attached to root project, got {owned_files:?}"
+    );
+
+    // Layer 4 enrichment & Configures links preserved across leaves
+    let configures = query_pairs(
+        &store,
+        "MATCH (inp:Member)-[:CONFIGURES]->(v:Member) RETURN inp.name, v.name ORDER BY inp.name",
+    );
+    assert!(
+        configures
+            .iter()
+            .any(|(i, v)| i == "inputs.vpc_id" && v == "var.vpc_id"),
+        "expected inputs.vpc_id -[:CONFIGURES]-> var.vpc_id, got {configures:?}"
+    );
+    assert!(
+        configures
+            .iter()
+            .any(|(i, v)| i == "inputs.alb_arn" && v == "var.alb_arn"),
+        "expected inputs.alb_arn -[:CONFIGURES]-> var.alb_arn, got {configures:?}"
+    );
+    let dep_edges = query_pairs(
+        &store,
+        "MATCH (inp:Member {name: 'inputs.alb_arn'})-[:DEPENDS_ON]->(d:Type {name: 'dependency.alb'}) RETURN inp.file_path, d.name",
+    );
+    assert_eq!(
+        dep_edges.len(),
+        2,
+        "expected dev and prd ecs leaves to preserve dependency.alb edges, got {dep_edges:?}"
+    );
+}
+
+#[test]
+fn terragrunt_custom_include_parent_without_root_hcl_aggregates_into_included_parent() {
+    let ws = TempWorkspace::new("tg_custom_parent");
+    ws.write(
+        "service-api/terragrunt/common.hcl",
+        "locals {\n  env_prefix = \"svc\"\n}\n",
+    );
+    ws.write(
+        "service-api/terragrunt/eu-west-1/dev/alb/terragrunt.hcl",
+        r#"include "root" {
+  path = find_in_parent_folders("common.hcl")
+}
+"#,
+    );
+    ws.write(
+        "service-api/terragrunt/eu-west-1/prd/ecs/terragrunt.hcl",
+        r#"include "root" {
+  path = find_in_parent_folders("common.hcl")
+}
+"#,
+    );
+
+    let store = ws.scan();
+    let tg_projects = query_pairs(
+        &store,
+        "MATCH (p:Project) WHERE p.project_type = 'terragrunt' RETURN p.name, p.path",
+    );
+    assert_eq!(
+        tg_projects,
+        vec![(
+            "service-api/terragrunt".to_owned(),
+            "service-api/terragrunt".to_owned()
+        )],
+        "expected custom find_in_parent_folders(\"common.hcl\") parent to become single root project, got {tg_projects:?}"
+    );
+}
+
+#[test]
+fn terragrunt_edge_cases_preserve_standalone_mixed_dirs_and_plain_terraform_modules() {
+    let ws = TempWorkspace::new("tg_edge_cases");
+
+    // 1. Standalone terragrunt.hcl without any parent root
+    ws.write(
+        "standalone-unit/terragrunt.hcl",
+        "locals {\n  standalone = true\n}\n",
+    );
+
+    // 2. Rooted Terragrunt tree with a pure leaf, a mixed (*.tf + terragrunt.hcl) dir, and a plain *.tf module
+    ws.write("tg-root/root.hcl", "locals {\n  org = \"acme\"\n}\n");
+    ws.write(
+        "tg-root/dev/pure-leaf/terragrunt.hcl",
+        r#"include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+terraform {
+  source = "../../modules/net"
+}
+"#,
+    );
+    ws.write(
+        "tg-root/dev/mixed-unit/main.tf",
+        "resource \"aws_s3_bucket\" \"mixed\" {\n  bucket = \"mixed-bucket\"\n}\n",
+    );
+    ws.write(
+        "tg-root/dev/mixed-unit/terragrunt.hcl",
+        r#"include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+"#,
+    );
+    ws.write(
+        "tg-root/modules/net/main.tf",
+        "resource \"aws_vpc\" \"net\" {\n  cidr_block = \"10.0.0.0/16\"\n}\n",
+    );
+
+    // 3. Mixed *.tf + terragrunt.hcl directories referencing a shared parent `state.hcl` (immich pattern)
+    //    must remain standalone Terraform projects without synthesizing a spurious `deployment` root project.
+    ws.write("deployment/state.hcl", "remote_state {\n  backend = \"pg\"\n}\n");
+    ws.write(
+        "deployment/modules/docs/main.tf",
+        "resource \"aws_s3_bucket\" \"docs\" {\n  bucket = \"docs-site\"\n}\n",
+    );
+    ws.write(
+        "deployment/modules/docs/terragrunt.hcl",
+        "include {\n  path = find_in_parent_folders(\"state.hcl\")\n}\n",
+    );
+
+    let store = ws.scan();
+    let projects = query_pairs(
+        &store,
+        "MATCH (p:Project) RETURN p.name, p.path ORDER BY p.path",
+    );
+    assert_eq!(
+        projects,
+        vec![
+            ("docs".to_owned(), "deployment/modules/docs".to_owned()),
+            ("standalone-unit".to_owned(), "standalone-unit".to_owned()),
+            ("tg-root".to_owned(), "tg-root".to_owned()),
+            ("mixed-unit".to_owned(), "tg-root/dev/mixed-unit".to_owned()),
+            ("net".to_owned(), "tg-root/modules/net".to_owned()),
+        ],
+        "expected docs (without spurious deployment root), standalone, tg-root, mixed-unit, and plain tf module net (without pure-leaf), got {projects:?}"
+    );
+
+    let deps = query_pairs(
+        &store,
+        "MATCH (a:Project)-[:DEPENDS_ON]->(b:Project) RETURN a.name, b.name",
+    );
+    assert!(
+        deps.iter().any(|(a, b)| a == "tg-root" && b == "net"),
+        "expected tg-root -> net dep projected from pure-leaf, got {deps:?}"
+    );
+}
+
+#[test]
+fn terragrunt_root_hcl_at_workspace_root_collapses_all_env_leaves_into_single_project() {
+    let ws = TempWorkspace::new("tg_ws_root");
+    ws.write(
+        "root.hcl",
+        r#"locals {
+  account_vars = read_terragrunt_config(find_in_parent_folders("account.hcl"))
+}
+"#,
+    );
+    ws.write("_envcommon/mysql.hcl", "inputs = {\n  port = 3306\n}\n");
+    for env in ["qa", "stage", "prod"] {
+        for unit in ["mysql", "webserver-cluster"] {
+            ws.write(
+                &format!("{env}/us-east-1/{unit}/terragrunt.hcl"),
+                r#"include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+include "envcommon" {
+  path = "${dirname(find_in_parent_folders("root.hcl"))}/_envcommon/mysql.hcl"
+  expose = true
+}
+"#,
+            );
+        }
+    }
+
+    let store = ws.scan();
+    let projects = query_pairs(
+        &store,
+        "MATCH (p:Project) RETURN p.project_type, p.path",
+    );
+    assert_eq!(
+        projects.len(),
+        1,
+        "expected exactly 1 aggregated :Project at workspace root, got {projects:?}"
+    );
+    assert_eq!(projects[0].0, "terragrunt");
+    assert_eq!(projects[0].1, "");
 }

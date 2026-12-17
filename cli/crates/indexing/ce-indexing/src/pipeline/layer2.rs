@@ -21,7 +21,8 @@ use crate::options::{IndexOptions, IndexStats};
 use crate::ownership::OwnershipIndex;
 use crate::progress::{ProgressPhase, ProgressTracker};
 use crate::project_resolver::{
-    extract_manifest_snapshot, resolve_projects_into_graph, ManifestExtractInput,
+    extract_manifest_snapshot, resolve_projects_into_graph, resolve_projects_into_graph_with_repos,
+    ManifestExtractInput,
 };
 use crate::snapshot::ManifestSnapshot;
 
@@ -143,6 +144,7 @@ pub fn run_layer2_projects(
         snapshots.len(),
         || "Classifying project languages and roles...".to_owned(),
     );
+    synthesize_hierarchical_parent_roots(options, discovery, parsers, &mut snapshots);
     synthesize_structural_projects(discovery, &mut snapshots);
     enrich_manifest_languages_and_roles(discovery, parsers, &mut snapshots);
     promote_manifestless_and_clean_vendor_subdirs(discovery, parsers, &mut snapshots);
@@ -185,8 +187,14 @@ pub fn run_layer2_projects(
         snapshots.len(),
         || format!("Resolving {} project dependency graphs...", snapshots.len()),
     );
-    let (mut ownership, local_dep_edges) = resolve_projects_into_graph(
+    let git_repo_dirs: Vec<String> = discovery
+        .git_repos
+        .iter()
+        .map(|(dir, _)| dir.clone())
+        .collect();
+    let (mut ownership, local_dep_edges) = resolve_projects_into_graph_with_repos(
         &snapshots,
+        &git_repo_dirs,
         graph,
         projects_struct_idx,
         ws_idx,
@@ -561,6 +569,247 @@ fn process_one_manifest(
     }
 }
 
+fn synthesize_hierarchical_parent_roots(
+    options: &IndexOptions,
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    snapshots: &mut Vec<ManifestSnapshot>,
+) {
+    let mut existing_hier_dirs: rustc_hash::FxHashSet<(String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut concrete_non_hier_dirs: rustc_hash::FxHashSet<(String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut existing_paths_low: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    for snap in snapshots.iter() {
+        existing_paths_low.insert(snap.rel_path.to_ascii_lowercase());
+        let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        for decl in &snap.declarations {
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            let role = decl
+                .properties
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("hierarchy_role"))
+                .map(|(_, v)| v.as_str());
+            if matches!(role, Some("root" | "aggregatable")) {
+                existing_hier_dirs.insert((eco_low, dir_low.clone()));
+            } else if decl.kind == crate::snapshot::ManifestKind::Project && !decl.is_aggregator {
+                concrete_non_hier_dirs.insert((eco_low, dir_low.clone()));
+            }
+        }
+    }
+
+    let mut has_parent_refs = false;
+    for snap in snapshots.iter() {
+        if snap.declarations.iter().any(|d| {
+            d.properties
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("parent_manifest_ref"))
+        }) {
+            has_parent_refs = true;
+            break;
+        }
+    }
+    if !has_parent_refs {
+        return;
+    }
+
+    let git_roots_low: Vec<String> = discovery
+        .git_repos
+        .iter()
+        .map(|(d, _)| d.trim_matches('/').to_ascii_lowercase())
+        .collect();
+    let enclosing_git_root = |dir_low: &str| -> &str {
+        let mut best: &str = "";
+        for r in &git_roots_low {
+            if r.is_empty() {
+                continue;
+            }
+            let m = dir_low == r.as_str()
+                || (dir_low.len() > r.len()
+                    && dir_low.starts_with(r.as_str())
+                    && dir_low.as_bytes().get(r.len()) == Some(&b'/'));
+            if m && r.len() > best.len() {
+                best = r.as_str();
+            }
+        }
+        best
+    };
+
+    let disc_by_low: FxHashMap<String, &DiscoveredFile> = discovery
+        .files
+        .iter()
+        .map(|df| (df.rel_path.to_ascii_lowercase(), df))
+        .collect();
+
+    // Queue `(parent_df, parser_id, project_type)` for outermost referenced parent config files
+    // not already represented as a hierarchical root manifest in `snapshots`.
+    let mut to_add: FxHashMap<String, (&DiscoveredFile, String, String)> = FxHashMap::default();
+
+    for snap in snapshots.iter() {
+        let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        if dir_low.is_empty() {
+            continue;
+        }
+        let min_root = enclosing_git_root(&dir_low);
+        for decl in &snap.declarations {
+            let is_aggregatable = decl.properties.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("hierarchy_role") && v == "aggregatable"
+            });
+            if !is_aggregatable {
+                continue;
+            }
+            let parent_refs: Vec<&str> = decl
+                .properties
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("parent_manifest_ref"))
+                .map(|(_, v)| v.as_str())
+                .collect();
+            if parent_refs.is_empty() {
+                continue;
+            }
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            // Mixed directories (co-located concrete manifests like `*.tf` + `terragrunt.hcl`)
+            // remain standalone projects and must not synthesize a spurious parent root project.
+            if concrete_non_hier_dirs.contains(&(eco_low.clone(), dir_low.clone())) {
+                continue;
+            }
+            // Skip if an existing ancestor hierarchical root already owns this directory.
+            let mut has_existing_anc = false;
+            let mut cur = dir_low.as_str();
+            loop {
+                match cur.rsplit_once('/') {
+                    Some((parent, _)) => {
+                        if !min_root.is_empty() && parent.len() < min_root.len() {
+                            break;
+                        }
+                        if existing_hier_dirs.contains(&(eco_low.clone(), parent.to_owned())) {
+                            has_existing_anc = true;
+                            break;
+                        }
+                        if parent == min_root {
+                            break;
+                        }
+                        cur = parent;
+                    }
+                    None => {
+                        if min_root.is_empty()
+                            && existing_hier_dirs.contains(&(eco_low.clone(), String::new()))
+                        {
+                            has_existing_anc = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if has_existing_anc {
+                continue;
+            }
+
+            // Find the outermost ancestor file referenced by `parent_manifest_ref` within the repo.
+            let mut outermost: Option<&DiscoveredFile> = None;
+            for pf in parent_refs {
+                let pf_low = pf.trim().trim_start_matches('/').to_ascii_lowercase();
+                if pf_low.is_empty() {
+                    continue;
+                }
+                let mut walk = dir_low.as_str();
+                loop {
+                    match walk.rsplit_once('/') {
+                        Some((parent, _)) => {
+                            if !min_root.is_empty() && parent.len() < min_root.len() {
+                                break;
+                            }
+                            let cand = if parent.is_empty() {
+                                pf_low.clone()
+                            } else {
+                                format!("{parent}/{pf_low}")
+                            };
+                            if let Some(&df) = disc_by_low.get(&cand) {
+                                if outermost.is_none_or(|best| df.rel_dir.len() < best.rel_dir.len())
+                                {
+                                    outermost = Some(df);
+                                }
+                                break;
+                            }
+                            if parent == min_root {
+                                break;
+                            }
+                            walk = parent;
+                        }
+                        None => {
+                            if min_root.is_empty()
+                                && let Some(&df) = disc_by_low.get(&pf_low)
+                                && outermost.is_none_or(|best| df.rel_dir.len() < best.rel_dir.len())
+                            {
+                                outermost = Some(df);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(df) = outermost {
+                let key = df.rel_path.to_ascii_lowercase();
+                if !existing_paths_low.contains(&key) {
+                    to_add
+                        .entry(key)
+                        .or_insert_with(|| (df, snap.parser_id.clone(), decl.project_type.clone()));
+                }
+            }
+        }
+    }
+
+    if to_add.is_empty() {
+        return;
+    }
+
+    let mut ordered: Vec<(&DiscoveredFile, String, String)> = to_add.into_values().collect();
+    ordered.sort_by(|a, b| a.0.rel_path.cmp(&b.0.rel_path));
+    for (df, parser_id_str, ptype) in ordered {
+        let Some(pp) = parsers
+            .all_project_parsers()
+            .iter()
+            .find(|p| p.id().as_str() == parser_id_str)
+        else {
+            continue;
+        };
+        let Ok((source, content_hash)) = read_file_and_hash(&options.workspace_root, &df.rel_path)
+        else {
+            continue;
+        };
+        let ctx = ParseContext::new(&df.rel_path, &source).with_registry(parsers);
+        if let Ok((arena, root)) = pp.parse_manifest_to_uast(&ctx) {
+            let mut snap = extract_manifest_snapshot(
+                &arena,
+                root,
+                ManifestExtractInput {
+                    source: &source,
+                    parser_id: pp.id(),
+                    rel_path: &df.rel_path,
+                    rel_dir: &df.rel_dir,
+                    content_hash,
+                    default_ecosystem: pp.ecosystem(),
+                    is_aggregator_file: false,
+                },
+            );
+            for decl in &mut snap.declarations {
+                decl.project_type = ptype.clone();
+                if let Some((_, val)) = decl
+                    .properties
+                    .iter_mut()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("hierarchy_role"))
+                {
+                    *val = "root".to_owned();
+                } else {
+                    decl.properties
+                        .push(("hierarchy_role".to_owned(), "root".to_owned()));
+                }
+            }
+            snapshots.push(snap);
+        }
+    }
+}
+
 fn synthesize_structural_projects(
     discovery: &DiscoveryResult,
     snapshots: &mut Vec<ManifestSnapshot>,
@@ -882,7 +1131,7 @@ fn promote_manifestless_and_clean_vendor_subdirs(
     let mut code_by_top: std::collections::BTreeMap<String, Vec<(&str, &'static str)>> =
         std::collections::BTreeMap::new();
     for df in &discovery.files {
-        if df.is_oversized || df.is_manifest {
+        if df.is_oversized || (df.is_manifest && !parsers.manifest_is_also_source(&df.rel_path)) {
             continue;
         }
         let Some((top, _)) = df.rel_path.split_once('/') else {
@@ -947,6 +1196,12 @@ fn promote_manifestless_and_clean_vendor_subdirs(
                 .iter()
                 .any(|(rp, _)| !nested_dirs.iter().any(|nd| path_under_dir(rp, nd)));
             let all_nested_are_vendor_or_reqs = nested_dirs.iter().all(|nd| {
+                let is_source_manifest = snapshots
+                    .iter()
+                    .any(|s| s.rel_dir == *nd && parsers.manifest_is_also_source(&s.rel_path));
+                if is_source_manifest {
+                    return false;
+                }
                 let inner = nd.get(top.len() + 1..).unwrap_or("");
                 let inner_depth = inner.split('/').count();
                 let nd_has_code = files.iter().any(|(rp, _)| path_under_dir(rp, nd));

@@ -567,7 +567,16 @@ pub fn apply_terraform_uast_semantics<'a>(
                     }
                 } else if let Some(aargs) = ann_args(arena, *annotations, src, "tf:attr").first() {
                     let aname = aargs.first().copied().unwrap_or("");
-                    let aval = aargs.get(1).copied().unwrap_or("");
+                    let aval = aargs
+                        .get(1)
+                        .copied()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            ann_args(arena, *annotations, src, "tf:val")
+                                .first()
+                                .and_then(|v| v.first().copied())
+                        })
+                        .unwrap_or("");
                     if !aname.is_empty() {
                         let node_id = member_ids_by_name
                             .get(aname)
@@ -596,6 +605,20 @@ pub fn apply_terraform_uast_semantics<'a>(
                             RelationshipKind::Contains,
                         );
                         symbols_by_canonical.insert(aname.to_owned(), node_id.clone());
+                        if let Some(var_name) = aname
+                            .strip_prefix("inputs.")
+                            .or_else(|| aname.strip_prefix("tfvars."))
+                            .filter(|s| !s.is_empty())
+                        {
+                            out.parsed.add_unresolved(
+                                UnresolvedRef::new(
+                                    &node_id,
+                                    format!("var.{var_name}"),
+                                    RelationshipKind::Configures,
+                                )
+                                .with_line(sl),
+                            );
+                        }
                         collect_tf_refs(arena, *annotations, src, &node_id, &mut pending_refs);
                     }
                 }

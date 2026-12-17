@@ -293,6 +293,10 @@ struct ManifestPrecedenceIndex {
     decl_name_counts: FxHashMap<String, usize>,
     dir_leaf_counts: FxHashMap<String, usize>,
     concrete_dirs: rustc_hash::FxHashSet<(String, String)>,
+    concrete_non_hier_dirs: rustc_hash::FxHashSet<(String, String)>,
+    hier_root_dirs: rustc_hash::FxHashSet<(String, String)>,
+    absorbed_hier_deps: FxHashMap<(String, String), Vec<ManifestDependency>>,
+    absorbed_hier_refs: FxHashMap<(String, String), Vec<(String, ManifestProjectRef)>>,
     wrangler_dirs: rustc_hash::FxHashSet<String>,
     js_ts_dirs: rustc_hash::FxHashSet<String>,
     js_workspace_dirs: rustc_hash::FxHashSet<String>,
@@ -378,7 +382,76 @@ fn index_ancestor_manifests(snapshots: &[ManifestSnapshot]) -> AncestorManifestI
     }
 }
 
-fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPrecedenceIndex {
+fn decl_hierarchy_role(decl: &ParsedManifestData) -> Option<&str> {
+    decl.properties
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("hierarchy_role"))
+        .map(|(_, v)| v.as_str())
+}
+
+fn enclosing_git_root<'a>(dir_low: &str, git_repo_dirs_low: &'a [String]) -> &'a str {
+    let mut best: &str = "";
+    for r in git_repo_dirs_low {
+        if r.is_empty() {
+            continue;
+        }
+        let matches = dir_low == r.as_str()
+            || (dir_low.len() > r.len()
+                && dir_low.starts_with(r.as_str())
+                && dir_low.as_bytes().get(r.len()) == Some(&b'/'));
+        if matches && r.len() > best.len() {
+            best = r.as_str();
+        }
+    }
+    best
+}
+
+/// Finds the outermost strict ancestor directory within `min_root_low` that hosts a
+/// hierarchical root/aggregatable manifest of the same ecosystem.
+fn find_absorbed_hierarchy_parent(
+    eco_low: &str,
+    dir_low: &str,
+    min_root_low: &str,
+    hier_root_dirs: &rustc_hash::FxHashSet<(String, String)>,
+) -> Option<String> {
+    if dir_low.is_empty() || dir_low == min_root_low {
+        return None;
+    }
+    let mut ancestors: Vec<&str> = Vec::new();
+    let mut cur = dir_low;
+    loop {
+        match cur.rsplit_once('/') {
+            Some((parent, _)) => {
+                if !min_root_low.is_empty() && parent.len() < min_root_low.len() {
+                    break;
+                }
+                ancestors.push(parent);
+                if parent == min_root_low {
+                    break;
+                }
+                cur = parent;
+            }
+            None => {
+                if min_root_low.is_empty() {
+                    ancestors.push("");
+                }
+                break;
+            }
+        }
+    }
+    // Check outermost ancestor first so multi-level trees collapse into one root project.
+    for anc in ancestors.into_iter().rev() {
+        if hier_root_dirs.contains(&(eco_low.to_owned(), anc.to_owned())) {
+            return Some(anc.to_owned());
+        }
+    }
+    None
+}
+
+fn build_manifest_precedence_index(
+    snapshots: &[ManifestSnapshot],
+    git_repo_dirs_low: &[String],
+) -> ManifestPrecedenceIndex {
     let mut unique_proj_dirs: rustc_hash::FxHashSet<(String, String, String)> =
         rustc_hash::FxHashSet::default();
     let mut distinct_non_agg_dirs: rustc_hash::FxHashSet<String> =
@@ -387,13 +460,21 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
     let mut dir_leaf_counts: FxHashMap<String, usize> = FxHashMap::default();
     let mut concrete_dirs: rustc_hash::FxHashSet<(String, String)> =
         rustc_hash::FxHashSet::default();
+    let mut concrete_non_hier_dirs: rustc_hash::FxHashSet<(String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut hier_root_dirs: rustc_hash::FxHashSet<(String, String)> =
+        rustc_hash::FxHashSet::default();
+    let mut absorbed_hier_deps: FxHashMap<(String, String), Vec<ManifestDependency>> =
+        FxHashMap::default();
+    let mut absorbed_hier_refs: FxHashMap<(String, String), Vec<(String, ManifestProjectRef)>> =
+        FxHashMap::default();
     let mut wrangler_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     let mut js_ts_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     let mut js_workspace_dirs: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     let mut absorbed_wrangler_deps: FxHashMap<String, Vec<ManifestDependency>> = FxHashMap::default();
 
     for snap in snapshots {
-        let dir_low = snap.rel_dir.to_ascii_lowercase();
+        let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
         if snap.parser_id == "js.wrangler" {
             wrangler_dirs.insert(dir_low.clone());
         }
@@ -404,6 +485,13 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
             let eco_low = decl.ecosystem.to_ascii_lowercase();
             if decl.kind == ManifestKind::Project && !decl.is_aggregator {
                 concrete_dirs.insert((eco_low.clone(), dir_low.clone()));
+                if let Some(role) = decl_hierarchy_role(decl) {
+                    if role == "root" || role == "aggregatable" {
+                        hier_root_dirs.insert((eco_low.clone(), dir_low.clone()));
+                    }
+                } else {
+                    concrete_non_hier_dirs.insert((eco_low.clone(), dir_low.clone()));
+                }
                 if eco_low == "js" && decl.project_type.eq_ignore_ascii_case("typescript") {
                     js_ts_dirs.insert(dir_low.clone());
                 }
@@ -415,12 +503,19 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
     }
 
     for snap in snapshots {
-        let dir_low = snap.rel_dir.to_ascii_lowercase();
+        let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        let min_root_low = enclosing_git_root(&dir_low, git_repo_dirs_low);
         let is_absorbed_wrangler = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs).is_some();
         for decl in &snap.declarations {
             let eco_low = decl.ecosystem.to_ascii_lowercase();
+            let is_absorbed_hier = decl.kind == ManifestKind::Project
+                && !decl.is_aggregator
+                && decl_hierarchy_role(decl) == Some("aggregatable")
+                && !concrete_non_hier_dirs.contains(&(eco_low.clone(), dir_low.clone()))
+                && find_absorbed_hierarchy_parent(&eco_low, &dir_low, min_root_low, &hier_root_dirs)
+                    .is_some();
             // Do not let suppressed manifests pollute `decl_name_counts` / `dir_leaf_counts`.
-            if eco_low == "js" && is_absorbed_wrangler {
+            if is_absorbed_hier || (eco_low == "js" && is_absorbed_wrangler) {
                 continue;
             }
             if eco_low == "python"
@@ -451,6 +546,8 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
     }
 
     for snap in snapshots {
+        let dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        let min_root_low = enclosing_git_root(&dir_low, git_repo_dirs_low);
         if let Some(parent_wrangler) = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs)
         {
             for decl in &snap.declarations {
@@ -459,6 +556,35 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
                         .entry(parent_wrangler.clone())
                         .or_default()
                         .extend(decl.dependencies.iter().cloned());
+                }
+            }
+        }
+        for decl in &snap.declarations {
+            if decl.kind != ManifestKind::Project
+                || decl.is_aggregator
+                || decl_hierarchy_role(decl) != Some("aggregatable")
+            {
+                continue;
+            }
+            let eco_low = decl.ecosystem.to_ascii_lowercase();
+            if concrete_non_hier_dirs.contains(&(eco_low.clone(), dir_low.clone())) {
+                continue;
+            }
+            if let Some(parent_dir_low) =
+                find_absorbed_hierarchy_parent(&eco_low, &dir_low, min_root_low, &hier_root_dirs)
+            {
+                let key = (eco_low, parent_dir_low);
+                if !decl.dependencies.is_empty() {
+                    absorbed_hier_deps
+                        .entry(key.clone())
+                        .or_default()
+                        .extend(decl.dependencies.iter().cloned());
+                }
+                if !decl.project_refs.is_empty() {
+                    let entry = absorbed_hier_refs.entry(key).or_default();
+                    for pref in &decl.project_refs {
+                        entry.push((snap.rel_dir.clone(), pref.clone()));
+                    }
                 }
             }
         }
@@ -496,6 +622,10 @@ fn build_manifest_precedence_index(snapshots: &[ManifestSnapshot]) -> ManifestPr
         decl_name_counts,
         dir_leaf_counts,
         concrete_dirs,
+        concrete_non_hier_dirs,
+        hier_root_dirs,
+        absorbed_hier_deps,
+        absorbed_hier_refs,
         wrangler_dirs,
         js_ts_dirs,
         js_workspace_dirs,
@@ -633,6 +763,21 @@ pub fn resolve_projects_into_graph(
     projects_struct_idx: NodeIdx,
     ws_idx: NodeIdx,
 ) -> (OwnershipIndex, usize) {
+    resolve_projects_into_graph_with_repos(snapshots, &[], graph, projects_struct_idx, ws_idx)
+}
+
+pub fn resolve_projects_into_graph_with_repos(
+    snapshots: &[ManifestSnapshot],
+    git_repo_dirs: &[String],
+    graph: &mut WorkGraph,
+    projects_struct_idx: NodeIdx,
+    ws_idx: NodeIdx,
+) -> (OwnershipIndex, usize) {
+    let git_repo_dirs_low: Vec<String> = git_repo_dirs
+        .iter()
+        .map(|d| d.trim_matches('/').to_ascii_lowercase())
+        .collect();
+
     // 1. Index ancestor property sheets, sibling configs, and workspace declarations.
     let AncestorManifestIndex {
         inherited_versions,
@@ -641,11 +786,15 @@ pub fn resolve_projects_into_graph(
         workspace_dirs_by_eco,
     } = index_ancestor_manifests(snapshots);
 
-    // 2. Compute multi-manifest precedence, co-located workspace refs, and name counts.
+    // 2. Compute multi-manifest precedence, hierarchical root absorption, co-located workspace refs, and name counts.
     let ManifestPrecedenceIndex {
         decl_name_counts,
         dir_leaf_counts,
         concrete_dirs,
+        concrete_non_hier_dirs,
+        hier_root_dirs,
+        mut absorbed_hier_deps,
+        mut absorbed_hier_refs,
         wrangler_dirs,
         js_ts_dirs,
         js_workspace_dirs,
@@ -653,11 +802,12 @@ pub fn resolve_projects_into_graph(
         concrete_js_dirs,
         has_child_js_proj,
         mut colocated_ws_refs,
-    } = build_manifest_precedence_index(snapshots);
+    } = build_manifest_precedence_index(snapshots, &git_repo_dirs_low);
 
     struct PendingLinks {
         proj_idx: NodeIdx,
         rel_dir: String,
+        parent_root_dir: String,
         ecosystem: String,
         refs: Vec<ManifestProjectRef>,
     }
@@ -667,6 +817,7 @@ pub fn resolve_projects_into_graph(
     let mut pending_pkgs: Vec<PendingPackages> = Vec::new();
     let mut proj_by_manifest: FxHashMap<String, NodeIdx> = FxHashMap::default();
     let mut proj_by_dir: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    let mut proj_by_eco_dir: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
     let mut proj_by_name: FxHashMap<(String, String), NodeIdx> = FxHashMap::default();
 
     // Collect explicit workspace member declarations (e.g. package.json `workspaces`, pnpm-workspace.yaml, Cargo `[workspace].members`)
@@ -676,6 +827,7 @@ pub fn resolve_projects_into_graph(
     let ws_name = graph.node(ws_idx).name.clone();
     for snap in snapshots {
         let snap_dir_low = snap.rel_dir.trim_matches('/').to_ascii_lowercase();
+        let min_root_low = enclosing_git_root(&snap_dir_low, &git_repo_dirs_low);
         let is_absorbed_wrangler = find_absorbed_wrangler_parent(&snap.rel_dir, &wrangler_dirs).is_some();
         for decl in &snap.declarations {
             if decl.kind == ManifestKind::PropertySheet {
@@ -684,6 +836,24 @@ pub fn resolve_projects_into_graph(
             // Gradle `settings.gradle*` WorkspaceDeclaration only links subprojects and provides catalog metadata.
             if decl.kind == ManifestKind::Workspace && snap.parser_id == "jvm.gradle" {
                 continue;
+            }
+            // Aggregate hierarchical child manifests (e.g. leaf Terragrunt units) into their root project.
+            if decl.kind == ManifestKind::Project
+                && !decl.is_aggregator
+                && decl_hierarchy_role(decl) == Some("aggregatable")
+            {
+                let eco_low = decl.ecosystem.to_ascii_lowercase();
+                if !concrete_non_hier_dirs.contains(&(eco_low.clone(), snap_dir_low.clone()))
+                    && find_absorbed_hierarchy_parent(
+                        &eco_low,
+                        &snap_dir_low,
+                        min_root_low,
+                        &hier_root_dirs,
+                    )
+                    .is_some()
+                {
+                    continue;
+                }
             }
             // Respect explicit workspace `members` descriptor: skip non-member child manifests of the same ecosystem.
             if decl.kind == ManifestKind::Project && !decl.is_aggregator {
@@ -891,7 +1061,10 @@ pub fn resolve_projects_into_graph(
             proj_by_manifest.insert(snap.rel_path.to_ascii_lowercase(), proj_node_idx);
             if !decl.is_aggregator {
                 proj_by_dir
-                    .entry(snap.rel_dir.to_ascii_lowercase())
+                    .entry(snap_dir_low.clone())
+                    .or_insert(proj_node_idx);
+                proj_by_eco_dir
+                    .entry((eco_low.clone(), snap_dir_low.clone()))
                     .or_insert(proj_node_idx);
                 proj_by_name
                     .entry((eco_low.clone(), effective_name.to_ascii_lowercase()))
@@ -960,6 +1133,13 @@ pub fn resolve_projects_into_graph(
                         push_resolved_dep(d.clone());
                     }
                 }
+                if let Some(extra_h) =
+                    absorbed_hier_deps.remove(&(eco_low.clone(), snap_dir_low.clone()))
+                {
+                    for d in extra_h {
+                        push_resolved_dep(d);
+                    }
+                }
                 if let Some(extra) =
                     sibling_pkg_configs.get(&(eco_low.clone(), snap.rel_dir.to_ascii_lowercase()))
                 {
@@ -1008,9 +1188,31 @@ pub fn resolve_projects_into_graph(
                 pending_links.push(PendingLinks {
                     proj_idx: proj_node_idx,
                     rel_dir: snap.rel_dir.clone(),
-                    ecosystem: eco_low,
+                    parent_root_dir: snap.rel_dir.clone(),
+                    ecosystem: eco_low.clone(),
                     refs: all_refs,
                 });
+            }
+            if !eff_is_aggregator
+                && let Some(leaf_refs) =
+                    absorbed_hier_refs.remove(&(eco_low.clone(), snap_dir_low.clone()))
+            {
+                let mut grouped: FxHashMap<String, Vec<ManifestProjectRef>> = FxHashMap::default();
+                for (leaf_dir, pref) in leaf_refs {
+                    grouped.entry(leaf_dir).or_default().push(pref);
+                }
+                let mut grouped_vec: Vec<(String, Vec<ManifestProjectRef>)> =
+                    grouped.into_iter().collect();
+                grouped_vec.sort_by(|a, b| a.0.cmp(&b.0));
+                for (leaf_dir, refs) in grouped_vec {
+                    pending_links.push(PendingLinks {
+                        proj_idx: proj_node_idx,
+                        rel_dir: leaf_dir,
+                        parent_root_dir: snap.rel_dir.clone(),
+                        ecosystem: eco_low.clone(),
+                        refs,
+                    });
+                }
             }
 
             let pid_static = leak_or_match_parser_id(&snap.parser_id);
@@ -1056,8 +1258,16 @@ pub fn resolve_projects_into_graph(
             workspace_dirs_by_eco.get(&item.ecosystem).map(Vec::as_slice),
             &item.rel_dir,
         );
+        let item_dir_low = item.rel_dir.trim_matches('/').to_ascii_lowercase();
+        let repo_root = enclosing_git_root(&item_dir_low, &git_repo_dirs_low);
         for pref in item.refs {
-            let expanded = expand_msbuild_path_macros(&pref.target_path, sln_dir, &item.rel_dir);
+            let expanded = expand_project_ref_macros(
+                &pref.target_path,
+                sln_dir,
+                &item.rel_dir,
+                &item.parent_root_dir,
+                repo_root,
+            );
             let joined = if expanded.starts_with('/') {
                 expanded.trim_start_matches('/').to_ascii_lowercase()
             } else {
@@ -1081,10 +1291,34 @@ pub fn resolve_projects_into_graph(
                 .unwrap_or(&clean_gradle_ref);
             let target = proj_by_manifest
                 .get(&joined)
+                .or_else(|| proj_by_eco_dir.get(&(item.ecosystem.clone(), joined.clone())))
                 .or_else(|| proj_by_dir.get(&joined))
-                .or_else(|| (!gradle_ws_joined.is_empty()).then(|| proj_by_dir.get(&gradle_ws_joined)).flatten())
+                .or_else(|| {
+                    expanded.starts_with('/').then(|| {
+                        resolve_rooted_suffix_dir(
+                            &item.ecosystem,
+                            &joined,
+                            &proj_by_eco_dir,
+                            &proj_by_dir,
+                        )
+                    })?
+                })
+                .or_else(|| {
+                    (!gradle_ws_joined.is_empty())
+                        .then(|| proj_by_dir.get(&gradle_ws_joined))
+                        .flatten()
+                })
                 .or_else(|| {
                     proj_by_name.get(&(item.ecosystem.clone(), pref.target_path.to_ascii_lowercase()))
+                })
+                .or_else(|| {
+                    pref.alias.as_deref().and_then(|al| {
+                        let al_low = al.to_ascii_lowercase();
+                        proj_by_eco_dir
+                            .get(&(item.ecosystem.clone(), al_low.clone()))
+                            .or_else(|| proj_by_dir.get(&al_low))
+                            .or_else(|| proj_by_name.get(&(item.ecosystem.clone(), al_low)))
+                    })
                 })
                 .or_else(|| {
                     (!gradle_leaf.is_empty())
@@ -1296,25 +1530,62 @@ fn nearest_workspace_dir<'a>(ws_dirs: Option<&'a [String]>, rel_dir: &str) -> &'
         .unwrap_or("")
 }
 
-/// Expands MSBuild `$(SolutionDir)` / `$(MSBuildThisFileDirectory)` / `$(MSBuildProjectDirectory)`
-/// path macros into workspace-relative paths (prefixed with `/` when rooted at workspace root).
-fn expand_msbuild_path_macros(raw_ref: &str, sln_dir: &str, project_dir: &str) -> String {
+/// Expands workspace/project path macros (`$(SolutionDir)`, `$(MSBuildThisFileDirectory)`,
+/// `$(MSBuildProjectDirectory)`, `$(ParentRoot)`, `$(RepoRoot)`) into normalized workspace paths.
+fn expand_project_ref_macros(
+    raw_ref: &str,
+    sln_dir: &str,
+    project_dir: &str,
+    parent_root_dir: &str,
+    repo_root_dir: &str,
+) -> String {
     let normalized = raw_ref.replace('\\', "/");
+    let low = normalized.to_ascii_lowercase();
     for (macro_tok, base) in [
-        ("$(SolutionDir)", sln_dir),
-        ("$(MSBuildThisFileDirectory)", project_dir),
-        ("$(MSBuildProjectDirectory)", project_dir),
+        ("$(solutiondir)", sln_dir),
+        ("$(msbuildthisfiledirectory)", project_dir),
+        ("$(msbuildprojectdirectory)", project_dir),
+        ("$(parentroot)", parent_root_dir),
+        ("$(reporoot)", repo_root_dir),
     ] {
-        if let Some(idx) = normalized.to_ascii_lowercase().find(&macro_tok.to_ascii_lowercase()) {
+        if let Some(idx) = low.find(macro_tok) {
             let rest = normalized[idx + macro_tok.len()..].trim_start_matches('/');
-            return if base.is_empty() {
-                format!("/{rest}")
-            } else {
-                format!("/{base}/{rest}")
-            };
+            let joined = join_relative_path(base, rest);
+            return format!("/{joined}");
         }
     }
     normalized
+}
+
+fn resolve_rooted_suffix_dir<'a>(
+    eco_low: &str,
+    joined: &str,
+    proj_by_eco_dir: &'a FxHashMap<(String, String), NodeIdx>,
+    proj_by_dir: &'a FxHashMap<String, NodeIdx>,
+) -> Option<&'a NodeIdx> {
+    if joined.is_empty() {
+        return None;
+    }
+    let suffix = format!("/{joined}");
+    let mut eco_best: Option<(&str, &NodeIdx)> = None;
+    for ((e, d), idx) in proj_by_eco_dir {
+        if e == eco_low
+            && d.ends_with(&suffix)
+            && eco_best.is_none_or(|(bd, _)| d.as_str() < bd)
+        {
+            eco_best = Some((d.as_str(), idx));
+        }
+    }
+    if let Some((_, idx)) = eco_best {
+        return Some(idx);
+    }
+    let mut any_best: Option<(&str, &NodeIdx)> = None;
+    for (d, idx) in proj_by_dir {
+        if d.ends_with(&suffix) && any_best.is_none_or(|(bd, _)| d.as_str() < bd) {
+            any_best = Some((d.as_str(), idx));
+        }
+    }
+    any_best.map(|(_, idx)| idx)
 }
 
 struct WorkspaceMemberScope {
