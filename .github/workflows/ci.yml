@@ -126,7 +126,10 @@ jobs:
           tar -czf "${{ runner.temp }}/site-bundle/site-dist.tar.gz" \
             .well-known \
             assets \
+            blog \
+            vendor \
             index.html \
+            rss.xml \
             fonts \
             llms.txt \
             install.sh \
