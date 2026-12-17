@@ -348,7 +348,7 @@ pub fn get_edge_evidence(
             .filter(|s| !s.is_empty())
             .map(|s| normalize_slashes(s).into_owned())
             .unwrap_or(afp);
-        let (ls, le) = resolve_line_span(&eprops, &aprops);
+        let (ls, le) = resolve_line_span(&eprops, &aprops, &fp);
         let op = resolve_operation(&eprops, &bprops, rel_enum, rel_str);
         let ev_kind = resolve_evidence_kind(&eprops, rel_enum, bkind);
 
@@ -508,7 +508,7 @@ pub fn resolve_recorded_node_evidence(
             .filter(|s| !s.is_empty())
             .map(|s| normalize_slashes(s).into_owned())
             .unwrap_or(sfp);
-        let (ls, le) = resolve_line_span(&eprops, &sprops);
+        let (ls, le) = resolve_line_span(&eprops, &sprops, &fp);
         let op = resolve_operation(&eprops, &tprops, rel_enum, rel_str);
         let ev_kind = resolve_evidence_kind(&eprops, rel_enum, tkind);
 
@@ -540,7 +540,8 @@ pub fn resolve_recorded_node_evidence(
             continue;
         }
         let ls = extract_positive_i64(&node.props, "line")
-            .or_else(|| extract_positive_i64(&node.props, "start_line"));
+            .or_else(|| extract_positive_i64(&node.props, "start_line"))
+            .or(Some(1));
         let le = extract_positive_i64(&node.props, "end_line").or(ls);
         let kind_label = node.kind.map(NodeKind::label).unwrap_or("Resource");
         if seen.insert((
@@ -1003,7 +1004,7 @@ fn hydrate_contributing_edges(
             .map(|s| normalize_slashes(s).into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| src.file_path.clone());
-        let (ls, le) = resolve_line_span(eprops, &src.props);
+        let (ls, le) = resolve_line_span(eprops, &src.props, &fp);
         let op = resolve_operation(eprops, &dst.props, Some(rel_kind), rel_kind.label());
         let ev_kind = resolve_evidence_kind(eprops, Some(rel_kind), dst.kind);
 
@@ -1221,6 +1222,7 @@ fn extract_u32(props: &Map<String, Value>, key: &str) -> Option<u32> {
 fn resolve_line_span(
     edge_props: &Map<String, Value>,
     source_props: &Map<String, Value>,
+    file_path: &str,
 ) -> (Option<i64>, Option<i64>) {
     let edge_line = extract_positive_i64(edge_props, "line");
     let edge_end = extract_positive_i64(edge_props, "line_end");
@@ -1229,8 +1231,14 @@ fn resolve_line_span(
     }
     let sym_start = extract_positive_i64(source_props, "start_line")
         .or_else(|| extract_positive_i64(source_props, "line"));
-    let sym_end = extract_positive_i64(source_props, "end_line").or(sym_start);
-    (sym_start, sym_end)
+    if let Some(ls) = sym_start {
+        let sym_end = extract_positive_i64(source_props, "end_line").or(Some(ls));
+        return (Some(ls), sym_end);
+    }
+    if !file_path.is_empty() {
+        return (Some(1), Some(1));
+    }
+    (None, None)
 }
 
 fn resolve_operation(

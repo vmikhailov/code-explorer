@@ -575,7 +575,74 @@ fn build_edge_evidence(
         edge_kind,
         MAX_EVIDENCE_ITEMS,
     ) {
-        return serde_json::to_value(recorded).map_err(|e| e.to_string());
+        let only_manifest_deps = !recorded.items.is_empty()
+            && recorded
+                .items
+                .iter()
+                .all(|i| i.operation.eq_ignore_ascii_case("DEPENDS_ON"));
+        if !only_manifest_deps {
+            return serde_json::to_value(recorded).map_err(|e| e.to_string());
+        }
+        // For project-to-project `DEPENDS_ON` links, enrich the recorded manifest dependency with
+        // concrete cross-project symbol calls (e.g. `OrdersController.CreateOrder -> ValidatePayment`)
+        // so the inspector displays both the manifest reference and live code call sites.
+        let mut val = serde_json::to_value(&recorded).map_err(|e| e.to_string())?;
+        let mut items: Vec<Value> = val
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut seen: HashSet<(String, String, String, String, i64)> = HashSet::new();
+        for it in &recorded.items {
+            seen.insert((
+                it.id.clone(),
+                it.operation.clone(),
+                it.target_symbol.clone(),
+                it.file_path.clone(),
+                it.line_start.unwrap_or(1),
+            ));
+        }
+        let resolved_sources: Vec<ResolvedEndpointRef> = sources
+            .iter()
+            .map(|s| resolve_endpoint_ref(&store, s))
+            .collect();
+        let resolved_targets: Vec<ResolvedEndpointRef> = targets
+            .iter()
+            .map(|t| resolve_endpoint_ref(&store, t))
+            .collect();
+        for src in &resolved_sources {
+            for tgt in &resolved_targets {
+                if items.len() >= MAX_EVIDENCE_ITEMS {
+                    break;
+                }
+                let include_tests = edge_kind.and_then(RelationshipKind::from_label)
+                    == Some(RelationshipKind::Tests)
+                    || src.is_test_unit
+                    || tgt.is_test_unit;
+                collect_direct_pair_evidence(
+                    &store,
+                    src,
+                    tgt,
+                    include_tests,
+                    &mut seen,
+                    &mut items,
+                    MAX_EVIDENCE_ITEMS,
+                );
+            }
+        }
+        let total = items.len();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("totalCount".to_owned(), json!(total));
+            let prev_ev = obj
+                .get("evidenceCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            if total > prev_ev {
+                obj.insert("evidenceCount".to_owned(), json!(total));
+            }
+            obj.insert("items".to_owned(), Value::Array(items));
+        }
+        return Ok(val);
     }
 
     let resolved_sources: Vec<ResolvedEndpointRef> = sources
