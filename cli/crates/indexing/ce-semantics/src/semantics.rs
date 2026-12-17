@@ -1516,10 +1516,22 @@ fn is_ignored_http_receiver(recv_lower: &str) -> bool {
 }
 
 fn is_global_fetch_receiver(recv_lower: &str) -> bool {
-    recv_lower.is_empty()
+    if recv_lower.is_empty()
         || "window|globalthis|self|undici"
             .split('|')
             .any(|r| r == recv_lower)
+    {
+        return true;
+    }
+    let leaf = recv_lower.rsplit('.').next().unwrap_or(recv_lower);
+    let looks_http_wrapper =
+        leaf.ends_with("fetch") || leaf.ends_with("client") || recv_lower.contains("http");
+    if !looks_http_wrapper {
+        return false;
+    }
+    !"db|sql|redis|mongo|prisma|pg|mysql|query|cache|store|s3|minio|kafka|rabbit|amqp|grpc|graphql|apollo|ws|socket|imap|smtp|git"
+        .split('|')
+        .any(|bad| leaf.contains(bad))
 }
 
 fn apply_outbound_http_rules(
@@ -1613,7 +1625,26 @@ fn apply_outbound_http_rules(
             }
         }
 
-        if url.is_empty() || url == "/" || url.contains('\n') || url.len() > 500 {
+        if url.contains('\n') || url.len() > 500 {
+            continue;
+        }
+        if url.is_empty() || url == "/" {
+            let explicit_str_lit = call
+                .args
+                .get(rule.url_arg_index)
+                .is_some_and(|a| a.string_value.is_some());
+            if explicit_str_lit && crate::lexicon::is_http_client_receiver(recv_lower) {
+                let target_tok = if url.is_empty() { recv_lower } else { url };
+                let _ = emit_unresolved_external_service_call(
+                    pf,
+                    ctx.file_path,
+                    &call.enclosing_id,
+                    target_tok,
+                    ce_ontology::TargetRefKind::SymbolExpr,
+                    http_method,
+                    call.line,
+                );
+            }
             continue;
         }
         let effective_label = if rule.service_label == "axios-http" {
@@ -1949,7 +1980,11 @@ fn classify_outbound_target(url: &str, fallback: &str) -> OutboundTarget {
             kind: ce_ontology::TargetRefKind::RelativeRoute,
         };
     }
-    if is_symbolic_url_expr(trimmed) {
+    if is_symbolic_url_expr(trimmed)
+        || trimmed
+            .strip_prefix("...")
+            .is_some_and(is_symbolic_url_expr)
+    {
         let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
         let kind = if compact.contains('+') {
             ce_ontology::TargetRefKind::TemplateExpr
@@ -2960,6 +2995,42 @@ mod tests {
                 kind: ce_ontology::TargetRefKind::TemplateExpr,
             } if target == "{apiUrl}/validate"
         ));
+
+        // Spread argument `fetch(...args)` -> SymbolExpr; HTTP client wrapper `digestClient.fetch(input)` accepted,
+        // while `redisClient.fetch(key)` stays rejected; empty-path `this.httpService.post('', formData)` emits SymbolExpr.
+        assert!(matches!(
+            classify_outbound_target("...args", "http"),
+            OutboundTarget::Unresolved {
+                ref target,
+                kind: ce_ontology::TargetRefKind::SymbolExpr,
+            } if target == "...args"
+        ));
+        assert!(is_global_fetch_receiver("digestclient"));
+        assert!(!is_global_fetch_receiver("redisclient"));
+        let call_empty = CallSite {
+            receiver: "this.httpService",
+            method: "post",
+            full_callee: "this.httpService.post",
+            args: vec![
+                CallArg {
+                    raw: "''",
+                    string_value: Some(String::new()),
+                    is_numeric: false,
+                },
+                CallArg {
+                    raw: "formData",
+                    string_value: None,
+                    is_numeric: false,
+                },
+            ],
+            line: 33,
+            col: 1,
+            enclosing_id: "fn:validate".to_owned(),
+        };
+        let mut pf_empty = ParsedFile::new("src/captcha.driver.ts", "typescript");
+        apply_outbound_http_rules(&ext, &call_empty, "this.httpservice", &prod_ctx, &mut pf_empty);
+        assert_eq!(pf_empty.nodes.len(), 1);
+        assert_eq!(pf_empty.nodes[0].kind, NodeKind::ExternalService);
     }
 
     #[test]

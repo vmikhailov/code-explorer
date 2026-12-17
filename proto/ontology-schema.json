@@ -2221,6 +2221,12 @@
           "sourceName": "CanonicalShape",
           "type": "string",
           "description": "Structural canonical outbound route shape for O(1) endpoint matching (e.g. /users/{}/orders)."
+        },
+        {
+          "name": "target_kind",
+          "sourceName": "TargetKind",
+          "type": "enum (TargetRefKind)",
+          "description": "Resolution kind of the outbound target (concrete, relative_route, symbol_expr, template_expr, or dynamic for ArbitraryInternetResource)."
         }
       ],
       "outEdges": [
@@ -3774,6 +3780,12 @@
           "sourceName": "Attributes",
           "type": "string",
           "description": "Comma-separated annotations, attributes, or decorators applied to this type."
+        },
+        {
+          "name": "is_external",
+          "sourceName": "IsExternal",
+          "type": "boolean",
+          "description": "True when the type represents an external imported base type or mixin declared in a dependency package or standard library."
         }
       ],
       "outEdges": [
@@ -3836,6 +3848,12 @@
           "toKind": "Function",
           "category": "structural",
           "description": "Links a type declaration to its declared methods or functions."
+        },
+        {
+          "rel": "DECLARED_IN",
+          "toKind": "Package",
+          "category": "structural",
+          "description": "Links an external imported base type (is_external=true, kind=imported) to the external Package that declares it."
         }
       ],
       "inEdges": [

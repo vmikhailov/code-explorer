@@ -131,7 +131,7 @@ impl<'a> AnalysisService<'a> {
         let mut all_external_services = BTreeSet::new();
         for row in &es_res.rows {
             let es_name = val_str(&row[1]);
-            if !es_name.is_empty() {
+            if !es_name.is_empty() && es_name != "ArbitraryInternetResource" {
                 all_external_services.insert(es_name.to_string());
             }
         }
@@ -169,11 +169,12 @@ impl<'a> AnalysisService<'a> {
         let mut egress_by_nid: FxHashMap<i64, BTreeSet<String>> = FxHashMap::default();
         for row in &egress_res.rows {
             let from_nid = val_i64(&row[0]);
-            if selected_nids.contains(&from_nid) {
+            let target_name = val_str(&row[1]);
+            if selected_nids.contains(&from_nid) && target_name != "ArbitraryInternetResource" {
                 egress_by_nid
                     .entry(from_nid)
                     .or_default()
-                    .insert(val_str(&row[1]).to_string());
+                    .insert(target_name.to_string());
             }
         }
 

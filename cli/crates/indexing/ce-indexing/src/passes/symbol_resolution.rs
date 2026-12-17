@@ -4,7 +4,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ce_ontology::{
-    CallEdgeProps, DataAccessEdgeProps, EdgeData, NodeData, NodeKind, RelationshipKind, Visibility,
+    CallEdgeProps, DataAccessEdgeProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind,
+    TypeKind, TypeProps, Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -242,12 +243,27 @@ impl GraphPass for SymbolResolutionPass {
                             uref.runtime_family,
                         )
                         .filter(|&t| t != effective_source);
-                    target.map(|t| Pass2Resolution {
-                        ref_idx,
-                        effective_source,
-                        member_access: None,
-                        target: Some(t),
-                    })
+                    if let Some(t) = target {
+                        Some(Pass2Resolution {
+                            ref_idx,
+                            effective_source,
+                            member_access: None,
+                            target: Some(t),
+                        })
+                    } else if matches!(
+                        uref.kind,
+                        RelationshipKind::InheritsFrom | RelationshipKind::Implements
+                    ) && graph_ref.node(effective_source).kind() == NodeKind::Type
+                    {
+                        Some(Pass2Resolution {
+                            ref_idx,
+                            effective_source,
+                            member_access: None,
+                            target: None,
+                        })
+                    } else {
+                        None
+                    }
                 })
                 .collect()
         };
@@ -256,6 +272,13 @@ impl GraphPass for SymbolResolutionPass {
             let uref = &refs[hit.ref_idx];
             let effective_source = hit.effective_source;
             let Some(target_idx) = hit.target else {
+                resolve_or_create_external_imported_type(
+                    ctx,
+                    &table,
+                    effective_source,
+                    uref,
+                    &mut stats,
+                );
                 continue;
             };
             let data = if uref.kind == RelationshipKind::Instantiates {
@@ -578,6 +601,128 @@ impl GraphPass for SymbolResolutionPass {
     }
 }
 
+fn is_external_module_specifier(
+    raw_mod: &str,
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> bool {
+    let m = raw_mod.trim();
+    if m.is_empty()
+        || matches!(m.as_bytes()[0], b'.' | b'/' | b'~')
+        || m.starts_with("@/")
+        || m.starts_with("src/")
+        || m.starts_with("src\\")
+    {
+        return false;
+    }
+    if let Some(dot) = m.rfind('.')
+        && parsers.get_by_extension(&m[dot..]).is_some()
+    {
+        return false;
+    }
+    true
+}
+
+/// Materializes a deduplicated external `Type` (`kind = TypeKind::Imported`, `is_external = true`)
+/// for an unresolved `INHERITS_FROM` / `IMPLEMENTS` reference whose symbol was explicitly imported
+/// from an external dependency package or standard library module.
+fn resolve_or_create_external_imported_type(
+    ctx: &mut PassContext<'_>,
+    table: &SymbolIndex,
+    effective_source: NodeIdx,
+    uref: &crate::graph::scratch::ScratchUnresolvedRef,
+    stats: &mut PassStats,
+) {
+    let Some(src_file) = ctx.graph.owner_file(effective_source) else {
+        return;
+    };
+    let Some(imports) = ctx.scratch.file_imported_symbols.get(&src_file) else {
+        return;
+    };
+    let clean = clean_type_name(&uref.target_name);
+    if clean.is_empty() {
+        return;
+    }
+
+    let matched = if let Some(recv) = uref.receiver.as_deref() {
+        imports
+            .iter()
+            .find(|(local, _, _)| local == recv)
+            .map(|(_, _, raw_mod)| (clean.to_owned(), raw_mod.as_str()))
+    } else {
+        imports
+            .iter()
+            .find(|(local, orig, _)| local == clean || orig == clean)
+            .map(|(_, orig, raw_mod)| (orig.clone(), raw_mod.as_str()))
+    };
+    let Some((orig_name, raw_mod)) = matched else {
+        return;
+    };
+    if !is_external_module_specifier(raw_mod, ctx.parsers) {
+        return;
+    }
+
+    let src_proj = ctx.graph.owner_project(effective_source);
+    if let Some(resolved_mod) = table.resolve_import_target(
+        ctx.graph,
+        src_file,
+        raw_mod,
+        Some(src_file),
+        src_proj,
+        uref.runtime_family,
+    ) && ctx.graph.node(resolved_mod).kind() != NodeKind::Package
+    {
+        // Resolved to an internal workspace File or Project, not an external package.
+        return;
+    }
+
+    let pkg_idx = src_proj
+        .and_then(|p| table.resolve_external_package(p, raw_mod))
+        .or_else(|| table.resolve_external_package_any(raw_mod));
+
+    let pkg_key = match pkg_idx {
+        Some(p) => ctx.graph.node(p).name.clone(),
+        None => raw_mod.trim().to_owned(),
+    };
+    if pkg_key.is_empty() {
+        return;
+    }
+
+    let language = match ctx.graph.data(src_file) {
+        NodeData::File(fp) => fp.language.clone(),
+        _ => None,
+    };
+    let ext_id = format!("ws:exttype:{}:{}", pkg_key.to_ascii_lowercase(), orig_name);
+    let (ext_idx, created) = ctx.graph.add_node_or_get(GraphNode::new(
+        ext_id,
+        orig_name.clone(),
+        NodeData::Type(TypeProps {
+            kind: TypeKind::Imported,
+            symbol: format!("{pkg_key}.{orig_name}"),
+            language,
+            namespace: Some(pkg_key),
+            is_external: true,
+            ..Default::default()
+        }),
+    ));
+    if created
+        && let Some(pkg) = pkg_idx
+        && ctx
+            .graph
+            .add_edge(ext_idx, pkg, RelationshipKind::DeclaredIn, EdgeData::None)
+            .is_some()
+    {
+        stats.edges_added += 1;
+    }
+    if ctx
+        .graph
+        .add_edge(effective_source, ext_idx, uref.kind, EdgeData::None)
+        .is_some()
+    {
+        stats.refs_resolved += 1;
+        stats.edges_added += 1;
+    }
+}
+
 /// Resolves detached receiver methods (`impl Type { fn ... }` in Rust, `func (r *Type) ...` in Go)
 /// recorded in `fn_hints` into canonical `Type -[:HAS_METHOD]-> Function` edges.
 fn attach_receiver_methods(
@@ -716,6 +861,8 @@ struct SymbolIndex {
     files_by_dir_index: FxHashMap<String, Vec<NodeIdx>>,
     /// `(project_idx, normalized_pkg_name)` -> `Package` node for external `use`/`import` resolution.
     project_packages: FxHashMap<(NodeIdx, String), NodeIdx>,
+    /// Workspace-wide `normalized_pkg_name -> Package` fallback for hoisted monorepo packages.
+    global_packages: FxHashMap<String, NodeIdx>,
     /// `src_file -> explicitly imported target files` populated during Pass 1.
     imported_files: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// `src_file -> explicitly imported namespace names (lowercase)` populated during Pass 1.
@@ -1025,6 +1172,7 @@ impl SymbolIndex {
 
         let mut direct_proj_deps: FxHashMap<NodeIdx, FxHashSet<NodeIdx>> = FxHashMap::default();
         let mut project_packages: FxHashMap<(NodeIdx, String), NodeIdx> = FxHashMap::default();
+        let mut global_packages: FxHashMap<String, NodeIdx> = FxHashMap::default();
         let mut strict_ecosystems: FxHashSet<String> = FxHashSet::default();
         for pidx in graph.nodes_of_kind(NodeKind::Project) {
             let src_eco = project_ecosystem(graph, pidx);
@@ -1065,9 +1213,11 @@ impl SymbolIndex {
                     NodeKind::Package => {
                         let pkg_low = graph.node(e.to).name.to_ascii_lowercase();
                         project_packages.insert((pidx, pkg_low.clone()), e.to);
+                        global_packages.entry(pkg_low.clone()).or_insert(e.to);
                         let underscored = pkg_low.replace('-', "_");
                         if underscored != pkg_low {
-                            project_packages.insert((pidx, underscored), e.to);
+                            project_packages.insert((pidx, underscored.clone()), e.to);
+                            global_packages.entry(underscored).or_insert(e.to);
                         }
                     }
                     _ => {}
@@ -1120,6 +1270,7 @@ impl SymbolIndex {
             files_by_filename,
             files_by_dir_index,
             project_packages,
+            global_packages,
             imported_files: FxHashMap::default(),
             imported_namespaces: FxHashMap::default(),
             var_types,
@@ -2545,6 +2696,45 @@ impl SymbolIndex {
         None
     }
 
+    fn resolve_external_package_any(&self, spec: &str) -> Option<NodeIdx> {
+        let low = spec.to_ascii_lowercase();
+        if let Some(&pkg) = self.global_packages.get(&low) {
+            return Some(pkg);
+        }
+        if low.starts_with('@') {
+            let mut parts = low.split('/');
+            if let (Some(scope), Some(name)) = (parts.next(), parts.next()) {
+                let scoped = format!("{scope}/{name}");
+                if let Some(&pkg) = self.global_packages.get(&scoped) {
+                    return Some(pkg);
+                }
+            }
+        }
+        let mut prefix = low.as_str();
+        while let Some((head, _)) = prefix.rsplit_once('/') {
+            if head.is_empty() {
+                break;
+            }
+            if let Some(&pkg) = self.global_packages.get(head) {
+                return Some(pkg);
+            }
+            prefix = head;
+        }
+        let root = low
+            .split("::")
+            .next()
+            .unwrap_or(&low)
+            .split('/')
+            .next()
+            .unwrap_or(&low);
+        if !root.is_empty()
+            && let Some(&pkg) = self.global_packages.get(root)
+        {
+            return Some(pkg);
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn resolve_module_or_crate_call(
         &self,
@@ -3076,7 +3266,7 @@ fn clean_type_name(raw: &str) -> &str {
         .trim_start_matches(['&', '*'])
         .trim_start_matches("mut ")
         .trim();
-    let without_generic = trimmed.split('<').next().unwrap_or(trimmed).trim();
+    let without_generic = trimmed.split(['<', '(']).next().unwrap_or(trimmed).trim();
     let leaf = without_generic
         .rsplit(['.', ':'])
         .next()
@@ -3672,5 +3862,161 @@ mod tests {
                 .any(|e| e.to == mixin_fn && e.kind == RelationshipKind::InheritsFrom),
             "class extending a mixin factory function must resolve InheritsFrom edge"
         );
+    }
+
+    #[test]
+    fn external_imported_base_types_and_mixins_create_deduplicated_imported_type_nodes() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (pidx, _) = g.add_node_or_get(GraphNode::new(
+            "proj:server",
+            "server",
+            NodeData::Project(ProjectProps {
+                ecosystem: "npm".into(),
+                ..Default::default()
+            }),
+        ));
+        let (pkg_typeorm, _) = g.add_node_or_get(GraphNode::new(
+            "ws:pkg:npm:typeorm",
+            "typeorm",
+            NodeData::Package(ce_ontology::PackageProps {
+                ecosystem: "npm".into(),
+                ..Default::default()
+            }),
+        ));
+        let (pkg_zod, _) = g.add_node_or_get(GraphNode::new(
+            "ws:pkg:npm:nestjs-zod",
+            "nestjs-zod",
+            NodeData::Package(ce_ontology::PackageProps {
+                ecosystem: "npm".into(),
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(pidx, pkg_typeorm, RelationshipKind::DependsOn, EdgeData::None);
+        g.add_edge(pidx, pkg_zod, RelationshipKind::DependsOn, EdgeData::None);
+
+        let (f1, _) = g.add_node_or_get(GraphNode::new(
+            "file:mig1.ts",
+            "mig1.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f2, _) = g.add_node_or_get(GraphNode::new(
+            "file:mig2.ts",
+            "mig2.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        let (f_dto, _) = g.add_node_or_get(GraphNode::new(
+            "file:dto.ts",
+            "dto.ts",
+            NodeData::File(FileProps {
+                language: Some("typescript".into()),
+                ..Default::default()
+            }),
+        ));
+        g.set_owner(f1, None, Some(pidx), 2);
+        g.set_owner(f2, None, Some(pidx), 2);
+        g.set_owner(f_dto, None, Some(pidx), 2);
+
+        scratch.file_imported_symbols.insert(
+            f1,
+            vec![
+                ("MigrationInterface".into(), "MigrationInterface".into(), "typeorm".into()),
+                ("QueryRunner".into(), "QueryRunner".into(), "typeorm".into()),
+            ],
+        );
+        scratch.file_imported_symbols.insert(
+            f2,
+            vec![("MigrationInterface".into(), "MigrationInterface".into(), "typeorm".into())],
+        );
+        scratch.file_imported_symbols.insert(
+            f_dto,
+            vec![
+                ("createZodDto".into(), "createZodDto".into(), "nestjs-zod".into()),
+                ("EventEmitter".into(), "EventEmitter".into(), "node:events".into()),
+                ("MissingLocal".into(), "MissingLocal".into(), "./missing-local".into()),
+            ],
+        );
+
+        let (m1, _) = g.add_node_or_get(GraphNode::new("ty:Mig1", "Mig1", NodeData::Type(TypeProps::default())));
+        let (m2, _) = g.add_node_or_get(GraphNode::new("ty:Mig2", "Mig2", NodeData::Type(TypeProps::default())));
+        let (dto, _) = g.add_node_or_get(GraphNode::new("ty:AlbumDto", "AlbumDto", NodeData::Type(TypeProps::default())));
+        let (bus, _) = g.add_node_or_get(GraphNode::new("ty:Bus", "Bus", NodeData::Type(TypeProps::default())));
+        let (loc, _) = g.add_node_or_get(GraphNode::new("ty:LocChild", "LocChild", NodeData::Type(TypeProps::default())));
+        g.set_owner(m1, Some(f1), Some(pidx), 2);
+        g.set_owner(m2, Some(f2), Some(pidx), 2);
+        g.set_owner(dto, Some(f_dto), Some(pidx), 2);
+        g.set_owner(bus, Some(f_dto), Some(pidx), 2);
+        g.set_owner(loc, Some(f_dto), Some(pidx), 2);
+
+        for (src, name, kind) in [
+            (m1, "MigrationInterface", RelationshipKind::Implements),
+            (m2, "MigrationInterface", RelationshipKind::Implements),
+            (m1, "QueryRunner", RelationshipKind::UsesType),
+            (dto, "createZodDto", RelationshipKind::InheritsFrom),
+            (bus, "EventEmitter", RelationshipKind::InheritsFrom),
+            (loc, "MissingLocal", RelationshipKind::InheritsFrom),
+        ] {
+            scratch.unresolved_refs.push(ScratchUnresolvedRef {
+                source: src,
+                target_name: name.into(),
+                receiver: None,
+                kind,
+                line: Some(1),
+                col: None,
+                runtime_family: 2,
+            });
+        }
+
+        run_pass(&mut g, &mut scratch);
+
+        // Both migrations share ONE deduplicated ImportedType declared in Package(typeorm).
+        let m1_impl: Vec<NodeIdx> = g
+            .out_edges(m1)
+            .filter(|e| e.kind == RelationshipKind::Implements)
+            .map(|e| e.to)
+            .collect();
+        let m2_impl: Vec<NodeIdx> = g
+            .out_edges(m2)
+            .filter(|e| e.kind == RelationshipKind::Implements)
+            .map(|e| e.to)
+            .collect();
+        assert_eq!(m1_impl.len(), 1);
+        assert_eq!(m1_impl, m2_impl, "MigrationInterface must be deduplicated across files");
+        let ext_mig = m1_impl[0];
+        assert!(matches!(
+            g.data(ext_mig),
+            NodeData::Type(tp) if tp.is_external && tp.kind == TypeKind::Imported
+        ));
+        assert!(g
+            .out_edges(ext_mig)
+            .any(|e| e.to == pkg_typeorm && e.kind == RelationshipKind::DeclaredIn));
+
+        // External mixin factory (`extends createZodDto`) resolves to ImportedType in Package(nestjs-zod).
+        let dto_base: Vec<NodeIdx> = g
+            .out_edges(dto)
+            .filter(|e| e.kind == RelationshipKind::InheritsFrom)
+            .map(|e| e.to)
+            .collect();
+        assert_eq!(dto_base.len(), 1);
+        assert_eq!(g.node(dto_base[0]).name, "createZodDto");
+        assert!(g
+            .out_edges(dto_base[0])
+            .any(|e| e.to == pkg_zod && e.kind == RelationshipKind::DeclaredIn));
+
+        // Stdlib external base (`node:events`) works without Package node.
+        assert!(g
+            .out_edges(bus)
+            .any(|e| e.kind == RelationshipKind::InheritsFrom && g.node(e.to).name == "EventEmitter"));
+
+        // Relative workspace import and USES_TYPE do NOT materialize external ImportedType nodes.
+        assert!(g.out_edges(loc).all(|e| e.kind != RelationshipKind::InheritsFrom));
+        assert!(g.out_edges(m1).all(|e| e.kind != RelationshipKind::UsesType));
     }
 }

@@ -122,7 +122,9 @@ impl GraphPass for ConstantsPass {
             let owner_file = ctx.graph.owner_file(idx);
             let folded = match ctx.graph.data(idx) {
                 NodeData::ExternalService(es) => match es.target_kind {
-                    TargetRefKind::Concrete | TargetRefKind::RelativeRoute => None,
+                    TargetRefKind::Concrete
+                    | TargetRefKind::RelativeRoute
+                    | TargetRefKind::Dynamic => None,
                     TargetRefKind::SymbolExpr => lookup
                         .resolve_ident_opts(owner_file, es.target.trim(), true, true)
                         .map(|v| {
@@ -273,7 +275,7 @@ impl GraphPass for ConstantsPass {
                     && !ce_semantics::canonical::is_unresolved_template_topic(v)
             };
             let folded = match target_kind {
-                TargetRefKind::RelativeRoute => continue,
+                TargetRefKind::RelativeRoute | TargetRefKind::Dynamic => continue,
                 TargetRefKind::Concrete => {
                     if raw_ch.starts_with('{') && raw_ch.ends_with('}') {
                         lookup

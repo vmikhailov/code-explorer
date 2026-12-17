@@ -282,7 +282,10 @@ fn is_internal_cluster_dns_host(host_low: &str) -> bool {
 
 fn is_template_target(props: &BTreeMap<String, String>) -> bool {
     props.get("target_kind").is_some_and(|tk| {
-        ce_ontology::TargetRefKind::from_label(tk) == Some(ce_ontology::TargetRefKind::TemplateExpr)
+        matches!(
+            ce_ontology::TargetRefKind::from_label(tk),
+            Some(ce_ontology::TargetRefKind::TemplateExpr | ce_ontology::TargetRefKind::Dynamic)
+        )
     })
 }
 

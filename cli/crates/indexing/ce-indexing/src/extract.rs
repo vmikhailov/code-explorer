@@ -376,6 +376,13 @@ impl<'a> Extractor<'a> {
                 }
                 if !al_top.is_empty() {
                     self.imported_symbols.insert(al_top.to_owned());
+                    if !target.is_empty() {
+                        self.out.semantics.imported_symbol_sources.push((
+                            al_top.to_owned(),
+                            al_top.to_owned(),
+                            target.to_owned(),
+                        ));
+                    }
                     if !mod_stem.is_empty() {
                         self.out
                             .semantics
@@ -388,13 +395,38 @@ impl<'a> Extractor<'a> {
                         self.visit_top(spec, parent, enclosing_type, enclosing_is_test, depth + 1);
                     }
                 } else {
-                    for &spec in self.arena.children_of(*specifiers) {
+                    let spec_children = self.arena.children_of(*specifiers);
+                    if spec_children.is_empty()
+                        && al_top.is_empty()
+                        && !target.is_empty()
+                        && let Some((mod_prefix, tail)) =
+                            target.rsplit_once("::").or_else(|| target.rsplit_once('.'))
+                    {
+                        let mp = mod_prefix.trim();
+                        let tl = tail.trim();
+                        if !mp.is_empty()
+                            && !tl.is_empty()
+                            && tl != "*"
+                            && tl
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            && tl.as_bytes()[0].is_ascii_uppercase()
+                        {
+                            self.out.semantics.imported_symbol_sources.push((
+                                tl.to_owned(),
+                                tl.to_owned(),
+                                mp.to_owned(),
+                            ));
+                        }
+                    }
+                    for &spec in spec_children {
                         let raw_spec = self.expr_text(spec);
                         let clean = raw_spec
                             .trim()
                             .trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'));
                         for item in clean.split(',') {
                             let part = item.trim();
+                            let part = part.strip_prefix("type ").map(str::trim).unwrap_or(part);
                             if part.is_empty() {
                                 continue;
                             }
@@ -402,10 +434,18 @@ impl<'a> Extractor<'a> {
                                 part.split_once(" as ").or_else(|| part.split_once(':'))
                             {
                                 let o = orig.trim();
+                                let o = o.strip_prefix("type ").map(str::trim).unwrap_or(o);
                                 let a = al.trim();
                                 if !o.is_empty() && !a.is_empty() {
                                     self.import_aliases.insert(a.to_owned(), o.to_owned());
                                     self.imported_symbols.insert(a.to_owned());
+                                    if !target.is_empty() {
+                                        self.out.semantics.imported_symbol_sources.push((
+                                            a.to_owned(),
+                                            o.to_owned(),
+                                            target.to_owned(),
+                                        ));
+                                    }
                                     if !mod_stem.is_empty() {
                                         self.out
                                             .semantics
@@ -413,8 +453,18 @@ impl<'a> Extractor<'a> {
                                             .push((a.to_owned(), mod_stem.to_owned()));
                                     }
                                 }
-                            } else if part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                            } else if part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                            {
                                 self.imported_symbols.insert(part.to_owned());
+                                if !target.is_empty() {
+                                    self.out.semantics.imported_symbol_sources.push((
+                                        part.to_owned(),
+                                        part.to_owned(),
+                                        target.to_owned(),
+                                    ));
+                                }
                                 if !mod_stem.is_empty()
                                     && matches!(part, "router" | "routes")
                                 {
@@ -697,6 +747,7 @@ impl<'a> Extractor<'a> {
                 is_partial: modifiers.contains(SyntaxModifiers::PARTIAL),
                 is_sealed: modifiers.contains(SyntaxModifiers::SEALED),
                 is_test,
+                is_external: false,
                 start_line,
                 end_line,
                 start_col,
@@ -761,10 +812,23 @@ impl<'a> Extractor<'a> {
                         is_interface: is_iface,
                         line: bt_node.span.start_line.saturating_add(1),
                     });
+                    let base_receiver = {
+                        let before = raw_base.split(['<', '(']).next().unwrap_or(&raw_base).trim();
+                        before
+                            .rsplit_once('.')
+                            .or_else(|| before.rsplit_once("::"))
+                            .map(|(q, _)| q.trim())
+                            .filter(|q| {
+                                !q.is_empty()
+                                    && q.bytes()
+                                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                            })
+                            .map(str::to_owned)
+                    };
                     self.out.unresolved_refs.push(LocalUnresolvedRef {
                         source: type_local,
                         target_name: short.to_owned(),
-                        receiver: None,
+                        receiver: base_receiver,
                         kind: if is_iface {
                             RelationshipKind::Implements
                         } else {
@@ -1139,6 +1203,24 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(b) = body {
+            if !is_test
+                && !self.is_test_file
+                && !self.out.is_generated
+                && self
+                    .arena
+                    .get(b)
+                    .is_some_and(|bn| !matches!(bn.payload, NodePayload::BlockStatement { .. }))
+            {
+                let ret_val = crate::provenance::lower_uast_value_expr(
+                    self.arena,
+                    self.source,
+                    b,
+                    0,
+                );
+                if !ret_val.is_unknown() {
+                    self.out.provenance.return_exprs.push((fn_local, ret_val));
+                }
+            }
             if eff_policy.contains(ExtractionPolicy::CONST_TABLES)
                 && param_ids.is_empty()
                 && enclosing_type.is_none()
@@ -1346,6 +1428,24 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(init_id) = initializer {
+            if !enclosing_is_test
+                && !self.is_test_file
+                && !self.out.is_generated
+                && parent != FILE_LOCAL
+            {
+                let init_val = crate::provenance::lower_uast_value_expr(
+                    self.arena,
+                    self.source,
+                    init_id,
+                    0,
+                );
+                if !init_val.is_unknown() {
+                    self.out
+                        .provenance
+                        .field_writes
+                        .push((parent, name.to_owned(), init_val));
+                }
+            }
             self.visit_expr(init_id, parent, enclosing_is_test, depth + 1);
         }
     }
@@ -1523,6 +1623,20 @@ impl<'a> Extractor<'a> {
         }
 
         if let Some(init_id) = initializer {
+            if !enclosing_is_test && !self.is_test_file && !self.out.is_generated {
+                let val_expr = crate::provenance::lower_uast_value_expr(
+                    self.arena,
+                    self.source,
+                    init_id,
+                    0,
+                );
+                crate::provenance::push_var_def_or_destructure(
+                    &mut self.out.provenance.var_defs,
+                    enclosing,
+                    name,
+                    val_expr,
+                );
+            }
             if self
                 .effective_policy(enclosing_is_test)
                 .contains(ExtractionPolicy::CONST_TABLES)
@@ -1752,8 +1866,60 @@ impl<'a> Extractor<'a> {
                         }
                     }
                 }
+                if !enclosing_is_test && !self.is_test_file && !self.out.is_generated {
+                    let op_txt = self.arena.slice_trimmed(*operator, self.source);
+                    if op_txt != "+=" {
+                        let lhs_text = self.expr_text(*lhs);
+                        let rhs_expr = crate::provenance::lower_uast_value_expr(
+                            self.arena,
+                            self.source,
+                            *rhs,
+                            0,
+                        );
+                        if !rhs_expr.is_unknown() {
+                            if let Some(field) = lhs_text
+                                .strip_prefix("this.")
+                                .or_else(|| lhs_text.strip_prefix("self."))
+                                && !field.is_empty()
+                                && !field.contains('.')
+                            {
+                                self.out.provenance.field_writes.push((
+                                    enclosing,
+                                    field.to_owned(),
+                                    rhs_expr,
+                                ));
+                            } else if !lhs_text.is_empty()
+                                && lhs_text
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                            {
+                                self.out.provenance.var_defs.push((
+                                    enclosing,
+                                    lhs_text,
+                                    rhs_expr,
+                                ));
+                            }
+                        }
+                    }
+                }
                 self.visit_expr(*lhs, enclosing, enclosing_is_test, depth + 1);
                 self.visit_expr(*rhs, enclosing, enclosing_is_test, depth + 1);
+            }
+            NodePayload::ReturnStatement {
+                expression: Some(ret_id),
+            } => {
+                if !enclosing_is_test && !self.is_test_file && !self.out.is_generated {
+                    let ret_val = crate::provenance::lower_uast_value_expr(
+                        self.arena,
+                        self.source,
+                        *ret_id,
+                        0,
+                    );
+                    if !ret_val.is_unknown() {
+                        self.out.provenance.return_exprs.push((enclosing, ret_val));
+                    }
+                }
+                self.visit_expr(*ret_id, enclosing, enclosing_is_test, depth + 1);
             }
             NodePayload::SqlStatement { operation, raw_sql } => {
                 let raw = self.arena.slice_trimmed(*raw_sql, self.source);
@@ -1995,6 +2161,45 @@ impl<'a> Extractor<'a> {
             enclosing
         };
         let arg_ids = self.arena.children_of(arguments);
+        if !meth.is_empty()
+            && !enclosing_is_test
+            && !self.is_test_file
+            && !self.out.is_generated
+        {
+            let is_ctor = kind == CallSyntaxKind::Constructor;
+            let recv_expr = crate::provenance::lower_call_receiver(
+                self.arena,
+                self.source,
+                callee,
+                receiver_slice,
+                0,
+            );
+            let prov_args: Vec<crate::provenance::ValueExpr> = arg_ids
+                .iter()
+                .take(6)
+                .map(|&aid| {
+                    crate::provenance::lower_uast_value_expr(self.arena, self.source, aid, 0)
+                })
+                .collect();
+            if crate::provenance::should_record_provenance_call(
+                &meth,
+                recv_expr.as_ref(),
+                &prov_args,
+                is_ctor,
+            ) {
+                self.out
+                    .provenance
+                    .call_sites
+                    .push(crate::provenance::LocalProvenanceCall {
+                        caller: call_source,
+                        line,
+                        receiver: recv_expr,
+                        callee: meth.clone(),
+                        args: prov_args,
+                        is_ctor,
+                    });
+            }
+        }
         if !meth.is_empty() {
             let rel_kind = if kind == CallSyntaxKind::Constructor {
                 RelationshipKind::Instantiates
@@ -4292,7 +4497,7 @@ fn unquote_literal(raw: &str) -> String {
 }
 
 fn strip_generics(raw: &str) -> &str {
-    let before = raw.split('<').next().unwrap_or(raw).trim();
+    let before = raw.split(['<', '(']).next().unwrap_or(raw).trim();
     let trimmed = before.trim_end_matches(['?', '[', ']', '&', '*']).trim();
     trimmed.rsplit(['.', ':']).next().unwrap_or(trimmed).trim()
 }

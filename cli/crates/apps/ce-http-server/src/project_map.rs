@@ -5052,6 +5052,7 @@ fn canonicalize_type_kind(raw: &str) -> &'static str {
             ce_ontology::TypeKind::Trait => "trait",
             ce_ontology::TypeKind::Union => "union",
             ce_ontology::TypeKind::Annotation => "annotation",
+            ce_ontology::TypeKind::Imported => "imported",
             ce_ontology::TypeKind::Component | ce_ontology::TypeKind::View => "component",
         };
     }

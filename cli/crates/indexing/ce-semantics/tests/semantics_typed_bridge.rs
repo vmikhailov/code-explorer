@@ -741,7 +741,6 @@ fn m2c_lexicon_known_extensions_cloud_and_structural_validation() {
     assert!(ce_semantics::lexicon::is_parallel_batch_callee("asyncio.gather"));
     assert!(ce_semantics::lexicon::is_loopback_host("127.0.0.1"));
     assert!(ce_semantics::lexicon::is_disallowed_loopback_host("[::1]"));
-    assert!(ce_semantics::lexicon::is_generic_probe_route("/realms/acme"));
     assert!(ce_semantics::lexicon::is_generic_host_token("unknown-service"));
     assert!(ce_semantics::lexicon::is_common_tld_or_env("environment"));
     assert!(ce_semantics::lexicon::is_config_host_prefix("config"));

@@ -263,6 +263,7 @@ pub enum TypeKind {
     Delegate = 11,
     Annotation = 12,
     Other = 13,
+    Imported = 14,
 }
 
 impl TypeKind {
@@ -288,6 +289,7 @@ impl TypeKind {
             11 => Some(Self::Delegate),
             12 => Some(Self::Annotation),
             13 => Some(Self::Other),
+            14 => Some(Self::Imported),
             _ => None,
         }
     }
@@ -309,6 +311,7 @@ impl TypeKind {
             Self::Delegate => "delegate",
             Self::Annotation => "annotation",
             Self::Other => "other",
+            Self::Imported => "imported",
         }
     }
 
@@ -328,6 +331,7 @@ impl TypeKind {
             "view" => Self::View,
             "delegate" => Self::Delegate,
             "annotation" => Self::Annotation,
+            "imported" => Self::Imported,
             _ => Self::Other,
         }
     }
@@ -1049,6 +1053,8 @@ pub struct TypeProps {
     pub is_sealed: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_test: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_external: bool,
     pub start_line: u32,
     pub end_line: u32,
     pub start_col: u32,
@@ -1391,6 +1397,9 @@ pub enum TargetRefKind {
     /// Template/concatenation expression (e.g. `${BILLING_HOST}/invoices`, `BASE + "/v1"`)
     /// awaiting Stage 5.2 folding.
     TemplateExpr,
+    /// Runtime-only / unresolvable dynamic target (e.g. `fetch(url)`, `fetch(...args)`),
+    /// bound to the canonical `ArbitraryInternetResource` node.
+    Dynamic,
 }
 
 impl TargetRefKind {
@@ -1400,12 +1409,18 @@ impl TargetRefKind {
     }
 
     #[inline]
+    pub const fn is_dynamic(&self) -> bool {
+        matches!(self, Self::Dynamic)
+    }
+
+    #[inline]
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Concrete => "concrete",
             Self::RelativeRoute => "relative_route",
             Self::SymbolExpr => "symbol_expr",
             Self::TemplateExpr => "template_expr",
+            Self::Dynamic => "dynamic",
         }
     }
 
@@ -1415,6 +1430,7 @@ impl TargetRefKind {
             "relative_route" => Some(Self::RelativeRoute),
             "symbol_expr" => Some(Self::SymbolExpr),
             "template_expr" => Some(Self::TemplateExpr),
+            "dynamic" => Some(Self::Dynamic),
             _ => None,
         }
     }

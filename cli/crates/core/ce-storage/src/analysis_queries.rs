@@ -112,10 +112,16 @@ impl GraphStore {
         self.execute_sql(&sql, &BTreeMap::new())
     }
 
-    /// Loads `(id, name)` for all non-empty nodes of `kind`.
+    /// Loads `(id, name)` for all non-empty nodes of `kind` (excluding dynamic
+    /// `ArbitraryInternetResource` placeholders for architecture maps).
     pub fn query_named_nodes_by_kind(&self, kind: NodeKind) -> Result<QueryResult> {
+        let extra = if kind == NodeKind::ExternalService {
+            " AND COALESCE(json_extract(properties, '$.target_kind'), '') != 'dynamic'"
+        } else {
+            ""
+        };
         let sql = format!(
-            "SELECT id, COALESCE(name, '') FROM nodes WHERE kind = {} AND name IS NOT NULL AND name != ''",
+            "SELECT id, COALESCE(name, '') FROM nodes WHERE kind = {} AND name IS NOT NULL AND name != ''{extra}",
             kind.id()
         );
         self.execute_sql(&sql, &BTreeMap::new())
@@ -134,12 +140,17 @@ impl GraphStore {
         let rel_sql = join_i32_csv(rel_kinds.iter().map(|k| k.id()));
         let src_sql = join_i32_csv(source_kinds.iter().map(|k| k.id()));
         let tgt_sql = join_i32_csv(target_kinds.iter().map(|k| k.id()));
+        let extra = if target_kinds.contains(&NodeKind::ExternalService) {
+            " AND COALESCE(json_extract(t.properties, '$.target_kind'), '') != 'dynamic'"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT e.from_id, COALESCE(t.name, '') FROM edges e \
              JOIN nodes p ON e.from_id = p.nid \
              JOIN nodes t ON e.to_id = t.nid \
              WHERE e.kind IN ({rel_sql}) AND p.kind IN ({src_sql}) AND t.kind IN ({tgt_sql}) \
-             AND t.name IS NOT NULL AND t.name != ''"
+             AND t.name IS NOT NULL AND t.name != ''{extra}"
         );
         self.execute_sql(&sql, &BTreeMap::new())
     }

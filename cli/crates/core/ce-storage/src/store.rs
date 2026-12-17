@@ -560,7 +560,8 @@ impl GraphStore {
                             OR EXISTS (SELECT 1 FROM edges ed JOIN nodes f ON f.nid = ed.to_id \
                                        WHERE ed.from_id = n.nid AND ed.kind = {decl_in_id} AND f.kind = {file_kind_id} \
                                          AND COALESCE(CAST(json_extract(f.properties, '$.is_test') AS INTEGER), 0) != 0) \
-                          THEN 1 ELSE 0 END) AS is_test \
+                          THEN 1 ELSE 0 END) AS is_test, \
+                    COALESCE(CAST(json_extract(n.properties, '$.is_external') AS INTEGER), 0) AS is_external \
              FROM nodes n "
         );
 
@@ -646,6 +647,7 @@ impl GraphStore {
             let owner_name: Option<String> = row.get(5)?;
             let direct_proj: Option<String> = row.get(6)?;
             let is_test = row.get::<_, i64>(7).unwrap_or(0) != 0;
+            let is_external = row.get::<_, i64>(8).unwrap_or(0) != 0;
 
             let file_path = raw_path.map(|p| normalize_symbol_path(&p));
             let kind = NodeKind::from_id(kind_id)
@@ -681,7 +683,10 @@ impl GraphStore {
                 }
             }
 
-            let score = compute_symbol_score(query_trim, &query_lower, &name, &full_name, &node_id);
+            let mut score = compute_symbol_score(query_trim, &query_lower, &name, &full_name, &node_id);
+            if is_external {
+                score *= 0.60;
+            }
 
             matches.push(SymbolMatch {
                 node_id,

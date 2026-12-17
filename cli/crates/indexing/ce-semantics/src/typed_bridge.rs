@@ -1102,6 +1102,7 @@ fn build_type_props(node: &ExtractedNode) -> TypeProps {
         is_partial: prop_bool(node, "is_partial").unwrap_or(false),
         is_sealed: prop_bool(node, "is_sealed").unwrap_or(false),
         is_test: common.is_test,
+        is_external: prop_bool(node, "is_external").unwrap_or(false),
         start_line: common.start_line,
         end_line: common.end_line,
         start_col: common.start_col,

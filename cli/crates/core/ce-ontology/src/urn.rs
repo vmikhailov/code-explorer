@@ -280,6 +280,7 @@ impl<'a> Urn<'a> {
             dom.as_str(),
             "pkg"
                 | "package"
+                | "exttype"
                 | "es"
                 | "externalservice"
                 | "cloud"
@@ -318,6 +319,7 @@ impl<'a> Urn<'a> {
         let lower = id.to_ascii_lowercase();
         lower.contains(":pkg:")
             || lower.contains(":package:")
+            || lower.contains(":exttype:")
             || lower.contains(":es:")
             || lower.contains(":externalservice:")
             || lower.contains(":service_target:")

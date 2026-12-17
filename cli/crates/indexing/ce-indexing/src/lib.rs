@@ -25,6 +25,7 @@ pub mod persist;
 pub mod pipeline;
 pub mod progress;
 pub mod project_resolver;
+pub mod provenance;
 pub mod semantics;
 pub mod snapshot;
 

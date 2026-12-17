@@ -454,7 +454,9 @@ fn get_service_contracts_inner(
                     continue;
                 }
                 if t_kind == "ExternalService" {
-                    external_services.insert(t_name.to_owned());
+                    if t_name != "ArbitraryInternetResource" {
+                        external_services.insert(t_name.to_owned());
+                    }
                 } else {
                     outbound_service_calls.insert(t_name.to_owned());
                 }

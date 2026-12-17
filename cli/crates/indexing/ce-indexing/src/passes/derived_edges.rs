@@ -54,6 +54,7 @@ impl GraphPass for DerivedEdgesPass {
     ) -> PassStats {
         let mut stats = PassStats::default();
         let mut to_add: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
+        let mut called_by_with_data: Vec<(NodeIdx, NodeIdx, EdgeData)> = Vec::new();
         let mut rolled_up: Vec<RolledUpPending> = Vec::new();
 
         // Map `Project` -> its semantic role node (`Service`, `Worker`, `App`, `Library`, `CliTool`, `TestSuite`).
@@ -433,7 +434,7 @@ impl GraphPass for DerivedEdgesPass {
                     }
                     RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
                         if src_kind == NodeKind::Function {
-                            to_add.push((e.to, e.from, RelationshipKind::CalledBy));
+                            called_by_with_data.push((e.to, e.from, e.data.clone()));
                         }
                         if let Some(role_idx) = src_role_opt {
                             let identity = RolledUpEvidenceProps::format_edge_identity(
@@ -925,6 +926,16 @@ impl GraphPass for DerivedEdgesPass {
                     .is_some_and(|(_, added)| added),
             };
             if created {
+                stats.edges_added += 1;
+            }
+        }
+
+        for (from, to, data) in called_by_with_data {
+            if ctx
+                .graph
+                .add_edge(from, to, RelationshipKind::CalledBy, data)
+                .is_some()
+            {
                 stats.edges_added += 1;
             }
         }

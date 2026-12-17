@@ -803,3 +803,68 @@ app.get('/', (req, res) => res.send('ok'));
         "action-scheduler must NOT cross-link to analytics; got {proj_deps:?}"
     );
 }
+
+#[test]
+fn test_helper_object_param_url_resolves_concrete_host() {
+    let ws = TempWorkspace::new("helper_obj_url");
+    ws.write(
+        "app/package.json",
+        r#"{"name": "app", "dependencies": {"axios": "1.6.0"}}"#,
+    );
+    ws.write(
+        "app/src/config-variables.ts",
+        r#"
+export class ConfigVariables {
+  APP_REGISTRY_CDN_URL: string = 'https://cdn.example.org';
+}
+"#,
+    );
+    ws.write(
+        "app/src/build-cdn-url.util.ts",
+        r#"
+export const buildRegistryCdnUrl = (params: {
+  cdnBaseUrl: string;
+  packageName: string;
+  version: string;
+  filePath: string;
+}): string => {
+  return `${params.cdnBaseUrl}/${params.packageName}@${params.version}/${params.filePath}`;
+};
+"#,
+    );
+    ws.write(
+        "app/src/marketplace.service.ts",
+        r#"
+import axios from 'axios';
+import { buildRegistryCdnUrl } from './build-cdn-url.util';
+
+export class MarketplaceService {
+  constructor(private readonly twentyConfigService: any) {}
+
+  async fetchManifestFromRegistryCdn(packageName: string, version: string) {
+    const cdnBaseUrl = this.twentyConfigService.get('APP_REGISTRY_CDN_URL');
+    const url = buildRegistryCdnUrl({
+      cdnBaseUrl,
+      packageName,
+      version,
+      filePath: 'manifest.json',
+    });
+    const { data } = await axios.get(url, { timeout: 5000 });
+    return data;
+  }
+}
+"#,
+    );
+
+    let store = ws.scan();
+    let calls = query_pairs(
+        &store,
+        "MATCH (fn:Function)-[:SERVICE_CALL]->(es:ExternalService) RETURN fn.name, es.name",
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(f, h)| f == "fetchManifestFromRegistryCdn" && h == "cdn.example.org"),
+        "expected fetchManifestFromRegistryCdn -> cdn.example.org via buildRegistryCdnUrl; got {calls:?}"
+    );
+}

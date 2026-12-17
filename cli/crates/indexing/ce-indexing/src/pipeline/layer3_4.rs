@@ -855,6 +855,11 @@ fn merge_file_snapshot(
     if !l3.config_kv.is_empty() {
         scratch.config_kv.insert(file_node_idx, l3.config_kv);
     }
+    if !l3.semantics.imported_symbol_sources.is_empty() {
+        scratch
+            .file_imported_symbols
+            .insert(file_node_idx, l3.semantics.imported_symbol_sources);
+    }
     for (loc, hint) in l3.type_hints {
         if let Some(nidx) = resolve_local(loc) {
             scratch.type_hints.insert(nidx, hint);
@@ -900,6 +905,41 @@ fn merge_file_snapshot(
                 arg0: pd.arg0,
                 line: pd.line,
             });
+        }
+    }
+    if !l3.provenance.is_empty() {
+        for (owner_loc, var_name, expr) in l3.provenance.var_defs {
+            if let Some(owner) = resolve_local(owner_loc) {
+                scratch.provenance.var_defs.push((owner, var_name, expr));
+            }
+        }
+        for (fn_loc, expr) in l3.provenance.return_exprs {
+            if let Some(fn_idx) = resolve_local(fn_loc) {
+                scratch.provenance.return_exprs.push((fn_idx, expr));
+            }
+        }
+        for (writer_loc, field_name, expr) in l3.provenance.field_writes {
+            if let Some(writer) = resolve_local(writer_loc) {
+                scratch
+                    .provenance
+                    .field_writes
+                    .push((writer, field_name, expr));
+            }
+        }
+        for pc in l3.provenance.call_sites {
+            if let Some(caller) = resolve_local(pc.caller) {
+                scratch
+                    .provenance
+                    .call_sites
+                    .push(crate::provenance::ProvenanceCall {
+                        caller,
+                        line: pc.line,
+                        receiver: pc.receiver,
+                        callee: pc.callee,
+                        args: pc.args,
+                        is_ctor: pc.is_ctor,
+                    });
+            }
         }
     }
 

@@ -157,6 +157,8 @@ pub struct CachedFileSemantics {
     pub sql_sites: Vec<CachedSqlSite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_alias_modules: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imported_symbol_sources: Vec<(String, String, String)>,
     pub has_top_level_statements: bool,
     pub first_top_level_line: Option<u32>,
 }
@@ -197,6 +199,8 @@ pub struct Layer3FilePayload {
     pub fn_hints: Vec<(LocalNodeIdx, FunctionScratchHints)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_decorators: Vec<LocalParamDecorator>,
+    #[serde(default, skip_serializing_if = "crate::provenance::LocalFileProvenance::is_empty")]
+    pub provenance: crate::provenance::LocalFileProvenance,
     pub semantics: CachedFileSemantics,
 }
 

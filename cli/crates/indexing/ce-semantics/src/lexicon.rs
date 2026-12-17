@@ -563,8 +563,6 @@ static WORKSPACE_SCOPE_TOKENS: LazyLock<WorkspaceScopeLexicon> =
 struct TopologyHostLexicon {
     disallowed_loopback_hosts: FxHashSet<&'static str>,
     loopback_hosts: FxHashSet<&'static str>,
-    generic_probe_routes: FxHashSet<&'static str>,
-    generic_probe_route_prefixes: &'static [&'static str],
     generic_host_tokens: FxHashSet<&'static str>,
     common_tlds_or_envs: FxHashSet<&'static str>,
     config_host_prefixes: FxHashSet<&'static str>,
@@ -576,8 +574,6 @@ impl TopologyHostLexicon {
         Self {
             disallowed_loopback_hosts: words_set(s, "disallowed_loopback_hosts"),
             loopback_hosts: words_set(s, "loopback_hosts"),
-            generic_probe_routes: words_set(s, "generic_probe_routes"),
-            generic_probe_route_prefixes: words_list(s, "generic_probe_route_prefixes"),
             generic_host_tokens: words_set(s, "generic_host_tokens"),
             common_tlds_or_envs: words_set(s, "common_tlds_or_envs"),
             config_host_prefixes: words_set(s, "config_host_prefixes"),
@@ -610,6 +606,30 @@ impl IndexingCodeLexicon {
     }
 }
 
+struct ProvenanceLexicon {
+    non_value_ident_keywords: FxHashSet<&'static str>,
+    http_client_callees: FxHashSet<&'static str>,
+    http_client_receiver_hints: &'static [&'static str],
+    config_getter_callees: FxHashSet<&'static str>,
+    url_property_keys: FxHashSet<&'static str>,
+    base_url_property_keys: FxHashSet<&'static str>,
+    url_accessor_properties: FxHashSet<&'static str>,
+}
+
+impl ProvenanceLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            non_value_ident_keywords: words_set(s, "non_value_ident_keywords"),
+            http_client_callees: words_set(s, "http_client_callees"),
+            http_client_receiver_hints: words_list(s, "http_client_receiver_hints"),
+            config_getter_callees: words_set(s, "config_getter_callees"),
+            url_property_keys: words_set(s, "url_property_keys"),
+            base_url_property_keys: words_set(s, "base_url_property_keys"),
+            url_accessor_properties: words_set(s, "url_accessor_properties"),
+        }
+    }
+}
+
 struct DomainRuleLexicon {
     cqrs_query_tokens: FxHashSet<&'static str>,
     cqrs_command_tokens: FxHashSet<&'static str>,
@@ -638,6 +658,8 @@ static TOPOLOGY_HOSTS: LazyLock<TopologyHostLexicon> =
     LazyLock::new(|| TopologyHostLexicon::load(&SEMANTIC_SECTIONS));
 static INDEXING_CODE: LazyLock<IndexingCodeLexicon> =
     LazyLock::new(|| IndexingCodeLexicon::load(&SEMANTIC_SECTIONS));
+static PROVENANCE_LEX: LazyLock<ProvenanceLexicon> =
+    LazyLock::new(|| ProvenanceLexicon::load(&SEMANTIC_SECTIONS));
 static DOMAIN_RULES: LazyLock<DomainRuleLexicon> =
     LazyLock::new(|| DomainRuleLexicon::load(&SEMANTIC_SECTIONS));
 
@@ -859,18 +881,6 @@ pub fn is_loopback_host(host: &str) -> bool {
     TOPOLOGY_HOSTS.loopback_hosts.contains(low.as_str())
 }
 
-/// Returns `true` for generic health/metrics/auth-discovery probe routes (`/health`, `/healthz`,
-/// `/ready`, `/readyz`, `/live`, `/metrics`, `/status`, `/ping`, `/realms/*`).
-#[inline]
-pub fn is_generic_probe_route(path: &str) -> bool {
-    let clean = path.trim().trim_end_matches('/').to_ascii_lowercase();
-    TOPOLOGY_HOSTS.generic_probe_routes.contains(clean.as_str())
-        || TOPOLOGY_HOSTS
-            .generic_probe_route_prefixes
-            .iter()
-            .any(|p| clean.starts_with(p))
-}
-
 /// Returns `true` for generic non-descriptive external host placeholder tokens (`""`, `*`, `app`,
 /// `api`, `svc`, `service`, loopback hosts, `unknown-service`).
 #[inline]
@@ -999,6 +1009,69 @@ pub fn classify_broker_config_kv(key: &str) -> Option<BrokerConfigKvKind> {
 pub fn is_build_tool_script(name: &str) -> bool {
     let fname = name.trim().rsplit(['/', '\\']).next().unwrap_or(name.trim());
     INDEXING_CODE.build_tool_scripts.contains(fname)
+}
+
+/// Returns `true` for non-value literal keywords (`null`, `undefined`, `none`, `nil`, `true`, `false`).
+#[inline]
+pub fn is_non_value_ident_keyword(s: &str) -> bool {
+    PROVENANCE_LEX
+        .non_value_ident_keywords
+        .contains(s.trim().to_ascii_lowercase().as_str())
+}
+
+/// Returns `true` when `callee` is an HTTP client method (typed `EndpointVerb` or `http_client_callees`).
+#[inline]
+pub fn is_http_client_callee(callee: &str) -> bool {
+    if ce_ontology::EndpointVerb::from_token_ci(callee)
+        .is_some_and(|v| !matches!(v, ce_ontology::EndpointVerb::Any | ce_ontology::EndpointVerb::All))
+    {
+        return true;
+    }
+    PROVENANCE_LEX
+        .http_client_callees
+        .contains(callee.trim().to_ascii_lowercase().as_str())
+}
+
+/// Returns `true` when a lowercase receiver expression identifies an HTTP client instance.
+#[inline]
+pub fn is_http_client_receiver(recv_lower: &str) -> bool {
+    !recv_lower.is_empty()
+        && PROVENANCE_LEX
+            .http_client_receiver_hints
+            .iter()
+            .any(|h| recv_lower.contains(h))
+}
+
+/// Returns `true` when `callee` is a configuration/environment getter method (`get`, `getenv`, `getOrThrow`, ...).
+#[inline]
+pub fn is_config_getter_callee(callee: &str) -> bool {
+    PROVENANCE_LEX
+        .config_getter_callees
+        .contains(callee.trim().to_ascii_lowercase().as_str())
+}
+
+/// Returns `true` for canonical URL/endpoint carrier property names (`url`, `baseURL`, `uri`, `href`, ...).
+#[inline]
+pub fn is_url_property_key(key: &str) -> bool {
+    PROVENANCE_LEX
+        .url_property_keys
+        .contains(key.trim().to_ascii_lowercase().as_str())
+}
+
+/// Returns `true` for canonical HTTP client base-URL option keys (`baseURL`, `base_url`, `prefixUrl`).
+#[inline]
+pub fn is_base_url_property_key(key: &str) -> bool {
+    PROVENANCE_LEX
+        .base_url_property_keys
+        .contains(key.trim().to_ascii_lowercase().as_str())
+}
+
+/// Returns `true` for WHATWG `URL` string-projection accessor properties (`href`, `origin`, `pathname`).
+#[inline]
+pub fn is_url_accessor_property(key: &str) -> bool {
+    PROVENANCE_LEX
+        .url_accessor_properties
+        .contains(key.trim().to_ascii_lowercase().as_str())
 }
 
 /// Returns `true` when an `ExternalService` candidate name/host is config-key, placeholder,

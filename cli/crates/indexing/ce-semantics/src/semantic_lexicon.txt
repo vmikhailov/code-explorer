@@ -776,12 +776,6 @@ task.whenall task.whenany promise.all promise.allsettled promise.race parallel.f
 [loopback_hosts]
 localhost 127.0.0.1 0.0.0.0 ::1 [::1]
 
-[generic_probe_routes]
-/health /healthz /ready /readyz /live /metrics /status /ping
-
-[generic_probe_route_prefixes]
-/realms/
-
 [generic_host_tokens]
 * app api svc service localhost 127.0.0.1 0.0.0.0 ::1 [::1] unknown-service
 
@@ -820,3 +814,24 @@ rabbitmq.host
 
 [build_tool_scripts]
 Makefile GNUmakefile CMakeLists.txt gulpfile.js Gruntfile.js Rakefile Justfile justfile Taskfile.yml Taskfile.yaml
+
+[non_value_ident_keywords]
+undefined null none nil true false
+
+[http_client_callees]
+fetch request requestwithretry send execute gethttpclient create
+
+[http_client_receiver_hints]
+http axios fetch
+
+[config_getter_callees]
+getenv get_env get getorthrow getstring getvalue
+
+[url_property_keys]
+url baseurl base_url prefixurl uri href endpoint
+
+[base_url_property_keys]
+baseurl base_url prefixurl
+
+[url_accessor_properties]
+href origin pathname

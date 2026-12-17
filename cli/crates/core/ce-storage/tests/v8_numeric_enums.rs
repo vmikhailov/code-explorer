@@ -208,13 +208,13 @@ fn seed_v8_store(tag: &str) -> (TempDb, GraphStore) {
 
 #[test]
 fn graph_db_v8_persists_all_12_closed_enums_as_compact_integers() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
-    assert_eq!(GRAPH_DB_SCHEMA_VERSION, 8);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(GRAPH_DB_SCHEMA_VERSION, 9);
 
     let (tmp, store) = seed_v8_store("compact_ints");
     let empty = BTreeMap::new();
 
-    // Verify PRAGMA user_version = 8 via direct read-only rusqlite handle
+    // Verify PRAGMA user_version = 9 via direct read-only rusqlite handle
     let raw_conn = Connection::open_with_flags(
         &tmp.path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -223,7 +223,7 @@ fn graph_db_v8_persists_all_12_closed_enums_as_compact_integers() {
     let user_version: i32 = raw_conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("pragma user_version");
-    assert_eq!(user_version, 8);
+    assert_eq!(user_version, 9);
     drop(raw_conn);
 
     // Verify every closed enum property is persisted on disk as an SQLite integer (`typeof = 'integer'`)

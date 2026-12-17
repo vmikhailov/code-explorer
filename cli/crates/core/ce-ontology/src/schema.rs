@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Current SQLite `PRAGMA user_version` for CodeExplorer `graph.db`.
-pub const GRAPH_DB_SCHEMA_VERSION: i32 = 8;
+pub const GRAPH_DB_SCHEMA_VERSION: i32 = 9;
 
 static GRAPH_DB_LABEL_RESOLVER: LazyLock<LabelResolver> = LazyLock::new(|| {
     Arc::new(|node_alias: &str, label: &str| {
@@ -302,6 +302,7 @@ static GRAPH_DB_ENUM_SCHEMAS: LazyLock<Vec<EnumSchema>> = LazyLock::new(|| {
                 ("Delegate", TypeKind::Delegate.code(), "delegate", &[]),
                 ("Annotation", TypeKind::Annotation.code(), "annotation", &[]),
                 ("Other", TypeKind::Other.code(), "other", &[]),
+                ("Imported", TypeKind::Imported.code(), "imported", &[]),
             ],
         ),
         build_enum_schema(

@@ -168,4 +168,8 @@ pub struct AnalysisScratch {
     pub dynamic_topic_sinks: Vec<DynamicTopicSink>,
     pub decorator_sites: Vec<DecoratorSiteSignal>,
     pub param_decorators: Vec<ParamDecoratorSignal>,
+    /// Per-file symbol-level imports: `file_idx -> Vec<(local_name, orig_name, raw_module_specifier)>`.
+    pub file_imported_symbols: FxHashMap<NodeIdx, Vec<(String, String, String)>>,
+    /// Demand-driven L5 backward provenance facts (`ValueExpr` IR) merged from non-test L3 files.
+    pub provenance: crate::provenance::ProvenanceScratch,
 }
