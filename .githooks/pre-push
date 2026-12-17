@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+# Blocks pushing release tags (v*) unless full local CI passes (Clippy, ce gate check,
+# full Rust workspace + cypher-sql tests, VS Code extension tests, and site build).
+# Regular branch pushes pass through immediately without delay.
+
+set -eu
+
+if [ "${SKIP_RELEASE_CI_HOOK:-0}" = "1" ]; then
+  exit 0
+fi
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+PUSHING_RELEASE_TAG=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/tags/v*)
+      if [ "$local_sha" != "$ZERO_SHA" ]; then
+        PUSHING_RELEASE_TAG="${remote_ref#refs/tags/}"
+      fi
+      ;;
+  esac
+done
+
+if [ -z "$PUSHING_RELEASE_TAG" ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+echo ""
+echo "[pre-push] Release tag '${PUSHING_RELEASE_TAG}' detected — running full local CI gate..."
+echo "[pre-push] (Matches .github/workflows/ci.yml & release.yml; set SKIP_RELEASE_CI_HOOK=1 to bypass in emergencies.)"
+echo ""
+
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -File "${REPO_ROOT}/scripts/ci-local.ps1"
+elif command -v powershell.exe >/dev/null 2>&1; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${REPO_ROOT}/scripts/ci-local.ps1"
+elif [ -f "${REPO_ROOT}/scripts/ci-local.sh" ]; then
+  bash "${REPO_ROOT}/scripts/ci-local.sh"
+else
+  echo "[pre-push] ERROR: neither pwsh nor scripts/ci-local.sh found." >&2
+  exit 1
+fi

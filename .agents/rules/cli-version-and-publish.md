@@ -24,17 +24,19 @@ Whenever fixes or features are made to CodeExplorer's shipped code (CLI, MCP ser
      pwsh .agents/skills/versioning/scripts/bump-version.ps1 -Type patch # or -Type minor
      ```
 
-2. **Verify Build, Test Suites, and Semantic Invariant Gates**:
-   - **Semantic Invariant Gates (Mandatory Zero-Failed-Gates Policy)**:
-     - Always run ce scan and ce gate check after making changes.
-     - **All gates MUST pass (Failed: 0)**. Never finish a task or publish a release while any gate is in [FAIL] state — always fix all failed gates first.
-   - **CLI (Rust)**:
-     - Run `cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings` (`0` warnings, `0` errors).
-     - Run `cargo build --release --manifest-path cli/Cargo.toml -p ce-cli`.
-     - Run `./cli/target/release/ce scan . --clear` and `./cli/target/release/ce gate check` (`Failed: 0`).
-     - Run `cargo test --manifest-path cli/Cargo.toml --workspace` and `cargo test --manifest-path cli/crates/cypher-sql/Cargo.toml`.
-   - **VS Code Extension**:
-     - In `vscode-extension/`, run `npm run typecheck` and `npm run test`.
+2. **Verify Build, Test Suites, and Semantic Invariant Gates (Single Mandatory Pre-Tag Gate)**:
+   - **Mandatory Local CI Parity Script**: Before committing or tagging **any** release (`git tag vX.Y.Z`), ALWAYS run the full local CI parity script so Clippy, `ce scan --clear && ce gate check`, the full Rust workspace (`--workspace`, including `sample_projects_groundtruth`), `cypher-sql`, VS Code extension tests, and the website SPA are verified identically to GitHub Actions:
+     ```bash
+     pwsh scripts/ci-local.ps1   # or on Linux/macOS: ./scripts/ci-local.sh
+     ```
+   - **Git `pre-push` Tag Guard (`.githooks/pre-push`)**: Enable via `git config core.hooksPath .githooks`. Pushing any `v*` tag automatically runs `scripts/ci-local.ps1` and blocks the tag push if any gate or test fails (regular branch pushes are unaffected).
+   - **Zero-Failed-Gates Policy**: **All gates MUST pass (Failed: 0)**. Never finish a shipped-code task or push a release tag while any gate is in `[FAIL]` state or any workspace test is red.
+   - *(Individual commands if iterating before running `ci-local.ps1`)*:
+     - `cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings`
+     - `cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce`
+     - `./cli/target/debug/ce scan . --clear --progress quiet && ./cli/target/debug/ce gate check`
+     - `cargo test --manifest-path cli/Cargo.toml --workspace` and `cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml`
+     - `cd vscode-extension && npm run typecheck && npm run test`
 
 3. **Build and Redeploy Local Native Binary (optional / for manual verification)**:
    - **One-step Local Redeployment (Recommended)**:

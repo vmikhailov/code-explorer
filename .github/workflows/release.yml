@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -128,7 +132,7 @@ jobs:
 
   build-matrix:
     name: Build ${{ matrix.rid }}
-    needs: resolve-tag
+    needs: [resolve-tag, verify, verify-cypher-sql]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
