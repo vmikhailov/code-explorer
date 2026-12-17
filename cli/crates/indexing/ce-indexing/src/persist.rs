@@ -24,6 +24,7 @@ pub const META_SEMANTICS_VERSION_KEY: &str = "semantics_version";
 pub const META_SCAN_PROFILE_KEY: &str = "scan_profile";
 pub const META_MAX_LAYER_KEY: &str = "max_layer";
 pub const META_CONFIG_FINGERPRINT_KEY: &str = "config_fingerprint";
+pub const META_CQRS_WRAPPERS_KEY: &str = "cqrs_wrappers_v1";
 
 /// Consumes (drops) `scratch`, compacts `graph`, writes `graph.db` atomically, and updates `stats`.
 pub fn persist_graph(
@@ -35,6 +36,11 @@ pub fn persist_graph(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) -> IndexResult<()> {
+    let cqrs_wrappers_json = if scratch.resolved_broker_wrappers.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&scratch.resolved_broker_wrappers).ok()
+    };
     // Law 2: Explicitly drop all ephemeral inter-pass scratch state before persistence.
     drop(scratch);
 
@@ -71,7 +77,7 @@ pub fn persist_graph(
     );
 
     let max_layer_str = options.max_layer.as_u8().to_string();
-    let extra_meta = [
+    let mut extra_meta: Vec<(&str, &str)> = vec![
         (META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE),
         (META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE),
         (META_SEMANTICS_VERSION_KEY, SEMANTICS_VERSION),
@@ -79,6 +85,9 @@ pub fn persist_graph(
         (META_MAX_LAYER_KEY, max_layer_str.as_str()),
         (META_CONFIG_FINGERPRINT_KEY, config_fingerprint),
     ];
+    if let Some(ref wjson) = cqrs_wrappers_json {
+        extra_meta.push((META_CQRS_WRAPPERS_KEY, wjson.as_str()));
+    }
 
     let total_nodes = compacted.nodes.len();
     let on_db_progress = |writer_frac: f32, msg: &str, is_milestone: bool| {

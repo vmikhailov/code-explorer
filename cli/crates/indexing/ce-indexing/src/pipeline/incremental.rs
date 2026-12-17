@@ -33,21 +33,23 @@ use serde_json::json;
 use crate::discovery::{read_file_and_hash, DiscoveredFile, DiscoveryResult};
 use crate::error::IndexResult;
 use crate::graph::profile::should_persist_node;
-use crate::graph::scratch::AnalysisScratch;
+use crate::graph::scratch::{AnalysisScratch, BrokerWrapperSeed, FnParamSignal, VarBinding};
 use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids;
 use crate::options::{IndexOptions, IndexStats, PhaseTimings, ScanDiagnostics};
 use crate::ownership::{OwnershipIndex, ResolvedProject};
 use crate::passes::{
-    arg_propagation::ArgPropagationPass, caches::CachesPass, constants::ConstantsPass,
-    cqrs::CqrsPass, jobs_policies::JobsPoliciesPass, late_binding::LateBindingPass,
-    orm_sensitivity::OrmSensitivityPass, symbol_resolution::SymbolResolutionPass,
-    transactions::TransactionsPass, GraphPass, PassContext,
+    arg_propagation::ArgPropagationPass, backward_provenance::BackwardProvenancePass,
+    caches::CachesPass, constants::ConstantsPass, cqrs::CqrsPass,
+    databases::run_incremental_database_links, jobs_policies::JobsPoliciesPass,
+    late_binding::LateBindingPass, orm_sensitivity::OrmSensitivityPass,
+    symbol_resolution::SymbolResolutionPass, transactions::TransactionsPass, GraphPass,
+    PassContext,
 };
 use crate::persist::{
-    META_CONFIG_FINGERPRINT_KEY, META_INDEXER_ENGINE_KEY, META_INDEXER_ENGINE_VALUE,
-    META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY, META_ONTOLOGY_SCHEMA_VALUE,
-    META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
+    META_CONFIG_FINGERPRINT_KEY, META_CQRS_WRAPPERS_KEY, META_INDEXER_ENGINE_KEY,
+    META_INDEXER_ENGINE_VALUE, META_MAX_LAYER_KEY, META_ONTOLOGY_SCHEMA_KEY,
+    META_ONTOLOGY_SCHEMA_VALUE, META_SCAN_PROFILE_KEY, META_SEMANTICS_VERSION_KEY,
 };
 use crate::pipeline::layer3_4::{
     merge_outcomes_batch, outcome_path, process_one_file, FileWorkOutcome,
@@ -226,14 +228,8 @@ pub fn try_incremental_update(
     let mut scratch = AnalysisScratch::default();
     let mut hydrated_nodes: FxHashSet<NodeIdx> = FxHashSet::default();
 
-    let Some(skeleton) = hydrate_workspace_skeleton(&store, &mut graph, &mut hydrated_nodes) else {
-        return Ok(IncrementalOutcome::FallbackFullScan);
-    };
-    let ownership = skeleton.ownership;
-    let has_projects = !ownership.projects().is_empty();
-    let run_l4 = options.max_layer >= OntologyLayer::L4;
-
-    // Collect all files to re-parse (`added ∪ modified`) sorted deterministically.
+    // Collect all files to re-parse (`added ∪ modified`) sorted deterministically BEFORE
+    // hydrating the skeleton so we never hydrate nodes owned by dirty files.
     let mut files_to_parse: Vec<&DiscoveredFile> =
         Vec::with_capacity(dirty_added.len() + dirty_modified.len());
     files_to_parse.extend(dirty_added.iter().copied());
@@ -253,6 +249,22 @@ pub fn try_incremental_update(
         v.sort();
         v
     };
+    let dirty_path_set: FxHashSet<&str> = all_dirty_paths.iter().map(String::as_str).collect();
+
+    let Some(skeleton) =
+        hydrate_workspace_skeleton(
+            &store,
+            &dirty_path_set,
+            parsers,
+            &mut graph,
+            &mut hydrated_nodes,
+        )
+    else {
+        return Ok(IncrementalOutcome::FallbackFullScan);
+    };
+    let ownership = skeleton.ownership;
+    let has_projects = !ownership.projects().is_empty();
+    let run_l4 = options.max_layer >= OntologyLayer::L4;
 
     // Snapshot old Endpoints & Endpoint callers for dirty files BEFORE parsing, so we can detect
     // cross-service endpoint contract changes or project role shifts (`Service <-> Library`).
@@ -375,6 +387,36 @@ pub fn try_incremental_update(
     };
     outcomes.sort_by(|a, b| outcome_path(a).cmp(outcome_path(b)));
 
+    // Pre-hydrate any existing shared `Query` nodes (`qry:<hash>`) declared in untouched files
+    // whose IDs appear in the dirty batch's L4 output so `merge_outcomes_batch` reuses them
+    // without attaching a duplicate `DECLARED_IN -> dirty_file` edge.
+    {
+        let mut l4_query_ids: FxHashSet<String> = FxHashSet::default();
+        for o in &outcomes {
+            if let FileWorkOutcome::Ready { snapshot, .. } = o
+                && let Some(ref l4) = snapshot.layer4
+            {
+                for n in &l4.nodes {
+                    if n.kind() == NodeKind::Query {
+                        l4_query_ids.insert(n.id.clone());
+                    }
+                }
+            }
+        }
+        if !l4_query_ids.is_empty() {
+            let id_refs: Vec<&str> = l4_query_ids.iter().map(String::as_str).collect();
+            hydrate_nodes_by_ids(
+                &store,
+                &id_refs,
+                &dirty_path_set,
+                &ownership,
+                parsers,
+                &mut graph,
+                &mut hydrated_nodes,
+            );
+        }
+    }
+
     let mut updated_registry_entries: Vec<FileRegistryEntry> = metadata_only_entries;
     let mut issue_seq: u32 = 0;
     merge_outcomes_batch(
@@ -393,6 +435,24 @@ pub fn try_incremental_update(
 
     // Router mount / global route prefix edits affect other controller files in the project -> full scan.
     if !scratch.route_mounts.is_empty() || !scratch.global_route_prefixes.is_empty() {
+        return Ok(IncrementalOutcome::FallbackFullScan);
+    }
+
+    // Load persisted broker wrappers (`cqrs_wrappers_v1`). If a dirty file declares a known
+    // broker wrapper or introduces a new dynamic broker sink, fall back to a full scan so all
+    // cross-file callers of that wrapper are re-evaluated.
+    let persisted_cqrs_wrappers: Vec<BrokerWrapperSeed> = prev
+        .metadata
+        .get(META_CQRS_WRAPPERS_KEY)
+        .and_then(|raw| serde_json::from_str::<Vec<BrokerWrapperSeed>>(raw).ok())
+        .unwrap_or_default();
+    if !scratch.dynamic_topic_sinks.is_empty()
+        || persisted_cqrs_wrappers.iter().any(|w| {
+            graph
+                .get_by_id(&w.fn_id)
+                .is_some_and(|idx| !hydrated_nodes.contains(&idx))
+        })
+    {
         return Ok(IncrementalOutcome::FallbackFullScan);
     }
 
@@ -417,10 +477,31 @@ pub fn try_incremental_update(
     let l5_t = Instant::now();
     let mut modified_shared_nodes: FxHashSet<NodeIdx> = FxHashSet::default();
     if options.max_layer >= OntologyLayer::L5 {
+        if !persisted_cqrs_wrappers.is_empty() {
+            hydrate_nodes_by_ids(
+                &store,
+                &persisted_cqrs_wrappers
+                    .iter()
+                    .map(|w| w.fn_id.as_str())
+                    .collect::<Vec<_>>(),
+                &dirty_path_set,
+                &ownership,
+                parsers,
+                &mut graph,
+                &mut hydrated_nodes,
+            );
+            scratch.seeded_broker_wrappers = persisted_cqrs_wrappers;
+        }
         hydrate_referenced_symbol_targets(
             &store,
-            &scratch,
+            options,
+            discovery,
+            parsers,
+            semantics,
+            &dirty_path_set,
+            &mut scratch,
             &ownership,
+            has_projects,
             &mut graph,
             &mut hydrated_nodes,
         );
@@ -445,6 +526,32 @@ pub fn try_incremental_update(
             }
         }
 
+        {
+            let mut pctx = PassContext {
+                graph: &mut graph,
+                scratch: &mut scratch,
+                parsers,
+                semantics,
+                options,
+            };
+            let _ = ConstantsPass.run(&mut pctx);
+            let sym_stats = SymbolResolutionPass.run(&mut pctx);
+            stats.unresolved_refs_resolved = sym_stats.refs_resolved;
+            let _ = ArgPropagationPass.run(&mut pctx);
+        }
+        hydrate_backward_provenance_context(
+            &store,
+            options,
+            discovery,
+            parsers,
+            semantics,
+            &dirty_path_set,
+            &ownership,
+            has_projects,
+            &mut graph,
+            &mut hydrated_nodes,
+            &mut scratch,
+        );
         let mut pctx = PassContext {
             graph: &mut graph,
             scratch: &mut scratch,
@@ -452,10 +559,7 @@ pub fn try_incremental_update(
             semantics,
             options,
         };
-        let _ = ConstantsPass.run(&mut pctx);
-        let sym_stats = SymbolResolutionPass.run(&mut pctx);
-        stats.unresolved_refs_resolved = sym_stats.refs_resolved;
-        let _ = ArgPropagationPass.run(&mut pctx);
+        let _ = BackwardProvenancePass.run(&mut pctx);
         let _ = LateBindingPass.run(&mut pctx);
         let _ = CqrsPass.run(&mut pctx);
         let _ = TransactionsPass.run(&mut pctx);
@@ -478,6 +582,7 @@ pub fn try_incremental_update(
         }
 
         let _ = OrmSensitivityPass.run(&mut pctx);
+        let _ = run_incremental_database_links(&mut pctx);
         for (tbl_idx, old_sens) in old_table_sens {
             if let NodeData::Table(tp) = graph.data(tbl_idx)
                 && tp.sensitivity != old_sens
@@ -575,6 +680,8 @@ struct WorkspaceSkeleton {
 
 fn hydrate_workspace_skeleton(
     store: &GraphStore,
+    dirty_path_set: &FxHashSet<&str>,
+    parsers: &ParserRegistry,
     graph: &mut WorkGraph,
     hydrated_nodes: &mut FxHashSet<NodeIdx>,
 ) -> Option<WorkspaceSkeleton> {
@@ -597,6 +704,7 @@ fn hydrate_workspace_skeleton(
         NodeKind::Test,
         NodeKind::TestSuite,
         NodeKind::Endpoint,
+        NodeKind::EntryPoint,
         NodeKind::Table,
         NodeKind::Database,
         NodeKind::DbSchema,
@@ -629,6 +737,13 @@ fn hydrate_workspace_skeleton(
         let path = row[4].as_str().unwrap_or("");
         let fp = row[5].as_str().unwrap_or("");
         let Some(kind) = NodeKind::from_id(kind_id) else { continue };
+        // Never hydrate stale `Endpoint` / `EntryPoint` owned strictly by a dirty file.
+        if matches!(kind, NodeKind::Endpoint | NodeKind::EntryPoint)
+            && !fp.is_empty()
+            && dirty_path_set.contains(fp)
+        {
+            continue;
+        }
         let Some(data) = deserialize_node_data(kind, &row[6]) else { continue };
 
         let mut gnode = GraphNode::new(id, name, data.clone());
@@ -684,8 +799,8 @@ fn hydrate_workspace_skeleton(
     });
     let semantic_struct = graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
 
-    // Load skeleton edges: `Project -[:DEPENDS_ON]-> Project|Package`, `Role -[:BELONGS_TO]-> Project`,
-    // `Database/DbSchema -[:CONTAINS]-> Table|DbSchema`, `Project -[:USES_DB]-> Database`.
+    // Load skeleton edges driven strictly from the already-loaded skeleton `nid`s via
+    // `idx_edges_from_kind_to` (never scanning hundreds of thousands of file-level `CONTAINS` edges).
     let rels_sql = rel_kinds_in_sql(&[
         RelationshipKind::DependsOn,
         RelationshipKind::BelongsTo,
@@ -693,30 +808,36 @@ fn hydrate_workspace_skeleton(
         RelationshipKind::UsesDb,
         RelationshipKind::ImplementedBy,
     ]);
-    let edge_sql = format!(
-        "SELECT e.from_id, e.to_id, e.kind, json(e.properties) FROM edges e \
-         JOIN nodes s ON s.nid = e.from_id AND s.kind IN ({skeleton_kinds}) \
-         JOIN nodes t ON t.nid = e.to_id AND t.kind IN ({skeleton_kinds}) \
-         WHERE e.kind IN ({rels_sql});"
-    );
-    if let Ok(eres) = store.execute_sql(&edge_sql, &empty) {
-        for row in &eres.rows {
-            let Some(fnid) = row[0].as_i64() else { continue };
-            let Some(tnid) = row[1].as_i64() else { continue };
-            let kid = row[2].as_i64().unwrap_or(0) as i32;
-            let Some(rkind) = RelationshipKind::from_id(kid) else { continue };
-            let (Some(&fidx), Some(&tidx)) = (nid_to_idx.get(&fnid), nid_to_idx.get(&tnid)) else {
-                continue;
-            };
-            let edata = deserialize_edge_data(rkind, &row[3]);
-            graph.add_edge(fidx, tidx, rkind, edata);
+    let skel_nids: Vec<i64> = nid_to_idx.keys().copied().collect();
+    for chunk in skel_nids.chunks(400) {
+        let in_list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let edge_sql = format!(
+            "SELECT e.from_id, e.to_id, e.kind, json(e.properties) FROM edges e \
+             WHERE e.from_id IN ({in_list}) AND e.kind IN ({rels_sql});"
+        );
+        if let Ok(eres) = store.execute_sql(&edge_sql, &empty) {
+            for row in &eres.rows {
+                let Some(fnid) = row[0].as_i64() else { continue };
+                let Some(tnid) = row[1].as_i64() else { continue };
+                let kid = row[2].as_i64().unwrap_or(0) as i32;
+                let Some(rkind) = RelationshipKind::from_id(kid) else { continue };
+                let (Some(&fidx), Some(&tidx)) = (nid_to_idx.get(&fnid), nid_to_idx.get(&tnid)) else {
+                    continue;
+                };
+                let edata = deserialize_edge_data(rkind, &row[3]);
+                graph.add_edge(fidx, tidx, rkind, edata);
 
-            if rkind == RelationshipKind::DependsOn
-                && let Some(&p_pos) = proj_nids.get(&fnid)
-                && graph.node(tidx).kind() == NodeKind::Package
-            {
-                let pkg_name = graph.node(tidx).name.to_ascii_lowercase();
-                resolved_projects[p_pos].packages.push(pkg_name);
+                if rkind == RelationshipKind::DependsOn
+                    && let Some(&p_pos) = proj_nids.get(&fnid)
+                    && graph.node(tidx).kind() == NodeKind::Package
+                {
+                    let pkg_name = graph.node(tidx).name.to_ascii_lowercase();
+                    resolved_projects[p_pos].packages.push(pkg_name);
+                }
             }
         }
     }
@@ -744,20 +865,64 @@ fn hydrate_workspace_skeleton(
 
     let ownership = OwnershipIndex::build(resolved_projects);
 
-    // Assign `owner_project` on hydrated `Endpoint`, `Table`, `Database`, `ExternalService` nodes
-    // so `LateBindingPass` and `OrmSensitivityPass` resolve project boundaries accurately.
-    for ep_idx in graph.collect_kind(NodeKind::Endpoint) {
-        if let Some(fp) = graph.node(ep_idx).file_path.clone()
-            && let Some((_, proj)) = ownership.owner_of(&fp)
-        {
-            graph.set_owner(ep_idx, None, proj.graph_node, 0);
+    // Hydrate ORM entity `Type -[:PersistedIn]-> Table` links (typically ~10–300 rows) so
+    // `run_incremental_database_links` resolves `Repository<Entity>` -> `Table` accurately.
+    let table_nids: Vec<i64> = nid_to_idx
+        .iter()
+        .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Table).then_some(nid))
+        .collect();
+    if !table_nids.is_empty() {
+        let t_fp = ce_ontology::node_file_path_sql("t");
+        for chunk in table_nids.chunks(400) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let pers_sql = format!(
+                "SELECT t.nid, t.id, t.kind, coalesce(t.name, ''), coalesce(t.path, ''), coalesce({t_fp}, ''), json(t.properties), e.to_id \
+                 FROM edges e \
+                 CROSS JOIN nodes t ON t.nid = e.from_id AND t.kind = {} \
+                 WHERE e.to_id IN ({in_list}) AND e.kind = {};",
+                NodeKind::Type.id(),
+                RelationshipKind::PersistedIn.id(),
+            );
+            if let Ok(pres) = store.execute_sql(&pers_sql, &empty) {
+                for row in &pres.rows {
+                    let Some(tbl_nid) = row[7].as_i64() else { continue };
+                    let Some(&tbl_idx) = nid_to_idx.get(&tbl_nid) else { continue };
+                    if let Some((_, ty_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        &ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        graph.add_edge(ty_idx, tbl_idx, RelationshipKind::PersistedIn, EdgeData::None);
+                    }
+                }
+            }
         }
     }
-    for tbl_idx in graph.collect_kind(NodeKind::Table) {
-        if let Some(fp) = graph.node(tbl_idx).file_path.clone()
-            && let Some((_, proj)) = ownership.owner_of(&fp)
-        {
-            graph.set_owner(tbl_idx, None, proj.graph_node, 0);
+
+    // Assign `owner_project` and `runtime_family` on hydrated `Endpoint`, `EntryPoint`, `Table`,
+    // `Procedure` nodes so `LateBindingPass`, `OrmSensitivityPass`, and `SymbolResolutionPass`
+    // respect project & language boundaries identically to full scan.
+    for kind in [
+        NodeKind::Endpoint,
+        NodeKind::EntryPoint,
+        NodeKind::Table,
+        NodeKind::Procedure,
+    ] {
+        for nidx in graph.collect_kind(kind) {
+            if let Some(fp) = graph.node(nidx).file_path.clone() {
+                let proj_node = ownership.owner_of(&fp).and_then(|(_, p)| p.graph_node);
+                let fam = runtime_family_for_path(parsers, &fp);
+                if proj_node.is_some() || fam != 0 {
+                    graph.set_owner(nidx, None, proj_node, fam);
+                }
+            }
         }
     }
 
@@ -869,8 +1034,6 @@ fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEnd
     if dirty_paths.is_empty() {
         return out;
     }
-    let n_fp = ce_ontology::node_file_path_sql("n");
-    let fn_fp = ce_ontology::node_file_path_sql("fn");
     for chunk in dirty_paths.chunks(150) {
         let mut params = BTreeMap::new();
         let mut ph = Vec::with_capacity(chunk.len());
@@ -879,34 +1042,77 @@ fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEnd
             ph.push(format!("@{k}"));
             params.insert(k, json!(p));
         }
-        let sql = format!(
-            "SELECT n.nid, n.id FROM nodes n WHERE n.kind = {} AND {n_fp} IN ({});",
-            NodeKind::Endpoint.id(),
-            ph.join(", ")
+        let ph_list = ph.join(", ");
+        // Resolve dirty `File` `nid`s via `idx_nodes_kind_path` first (O(dirty_files)).
+        let file_sql = format!(
+            "SELECT nid FROM nodes WHERE kind = {} AND path IN ({ph_list});",
+            NodeKind::File.id()
         );
-        let mut ep_nids = Vec::new();
-        if let Ok(res) = store.execute_sql(&sql, &params) {
+        let mut file_nids: Vec<i64> = Vec::new();
+        if let Ok(res) = store.execute_sql(&file_sql, &params) {
             for row in &res.rows {
-                if let (Some(nid), Some(id)) = (row[0].as_i64(), row[1].as_str()) {
-                    out.endpoint_ids.insert(id.to_owned());
-                    ep_nids.push(nid);
+                if let Some(nid) = row[0].as_i64() {
+                    file_nids.push(nid);
                 }
             }
         }
-        // Snapshot `Job` nodes linked to functions in dirty files (`(Job)-[:TRIGGERS]->(Function)`).
-        let job_sql = format!(
-            "SELECT DISTINCT j.id FROM edges e \
-             JOIN nodes j ON j.nid = e.from_id AND j.kind = {} \
-             JOIN nodes fn ON fn.nid = e.to_id \
-             WHERE e.kind = {} AND {fn_fp} IN ({});",
-            NodeKind::Job.id(),
-            RelationshipKind::Triggers.id(),
-            ph.join(", ")
+
+        let mut ep_nids: Vec<i64> = Vec::new();
+        let mut seen_ep_nids: FxHashSet<i64> = FxHashSet::default();
+        // 1a. Endpoints explicitly storing `file_path` (`idx_nodes_kind_file_path`).
+        let ep_fp_sql = format!(
+            "SELECT nid, id FROM nodes WHERE kind = {} AND file_path IN ({ph_list});",
+            NodeKind::Endpoint.id()
         );
-        if let Ok(res) = store.execute_sql(&job_sql, &params) {
+        if let Ok(res) = store.execute_sql(&ep_fp_sql, &params) {
             for row in &res.rows {
-                if let Some(id) = row[0].as_str() {
-                    out.job_ids.insert(id.to_owned());
+                if let (Some(nid), Some(id)) = (row[0].as_i64(), row[1].as_str()) {
+                    out.endpoint_ids.insert(id.to_owned());
+                    if seen_ep_nids.insert(nid) {
+                        ep_nids.push(nid);
+                    }
+                }
+            }
+        }
+        // 1b. Endpoints linked via `DECLARED_IN -> File` (`idx_edges_to_kind_from`).
+        if !file_nids.is_empty() {
+            let fnid_list = file_nids
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let ep_decl_sql = format!(
+                "SELECT n.nid, n.id FROM edges e \
+                 CROSS JOIN nodes n ON n.nid = e.from_id AND n.kind = {} \
+                 WHERE e.to_id IN ({fnid_list}) AND e.kind = {};",
+                NodeKind::Endpoint.id(),
+                RelationshipKind::DeclaredIn.id(),
+            );
+            if let Ok(res) = store.execute_sql(&ep_decl_sql, &BTreeMap::new()) {
+                for row in &res.rows {
+                    if let (Some(nid), Some(id)) = (row[0].as_i64(), row[1].as_str()) {
+                        out.endpoint_ids.insert(id.to_owned());
+                        if seen_ep_nids.insert(nid) {
+                            ep_nids.push(nid);
+                        }
+                    }
+                }
+            }
+            // Snapshot `Job` nodes linked to functions declared in dirty files.
+            let job_sql = format!(
+                "SELECT DISTINCT j.id FROM edges df \
+                 CROSS JOIN edges tr ON tr.to_id = df.from_id AND tr.kind = {} \
+                 CROSS JOIN nodes j ON j.nid = tr.from_id AND j.kind = {} \
+                 WHERE df.to_id IN ({fnid_list}) AND df.kind = {};",
+                RelationshipKind::Triggers.id(),
+                NodeKind::Job.id(),
+                RelationshipKind::DeclaredIn.id(),
+            );
+            if let Ok(res) = store.execute_sql(&job_sql, &BTreeMap::new()) {
+                for row in &res.rows {
+                    if let Some(id) = row[0].as_str() {
+                        out.job_ids.insert(id.to_owned());
+                    }
                 }
             }
         }
@@ -919,7 +1125,7 @@ fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEnd
             let c_fp = ce_ontology::node_file_path_sql("c");
             let caller_sql = format!(
                 "SELECT DISTINCT coalesce({c_fp}, '') FROM edges e \
-                 JOIN nodes c ON c.nid = e.from_id \
+                 CROSS JOIN nodes c ON c.nid = e.from_id \
                  WHERE e.to_id IN ({nid_list}) AND e.kind = {};",
                 RelationshipKind::CallsEndpoint.id()
             );
@@ -936,41 +1142,527 @@ fn load_old_file_endpoints(store: &GraphStore, dirty_paths: &[String]) -> OldEnd
     out
 }
 
-/// Loads ONLY candidate `Type`, `Function`, `Member`, and `File` nodes from `graph.db` whose
-/// lowercased name matches an unresolved reference emitted by the dirty files.
-fn hydrate_referenced_symbol_targets(
+fn runtime_family_for_path(parsers: &ParserRegistry, rel_path: &str) -> u8 {
+    if rel_path.is_empty() {
+        return 0;
+    }
+    parsers
+        .get_for_path(rel_path)
+        .map(|p| p.runtime_family())
+        .unwrap_or(0)
+}
+
+fn hydrate_nodes_by_ids(
     store: &GraphStore,
-    scratch: &AnalysisScratch,
+    node_ids: &[&str],
+    dirty_path_set: &FxHashSet<&str>,
     ownership: &OwnershipIndex,
+    parsers: &ParserRegistry,
     graph: &mut WorkGraph,
     hydrated_nodes: &mut FxHashSet<NodeIdx>,
 ) {
-    let mut wanted_names: FxHashSet<String> = FxHashSet::default();
-    for uref in &scratch.unresolved_refs {
-        let t = uref.target_name.trim();
-        if !t.is_empty() {
-            wanted_names.insert(t.to_ascii_lowercase());
-            if let Some((_, short)) = t.rsplit_once(['.', ':', '/'])
-                && !short.is_empty()
-            {
-                wanted_names.insert(short.to_ascii_lowercase());
+    if node_ids.is_empty() {
+        return;
+    }
+    let n_fp = ce_ontology::node_file_path_sql("n");
+    for chunk in node_ids.chunks(200) {
+        let mut params = BTreeMap::new();
+        let mut ph = Vec::with_capacity(chunk.len());
+        for (i, id) in chunk.iter().enumerate() {
+            if graph.get_by_id(id).is_some() {
+                continue;
+            }
+            let k = format!("id{i}");
+            ph.push(format!("@{k}"));
+            params.insert(k, json!(id));
+        }
+        if ph.is_empty() {
+            continue;
+        }
+        let sql = format!(
+            "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
+             FROM nodes n WHERE n.id IN ({});",
+            ph.join(", ")
+        );
+        let Ok(res) = store.execute_sql(&sql, &params) else {
+            continue;
+        };
+        for row in &res.rows {
+            let _ = hydrate_row_into_graph(
+                row,
+                dirty_path_set,
+                ownership,
+                parsers,
+                graph,
+                hydrated_nodes,
+            );
+        }
+    }
+}
+
+fn hydrate_row_into_graph(
+    row: &[serde_json::Value],
+    dirty_path_set: &FxHashSet<&str>,
+    ownership: &OwnershipIndex,
+    parsers: &ParserRegistry,
+    graph: &mut WorkGraph,
+    hydrated_nodes: &mut FxHashSet<NodeIdx>,
+) -> Option<(i64, NodeIdx)> {
+    let nid = row[0].as_i64()?;
+    let id = row[1].as_str().unwrap_or("");
+    // Invariant: synthesized external `ImportedType` nodes (`ws:exttype:*`) do not exist
+    // until the end of `SymbolResolutionPass` and must never be pre-hydrated into `SymbolIndex`.
+    if id.starts_with("ws:exttype:") {
+        return None;
+    }
+    if let Some(existing) = graph.get_by_id(id) {
+        return Some((nid, existing));
+    }
+    let kid = row[2].as_i64().unwrap_or(0) as i32;
+    let name = row[3].as_str().unwrap_or("");
+    let path = row[4].as_str().unwrap_or("");
+    let fp = row[5].as_str().unwrap_or("");
+    // Invariant: never hydrate stale pre-edit symbols belonging to a dirty file.
+    if (!fp.is_empty() && dirty_path_set.contains(fp))
+        || (!path.is_empty() && dirty_path_set.contains(path))
+    {
+        return None;
+    }
+    let kind = NodeKind::from_id(kid)?;
+    let data = deserialize_node_data(kind, &row[6])?;
+
+    let mut gnode = GraphNode::new(id, name, data);
+    if !path.is_empty() {
+        gnode = gnode.with_path(path);
+    }
+    if !fp.is_empty() {
+        gnode = gnode.with_file_path(fp);
+    }
+    let (idx, inserted) = graph.add_node_or_get(gnode);
+    if inserted {
+        hydrated_nodes.insert(idx);
+        let eff_fp = if !fp.is_empty() { fp } else { path };
+        let family = runtime_family_for_path(parsers, eff_fp);
+        let proj_node = (!eff_fp.is_empty())
+            .then(|| ownership.owner_of(eff_fp).and_then(|(_, p)| p.graph_node))
+            .flatten();
+        let owner_file = if kind != NodeKind::File && !fp.is_empty() {
+            let fid = ids::file_id(fp);
+            if let Some(existing_f) = graph.get_by_id(&fid) {
+                Some(existing_f)
+            } else {
+                let fname = fp.rsplit('/').next().unwrap_or(fp);
+                let fnode =
+                    GraphNode::new(fid, fname, NodeData::File(FileProps::default())).with_path(fp);
+                let (fidx, finserted) = graph.add_node_or_get(fnode);
+                if finserted {
+                    hydrated_nodes.insert(fidx);
+                    graph.set_owner(fidx, Some(fidx), proj_node, family);
+                }
+                Some(fidx)
+            }
+        } else if kind == NodeKind::File {
+            Some(idx)
+        } else {
+            None
+        };
+        if owner_file.is_some() || proj_node.is_some() || family != 0 {
+            graph.set_owner(idx, owner_file, proj_node, family);
+        }
+    }
+    Some((nid, idx))
+}
+
+fn strip_type_expr_to_ident(raw: &str) -> &str {
+    let mut t = raw.trim();
+    loop {
+        let next = t
+            .trim_start_matches(['&', '*', '.'])
+            .trim_start_matches("readonly ")
+            .trim_start_matches("const ")
+            .trim_start_matches("mut ")
+            .trim_start_matches("[]")
+            .trim();
+        if next.len() == t.len() {
+            break;
+        }
+        t = next;
+    }
+    let t = t.split(['<', '[', '(', '|']).next().unwrap_or(t).trim();
+    let t = t.rsplit(['.', ':', '/']).next().unwrap_or(t).trim();
+    t.trim_end_matches(['?', '!', '[', ']']).trim()
+}
+
+fn normalize_rel_join(base_dir: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if base_dir.is_empty() {
+        Vec::new()
+    } else {
+        base_dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    let norm = spec.replace('\\', "/");
+    for seg in norm.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// Loads ONLY candidate `Type`, `Function`, `Member`, `Parameter`, and `File` nodes referenced
+/// by dirty files — using indexed B-tree lookups (`idx_nodes_name_kind`, `idx_nodes_kind_path`)
+/// plus bounded transitive base-class, member, method, parameter, and referenced-const hydration.
+#[inline]
+fn is_module_index_stem(stem_low: &str) -> bool {
+    matches!(stem_low, "index" | "mod" | "__init__")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hydrate_referenced_symbol_targets(
+    store: &GraphStore,
+    options: &IndexOptions,
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    semantics: &SemanticsRegistry,
+    dirty_path_set: &FxHashSet<&str>,
+    scratch: &mut AnalysisScratch,
+    ownership: &OwnershipIndex,
+    has_projects: bool,
+    graph: &mut WorkGraph,
+    hydrated_nodes: &mut FxHashSet<NodeIdx>,
+) {
+    let mut exact_names: FxHashSet<String> = FxHashSet::default();
+    let mut import_file_paths: FxHashSet<String> = FxHashSet::default();
+    let mut const_qualifier_types: FxHashSet<String> = FxHashSet::default();
+
+    let push_name = |set: &mut FxHashSet<String>, raw: &str| {
+        let t = raw.trim();
+        if t.is_empty() {
+            return;
+        }
+        set.insert(t.to_owned());
+        let cleaned = strip_type_expr_to_ident(t);
+        if !cleaned.is_empty() {
+            set.insert(cleaned.to_owned());
+        }
+        if let Some((_, short)) = t.rsplit_once(['.', ':', '/'])
+            && !short.is_empty()
+        {
+            set.insert(short.to_owned());
+            let clean_short = strip_type_expr_to_ident(short);
+            if !clean_short.is_empty() {
+                set.insert(clean_short.to_owned());
             }
         }
+        // Extract inner type args for generics / maps (`Option<Arc<Worker>>`, `map[string]*Cmd`).
+        if let Some(s) = t.find(['<', '['])
+            && let Some(e) = t.rfind(['>', ']'])
+            && e > s + 1
+        {
+            for part in t[s + 1..e].split([',', '<', '>', '[', ']', ' ']) {
+                let cp = strip_type_expr_to_ident(part);
+                if !cp.is_empty() {
+                    set.insert(cp.to_owned());
+                }
+            }
+        }
+    };
+
+    // Build fast in-RAM file-path lookup indices over `discovery.files` so BOTH relative AND
+    // non-relative/module/package/directory-package imports hydrate their exact target `File`
+    // nodes in <1ms without hardcoded extension tables.
+    let mut disc_by_path_low: FxHashMap<String, &str> = FxHashMap::default();
+    let mut disc_by_no_ext_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_by_fname_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_by_stem_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_by_dir_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_by_dir_index_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_by_dir_leaf_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    let mut disc_dir_pkg_by_dir_low: FxHashMap<String, Vec<&str>> = FxHashMap::default();
+    for df in &discovery.files {
+        let rel = df.rel_path.as_str();
+        let low = rel.to_ascii_lowercase();
+        let dir_low = low.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let fname_low = low.rsplit('/').next().unwrap_or(&low);
+        let stem_low = fname_low.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname_low);
+        let no_ext_low = low.rsplit_once('.').map(|(s, _)| s).unwrap_or(&low);
+        disc_by_path_low.insert(low.clone(), rel);
+        disc_by_no_ext_low
+            .entry(no_ext_low.to_owned())
+            .or_default()
+            .push(rel);
+        disc_by_fname_low
+            .entry(fname_low.to_owned())
+            .or_default()
+            .push(rel);
+        disc_by_stem_low
+            .entry(stem_low.to_owned())
+            .or_default()
+            .push(rel);
+        if !dir_low.is_empty() {
+            disc_by_dir_low.entry(dir_low.to_owned()).or_default().push(rel);
+            if is_module_index_stem(stem_low) {
+                disc_by_dir_index_low
+                    .entry(dir_low.to_owned())
+                    .or_default()
+                    .push(rel);
+            }
+            let dir_leaf = dir_low.rsplit('/').next().unwrap_or(dir_low);
+            if !dir_leaf.is_empty() {
+                disc_by_dir_leaf_low
+                    .entry(dir_leaf.to_owned())
+                    .or_default()
+                    .push(rel);
+            }
+        }
+        if let Some(p) = df
+            .extension
+            .as_deref()
+            .and_then(|e| parsers.get_by_extension(e))
+            && p.shares_directory_package_scope()
+            && !p.is_test_file(rel)
+        {
+            disc_dir_pkg_by_dir_low
+                .entry(dir_low.to_owned())
+                .or_default()
+                .push(rel);
+        }
+    }
+    // For dirty files in directory-scoped package languages (e.g. Go), hydrate all non-test
+    // sibling files in the same package directory.
+    for &dp in dirty_path_set {
+        if parsers.dir_package_scope_parser(dp).is_some() {
+            let low = dp.to_ascii_lowercase();
+            let dir_low = low.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            if let Some(sibs) = disc_dir_pkg_by_dir_low.get(dir_low) {
+                for &sib in sibs {
+                    if !dirty_path_set.contains(sib) {
+                        import_file_paths.insert(sib.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    for uref in &scratch.unresolved_refs {
+        push_name(&mut exact_names, &uref.target_name);
         if let Some(ref recv) = uref.receiver {
-            let r = recv.trim();
-            if !r.is_empty() {
-                wanted_names.insert(r.to_ascii_lowercase());
+            push_name(&mut exact_names, recv);
+        }
+        // Resolve BOTH relative AND module/package/directory-package `DependsOn` import specifiers.
+        if uref.kind == RelationshipKind::DependsOn {
+            let spec = uref
+                .target_name
+                .trim()
+                .trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+            if !spec.is_empty() {
+                let src_dir = graph
+                    .owner_file(uref.source)
+                    .and_then(|f| graph.node(f).path.as_deref())
+                    .and_then(|p| p.rsplit_once('/').map(|(d, _)| d))
+                    .unwrap_or("");
+                let cand_stem = if spec.starts_with('.') {
+                    normalize_rel_join(src_dir, spec)
+                } else if spec.contains('/') {
+                    Some(spec.trim_start_matches('/').replace('\\', "/"))
+                } else {
+                    None
+                };
+                if let Some(ref stem) = cand_stem {
+                    let stem_low = stem.to_ascii_lowercase();
+                    if let Some(&rel) = disc_by_path_low.get(&stem_low) {
+                        import_file_paths.insert(rel.to_owned());
+                    }
+                    if let Some(rels) = disc_by_no_ext_low.get(&stem_low) {
+                        for &rel in rels.iter().take(16) {
+                            import_file_paths.insert(rel.to_owned());
+                        }
+                    }
+                    // Handle ESM-style extension remaps (e.g. `./foo.js` -> `foo.ts`).
+                    if let Some((stem_base, _)) = stem_low.rsplit_once('.')
+                        && let Some(rels) = disc_by_no_ext_low.get(stem_base)
+                    {
+                        for &rel in rels.iter().take(16) {
+                            import_file_paths.insert(rel.to_owned());
+                        }
+                    }
+                    if let Some(rels) = disc_by_dir_index_low.get(&stem_low) {
+                        for &rel in rels.iter().take(16) {
+                            import_file_paths.insert(rel.to_owned());
+                        }
+                    }
+                    if let Some(leaf) = stem_low.rsplit('/').next()
+                        && !leaf.is_empty()
+                    {
+                        if let Some(rels) = disc_by_fname_low.get(leaf) {
+                            let suffix = format!("/{stem_low}");
+                            let prefer_suffix = rels.len() > 16 && stem_low.contains('/');
+                            let mut taken = 0usize;
+                            for &rel in rels {
+                                if taken >= 32 {
+                                    break;
+                                }
+                                if prefer_suffix {
+                                    let rlow = rel.to_ascii_lowercase();
+                                    if rlow != stem_low && !rlow.ends_with(&suffix) {
+                                        continue;
+                                    }
+                                }
+                                import_file_paths.insert(rel.to_owned());
+                                taken += 1;
+                            }
+                        }
+                        let leaf_stem = leaf.rsplit_once('.').map(|(s, _)| s).unwrap_or(leaf);
+                        if let Some(rels) = disc_by_stem_low.get(leaf_stem) {
+                            let stem_no_ext =
+                                stem_low.rsplit_once('.').map(|(s, _)| s).unwrap_or(&stem_low);
+                            let prefer_suffix = rels.len() > 16 && stem_no_ext.contains('/');
+                            let mut taken = 0usize;
+                            for &rel in rels {
+                                if taken >= 32 {
+                                    break;
+                                }
+                                if prefer_suffix {
+                                    let rlow = rel.to_ascii_lowercase();
+                                    let r_no_ext =
+                                        rlow.rsplit_once('.').map(|(s, _)| s).unwrap_or(&rlow);
+                                    if !r_no_ext.ends_with(stem_no_ext) {
+                                        continue;
+                                    }
+                                }
+                                import_file_paths.insert(rel.to_owned());
+                                taken += 1;
+                            }
+                        }
+                    }
+                }
+
+                // Match non-relative / dotted / directory-package / module specifiers against
+                // `discovery.files` in RAM (bounded per spec).
+                let norm_slash = spec.replace('\\', "/").replace("::", "/");
+                let norm_low = norm_slash.to_ascii_lowercase();
+                let mut seg_candidates: Vec<String> = Vec::new();
+                let leaf_part = norm_low
+                    .rsplit(['/', '.'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+                if !leaf_part.is_empty() {
+                    seg_candidates.push(leaf_part.to_owned());
+                }
+                // Dotted module path (`kong.tools.sha256` -> `kong/tools/sha256`, `ShellCheck.Data` -> `shellcheck/data`)
+                let dotted_as_slash = norm_low.replace('.', "/");
+                let suffix_needle = dotted_as_slash.trim_matches('/');
+                let mut matched_for_spec = 0usize;
+                for key in &seg_candidates {
+                    if let Some(files) = disc_by_stem_low.get(key.as_str()) {
+                        // Prefer suffix-matching paths first if many files share the same stem
+                        let prefer_suffix = files.len() > 16 && suffix_needle.contains('/');
+                        for &rel in files {
+                            if matched_for_spec >= 32 {
+                                break;
+                            }
+                            if prefer_suffix {
+                                let rlow = rel.to_ascii_lowercase();
+                                let r_no_ext = rlow.rsplit_once('.').map(|(s, _)| s).unwrap_or(&rlow);
+                                if !r_no_ext.ends_with(suffix_needle)
+                                    && !rlow.contains(suffix_needle)
+                                {
+                                    continue;
+                                }
+                            }
+                            import_file_paths.insert(rel.to_owned());
+                            matched_for_spec += 1;
+                        }
+                    }
+                    // Also match directory-scoped package / barrel directories ending with this segment!
+                    if let Some(dir_pkg_files) = disc_by_dir_leaf_low.get(key.as_str()) {
+                        let tail_dir = norm_low.trim_matches('/');
+                        for &rel in dir_pkg_files {
+                            if matched_for_spec >= 48 {
+                                break;
+                            }
+                            let rlow = rel.to_ascii_lowercase();
+                            let rdir = rlow.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                            let rfname = rlow.rsplit('/').next().unwrap_or(&rlow);
+                            let rstem = rfname.rsplit_once('.').map(|(s, _)| s).unwrap_or(rfname);
+                            let is_dir_pkg_or_barrel =
+                                parsers.dir_package_scope_parser(rel).is_some()
+                                    || is_module_index_stem(rstem);
+                            if is_dir_pkg_or_barrel
+                                && (tail_dir.ends_with(rdir)
+                                    || rdir.ends_with(tail_dir)
+                                    || rdir.rsplit('/').next() == Some(key.as_str()))
+                            {
+                                import_file_paths.insert(rel.to_owned());
+                                matched_for_spec += 1;
+                            }
+                        }
+                    }
+                }
+                if !suffix_needle.is_empty()
+                    && let Some(dir_files) = disc_by_dir_low.get(suffix_needle)
+                {
+                    for &rel in dir_files.iter().take(24) {
+                        import_file_paths.insert(rel.to_owned());
+                    }
+                }
             }
         }
     }
     for vb in &scratch.var_bindings {
-        let t = vb.type_name.trim();
-        if !t.is_empty() {
-            wanted_names.insert(t.to_ascii_lowercase());
+        push_name(&mut exact_names, &vb.type_name);
+        // Also extract generic inner type argument (e.g. `Repository<UserEntity>` -> `UserEntity`).
+        if let Some(start) = vb.type_name.find('<')
+            && let Some(end) = vb.type_name.rfind('>')
+            && end > start + 1
+        {
+            for arg in vb.type_name[start + 1..end].split(',') {
+                push_name(&mut exact_names, arg);
+            }
         }
     }
-    if wanted_names.is_empty() {
-        return;
+    for hints in scratch.type_hints.values() {
+        for base in &hints.base_types {
+            push_name(&mut exact_names, base);
+        }
+    }
+    for cs in &scratch.call_slices {
+        push_name(&mut exact_names, &cs.callee_name);
+        if let Some(ref recv) = cs.receiver {
+            push_name(&mut exact_names, recv);
+        }
+        // Extract symbolic enum/const qualifiers (`JobName.FileDelete`, `{ApiPath.Rest}`) for
+        // lightweight read-only const hydration.
+        for candidate in [Some(cs.raw_expr.as_str()), cs.resolved_value.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for token in candidate.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+            {
+                if let Some((lhs, rhs)) = token.split_once('.')
+                    && !lhs.is_empty()
+                    && !rhs.is_empty()
+                    && lhs.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    exact_names.insert(lhs.to_owned());
+                    const_qualifier_types.insert(lhs.to_owned());
+                }
+            }
+        }
+    }
+    for imports in scratch.file_imported_symbols.values() {
+        for (local_nm, orig_nm, _) in imports {
+            push_name(&mut exact_names, local_nm);
+            push_name(&mut exact_names, orig_nm);
+        }
     }
 
     let target_kinds = node_kinds_in_sql(&[
@@ -980,88 +1672,671 @@ fn hydrate_referenced_symbol_targets(
         NodeKind::File,
     ]);
     let n_fp = ce_ontology::node_file_path_sql("n");
-    let names_vec: Vec<String> = wanted_names.into_iter().collect();
     let mut hydrated_nid_to_idx: FxHashMap<i64, NodeIdx> = FxHashMap::default();
+    let mut hydrated_idx_to_nid: FxHashMap<NodeIdx, i64> = FxHashMap::default();
 
-    for chunk in names_vec.chunks(200) {
-        let mut params = BTreeMap::new();
-        let mut ph = Vec::with_capacity(chunk.len());
-        for (i, nm) in chunk.iter().enumerate() {
-            let k = format!("n{i}");
-            ph.push(format!("@{k}"));
-            params.insert(k, json!(nm));
+    let register_pair = |nid: i64,
+                         idx: NodeIdx,
+                         n2i: &mut FxHashMap<i64, NodeIdx>,
+                         i2n: &mut FxHashMap<NodeIdx, i64>| {
+        n2i.insert(nid, idx);
+        i2n.insert(idx, nid);
+    };
+
+    // Collect dirty project directories so mega-common names (`get`, `id`, `run`) prioritize
+    // same-project candidates while preserving cross-project ambiguity without cross-name starvation.
+    let mut dirty_proj_prefixes: Vec<String> = Vec::new();
+    for &dp in dirty_path_set {
+        if let Some((_, proj)) = ownership.owner_of(dp)
+            && !proj.rel_dir.is_empty()
+        {
+            let pref = format!("{}/", proj.rel_dir.trim_matches('/'));
+            if !dirty_proj_prefixes.contains(&pref) {
+                dirty_proj_prefixes.push(pref);
+            }
         }
-        let sql = format!(
-            "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
-             FROM nodes n \
-             WHERE n.kind IN ({target_kinds}) AND lower(n.name) IN ({}) \
-             LIMIT 2000;",
-            ph.join(", ")
-        );
-        let Ok(res) = store.execute_sql(&sql, &params) else {
-            continue;
-        };
-        for row in &res.rows {
-            let Some(nid) = row[0].as_i64() else { continue };
-            let id = row[1].as_str().unwrap_or("");
-            if let Some(existing) = graph.get_by_id(id) {
-                hydrated_nid_to_idx.entry(nid).or_insert(existing);
-                continue;
-            }
-            let kid = row[2].as_i64().unwrap_or(0) as i32;
-            let name = row[3].as_str().unwrap_or("");
-            let path = row[4].as_str().unwrap_or("");
-            let fp = row[5].as_str().unwrap_or("");
-            let Some(kind) = NodeKind::from_id(kid) else { continue };
-            let Some(data) = deserialize_node_data(kind, &row[6]) else { continue };
+    }
+    let type_kind_id = NodeKind::Type.id();
+    let decl_rel_id = RelationshipKind::DeclaredIn.id();
+    let file_kind_id = NodeKind::File.id();
 
-            let mut gnode = GraphNode::new(id, name, data);
-            if !path.is_empty() {
-                gnode = gnode.with_path(path);
+    // 1. Non-starving exact-case lookup via `idx_nodes_name_kind` (never hydrates external
+    //    `ImportedType` nodes `ws:exttype:...` and never starves rare names behind a shared `LIMIT`).
+    let query_names_exact = |names: &[String],
+                             kinds_sql: &str,
+                             graph: &mut WorkGraph,
+                             hydrated_nodes: &mut FxHashSet<NodeIdx>,
+                             n2i: &mut FxHashMap<i64, NodeIdx>,
+                             i2n: &mut FxHashMap<NodeIdx, i64>|
+     -> FxHashSet<String> {
+        const HOT_NAME_THRESHOLD: i64 = 300;
+        let mut matched_names: FxHashSet<String> = FxHashSet::default();
+        let mut normal_names: Vec<&str> = Vec::new();
+        let mut hot_names: Vec<&str> = Vec::new();
+
+        for chunk in names.chunks(200) {
+            let mut params = BTreeMap::new();
+            let mut ph = Vec::with_capacity(chunk.len());
+            for (i, nm) in chunk.iter().enumerate() {
+                let k = format!("n{i}");
+                ph.push(format!("@{k}"));
+                params.insert(k, json!(nm));
             }
-            if !fp.is_empty() {
-                gnode = gnode.with_file_path(fp);
-            }
-            let (idx, inserted) = graph.add_node_or_get(gnode);
-            hydrated_nid_to_idx.insert(nid, idx);
-            if inserted {
-                hydrated_nodes.insert(idx);
-                let proj_node = if !fp.is_empty() {
-                    ownership.owner_of(fp).and_then(|(_, p)| p.graph_node)
-                } else if !path.is_empty() {
-                    ownership.owner_of(path).and_then(|(_, p)| p.graph_node)
-                } else {
-                    None
-                };
-                let owner_file = if kind != NodeKind::File && !fp.is_empty() {
-                    let fid = ids::file_id(fp);
-                    if let Some(existing_f) = graph.get_by_id(&fid) {
-                        Some(existing_f)
-                    } else {
-                        let fname = fp.rsplit('/').next().unwrap_or(fp);
-                        let fnode = GraphNode::new(fid, fname, NodeData::File(FileProps::default()))
-                            .with_path(fp);
-                        let (fidx, finserted) = graph.add_node_or_get(fnode);
-                        if finserted {
-                            hydrated_nodes.insert(fidx);
-                            graph.set_owner(fidx, Some(fidx), proj_node, 0);
+            let cnt_sql = format!(
+                "SELECT n.name, COUNT(*) FROM nodes n \
+                 WHERE n.name IN ({}) AND n.kind IN ({kinds_sql}) \
+                 GROUP BY n.name;",
+                ph.join(", ")
+            );
+            if let Ok(res) = store.execute_sql(&cnt_sql, &params) {
+                for row in &res.rows {
+                    let Some(nm) = row[0].as_str() else { continue };
+                    let cnt = row[1].as_i64().unwrap_or(0);
+                    if let Some(orig) = chunk.iter().find(|s| s.as_str() == nm) {
+                        if cnt > HOT_NAME_THRESHOLD {
+                            hot_names.push(orig.as_str());
+                        } else if cnt > 0 {
+                            normal_names.push(orig.as_str());
                         }
-                        Some(fidx)
                     }
-                } else if kind == NodeKind::File {
-                    Some(idx)
-                } else {
-                    None
-                };
-                if owner_file.is_some() || proj_node.is_some() {
-                    graph.set_owner(idx, owner_file, proj_node, 0);
+                }
+            }
+        }
+
+        // Hydrate ALL rows for normal-frequency names (`cnt <= 300`, zero truncation).
+        for chunk in normal_names.chunks(120) {
+            let mut params = BTreeMap::new();
+            let mut ph = Vec::with_capacity(chunk.len());
+            for (i, nm) in chunk.iter().enumerate() {
+                let k = format!("n{i}");
+                ph.push(format!("@{k}"));
+                params.insert(k, json!(nm));
+            }
+            let sql = format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
+                 FROM nodes n \
+                 WHERE n.name IN ({}) AND n.kind IN ({kinds_sql}) \
+                   AND NOT (n.kind = {type_kind_id} AND COALESCE(json_extract(n.properties, '$.is_external'), 0) = 1);",
+                ph.join(", ")
+            );
+            let Ok(res) = store.execute_sql(&sql, &params) else {
+                continue;
+            };
+            for row in &res.rows {
+                if let Some(nm) = row[3].as_str() {
+                    matched_names.insert(nm.to_owned());
+                }
+                if let Some((nid, idx)) = hydrate_row_into_graph(
+                    row,
+                    dirty_path_set,
+                    ownership,
+                    parsers,
+                    graph,
+                    hydrated_nodes,
+                ) {
+                    register_pair(nid, idx, n2i, i2n);
+                }
+            }
+        }
+
+        // Hydrate mega-common names (`cnt > 300`) individually: same-project first + global tie-breakers.
+        for nm in hot_names {
+            let mut p_one = BTreeMap::new();
+            p_one.insert("nm".to_owned(), json!(nm));
+            if !dirty_proj_prefixes.is_empty() {
+                for (pi, pref) in dirty_proj_prefixes.iter().enumerate() {
+                    let mut p_proj = p_one.clone();
+                    let pk = format!("pref{pi}");
+                    p_proj.insert(pk.clone(), json!(format!("{pref}%")));
+                    let proj_sql = format!(
+                        "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
+                         FROM nodes n \
+                         JOIN edges d ON d.from_id = n.nid AND d.kind = {decl_rel_id} \
+                         JOIN nodes f ON f.nid = d.to_id AND f.kind = {file_kind_id} \
+                         WHERE n.name = @nm AND n.kind IN ({kinds_sql}) AND f.path LIKE @{pk} \
+                           AND NOT (n.kind = {type_kind_id} AND COALESCE(json_extract(n.properties, '$.is_external'), 0) = 1) \
+                         LIMIT 300;"
+                    );
+                    if let Ok(res) = store.execute_sql(&proj_sql, &p_proj) {
+                        for row in &res.rows {
+                            if let Some(rn) = row[3].as_str() {
+                                matched_names.insert(rn.to_owned());
+                            }
+                            if let Some((nid, idx)) = hydrate_row_into_graph(
+                                row,
+                                dirty_path_set,
+                                ownership,
+                                parsers,
+                                graph,
+                                hydrated_nodes,
+                            ) {
+                                register_pair(nid, idx, n2i, i2n);
+                            }
+                        }
+                    }
+                }
+            }
+            let global_limit = if dirty_proj_prefixes.is_empty() { 400 } else { 32 };
+            let glob_sql = format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
+                 FROM nodes n \
+                 WHERE n.name = @nm AND n.kind IN ({kinds_sql}) \
+                   AND NOT (n.kind = {type_kind_id} AND COALESCE(json_extract(n.properties, '$.is_external'), 0) = 1) \
+                 LIMIT {global_limit};"
+            );
+            if let Ok(res) = store.execute_sql(&glob_sql, &p_one) {
+                for row in &res.rows {
+                    if let Some(rn) = row[3].as_str() {
+                        matched_names.insert(rn.to_owned());
+                    }
+                    if let Some((nid, idx)) = hydrate_row_into_graph(
+                        row,
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(nid, idx, n2i, i2n);
+                    }
+                }
+            }
+        }
+
+        matched_names
+    };
+
+    let names_vec: Vec<String> = exact_names.iter().cloned().collect();
+    if !names_vec.is_empty() {
+        let _ = query_names_exact(
+            &names_vec,
+            &target_kinds,
+            graph,
+            hydrated_nodes,
+            &mut hydrated_nid_to_idx,
+            &mut hydrated_idx_to_nid,
+        );
+    }
+
+    // 2. Hydrate imported target `File` nodes via `idx_nodes_kind_path` and `idx_nodes_name_kind`.
+    if !import_file_paths.is_empty() {
+        let paths_vec: Vec<String> = import_file_paths.into_iter().collect();
+        for chunk in paths_vec.chunks(200) {
+            let mut params = BTreeMap::new();
+            let mut ph = Vec::with_capacity(chunk.len());
+            for (i, p) in chunk.iter().enumerate() {
+                let k = format!("fp{i}");
+                ph.push(format!("@{k}"));
+                params.insert(k, json!(p));
+            }
+            let sql = format!(
+                "SELECT n.nid, n.id, n.kind, coalesce(n.name, ''), coalesce(n.path, ''), coalesce({n_fp}, ''), json(n.properties) \
+                 FROM nodes n WHERE n.kind = {} AND n.path IN ({});",
+                NodeKind::File.id(),
+                ph.join(", ")
+            );
+            if let Ok(res) = store.execute_sql(&sql, &params) {
+                for row in &res.rows {
+                    if let Some((nid, idx)) = hydrate_row_into_graph(
+                        row,
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(nid, idx, &mut hydrated_nid_to_idx, &mut hydrated_idx_to_nid);
+                    }
                 }
             }
         }
     }
 
-    // Hydrate `HasMethod` / `InheritsFrom` / `Implements` edges between hydrated symbols so
-    // `SymbolIndex` preserves method-to-type ownership and class hierarchies during incremental L5.
+    // 3. For every hydrated `Function`, walk enclosing `HasMethod` / `Declares` parents (up to 3
+    //    hops) so BOTH direct class methods AND nested local functions/lambdas inside methods
+    //    inherit exact `SymbolIndex::fn_owner_type` (preventing nested lambdas like `resolve`,
+    //    `toString`, or `g` from leaking as top-level standalone functions) and emit accurate
+    //    `Type -[:CALLS]-> Type` edges.
+    let empty = BTreeMap::new();
+    {
+        let mut fn_frontier: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Function).then_some(nid))
+            .collect();
+        let mut visited_fn_owner: FxHashSet<i64> = fn_frontier.iter().copied().collect();
+        let parent_rels = rel_kinds_in_sql(&[RelationshipKind::HasMethod, RelationshipKind::Declares]);
+        let parent_kinds = node_kinds_in_sql(&[NodeKind::Type, NodeKind::Function]);
+        for _hop in 0..3 {
+            if fn_frontier.is_empty() {
+                break;
+            }
+            let mut next_frontier: Vec<i64> = Vec::new();
+            for chunk in fn_frontier.chunks(400) {
+                let in_list = chunk
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let owner_sql = format!(
+                    "SELECT p.nid, p.id, p.kind, coalesce(p.name, ''), coalesce(p.path, ''), coalesce({p_fp}, ''), json(p.properties), e.to_id, e.kind \
+                     FROM edges e \
+                     CROSS JOIN nodes p ON p.nid = e.from_id AND p.kind IN ({parent_kinds}) \
+                     WHERE e.to_id IN ({in_list}) AND e.kind IN ({parent_rels});",
+                    p_fp = ce_ontology::node_file_path_sql("p"),
+                );
+                if let Ok(res) = store.execute_sql(&owner_sql, &empty) {
+                    for row in &res.rows {
+                        let Some(child_nid) = row[7].as_i64() else { continue };
+                        let Some(rk_id) = row[8].as_i64() else { continue };
+                        let Some(rkind) = RelationshipKind::from_id(rk_id as i32) else { continue };
+                        let Some(&child_idx) = hydrated_nid_to_idx.get(&child_nid) else { continue };
+                        if let Some((parent_nid, parent_idx)) = hydrate_row_into_graph(
+                            &row[..7],
+                            dirty_path_set,
+                            ownership,
+                            parsers,
+                            graph,
+                            hydrated_nodes,
+                        ) {
+                            register_pair(
+                                parent_nid,
+                                parent_idx,
+                                &mut hydrated_nid_to_idx,
+                                &mut hydrated_idx_to_nid,
+                            );
+                            graph.add_edge(parent_idx, child_idx, rkind, EdgeData::None);
+                            if graph.node(parent_idx).kind() == NodeKind::Function
+                                && visited_fn_owner.insert(parent_nid)
+                            {
+                                next_frontier.push(parent_nid);
+                            }
+                        }
+                    }
+                }
+            }
+            fn_frontier = next_frontier;
+        }
+    }
+
+    // 3b. For every hydrated `Type`, hydrate its enclosing outer `Type` via incoming
+    //     `Declares` / `Contains` so `SymbolIndex::type_owner_type` enforces exact
+    //     `Private` / `Protected` inner-class visibility rules.
+    {
+        let ty_nids: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Type).then_some(nid))
+            .collect();
+        let encl_rels = rel_kinds_in_sql(&[RelationshipKind::Declares, RelationshipKind::Contains]);
+        for chunk in ty_nids.chunks(400) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let outer_sql = format!(
+                "SELECT t.nid, t.id, t.kind, coalesce(t.name, ''), coalesce(t.path, ''), coalesce({t_fp}, ''), json(t.properties), e.to_id, e.kind \
+                 FROM edges e \
+                 CROSS JOIN nodes t ON t.nid = e.from_id AND t.kind = {} \
+                 WHERE e.to_id IN ({in_list}) AND e.kind IN ({encl_rels});",
+                NodeKind::Type.id(),
+                t_fp = ce_ontology::node_file_path_sql("t"),
+            );
+            if let Ok(res) = store.execute_sql(&outer_sql, &empty) {
+                for row in &res.rows {
+                    let Some(inner_nid) = row[7].as_i64() else { continue };
+                    let Some(rk_id) = row[8].as_i64() else { continue };
+                    let Some(rkind) = RelationshipKind::from_id(rk_id as i32) else { continue };
+                    let Some(&inner_idx) = hydrated_nid_to_idx.get(&inner_nid) else { continue };
+                    if let Some((outer_nid, outer_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(
+                            outer_nid,
+                            outer_idx,
+                            &mut hydrated_nid_to_idx,
+                            &mut hydrated_idx_to_nid,
+                        );
+                        graph.add_edge(outer_idx, inner_idx, rkind, EdgeData::None);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Walk transitive base classes / interfaces (`InheritsFrom` / `Implements`, max depth 4)
+    //    for all hydrated `Type`s (including bases of dirty classes like `BaseService`).
+    let mut visited_type_nids: FxHashSet<i64> = FxHashSet::default();
+    let mut type_frontier: Vec<i64> = hydrated_nid_to_idx
+        .iter()
+        .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Type).then_some(nid))
+        .collect();
+    for &nid in &type_frontier {
+        visited_type_nids.insert(nid);
+    }
+    let inherit_rels = rel_kinds_in_sql(&[
+        RelationshipKind::InheritsFrom,
+        RelationshipKind::Implements,
+    ]);
+    for _depth in 0..4 {
+        if type_frontier.is_empty() {
+            break;
+        }
+        let mut next_frontier: Vec<i64> = Vec::new();
+        for chunk in type_frontier.chunks(400) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let base_sql = format!(
+                "SELECT t.nid, t.id, t.kind, coalesce(t.name, ''), coalesce(t.path, ''), coalesce({t_fp}, ''), json(t.properties), e.from_id, e.kind \
+                 FROM edges e \
+                 CROSS JOIN nodes t ON t.nid = e.to_id AND t.kind = {} \
+                 WHERE e.from_id IN ({in_list}) AND e.kind IN ({inherit_rels});",
+                NodeKind::Type.id(),
+                t_fp = ce_ontology::node_file_path_sql("t"),
+            );
+            if let Ok(res) = store.execute_sql(&base_sql, &empty) {
+                for row in &res.rows {
+                    let (Some(from_nid), Some(rk_id)) = (row[7].as_i64(), row[8].as_i64()) else {
+                        continue;
+                    };
+                    let Some(rkind) = RelationshipKind::from_id(rk_id as i32) else {
+                        continue;
+                    };
+                    let Some(&from_idx) = hydrated_nid_to_idx.get(&from_nid) else {
+                        continue;
+                    };
+                    if let Some((to_nid, to_idx)) =
+                        hydrate_row_into_graph(
+                            &row[..7],
+                            dirty_path_set,
+                            ownership,
+                            parsers,
+                            graph,
+                            hydrated_nodes,
+                        )
+                    {
+                        register_pair(
+                            to_nid,
+                            to_idx,
+                            &mut hydrated_nid_to_idx,
+                            &mut hydrated_idx_to_nid,
+                        );
+                        graph.add_edge(from_idx, to_idx, rkind, EdgeData::None);
+                        if visited_type_nids.insert(to_nid) {
+                            next_frontier.push(to_nid);
+                        }
+                    }
+                }
+            }
+        }
+        type_frontier = next_frontier;
+    }
+
+    // 5. Hydrate `HasMember` / `Declares` (`Member` fields) and `HasMethod` (`constructor` + methods)
+    //    for all hydrated `Type`s, pushing inherited fields & constructor DI parameters into
+    //    `scratch.var_bindings` so `lookup_inherited_var_type` resolves `this.userRepository.*`!
+    let mut newly_discovered_field_types: FxHashSet<String> = FxHashSet::default();
+    let hydrate_type_members_and_methods = |type_nids: &[i64],
+                                            graph: &mut WorkGraph,
+                                            hydrated_nodes: &mut FxHashSet<NodeIdx>,
+                                            scratch: &mut AnalysisScratch,
+                                            n2i: &mut FxHashMap<i64, NodeIdx>,
+                                            i2n: &mut FxHashMap<NodeIdx, i64>,
+                                            new_field_types: &mut FxHashSet<String>| {
+        if type_nids.is_empty() {
+            return;
+        }
+        let member_rels = rel_kinds_in_sql(&[
+            RelationshipKind::HasMember,
+            RelationshipKind::Declares,
+        ]);
+        let m_fp = ce_ontology::node_file_path_sql("m");
+        for chunk in type_nids.chunks(300) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            // 5a. Members -> VarBindings (field types)
+            let mem_sql = format!(
+                "SELECT m.nid, m.id, m.kind, coalesce(m.name, ''), coalesce(m.path, ''), coalesce({m_fp}, ''), json(m.properties), e.from_id, e.kind \
+                 FROM edges e \
+                 CROSS JOIN nodes m ON m.nid = e.to_id AND m.kind = {} \
+                 WHERE e.from_id IN ({in_list}) AND e.kind IN ({member_rels});",
+                NodeKind::Member.id(),
+            );
+            if let Ok(res) = store.execute_sql(&mem_sql, &empty) {
+                for row in &res.rows {
+                    let (Some(ty_nid), Some(rk_id)) = (row[7].as_i64(), row[8].as_i64()) else {
+                        continue;
+                    };
+                    let Some(rkind) = RelationshipKind::from_id(rk_id as i32) else { continue };
+                    let Some(&ty_idx) = n2i.get(&ty_nid) else { continue };
+                    if let Some((m_nid, m_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(m_nid, m_idx, n2i, i2n);
+                        graph.add_edge(ty_idx, m_idx, rkind, EdgeData::None);
+                        if let NodeData::Member(mp) = graph.data(m_idx)
+                            && let Some(ref dt) = mp.data_type
+                            && !dt.trim().is_empty()
+                        {
+                            let var_name = graph.node(m_idx).name.clone();
+                            let dt_clean = dt.trim().to_owned();
+                            let ident = strip_type_expr_to_ident(&dt_clean);
+                            if !ident.is_empty() {
+                                new_field_types.insert(ident.to_owned());
+                            }
+                            scratch.var_bindings.push(VarBinding {
+                                scope: ty_idx,
+                                var_name,
+                                type_name: dt_clean,
+                            });
+                        }
+                    }
+                }
+            }
+            // 5b. Methods (including `constructor`!) -> hydrate Function + `HasMethod` edge
+            let meth_sql = format!(
+                "SELECT f.nid, f.id, f.kind, coalesce(f.name, ''), coalesce(f.path, ''), coalesce({f_fp}, ''), json(f.properties), e.from_id \
+                 FROM edges e \
+                 CROSS JOIN nodes f ON f.nid = e.to_id AND f.kind = {} \
+                 WHERE e.from_id IN ({in_list}) AND e.kind = {};",
+                NodeKind::Function.id(),
+                RelationshipKind::HasMethod.id(),
+                f_fp = ce_ontology::node_file_path_sql("f"),
+            );
+            if let Ok(res) = store.execute_sql(&meth_sql, &empty) {
+                for row in &res.rows {
+                    let Some(ty_nid) = row[7].as_i64() else { continue };
+                    let Some(&ty_idx) = n2i.get(&ty_nid) else { continue };
+                    if let Some((fn_nid, fn_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(fn_nid, fn_idx, n2i, i2n);
+                        graph.add_edge(ty_idx, fn_idx, RelationshipKind::HasMethod, EdgeData::None);
+                    }
+                }
+            }
+        }
+    };
+
+    let all_type_nids_pass1: Vec<i64> = visited_type_nids.iter().copied().collect();
+    hydrate_type_members_and_methods(
+        &all_type_nids_pass1,
+        graph,
+        hydrated_nodes,
+        scratch,
+        &mut hydrated_nid_to_idx,
+        &mut hydrated_idx_to_nid,
+        &mut newly_discovered_field_types,
+    );
+
+    // 6. Hydrate `HasParameter` (`Parameter`) for all hydrated `Function`s:
+    //    - populates `scratch.fn_params` (so `ArgPropagationPass` emits `CallArgument` + `FLOWS_TO_PARAM`)
+    //    - for `Constructor` parameters with `data_type`, pushes `VarBinding` onto both constructor
+    //      and owning `Type` (recovering TypeScript/NestJS constructor DI fields on `BaseService`!).
+    let hydrate_fn_parameters = |fn_nids: &[i64],
+                                 graph: &mut WorkGraph,
+                                 hydrated_nodes: &mut FxHashSet<NodeIdx>,
+                                 scratch: &mut AnalysisScratch,
+                                 n2i: &mut FxHashMap<i64, NodeIdx>,
+                                 i2n: &mut FxHashMap<NodeIdx, i64>,
+                                 new_field_types: &mut FxHashSet<String>| {
+        if fn_nids.is_empty() {
+            return;
+        }
+        let p_fp = ce_ontology::node_file_path_sql("p");
+        for chunk in fn_nids.chunks(400) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let param_sql = format!(
+                "SELECT p.nid, p.id, p.kind, coalesce(p.name, ''), coalesce(p.path, ''), coalesce({p_fp}, ''), json(p.properties), e.from_id \
+                 FROM edges e \
+                 CROSS JOIN nodes p ON p.nid = e.to_id AND p.kind = {} \
+                 WHERE e.from_id IN ({in_list}) AND e.kind = {};",
+                NodeKind::Parameter.id(),
+                RelationshipKind::HasParameter.id(),
+            );
+            if let Ok(res) = store.execute_sql(&param_sql, &empty) {
+                for row in &res.rows {
+                    let Some(fn_nid) = row[7].as_i64() else { continue };
+                    let Some(&fn_idx) = n2i.get(&fn_nid) else { continue };
+                    if let Some((p_nid, p_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(p_nid, p_idx, n2i, i2n);
+                        graph.add_edge(fn_idx, p_idx, RelationshipKind::HasParameter, EdgeData::None);
+                        if let NodeData::Parameter(pp) = graph.data(p_idx) {
+                            let pname = graph.node(p_idx).name.clone();
+                            let dt = pp.data_type.clone();
+                            let nature = pp.nature;
+                            let pos = pp.position;
+                            scratch.fn_params.push(FnParamSignal {
+                                function: fn_idx,
+                                position: pos,
+                                name: pname.clone(),
+                                data_type: dt.clone(),
+                                nature,
+                            });
+                            if matches!(
+                                graph.data(fn_idx),
+                                NodeData::Function(fp) if fp.kind == ce_ontology::FunctionKind::Constructor
+                            ) && let Some(ref dt_str) = dt
+                                && !dt_str.trim().is_empty()
+                            {
+                                let dt_clean = dt_str.trim().to_owned();
+                                let ident = strip_type_expr_to_ident(&dt_clean);
+                                if !ident.is_empty() {
+                                    new_field_types.insert(ident.to_owned());
+                                }
+                                scratch.var_bindings.push(VarBinding {
+                                    scope: fn_idx,
+                                    var_name: pname,
+                                    type_name: dt_clean,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let hydrated_fns_pass1: Vec<i64> = hydrated_nid_to_idx
+        .iter()
+        .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Function).then_some(nid))
+        .collect();
+    let mut hydrated_param_fns: FxHashSet<i64> = hydrated_fns_pass1.iter().copied().collect();
+    hydrate_fn_parameters(
+        &hydrated_fns_pass1,
+        graph,
+        hydrated_nodes,
+        scratch,
+        &mut hydrated_nid_to_idx,
+        &mut hydrated_idx_to_nid,
+        &mut newly_discovered_field_types,
+    );
+
+    // 7. Follow-up 1-hop hydration for types discovered on inherited fields / constructor params
+    //    (e.g., `BaseService` constructor injects `UserRepository`, `JobRepository`, `LoggingRepository`
+    //    — hydrate those types + their methods + parameters so `this.userRepository.getByEmail(...)`
+    //    resolves identically to a full scan!).
+    let new_type_names: Vec<String> = newly_discovered_field_types
+        .into_iter()
+        .filter(|nm| !exact_names.contains(nm))
+        .collect();
+    if !new_type_names.is_empty() {
+        let type_kind_sql = NodeKind::Type.id().to_string();
+        let _ = query_names_exact(
+            &new_type_names,
+            &type_kind_sql,
+            graph,
+            hydrated_nodes,
+            &mut hydrated_nid_to_idx,
+            &mut hydrated_idx_to_nid,
+        );
+        let new_type_nids: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| {
+                (graph.node(idx).kind() == NodeKind::Type && visited_type_nids.insert(nid))
+                    .then_some(nid)
+            })
+            .collect();
+        let mut ignored_types = FxHashSet::default();
+        hydrate_type_members_and_methods(
+            &new_type_nids,
+            graph,
+            hydrated_nodes,
+            scratch,
+            &mut hydrated_nid_to_idx,
+            &mut hydrated_idx_to_nid,
+            &mut ignored_types,
+        );
+        let new_fn_nids: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| {
+                (graph.node(idx).kind() == NodeKind::Function && hydrated_param_fns.insert(nid))
+                    .then_some(nid)
+            })
+            .collect();
+        hydrate_fn_parameters(
+            &new_fn_nids,
+            graph,
+            hydrated_nodes,
+            scratch,
+            &mut hydrated_nid_to_idx,
+            &mut hydrated_idx_to_nid,
+            &mut ignored_types,
+        );
+    }
+
+    // 8. Hydrate remaining `HasMethod` / `InheritsFrom` / `Implements` edges between hydrated symbols.
     if !hydrated_nid_to_idx.is_empty() {
         let struct_rels = rel_kinds_in_sql(&[
             RelationshipKind::HasMethod,
@@ -1069,7 +2344,6 @@ fn hydrate_referenced_symbol_targets(
             RelationshipKind::Implements,
         ]);
         let nids: Vec<i64> = hydrated_nid_to_idx.keys().copied().collect();
-        let empty = BTreeMap::new();
         for chunk in nids.chunks(400) {
             let in_list = chunk
                 .iter()
@@ -1096,6 +2370,206 @@ fn hydrate_referenced_symbol_targets(
                     ) {
                         graph.add_edge(fidx, tidx, rkind, EdgeData::None);
                     }
+                }
+            }
+        }
+
+        // Also hydrate `Type -[:READS_FROM|WRITES_TO]-> Table` and `Type -[:USES_TYPE]-> EntityType`
+        // for hydrated repository types targeting skeleton `Table` / `PersistedIn` entity nodes so
+        // `link_orm_queries_to_tables` resolves injected repositories (`ArticleRepository`, `OwnerRepository`).
+        let hydrated_ty_nids: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| (graph.node(idx).kind() == NodeKind::Type).then_some(nid))
+            .collect();
+        if !hydrated_ty_nids.is_empty() {
+            let repo_rels = rel_kinds_in_sql(&[
+                RelationshipKind::ReadsFrom,
+                RelationshipKind::WritesTo,
+                RelationshipKind::UsesType,
+            ]);
+            let dst_kinds = node_kinds_in_sql(&[NodeKind::Table, NodeKind::Type]);
+            for chunk in hydrated_ty_nids.chunks(400) {
+                let in_list = chunk
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let repo_sql = format!(
+                    "SELECT e.from_id, t.id, e.kind FROM edges e \
+                     CROSS JOIN nodes t ON t.nid = e.to_id AND t.kind IN ({dst_kinds}) \
+                     WHERE e.from_id IN ({in_list}) AND e.kind IN ({repo_rels});"
+                );
+                if let Ok(eres) = store.execute_sql(&repo_sql, &empty) {
+                    for row in &eres.rows {
+                        let (Some(fnid), Some(tid), Some(kid)) =
+                            (row[0].as_i64(), row[1].as_str(), row[2].as_i64())
+                        else {
+                            continue;
+                        };
+                        let Some(rkind) = RelationshipKind::from_id(kid as i32) else {
+                            continue;
+                        };
+                        if let (Some(&fidx), Some(tidx)) =
+                            (hydrated_nid_to_idx.get(&fnid), graph.get_by_id(tid))
+                        {
+                            graph.add_edge(fidx, tidx, rkind, EdgeData::None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 8b. Hydrate 1-hop `DependsOn` re-export edges for hydrated barrel files (`index.*`, `mod.rs`,
+    //     `__init__.py`) so `SymbolResolutionPass` resolves transitive barrel re-exports identically.
+    {
+        let barrel_nids: Vec<i64> = hydrated_nid_to_idx
+            .iter()
+            .filter_map(|(&nid, &idx)| {
+                if graph.node(idx).kind() != NodeKind::File {
+                    return None;
+                }
+                let p = graph.node(idx).path.as_deref().unwrap_or("");
+                let fname = p.rsplit('/').next().unwrap_or(p);
+                let stem = fname.rsplit_once('.').map(|(s, _)| s).unwrap_or(fname);
+                matches!(stem, "index" | "mod" | "__init__").then_some(nid)
+            })
+            .collect();
+        for chunk in barrel_nids.chunks(100) {
+            let in_list = chunk
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let barrel_sql = format!(
+                "SELECT f.nid, f.id, f.kind, coalesce(f.name, ''), coalesce(f.path, ''), coalesce(f.file_path, ''), json(f.properties), e.from_id \
+                 FROM edges e \
+                 CROSS JOIN nodes f ON f.nid = e.to_id AND f.kind = {file_kind_id} \
+                 WHERE e.from_id IN ({in_list}) AND e.kind = {};",
+                RelationshipKind::DependsOn.id(),
+            );
+            if let Ok(res) = store.execute_sql(&barrel_sql, &empty) {
+                for row in &res.rows {
+                    let Some(src_nid) = row[7].as_i64() else { continue };
+                    let Some(&src_idx) = hydrated_nid_to_idx.get(&src_nid) else { continue };
+                    if let Some((dst_nid, dst_idx)) = hydrate_row_into_graph(
+                        &row[..7],
+                        dirty_path_set,
+                        ownership,
+                        parsers,
+                        graph,
+                        hydrated_nodes,
+                    ) {
+                        register_pair(
+                            dst_nid,
+                            dst_idx,
+                            &mut hydrated_nid_to_idx,
+                            &mut hydrated_idx_to_nid,
+                        );
+                        graph.add_edge(src_idx, dst_idx, RelationshipKind::DependsOn, EdgeData::None);
+                    }
+                }
+            }
+        }
+    }
+
+    // 8c. Backfill real `FileProps` (`is_test`, `language`, `namespace`, `project_name`) onto any
+    //     hydrated `File` stub nodes created during symbol hydration so `SymbolResolutionPass`
+    //     applies exact test-isolation, Go-package, and namespace scoring rules.
+    {
+        let stub_files: Vec<(NodeIdx, String)> = graph
+            .nodes_of_kind(NodeKind::File)
+            .filter(|idx| hydrated_nodes.contains(idx))
+            .filter_map(|idx| match graph.data(idx) {
+                NodeData::File(fp)
+                    if fp.language.is_none() && !fp.is_test && fp.namespace.is_none() =>
+                {
+                    graph.node(idx).path.clone().map(|p| (idx, p))
+                }
+                _ => None,
+            })
+            .collect();
+        if !stub_files.is_empty() {
+            let idx_by_path: FxHashMap<&str, NodeIdx> = stub_files
+                .iter()
+                .map(|(idx, p)| (p.as_str(), *idx))
+                .collect();
+            for chunk in stub_files.chunks(200) {
+                let mut params = BTreeMap::new();
+                let mut ph = Vec::with_capacity(chunk.len());
+                for (i, (_, p)) in chunk.iter().enumerate() {
+                    let k = format!("fp{i}");
+                    ph.push(format!("@{k}"));
+                    params.insert(k, json!(p));
+                }
+                let fsql = format!(
+                    "SELECT n.path, json(n.properties) FROM nodes n \
+                     WHERE n.kind = {file_kind_id} AND n.path IN ({});",
+                    ph.join(", ")
+                );
+                if let Ok(res) = store.execute_sql(&fsql, &params) {
+                    for row in &res.rows {
+                        let Some(p) = row[0].as_str() else { continue };
+                        let Some(&fidx) = idx_by_path.get(p) else { continue };
+                        if let Some(NodeData::File(real_fp)) =
+                            deserialize_node_data(NodeKind::File, &row[1])
+                        {
+                            *graph.data_mut(fidx) = NodeData::File(real_fp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. Lightweight read-only `const_tables` extraction for referenced enum/const source files
+    //    (e.g. `JobName.FileDelete` in `enum.ts` -> `ConstantsPass` & `CqrsPass` resolve cross-file
+    //    enum constants identically to full scan without persisting a constant sidecar cache).
+    if !const_qualifier_types.is_empty() {
+        let mut const_files_to_parse: Vec<(NodeIdx, String)> = Vec::new();
+        let mut seen_paths: FxHashSet<String> = FxHashSet::default();
+        for tidx in graph.nodes_of_kind(NodeKind::Type) {
+            if !hydrated_nodes.contains(&tidx) {
+                continue;
+            }
+            if !const_qualifier_types.contains(&graph.node(tidx).name) {
+                continue;
+            }
+            if let Some(fidx) = graph.owner_file(tidx)
+                && let Some(fp) = graph.node(fidx).path.as_deref()
+                && seen_paths.insert(fp.to_owned())
+            {
+                const_files_to_parse.push((fidx, fp.to_owned()));
+                if const_files_to_parse.len() >= 12 {
+                    break;
+                }
+            }
+        }
+        if !const_files_to_parse.is_empty() {
+            let file_by_rel: FxHashMap<&str, &DiscoveredFile> = discovery
+                .files
+                .iter()
+                .map(|df| (df.rel_path.as_str(), df))
+                .collect();
+            for (fidx, rel_path) in const_files_to_parse {
+                if let Some(df) = file_by_rel.get(rel_path.as_str())
+                    && let FileWorkOutcome::Ready { snapshot, .. } = process_one_file(
+                        options,
+                        discovery,
+                        df,
+                        parsers,
+                        semantics,
+                        ownership,
+                        has_projects,
+                        false,
+                    )
+                    && !snapshot.layer3.consts.is_empty()
+                {
+                    scratch
+                        .const_tables
+                        .entry(fidx)
+                        .or_default()
+                        .extend(snapshot.layer3.consts);
                 }
             }
         }
@@ -1150,19 +2624,161 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
     let mut mirrors: Vec<(NodeIdx, NodeIdx, RelationshipKind)> = Vec::new();
     let mut fn_to_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
     let mut member_to_owner_type: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
-    for tidx in graph.nodes_of_kind(NodeKind::Type) {
-        if hydrated_nodes.contains(&tidx) {
-            continue;
+    let mut proj_to_role: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+    let mut proj_to_service: FxHashMap<NodeIdx, NodeIdx> = FxHashMap::default();
+    for role_kind in [
+        NodeKind::Service,
+        NodeKind::App,
+        NodeKind::Worker,
+        NodeKind::CliTool,
+        NodeKind::Library,
+        NodeKind::SharedLibrary,
+        NodeKind::Test,
+        NodeKind::TestSuite,
+    ] {
+        for ridx in graph.nodes_of_kind(role_kind) {
+            for e in graph.out_edges(ridx) {
+                if e.kind == RelationshipKind::BelongsTo
+                    && graph.node(e.to).kind() == NodeKind::Project
+                {
+                    proj_to_role.entry(e.to).or_insert(ridx);
+                    if role_kind == NodeKind::Service {
+                        proj_to_service.insert(e.to, ridx);
+                    }
+                }
+            }
         }
+    }
+    // Build `fn_to_owner_type` across ALL `Type` nodes (including hydrated cross-file types!)
+    // so `dirty_type -[:CALLS]-> hydrated_type` edges match full scan identically.
+    // Also collect direct `InheritsFrom` / `Implements` maps for transitive `Implements` propagation.
+    let mut direct_inherits: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    let mut direct_implements: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+    for tidx in graph.nodes_of_kind(NodeKind::Type) {
+        let is_hydrated = hydrated_nodes.contains(&tidx);
         for e in graph.out_edges(tidx) {
             if e.kind == RelationshipKind::HasMethod
                 && graph.node(e.to).kind() == NodeKind::Function
             {
                 fn_to_owner_type.insert(e.to, tidx);
-            } else if matches!(e.kind, RelationshipKind::HasMember | RelationshipKind::Declares)
+            } else if !is_hydrated
+                && matches!(e.kind, RelationshipKind::HasMember | RelationshipKind::Declares)
                 && graph.node(e.to).kind() == NodeKind::Member
             {
                 member_to_owner_type.insert(e.to, tidx);
+            } else if e.kind == RelationshipKind::InheritsFrom
+                && graph.node(e.to).kind() == NodeKind::Type
+                && e.to != tidx
+            {
+                direct_inherits.entry(tidx).or_default().push(e.to);
+            } else if e.kind == RelationshipKind::Implements
+                && graph.node(e.to).kind() == NodeKind::Type
+                && e.to != tidx
+            {
+                direct_implements.entry(tidx).or_default().push(e.to);
+            }
+        }
+    }
+
+    // Transitive `InheritsFrom` -> `Implements` for non-hydrated `Type`s (matching `DerivedEdgesPass`).
+    if !direct_inherits.is_empty() && !direct_implements.is_empty() {
+        const MAX_INHERIT_DEPTH: u8 = 8;
+        let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut queue: Vec<(NodeIdx, u8)> = Vec::new();
+        for (&derived_idx, immediate_bases) in &direct_inherits {
+            if hydrated_nodes.contains(&derived_idx) {
+                continue;
+            }
+            visited.clear();
+            queue.clear();
+            visited.insert(derived_idx);
+            for &base in immediate_bases {
+                if visited.insert(base) {
+                    queue.push((base, 1));
+                }
+            }
+            let mut cursor = 0usize;
+            while cursor < queue.len() {
+                let (curr_base, depth) = queue[cursor];
+                cursor += 1;
+                if let Some(ifaces) = direct_implements.get(&curr_base) {
+                    for &iface in ifaces {
+                        if iface != derived_idx {
+                            mirrors.push((derived_idx, iface, RelationshipKind::Implements));
+                        }
+                    }
+                }
+                if depth < MAX_INHERIT_DEPTH
+                    && let Some(parents) = direct_inherits.get(&curr_base)
+                {
+                    for &parent in parents {
+                        if visited.insert(parent) {
+                            queue.push((parent, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // `Endpoint` handler projection and `EntryPoint` `Triggers` / `Implements` mirrors
+    // (covers both newly-created dirty nodes AND hydrated `Endpoint`/`EntryPoint` nodes linked
+    // to a dirty `Function`, matching `DerivedEdgesPass` lines 196–260).
+    for ep_idx in graph.nodes_of_kind(NodeKind::Endpoint) {
+        let ep_is_dirty = !hydrated_nodes.contains(&ep_idx);
+        if ep_is_dirty
+            && let Some(role_idx) = graph
+                .owner_project(ep_idx)
+                .and_then(|p| proj_to_role.get(&p).copied())
+        {
+            mirrors.push((role_idx, ep_idx, RelationshipKind::Exposes));
+        }
+        for e in graph.out_edges(ep_idx) {
+            if matches!(
+                e.kind,
+                RelationshipKind::ExposedBy
+                    | RelationshipKind::Triggers
+                    | RelationshipKind::ImplementedBy
+            ) && graph.node(e.to).kind() == NodeKind::Function
+                && (ep_is_dirty || !hydrated_nodes.contains(&e.to))
+            {
+                if e.kind != RelationshipKind::Triggers {
+                    mirrors.push((ep_idx, e.to, RelationshipKind::Triggers));
+                }
+                if e.kind == RelationshipKind::ImplementedBy {
+                    mirrors.push((ep_idx, e.to, RelationshipKind::ExposedBy));
+                }
+                if let Some(&owner_ty) = fn_to_owner_type.get(&e.to) {
+                    mirrors.push((ep_idx, owner_ty, RelationshipKind::ExposedBy));
+                }
+                for he in graph.out_edges(e.to) {
+                    let htk = graph.node(he.to).kind();
+                    if (he.kind == RelationshipKind::Calls && htk == NodeKind::Function)
+                        || (he.kind == RelationshipKind::PassesLiteral
+                            && htk == NodeKind::CallLiteral)
+                        || (he.kind == RelationshipKind::Declares && htk == NodeKind::Scope)
+                    {
+                        mirrors.push((ep_idx, he.to, he.kind));
+                    }
+                }
+            }
+        }
+    }
+    for entry_idx in graph.nodes_of_kind(NodeKind::EntryPoint) {
+        let entry_is_dirty = !hydrated_nodes.contains(&entry_idx);
+        for e in graph.out_edges(entry_idx) {
+            if matches!(
+                e.kind,
+                RelationshipKind::ImplementedBy
+                    | RelationshipKind::Calls
+                    | RelationshipKind::Triggers
+            ) && graph.node(e.to).kind() == NodeKind::Function
+                && (entry_is_dirty || !hydrated_nodes.contains(&e.to))
+            {
+                mirrors.push((entry_idx, e.to, RelationshipKind::Triggers));
+                if e.kind == RelationshipKind::ImplementedBy {
+                    mirrors.push((e.to, entry_idx, RelationshipKind::Implements));
+                }
             }
         }
     }
@@ -1172,9 +2788,35 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
             continue;
         }
         let src_kind = graph.node(nidx).kind();
+        if matches!(
+            src_kind,
+            NodeKind::Transaction
+                | NodeKind::Cache
+                | NodeKind::Message
+                | NodeKind::Policy
+                | NodeKind::Job
+        ) && let Some(role_idx) = graph
+            .owner_project(nidx)
+            .and_then(|p| proj_to_role.get(&p).copied())
+        {
+            mirrors.push((role_idx, nidx, RelationshipKind::Contains));
+            if src_kind == NodeKind::Job
+                && matches!(
+                    graph.node(role_idx).kind(),
+                    NodeKind::Service | NodeKind::Worker | NodeKind::App | NodeKind::CliTool
+                )
+            {
+                mirrors.push((role_idx, nidx, RelationshipKind::Exposes));
+            }
+        }
         for e in graph.out_edges(nidx) {
             let dst_kind = graph.node(e.to).kind();
             match e.kind {
+                RelationshipKind::Implements
+                    if !(src_kind == NodeKind::Type && dst_kind == NodeKind::Type) =>
+                {
+                    mirrors.push((e.to, e.from, RelationshipKind::ImplementedBy));
+                }
                 RelationshipKind::UsesType | RelationshipKind::Instantiates
                     if src_kind == NodeKind::Function && dst_kind == NodeKind::Type =>
                 {
@@ -1204,9 +2846,23 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
                         mirrors.push((src_ty, dst_ty, RelationshipKind::Calls));
                     }
                 }
+                RelationshipKind::Calls
+                    if src_kind == NodeKind::Function && dst_kind == NodeKind::Procedure =>
+                {
+                    mirrors.push((e.to, e.from, RelationshipKind::AccessedBy));
+                }
                 RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
                     if src_kind == NodeKind::Function {
                         mirrors.push((e.to, e.from, RelationshipKind::CalledBy));
+                    }
+                }
+                RelationshipKind::CallsEndpoint
+                    if src_kind == NodeKind::Function && dst_kind == NodeKind::Endpoint =>
+                {
+                    if let Some(dp) = graph.owner_project(e.to)
+                        && let Some(&dst_svc) = proj_to_service.get(&dp)
+                    {
+                        mirrors.push((dst_svc, e.from, RelationshipKind::CalledBy));
                     }
                 }
                 RelationshipKind::ReadsFrom | RelationshipKind::WritesTo
@@ -1252,14 +2908,6 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
                 {
                     mirrors.push((e.to, e.from, RelationshipKind::ImplementedBy));
                 }
-                RelationshipKind::ExposedBy
-                    if src_kind == NodeKind::Endpoint && dst_kind == NodeKind::Function =>
-                {
-                    mirrors.push((e.from, e.to, RelationshipKind::Triggers));
-                    if let Some(&owner_ty) = fn_to_owner_type.get(&e.to) {
-                        mirrors.push((e.from, owner_ty, RelationshipKind::ExposedBy));
-                    }
-                }
                 _ => {}
             }
         }
@@ -1267,6 +2915,278 @@ fn emit_local_mirror_edges(graph: &mut WorkGraph, hydrated_nodes: &FxHashSet<Nod
 
     for (from, to, kind) in mirrors {
         graph.add_edge(from, to, kind, EdgeData::None);
+    }
+}
+
+/// Demand-driven cross-file provenance hydration for `BackwardProvenancePass`.
+///
+/// Only runs when at least one non-hydrated function in the dirty batch owns an unresolved HTTP
+/// `ExternalService` (`SymbolExpr | TemplateExpr | RelativeRoute`). Parses up to 12 referenced
+/// untouched helper/config files with `run_l4 = false` (read-only: any newly added `Function`/`Type`
+/// nodes are marked in `hydrated_nodes` so they are never written to SQLite) and merges their
+/// compact `ValueExpr` provenance IR, `const_tables`, and `config_kv` into `scratch`.
+#[allow(clippy::too_many_arguments)]
+fn hydrate_backward_provenance_context(
+    store: &GraphStore,
+    options: &IndexOptions,
+    discovery: &DiscoveryResult,
+    parsers: &ParserRegistry,
+    semantics: &SemanticsRegistry,
+    dirty_path_set: &FxHashSet<&str>,
+    ownership: &OwnershipIndex,
+    has_projects: bool,
+    graph: &mut WorkGraph,
+    hydrated_nodes: &mut FxHashSet<NodeIdx>,
+    scratch: &mut AnalysisScratch,
+) {
+    const MAX_PROV_HYDRATE_FILES: usize = 12;
+
+    let mut http_callers: FxHashSet<NodeIdx> = FxHashSet::default();
+    for ext_idx in graph.nodes_of_kind(NodeKind::ExternalService) {
+        let is_unresolved_http = match graph.data(ext_idx) {
+            NodeData::ExternalService(es) => {
+                !matches!(
+                    es.protocol,
+                    ce_ontology::EndpointProtocol::Grpc
+                        | ce_ontology::EndpointProtocol::GraphQl
+                        | ce_ontology::EndpointProtocol::Rpc
+                ) && matches!(
+                    es.target_kind,
+                    ce_ontology::TargetRefKind::SymbolExpr
+                        | ce_ontology::TargetRefKind::TemplateExpr
+                        | ce_ontology::TargetRefKind::RelativeRoute
+                )
+            }
+            _ => false,
+        };
+        if !is_unresolved_http {
+            continue;
+        }
+        for e in graph.in_edges(ext_idx) {
+            if e.kind == RelationshipKind::ServiceCall && !hydrated_nodes.contains(&e.from) {
+                http_callers.insert(e.from);
+            }
+        }
+    }
+    if http_callers.is_empty() {
+        return;
+    }
+
+    let mut target_files: Vec<String> = Vec::new();
+    let mut seen_paths: FxHashSet<String> = FxHashSet::default();
+    let mut push_path = |fp: &str| {
+        if target_files.len() < MAX_PROV_HYDRATE_FILES
+            && !fp.is_empty()
+            && !dirty_path_set.contains(fp)
+            && seen_paths.insert(fp.to_owned())
+        {
+            target_files.push(fp.to_owned());
+        }
+    };
+
+    // 1. Collect untouched file paths of cross-file callees and instantiated types of HTTP callers.
+    for &caller in &http_callers {
+        for e in graph.out_edges(caller) {
+            if matches!(e.kind, RelationshipKind::Calls | RelationshipKind::Instantiates)
+                && hydrated_nodes.contains(&e.to)
+                && let Some(fp) = graph.node(e.to).file_path.as_deref()
+            {
+                push_path(fp);
+            }
+        }
+        if let Some(fidx) = graph.owner_file(caller) {
+            for e in graph.out_edges(fidx) {
+                if e.kind == RelationshipKind::DependsOn
+                    && graph.node(e.to).kind() == NodeKind::File
+                    && hydrated_nodes.contains(&e.to)
+                    && let Some(fp) = graph.node(e.to).path.as_deref()
+                {
+                    push_path(fp);
+                }
+            }
+        }
+    }
+
+    // 2. Collect `UPPER_SNAKE` config keys passed as literal args inside HTTP callers and look up
+    //    their declaring `Member` files via `idx_nodes_name_kind` (covers NestJS/typed config classes).
+    let mut upper_keys: FxHashSet<String> = FxHashSet::default();
+    for pc in &scratch.provenance.call_sites {
+        if !http_callers.contains(&pc.caller) {
+            continue;
+        }
+        for arg in &pc.args {
+            if let crate::provenance::ValueExpr::Literal(s) = arg {
+                let t = s.trim();
+                if t.len() >= 3
+                    && t.contains('_')
+                    && t.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    upper_keys.insert(t.to_owned());
+                }
+            }
+        }
+    }
+    if !upper_keys.is_empty() {
+        let keys_vec: Vec<String> = upper_keys.into_iter().collect();
+        let member_kind = NodeKind::Member.id();
+        for chunk in keys_vec.chunks(100) {
+            let mut params = BTreeMap::new();
+            let mut ph = Vec::with_capacity(chunk.len());
+            for (i, k) in chunk.iter().enumerate() {
+                let pname = format!("k{i}");
+                params.insert(pname.clone(), json!(k));
+                ph.push(format!("@{pname}"));
+            }
+            let sql = format!(
+                "SELECT DISTINCT COALESCE(n.file_path, f.path, '') \
+                 FROM nodes n \
+                 LEFT JOIN edges d ON d.from_id = n.nid AND d.kind = {} \
+                 LEFT JOIN nodes f ON f.nid = d.to_id AND f.kind = {} \
+                 WHERE n.name IN ({}) AND n.kind = {member_kind};",
+                RelationshipKind::DeclaredIn.id(),
+                NodeKind::File.id(),
+                ph.join(", "),
+            );
+            if let Ok(res) = store.execute_sql(&sql, &params) {
+                for row in &res.rows {
+                    if let Some(fp) = row[0].as_str() {
+                        push_path(fp);
+                    }
+                }
+            }
+        }
+    }
+
+    if target_files.is_empty() {
+        return;
+    }
+
+    let file_by_rel: FxHashMap<&str, &DiscoveredFile> = discovery
+        .files
+        .iter()
+        .map(|df| (df.rel_path.as_str(), df))
+        .collect();
+
+    for rel_path in target_files {
+        let Some(&df) = file_by_rel.get(rel_path.as_str()) else {
+            continue;
+        };
+        let FileWorkOutcome::Ready { snapshot, .. } = process_one_file(
+            options,
+            discovery,
+            df,
+            parsers,
+            semantics,
+            ownership,
+            has_projects,
+            false,
+        ) else {
+            continue;
+        };
+        let l3 = snapshot.layer3;
+        let proj_node = ownership.owner_of(&rel_path).and_then(|(_, p)| p.graph_node);
+        let fid = ids::file_id(&rel_path);
+        let file_idx = if let Some(existing) = graph.get_by_id(&fid) {
+            existing
+        } else {
+            let fname = rel_path.rsplit('/').next().unwrap_or(&rel_path);
+            let fnode = GraphNode::new(fid, fname, NodeData::File(FileProps::default()))
+                .with_path(&rel_path);
+            let (idx, inserted) = graph.add_node_or_get(fnode);
+            if inserted {
+                hydrated_nodes.insert(idx);
+                graph.set_owner(idx, Some(idx), proj_node, 0);
+            }
+            idx
+        };
+
+        // Rebase table: LocalNodeIdx(0) => file_idx; LocalNodeIdx(k+1) => l3.nodes[k].
+        let mut local_map: Vec<Option<NodeIdx>> = Vec::with_capacity(l3.nodes.len() + 1);
+        local_map.push(Some(file_idx));
+        for node in l3.nodes {
+            if let Some(existing) = graph.get_by_id(&node.id) {
+                local_map.push(Some(existing));
+            } else if matches!(node.kind(), NodeKind::Function | NodeKind::Type) {
+                let (idx, inserted) = graph.add_node_or_get(node);
+                if inserted {
+                    hydrated_nodes.insert(idx);
+                    graph.set_owner(idx, Some(file_idx), proj_node, 0);
+                }
+                local_map.push(Some(idx));
+            } else {
+                local_map.push(None);
+            }
+        }
+        let resolve_local = |loc: crate::snapshot::LocalNodeIdx| -> Option<NodeIdx> {
+            local_map.get(loc.index()).copied().flatten()
+        };
+
+        // Wire read-only hydrated structural/call edges between hydrated nodes of this file so
+        // `BackwardSlicer` sees `fn_owner_type` and intra-file helper calls.
+        for edge in l3.edges {
+            if matches!(
+                edge.kind,
+                RelationshipKind::HasMethod
+                    | RelationshipKind::Calls
+                    | RelationshipKind::Instantiates
+            ) && let (Some(f), Some(t)) = (resolve_local(edge.from), resolve_local(edge.to))
+                && hydrated_nodes.contains(&f)
+                && hydrated_nodes.contains(&t)
+            {
+                graph.add_edge(f, t, edge.kind, EdgeData::None);
+            }
+        }
+
+        if !l3.provenance.is_empty() {
+            for (owner_loc, var_name, expr) in l3.provenance.var_defs {
+                if let Some(owner) = resolve_local(owner_loc) {
+                    scratch.provenance.var_defs.push((owner, var_name, expr));
+                }
+            }
+            for (fn_loc, expr) in l3.provenance.return_exprs {
+                if let Some(fn_idx) = resolve_local(fn_loc) {
+                    scratch.provenance.return_exprs.push((fn_idx, expr));
+                }
+            }
+            for (writer_loc, field_name, expr) in l3.provenance.field_writes {
+                if let Some(writer) = resolve_local(writer_loc) {
+                    scratch
+                        .provenance
+                        .field_writes
+                        .push((writer, field_name, expr));
+                }
+            }
+            for pc in l3.provenance.call_sites {
+                if let Some(caller) = resolve_local(pc.caller) {
+                    scratch
+                        .provenance
+                        .call_sites
+                        .push(crate::provenance::ProvenanceCall {
+                            caller,
+                            line: pc.line,
+                            receiver: pc.receiver,
+                            callee: pc.callee,
+                            args: pc.args,
+                            is_ctor: pc.is_ctor,
+                        });
+                }
+            }
+        }
+        if !l3.consts.is_empty() {
+            scratch
+                .const_tables
+                .entry(file_idx)
+                .or_default()
+                .extend(l3.consts);
+        }
+        if !l3.config_kv.is_empty() {
+            scratch
+                .config_kv
+                .entry(file_idx)
+                .or_default()
+                .extend(l3.config_kv);
+        }
     }
 }
 
@@ -1448,30 +3368,35 @@ fn build_incremental_delta(
         }
 
         let kind = node.kind();
-        let is_shared = matches!(
-            kind,
-            NodeKind::ExternalService
-                | NodeKind::Table
-                | NodeKind::Database
-                | NodeKind::DbSchema
-                | NodeKind::DataSet
-                | NodeKind::Topic
-                | NodeKind::Cache
-                | NodeKind::Transaction
-                | NodeKind::Policy
-                | NodeKind::Job
-                | NodeKind::Message
-                | NodeKind::Procedure
-                | NodeKind::Cloud
-                | NodeKind::CloudService
-                | NodeKind::Folder
-                | NodeKind::ProjectSyntax
-                | NodeKind::ProjectSemantic
-        );
+        let is_external_imported_type =
+            matches!(node.data, NodeData::Type(ref tp) if tp.is_external);
+        let is_shared = is_external_imported_type
+            || matches!(
+                kind,
+                NodeKind::ExternalService
+                    | NodeKind::Table
+                    | NodeKind::Database
+                    | NodeKind::DbSchema
+                    | NodeKind::DataSet
+                    | NodeKind::Topic
+                    | NodeKind::Cache
+                    | NodeKind::Transaction
+                    | NodeKind::Policy
+                    | NodeKind::Job
+                    | NodeKind::Message
+                    | NodeKind::Procedure
+                    | NodeKind::Query
+                    | NodeKind::EntryPoint
+                    | NodeKind::Cloud
+                    | NodeKind::CloudService
+                    | NodeKind::Folder
+                    | NodeKind::ProjectSyntax
+                    | NodeKind::ProjectSemantic
+            );
         if is_shared && kind != NodeKind::Folder {
             affected_resource_ids.insert(node.id.clone());
         }
-        if kind == NodeKind::Type && !is_hydrated {
+        if kind == NodeKind::Type && !is_hydrated && !is_external_imported_type {
             affected_type_ids.push(node.id.clone());
         }
 
@@ -1508,7 +3433,7 @@ fn build_incremental_delta(
             file_path: dedup_fp,
             properties_json: props_json,
             owned_by_dirty_files: !is_shared && !is_hydrated,
-            update_properties_only: is_modified_shared,
+            update_properties_only: is_modified_shared || (!is_hydrated && kind == NodeKind::Query),
         });
     }
 

@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ce_ontology::{
-    CallEdgeProps, DataAccessEdgeProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind,
-    TypeKind, TypeProps, Visibility,
+    ArtifactRole, CallEdgeProps, DataAccessEdgeProps, EdgeData, GraphNode, NodeData, NodeKind,
+    RelationshipKind, TypeKind, TypeProps, Visibility,
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -781,7 +781,7 @@ fn attach_receiver_methods(
                 let same_file = usize::from(fn_file.is_some() && graph.owner_file(tidx) == fn_file);
                 let same_proj =
                     usize::from(fn_proj.is_some() && graph.owner_project(tidx) == fn_proj);
-                (same_file, same_proj)
+                (same_file, same_proj, std::cmp::Reverse(graph.node(tidx).id.as_str()))
             });
         if let Some(ty_idx) = best {
             to_link.push((ty_idx, fn_idx));
@@ -810,22 +810,23 @@ const MAX_IMPORTED_FILES_PER_FILE: usize = 512;
 struct ScopedCandidates {
     by_file: FxHashMap<NodeIdx, Vec<NodeIdx>>,
     by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>>,
-    is_sorted_by_id: bool,
+    is_sorted_by_node_id: bool,
 }
 
 impl ScopedCandidates {
     fn build(graph: &WorkGraph, candidates: &[NodeIdx]) -> Self {
         let mut by_file: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         let mut by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
-        let mut is_sorted_by_id = true;
-        let mut prev_id: Option<u32> = None;
+        let mut is_sorted_by_node_id = true;
+        let mut prev_id: Option<&str> = None;
         for &cand in candidates {
+            let cid = graph.node(cand).id.as_str();
             if let Some(p) = prev_id
-                && cand.0 < p
+                && cid < p
             {
-                is_sorted_by_id = false;
+                is_sorted_by_node_id = false;
             }
-            prev_id = Some(cand.0);
+            prev_id = Some(cid);
             if let Some(f) = graph.owner_file(cand) {
                 by_file.entry(f).or_default().push(cand);
             }
@@ -833,10 +834,20 @@ impl ScopedCandidates {
                 by_proj.entry(p).or_default().push(cand);
             }
         }
+        for v in by_file.values_mut() {
+            if v.len() > 1 {
+                v.sort_unstable_by(|&a, &b| graph.node(a).id.cmp(&graph.node(b).id));
+            }
+        }
+        for v in by_proj.values_mut() {
+            if v.len() > 1 {
+                v.sort_unstable_by(|&a, &b| graph.node(a).id.cmp(&graph.node(b).id));
+            }
+        }
         Self {
             by_file,
             by_proj,
-            is_sorted_by_id,
+            is_sorted_by_node_id,
         }
     }
 }
@@ -850,7 +861,10 @@ struct SymbolIndex {
     methods_by_type: FxHashMap<(String, String), Vec<NodeIdx>>,
     /// `type_name -> direct base class / interface simple names`.
     type_bases: FxHashMap<String, Vec<String>>,
-    /// `interface_or_base_name -> implementing / derived type simple names`.
+    /// `type_name -> direct superclass (`InheritsFrom` / `type_hints`) simple names`, walked
+    /// before `Implements` interfaces so concrete superclass methods win over transitive interfaces.
+    type_superclasses: FxHashMap<String, Vec<String>>,
+    /// `interface_or_base_name -> implementing / derived type simple names` (workspace types only).
     type_impls: FxHashMap<String, Vec<String>>,
     files_by_stem: FxHashMap<String, Vec<NodeIdx>>,
     /// Normalized lowercase relative path -> `File` node.
@@ -921,6 +935,7 @@ impl SymbolIndex {
         let mut fns_by_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut methods_by_type: FxHashMap<(String, String), Vec<NodeIdx>> = FxHashMap::default();
         let mut type_bases: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut type_superclasses: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut type_impls: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut files_by_stem: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
         let mut files_by_path: FxHashMap<String, NodeIdx> = FxHashMap::default();
@@ -965,6 +980,10 @@ impl SymbolIndex {
                         if !bases.iter().any(|b| b == base) {
                             bases.push(base.to_owned());
                         }
+                        let supers = type_superclasses.entry(n.name.clone()).or_default();
+                        if !supers.iter().any(|b| b == base) {
+                            supers.push(base.to_owned());
+                        }
                         let impls = type_impls.entry(base.to_owned()).or_default();
                         if !impls.iter().any(|t| t == &n.name) {
                             impls.push(n.name.clone());
@@ -979,7 +998,14 @@ impl SymbolIndex {
                         graph.data(e.to),
                         NodeData::Function(fp) if fp.kind == ce_ontology::FunctionKind::Constructor
                     ) {
-                        ctors_by_type.entry(tidx).or_insert(e.to);
+                        ctors_by_type
+                            .entry(tidx)
+                            .and_modify(|cur| {
+                                if graph.node(e.to).id < graph.node(*cur).id {
+                                    *cur = e.to;
+                                }
+                            })
+                            .or_insert(e.to);
                     }
                     methods_by_type
                         .entry((n.name.clone(), graph.node(e.to).name.clone()))
@@ -996,11 +1022,38 @@ impl SymbolIndex {
                 {
                     members_by_type
                         .entry((tidx, graph.node(e.to).name.clone()))
+                        .and_modify(|cur| {
+                            if graph.node(e.to).id < graph.node(*cur).id {
+                                *cur = e.to;
+                            }
+                        })
                         .or_insert(e.to);
                 } else if e.kind == RelationshipKind::PersistedIn
                     && graph.node(e.to).kind() == NodeKind::Table
                 {
                     type_persisted_tables.entry(tidx).or_default().push(e.to);
+                } else if matches!(
+                    e.kind,
+                    RelationshipKind::InheritsFrom | RelationshipKind::Implements
+                ) && graph.node(e.to).kind() == NodeKind::Type
+                {
+                    let base = graph.node(e.to).name.as_str();
+                    if !base.is_empty() && base != n.name {
+                        let bases = type_bases.entry(n.name.clone()).or_default();
+                        if !bases.iter().any(|b| b == base) {
+                            bases.push(base.to_owned());
+                        }
+                        if e.kind == RelationshipKind::InheritsFrom {
+                            let supers = type_superclasses.entry(n.name.clone()).or_default();
+                            if !supers.iter().any(|b| b == base) {
+                                supers.push(base.to_owned());
+                            }
+                        }
+                        let impls = type_impls.entry(base.to_owned()).or_default();
+                        if !impls.iter().any(|t| t == &n.name) {
+                            impls.push(n.name.clone());
+                        }
+                    }
                 }
             }
         }
@@ -1073,6 +1126,14 @@ impl SymbolIndex {
                 if is_non_test_go_file(graph, file_idx) {
                     let dir = lower.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
                     go_files_by_dir.entry(dir.to_owned()).or_default().push(file_idx);
+                    if let NodeData::File(fp) = graph.data(file_idx)
+                        && let Some(ref ns) = fp.namespace
+                        && !ns.is_empty()
+                    {
+                        go_dir_pkg_name
+                            .entry(dir.to_owned())
+                            .or_insert_with(|| ns.clone());
+                    }
                 }
                 if let Some(fname) = lower.rsplit('/').next() {
                     files_by_filename.entry(fname.to_owned()).or_default().push(file_idx);
@@ -1093,6 +1154,37 @@ impl SymbolIndex {
                 } else if !files_with_fns.contains(&file_idx) {
                     barrel_files.insert(file_idx);
                 }
+            }
+        }
+        for files in go_files_by_dir.values_mut() {
+            if files.len() > 1 {
+                files.sort_unstable_by(|&a, &b| {
+                    let pa = graph.node(a).path.as_deref().unwrap_or("");
+                    let pb = graph.node(b).path.as_deref().unwrap_or("");
+                    pa.cmp(pb).then_with(|| graph.node(a).id.cmp(&graph.node(b).id))
+                });
+            }
+        }
+        for bases in type_bases.values_mut() {
+            if bases.len() > 1 {
+                bases.sort_unstable();
+                bases.dedup();
+            }
+        }
+        for supers in type_superclasses.values_mut() {
+            if supers.len() > 1 {
+                supers.sort_unstable();
+                supers.dedup();
+            }
+        }
+        // Only dispatch interface -> implementor for workspace-defined types; never dispatch
+        // external language stdlib interfaces (`Map`, `Runnable`, `IEnumerable`, `str`, `Function`)
+        // to arbitrary unrelated workspace classes that happen to implement them.
+        type_impls.retain(|base, _| types_by_name.contains_key(base));
+        for impls in type_impls.values_mut() {
+            if impls.len() > 1 {
+                impls.sort_unstable();
+                impls.dedup();
             }
         }
 
@@ -1120,53 +1212,59 @@ impl SymbolIndex {
 
         let mut local_aliases: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();
         let mut global_aliases: FxHashMap<String, Vec<String>> = FxHashMap::default();
-        let mut record_alias = |fidx_opt: Option<NodeIdx>, key: &str, target: &str| {
-            let t = target.trim();
-            let tail = t.rsplit('.').next().unwrap_or(t).trim();
-            let resolved = if is_simple_symbol_ident(t) {
-                t
-            } else if t.contains('.') && is_simple_symbol_ident(tail) {
-                tail
-            } else {
-                return;
-            };
-            if resolved == key {
-                return;
-            }
-            if let Some(fidx) = fidx_opt {
-                local_aliases.insert((fidx, key.to_owned()), resolved.to_owned());
-                let short_key = key.rsplit('.').next().unwrap_or(key);
-                if short_key != key {
-                    local_aliases.insert((fidx, short_key.to_owned()), resolved.to_owned());
+        let mut record_alias =
+            |fidx_opt: Option<NodeIdx>, key: &str, target: &str, allow_global: bool| {
+                let t = target.trim();
+                let tail = t.rsplit('.').next().unwrap_or(t).trim();
+                let resolved = if is_simple_symbol_ident(t) {
+                    t
+                } else if t.contains('.') && is_simple_symbol_ident(tail) {
+                    tail
+                } else {
+                    return;
+                };
+                if resolved == key {
+                    return;
                 }
-            }
-            let short_key = key.rsplit('.').next().unwrap_or(key);
-            let list = global_aliases.entry(short_key.to_owned()).or_default();
-            if !list.iter().any(|x| x == resolved) {
-                list.push(resolved.to_owned());
-            }
-        };
+                if let Some(fidx) = fidx_opt {
+                    local_aliases.insert((fidx, key.to_owned()), resolved.to_owned());
+                    let short_key = key.rsplit('.').next().unwrap_or(key);
+                    if short_key != key {
+                        local_aliases.insert((fidx, short_key.to_owned()), resolved.to_owned());
+                    }
+                }
+                if allow_global {
+                    let short_key = key.rsplit('.').next().unwrap_or(key);
+                    if short_key.len() >= 2 && resolved.len() >= 2 {
+                        let list = global_aliases.entry(short_key.to_owned()).or_default();
+                        if !list.iter().any(|x| x == resolved) {
+                            list.push(resolved.to_owned());
+                        }
+                    }
+                }
+            };
         let mut ct_files: Vec<NodeIdx> = const_tables.keys().copied().collect();
-        ct_files.sort_by_key(|n| n.0);
+        ct_files.sort_by_key(|n| graph.node(*n).id.as_str());
         for fidx in ct_files {
             let Some(entries) = const_tables.get(&fidx) else {
                 continue;
             };
             for e in entries {
-                record_alias(Some(fidx), &e.name, &e.value);
+                record_alias(Some(fidx), &e.name, &e.value, true);
             }
         }
         for vb in bindings {
             let fidx_opt = graph
                 .owner_file(vb.scope)
                 .or_else(|| (graph.node(vb.scope).kind() == NodeKind::File).then_some(vb.scope));
-            record_alias(fidx_opt, &vb.var_name, &vb.type_name);
+            let is_file_scope = graph.node(vb.scope).kind() == NodeKind::File;
+            record_alias(fidx_opt, &vb.var_name, &vb.type_name, is_file_scope);
         }
         for midx in graph.nodes_of_kind(NodeKind::Member) {
             if let NodeData::Member(mp) = graph.data(midx)
                 && let Some(ref prev) = mp.initializer_preview
             {
-                record_alias(graph.owner_file(midx), &graph.node(midx).name, prev);
+                record_alias(graph.owner_file(midx), &graph.node(midx).name, prev, false);
             }
         }
 
@@ -1213,11 +1311,25 @@ impl SymbolIndex {
                     NodeKind::Package => {
                         let pkg_low = graph.node(e.to).name.to_ascii_lowercase();
                         project_packages.insert((pidx, pkg_low.clone()), e.to);
-                        global_packages.entry(pkg_low.clone()).or_insert(e.to);
+                        global_packages
+                            .entry(pkg_low.clone())
+                            .and_modify(|cur| {
+                                if graph.node(e.to).id < graph.node(*cur).id {
+                                    *cur = e.to;
+                                }
+                            })
+                            .or_insert(e.to);
                         let underscored = pkg_low.replace('-', "_");
                         if underscored != pkg_low {
                             project_packages.insert((pidx, underscored.clone()), e.to);
-                            global_packages.entry(underscored).or_insert(e.to);
+                            global_packages
+                                .entry(underscored)
+                                .and_modify(|cur| {
+                                    if graph.node(e.to).id < graph.node(*cur).id {
+                                        *cur = e.to;
+                                    }
+                                })
+                                .or_insert(e.to);
                         }
                     }
                     _ => {}
@@ -1264,6 +1376,7 @@ impl SymbolIndex {
             hot_scoped,
             methods_by_type,
             type_bases,
+            type_superclasses,
             type_impls,
             files_by_stem,
             files_by_path,
@@ -1445,32 +1558,36 @@ impl SymbolIndex {
             return Some(hit);
         }
 
-        // Walk base classes / inherited interfaces (bounded depth 4).
-        let mut visited: FxHashSet<&str> = FxHashSet::default();
-        visited.insert(start_type);
-        let mut frontier: Vec<&str> = vec![start_type];
-        for _ in 0..4 {
-            let mut next = Vec::new();
-            for ty in frontier {
-                if let Some(bases) = self.type_bases.get(ty) {
-                    for b in bases {
-                        if visited.insert(b.as_str()) {
-                            if let Some(cands) =
-                                self.methods_by_type.get(&(b.clone(), method_name.to_owned()))
-                                && let Some(hit) =
-                                    self.pick_best(graph, source, cands, src_file, src_proj, src_family, true)
-                            {
-                                return Some(hit);
+        // Walk concrete superclasses (`InheritsFrom`) first (bounded depth 4) so superclass
+        // implementations win over materialized transitive `Implements` interface shortcuts.
+        for base_map in [&self.type_superclasses, &self.type_bases] {
+            let mut visited: FxHashSet<&str> = FxHashSet::default();
+            visited.insert(start_type);
+            let mut frontier: Vec<&str> = vec![start_type];
+            for _ in 0..4 {
+                let mut next = Vec::new();
+                for ty in frontier {
+                    if let Some(bases) = base_map.get(ty) {
+                        for b in bases {
+                            if visited.insert(b.as_str()) {
+                                if let Some(cands) =
+                                    self.methods_by_type.get(&(b.clone(), method_name.to_owned()))
+                                    && let Some(hit) = self.pick_best(
+                                        graph, source, cands, src_file, src_proj, src_family, true,
+                                    )
+                                {
+                                    return Some(hit);
+                                }
+                                next.push(b.as_str());
                             }
-                            next.push(b.as_str());
                         }
                     }
                 }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
             }
-            if next.is_empty() {
-                break;
-            }
-            frontier = next;
         }
 
         // If receiver is an interface without a matching method body, check concrete implementors.
@@ -2017,6 +2134,51 @@ impl SymbolIndex {
                 }
                 None
             }
+            RelationshipKind::Configures => {
+                let cands = self.members_by_name.get(target_name)?;
+                // Deduplicate same-file L3/L4 member pairs so a single variable declaration
+                // does not self-collide as ambiguous, preferring the enriched `Member` node.
+                let mut by_file: FxHashMap<Option<NodeIdx>, NodeIdx> = FxHashMap::default();
+                for &c in cands {
+                    let cand_proj = graph.owner_project(c);
+                    let in_scope = match (src_proj, cand_proj) {
+                        (Some(sp), Some(cp)) => {
+                            sp == cp
+                                || self
+                                    .direct_proj_deps
+                                    .get(&sp)
+                                    .is_some_and(|deps| deps.contains(&cp))
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !in_scope {
+                        continue;
+                    }
+                    let cf = graph.owner_file(c);
+                    let cand_rank = |idx: NodeIdx| {
+                        let has_type = matches!(
+                            graph.data(idx),
+                            NodeData::Member(mp) if mp.data_type.is_some()
+                        );
+                        (has_type, std::cmp::Reverse(graph.node(idx).id.as_str()))
+                    };
+                    by_file
+                        .entry(cf)
+                        .and_modify(|cur| {
+                            if cand_rank(c) > cand_rank(*cur) {
+                                *cur = c;
+                            }
+                        })
+                        .or_insert(c);
+                }
+                if by_file.is_empty() {
+                    return None;
+                }
+                let mut scoped: Vec<NodeIdx> = by_file.into_values().collect();
+                scoped.sort_unstable_by(|&a, &b| graph.node(a).id.cmp(&graph.node(b).id));
+                self.pick_best(graph, source, &scoped, src_file, src_proj, src_family, false)
+            }
             _ => None,
         }
     }
@@ -2152,6 +2314,12 @@ impl SymbolIndex {
                     {
                         return true;
                     }
+                    if graph.node(source).kind() == NodeKind::Type
+                        && let Some(outer) = self.owner_type_of(source)
+                        && same_or_partial_type(graph, outer, cand_owner)
+                    {
+                        return true;
+                    }
                     return same_file && src_owner.is_none();
                 }
                 same_file
@@ -2163,6 +2331,16 @@ impl SymbolIndex {
                     } else {
                         self.owner_type_of(source)
                     };
+                    if graph.node(source).kind() == NodeKind::Type
+                        && let Some(outer) = self.owner_type_of(source)
+                        && (same_or_partial_type(graph, outer, cand_owner)
+                            || self.type_inherits_from(
+                                &graph.node(outer).name,
+                                &graph.node(cand_owner).name,
+                            ))
+                    {
+                        return true;
+                    }
                     if let Some(so) = src_owner {
                         if same_or_partial_type(graph, so, cand_owner) {
                             return true;
@@ -2302,7 +2480,7 @@ impl SymbolIndex {
                     if top_tier_owner != Some(owner_ty) {
                         top_tier_same_owner = false;
                     }
-                    if best_idx.is_none_or(|cur| cand.0 < cur.0) {
+                    if best_idx.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
                         best_idx = Some(cand);
                     }
                 }
@@ -2366,25 +2544,18 @@ impl SymbolIndex {
             self.is_symbol_visible(graph, source, cand, src_file, src_proj, cand_file, cand_proj)
         };
 
-        // Tier 4: same source file (score 4 >= 2 -> always returns min cand.0).
+        // Tier 4: same source file (`by_file` is pre-sorted by canonical `node.id` ascending).
         if let Some(sf) = src_file
             && let Some(cands) = scoped.by_file.get(&sf)
         {
-            let mut best: Option<NodeIdx> = None;
             for &cand in cands {
-                if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
-                    best = Some(cand);
-                    if scoped.is_sorted_by_id {
-                        return best;
-                    }
+                if is_eligible(cand) {
+                    return Some(cand);
                 }
-            }
-            if best.is_some() {
-                return best;
             }
         }
 
-        // Tier 3: explicitly imported file (score 3 >= 2 -> always returns min cand.0).
+        // Tier 3: explicitly imported file (`by_file` buckets are pre-sorted by `node.id`).
         if let Some(imp_set) = src_file.and_then(|f| self.imported_files.get(&f)) {
             let mut best: Option<NodeIdx> = None;
             for &imp_f in imp_set {
@@ -2393,11 +2564,11 @@ impl SymbolIndex {
                 }
                 if let Some(cands) = scoped.by_file.get(&imp_f) {
                     for &cand in cands {
-                        if is_eligible(cand) && best.is_none_or(|cur| cand.0 < cur.0) {
-                            best = Some(cand);
-                            if scoped.is_sorted_by_id {
-                                break;
+                        if is_eligible(cand) {
+                            if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
+                                best = Some(cand);
                             }
+                            break;
                         }
                     }
                 }
@@ -2426,7 +2597,7 @@ impl SymbolIndex {
                     same_owner = false;
                 }
                 count += 1;
-                if best.is_none_or(|cur| cand.0 < cur.0) {
+                if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
                     best = Some(cand);
                 }
             }
@@ -2463,7 +2634,7 @@ impl SymbolIndex {
                             same_owner = false;
                         }
                         count += 1;
-                        if best.is_none_or(|cur| cand.0 < cur.0) {
+                        if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
                             best = Some(cand);
                         }
                     }
@@ -2489,11 +2660,11 @@ impl SymbolIndex {
                 continue;
             }
             count += 1;
-            if best.is_none_or(|cur| cand.0 < cur.0) {
+            if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
                 best = Some(cand);
             }
             if allow_overloads {
-                if scoped.is_sorted_by_id {
+                if scoped.is_sorted_by_node_id {
                     return best;
                 }
             } else if count >= 2 {
@@ -2537,8 +2708,20 @@ impl SymbolIndex {
                         src_family == 0 || cf == 0 || cf == src_family
                     }
                 })
-                .min_by_key(|c| c.0)
-                .or_else(|| cands.iter().copied().filter(|&c| graph.is_alive(c)).min_by_key(|c| c.0))
+                .min_by_key(|&c| {
+                    (
+                        graph.node(c).path.as_deref().unwrap_or(""),
+                        graph.node(c).id.as_str(),
+                    )
+                })
+                .or_else(|| {
+                    cands.iter().copied().filter(|&c| graph.is_alive(c)).min_by_key(|&c| {
+                        (
+                            graph.node(c).path.as_deref().unwrap_or(""),
+                            graph.node(c).id.as_str(),
+                        )
+                    })
+                })
         };
         if (spec_slash.starts_with("./") || spec_slash.starts_with("../"))
             && let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash)
@@ -2580,7 +2763,12 @@ impl SymbolIndex {
                     .to_ascii_lowercase();
                 if cpath == clean_low || cpath.ends_with(&suffix) {
                     let prefix_score = common_path_prefix_len(src_path, &cpath);
-                    if best.is_none_or(|(bs, bi)| prefix_score > bs || (prefix_score == bs && cand.0 < bi.0)) {
+                    if best.is_none_or(|(bs, bi)| {
+                        prefix_score > bs
+                            || (prefix_score == bs
+                                && (graph.node(cand).path.as_deref().unwrap_or(""), graph.node(cand).id.as_str())
+                                    < (graph.node(bi).path.as_deref().unwrap_or(""), graph.node(bi).id.as_str()))
+                    }) {
                         best = Some((prefix_score, cand));
                     }
                 }
@@ -2626,6 +2814,7 @@ impl SymbolIndex {
             let filtered = filter_import_candidates(
                 graph,
                 cands,
+                src_file,
                 src_proj,
                 colon_root.as_deref(),
             );
@@ -3221,18 +3410,47 @@ fn candidate_matches_colon_root(
     false
 }
 
+fn is_doc_or_config_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
+    if let NodeData::File(fp) = graph.data(fidx) {
+        if matches!(
+            fp.artifact_role,
+            ArtifactRole::Config | ArtifactRole::Documentation | ArtifactRole::Asset
+        ) {
+            return true;
+        }
+        if let Some(ext) = fp.extension.as_deref().or_else(|| {
+            graph
+                .node(fidx)
+                .path
+                .as_deref()
+                .and_then(|p| p.rsplit_once('.').map(|(_, e)| e))
+        }) && (ce_semantics::KnownUnparsedExtensions::is_known(ext)
+            || ce_semantics::KnownUnparsedExtensions::is_config_ext(ext))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Filters fuzzy module/stem import candidates so external packages, `::`-qualified
-/// crate/namespace roots, and cross-project test files cannot collide with unrelated workspace files.
+/// crate/namespace roots, doc/config files, and cross-project test files cannot collide
+/// with unrelated workspace files.
 fn filter_import_candidates(
     graph: &WorkGraph,
     candidates: &[NodeIdx],
+    src_file: Option<NodeIdx>,
     src_proj: Option<NodeIdx>,
     colon_root: Option<&str>,
 ) -> Vec<NodeIdx> {
+    let src_is_code = src_file.is_some_and(|sf| !is_doc_or_config_file(graph, sf));
     candidates
         .iter()
         .copied()
         .filter(|&cand| {
+            if src_is_code && is_doc_or_config_file(graph, cand) {
+                return false;
+            }
             let cand_proj = graph.owner_project(cand);
             let same_proj = src_proj.is_some() && cand_proj == src_proj;
             if !same_proj && node_is_test(graph, cand) {

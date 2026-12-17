@@ -870,14 +870,34 @@ fn propagate_broker_wrapper_sinks(
     stats: &mut PassStats,
 ) -> FxHashMap<NodeIdx, Option<BrokerKind>> {
     let mut proved_fns: FxHashMap<NodeIdx, Option<BrokerKind>> = FxHashMap::default();
-    if ctx.scratch.dynamic_topic_sinks.is_empty() || ctx.scratch.call_slices.is_empty() {
+    if (ctx.scratch.dynamic_topic_sinks.is_empty() && ctx.scratch.seeded_broker_wrappers.is_empty())
+        || ctx.scratch.call_slices.is_empty()
+    {
         return proved_fns;
     }
 
     let declared_type_names: FxHashSet<String> = declared_types.keys().cloned().collect();
 
-    // 1. Seed direct broker publish sinks whose unresolved channel expression references a parameter.
+    // 1. Seed direct broker publish sinks whose unresolved channel expression references a parameter
+    //    (plus any pre-resolved broker wrappers hydrated from `metadata` during incremental updates).
     let mut wrappers: FxHashMap<NodeIdx, Vec<BrokerSinkParam>> = FxHashMap::default();
+    for seed in &ctx.scratch.seeded_broker_wrappers {
+        if let Some(wfn) = ctx.graph.get_by_id(&seed.fn_id)
+            && ctx.graph.is_alive(wfn)
+        {
+            let broker_kind = seed.broker.as_deref().and_then(BrokerKind::from_label);
+            proved_fns.entry(wfn).or_insert(broker_kind);
+            insert_sink_param(
+                &mut wrappers,
+                wfn,
+                BrokerSinkParam {
+                    broker: broker_kind,
+                    param_pos: seed.param_pos,
+                    prop_key: seed.prop_key.clone(),
+                },
+            );
+        }
+    }
     for sink in &ctx.scratch.dynamic_topic_sinks {
         if sink.is_consumer
             || !ctx.graph.is_alive(sink.publisher)
@@ -1034,6 +1054,31 @@ fn propagate_broker_wrapper_sinks(
         &mut slices_by_caller,
         &mut indexed_callers,
     );
+
+    // Export resolved wrappers (deterministic order) so full scans can persist `cqrs_wrappers_v1`
+    // in `metadata` for zero-hack incremental updates.
+    if ctx.scratch.seeded_broker_wrappers.is_empty() && !wrappers.is_empty() {
+        let mut exported: Vec<crate::graph::scratch::BrokerWrapperSeed> = Vec::new();
+        for (&wfn, specs) in &wrappers {
+            let fn_id = ctx.graph.node(wfn).id.clone();
+            for sp in specs {
+                exported.push(crate::graph::scratch::BrokerWrapperSeed {
+                    fn_id: fn_id.clone(),
+                    broker: sp.broker.map(|b| b.as_str().to_owned()),
+                    param_pos: sp.param_pos,
+                    prop_key: sp.prop_key.clone(),
+                });
+            }
+        }
+        exported.sort_by(|a, b| {
+            a.fn_id
+                .cmp(&b.fn_id)
+                .then_with(|| a.param_pos.cmp(&b.param_pos))
+                .then_with(|| a.prop_key.cmp(&b.prop_key))
+        });
+        exported.dedup();
+        ctx.scratch.resolved_broker_wrappers = exported;
+    }
 
     // 4. Build lightweight constant + declared-type lookup for concrete topic materialization.
     let mut local_consts: FxHashMap<(NodeIdx, String), String> = FxHashMap::default();

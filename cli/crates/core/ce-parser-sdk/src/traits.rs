@@ -284,6 +284,12 @@ pub trait FileParser: Send + Sync {
         self.runtime_family() != 0
     }
 
+    /// Returns `true` when non-test source files in the same directory implicitly share a single
+    /// package/module scope without explicit intra-directory imports (e.g. Go packages).
+    fn shares_directory_package_scope(&self) -> bool {
+        false
+    }
+
     /// Declarative extraction policy instructing Layer 3 which AST nodes and L5 scratch signals
     /// to collect for this file (or [`ExtractionPolicy::NONE`] to short-circuit parsing entirely).
     ///

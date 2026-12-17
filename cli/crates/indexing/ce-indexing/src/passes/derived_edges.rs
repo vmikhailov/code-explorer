@@ -818,11 +818,38 @@ impl GraphPass for DerivedEdgesPass {
                     }
                 }
             }
+            // Also include pending `Endpoint|EntryPoint -[:TRIGGERS|EXPOSED_BY|IMPLEMENTED_BY]-> Function`
+            // edges queued earlier in `to_add` (e.g. file-scoped `EntryPoint -[:TRIGGERS]-> <module_init>`)
+            // so `ATTRIBUTED_TO` matches incremental SQLite reconciliation identically.
+            for &(from_idx, to_idx, rel) in &to_add {
+                let fk = ctx.graph.node(from_idx).kind();
+                let is_ep_link = (fk == NodeKind::Endpoint
+                    && matches!(
+                        rel,
+                        RelationshipKind::ExposedBy
+                            | RelationshipKind::Triggers
+                            | RelationshipKind::ImplementedBy
+                    ))
+                    || (fk == NodeKind::EntryPoint
+                        && matches!(
+                            rel,
+                            RelationshipKind::Triggers | RelationshipKind::ImplementedBy
+                        ));
+                if is_ep_link && ctx.graph.node(to_idx).kind() == NodeKind::Function {
+                    let eps = fn_to_endpoints.entry(to_idx).or_default();
+                    if !eps.contains(&from_idx) {
+                        eps.push(from_idx);
+                    }
+                }
+            }
 
+            // Cache incoming `Function -[:CALLS]-> Function` lists sorted by canonical `fn.id` so
+            // sinks exceeding `MAX_CALLERS_PER_SINK` select a 100% deterministic caller subset
+            // matching incremental SQLite reconciliation.
+            let mut rev_calls_cache: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
             for sink_idx in sinks {
                 let sink_kind = ctx.graph.node(sink_idx).kind();
-                let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
-                let mut frontier: Vec<(NodeIdx, u8)> = Vec::new();
+                let mut direct_callers: Vec<NodeIdx> = Vec::new();
                 for e in ctx.graph.in_edges(sink_idx) {
                     let is_direct_link = match sink_kind {
                         NodeKind::Query => e.kind == RelationshipKind::QueriesDb,
@@ -841,17 +868,8 @@ impl GraphPass for DerivedEdgesPass {
                         ),
                         _ => false,
                     };
-                    if is_direct_link
-                        && ctx.graph.node(e.from).kind() == NodeKind::Function
-                        && visited.insert(e.from)
-                    {
-                        to_add.push((sink_idx, e.from, RelationshipKind::TransitivelyCalls));
-                        frontier.push((e.from, 1));
-                        if let Some(eps) = fn_to_endpoints.get(&e.from) {
-                            for &ep in eps {
-                                to_add.push((ep, sink_idx, RelationshipKind::AttributedTo));
-                            }
-                        }
+                    if is_direct_link && ctx.graph.node(e.from).kind() == NodeKind::Function {
+                        direct_callers.push(e.from);
                     }
                 }
                 if sink_kind == NodeKind::Database
@@ -861,15 +879,26 @@ impl GraphPass for DerivedEdgesPass {
                         for qe in ctx.graph.in_edges(qidx) {
                             if qe.kind == RelationshipKind::QueriesDb
                                 && ctx.graph.node(qe.from).kind() == NodeKind::Function
-                                && visited.insert(qe.from)
                             {
-                                to_add.push((sink_idx, qe.from, RelationshipKind::TransitivelyCalls));
-                                frontier.push((qe.from, 1));
-                                if let Some(eps) = fn_to_endpoints.get(&qe.from) {
-                                    for &ep in eps {
-                                        to_add.push((ep, sink_idx, RelationshipKind::AttributedTo));
-                                    }
-                                }
+                                direct_callers.push(qe.from);
+                            }
+                        }
+                    }
+                }
+                direct_callers.sort_unstable_by(|a, b| {
+                    ctx.graph.node(*a).id.cmp(&ctx.graph.node(*b).id)
+                });
+                direct_callers.dedup();
+
+                let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+                let mut frontier: Vec<(NodeIdx, u8)> = Vec::new();
+                for fn_idx in direct_callers {
+                    if visited.insert(fn_idx) {
+                        to_add.push((sink_idx, fn_idx, RelationshipKind::TransitivelyCalls));
+                        frontier.push((fn_idx, 1));
+                        if let Some(eps) = fn_to_endpoints.get(&fn_idx) {
+                            for &ep in eps {
+                                to_add.push((ep, sink_idx, RelationshipKind::AttributedTo));
                             }
                         }
                     }
@@ -881,13 +910,26 @@ impl GraphPass for DerivedEdgesPass {
                     if depth >= MAX_SINK_CALLER_DEPTH {
                         continue;
                     }
-                    for e in ctx.graph.in_edges(fn_idx) {
-                        if e.kind == RelationshipKind::Calls
-                            && ctx.graph.node(e.from).kind() == NodeKind::Function
-                            && visited.insert(e.from)
-                        {
-                            to_add.push((sink_idx, e.from, RelationshipKind::TransitivelyCalls));
-                            if let Some(eps) = fn_to_endpoints.get(&e.from) {
+                    let callers = rev_calls_cache.entry(fn_idx).or_insert_with(|| {
+                        let mut cs: Vec<NodeIdx> = ctx
+                            .graph
+                            .in_edges(fn_idx)
+                            .filter(|e| {
+                                e.kind == RelationshipKind::Calls
+                                    && ctx.graph.node(e.from).kind() == NodeKind::Function
+                            })
+                            .map(|e| e.from)
+                            .collect();
+                        cs.sort_unstable_by(|a, b| {
+                            ctx.graph.node(*a).id.cmp(&ctx.graph.node(*b).id)
+                        });
+                        cs.dedup();
+                        cs
+                    });
+                    for &caller in callers.iter() {
+                        if visited.insert(caller) {
+                            to_add.push((sink_idx, caller, RelationshipKind::TransitivelyCalls));
+                            if let Some(eps) = fn_to_endpoints.get(&caller) {
                                 for &ep in eps {
                                     to_add.push((ep, sink_idx, RelationshipKind::AttributedTo));
                                 }
@@ -895,7 +937,7 @@ impl GraphPass for DerivedEdgesPass {
                             if visited.len() >= MAX_CALLERS_PER_SINK {
                                 break;
                             }
-                            frontier.push((e.from, depth + 1));
+                            frontier.push((caller, depth + 1));
                         }
                     }
                 }

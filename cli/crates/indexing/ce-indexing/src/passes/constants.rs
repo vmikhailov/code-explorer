@@ -125,35 +125,63 @@ impl GraphPass for ConstantsPass {
                     TargetRefKind::Concrete
                     | TargetRefKind::RelativeRoute
                     | TargetRefKind::Dynamic => None,
-                    TargetRefKind::SymbolExpr => lookup
-                        .resolve_ident_opts(owner_file, es.target.trim(), true, true)
-                        .map(|v| {
-                            if v.contains('{') || v.contains('+') {
-                                lookup
-                                    .fold_expr_opts(owner_file, &v, true)
-                                    .or_else(|| {
-                                        v.contains('{')
-                                            .then(|| {
-                                                lookup.fold_template_opts(
-                                                    owner_file, &v, false, false, true,
-                                                )
-                                            })
-                                            .flatten()
-                                    })
-                                    .unwrap_or(v)
-                            } else {
-                                v
+                    TargetRefKind::SymbolExpr => {
+                        let raw_sym = es.target.trim();
+                        let is_const_shaped =
+                            raw_sym.contains('.') || is_upper_snake_ident(raw_sym);
+                        let is_multi_file_shared = !is_const_shaped && {
+                            let mut first_file: Option<Option<NodeIdx>> = None;
+                            let mut multi = false;
+                            for e in ctx.graph.in_edges(idx) {
+                                if e.kind == RelationshipKind::ServiceCall {
+                                    let cf = ctx.graph.owner_file(e.from);
+                                    if let Some(prev) = first_file {
+                                        if prev != cf {
+                                            multi = true;
+                                            break;
+                                        }
+                                    } else {
+                                        first_file = Some(cf);
+                                    }
+                                }
                             }
-                        })
-                        .filter(|v| {
-                            is_plausible_folded_target(v, es.target.trim())
-                                && (v.starts_with('/')
-                                    || crate::semantics::is_valid_external_service_target(
-                                        v,
-                                        None,
-                                        es.protocol,
-                                    ))
-                        }),
+                            multi
+                        };
+                        if is_multi_file_shared {
+                            None
+                        } else {
+                            let allow_cfg = is_const_shaped || raw_sym.len() >= 5;
+                            lookup
+                                .resolve_ident_opts(owner_file, raw_sym, allow_cfg, true)
+                                .map(|v| {
+                                    if v.contains('{') || v.contains('+') {
+                                        lookup
+                                            .fold_expr_opts(owner_file, &v, true)
+                                            .or_else(|| {
+                                                v.contains('{')
+                                                    .then(|| {
+                                                        lookup.fold_template_opts(
+                                                            owner_file, &v, false, false, true,
+                                                        )
+                                                    })
+                                                    .flatten()
+                                            })
+                                            .unwrap_or(v)
+                                    } else {
+                                        v
+                                    }
+                                })
+                                .filter(|v| {
+                                    is_plausible_folded_target(v, raw_sym)
+                                        && (v.starts_with('/')
+                                            || crate::semantics::is_valid_external_service_target(
+                                                v,
+                                                None,
+                                                es.protocol,
+                                            ))
+                                })
+                        }
+                    }
                     TargetRefKind::TemplateExpr => {
                         let t = es.target.trim();
                         lookup
@@ -408,13 +436,16 @@ impl GraphPass for ConstantsPass {
                 NodeData::Table(tp) => tp.schema.clone(),
                 _ => None,
             };
+            let is_valid_table_fold = |v: &String| -> bool {
+                !v.contains('/') && !v.contains("://") && !v.chars().any(char::is_whitespace)
+            };
             let new_name = lookup
                 .fold_table_expr(owner_file, &cur_name)
-                .filter(|v| is_plausible_folded_target(v, &cur_name));
+                .filter(|v| is_plausible_folded_target(v, &cur_name) && is_valid_table_fold(v));
             let new_schema = cur_schema.as_deref().and_then(|s| {
                 lookup
                     .fold_table_expr(owner_file, s)
-                    .filter(|v| is_plausible_folded_target(v, s))
+                    .filter(|v| is_plausible_folded_target(v, s) && is_valid_table_fold(v))
             });
             if new_schema.is_some()
                 && let NodeData::Table(tp) = ctx.graph.data_mut(idx)
@@ -1059,8 +1090,16 @@ impl ConstLookup {
             self.fold_concat(owner_file, t)
         } else if t.contains('{') {
             self.fold_template(owner_file, t, false, false)
-        } else {
+        } else if t.contains('.') || is_upper_snake_ident(t) {
             self.resolve_ident(owner_file, t, false)
+        } else if let Some(f) = owner_file
+            && !self.non_literal_locals.contains(&(f, t.to_owned()))
+        {
+            // Lowercase single-word SQL table names (`sessions`, `users`) may only fold via an
+            // explicit same-file local constant, never via unrelated project/global constants.
+            self.local.get(&(f, t.to_owned())).cloned()
+        } else {
+            None
         }
     }
 
@@ -1159,11 +1198,13 @@ impl ConstLookup {
 
         let mut cur = trimmed;
         loop {
-            if let Some(f) = owner_file
-                && let Some(v) = self.local.get(&(f, cur.to_owned()))
-                && !self.non_literal_locals.contains(&(f, cur.to_owned()))
-            {
-                return Some(v.clone());
+            if let Some(f) = owner_file {
+                if self.non_literal_locals.contains(&(f, cur.to_owned())) {
+                    return None;
+                }
+                if let Some(v) = self.local.get(&(f, cur.to_owned())) {
+                    return Some(v.clone());
+                }
             }
             if let Some(dir) = owner_dir
                 && let Some(Some(v)) = self.dir_local.get(&(dir.clone(), cur.to_owned()))

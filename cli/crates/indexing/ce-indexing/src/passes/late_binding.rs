@@ -825,6 +825,11 @@ fn bind_resolved_call_slices<F>(
                 .as_deref()
                 .and_then(&mut match_host_cached)
                 .or(leading_proj);
+            if url_host.as_deref().is_some_and(|h| {
+                explicit_proj.is_none() && is_public_third_party_domain(h)
+            }) {
+                continue;
+            }
             let cand_route = if let Some(ref sub) = stripped_route
                 && (leading_proj.is_some()
                     || leading_seg

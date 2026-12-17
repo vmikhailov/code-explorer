@@ -39,14 +39,67 @@ impl GraphPass for ArgPropagationPass {
         }
 
         // `(caller, callee_short_name) -> Vec<callee_idx>` from resolved `Calls` edges,
-        // expanded across interface/base methods -> concrete implementations.
+        // expanded across direct interface/base methods -> concrete implementations.
+        // Skip redundant `(Derived)-[:IMPLEMENTS]->(Iface)` shortcuts already inherited via
+        // `(Derived)-[:INHERITS_FROM]->+(Base)-[:IMPLEMENTS]->(Iface)` so incremental runs
+        // (which hydrate `DerivedEdgesPass`'s transitive `IMPLEMENTS` edges) match full scans
+        // identically without transitive fan-out explosions on large OOP hierarchies.
+        let mut type_inherits: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut type_implements_set: FxHashSet<(NodeIdx, NodeIdx)> = FxHashSet::default();
+        for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
+            for e in ctx.graph.out_edges(tidx) {
+                if ctx.graph.node(e.to).kind() == NodeKind::Type && e.to != tidx {
+                    match e.kind {
+                        RelationshipKind::InheritsFrom => {
+                            type_inherits.entry(tidx).or_default().push(e.to);
+                        }
+                        RelationshipKind::Implements => {
+                            type_implements_set.insert((tidx, e.to));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let is_inherited_implements = |tidx: NodeIdx, iface: NodeIdx| -> bool {
+            let Some(immediate) = type_inherits.get(&tidx) else {
+                return false;
+            };
+            let mut visited: FxHashSet<NodeIdx> = FxHashSet::default();
+            let mut queue: Vec<(NodeIdx, u8)> = Vec::new();
+            visited.insert(tidx);
+            for &b in immediate {
+                if visited.insert(b) {
+                    queue.push((b, 1));
+                }
+            }
+            let mut cursor = 0usize;
+            while cursor < queue.len() {
+                let (cur, depth) = queue[cursor];
+                cursor += 1;
+                if type_implements_set.contains(&(cur, iface)) {
+                    return true;
+                }
+                if depth < 8
+                    && let Some(parents) = type_inherits.get(&cur)
+                {
+                    for &p in parents {
+                        if visited.insert(p) {
+                            queue.push((p, depth + 1));
+                        }
+                    }
+                }
+            }
+            false
+        };
         let mut type_impls: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for tidx in ctx.graph.nodes_of_kind(NodeKind::Type) {
             for e in ctx.graph.out_edges(tidx) {
-                if matches!(
-                    e.kind,
-                    RelationshipKind::Implements | RelationshipKind::InheritsFrom
-                ) && ctx.graph.node(e.to).kind() == NodeKind::Type
+                if ctx.graph.node(e.to).kind() == NodeKind::Type
+                    && e.to != tidx
+                    && (e.kind == RelationshipKind::InheritsFrom
+                        || (e.kind == RelationshipKind::Implements
+                            && !is_inherited_implements(tidx, e.to)))
                 {
                     type_impls.entry(e.to).or_default().push(tidx);
                 }
@@ -488,9 +541,23 @@ impl GraphPass for ArgPropagationPass {
                     RelationshipKind::ServiceCall | RelationshipKind::UsesApi
                         if ctx.graph.node(e.to).kind() == NodeKind::ExternalService =>
                     {
-                        let ext_line = match ctx.graph.data(e.to) {
-                            NodeData::ExternalService(es) => es.line,
+                        let edge_line = match &e.data {
+                            EdgeData::ServiceCall(sc) => sc.line.unwrap_or(0),
+                            EdgeData::Semantic(se) => se.line.unwrap_or(0),
                             _ => 0,
+                        };
+                        let ext_line = if edge_line != 0 {
+                            edge_line
+                        } else {
+                            match ctx.graph.data(e.to) {
+                                NodeData::ExternalService(es)
+                                    if ctx.graph.node(e.to).file_path
+                                        == ctx.graph.node(fn_idx).file_path =>
+                                {
+                                    es.line
+                                }
+                                _ => 0,
+                            }
                         };
                         fn_externals.push((
                             e.to,

@@ -51,6 +51,11 @@ impl FileParser for GoParser {
         true
     }
 
+    #[inline]
+    fn shares_directory_package_scope(&self) -> bool {
+        true
+    }
+
     fn parse_to_uast(&self, ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
         uast::parse_go_to_uast(ctx.source)
     }

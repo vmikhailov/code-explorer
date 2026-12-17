@@ -150,6 +150,19 @@ pub struct ParamDecoratorSignal {
     pub line: u32,
 }
 
+/// Resolved inter-procedural broker publish wrapper persisted in `metadata` (`cqrs_wrappers_v1`)
+/// so incremental updates retain zero-hack wrapper propagation without re-parsing untouched
+/// broker repository files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerWrapperSeed {
+    pub fn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker: Option<String>,
+    pub param_pos: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prop_key: Option<String>,
+}
+
 /// Ephemeral container holding all inter-pass L2–L5 indexing metadata.
 #[derive(Debug, Default)]
 pub struct AnalysisScratch {
@@ -172,4 +185,8 @@ pub struct AnalysisScratch {
     pub file_imported_symbols: FxHashMap<NodeIdx, Vec<(String, String, String)>>,
     /// Demand-driven L5 backward provenance facts (`ValueExpr` IR) merged from non-test L3 files.
     pub provenance: crate::provenance::ProvenanceScratch,
+    /// Pre-seeded broker wrappers loaded from `metadata.cqrs_wrappers_v1` during incremental scans.
+    pub seeded_broker_wrappers: Vec<BrokerWrapperSeed>,
+    /// Final resolved broker wrappers exported by `CqrsPass` during full scans for `metadata`.
+    pub resolved_broker_wrappers: Vec<BrokerWrapperSeed>,
 }

@@ -174,6 +174,16 @@ impl ParserRegistry {
         self.by_extension.get(&clean).map(|&i| &self.file_parsers[i])
     }
 
+    /// Returns the registered [`FileParser`] for `rel_path` in O(1) when that parser uses
+    /// implicit directory-scoped packages (`FileParser::shares_directory_package_scope`).
+    #[inline]
+    pub fn dir_package_scope_parser(&self, rel_path: &str) -> Option<&Arc<dyn FileParser>> {
+        let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+        let (_, ext) = fname.rsplit_once('.')?;
+        let parser = self.get_by_extension(ext)?;
+        parser.shares_directory_package_scope().then_some(parser)
+    }
+
     /// Global lookup by filename -> path matcher -> extension.
     pub fn get_for_path(&self, rel_path: &str) -> Option<&Arc<dyn FileParser>> {
         let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);

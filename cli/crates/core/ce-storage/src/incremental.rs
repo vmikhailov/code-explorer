@@ -138,14 +138,23 @@ impl IndexedGraphWriter {
         let mut conn = open_rw(db_path)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut stats = IncrementalWriteStats::default();
+        let mut tax = TaxonomyDelta::load(&tx)?;
 
         // 1. Identify all existing file-owned nodes belonging to `dirty_file_paths`.
         let old_dirty = collect_old_dirty_file_nodes(&tx, &delta.dirty_file_paths)?;
+        for (&nid, (_, kind)) in &old_dirty {
+            tax.register_nid_kind(nid, kind.id());
+        }
         let old_dirty_nids: FxHashSet<i64> = old_dirty.keys().copied().collect();
 
-        // 2. Snapshot affected shared L4 resources & owning projects BEFORE mutating old edges.
-        let (mut affected_resources, mut affected_projects, mut affected_ep_targets) =
-            collect_pre_mutation_affected(&tx, &old_dirty_nids)?;
+        // 2. Snapshot affected shared L4 resources, owning projects, endpoint targets, and
+        //    pre-existing `(Query|Database)-[:TRANSITIVELY_CALLS]->(dirty_fn)` sinks BEFORE mutating edges.
+        let PreMutationAffected {
+            resources: mut affected_resources,
+            projects: mut affected_projects,
+            ep_targets: mut affected_ep_targets,
+            tc_sinks: affected_tc_sinks,
+        } = collect_pre_mutation_affected(&tx, &old_dirty_nids)?;
 
         for pid in &delta.affected_project_ids {
             if let Some(nid) = lookup_nid_by_id(&tx, pid)? {
@@ -165,12 +174,14 @@ impl IndexedGraphWriter {
         let mut id_to_nid: FxHashMap<String, i64> = FxHashMap::default();
         let mut surviving_dirty_nids: FxHashSet<i64> = FxHashSet::default();
         let mut new_dirty_nids: FxHashSet<i64> = FxHashSet::default();
+        let mut new_member_by_stem: FxHashMap<&str, Option<i64>> = FxHashMap::default();
 
         for node in &delta.upserted_nodes {
             if let Some((existing_nid, existing_kind_id, existing_name)) =
                 lookup_node_meta_by_id(&tx, &node.id)?
             {
                 id_to_nid.insert(node.id.clone(), existing_nid);
+                tax.register_nid_kind(existing_nid, existing_kind_id);
                 if node.owned_by_dirty_files {
                     update_existing_node(
                         &tx,
@@ -179,44 +190,134 @@ impl IndexedGraphWriter {
                         &existing_name,
                         node,
                         &empty_jsonb,
+                        &mut tax,
                     )?;
                     surviving_dirty_nids.insert(existing_nid);
                     stats.nodes_updated += 1;
                 } else if node.update_properties_only {
                     update_existing_node_properties(&tx, existing_nid, node, &empty_jsonb)?;
                     stats.nodes_updated += 1;
-                    if is_shared_l4_resource_kind(node.kind) {
+                    if is_shared_l4_resource_kind(node.kind) || node.kind == NodeKind::Type {
                         affected_resources.insert(existing_nid);
                     }
-                } else if is_shared_l4_resource_kind(node.kind) {
+                } else if is_shared_l4_resource_kind(node.kind) || node.kind == NodeKind::Type {
                     affected_resources.insert(existing_nid);
                 }
             } else {
                 let nid = next_nid;
                 next_nid += 1;
-                insert_new_node(&tx, nid, node, &empty_jsonb)?;
+                insert_new_node(&tx, nid, node, &empty_jsonb, &mut tax)?;
                 id_to_nid.insert(node.id.clone(), nid);
                 if node.owned_by_dirty_files {
                     surviving_dirty_nids.insert(nid);
                     new_dirty_nids.insert(nid);
-                } else if is_shared_l4_resource_kind(node.kind) {
+                    if node.kind == NodeKind::Member
+                        && let Some((stem, _)) = node.id.rsplit_once('@')
+                    {
+                        new_member_by_stem
+                            .entry(stem)
+                            .and_modify(|slot| *slot = None)
+                            .or_insert(Some(nid));
+                    }
+                } else if is_shared_l4_resource_kind(node.kind) || node.kind == NodeKind::Type {
                     affected_resources.insert(nid);
                 }
                 stats.nodes_inserted += 1;
             }
         }
 
+        let dirty_file_nids: Vec<i64> = surviving_dirty_nids
+            .iter()
+            .copied()
+            .filter(|nid| {
+                old_dirty
+                    .get(nid)
+                    .is_some_and(|(_, k)| *k == NodeKind::File)
+            })
+            .collect();
+        let dirty_file_in = if dirty_file_nids.is_empty() {
+            "-1".to_owned()
+        } else {
+            dirty_file_nids
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
         // 4. Delete vanished file-owned nodes (and all their incident edges + FTS entries).
-        for &old_nid in &old_dirty_nids {
-            if !surviving_dirty_nids.contains(&old_nid) {
-                delete_node_and_edges(&tx, old_nid)?;
-                stats.nodes_deleted += 1;
+        //    When a dirty `Member` simply shifted line numbers (`mb:<hash>:Type.field@43` ->
+        //    `mb:<hash>:Type.field@46`), migrate any untouched cross-file `ACCESSED_BY` edges
+        //    (e.g. sibling Go package files / C# partial classes) to the relocated `Member` NID
+        //    before deleting the old NID.
+        {
+            let sql_xfile_member_acc = format!(
+                "SELECT e.to_id, e.properties FROM edges e \
+                 WHERE e.from_id = ?1 AND e.kind = {acc} \
+                   AND EXISTS ( \
+                     SELECT 1 FROM edges d \
+                     WHERE d.from_id = e.to_id AND d.kind = {decl} \
+                       AND d.to_id NOT IN ({dirty_file_in}) \
+                   )",
+                acc = RelationshipKind::AccessedBy.id(),
+                decl = RelationshipKind::DeclaredIn.id(),
+            );
+            let sql_ep_has_untouched_handler = format!(
+                "SELECT 1 FROM edges e \
+                 WHERE e.from_id = ?1 AND e.kind IN ({ep_h_rels}) \
+                   AND EXISTS ( \
+                     SELECT 1 FROM edges d \
+                     WHERE d.from_id = e.to_id AND d.kind = {decl} \
+                       AND d.to_id NOT IN ({dirty_file_in}) \
+                   ) LIMIT 1",
+                ep_h_rels = rel_kinds_in_sql(&[
+                    RelationshipKind::Triggers,
+                    RelationshipKind::ExposedBy,
+                    RelationshipKind::ImplementedBy,
+                ]),
+                decl = RelationshipKind::DeclaredIn.id(),
+            );
+            let mut stmt_ep_shared = tx.prepare(&sql_ep_has_untouched_handler)?;
+            let mut stmt_xacc = tx.prepare(&sql_xfile_member_acc)?;
+            let mut stmt_ins_raw = tx.prepare_cached(
+                "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let acc_kind = RelationshipKind::AccessedBy.id();
+            for &old_nid in &old_dirty_nids {
+                if !surviving_dirty_nids.contains(&old_nid) {
+                    // Never delete a multi-file shared `Endpoint` that still has live handlers
+                    // in untouched files; instead treat it as surviving so Step 5 strips only its
+                    // dirty-file edges.
+                    if matches!(old_dirty.get(&old_nid), Some((_, NodeKind::Endpoint)))
+                        && stmt_ep_shared.exists(params![old_nid])?
+                    {
+                        surviving_dirty_nids.insert(old_nid);
+                        continue;
+                    }
+                    if let Some((old_id, NodeKind::Member)) = old_dirty.get(&old_nid)
+                        && let Some((stem, _)) = old_id.rsplit_once('@')
+                        && let Some(Some(new_mb_nid)) = new_member_by_stem.get(stem).copied()
+                    {
+                        let migrated: Vec<(i64, Option<Vec<u8>>)> = stmt_xacc
+                            .query_map(params![old_nid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                            .filter_map(std::result::Result::ok)
+                            .collect();
+                        for (to_nid, props_blob) in migrated {
+                            stmt_ins_raw.execute(params![new_mb_nid, to_nid, acc_kind, props_blob])?;
+                            tax.on_edge_inserted(&tx, new_mb_nid, acc_kind, to_nid)?;
+                        }
+                    }
+                    delete_node_and_edges(&tx, old_nid, &mut tax)?;
+                    stats.nodes_deleted += 1;
+                }
             }
         }
 
         // 5. Clear old outgoing edges (and mirror/derived inbound edges) of surviving dirty nodes
         //    while preserving ALL inbound `CALLS`/`USES_TYPE`/`IMPORTS`/`INHERITS_FROM`/`IMPLEMENTS`
-        //    edges from untouched files!
+        //    edges from untouched files, AND preserving cross-file `HAS_METHOD`/`HAS_MEMBER`,
+        //    `Member -[:ACCESSED_BY]-> untouched Function`, and multi-file shared `Endpoint`
+        //    handler edges (`TRIGGERS`/`EXPOSED_BY`/`IMPLEMENTED_BY`/`DECLARED_IN`).
         if !surviving_dirty_nids.is_empty() {
             let mirror_in_rels = rel_kinds_in_sql(&[
                 RelationshipKind::CalledBy,
@@ -224,15 +325,89 @@ impl IndexedGraphWriter {
                 RelationshipKind::PublishedBy,
                 RelationshipKind::SubscribedBy,
                 RelationshipKind::TransitivelyCalls,
+                RelationshipKind::TargetedBy,
             ]);
-            let mut stmt_del_out = tx.prepare_cached("DELETE FROM edges WHERE from_id = ?1")?;
-            let mut stmt_del_mirror = tx.prepare_cached(&format!(
-                "DELETE FROM edges WHERE to_id = ?1 AND kind IN ({mirror_in_rels})"
-            ))?;
+            let cross_file_member_rels =
+                rel_kinds_in_sql(&[RelationshipKind::HasMethod, RelationshipKind::HasMember]);
+            let ep_preserve_rels = rel_kinds_in_sql(&[
+                RelationshipKind::Triggers,
+                RelationshipKind::ExposedBy,
+                RelationshipKind::ImplementedBy,
+            ]);
+            let sql_del_out_plain =
+                "DELETE FROM edges WHERE from_id = ?1 RETURNING from_id, kind, to_id";
+            let sql_del_out_type = format!(
+                "DELETE FROM edges WHERE from_id = ?1 AND ( \
+                   kind NOT IN ({cross_file_member_rels}) \
+                   OR NOT EXISTS ( \
+                     SELECT 1 FROM edges d \
+                     WHERE d.from_id = edges.to_id AND d.kind = {decl} \
+                       AND d.to_id NOT IN ({dirty_file_in}) \
+                   ) \
+                 ) RETURNING from_id, kind, to_id",
+                decl = RelationshipKind::DeclaredIn.id(),
+            );
+            let sql_del_out_member = format!(
+                "DELETE FROM edges WHERE from_id = ?1 AND ( \
+                   kind != {acc} \
+                   OR NOT EXISTS ( \
+                     SELECT 1 FROM edges d \
+                     WHERE d.from_id = edges.to_id AND d.kind = {decl} \
+                       AND d.to_id NOT IN ({dirty_file_in}) \
+                   ) \
+                 ) RETURNING from_id, kind, to_id",
+                acc = RelationshipKind::AccessedBy.id(),
+                decl = RelationshipKind::DeclaredIn.id(),
+            );
+            let sql_del_out_endpoint = format!(
+                "DELETE FROM edges WHERE from_id = ?1 AND NOT ( \
+                   (kind = {decl} AND edges.to_id NOT IN ({dirty_file_in})) \
+                   OR (kind IN ({ep_preserve_rels}) \
+                       AND EXISTS ( \
+                         SELECT 1 FROM edges d \
+                         WHERE d.from_id = edges.to_id AND d.kind = {decl} \
+                           AND d.to_id NOT IN ({dirty_file_in}) \
+                       )) \
+                 ) RETURNING from_id, kind, to_id",
+                decl = RelationshipKind::DeclaredIn.id(),
+            );
+            let sql_del_mirror = format!(
+                "DELETE FROM edges WHERE to_id = ?1 AND kind IN ({mirror_in_rels}) RETURNING from_id, kind, to_id"
+            );
+            let sql_del_shared_decl = format!(
+                "DELETE FROM edges WHERE to_id = ?1 AND kind = {decl} \
+                 AND EXISTS (SELECT 1 FROM nodes s WHERE s.nid = edges.from_id AND s.kind IN ({q_kind}, {ep_kind})) \
+                 RETURNING from_id, kind, to_id",
+                decl = RelationshipKind::DeclaredIn.id(),
+                q_kind = NodeKind::Query.id(),
+                ep_kind = NodeKind::EntryPoint.id(),
+            );
+            let sql_del_ep_in = format!(
+                "DELETE FROM edges WHERE to_id = ?1 AND kind IN ({ep_rels}) \
+                 AND EXISTS (SELECT 1 FROM nodes s WHERE s.nid = edges.from_id AND s.kind = {ep_kind}) \
+                 RETURNING from_id, kind, to_id",
+                ep_rels = rel_kinds_in_sql(&[
+                    RelationshipKind::Triggers,
+                    RelationshipKind::ImplementedBy,
+                ]),
+                ep_kind = NodeKind::EntryPoint.id(),
+            );
             for &nid in &surviving_dirty_nids {
                 if !new_dirty_nids.contains(&nid) {
-                    stmt_del_out.execute(params![nid])?;
-                    stmt_del_mirror.execute(params![nid])?;
+                    let old_kind = old_dirty.get(&nid).map(|(_, k)| *k);
+                    let del_sql = match old_kind {
+                        Some(NodeKind::Type) => sql_del_out_type.as_str(),
+                        Some(NodeKind::Member) => sql_del_out_member.as_str(),
+                        Some(NodeKind::Endpoint) => sql_del_out_endpoint.as_str(),
+                        _ => sql_del_out_plain,
+                    };
+                    tax.delete_edges_returning(&tx, del_sql, params![nid])?;
+                    tax.delete_edges_returning(&tx, &sql_del_mirror, params![nid])?;
+                    if old_kind == Some(NodeKind::File) {
+                        tax.delete_edges_returning(&tx, &sql_del_shared_decl, params![nid])?;
+                    } else if old_kind == Some(NodeKind::Function) {
+                        tax.delete_edges_returning(&tx, &sql_del_ep_in, params![nid])?;
+                    }
                 }
             }
         }
@@ -240,9 +415,8 @@ impl IndexedGraphWriter {
         // 6. Insert new edges from `delta.upserted_edges` (deduplicating `(from, kind, to)`).
         let mut inserted_edge_keys: FxHashSet<(i64, i32, i64)> = FxHashSet::default();
         {
-            let mut stmt_del_dup = tx.prepare_cached(
-                "DELETE FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3",
-            )?;
+            let sql_del_dup =
+                "DELETE FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 RETURNING from_id, kind, to_id";
             let mut stmt_plain = tx.prepare_cached(
                 "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, NULL)",
             )?;
@@ -262,15 +436,17 @@ impl IndexedGraphWriter {
                 if !inserted_edge_keys.insert((from_nid, kind_id, to_nid)) {
                     continue;
                 }
-                stmt_del_dup.execute(params![from_nid, to_nid, kind_id])?;
+                tax.delete_edges_returning(&tx, sql_del_dup, params![from_nid, to_nid, kind_id])?;
                 if let Some(ref pjson) = edge.properties_json
                     && !pjson.is_empty()
                     && pjson != "{}"
                 {
                     stmt_props.execute(params![from_nid, to_nid, kind_id, pjson.as_str()])?;
+                    tax.record_edge_props(Some(pjson.as_str()));
                 } else {
                     stmt_plain.execute(params![from_nid, to_nid, kind_id])?;
                 }
+                tax.on_edge_inserted(&tx, from_nid, kind_id, to_nid)?;
                 stats.edges_inserted += 1;
 
                 // Track newly touched target endpoints/resources for L5 reconciliation.
@@ -294,17 +470,46 @@ impl IndexedGraphWriter {
         //     and any downstream `CALLS` callees whose propagated depth changes.
         reconcile_caller_loop_depths(&tx, &surviving_dirty_nids)?;
 
-        // 7. Evidence-driven L5 reconciliation: recompute rolled-up edges from live symbol-level
-        //    edges for every affected `(Project/Role, Resource)` and prune orphaned shared L4 nodes.
+        // 6c. Re-project handler `CALLS`/`PASSES_LITERAL`/`DECLARES` edges onto any surviving
+        //     multi-file shared `Endpoint` that still links to untouched handlers.
+        let surviving_ep_nids: Vec<i64> = surviving_dirty_nids
+            .iter()
+            .copied()
+            .filter(|nid| {
+                old_dirty
+                    .get(nid)
+                    .is_some_and(|(_, k)| *k == NodeKind::Endpoint)
+            })
+            .collect();
+        reconcile_shared_endpoint_projections(&tx, &surviving_ep_nids, &mut tax)?;
+
+        // 7. Evidence-driven L5 reconciliation:
+        //    7a. Prune orphaned Tier-2 shared `Query` & `EntryPoint` nodes FIRST (expanding
+        //        `affected_resources` with any `Table`/`Database` targets they touched) so
+        //        rolled-up evidence (`OWNS`/`USES_DB`) and Tier-3 resource pruning never see
+        //        stale edges from a dead `Query`.
+        let pruned_tier2 =
+            prune_orphaned_queries_and_entrypoints(&tx, &mut affected_resources, &mut tax)?;
+        //    7b. Recompute rolled-up edges from live symbol-level edges for every affected
+        //        `(Project/Role, Resource)`, reconcile transitive sinks, and prune Tier-3 orphans.
         reconcile_rolled_up_evidence(
             &tx,
             &affected_projects,
             &affected_resources,
             &affected_ep_targets,
             &delta.affected_type_ids,
+            &dirty_file_in,
+            &mut tax,
         )?;
-        reconcile_query_and_sink_derived_edges(&tx, &surviving_dirty_nids, &affected_resources)?;
-        stats.orphan_resources_pruned = prune_orphaned_l4_resources(&tx, &affected_resources)?;
+        reconcile_query_and_sink_derived_edges(
+            &tx,
+            &surviving_dirty_nids,
+            &affected_resources,
+            &affected_tc_sinks,
+            &mut tax,
+        )?;
+        stats.orphan_resources_pruned =
+            pruned_tier2 + prune_orphaned_l4_resources(&tx, &affected_resources, &mut tax)?;
 
         // 8. Refresh `file_registry`, stale `intents`, and `metadata` (`taxonomy_v2_json`).
         {
@@ -345,7 +550,7 @@ impl IndexedGraphWriter {
             tx.execute("DELETE FROM intents", [])?;
         }
 
-        let (total_nodes, total_edges, taxonomy) = rebuild_taxonomy_from_db(&tx)?;
+        let (total_nodes, total_edges, taxonomy) = tax.finish(&tx)?;
         stats.total_nodes = total_nodes;
         stats.total_edges = total_edges;
 
@@ -388,6 +593,8 @@ fn is_shared_l4_resource_kind(kind: NodeKind) -> bool {
             | NodeKind::Job
             | NodeKind::Message
             | NodeKind::Procedure
+            | NodeKind::Query
+            | NodeKind::EntryPoint
             | NodeKind::Cloud
             | NodeKind::CloudService
     )
@@ -473,8 +680,12 @@ fn collect_old_dirty_file_nodes(
 
     let mut file_nids: Vec<i64> = Vec::new();
     {
+        // Split into indexed `UNION` branches so SQLite uses `idx_nodes_kind_path` + `idx_nodes_kind_file_path`
+        // instead of scanning all `File` nodes.
         let mut stmt_file = tx.prepare_cached(
-            "SELECT nid, id, kind FROM nodes WHERE kind = ?1 AND (path = ?2 OR file_path = ?2)",
+            "SELECT nid, id, kind FROM nodes WHERE kind = ?1 AND path = ?2 \
+             UNION \
+             SELECT nid, id, kind FROM nodes WHERE kind = ?1 AND file_path = ?2",
         )?;
         for path in dirty_paths {
             let rows = stmt_file.query_map(params![NodeKind::File.id(), path], |r| {
@@ -490,10 +701,36 @@ fn collect_old_dirty_file_nodes(
         }
     }
 
-    // Nodes explicitly storing `file_path = ?` (excluding shared L4/project/folder nodes).
+    // Nodes explicitly storing `file_path = ?` (indexed via `idx_nodes_kind_file_path`).
     {
-        let mut stmt_fp =
-            tx.prepare_cached("SELECT nid, id, kind FROM nodes WHERE file_path = ?1")?;
+        let file_owned_kinds = node_kinds_in_sql(&[
+            NodeKind::Type,
+            NodeKind::Function,
+            NodeKind::Member,
+            NodeKind::Parameter,
+            NodeKind::Scope,
+            NodeKind::CallLiteral,
+            NodeKind::CallArgument,
+            NodeKind::Endpoint,
+            NodeKind::EntryPoint,
+            NodeKind::Ingress,
+            NodeKind::Query,
+            NodeKind::Document,
+            NodeKind::Container,
+            NodeKind::Pipeline,
+            NodeKind::ScanIssue,
+            NodeKind::ContractDeclaration,
+            NodeKind::Telemetry,
+            NodeKind::CloudResource,
+            NodeKind::ApiInUse,
+        ]);
+        let fp_sql = format!(
+            "SELECT nid, id, kind FROM nodes \
+             WHERE kind IN ({file_owned_kinds}) AND file_path = ?1 \
+               AND NOT (kind = {} AND COALESCE(json_extract(properties, '$.is_external'), 0) = 1)",
+            NodeKind::Type.id()
+        );
+        let mut stmt_fp = tx.prepare_cached(&fp_sql)?;
         for path in dirty_paths {
             let rows = stmt_fp.query_map(params![path], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?))
@@ -548,7 +785,15 @@ fn collect_old_dirty_file_nodes(
             }
         }
         // Collect nested children (`Scope`, `Parameter`, `CallLiteral`, `CallArgument`, `Member`, `Function`)
-        // contained under file-owned symbols whose `file_path` was omitted.
+        // contained under file-owned symbols whose `file_path` was omitted — strictly skipping any child
+        // declared in an untouched file (e.g. Go receiver methods in sibling package files, C# partial
+        // classes, Swift extensions, or Rust split `impl` blocks).
+        let dirty_file_in = file_nids
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let dirty_path_set: FxHashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
         let child_rels = rel_kinds_in_sql(&[
             RelationshipKind::Contains,
             RelationshipKind::HasMethod,
@@ -559,9 +804,16 @@ fn collect_old_dirty_file_nodes(
             RelationshipKind::PassesArgument,
         ]);
         let child_sql = format!(
-            "SELECT n.nid, n.id, n.kind FROM edges e \
+            "SELECT n.nid, n.id, n.kind, coalesce(n.file_path, ''), \
+                    EXISTS ( \
+                      SELECT 1 FROM edges d \
+                      WHERE d.from_id = n.nid AND d.kind = {decl} \
+                        AND d.to_id NOT IN ({dirty_file_in}) \
+                    ) \
+             FROM edges e \
              JOIN nodes n ON n.nid = e.to_id \
-             WHERE e.from_id = ?1 AND e.kind IN ({child_rels})"
+             WHERE e.from_id = ?1 AND e.kind IN ({child_rels})",
+            decl = RelationshipKind::DeclaredIn.id(),
         );
         let mut stmt_child = tx.prepare_cached(&child_sql)?;
         let mut cur = 0usize;
@@ -569,9 +821,20 @@ fn collect_old_dirty_file_nodes(
             let parent_nid = frontier[cur];
             cur += 1;
             for row in stmt_child.query_map(params![parent_nid], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i32>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
             })? {
-                let (nid, id, kid) = row?;
+                let (nid, id, kid, nfp, has_other_file_decl) = row?;
+                if has_other_file_decl != 0
+                    || (!nfp.is_empty() && !dirty_path_set.contains(nfp.as_str()))
+                {
+                    continue;
+                }
                 if let Some(kind) = NodeKind::from_id(kid)
                     && !is_protected_from_file_deletion(kind)
                     && out.insert(nid, (id, kind)).is_none()
@@ -585,19 +848,27 @@ fn collect_old_dirty_file_nodes(
     Ok(out)
 }
 
+#[derive(Default)]
+struct PreMutationAffected {
+    resources: FxHashSet<i64>,
+    projects: FxHashSet<i64>,
+    ep_targets: FxHashSet<i64>,
+    tc_sinks: FxHashSet<(i64, i32)>,
+}
+
 fn collect_pre_mutation_affected(
     tx: &Transaction<'_>,
     old_dirty_nids: &FxHashSet<i64>,
-) -> Result<(FxHashSet<i64>, FxHashSet<i64>, FxHashSet<i64>)> {
-    let mut resources: FxHashSet<i64> = FxHashSet::default();
-    let mut projects: FxHashSet<i64> = FxHashSet::default();
-    let mut ep_targets: FxHashSet<i64> = FxHashSet::default();
+) -> Result<PreMutationAffected> {
+    let mut out = PreMutationAffected::default();
     if old_dirty_nids.is_empty() {
-        return Ok((resources, projects, ep_targets));
+        return Ok(out);
     }
 
     let mut stmt_out = tx.prepare_cached(
-        "SELECT e.to_id, e.kind, n.kind FROM edges e \
+        "SELECT e.to_id, e.kind, n.kind, \
+                CASE WHEN n.kind = ?2 THEN COALESCE(json_extract(n.properties, '$.is_external'), 0) ELSE 0 END \
+         FROM edges e \
          JOIN nodes n ON n.nid = e.to_id \
          WHERE e.from_id = ?1",
     )?;
@@ -612,31 +883,56 @@ fn collect_pre_mutation_affected(
          WHERE e.to_id = ?1 AND e.kind = ?2 AND p.kind = ?3",
     )?;
 
+    let type_kind_id = NodeKind::Type.id();
     for &nid in old_dirty_nids {
-        for row in stmt_out.query_map(params![nid], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?))
+        for row in stmt_out.query_map(params![nid, type_kind_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i32>(1)?,
+                r.get::<_, i32>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })? {
-            let (to_nid, rel_id, to_kind_id) = row?;
+            let (to_nid, rel_id, to_kind_id, is_ext_type) = row?;
             if let Some(rel) = RelationshipKind::from_id(rel_id) {
                 if rel == RelationshipKind::CallsEndpoint {
-                    ep_targets.insert(to_nid);
+                    out.ep_targets.insert(to_nid);
                 }
                 if is_semantic_evidence_rel(rel)
                     && let Some(tk) = NodeKind::from_id(to_kind_id)
                     && (is_shared_l4_resource_kind(tk) || tk == NodeKind::Query)
                 {
-                    resources.insert(to_nid);
+                    out.resources.insert(to_nid);
+                }
+                if is_ext_type == 1
+                    && matches!(
+                        rel,
+                        RelationshipKind::InheritsFrom | RelationshipKind::Implements
+                    )
+                {
+                    out.resources.insert(to_nid);
                 }
             }
         }
-        // Capture reverse-oriented shared L4 resources (e.g. `(Job)-[:TRIGGERS]->(Function)`,
-        // `(Cache)-[:ACCESSED_BY]->(Function)`).
+        // Capture reverse-oriented shared L4 resources AND pre-existing untouched `Query`/`Database`
+        // sinks pointing into `nid` via `TRANSITIVELY_CALLS`.
         for row in stmt_in.query_map(params![nid], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?))
         })? {
             let (from_nid, rel_id, from_kind_id) = row?;
-            if let Some(rel) = RelationshipKind::from_id(rel_id)
-                && matches!(
+            if let Some(rel) = RelationshipKind::from_id(rel_id) {
+                if rel == RelationshipKind::TransitivelyCalls
+                    && let Some(fk) = NodeKind::from_id(from_kind_id)
+                    && matches!(
+                        fk,
+                        NodeKind::Query
+                            | NodeKind::Database
+                            | NodeKind::ExternalService
+                            | NodeKind::CloudService
+                    )
+                {
+                    out.tc_sinks.insert((from_nid, from_kind_id));
+                } else if matches!(
                     rel,
                     RelationshipKind::Triggers
                         | RelationshipKind::ExposedBy
@@ -644,22 +940,28 @@ fn collect_pre_mutation_affected(
                         | RelationshipKind::CalledBy
                         | RelationshipKind::PublishedBy
                         | RelationshipKind::SubscribedBy
-                )
-                && let Some(fk) = NodeKind::from_id(from_kind_id)
-                && is_shared_l4_resource_kind(fk)
-            {
-                resources.insert(from_nid);
+                        | RelationshipKind::ImplementedBy
+                ) && let Some(fk) = NodeKind::from_id(from_kind_id)
+                    && is_shared_l4_resource_kind(fk)
+                {
+                    out.resources.insert(from_nid);
+                } else if rel == RelationshipKind::DeclaredIn
+                    && let Some(fk) = NodeKind::from_id(from_kind_id)
+                    && matches!(fk, NodeKind::Query | NodeKind::EntryPoint)
+                {
+                    out.resources.insert(from_nid);
+                }
             }
         }
         for row in stmt_proj.query_map(
             params![nid, RelationshipKind::Contains.id(), NodeKind::Project.id()],
             |r| r.get::<_, i64>(0),
         )? {
-            projects.insert(row?);
+            out.projects.insert(row?);
         }
     }
 
-    Ok((resources, projects, ep_targets))
+    Ok(out)
 }
 
 fn lookup_nid_by_id(tx: &Transaction<'_>, id: &str) -> Result<Option<i64>> {
@@ -739,7 +1041,12 @@ fn update_existing_node(
     old_name: &str,
     node: &DeltaNode,
     empty_jsonb: &[u8],
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
+    if old_kind_id != node.kind.id() {
+        tax.on_node_kind_changed(nid, old_kind_id, node.kind.id());
+    }
+    tax.record_node_props(node);
     if node.properties_json.is_empty() || node.properties_json == "{}" {
         let mut stmt = tx.prepare_cached(
             "UPDATE nodes SET kind = ?2, name = ?3, path = ?4, file_path = ?5, properties = ?6 \
@@ -790,6 +1097,7 @@ fn insert_new_node(
     nid: i64,
     node: &DeltaNode,
     empty_jsonb: &[u8],
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
     if node.properties_json.is_empty() || node.properties_json == "{}" {
         let mut stmt = tx.prepare_cached(
@@ -820,6 +1128,8 @@ fn insert_new_node(
             node.properties_json.as_str(),
         ])?;
     }
+    tax.on_node_inserted(nid, node.kind.id());
+    tax.record_node_props(node);
     if is_fts_indexed_kind(node.kind) && !node.name.is_empty() {
         let mut stmt_fts = tx.prepare_cached(
             "INSERT INTO identifier_fts (rowid, full_name) VALUES (?1, ?2)",
@@ -829,13 +1139,26 @@ fn insert_new_node(
     Ok(())
 }
 
-fn delete_node_and_edges(tx: &Transaction<'_>, nid: i64) -> Result<()> {
-    let mut stmt_e = tx.prepare_cached("DELETE FROM edges WHERE from_id = ?1 OR to_id = ?1")?;
-    stmt_e.execute(params![nid])?;
+fn delete_node_and_edges(
+    tx: &Transaction<'_>,
+    nid: i64,
+    tax: &mut TaxonomyDelta,
+) -> Result<()> {
+    let kind_opt = tax.resolve_nid_kind(tx, nid)?;
+    tax.delete_edges_returning(
+        tx,
+        "DELETE FROM edges WHERE from_id = ?1 OR to_id = ?1 RETURNING from_id, kind, to_id",
+        params![nid],
+    )?;
     let mut stmt_fts = tx.prepare_cached("DELETE FROM identifier_fts WHERE rowid = ?1")?;
     stmt_fts.execute(params![nid])?;
     let mut stmt_n = tx.prepare_cached("DELETE FROM nodes WHERE nid = ?1")?;
-    stmt_n.execute(params![nid])?;
+    let deleted = stmt_n.execute(params![nid])?;
+    if deleted > 0
+        && let Some(kid) = kind_opt
+    {
+        tax.on_node_deleted(nid, kid);
+    }
     Ok(())
 }
 
@@ -847,6 +1170,8 @@ fn reconcile_rolled_up_evidence(
     affected_resources: &FxHashSet<i64>,
     affected_ep_targets: &FxHashSet<i64>,
     affected_type_ids: &[String],
+    dirty_file_in: &str,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
     let proj_to_role = load_project_to_role_map(tx)?;
 
@@ -869,11 +1194,11 @@ fn reconcile_rolled_up_evidence(
                         &[RelationshipKind::ServiceCall],
                     )?;
                     if let Some(rnid) = role_nid {
-                        apply_rolled_up_service_call(tx, rnid, res_nid, &rolled)?;
+                        apply_rolled_up_service_call(tx, rnid, res_nid, &rolled, tax)?;
                     }
                     // Also remove stale project-level edge if any.
                     if rolled.is_empty() {
-                        delete_edge(tx, proj_nid, res_nid, RelationshipKind::ServiceCall)?;
+                        delete_edge(tx, proj_nid, res_nid, RelationshipKind::ServiceCall, tax)?;
                     }
                 }
                 NodeKind::Topic => {
@@ -900,34 +1225,82 @@ fn reconcile_rolled_up_evidence(
                         ],
                     )?;
                     if let Some(rnid) = role_nid {
-                        apply_rolled_up_generic(tx, rnid, res_nid, RelationshipKind::PublishesTo, &pub_rolled)?;
-                        apply_rolled_up_generic(tx, rnid, res_nid, RelationshipKind::SubscribesTo, &sub_rolled)?;
+                        apply_rolled_up_generic(
+                            tx,
+                            rnid,
+                            res_nid,
+                            RelationshipKind::PublishesTo,
+                            &pub_rolled,
+                            tax,
+                        )?;
+                        apply_rolled_up_generic(
+                            tx,
+                            rnid,
+                            res_nid,
+                            RelationshipKind::SubscribesTo,
+                            &sub_rolled,
+                            tax,
+                        )?;
                     }
                 }
                 NodeKind::Table => {
-                    let tbl_rolled = collect_project_symbol_evidence_to_target(
-                        tx,
-                        proj_nid,
-                        res_nid,
-                        &res_id,
-                        &[
-                            RelationshipKind::ReadsFrom,
-                            RelationshipKind::WritesTo,
-                            RelationshipKind::PersistedIn,
-                            RelationshipKind::Configures,
-                        ],
-                    )?;
-                    apply_rolled_up_generic(tx, proj_nid, res_nid, RelationshipKind::Owns, &tbl_rolled)?;
-                    if let Some(rnid) = role_nid {
-                        apply_rolled_up_generic(tx, rnid, res_nid, RelationshipKind::Owns, &tbl_rolled)?;
+                    // Match `DatabasesPass::link_tables_to_databases` exact ownership semantics:
+                    // a `Project` OWNS a `Table` iff it has a `Type -[:PERSISTED_IN]-> Table`, OR
+                    // no `PersistedIn` exists anywhere for this `Table` and the `Table` itself is
+                    // declared in `proj_nid`. Querying another project's table never transfers `OWNS`.
+                    let proj_owns_table = project_owns_table(tx, proj_nid, res_nid)?;
+                    if proj_owns_table {
+                        let tbl_rolled = collect_project_symbol_evidence_to_target(
+                            tx,
+                            proj_nid,
+                            res_nid,
+                            &res_id,
+                            &[
+                                RelationshipKind::ReadsFrom,
+                                RelationshipKind::WritesTo,
+                                RelationshipKind::PersistedIn,
+                                RelationshipKind::Configures,
+                            ],
+                        )?;
+                        let props_json = if tbl_rolled.is_empty() {
+                            None
+                        } else {
+                            serde_json::to_string(
+                                &EdgeData::RolledUp(tbl_rolled).as_flat_properties(),
+                            )
+                            .ok()
+                        };
+                        upsert_edge(
+                            tx,
+                            proj_nid,
+                            res_nid,
+                            RelationshipKind::Owns,
+                            props_json.as_deref(),
+                            tax,
+                        )?;
+                        if let Some(rnid) = role_nid {
+                            upsert_edge(
+                                tx,
+                                rnid,
+                                res_nid,
+                                RelationshipKind::Owns,
+                                props_json.as_deref(),
+                                tax,
+                            )?;
+                        }
+                    } else {
+                        delete_edge(tx, proj_nid, res_nid, RelationshipKind::Owns, tax)?;
+                        if let Some(rnid) = role_nid {
+                            delete_edge(tx, rnid, res_nid, RelationshipKind::Owns, tax)?;
+                        }
                     }
                     // Also reconcile parent Database(s) of this Table.
                     for db_nid in lookup_table_parent_databases(tx, res_nid)? {
-                        reconcile_project_uses_db(tx, proj_nid, role_nid, db_nid)?;
+                        reconcile_project_uses_db(tx, proj_nid, role_nid, db_nid, tax)?;
                     }
                 }
                 NodeKind::Database => {
-                    reconcile_project_uses_db(tx, proj_nid, role_nid, res_nid)?;
+                    reconcile_project_uses_db(tx, proj_nid, role_nid, res_nid, tax)?;
                 }
                 _ => {}
             }
@@ -944,21 +1317,22 @@ fn reconcile_rolled_up_evidence(
         }
         for dst_proj in target_projs {
             let rolled = collect_project_calls_endpoint_evidence(tx, proj_nid, dst_proj)?;
-            apply_rolled_up_service_call(tx, proj_nid, dst_proj, &rolled)?;
+            apply_rolled_up_service_call(tx, proj_nid, dst_proj, &rolled, tax)?;
             if let (Some(src_role), Some(dst_role)) = (role_nid, proj_to_role.get(&dst_proj).copied())
                 && src_role != dst_role
             {
-                apply_rolled_up_service_call(tx, src_role, dst_role, &rolled)?;
+                apply_rolled_up_service_call(tx, src_role, dst_role, &rolled, tax)?;
             }
         }
     }
 
-    // 3. Reconcile `Type -[:READS_FROM|WRITES_TO]-> Table` for dirty types.
+    // 3. Reconcile `Type` rolled-up data-access, cross-file method projections, and transitive
+    //    `InheritsFrom -> Implements` interfaces for dirty types.
     for tid in affected_type_ids {
         let Some(type_nid) = lookup_nid_by_id(tx, tid)? else {
             continue;
         };
-        reconcile_type_table_edges(tx, type_nid)?;
+        reconcile_type_table_edges(tx, type_nid, dirty_file_in, tax)?;
     }
 
     Ok(())
@@ -1090,14 +1464,16 @@ fn collect_project_calls_endpoint_evidence(
     src_proj: i64,
     dst_proj: i64,
 ) -> Result<RolledUpEvidenceProps> {
+    // Drive strictly from `ce.kind = CallsEndpoint` via explicit `CROSS JOIN` so SQLite never
+    // builds a Cartesian product across `df1 (DeclaredIn) x df2 (DeclaredIn)`.
     let sql = format!(
         "SELECT DISTINCT fn.id, ep.id FROM edges ce \
-         JOIN nodes fn ON fn.nid = ce.from_id \
-         JOIN nodes ep ON ep.nid = ce.to_id AND ep.kind = {ep_kind} \
-         JOIN edges df1 ON df1.from_id = fn.nid AND df1.kind = {decl} \
-         JOIN edges pf1 ON pf1.from_id = ?1 AND pf1.to_id = df1.to_id AND pf1.kind = {contains} \
-         JOIN edges df2 ON df2.from_id = ep.nid AND df2.kind = {decl} \
-         JOIN edges pf2 ON pf2.from_id = ?2 AND pf2.to_id = df2.to_id AND pf2.kind = {contains} \
+         CROSS JOIN nodes fn ON fn.nid = ce.from_id \
+         CROSS JOIN nodes ep ON ep.nid = ce.to_id AND ep.kind = {ep_kind} \
+         CROSS JOIN edges df1 ON df1.from_id = fn.nid AND df1.kind = {decl} \
+         CROSS JOIN edges pf1 ON pf1.from_id = ?1 AND pf1.to_id = df1.to_id AND pf1.kind = {contains} \
+         CROSS JOIN edges df2 ON df2.from_id = ep.nid AND df2.kind = {decl} \
+         CROSS JOIN edges pf2 ON pf2.from_id = ?2 AND pf2.to_id = df2.to_id AND pf2.kind = {contains} \
          WHERE ce.kind = {calls_ep} \
          ORDER BY fn.id, ep.id",
         ep_kind = NodeKind::Endpoint.id(),
@@ -1126,6 +1502,7 @@ fn reconcile_project_uses_db(
     proj_nid: i64,
     role_nid: Option<i64>,
     db_nid: i64,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
     let Some((db_id, _)) = lookup_id_and_kind(tx, db_nid)? else {
         return Ok(());
@@ -1166,7 +1543,17 @@ fn reconcile_project_uses_db(
             tbl_list.push(row?);
         }
     }
+    let direct_is_empty = rolled.is_empty();
+    let mut proj_owns_db_table = false;
+    let mut stmt_owns_tbl = tx.prepare_cached(
+        "SELECT 1 FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 LIMIT 1",
+    )?;
     for (tbl_nid, tbl_id) in tbl_list {
+        if !proj_owns_db_table
+            && stmt_owns_tbl.exists(params![proj_nid, tbl_nid, RelationshipKind::Owns.id()])?
+        {
+            proj_owns_db_table = true;
+        }
         let sub = collect_project_symbol_evidence_to_target(
             tx,
             proj_nid,
@@ -1183,18 +1570,20 @@ fn reconcile_project_uses_db(
     }
 
     // Read existing `via`/`provider` metadata so package-inferred DB links are preserved.
-    let existing_props: Option<String> = {
+    let existing_props: Option<Option<String>> = {
         let mut stmt = tx.prepare_cached(
             "SELECT json(properties) FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 LIMIT 1",
         )?;
         let mut rows = stmt.query(params![proj_nid, db_nid, RelationshipKind::UsesDb.id()])?;
         if let Some(r) = rows.next()? {
-            r.get(0)?
+            Some(r.get(0)?)
         } else {
             None
         }
     };
+    let existed_before = existing_props.is_some();
     let parsed_existing: UsesDbEdgeProps = existing_props
+        .flatten()
         .as_deref()
         .and_then(|s| serde_json::from_str::<UsesDbEdgeProps>(s).ok())
         .unwrap_or_default();
@@ -1203,10 +1592,18 @@ fn reconcile_project_uses_db(
         .as_deref()
         .is_some_and(|v| v.eq_ignore_ascii_case("package"));
 
+    // Do not synthesize a brand-new `(Project)-[:USES_DB]->(Database)` edge merely because
+    // a function ran a query touching a Table owned by another Project's Database; full
+    // `DatabasesPass` only attaches table-evidence roll-ups to existing `USES_DB` edges or
+    // databases whose tables this Project actually owns.
+    if !existed_before && direct_is_empty && !proj_owns_db_table {
+        return Ok(());
+    }
+
     if rolled.is_empty() && !keep_if_empty {
-        delete_edge(tx, proj_nid, db_nid, RelationshipKind::UsesDb)?;
+        delete_edge(tx, proj_nid, db_nid, RelationshipKind::UsesDb, tax)?;
         if let Some(rnid) = role_nid {
-            delete_edge(tx, rnid, db_nid, RelationshipKind::UsesDb)?;
+            delete_edge(tx, rnid, db_nid, RelationshipKind::UsesDb, tax)?;
         }
         return Ok(());
     }
@@ -1217,37 +1614,128 @@ fn reconcile_project_uses_db(
         rolled_up: rolled,
     };
     let props_json = serde_json::to_string(&EdgeData::UsesDb(updated).as_flat_properties()).ok();
-    upsert_edge(tx, proj_nid, db_nid, RelationshipKind::UsesDb, props_json.as_deref())?;
+    upsert_edge(
+        tx,
+        proj_nid,
+        db_nid,
+        RelationshipKind::UsesDb,
+        props_json.as_deref(),
+        tax,
+    )?;
     if let Some(rnid) = role_nid {
-        upsert_edge(tx, rnid, db_nid, RelationshipKind::UsesDb, props_json.as_deref())?;
+        upsert_edge(
+            tx,
+            rnid,
+            db_nid,
+            RelationshipKind::UsesDb,
+            props_json.as_deref(),
+            tax,
+        )?;
     }
     Ok(())
 }
 
-fn reconcile_type_table_edges(tx: &Transaction<'_>, type_nid: i64) -> Result<()> {
-    for rel in [RelationshipKind::ReadsFrom, RelationshipKind::WritesTo] {
-        // Delete old rolled-up `Type -[READS_FROM|WRITES_TO]-> Table` and re-aggregate from live methods.
-        let mut stmt_del = tx.prepare_cached(
-            "DELETE FROM edges WHERE from_id = ?1 AND kind = ?2 \
-             AND to_id IN (SELECT nid FROM nodes WHERE kind = ?3)",
-        )?;
-        stmt_del.execute(params![type_nid, rel.id(), NodeKind::Table.id()])?;
+fn reconcile_type_table_edges(
+    tx: &Transaction<'_>,
+    type_nid: i64,
+    dirty_file_in: &str,
+    tax: &mut TaxonomyDelta,
+) -> Result<()> {
+    let fn_kind = NodeKind::Function.id();
+    let tbl_kind = NodeKind::Table.id();
+    let ty_kind = NodeKind::Type.id();
+    let q_kind = NodeKind::Query.id();
+    let hm = RelationshipKind::HasMethod.id();
+    let calls = RelationshipKind::Calls.id();
+    let uses_ty = RelationshipKind::UsesType.id();
+    let inst = RelationshipKind::Instantiates.id();
+    let qdb = RelationshipKind::QueriesDb.id();
+    let inh = RelationshipKind::InheritsFrom.id();
+    let impls = RelationshipKind::Implements.id();
+    let decl = RelationshipKind::DeclaredIn.id();
 
-        let sql = format!(
-            "SELECT DISTINCT fn.id, t.nid, t.id, coalesce(json_extract(acc.properties, '$.operation'), '') \
-             FROM edges hm \
-             JOIN nodes fn ON fn.nid = hm.to_id AND fn.kind = {fn_kind} \
-             JOIN edges acc ON acc.from_id = fn.nid AND acc.kind = ?2 \
-             JOIN nodes t ON t.nid = acc.to_id AND t.kind = {tbl_kind} \
-             WHERE hm.from_id = ?1 AND hm.kind = {has_method} \
-             ORDER BY t.nid, fn.id",
-            fn_kind = NodeKind::Function.id(),
-            tbl_kind = NodeKind::Table.id(),
-            has_method = RelationshipKind::HasMethod.id(),
-        );
+    let mut stmt_has_edge = tx.prepare_cached(
+        "SELECT 1 FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 LIMIT 1",
+    )?;
+
+    // 1. Transitive `InheritsFrom` -> `Implements` closure via SQLite (depth 8) so dirty types
+    //    inheriting from a base class that implements an external `ws:exttype:*` interface
+    //    (which is never hydrated into `SymbolIndex`) receive identical `IMPLEMENTS` edges.
+    {
+        let mut stmt_bases = tx.prepare_cached(&format!(
+            "SELECT e.to_id FROM edges e \
+             CROSS JOIN nodes t ON t.nid = e.to_id AND t.kind = {ty_kind} \
+             WHERE e.from_id = ?1 AND e.kind = {inh}"
+        ))?;
+        let mut stmt_ifaces = tx.prepare_cached(&format!(
+            "SELECT e.to_id FROM edges e \
+             CROSS JOIN nodes t ON t.nid = e.to_id AND t.kind = {ty_kind} \
+             WHERE e.from_id = ?1 AND e.kind = {impls}"
+        ))?;
+        let immediate: Vec<i64> = stmt_bases
+            .query_map(params![type_nid], |r| r.get(0))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        if !immediate.is_empty() {
+            const MAX_INHERIT_DEPTH: u8 = 8;
+            let mut visited: FxHashSet<i64> = FxHashSet::default();
+            let mut queue: Vec<(i64, u8)> = Vec::new();
+            visited.insert(type_nid);
+            for b in immediate {
+                if visited.insert(b) {
+                    queue.push((b, 1));
+                }
+            }
+            let mut cursor = 0usize;
+            while cursor < queue.len() {
+                let (curr_base, depth) = queue[cursor];
+                cursor += 1;
+                let ifaces: Vec<i64> = stmt_ifaces
+                    .query_map(params![curr_base], |r| r.get(0))?
+                    .filter_map(std::result::Result::ok)
+                    .collect();
+                for iface in ifaces {
+                    if iface != type_nid
+                        && !stmt_has_edge.exists(params![type_nid, iface, impls])?
+                    {
+                        upsert_edge(tx, type_nid, iface, RelationshipKind::Implements, None, tax)?;
+                    }
+                }
+                if depth < MAX_INHERIT_DEPTH {
+                    let parents: Vec<i64> = stmt_bases
+                        .query_map(params![curr_base], |r| r.get(0))?
+                        .filter_map(std::result::Result::ok)
+                        .collect();
+                    for p in parents {
+                        if visited.insert(p) {
+                            queue.push((p, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Rolled-up `Type -[:READS_FROM|WRITES_TO]-> Table` driven strictly from `hm.from_id = ?1`
+    //    via `CROSS JOIN` (`idx_edges_from_kind_to`) so types with no methods execute in <10us.
+    let del_type_tbl_sql = "DELETE FROM edges WHERE from_id = ?1 AND kind = ?2 \
+         AND EXISTS (SELECT 1 FROM nodes t WHERE t.nid = edges.to_id AND t.kind = ?3) \
+         RETURNING from_id, kind, to_id";
+    let agg_sql = format!(
+        "SELECT DISTINCT fn.id, t.nid, t.id, coalesce(json_extract(acc.properties, '$.operation'), '') \
+         FROM edges hm \
+         CROSS JOIN nodes fn ON fn.nid = hm.to_id AND fn.kind = {fn_kind} \
+         CROSS JOIN edges acc ON acc.from_id = fn.nid AND acc.kind = ?2 \
+         CROSS JOIN nodes t ON t.nid = acc.to_id AND t.kind = {tbl_kind} \
+         WHERE hm.from_id = ?1 AND hm.kind = {hm} \
+         ORDER BY t.nid, fn.id"
+    );
+    for rel in [RelationshipKind::ReadsFrom, RelationshipKind::WritesTo] {
+        tax.delete_edges_returning(tx, del_type_tbl_sql, params![type_nid, rel.id(), tbl_kind])?;
+
         let mut by_table: FxHashMap<i64, (RolledUpEvidenceProps, Option<String>)> = FxHashMap::default();
         {
-            let mut stmt = tx.prepare(&sql)?;
+            let mut stmt = tx.prepare_cached(&agg_sql)?;
             for row in stmt.query_map(params![type_nid, rel.id()], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -1272,7 +1760,160 @@ fn reconcile_type_table_edges(tx: &Transaction<'_>, type_nid: i64) -> Result<()>
                 ..Default::default()
             };
             let json_str = serde_json::to_string(&EdgeData::DataAccess(props).as_flat_properties()).ok();
-            upsert_edge(tx, type_nid, tbl_nid, rel, json_str.as_deref())?;
+            upsert_edge(tx, type_nid, tbl_nid, rel, json_str.as_deref(), tax)?;
+            if !stmt_has_edge.exists(params![tbl_nid, type_nid, RelationshipKind::AccessedBy.id()])? {
+                upsert_edge(tx, tbl_nid, type_nid, RelationshipKind::AccessedBy, None, tax)?;
+            }
+        }
+    }
+
+    // 3. Reconcile cross-file `Type -[:CALLS]-> Type`, `Type -[:USES_TYPE]-> Type`, and
+    //    `Query -[:ACCESSED_BY]-> Type` ONLY when `type_nid` actually has `HAS_METHOD` methods
+    //    declared in untouched sibling files (Go packages, C# partial classes, Rust split `impl`s).
+    let has_xfile_sql = format!(
+        "SELECT 1 FROM edges hm \
+         CROSS JOIN edges d ON d.from_id = hm.to_id AND d.kind = {decl} \
+         WHERE hm.from_id = ?1 AND hm.kind = {hm} AND d.to_id NOT IN ({dirty_file_in}) \
+         LIMIT 1"
+    );
+    let has_xfile_methods = {
+        let mut stmt = tx.prepare(&has_xfile_sql)?;
+        stmt.exists(params![type_nid])?
+    };
+    if !has_xfile_methods {
+        return Ok(());
+    }
+
+    let calls_sql = format!(
+        "SELECT DISTINCT dst_hm.from_id \
+         FROM edges src_hm \
+         CROSS JOIN edges c ON c.from_id = src_hm.to_id AND c.kind = {calls} \
+         CROSS JOIN edges dst_hm ON dst_hm.to_id = c.to_id AND dst_hm.kind = {hm} \
+         CROSS JOIN nodes dt ON dt.nid = dst_hm.from_id AND dt.kind = {ty_kind} \
+         WHERE src_hm.from_id = ?1 AND src_hm.kind = {hm} AND dst_hm.from_id != ?1"
+    );
+    let dst_call_types: Vec<i64> = {
+        let mut stmt = tx.prepare_cached(&calls_sql)?;
+        stmt.query_map(params![type_nid], |r| r.get(0))?
+            .filter_map(std::result::Result::ok)
+            .collect()
+    };
+    for dst_ty in dst_call_types {
+        if !stmt_has_edge.exists(params![type_nid, dst_ty, calls])? {
+            upsert_edge(tx, type_nid, dst_ty, RelationshipKind::Calls, None, tax)?;
+        }
+    }
+
+    let uses_sql = format!(
+        "SELECT DISTINCT u.to_id \
+         FROM edges src_hm \
+         CROSS JOIN edges u ON u.from_id = src_hm.to_id AND u.kind IN ({uses_ty}, {inst}) \
+         CROSS JOIN nodes dt ON dt.nid = u.to_id AND dt.kind = {ty_kind} \
+         WHERE src_hm.from_id = ?1 AND src_hm.kind = {hm} AND u.to_id != ?1"
+    );
+    let dst_use_types: Vec<i64> = {
+        let mut stmt = tx.prepare_cached(&uses_sql)?;
+        stmt.query_map(params![type_nid], |r| r.get(0))?
+            .filter_map(std::result::Result::ok)
+            .collect()
+    };
+    for dst_ty in dst_use_types {
+        if !stmt_has_edge.exists(params![type_nid, dst_ty, uses_ty])? {
+            upsert_edge(tx, type_nid, dst_ty, RelationshipKind::UsesType, None, tax)?;
+        }
+    }
+
+    let q_acc_sql = format!(
+        "SELECT DISTINCT q_e.to_id \
+         FROM edges src_hm \
+         CROSS JOIN edges q_e ON q_e.from_id = src_hm.to_id AND q_e.kind = {qdb} \
+         CROSS JOIN nodes q ON q.nid = q_e.to_id AND q.kind = {q_kind} \
+         WHERE src_hm.from_id = ?1 AND src_hm.kind = {hm}"
+    );
+    let acc_queries: Vec<i64> = {
+        let mut stmt = tx.prepare_cached(&q_acc_sql)?;
+        stmt.query_map(params![type_nid], |r| r.get(0))?
+            .filter_map(std::result::Result::ok)
+            .collect()
+    };
+    for q_nid in acc_queries {
+        if !stmt_has_edge.exists(params![q_nid, type_nid, RelationshipKind::AccessedBy.id()])? {
+            upsert_edge(tx, q_nid, type_nid, RelationshipKind::AccessedBy, None, tax)?;
+        }
+    }
+    Ok(())
+}
+
+fn project_owns_table(tx: &Transaction<'_>, proj_nid: i64, tbl_nid: i64) -> Result<bool> {
+    let pers = RelationshipKind::PersistedIn.id();
+    let decl = RelationshipKind::DeclaredIn.id();
+    let contains = RelationshipKind::Contains.id();
+    let mut stmt_proj_pers = tx.prepare_cached(&format!(
+        "SELECT 1 FROM edges pe \
+         JOIN edges df ON df.from_id = pe.from_id AND df.kind = {decl} \
+         JOIN edges pf ON pf.from_id = ?1 AND pf.to_id = df.to_id AND pf.kind = {contains} \
+         WHERE pe.to_id = ?2 AND pe.kind = {pers} LIMIT 1"
+    ))?;
+    if stmt_proj_pers.exists(params![proj_nid, tbl_nid])? {
+        return Ok(true);
+    }
+    let mut stmt_any_pers = tx.prepare_cached(&format!(
+        "SELECT 1 FROM edges WHERE to_id = ?1 AND kind = {pers} LIMIT 1"
+    ))?;
+    if stmt_any_pers.exists(params![tbl_nid])? {
+        return Ok(false);
+    }
+    Ok(lookup_node_owner_project(tx, tbl_nid)? == Some(proj_nid))
+}
+
+/// For surviving multi-file shared `Endpoint`s, ensures handler-projected
+/// `CALLS`/`PASSES_LITERAL`/`DECLARES` edges from untouched sibling handlers are restored
+/// identically to `DerivedEdgesPass`.
+fn reconcile_shared_endpoint_projections(
+    tx: &Transaction<'_>,
+    surviving_ep_nids: &[i64],
+    tax: &mut TaxonomyDelta,
+) -> Result<()> {
+    if surviving_ep_nids.is_empty() {
+        return Ok(());
+    }
+    let fn_kind = NodeKind::Function.id();
+    let lit_kind = NodeKind::CallLiteral.id();
+    let sc_kind = NodeKind::Scope.id();
+    let h_rels = rel_kinds_in_sql(&[
+        RelationshipKind::ExposedBy,
+        RelationshipKind::Triggers,
+        RelationshipKind::ImplementedBy,
+    ]);
+    let calls_rel = RelationshipKind::Calls.id();
+    let lit_rel = RelationshipKind::PassesLiteral.id();
+    let decl_rel = RelationshipKind::Declares.id();
+
+    let mut stmt_proj = tx.prepare_cached(&format!(
+        "SELECT DISTINCT he.to_id, he.kind \
+         FROM edges eh \
+         CROSS JOIN nodes fn ON fn.nid = eh.to_id AND fn.kind = {fn_kind} \
+         CROSS JOIN edges he ON he.from_id = fn.nid \
+         CROSS JOIN nodes dst ON dst.nid = he.to_id \
+         WHERE eh.from_id = ?1 AND eh.kind IN ({h_rels}) \
+           AND ((he.kind = {calls_rel} AND dst.kind = {fn_kind}) \
+             OR (he.kind = {lit_rel} AND dst.kind = {lit_kind}) \
+             OR (he.kind = {decl_rel} AND dst.kind = {sc_kind}))"
+    ))?;
+    let mut stmt_exists = tx.prepare_cached(
+        "SELECT 1 FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 LIMIT 1",
+    )?;
+    for &nid in surviving_ep_nids {
+        let rows: Vec<(i64, i32)> = stmt_proj
+            .query_map(params![nid], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        for (dst_nid, rkid) in rows {
+            if !stmt_exists.exists(params![nid, dst_nid, rkid])?
+                && let Some(rkind) = RelationshipKind::from_id(rkid)
+            {
+                upsert_edge(tx, nid, dst_nid, rkind, None, tax)?;
+            }
         }
     }
     Ok(())
@@ -1283,16 +1924,24 @@ fn apply_rolled_up_service_call(
     from_nid: i64,
     to_nid: i64,
     rolled: &RolledUpEvidenceProps,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
     if rolled.is_empty() {
-        delete_edge(tx, from_nid, to_nid, RelationshipKind::ServiceCall)?;
+        delete_edge(tx, from_nid, to_nid, RelationshipKind::ServiceCall, tax)?;
     } else {
         let props = ServiceCallEdgeProps {
             rolled_up: rolled.clone(),
             ..Default::default()
         };
         let json_str = serde_json::to_string(&EdgeData::ServiceCall(props).as_flat_properties()).ok();
-        upsert_edge(tx, from_nid, to_nid, RelationshipKind::ServiceCall, json_str.as_deref())?;
+        upsert_edge(
+            tx,
+            from_nid,
+            to_nid,
+            RelationshipKind::ServiceCall,
+            json_str.as_deref(),
+            tax,
+        )?;
     }
     Ok(())
 }
@@ -1303,13 +1952,14 @@ fn apply_rolled_up_generic(
     to_nid: i64,
     kind: RelationshipKind,
     rolled: &RolledUpEvidenceProps,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
     if rolled.is_empty() {
-        delete_edge(tx, from_nid, to_nid, kind)?;
+        delete_edge(tx, from_nid, to_nid, kind, tax)?;
     } else {
         let json_str =
             serde_json::to_string(&EdgeData::RolledUp(rolled.clone()).as_flat_properties()).ok();
-        upsert_edge(tx, from_nid, to_nid, kind, json_str.as_deref())?;
+        upsert_edge(tx, from_nid, to_nid, kind, json_str.as_deref(), tax)?;
     }
     Ok(())
 }
@@ -1319,10 +1969,13 @@ fn delete_edge(
     from_nid: i64,
     to_nid: i64,
     kind: RelationshipKind,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
-    let mut stmt =
-        tx.prepare_cached("DELETE FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3")?;
-    stmt.execute(params![from_nid, to_nid, kind.id()])?;
+    tax.delete_edges_returning(
+        tx,
+        "DELETE FROM edges WHERE from_id = ?1 AND to_id = ?2 AND kind = ?3 RETURNING from_id, kind, to_id",
+        params![from_nid, to_nid, kind.id()],
+    )?;
     Ok(())
 }
 
@@ -1332,8 +1985,9 @@ fn upsert_edge(
     to_nid: i64,
     kind: RelationshipKind,
     props_json: Option<&str>,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
-    delete_edge(tx, from_nid, to_nid, kind)?;
+    delete_edge(tx, from_nid, to_nid, kind, tax)?;
     if let Some(pj) = props_json
         && !pj.is_empty()
         && pj != "{}"
@@ -1342,12 +1996,14 @@ fn upsert_edge(
             "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, jsonb(?4))",
         )?;
         stmt.execute(params![from_nid, to_nid, kind.id(), pj])?;
+        tax.record_edge_props(Some(pj));
     } else {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, NULL)",
         )?;
         stmt.execute(params![from_nid, to_nid, kind.id()])?;
     }
+    tax.on_edge_inserted(tx, from_nid, kind.id(), to_nid)?;
     Ok(())
 }
 
@@ -1421,34 +2077,64 @@ fn reconcile_caller_loop_depths(
     Ok(())
 }
 
-/// Recomputes `(Database)-[:ACCESSED_BY]->(Query)` and `(Query|Database)-[:TRANSITIVELY_CALLS]->(Function)`
-/// for dirty queries and affected databases, matching `DerivedEdgesPass`.
+/// Recomputes `(Database)-[:ACCESSED_BY]->(Query)`,
+/// `(Query|Database|ExternalService|CloudService)-[:TRANSITIVELY_CALLS]->(Function)`,
+/// and `(Endpoint|EntryPoint)-[:ATTRIBUTED_TO]->(Sink)` for dirty queries, affected sinks,
+/// and any untouched sinks whose transitive caller graph touches a dirty function —
+/// matching `DerivedEdgesPass` (`MAX_SINK_CALLER_DEPTH = 15`, `MAX_CALLERS_PER_SINK = 512`,
+/// deterministic `fn.id` BFS ordering).
 fn reconcile_query_and_sink_derived_edges(
     tx: &Transaction<'_>,
     surviving_dirty_nids: &FxHashSet<i64>,
     affected_resources: &FxHashSet<i64>,
+    pre_tc_sinks: &FxHashSet<(i64, i32)>,
+    tax: &mut TaxonomyDelta,
 ) -> Result<()> {
-    const MAX_SINK_CALLER_DEPTH: usize = 8;
-    const MAX_CALLERS_PER_SINK: usize = 256;
+    const MAX_SINK_CALLER_DEPTH: usize = 15;
+    const MAX_CALLERS_PER_SINK: usize = 512;
+
+    let q_kind = NodeKind::Query.id();
+    let db_kind = NodeKind::Database.id();
+    let ext_kind = NodeKind::ExternalService.id();
+    let cloud_kind = NodeKind::CloudService.id();
+    let fn_kind = NodeKind::Function.id();
 
     let mut dirty_queries: Vec<i64> = Vec::new();
+    let mut dirty_fns: Vec<i64> = Vec::new();
     for &nid in surviving_dirty_nids {
-        if let Some((_, NodeKind::Query)) = lookup_id_and_kind(tx, nid)? {
-            dirty_queries.push(nid);
+        if let Some((_, kind)) = lookup_id_and_kind(tx, nid)? {
+            match kind {
+                NodeKind::Query => dirty_queries.push(nid),
+                NodeKind::Function => dirty_fns.push(nid),
+                _ => {}
+            }
         }
     }
 
-    let mut affected_dbs: FxHashSet<i64> = FxHashSet::default();
+    let mut sink_set: FxHashSet<(i64, i32)> = FxHashSet::default();
+    for &qnid in &dirty_queries {
+        sink_set.insert((qnid, q_kind));
+    }
     for &rid in affected_resources {
         if let Some((_, kind)) = lookup_id_and_kind(tx, rid)? {
             match kind {
                 NodeKind::Database => {
-                    affected_dbs.insert(rid);
+                    sink_set.insert((rid, db_kind));
                 }
                 NodeKind::Table => {
                     for db_nid in lookup_table_parent_databases(tx, rid)? {
-                        affected_dbs.insert(db_nid);
+                        sink_set.insert((db_nid, db_kind));
                     }
+                }
+                NodeKind::ExternalService => {
+                    sink_set.insert((rid, ext_kind));
+                }
+                NodeKind::CloudService => {
+                    sink_set.insert((rid, cloud_kind));
+                }
+                NodeKind::Query => {
+                    dirty_queries.push(rid);
+                    sink_set.insert((rid, q_kind));
                 }
                 _ => {}
             }
@@ -1468,78 +2154,207 @@ fn reconcile_query_and_sink_derived_edges(
             for row in stmt_qtbl.query_map(params![qnid], |r| r.get::<_, i64>(0))? {
                 let tbl_nid = row?;
                 for db_nid in lookup_table_parent_databases(tx, tbl_nid)? {
-                    upsert_edge(tx, db_nid, qnid, RelationshipKind::AccessedBy, None)?;
-                    affected_dbs.insert(db_nid);
+                    upsert_edge(tx, db_nid, qnid, RelationshipKind::AccessedBy, None, tax)?;
+                    sink_set.insert((db_nid, db_kind));
                 }
             }
         }
     }
 
-    // 2. Recompute `(sink)-[:TRANSITIVELY_CALLS]->(Function)` for dirty queries and affected DBs.
-    let fn_kind = NodeKind::Function.id();
+    // 2. Collect ALL sinks needing `TRANSITIVELY_CALLS` + `ATTRIBUTED_TO` recomputation:
+    //    - dirty queries & affected DBs / ExternalServices / CloudServices
+    //    - pre-mutation untouched sinks that previously reached any dirty node
+    //    - post-mutation untouched sinks reached by dirty functions via direct sink edges or
+    //      1-hop `CALLS -> callee <-[:TRANSITIVELY_CALLS]- sink`.
     let calls_rel = RelationshipKind::Calls.id();
     let queries_db_rel = RelationshipKind::QueriesDb.id();
+    let uses_db_rel = RelationshipKind::UsesDb.id();
     let tc_rel = RelationshipKind::TransitivelyCalls.id();
+    let attr_rel = RelationshipKind::AttributedTo.id();
     let accessed_by_rel = RelationshipKind::AccessedBy.id();
-    let direct_db_rels = rel_kinds_in_sql(&[
+    let ext_direct_rels = rel_kinds_in_sql(&[
+        RelationshipKind::UsesApi,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::Calls,
+    ]);
+    let cloud_direct_rels = rel_kinds_in_sql(&[
+        RelationshipKind::UsesCloud,
+        RelationshipKind::UsesApi,
+        RelationshipKind::Calls,
+    ]);
+    let all_direct_sink_rels = rel_kinds_in_sql(&[
         RelationshipKind::QueriesDb,
-        RelationshipKind::ReadsFrom,
-        RelationshipKind::WritesTo,
         RelationshipKind::UsesDb,
+        RelationshipKind::UsesApi,
+        RelationshipKind::ServiceCall,
+        RelationshipKind::UsesCloud,
+        RelationshipKind::Calls,
     ]);
 
-    let mut stmt_del_tc = tx.prepare_cached(
-        "DELETE FROM edges WHERE from_id = ?1 AND kind = ?2",
+    for &(snid, skid) in pre_tc_sinks {
+        if lookup_id_and_kind(tx, snid)?.is_some() {
+            sink_set.insert((snid, skid));
+        }
+    }
+    if !dirty_fns.is_empty() {
+        let mut stmt_direct_sink = tx.prepare_cached(&format!(
+            "SELECT e.to_id, n.kind FROM edges e \
+             JOIN nodes n ON n.nid = e.to_id \
+             WHERE e.from_id = ?1 AND e.kind IN ({all_direct_sink_rels}) \
+               AND n.kind IN ({q_kind}, {db_kind}, {ext_kind}, {cloud_kind})"
+        ))?;
+        let mut stmt_callee_sinks = tx.prepare_cached(&format!(
+            "SELECT DISTINCT s.nid, s.kind \
+             FROM edges c \
+             JOIN edges tc ON tc.to_id = c.to_id AND tc.kind = {tc_rel} \
+             JOIN nodes s ON s.nid = tc.from_id \
+               AND s.kind IN ({q_kind}, {db_kind}, {ext_kind}, {cloud_kind}) \
+             WHERE c.from_id = ?1 AND c.kind = {calls_rel}"
+        ))?;
+        for &fn_nid in &dirty_fns {
+            for row in stmt_direct_sink.query_map(params![fn_nid], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?))
+            })? {
+                let (snid, skid) = row?;
+                sink_set.insert((snid, skid));
+            }
+            for row in stmt_callee_sinks.query_map(params![fn_nid], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?))
+            })? {
+                let (snid, skid) = row?;
+                sink_set.insert((snid, skid));
+            }
+        }
+    }
+
+    if sink_set.is_empty() {
+        return Ok(());
+    }
+
+    // Load `Function -> [Endpoint | EntryPoint]` map once up front (small table, <2ms).
+    let mut fn_to_endpoints: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
+    {
+        let ep_rels = rel_kinds_in_sql(&[
+            RelationshipKind::ExposedBy,
+            RelationshipKind::Triggers,
+            RelationshipKind::ImplementedBy,
+        ]);
+        let entry_rels = rel_kinds_in_sql(&[
+            RelationshipKind::Triggers,
+            RelationshipKind::ImplementedBy,
+        ]);
+        let sql_ep = format!(
+            "SELECT e.to_id, e.from_id FROM nodes ep \
+             CROSS JOIN edges e ON e.from_id = ep.nid AND e.kind IN ({ep_rels}) \
+             CROSS JOIN nodes fn ON fn.nid = e.to_id AND fn.kind = {fn_kind} \
+             WHERE ep.kind = {ep_kind} \
+             UNION ALL \
+             SELECT e.to_id, e.from_id FROM nodes ep \
+             CROSS JOIN edges e ON e.from_id = ep.nid AND e.kind IN ({entry_rels}) \
+             CROSS JOIN nodes fn ON fn.nid = e.to_id AND fn.kind = {fn_kind} \
+             WHERE ep.kind = {entry_kind}",
+            ep_kind = NodeKind::Endpoint.id(),
+            entry_kind = NodeKind::EntryPoint.id(),
+        );
+        let mut stmt_ep = tx.prepare(&sql_ep)?;
+        for row in stmt_ep.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (fn_nid, ep_nid) = row?;
+            fn_to_endpoints.entry(fn_nid).or_default().push(ep_nid);
+        }
+        for eps in fn_to_endpoints.values_mut() {
+            eps.sort_unstable();
+            eps.dedup();
+        }
+    }
+
+    let sql_del_tc =
+        "DELETE FROM edges WHERE from_id = ?1 AND kind = ?2 RETURNING from_id, kind, to_id";
+    let sql_del_attr =
+        "DELETE FROM edges WHERE to_id = ?1 AND kind = ?2 RETURNING from_id, kind, to_id";
+    let mut stmt_ins_plain = tx.prepare_cached(
+        "INSERT INTO edges (from_id, to_id, kind, properties) VALUES (?1, ?2, ?3, NULL)",
     )?;
+
     let mut stmt_q_direct = tx.prepare_cached(
-        "SELECT DISTINCT e.from_id FROM edges e \
+        "SELECT e.from_id, fn.id FROM edges e \
          JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
          WHERE e.to_id = ?1 AND e.kind = ?3",
     )?;
     let mut stmt_db_direct = tx.prepare_cached(&format!(
-        "SELECT DISTINCT e.from_id FROM edges e \
+        "SELECT e.from_id, fn.id FROM edges e \
          JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
-         WHERE e.to_id = ?1 AND e.kind IN ({direct_db_rels}) \
-         UNION \
-         SELECT DISTINCT qe.from_id FROM edges acc \
+         WHERE e.to_id = ?1 AND e.kind = {uses_db_rel} \
+         UNION ALL \
+         SELECT qe.from_id, fn.id FROM edges acc \
          JOIN nodes q ON q.nid = acc.to_id AND q.kind = {q_kind} \
          JOIN edges qe ON qe.to_id = q.nid AND qe.kind = {queries_db_rel} \
          JOIN nodes fn ON fn.nid = qe.from_id AND fn.kind = ?2 \
-         WHERE acc.from_id = ?1 AND acc.kind = {accessed_by_rel}",
-        q_kind = NodeKind::Query.id(),
+         WHERE acc.from_id = ?1 AND acc.kind = {accessed_by_rel}"
+    ))?;
+    let mut stmt_ext_direct = tx.prepare_cached(&format!(
+        "SELECT e.from_id, fn.id FROM edges e \
+         JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind IN ({ext_direct_rels})"
+    ))?;
+    let mut stmt_cloud_direct = tx.prepare_cached(&format!(
+        "SELECT e.from_id, fn.id FROM edges e \
+         JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
+         WHERE e.to_id = ?1 AND e.kind IN ({cloud_direct_rels})"
     ))?;
     let mut stmt_callers = tx.prepare_cached(
-        "SELECT DISTINCT e.from_id FROM edges e \
+        "SELECT e.from_id, fn.id FROM edges e \
          JOIN nodes fn ON fn.nid = e.from_id AND fn.kind = ?2 \
          WHERE e.to_id = ?1 AND e.kind = ?3",
     )?;
 
-    let mut sinks: Vec<(i64, bool)> = Vec::new();
-    for qnid in dirty_queries {
-        sinks.push((qnid, false));
-    }
-    for db_nid in affected_dbs {
-        sinks.push((db_nid, true));
-    }
+    // Cache reverse `Function -[:CALLS]-> Function` adjacency (sorted by `fn.id`) across all sinks
+    // so shared call-graph hubs are queried from SQLite at most once per incremental update.
+    let mut callers_cache: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
 
-    for (sink_nid, is_db) in sinks {
-        stmt_del_tc.execute(params![sink_nid, tc_rel])?;
+    let mut sinks: Vec<(i64, i32)> = sink_set.into_iter().collect();
+    sinks.sort_unstable();
+
+    for (sink_nid, sink_kind_id) in sinks {
+        tax.delete_edges_returning(tx, sql_del_tc, params![sink_nid, tc_rel])?;
+        tax.delete_edges_returning(tx, sql_del_attr, params![sink_nid, attr_rel])?;
+
+        let mut direct_rows: Vec<(i64, String)> = Vec::new();
+        if sink_kind_id == db_kind {
+            for row in stmt_db_direct.query_map(params![sink_nid, fn_kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })? {
+                direct_rows.push(row?);
+            }
+        } else if sink_kind_id == q_kind {
+            for row in stmt_q_direct.query_map(params![sink_nid, fn_kind, queries_db_rel], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })? {
+                direct_rows.push(row?);
+            }
+        } else if sink_kind_id == ext_kind {
+            for row in stmt_ext_direct.query_map(params![sink_nid, fn_kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })? {
+                direct_rows.push(row?);
+            }
+        } else if sink_kind_id == cloud_kind {
+            for row in stmt_cloud_direct.query_map(params![sink_nid, fn_kind], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })? {
+                direct_rows.push(row?);
+            }
+        }
+        direct_rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        direct_rows.dedup_by_key(|r| r.0);
+
         let mut visited: FxHashSet<i64> = FxHashSet::default();
         let mut frontier: Vec<(i64, usize)> = Vec::new();
-        if is_db {
-            for row in stmt_db_direct.query_map(params![sink_nid, fn_kind], |r| r.get::<_, i64>(0))? {
-                let fn_nid = row?;
-                if visited.insert(fn_nid) {
-                    frontier.push((fn_nid, 1));
-                }
-            }
-        } else {
-            for row in stmt_q_direct
-                .query_map(params![sink_nid, fn_kind, queries_db_rel], |r| r.get::<_, i64>(0))?
-            {
-                let fn_nid = row?;
-                if visited.insert(fn_nid) {
-                    frontier.push((fn_nid, 1));
+        let mut attributed_eps: FxHashSet<i64> = FxHashSet::default();
+        for (fn_nid, _) in direct_rows {
+            if visited.insert(fn_nid) {
+                frontier.push((fn_nid, 1));
+                if let Some(eps) = fn_to_endpoints.get(&fn_nid) {
+                    attributed_eps.extend(eps.iter().copied());
                 }
             }
         }
@@ -1550,29 +2365,124 @@ fn reconcile_query_and_sink_derived_edges(
             if depth >= MAX_SINK_CALLER_DEPTH {
                 continue;
             }
-            for row in stmt_callers
-                .query_map(params![fn_nid, fn_kind, calls_rel], |r| r.get::<_, i64>(0))?
-            {
-                let caller = row?;
-                if visited.insert(caller) {
-                    if visited.len() >= MAX_CALLERS_PER_SINK {
-                        break;
+            if let std::collections::hash_map::Entry::Vacant(entry) = callers_cache.entry(fn_nid) {
+                let mut rows: Vec<(i64, String)> = Vec::new();
+                for row in stmt_callers.query_map(params![fn_nid, fn_kind, calls_rel], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })? {
+                    rows.push(row?);
+                }
+                rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+                rows.dedup_by_key(|r| r.0);
+                entry.insert(rows.into_iter().map(|(n, _)| n).collect());
+            }
+            if let Some(callers) = callers_cache.get(&fn_nid) {
+                for &caller in callers {
+                    if visited.insert(caller) {
+                        if let Some(eps) = fn_to_endpoints.get(&caller) {
+                            attributed_eps.extend(eps.iter().copied());
+                        }
+                        if visited.len() >= MAX_CALLERS_PER_SINK {
+                            break;
+                        }
+                        frontier.push((caller, depth + 1));
                     }
-                    frontier.push((caller, depth + 1));
                 }
             }
         }
         for fn_nid in visited {
-            upsert_edge(tx, sink_nid, fn_nid, RelationshipKind::TransitivelyCalls, None)?;
+            stmt_ins_plain.execute(params![sink_nid, fn_nid, tc_rel])?;
+            tax.on_edge_inserted(tx, sink_nid, tc_rel, fn_nid)?;
+        }
+        for ep_nid in attributed_eps {
+            stmt_ins_plain.execute(params![ep_nid, sink_nid, attr_rel])?;
+            tax.on_edge_inserted(tx, ep_nid, attr_rel, sink_nid)?;
         }
     }
     Ok(())
 }
 
-/// Removes shared Layer 4 resources whose incoming symbol-level evidence count dropped to zero.
+/// Prunes orphaned `Query` and `EntryPoint` nodes prior to rolled-up evidence reconciliation,
+/// recording any `Table`/`Database` nodes touched by pruned `Query` nodes in `affected_resources`
+/// so downstream `OWNS`/`USES_DB` reconciliation and Tier-3 orphan pruning stay exact.
+fn prune_orphaned_queries_and_entrypoints(
+    tx: &Transaction<'_>,
+    affected_resources: &mut FxHashSet<i64>,
+    tax: &mut TaxonomyDelta,
+) -> Result<usize> {
+    if affected_resources.is_empty() {
+        return Ok(0);
+    }
+    let mut stmt_query_check = tx.prepare(&format!(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM edges e WHERE e.to_id = ?1 AND e.kind = {qdb} \
+         ) OR EXISTS ( \
+           SELECT 1 FROM edges e \
+           JOIN nodes f ON f.nid = e.to_id AND f.kind = {file_k} \
+           WHERE e.from_id = ?1 AND e.kind = {decl} \
+         )",
+        qdb = RelationshipKind::QueriesDb.id(),
+        file_k = NodeKind::File.id(),
+        decl = RelationshipKind::DeclaredIn.id(),
+    ))?;
+    let mut stmt_query_targets = tx.prepare(&format!(
+        "SELECT DISTINCT e.to_id FROM edges e \
+         WHERE e.from_id = ?1 AND e.kind IN ({})",
+        rel_kinds_in_sql(&[
+            RelationshipKind::ReadsFrom,
+            RelationshipKind::WritesTo,
+            RelationshipKind::UsesDb,
+        ]),
+    ))?;
+    let mut stmt_ep_check = tx.prepare(&format!(
+        "SELECT EXISTS ( \
+           SELECT 1 FROM edges e WHERE e.to_id = ?1 AND e.kind = {impls} \
+         ) OR EXISTS ( \
+           SELECT 1 FROM edges e WHERE e.from_id = ?1 AND e.kind IN ({ep_out}) \
+         )",
+        impls = RelationshipKind::Implements.id(),
+        ep_out = rel_kinds_in_sql(&[
+            RelationshipKind::ImplementedBy,
+            RelationshipKind::Triggers,
+            RelationshipKind::ExposedBy,
+            RelationshipKind::DeclaredIn,
+        ]),
+    ))?;
+
+    let snapshot: Vec<i64> = affected_resources.iter().copied().collect();
+    let mut newly_affected: Vec<i64> = Vec::new();
+    let mut pruned = 0usize;
+    for res_nid in snapshot {
+        let Some((_, kind)) = lookup_id_and_kind(tx, res_nid)? else {
+            continue;
+        };
+        if kind == NodeKind::Query {
+            let alive: i64 = stmt_query_check.query_row(params![res_nid], |r| r.get(0))?;
+            if alive == 0 {
+                for row in stmt_query_targets.query_map(params![res_nid], |r| r.get::<_, i64>(0))? {
+                    newly_affected.push(row?);
+                }
+                delete_node_and_edges(tx, res_nid, tax)?;
+                pruned += 1;
+            }
+        } else if kind == NodeKind::EntryPoint {
+            let alive: i64 = stmt_ep_check.query_row(params![res_nid], |r| r.get(0))?;
+            if alive == 0 {
+                delete_node_and_edges(tx, res_nid, tax)?;
+                pruned += 1;
+            }
+        }
+    }
+    affected_resources.extend(newly_affected);
+    Ok(pruned)
+}
+
+/// Removes shared Layer 4 resources (and external `ImportedType` nodes) whose incoming live
+/// evidence count dropped to zero.
 fn prune_orphaned_l4_resources(
     tx: &Transaction<'_>,
     affected_resources: &FxHashSet<i64>,
+    tax: &mut TaxonomyDelta,
 ) -> Result<usize> {
     if affected_resources.is_empty() {
         return Ok(0);
@@ -1626,18 +2536,35 @@ fn prune_orphaned_l4_resources(
          )"
     );
     let mut stmt_check = tx.prepare(&check_sql)?;
+    let mut stmt_ext_type_check = tx.prepare(&format!(
+        "SELECT COALESCE(json_extract(properties, '$.is_external'), 0), \
+                EXISTS ( \
+                  SELECT 1 FROM edges e \
+                  WHERE e.to_id = ?1 AND e.kind IN ({}) \
+                ) \
+         FROM nodes WHERE nid = ?1",
+        rel_kinds_in_sql(&[RelationshipKind::InheritsFrom, RelationshipKind::Implements]),
+    ))?;
     let mut pruned = 0usize;
 
     for &res_nid in affected_resources {
         let Some((_, kind)) = lookup_id_and_kind(tx, res_nid)? else {
             continue;
         };
+        if kind == NodeKind::Type {
+            let (is_ext, has_ref): (i64, i64) =
+                stmt_ext_type_check.query_row(params![res_nid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if is_ext == 1 && has_ref == 0 {
+                delete_node_and_edges(tx, res_nid, tax)?;
+                pruned += 1;
+            }
+            continue;
+        }
         if !matches!(
             kind,
             NodeKind::ExternalService
                 | NodeKind::Table
                 | NodeKind::Topic
-                | NodeKind::Query
                 | NodeKind::Procedure
                 | NodeKind::Cache
                 | NodeKind::Transaction
@@ -1649,12 +2576,331 @@ fn prune_orphaned_l4_resources(
         }
         let has_live_evidence: i64 = stmt_check.query_row(params![res_nid], |r| r.get(0))?;
         if has_live_evidence == 0 {
-            delete_node_and_edges(tx, res_nid)?;
+            delete_node_and_edges(tx, res_nid, tax)?;
             pruned += 1;
         }
     }
 
     Ok(pruned)
+}
+
+/// O(Δ) incremental taxonomy maintainer that updates `node_kinds`, `relationship_kinds`,
+/// `triples`, `total_nodes`, and `total_edges` directly from `INSERT`/`DELETE ... RETURNING`
+/// mutations inside the WAL transaction while preserving `sample_properties` and
+/// `relationship_properties` from the prior persisted `taxonomy_v2_json`.
+struct TaxonomyDelta {
+    enabled: bool,
+    node_counts: FxHashMap<i32, i64>,
+    sample_props: FxHashMap<i32, std::collections::BTreeSet<String>>,
+    rel_counts: FxHashMap<i32, i64>,
+    triple_counts: FxHashMap<(i32, i32, i32), i64>,
+    rel_props: std::collections::BTreeSet<String>,
+    nid_kind_cache: FxHashMap<i64, i32>,
+}
+
+impl TaxonomyDelta {
+    fn load(tx: &Transaction<'_>) -> Result<Self> {
+        let mut me = Self {
+            enabled: false,
+            node_counts: FxHashMap::default(),
+            sample_props: FxHashMap::default(),
+            rel_counts: FxHashMap::default(),
+            triple_counts: FxHashMap::default(),
+            rel_props: std::collections::BTreeSet::new(),
+            nid_kind_cache: FxHashMap::default(),
+        };
+        let raw_opt: Option<String> = {
+            let mut stmt =
+                tx.prepare_cached("SELECT value FROM metadata WHERE key = ?1 LIMIT 1")?;
+            let mut rows = stmt.query(params![META_TAXONOMY_KEY])?;
+            if let Some(row) = rows.next()? {
+                Some(row.get(0)?)
+            } else {
+                None
+            }
+        };
+        let Some(raw) = raw_opt else {
+            return Ok(me);
+        };
+        let Ok(prev) = serde_json::from_str::<Taxonomy>(&raw) else {
+            return Ok(me);
+        };
+        for nk in prev.node_kinds {
+            me.node_counts.insert(nk.kind_id, nk.count as i64);
+            if !nk.sample_properties.is_empty() {
+                me.sample_props
+                    .insert(nk.kind_id, nk.sample_properties.into_iter().collect());
+            }
+        }
+        for rk in prev.relationship_kinds {
+            me.rel_counts.insert(rk.kind_id, rk.count as i64);
+        }
+        for tr in prev.triples {
+            let (Some(fk), Some(rk), Some(tk)) = (
+                NodeKind::from_label(&tr.from_kind),
+                RelationshipKind::from_label(&tr.relationship),
+                NodeKind::from_label(&tr.to_kind),
+            ) else {
+                // Unknown label in legacy taxonomy -> fall back to full SQL rebuild.
+                return Ok(me);
+            };
+            me.triple_counts
+                .insert((fk.id(), rk.id(), tk.id()), tr.count as i64);
+        }
+        me.rel_props = prev.relationship_properties.into_iter().collect();
+        me.enabled = true;
+        Ok(me)
+    }
+
+    fn record_node_props(&mut self, node: &DeltaNode) {
+        if !self.enabled {
+            return;
+        }
+        let set = self.sample_props.entry(node.kind.id()).or_default();
+        if !set.contains("id") {
+            set.insert("id".to_owned());
+        }
+        if !node.name.is_empty() && !set.contains("name") {
+            set.insert("name".to_owned());
+        }
+        if node.path.is_some() && !set.contains("path") {
+            set.insert("path".to_owned());
+        }
+        if (node.file_path.is_some() || node.kind == NodeKind::File) && !set.contains("file_path") {
+            set.insert("file_path".to_owned());
+        }
+        if !node.properties_json.is_empty() && node.properties_json != "{}" {
+            crate::writer_v2::collect_json_object_keys(&node.properties_json, set);
+        }
+    }
+
+    fn record_edge_props(&mut self, props_json: Option<&str>) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(pj) = props_json
+            && !pj.is_empty()
+            && pj != "{}"
+        {
+            crate::writer_v2::collect_json_object_keys(pj, &mut self.rel_props);
+        }
+    }
+
+    #[inline]
+    fn register_nid_kind(&mut self, nid: i64, kind_id: i32) {
+        self.nid_kind_cache.insert(nid, kind_id);
+    }
+
+    fn resolve_nid_kind(&mut self, tx: &Transaction<'_>, nid: i64) -> Result<Option<i32>> {
+        if let Some(&kid) = self.nid_kind_cache.get(&nid) {
+            return Ok(Some(kid));
+        }
+        let mut stmt = tx.prepare_cached("SELECT kind FROM nodes WHERE nid = ?1 LIMIT 1")?;
+        let mut rows = stmt.query(params![nid])?;
+        if let Some(row) = rows.next()? {
+            let kid: i32 = row.get(0)?;
+            self.nid_kind_cache.insert(nid, kid);
+            return Ok(Some(kid));
+        }
+        Ok(None)
+    }
+
+    #[inline]
+    fn on_node_inserted(&mut self, nid: i64, kind_id: i32) {
+        self.nid_kind_cache.insert(nid, kind_id);
+        if !self.enabled {
+            return;
+        }
+        *self.node_counts.entry(kind_id).or_insert(0) += 1;
+    }
+
+    #[inline]
+    fn on_node_kind_changed(&mut self, nid: i64, old_kind_id: i32, new_kind_id: i32) {
+        self.nid_kind_cache.insert(nid, new_kind_id);
+        if !self.enabled || old_kind_id == new_kind_id {
+            return;
+        }
+        *self.node_counts.entry(old_kind_id).or_insert(0) -= 1;
+        *self.node_counts.entry(new_kind_id).or_insert(0) += 1;
+    }
+
+    #[inline]
+    fn on_node_deleted(&mut self, nid: i64, kind_id: i32) {
+        self.nid_kind_cache.remove(&nid);
+        if !self.enabled {
+            return;
+        }
+        *self.node_counts.entry(kind_id).or_insert(0) -= 1;
+    }
+
+    fn on_edge_inserted(
+        &mut self,
+        tx: &Transaction<'_>,
+        from_nid: i64,
+        rel_id: i32,
+        to_nid: i64,
+    ) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        *self.rel_counts.entry(rel_id).or_insert(0) += 1;
+        if let (Some(fk), Some(tk)) = (
+            self.resolve_nid_kind(tx, from_nid)?,
+            self.resolve_nid_kind(tx, to_nid)?,
+        ) {
+            if rel_id == RelationshipKind::DeclaredIn.id() && tk == NodeKind::File.id() {
+                let set = self.sample_props.entry(fk).or_default();
+                if !set.contains("file_path") {
+                    set.insert("file_path".to_owned());
+                }
+            }
+            *self.triple_counts.entry((fk, rel_id, tk)).or_insert(0) += 1;
+        }
+        Ok(())
+    }
+
+    fn on_edge_deleted(
+        &mut self,
+        tx: &Transaction<'_>,
+        from_nid: i64,
+        rel_id: i32,
+        to_nid: i64,
+    ) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        *self.rel_counts.entry(rel_id).or_insert(0) -= 1;
+        if let (Some(fk), Some(tk)) = (
+            self.resolve_nid_kind(tx, from_nid)?,
+            self.resolve_nid_kind(tx, to_nid)?,
+        ) {
+            *self.triple_counts.entry((fk, rel_id, tk)).or_insert(0) -= 1;
+        }
+        Ok(())
+    }
+
+    fn delete_edges_returning(
+        &mut self,
+        tx: &Transaction<'_>,
+        sql_returning: &str,
+        p: impl rusqlite::Params,
+    ) -> Result<usize> {
+        let mut deleted: Vec<(i64, i32, i64)> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(sql_returning)?;
+            for row in stmt.query_map(p, |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i64>(2)?))
+            })? {
+                deleted.push(row?);
+            }
+        }
+        let cnt = deleted.len();
+        if self.enabled {
+            for (from_nid, rel_id, to_nid) in deleted {
+                self.on_edge_deleted(tx, from_nid, rel_id, to_nid)?;
+            }
+        }
+        Ok(cnt)
+    }
+
+    fn finish(self, tx: &Transaction<'_>) -> Result<(usize, usize, Taxonomy)> {
+        if !self.enabled {
+            return rebuild_taxonomy_from_db(tx);
+        }
+        // Safety guard: if any bucket dipped negative (corrupted prior metadata), rebuild cleanly.
+        if self.node_counts.values().any(|&c| c < 0)
+            || self.rel_counts.values().any(|&c| c < 0)
+            || self.triple_counts.values().any(|&c| c < 0)
+        {
+            return rebuild_taxonomy_from_db(tx);
+        }
+
+        let mut total_nodes = 0usize;
+        let mut node_rows: Vec<(i32, String, u64)> = Vec::with_capacity(self.node_counts.len());
+        for (kid, cnt_i64) in self.node_counts {
+            if cnt_i64 <= 0 {
+                continue;
+            }
+            let cnt = cnt_i64 as u64;
+            total_nodes += cnt as usize;
+            if let Some(label) = decode_node_kind(kid) {
+                node_rows.push((kid, label.to_owned(), cnt));
+            }
+        }
+        node_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let node_kinds = node_rows
+            .into_iter()
+            .map(|(kind_id, kind, count)| NodeKindStats {
+                kind,
+                kind_id,
+                count,
+                sample_properties: self
+                    .sample_props
+                    .get(&kind_id)
+                    .map(|s| s.iter().cloned().collect())
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        let mut total_edges = 0usize;
+        let mut rel_rows: Vec<(i32, String, u64)> = Vec::with_capacity(self.rel_counts.len());
+        for (kid, cnt_i64) in self.rel_counts {
+            if cnt_i64 <= 0 {
+                continue;
+            }
+            let cnt = cnt_i64 as u64;
+            total_edges += cnt as usize;
+            if let Some(label) = decode_rel_kind(kid) {
+                rel_rows.push((kid, label.to_owned(), cnt));
+            }
+        }
+        rel_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let relationship_kinds = rel_rows
+            .into_iter()
+            .map(|(kind_id, kind, count)| RelationshipKindStats {
+                kind,
+                kind_id,
+                count,
+            })
+            .collect();
+
+        let mut triples: Vec<TaxonomyTriple> = Vec::with_capacity(self.triple_counts.len());
+        for ((fk, rk, tk), cnt_i64) in self.triple_counts {
+            if cnt_i64 <= 0 {
+                continue;
+            }
+            if let (Some(fl), Some(rl), Some(tl)) =
+                (decode_node_kind(fk), decode_rel_kind(rk), decode_node_kind(tk))
+            {
+                triples.push(TaxonomyTriple {
+                    from_kind: fl.to_owned(),
+                    relationship: rl.to_owned(),
+                    to_kind: tl.to_owned(),
+                    count: cnt_i64 as u64,
+                });
+            }
+        }
+        triples.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.from_kind.cmp(&b.from_kind))
+                .then_with(|| a.relationship.cmp(&b.relationship))
+                .then_with(|| a.to_kind.cmp(&b.to_kind))
+        });
+
+        Ok((
+            total_nodes,
+            total_edges,
+            Taxonomy {
+                total_nodes: total_nodes as u64,
+                total_edges: total_edges as u64,
+                node_kinds,
+                relationship_kinds,
+                triples,
+                relationship_properties: self.rel_props.into_iter().collect(),
+            },
+        ))
+    }
 }
 
 fn rebuild_taxonomy_from_db(tx: &Transaction<'_>) -> Result<(usize, usize, Taxonomy)> {
