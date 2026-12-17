@@ -34,6 +34,34 @@ function isNewerOrEqualSemVer(candidate: string, baseline: string): boolean {
 export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
   const [releaseVersion, setReleaseVersion] = useState<string>(DEFAULT_VERSION);
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [currentRoute]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    const onResize = (): void => {
+      if (window.innerWidth > 780) {
+        setMenuOpen(false);
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     const onScroll = (): void => {
@@ -80,9 +108,9 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
-      <header className={`site-nav${isScrolled ? ' is-scrolled' : ''}`}>
+      <header className={`site-nav${isScrolled || menuOpen ? ' is-scrolled' : ''}`}>
         <div className="wrap nav-bar">
-          <a href="/" className="wordmark" aria-label="CodeExplorer home">
+          <a href="/" className="wordmark" aria-label="CodeExplorer home" onClick={() => setMenuOpen(false)}>
             <svg className="wordmark-glyph" viewBox="0 0 32 32" aria-hidden="true">
               <circle
                 cx="16"
@@ -165,12 +193,126 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
                 {releaseVersion}
               </a>
             </div>
-            <a href={installHref} className="btn btn--primary btn--sm">
+            <a href={installHref} className="btn btn--primary btn--sm" onClick={() => setMenuOpen(false)}>
               Install
             </a>
+            <button
+              type="button"
+              className="nav-burger"
+              aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={menuOpen}
+              aria-controls="mobile-nav-drawer"
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              <svg className="nav-burger-icon" viewBox="0 0 24 24" aria-hidden="true">
+                {menuOpen ? (
+                  <path
+                    d="M6 6L18 18M18 6L6 18"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                ) : (
+                  <path
+                    d="M4 7H20M4 12H20M4 17H20"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                )}
+              </svg>
+            </button>
           </div>
         </div>
       </header>
+
+      {menuOpen && (
+        <div
+          id="mobile-nav-drawer"
+          className="mobile-nav-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setMenuOpen(false);
+            }
+          }}
+        >
+          <nav className="mobile-nav-panel" aria-label="Mobile primary">
+            <ul className="mobile-nav-links">
+              <li>
+                <a href={queryHref} onClick={() => setMenuOpen(false)}>
+                  Query
+                </a>
+              </li>
+              <li>
+                <a href={gatesHref} onClick={() => setMenuOpen(false)}>
+                  Gates
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/architectures"
+                  aria-current={isArch ? 'page' : undefined}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Architectures
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/ontology"
+                  aria-current={isOnt ? 'page' : undefined}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Ontology
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/benchmarks"
+                  aria-current={isBench ? 'page' : undefined}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Benchmarks
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/blog"
+                  aria-current={isBlog ? 'page' : undefined}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  Blog
+                </a>
+              </li>
+            </ul>
+            <div className="mobile-nav-foot">
+              <a
+                href="https://github.com/vmikhailov/code-explorer"
+                target="_blank"
+                rel="noopener"
+                onClick={() => setMenuOpen(false)}
+              >
+                GitHub
+              </a>
+              <a
+                href="https://github.com/vmikhailov/code-explorer/releases/latest"
+                target="_blank"
+                rel="noopener"
+                className="mobile-nav-ver"
+                onClick={() => setMenuOpen(false)}
+              >
+                {releaseVersion}
+              </a>
+              <a href="/rss.xml" onClick={() => setMenuOpen(false)}>
+                RSS Feed
+              </a>
+            </div>
+          </nav>
+        </div>
+      )}
     </>
   );
 };

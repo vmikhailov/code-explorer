@@ -470,6 +470,105 @@ p code, th code {
   color: var(--ink);
 }
 
+.nav-burger {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raise);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: color 160ms var(--ease), border-color 160ms var(--ease), background-color 160ms var(--ease);
+}
+
+.nav-burger:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--bg-raise-2);
+}
+
+.nav-burger:active {
+  background: var(--bg-sunk);
+}
+
+.nav-burger-icon {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.mobile-nav-backdrop {
+  position: fixed;
+  inset: 64px 0 0 0;
+  z-index: calc(var(--z-sticky-nav) - 1);
+  background: var(--color-backdrop);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.mobile-nav-panel {
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-strong);
+  padding: var(--s-4) var(--gutter) var(--s-5);
+}
+
+.mobile-nav-links {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-nav-links li + li {
+  border-top: 1px solid var(--line);
+}
+
+.mobile-nav-links a {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  font-size: var(--text-md);
+  color: var(--ink-2);
+  text-decoration: none;
+  transition: color 160ms var(--ease);
+}
+
+.mobile-nav-links a:hover {
+  color: var(--ink);
+}
+
+.mobile-nav-links a[aria-current="page"] {
+  color: var(--signal);
+  font-weight: 500;
+}
+
+.mobile-nav-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+
+.mobile-nav-foot a {
+  color: var(--ink-3);
+  text-decoration: none;
+}
+
+.mobile-nav-foot a:hover {
+  color: var(--ink);
+}
+
+.mobile-nav-ver {
+  font-family: var(--font-mono);
+}
+
 @media (max-width: 1120px) {
   .nav-anchor-item {
     display: none;
@@ -482,12 +581,30 @@ p code, th code {
   }
   .nav-bar {
     grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--s-3);
+  }
+  .nav-burger {
+    display: inline-flex;
   }
 }
 
 @media (max-width: 420px) {
   .nav-version {
     display: none;
+  }
+  .nav-actions {
+    gap: var(--s-2);
+  }
+  .wordmark {
+    font-size: var(--text-sm);
+    gap: 8px;
+  }
+  .wordmark-glyph {
+    width: 24px;
+    height: 24px;
+  }
+  .nav-actions .btn--sm {
+    padding: 0 12px;
   }
 }
 
