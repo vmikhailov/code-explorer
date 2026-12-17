@@ -121,6 +121,13 @@
   margin-top: var(--s-6);
 }
 
+.page-home .hero-install-label {
+  font-size: var(--text-md);
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-right: var(--s-1);
+}
+
 .page-home .cmd-chip {
   display: inline-flex;
   align-items: center;

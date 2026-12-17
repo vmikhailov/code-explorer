@@ -101,7 +101,6 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
 
   const queryHref = isHome ? '#playground' : '/#playground';
   const gatesHref = isHome ? '#gates' : '/#gates';
-  const installHref = isHome ? '#install' : '/#install';
 
   return (
     <>
@@ -193,9 +192,6 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
                 {releaseVersion}
               </a>
             </div>
-            <a href={installHref} className="btn btn--primary btn--sm" onClick={() => setMenuOpen(false)}>
-              Install
-            </a>
             <button
               type="button"
               className="nav-burger"

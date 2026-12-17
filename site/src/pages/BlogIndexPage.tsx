@@ -4,7 +4,7 @@ import { BLOG_POSTS } from '../generated/blogData';
 export const BlogIndexPage: React.FC = () => (
   <main id="main-content" className="page-blog">
     <section className="blog-index-hero">
-      <div className="wrap blog-shell">
+      <div className="wrap">
         <div className="blog-index-head">
           <div>
             <h1 className="blog-index-title">Blog</h1>

@@ -508,6 +508,18 @@ query: |-
         copyText(cmdEl.textContent || '', 'Install command copied');
       };
     }
+
+    document.querySelectorAll<HTMLElement>('[data-install-tab]').forEach((trigger) => {
+      trigger.onclick = () => {
+        const wanted = (trigger.getAttribute('data-install-tab') || '').trim().toLowerCase();
+        const match = Array.from(installTabs.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+          (t) => (t.textContent || '').trim().toLowerCase() === wanted,
+        );
+        if (match) {
+          match.click();
+        }
+      };
+    });
   }
 
   // 5. Animate benchmark race bars when scrolled into view

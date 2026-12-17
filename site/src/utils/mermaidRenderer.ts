@@ -1,6 +1,7 @@
 /**
- * Lazy-loaded Mermaid renderer + pan/zoom diagram lightbox for blog articles.
- * Loads /vendor/mermaid.min.js strictly on demand (0 KB cost on pages without diagrams).
+ * Lazy-loaded crisp vector Mermaid renderer + pan/zoom diagram lightbox for blog articles.
+ * Uses native SVG text (htmlLabels: false) and resizes SVG dimensions directly on zoom
+ * (avoiding CSS transform: scale() / will-change bitmap rasterization blur).
  */
 
 interface MermaidApi {
@@ -70,6 +71,7 @@ function ensureMermaidInitialized(api: MermaidApi): void {
     securityLevel: 'strict',
     theme: 'base',
     fontFamily: '"Host Grotesk", ui-sans-serif, system-ui, sans-serif',
+    fontSize: 15,
     themeVariables: {
       darkMode: true,
       background: '#060910',
@@ -97,13 +99,31 @@ function ensureMermaidInitialized(api: MermaidApi): void {
     },
     flowchart: {
       curve: 'basis',
-      htmlLabels: true,
-      padding: 14,
-      nodeSpacing: 36,
-      rankSpacing: 52,
+      htmlLabels: false,
+      padding: 16,
+      nodeSpacing: 40,
+      rankSpacing: 56,
     },
   });
   mermaidInitialized = true;
+}
+
+function readSvgNaturalSize(svg: SVGSVGElement): { width: number; height: number } {
+  const vb = svg.getAttribute('viewBox');
+  if (vb) {
+    const parts = vb
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+      return { width: parts[2], height: parts[3] };
+    }
+  }
+  const rect = svg.getBoundingClientRect();
+  return {
+    width: Math.max(320, rect.width || 720),
+    height: Math.max(200, rect.height || 420),
+  };
 }
 
 let activeModalCleanup: (() => void) | null = null;
@@ -162,14 +182,6 @@ function openDiagramLightbox(svgMarkup: string): void {
   stage.className = 'blog-diagram-modal-stage';
   stage.innerHTML = svgMarkup;
 
-  const svg = stage.querySelector('svg');
-  if (svg) {
-    svg.removeAttribute('style');
-    svg.style.width = '100%';
-    svg.style.height = 'auto';
-    svg.style.maxWidth = '1100px';
-  }
-
   viewport.append(stage);
 
   const foot = document.createElement('div');
@@ -180,6 +192,17 @@ function openDiagramLightbox(svgMarkup: string): void {
   backdrop.append(modal);
   document.body.appendChild(backdrop);
 
+  const svg = stage.querySelector<SVGSVGElement>('svg');
+  const natural = svg ? readSvgNaturalSize(svg) : { width: 800, height: 480 };
+  const vpRect = viewport.getBoundingClientRect();
+  const fitScale = Math.min(
+    1.6,
+    (Math.max(320, vpRect.width - 64)) / natural.width,
+    (Math.max(240, vpRect.height - 64)) / natural.height,
+  );
+  const baseW = natural.width * Math.max(0.75, fitScale);
+  const baseH = natural.height * Math.max(0.75, fitScale);
+
   let scale = 1;
   let panX = 0;
   let panY = 0;
@@ -188,11 +211,18 @@ function openDiagramLightbox(svgMarkup: string): void {
   let startY = 0;
 
   const applyTransform = () => {
-    stage.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+    if (svg) {
+      svg.removeAttribute('style');
+      svg.style.display = 'block';
+      svg.style.width = `${Math.round(baseW * scale)}px`;
+      svg.style.height = `${Math.round(baseH * scale)}px`;
+      svg.style.maxWidth = 'none';
+    }
+    stage.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
     zoomResetBtn.textContent = `${Math.round(scale * 100)}%`;
   };
 
-  const clampScale = (next: number) => Math.max(0.4, Math.min(4, next));
+  const clampScale = (next: number) => Math.max(0.5, Math.min(3.5, next));
 
   const onZoomOut = () => {
     scale = clampScale(scale / 1.2);
@@ -283,6 +313,15 @@ export async function renderBlogMermaidBlocks(container: HTMLElement): Promise<v
       const id = `ce-blog-mmd-${++mermaidSeq}`;
       const { svg } = await mermaid.render(id, definition);
       stage.innerHTML = svg;
+      const svgEl = stage.querySelector<SVGSVGElement>('svg');
+      if (svgEl) {
+        const { width } = readSvgNaturalSize(svgEl);
+        svgEl.removeAttribute('style');
+        svgEl.style.display = 'block';
+        svgEl.style.width = '100%';
+        svgEl.style.maxWidth = `${Math.round(Math.max(width * 1.15, 760))}px`;
+        svgEl.style.height = 'auto';
+      }
       figure.classList.add('is-rendered');
       stage.onclick = () => {
         if (window.getSelection()?.toString()) return;

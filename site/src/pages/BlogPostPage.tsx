@@ -20,7 +20,7 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
   if (!post) {
     return (
       <main id="main-content" className="page-blog">
-        <div className="wrap blog-shell">
+        <div className="wrap">
           <h1>Article not found</h1>
           <p>
             <a href="/blog">Back to all articles</a>
@@ -33,59 +33,89 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
   return (
     <main id="main-content" className="page-blog">
       <article className="blog-article">
-        <div className="wrap blog-shell">
-          <nav className="blog-crumb" aria-label="Breadcrumb">
-            <a href="/blog">Blog</a>
-            <span aria-hidden="true">/</span>
-            <time dateTime={post.date}>{post.dateDisplay}</time>
-          </nav>
+        <div className="wrap">
+          <div className="blog-layout">
+            <div className="blog-main">
+              <nav className="blog-crumb" aria-label="Breadcrumb">
+                <a href="/blog">Blog</a>
+                <span aria-hidden="true">/</span>
+                <time dateTime={post.date}>{post.dateDisplay}</time>
+              </nav>
 
-          <header className="blog-header">
-            <h1 className="blog-title">{post.title}</h1>
-            <p className="blog-subtitle">{post.description}</p>
-            <div className="blog-byline">
-              <span>{post.author}</span>
-              <time dateTime={post.date}>{post.dateDisplay}</time>
-              <span>{post.readingMinutes} min read</span>
+              <header className="blog-header">
+                <h1 className="blog-title">{post.title}</h1>
+                <p className="blog-subtitle">{post.description}</p>
+                <div className="blog-byline">
+                  <span>{post.author}</span>
+                  <time dateTime={post.date}>{post.dateDisplay}</time>
+                  <span>{post.readingMinutes} min read</span>
+                </div>
+                {post.tags.length > 0 && (
+                  <div className="blog-tags blog-tags--header" aria-label="Article tags">
+                    {post.tags.map((tag) => (
+                      <span key={tag} className="blog-tag">
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </header>
+
+              <div
+                ref={proseRef}
+                className="blog-prose"
+                dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
+              />
+
+              <footer className="blog-post-footer">
+                <a href="/blog" className="link-quiet">
+                  All articles
+                </a>
+                <div className="blog-post-footer-links">
+                  <a
+                    href="https://github.com/vmikhailov/code-explorer"
+                    target="_blank"
+                    rel="noopener"
+                    className="link-quiet"
+                  >
+                    GitHub repository
+                  </a>
+                  <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty" className="link-quiet">
+                    Case Study 08
+                  </a>
+                  <a href="/rss.xml" className="link-quiet">
+                    RSS
+                  </a>
+                </div>
+              </footer>
             </div>
-            {post.tags.length > 0 && (
-              <div className="blog-tags blog-tags--header" aria-label="Article tags">
-                {post.tags.map((tag) => (
-                  <span key={tag} className="blog-tag">
-                    {tag}
-                  </span>
-                ))}
-              </div>
+
+            {post.toc.length > 0 && (
+              <aside className="blog-toc" aria-label="On this page">
+                <p className="blog-toc-title">On this page</p>
+                <ol className="blog-toc-list">
+                  {post.toc.map((item) => (
+                    <li key={item.id}>
+                      <a href={`#${item.id}`}>{item.text}</a>
+                    </li>
+                  ))}
+                </ol>
+                <div className="blog-toc-links">
+                  <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty">
+                    Benchmark data (Case 08)
+                  </a>
+                  <a
+                    href="https://github.com/vmikhailov/code-explorer"
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    CodeExplorer on GitHub
+                  </a>
+                  <a href="/rss.xml">Subscribe via RSS</a>
+                </div>
+              </aside>
             )}
-          </header>
-
-          <div
-            ref={proseRef}
-            className="blog-prose"
-            dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
-          />
-
-          <footer className="blog-post-footer">
-            <a href="/blog" className="link-quiet">
-              All articles
-            </a>
-            <div className="blog-post-footer-links">
-              <a
-                href="https://github.com/vmikhailov/code-explorer"
-                target="_blank"
-                rel="noopener"
-                className="link-quiet"
-              >
-                GitHub repository
-              </a>
-              <a href="/benchmarks/08-multi-task-architecture-suite-on-twenty" className="link-quiet">
-                Case Study 08
-              </a>
-              <a href="/rss.xml" className="link-quiet">
-                RSS
-              </a>
-            </div>
-          </footer>
+          </div>
         </div>
       </article>
     </main>
