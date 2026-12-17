@@ -5,6 +5,20 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.2] - 2026-12-17
+
+### Added
+- **Hierarchical Terragrunt Tree Aggregation (`ce-parser-infra`, `ce-indexing`, `ce-semantics`)**:
+  - Recognized Terragrunt v0.68+ `root.hcl` alongside `terragrunt.hcl` and extracted all Terragrunt block dependencies (`terraform.source` including local paths, Terragrunt path macros, registry URLs, and cross-repo git module URLs; `dependency.config_path`; `dependencies.paths`; `include.path` / `find_in_parent_folders(...)`; and `read_terragrunt_config(...)`).
+  - Aggregated nested leaf `terragrunt.hcl` directories into their enclosing Terragrunt root `Project` (including custom `find_in_parent_folders(...)` root files for pure leaves) with deduplicated inter-project dependency projection and zero self-loops, while keeping standalone `terragrunt.hcl` units, mixed `*.tf + terragrunt.hcl` directories, and regular Terraform/OpenTofu modules intact.
+  - Wired Layer 4/5 `CONFIGURES` edges from Terragrunt `inputs.*` and `tfvars.*` members to module `var.*` declarations scoped to the owning project and its direct dependencies.
+
+### Fixed
+- **100-Repo Polyglot Incremental Indexing Parity & SQLite Merge Performance (`ce-storage`, `ce-indexing`, `ce-parser-sdk`)**:
+  - Eliminated all `NodeIdx`-order tie-breaking in `SymbolResolutionPass`, scoped `type_impls` to workspace-defined types, separated concrete superclasses from transitive `IMPLEMENTS`, and moved directory-scoped package rules (`FileParser::shares_directory_package_scope()`) and non-code import filtering (`ArtifactRole` + `KnownUnparsedExtensions`) into the parser SDK & ontology with zero hardcoded extension lists.
+  - Completed incremental hydration & SQLite WAL delta parity across 100 polyglot repositories (41 ecosystems, 3.38M nodes, 9.43M edges — 100/100 exact 0-diff vs clean scans): preserved cross-file methods, `Member` line-shift `ACCESSED_BY` edges, multi-file `Endpoint` projections, `OWNS`/`USES_DB` lineage, transitive `IMPLEMENTS` closure, and switched Step 5/6/7 merge queries to indexed `CROSS JOIN` + `EXISTS` plans (cutting large-repo incremental persist latency by up to 20×).
+  - Hardened constant folding for SQL table names, non-literal local shadowing, and shared bare `ExternalService` expressions, and protected dual manifest+source (`*.tf` / `terragrunt.hcl`) subdirectories from manifestless vendor cleanup.
+
 ## [2.3.1] - 2026-12-17
 
 ### Added

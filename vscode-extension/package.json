@@ -2,7 +2,7 @@
   "name": "code-explorer-vscode",
   "displayName": "CodeExplorer",
   "description": "See your architecture and control it deterministically. Live cross-service maps of APIs, queues & databases in VS Code, accurate MCP context for AI coding agents, and CI architecture gates.",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "publisher": "vmikhailov",
   "license": "MIT",
   "icon": "media/icon.png",
