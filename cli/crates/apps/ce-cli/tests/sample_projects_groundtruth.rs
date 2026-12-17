@@ -216,6 +216,14 @@ fn is_known_ce1_noise(project: &str, kind: &str, name: &str) -> bool {
     if kind == "ExternalService" && name.starts_with("MREG ") {
         return true;
     }
+    // `ce1` emitted a separate Project per nested Terragrunt leaf (`bngteam`, `frontend-p360`);
+    // v2.3.2 intentionally aggregates hierarchical Terragrunt leaf units into the root Project (`terragrunt-live`).
+    if project == "terraform/terragrunt-live"
+        && kind == "Project"
+        && matches!(name, "bngteam" | "frontend-p360")
+    {
+        return true;
+    }
     false
 }
 
@@ -436,12 +444,17 @@ fn scan_and_compare(rel_key: &str, gt: &ProjectGroundTruth) -> ProjectDiff {
         if !is_core_edge_triple(&e.from_kind, &e.rel, &e.to_kind) {
             continue;
         }
-        // Skip edges referencing excluded `Endpoint:MSG:*`, `Table:example`, or legacy client-overfitted `MREG`.
+        // Skip edges referencing excluded `Endpoint:MSG:*`, `Table:example`, legacy `MREG`,
+        // or intra-tree Terragrunt leaf `Project->Project` edges aggregated into the root Project in v2.3.2.
         if (e.to_kind == "Endpoint" && e.to_name.starts_with("MSG:"))
             || (e.to_kind == "ExternalService" && e.to_name.starts_with("MREG "))
             || (rel_key == "php/zf1-billsys-service"
                 && e.to_kind == "Table"
                 && e.to_name.eq_ignore_ascii_case("example"))
+            || (rel_key == "terraform/terragrunt-live"
+                && e.from_kind == "Project"
+                && e.rel == "DEPENDS_ON"
+                && e.to_kind == "Project")
         {
             continue;
         }
