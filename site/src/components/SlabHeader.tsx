@@ -110,29 +110,14 @@ export const SlabHeader: React.FC<SlabHeaderProps> = ({ currentRoute }) => {
       <header className={`site-nav${isScrolled || menuOpen ? ' is-scrolled' : ''}`}>
         <div className="wrap nav-bar">
           <a href="/" className="wordmark" aria-label="CodeExplorer home" onClick={() => setMenuOpen(false)}>
-            <svg className="wordmark-glyph" viewBox="0 0 32 32" aria-hidden="true">
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeDasharray="2 3"
-              />
-              <circle
-                cx="16"
-                cy="16"
-                r="7.5"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                opacity=".55"
-              />
-              <circle cx="16" cy="16" r="3" fill="var(--signal)" />
-              <circle cx="27.2" cy="9.5" r="2" fill="var(--svc)" />
-              <circle cx="6" cy="22" r="2" fill="var(--db)" />
-            </svg>
+            <img
+              className="wordmark-glyph"
+              src="/favicon.svg"
+              alt=""
+              width={30}
+              height={30}
+              aria-hidden="true"
+            />
             <span>CodeExplorer</span>
           </a>
 

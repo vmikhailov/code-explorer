@@ -353,9 +353,10 @@ p code, th code {
 }
 
 .wordmark-glyph {
-  width: 28px;
-  height: 28px;
-  color: var(--ink-2);
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  display: block;
   flex-shrink: 0;
 }
 
@@ -569,8 +570,8 @@ p code, th code {
     gap: 8px;
   }
   .wordmark-glyph {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
   }
   .nav-actions .btn--sm {
     padding: 0 12px;
