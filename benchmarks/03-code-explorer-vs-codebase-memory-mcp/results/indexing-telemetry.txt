@@ -1,33 +1,32 @@
-cbm-twenty	wall_s=0.1	exit=1
-cbm-twenty	wall_s=106.9	exit=0
-ce-twenty-server	wall_s=223.1	exit=0
-ce-fix1-twenty-server	wall_s=231.5	exit=0
-ce-immich	wall_s=24.9	peak_ram_mb=656	state=Completed
-ce-twenty	wall_s=238.5	peak_ram_mb=3,669	state=Completed
-cbm-immich	wall_s=20.6	peak_ram_mb=648	state=Completed
-cbm-twenty	wall_s=99.6	peak_ram_mb=2,087	state=Completed
-ce-immich	wall_s=27.4	peak_ram_mb=675	state=Completed
-ce-twenty	wall_s=282.1	peak_ram_mb=3,676	state=Completed
-ce-immich	wall_s=26.4	peak_ram_mb=674	state=Completed
-ce-1.73.0-twenty	wall_s=284.3	peak_ram_mb=3,671	db_mb=2,535.6	state=Completed
-ce-1.73.0-immich	wall_s=27.0	peak_ram_mb=693	db_mb=188.5	state=Completed
-ce-immich-bulk	wall_s=30.0	peak_ram_mb=749	state=Completed
-ce-twenty-bulk	wall_s=16.7	peak_ram_mb=301	state=Completed
-ce-immich-bulk2	wall_s=22.3	peak_ram_mb=894	state=Completed
-ce-twenty-bulk2	wall_s=245.3	peak_ram_mb=4,953	state=Completed
-ce-1.74.0-immich	wall_s=26.1	peak_ram_mb=880	state=Completed
-ce-1.74.0-twenty	wall_s=282.2	peak_ram_mb=4,566	state=Completed
-ce-1.74.0-clean-immich	wall_s=23.9	peak_ram_mb=873	state=Completed
-ce-1.74.0-clean-twenty	wall_s=255.0	peak_ram_mb=4,269	state=Completed
-ce-immich	wall_s=19.6	peak_ram_mb=777	state=Completed
-ce-twenty	wall_s=212.6	peak_ram_mb=4,589	state=Completed
-cbm-immich	wall_s=20.6	peak_ram_mb=595	state=Completed
-cbm-twenty	wall_s=96.9	peak_ram_mb=2,076	state=Completed
-ce-1.75.0-immich	wall_s=17.60	peak_ram_mb=780.5	db_mb=55.12	nodes=54978	edges=117070	state=Completed
-ce-1.75.0-twenty	wall_s=147.33	peak_ram_mb=4660.6	db_mb=783.99	nodes=456711	edges=960660	state=Completed (L1+L2=14s, L3_single_pass_topo=51s, L4=4s, L5=19s, BulkFlush+Indices+PostIndex=58s)
-ce-2.3.0-immich	wall_s=4.56	peak_ram_mb=402.3	db_mb=67.19	nodes=100209	edges=295838	state=Completed (engine=4.42s: L1+L2=60ms, L3+L4=1890ms, L5=1180ms, SQLitePersist=1285ms)
-ce-2.3.0-twenty	wall_s=35.37	peak_ram_mb=1892.8	db_mb=449.47	nodes=586260	edges=1686488	state=Completed (engine=34.88s: L1+L2=699ms, L3+L4=13517ms, L5=9918ms, SQLitePersist=10720ms)
-ce-2.3.0-v9-immich	wall_s=4.83	peak_ram_mb=421.9	db_mb=67.24	nodes=100256	edges=296329	state=Completed (engine=4.69s: L1+L2=62ms, L3+L4=2064ms, L5=1229ms [5.4b_provenance=13ms], SQLitePersist=1331ms)
-ce-2.3.0-v9-twenty	wall_s=35.69	peak_ram_mb=2000.1	db_mb=449.74	nodes=586373	edges=1688587	state=Completed (engine=35.23s: L1+L2=732ms, L3+L4=13575ms, L5=10239ms [5.4b_provenance=107ms], SQLitePersist=10649ms)
-cbm-0.13.0-immich	wall_s=17.57	peak_ram_mb=660.3	db_mb=224.88	nodes=164234	edges=246152	state=Completed (files_indexed=3072, parse_partial_pct=4.4, parse_unusable=4)
-cbm-0.13.0-twenty	wall_s=105.24	peak_ram_mb=2354.8	db_mb=738.94	nodes=252451	edges=941371	state=Completed (files_indexed=41258, parse_partial_pct=0.5, parse_unusable=1)
+=== Cold Indexing Telemetry (Clean Idle-CPU Run, Same Windows Workstation) ===
+Host: Windows 11, idle CPU (1.7%-5.5% baseline), sequential runs on C:\Work\CodeExplorer\Benchmark\repos\
+ce version: 2.3.1 (Native Rust, SQLite + Cypher, full L1-L5 pipeline)
+CBM version: 0.13.0 (win32-x64 Go + SQLite binary, L1-L3 pipeline, 17 MCP tools)
+
+--- immich (immich-app/immich @ 2153d22f, 3,205 repo files, 461k LOC) ---
+ce v2.3.1:
+  Wall Time:     4.77 s
+  Peak RAM:      409.3 MB
+  SQLite DB:     67.24 MB (.ce/graph.db*)
+  Parse Warnings: 0
+
+CBM v0.13.0:
+  Wall Time:     15.91 s  (ce is 3.34x faster)
+  Peak RAM:      656.7 MB (ce uses 1.60x less RAM)
+  SQLite DB:     225.12 MB (ce is 3.35x smaller)
+  Graph Size:    164,234 nodes, 246,152 edges (3,072 indexed files)
+  Parse Warnings: 4.4% partial + 4 unusable
+
+--- twenty (twentyhq/twenty @ 12e8fae4, 24,527 source files, 2.49M LOC) ---
+ce v2.3.1:
+  Wall Time:     36.38 s
+  Peak RAM:      1,993.9 MB
+  SQLite DB:     449.68 MB (.ce/graph.db*)
+  Parse Warnings: 0
+
+CBM v0.13.0:
+  Wall Time:     92.11 s  (ce is 2.53x faster)
+  Peak RAM:      2,351.6 MB (ce uses 1.18x less RAM)
+  SQLite DB:     738.69 MB (ce is 1.64x smaller)
+  Graph Size:    252,451 nodes, 941,371 edges (41,258 indexed files)
+  Parse Warnings: 0.5% partial + 1 unusable

@@ -795,7 +795,7 @@ function buildBindings(data, rawMilestones01) {
     const cbmImmichSpeedup = c3.indexing.immich.cbm_s / c3.indexing.immich.ce_s;
     const cbmTwentySpeedup = c3.indexing.twenty.cbm_s / c3.indexing.twenty.ce_s;
     const grImmichSpeedup = c4.indexing.immich.graphify_s / c4.indexing.immich.ce_s;
-    const grTwentyMinSpeedup = c4.indexing.twenty.graphify_timeout_s / c4.indexing.twenty.ce_s;
+    const grTwentySpeedup = c4.indexing.twenty.graphify_s / c4.indexing.twenty.ce_s;
 
     b['cs03.card_group_a'] = `${cePctA}% vs ${cbmPctA}%`;
     b['cs03.card_group_b'] = cePctBRound;
@@ -808,9 +808,8 @@ function buildBindings(data, rawMilestones01) {
     ].join('\n');
 
     const grPyVer = data.meta.tools.graphify_python_version || data.meta.tools.python_version;
-    const grTimeoutMin = Math.round(c4.indexing.twenty.graphify_timeout_s / 60);
 
-    b['cs04.card_speedup'] = `${fmtRoundMult(grImmichSpeedup)} / &gt;${Math.floor(grTwentyMinSpeedup)}×`;
+    b['cs04.card_speedup'] = `${fmtRoundMult(grImmichSpeedup)} / ${fmtRoundMult(grTwentySpeedup)}`;
     b['cs04.card_group_a'] = `${cePctA}% vs ${grPctA}%`;
     b['cs04.card_group_b'] = cePctBRound;
     b['cs04.participants_html'] = [
@@ -827,7 +826,7 @@ function buildBindings(data, rawMilestones01) {
 
     b['catalog.cs04_outcome'] =
       `<strong>${fmtRoundMult(grImmichSpeedup)} faster scan</strong> on immich (${c4.indexing.immich.ce_s.toFixed(1)}s vs ${c4.indexing.immich.graphify_s.toFixed(1)}s)<br>` +
-      `<strong>&gt;${Math.floor(grTwentyMinSpeedup)}× faster</strong> on twenty (${c4.indexing.twenty.ce_s.toFixed(1)}s vs DNF &gt;${grTimeoutMin}m cap)<br>` +
+      `<strong>${fmtRoundMult(grTwentySpeedup)} faster</strong> on twenty (${c4.indexing.twenty.ce_s.toFixed(1)}s vs ${fmtDurShort(c4.indexing.twenty.graphify_s, true)})<br>` +
       `<strong>Basic Code: ${cePctA}%</strong> vs ${grPctA}% · <strong>DB &amp; Queues: ${cePctBRound}</strong>`;
 
     b['catalog.participants_html'] = [
@@ -1399,7 +1398,6 @@ function buildBindings(data, rawMilestones01) {
     ].join('\n');
 
     const grPyVerMd = data.meta.tools.graphify_python_version || data.meta.tools.python_version;
-    const grTimeoutMinMd = Math.round(data.cs04.indexing.twenty.graphify_timeout_s / 60);
 
     b['md.catalog_participants'] = [
       `1. **CodeExplorer (\`ce\`)**: \`${data.meta.tools.ce_suite_versions}\` (Native Rust \`${data.cs03.ce_version}\` in Cases 03 & 04, \`${data.cs06.ce_version}\` in Case 06; .NET 10/11 in earlier agent runs; SQLite + Cypher, \`${data.meta.tools.ce_mcp_tools}\` MCP tools)`,
@@ -1420,16 +1418,17 @@ function buildBindings(data, rawMilestones01) {
     const cbmImmRatio = (c3.indexing.immich.cbm_s / c3.indexing.immich.ce_s).toFixed(2);
     const cbmTwRatio = (c3.indexing.twenty.cbm_s / c3.indexing.twenty.ce_s).toFixed(2);
     const grImmRatio = (c4.indexing.immich.graphify_s / c4.indexing.immich.ce_s).toFixed(1);
-    const immCePct = Math.round((c4.recall.immich_ce_matched / c4.recall.immich_gt) * 100);
-    const immGrPct = Math.round((c4.recall.immich_graphify_matched / c4.recall.immich_gt) * 100);
+    const grTwRatio = (c4.indexing.twenty.graphify_s / c4.indexing.twenty.ce_s).toFixed(1);
 
     const c3TiesLbl = c3.recall.group_a_ties === 1 ? 'tie' : 'ties';
     const c3LossLbl = c3.recall.group_a_losses === 1 ? 'loss' : 'losses';
+    const c4TiesLbl = c4.recall.group_a_ties === 1 ? 'tie' : 'ties';
+    const c4LossLbl = c4.recall.group_a_losses === 1 ? 'loss' : 'losses';
     b['md.catalog_engines_table'] = [
       `| Case Study & Focus | Repositories Under Test | Compared Engines | Cold Indexing Speed & Footprint | Group A: Basic Code (\`${c3.recall.group_a_gt}\` Items) | Group B: Queues, DB & SQL (\`${c3.recall.group_b_gt}\` Items) |`,
       `| :--- | :--- | :--- | :--- | :--- | :--- |`,
       `| **[Case Study 03: \`CodeExplorer\` vs \`codebase-memory-mcp\`](./03-code-explorer-vs-codebase-memory-mcp/README.md)**<br>Cold scan speed, DB footprint, warm MCP stdio latency & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`CBM\` | **\`immich\`**: \`ce\` \`${c3.indexing.immich.ce_s.toFixed(2)}s\` (\`${c3.indexing.immich.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.immich.cbm_s.toFixed(2)}s\` (\`${c3.indexing.immich.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmImmRatio}×\` faster**<br>**\`twenty\`**: \`ce\` \`${c3.indexing.twenty.ce_s.toFixed(2)}s\` (\`${c3.indexing.twenty.ce_db_mb.toFixed(1)} MB\`) vs \`CBM\` \`${c3.indexing.twenty.cbm_s.toFixed(2)}s\` (\`${c3.indexing.twenty.cbm_db_mb.toFixed(1)} MB\`) — **\`${cbmTwRatio}×\` faster** | **\`${cePctA}%\` vs \`${cbmPctA}%\`**<br>\`ce\` \`${c3.recall.group_a_ce_matched}/${c3.recall.group_a_gt}\` vs \`CBM\` \`${c3.recall.group_a_cbm_matched}/${c3.recall.group_a_gt}\`<br>(\`${c3.recall.group_a_wins}\` wins, \`${c3.recall.group_a_ties}\` ${c3TiesLbl}, \`${c3.recall.group_a_losses}\` ${c3LossLbl}) | **\`${cePctBExact}%\` (\`${c3.recall.group_b_ce_matched}/${c3.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`CBM\` (\`0/${c3.recall.group_b_gt}\`) |`,
-      `| **[Case Study 04: \`CodeExplorer\` vs \`Graphify\`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`Graphify\` | **\`immich\`**: \`ce\` \`${c4.indexing.immich.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.immich.graphify_s.toFixed(2)}s\` (**\`${grImmRatio}×\` faster**)<br>**\`twenty\`**: \`ce\` \`${c4.indexing.twenty.ce_s.toFixed(2)}s\` vs \`Graphify\` **DNF (\`>${grTimeoutMinMd}m\` cap)** | **\`${cePctA}%\` vs \`${grPctA}%\`**<br>\`ce\` \`${c4.recall.group_a_ce_matched}/${c4.recall.group_a_gt}\` vs \`Graphify\` \`${c4.recall.group_a_graphify_matched}/${c4.recall.group_a_gt}\`<br>(On \`immich\`: \`${immCePct}%\` vs \`${immGrPct}%\`, tie \`20/20\` on \`C6\`) | **\`${cePctBExact}%\` (\`${c4.recall.group_b_ce_matched}/${c4.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`Graphify\` (\`0/${c4.recall.group_b_gt}\`) |`,
+      `| **[Case Study 04: \`CodeExplorer\` vs \`Graphify\`](./04-code-explorer-vs-graphify/README.md)**<br>Monorepo indexing scalability, cold MCP init & recall | \`twentyhq/twenty\` (\`24,527\` files, \`2.49M\` LOC)<br>&<br>\`immich-app/immich\` (\`3,205\` files, \`461k\` LOC) | \`CodeExplorer\`<br>vs<br>\`Graphify\` | **\`immich\`**: \`ce\` \`${c4.indexing.immich.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.immich.graphify_s.toFixed(2)}s\` (**\`${grImmRatio}×\` faster**)<br>**\`twenty\`**: \`ce\` \`${c4.indexing.twenty.ce_s.toFixed(2)}s\` vs \`Graphify\` \`${c4.indexing.twenty.graphify_s.toFixed(2)}s\` (**\`${grTwRatio}×\` faster**) | **\`${cePctA}%\` vs \`${grPctA}%\`**<br>\`ce\` \`${c4.recall.group_a_ce_matched}/${c4.recall.group_a_gt}\` vs \`Graphify\` \`${c4.recall.group_a_graphify_matched}/${c4.recall.group_a_gt}\`<br>(\`${c4.recall.group_a_wins}\` wins, \`${c4.recall.group_a_ties}\` ${c4TiesLbl}, \`${c4.recall.group_a_losses}\` ${c4LossLbl}; \`100%\` tie on \`C6\`) | **\`${cePctBExact}%\` (\`${c4.recall.group_b_ce_matched}/${c4.recall.group_b_gt}\`)**<br>vs<br>Not modeled in \`Graphify\` (\`0/${c4.recall.group_b_gt}\`) |`,
     ].join('\n');
 
     const rg5RecExact = ((c5.recall.rg_matched / c5.recall.gt_total) * 100).toFixed(1);

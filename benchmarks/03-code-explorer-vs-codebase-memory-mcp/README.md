@@ -34,14 +34,14 @@
 
 | Benchmark Dimension | **`ce` (`v2.3.1`, Rust)** | **`CBM` (`v0.13.0`)** | Objective Assessment |
 | :--- | :---: | :---: | :--- |
-| **Cold Indexing Speed (`twenty` + `immich`)** | **`40.5 s`** (`0.68 min`) | `122.8 s` (`2.05 min`) | **`ce` is faster on BOTH repos**: **`3.64×` faster on `immich`** (`4.83 s` vs `17.57 s`) and **`2.95×` faster on `twenty`** (`35.69 s` vs `105.24 s`) |
-| **Peak RAM / DB Size (`twenty`)** | **`2,000 MB` / `450 MB`** | `2,355 MB` / `739 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`449.7 MB` vs `738.9 MB` on `twenty`**, **`67.2 MB` vs `224.9 MB` on `immich` — 3.3× smaller**) |
+| **Cold Indexing Speed (`twenty` + `immich`)** | **`41.2 s`** (`0.69 min`) | `108.0 s` (`1.80 min`) | **`ce` is faster on BOTH repos**: **`3.34×` faster on `immich`** (`4.77 s` vs `15.91 s`) and **`2.53×` faster on `twenty`** (`36.38 s` vs `92.11 s`) |
+| **Peak RAM / DB Size (`twenty`)** | **`1,994 MB` / `450 MB`** | `2,352 MB` / `739 MB` | **`ce` uses less RAM and produces a smaller SQLite DB on both repos** (**`449.7 MB` vs `738.7 MB` on `twenty`**, **`67.2 MB` vs `225.1 MB` on `immich` — 3.3× smaller**) |
 | **Part 1: Head-to-Head Matched (`C1, C2, C6, C7`)** | **130 / 130** | 65 / 130 | Direct competition on Endpoints, Outbound HTTP, Call Graph, and Inheritance (`CBM` rose from `49/130` in `v0.12.1` to `65/130` in `v0.13.0`) |
 | **Part 1: Head-to-Head Micro-Recall (`0–100`)** | **100** | 50 | **`immich`: `100` vs `58`** (`66/66` vs `38/66`); **`twenty`: `100` vs `42`** (`64/64` vs `27/64`) |
 | **Part 1: Head-to-Head Macro-Recall (`0–100`)** | **100** | 47 | Unweighted average across the 8 head-to-head evaluations |
 | **Part 1: Category Wins / Ties / Losses (of 8)** | **8 W / 0 T / 0 L** | 0 W / 0 T / 8 L | `ce` wins all 8 head-to-head categories (`100` recall across every category, `0` losses) |
 | **Part 2: `ce` L4/L5 Ontology Recall (`C3–C5, C8–C11`)** | **97.5** (`235 / 241`) | *Not modeled (L1–L3 only)* | **`96.8%` on `twenty` (`120/124`)** and **`98.3%` on `immich` (`115/117`)** via generic zero-hack static analysis (metadata-reflection discovery, broker-wrapper & DI-token propagation) |
-| **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.4–11.8 ms`, `9.2 ms` cold init) | **17 tools** (`31.1–525 ms`, `4,436–4,884 ms` cold init) | **`ce` wins every benchmarked MCP operation on both repos**: `get_architecture_map` (`40–45×`), `get_taxonomy` (`43–76×`), `find_symbol` (`36–51×`), `get_callers` (`12–18×`, 1 turn), `get_file_outline` (`20–47×`), and Cypher (`41–70×`) |
+| **Part 3: MCP Tool Surface & Warm Query Latency** | **19 tools** (`1.4–12.1 ms`, `10.4–12.9 ms` cold init) | **17 tools** (`25.5–266.2 ms`, `3,411–3,434 ms` cold init) | **`ce` wins every benchmarked MCP operation on both repos**: `get_architecture_map` (`9.4–22×`), `get_taxonomy` (`12–41×`), `find_symbol` (`16–23×`), `get_callers` (`9–11×`, 1 turn), `get_file_outline` (`13–22×`), and Cypher (`22–36×`) |
 
 ---
 
@@ -54,16 +54,16 @@ Both tools were executed from a cold state (`Remove-Item .ce/graph.db*` and a fr
 | Metric | `twenty` — **`ce` (`v2.3.1`)** | `twenty` — **`CBM` (`v0.13.0`)** | `immich` — **`ce` (`v2.3.1`)** | `immich` — **`CBM` (`v0.13.0`)** |
 | :--- | :---: | :---: | :---: | :---: |
 | **Repository Scale** | 24,527 tracked (`36,569` parsed files) | 24,527 tracked (`41,258` indexed) | 3,205 tracked (`2,669` parsed files) | 3,205 tracked (`3,072` indexed) |
-| **Cold Index Wall Time** | **`35.69 s`** (`engine 35.23 s`) | `105.24 s` (`1.75 min`) | **`4.83 s`** (`engine 4.69 s`) | `17.57 s` |
-| **Peak Working Set (RAM)** | **`2,000 MB`** | `2,355 MB` | **`422 MB`** | `660 MB` |
-| **SQLite DB Size on Disk** | **`449.7 MB`** | `738.9 MB` | **`67.2 MB`** | `224.9 MB` |
+| **Cold Index Wall Time** | **`36.38 s`** | `92.11 s` (`1.54 min`) | **`4.77 s`** | `15.91 s` |
+| **Peak Working Set (RAM)** | **`1,994 MB`** | `2,352 MB` | **`409 MB`** | `657 MB` |
+| **SQLite DB Size on Disk** | **`449.7 MB`** | `738.7 MB` | **`67.2 MB`** | `225.1 MB` |
 | **Graph Nodes Extracted** | `586,373` | `252,451` | `100,256` | `164,234` (incl. local `Variable` nodes) |
 | **Graph Edges Extracted** | `1,688,587` | `941,371` | `296,329` | `246,152` |
 | **Parse / Analysis Warnings** | **0** | `0.5%` partial, `1` unusable | **0** | `4.4%` partial, `4` unusable |
 
 **Analysis of Indexing Performance (`ce v2.3.1` Native Rust Phase Breakdown):**
-- On medium-sized repositories (`immich`), **`ce` indexes `3.64×` faster than `CBM v0.13.0` (`4.83 s` vs `17.57 s`)**, uses **`1.56×` less RAM (`422 MB` vs `660 MB`)**, and produces a **`3.35×` smaller SQLite database** (`67.2 MB` vs `224.9 MB`, partly because `CBM` indexes local `Variable` nodes).
-- On large monorepos (`twenty`), **`ce` indexes `2.95×` faster than `CBM v0.13.0` (`35.69 s` vs `105.24 s`)**, uses **`1.18×` less peak RAM (`2,000 MB` vs `2,355 MB`)**, and produces a **`1.64×` smaller SQLite database (`449.7 MB` vs `738.9 MB`) despite storing `2.32×` more nodes (`586,373` vs `252,451`) and `1.79×` more edges (`1,688,587` vs `941,371`)**. Breaking down `ce`'s `35.23 s` engine time on `twenty`:
+- On medium-sized repositories (`immich`), **`ce` indexes `3.34×` faster than `CBM v0.13.0` (`4.77 s` vs `15.91 s`)**, uses **`1.60×` less RAM (`409 MB` vs `657 MB`)**, and produces a **`3.35×` smaller SQLite database** (`67.2 MB` vs `225.1 MB`, partly because `CBM` indexes local `Variable` nodes).
+- On large monorepos (`twenty`), **`ce` indexes `2.53×` faster than `CBM v0.13.0` (`36.38 s` vs `92.11 s`)**, uses **`1.18×` less peak RAM (`1,994 MB` vs `2,352 MB`)**, and produces a **`1.64×` smaller SQLite database (`449.7 MB` vs `738.7 MB`) despite storing `2.32×` more nodes (`586,373` vs `252,451`) and `1.79×` more edges (`1,688,587` vs `941,371`)**. Breaking down `ce`'s engine time on `twenty`:
   - **Discovery + Layer 1 & 2 (File tree & project boundaries across 36,569 files):** `0.73 s` (`732 ms`)
   - **Layer 3 & 4 (Parallel Rust Tree-sitter AST, UAST & framework semantics):** `13.58 s`
   - **Layer 5 (Global symbol resolution, constant folding, arg propagation, backward provenance [`107 ms`] & late binding):** `10.24 s`
@@ -156,25 +156,25 @@ In `v2.3.1`, `ce` exposes **`19` cohesive, low-schema-overhead tools** (consolid
 
 | MCP Operation | Repo | **`ce` Tool (`v2.3.1`)** | **`ce` Latency** | **`ce` Payload** | **`CBM` Tool (`v0.13.0`)** | **`CBM` Latency** | **`CBM` Payload** | Ergonomics & Output Notes |
 | :--- | :--- | :--- | :---: | :---: | :--- | :---: | :---: | :--- |
-| **Cold MCP Startup (`initialize`)** | `immich` / `twenty` | `ce mcp` | **`9.2 ms` / `9.2 ms`** | `6.9 MB` RSS | `codebase-memory-mcp` | `4,435.8 ms` / `4,883.5 ms` | `27–29 MB` RSS | **`ce` initializes ~500× faster** (`<10 ms` vs `4.4–4.9 s`) with `~4×` lower RSS |
-| **Architecture Overview** | `immich` | `get_architecture_map` | **`6.6 ms`** | `14.0 KB` | `get_architecture` | `260.8 ms` | `2.9 KB` | **`ce` is 39.5× faster** and maps sub-projects, DBs, ingress & egress |
-| **Architecture Overview** | `twenty` | `get_architecture_map` | **`11.8 ms`** | `30.4 KB` | `get_architecture` | `525.2 ms` | `5.6 KB` | **`ce` is 44.5× faster (`11.8 ms` vs `525.2 ms`)** across the 24.5k-file monorepo |
-| **Graph Schema (1st call)** | `immich` | `get_taxonomy` | **`1.8 ms`** | `8.5 KB` | `get_graph_schema` | `77.3 ms` | `1.0 KB` | **`ce` is 43× faster (`1.8 ms` vs `77.3 ms`)** with compact ontology summary |
-| **Graph Schema (1st call)** | `twenty` | `get_taxonomy` | **`2.0 ms`** | `9.0 KB` | `get_graph_schema` | `142.2 ms` | `1.0 KB` | **`ce` is 71× faster (`2.0 ms` vs `142.2 ms`)** |
-| **Graph Schema (Cached)** | `immich` | `get_taxonomy` | **`1.6 ms`** | `8.5 KB` | `get_graph_schema` | `81.9 ms` | `1.0 KB` | **`ce` is 51× faster (`1.6 ms`)** |
-| **Graph Schema (Cached)** | `twenty` | `get_taxonomy` | **`1.7 ms`** | `9.0 KB` | `get_graph_schema` | `128.5 ms` | `1.0 KB` | **`ce` is 76× faster (`1.7 ms`)** |
-| **Symbol Search (`AuthService`)** | `immich` | `find_symbol` | **`3.5 ms`** | `2.5 KB` | `search_graph` | `126.7 ms` | `0.9 KB` | **`ce` is 36× faster (`3.5 ms` vs `126.7 ms`)** |
-| **Symbol Search (`AuthService`)** | `twenty` | `find_symbol` | **`4.5 ms`** | `1.2 KB` | `search_graph` | `231.1 ms` | `0.8 KB` | **`ce` is 51× faster (`4.5 ms` vs `231.1 ms`)** |
-| **Inbound Callers (`validate`)** | `immich` | `get_callers` | **`2.1 ms`** | **`1.0 KB`** | `trace_path` | `36.9 ms` | `15.6 KB` (`ambiguous`) | **`ce` is 17.6× faster and resolves callers in 1 call**; `CBM` returns `ambiguous` candidates |
-| **Inbound Callers (`validate`)** | `twenty` | `get_callers` | **`2.5 ms`** | **`4.9 KB`** | `trace_path` | `31.1 ms` | `42.3 KB` (`ambiguous`) | **`ce` is 12.4× faster and resolves callers in 1 call**; `CBM` dumps 42.3 KB of candidates |
-| **File Outline (`auth.*`)** | `immich` | `get_file_outline` | **`2.3 ms`** | `10.9 KB` | `get_file_outline` | `44.8 ms` | `3.9 KB` | **`ce` is 19.5× faster (`2.3 ms` vs `44.8 ms`)** |
-| **File Outline (`auth.*`)** | `twenty` | `get_file_outline` | **`2.7 ms`** | `14.9 KB` | `get_file_outline` | `125.6 ms` | `6.7 KB` | **`ce` is 46.5× faster (`2.7 ms` vs `125.6 ms`)** on 24.5k-file outline lookup |
-| **Cypher Query (`LIMIT 10`)** | `immich` | `execute_custom_read_cypher` | **`1.7 ms`** | `0.2 KB` | `query_graph` | `69.8 ms` | `0.3 KB` | **`ce` is 41× faster** (`1.7 ms` vs `69.8 ms`) |
-| **Cypher Query (`LIMIT 10`)** | `twenty` | `execute_custom_read_cypher` | **`1.8 ms`** | `0.3 KB` | `query_graph` | `125.9 ms` | `0.4 KB` | **`ce` is 70× faster** (`1.8 ms` vs `125.9 ms`) |
-| **Data Lineage (`user` substring)** | `immich` | `inspect_data_lineage` | **`7.4 ms`** | `34.5 KB` | *N/A* | — | — | `ce`-exclusive: traces SQL/ORM table readers & writers across `*user*` tables |
-| **Data Lineage (`user` substring)** | `twenty` | `inspect_data_lineage` | **`6.0 ms`** | `16.8 KB` | *N/A* | — | — | `ce`-exclusive: traces SQL/ORM table readers & writers across `*user*` tables |
-| **Project Dependencies** | `twenty` | `get_project_dependencies` | **`3.8 ms`** | `5.5 KB` | *N/A* | — | — | `ce`-exclusive: inter-package dependency graph (`3.1 ms` on `immich`) |
-| **Semantic Invariant Gates** | `twenty` | `check_semantic_gates` | **`1.5 ms`** | `0.2 KB` | *N/A* | — | — | `ce`-exclusive: empty-suite baseline overhead (`1.4 ms` on `immich`) |
+| **Cold MCP Startup (`initialize`)** | `immich` / `twenty` | `ce mcp` | **`10.4 ms` / `12.9 ms`** | `6.9 MB` RSS | `codebase-memory-mcp` | `3,433.9 ms` / `3,410.7 ms` | `28–29 MB` RSS | **`ce` initializes 264×–330× faster** (`~10–13 ms` vs `3.4 s`) with `~4×` lower RSS |
+| **Architecture Overview** | `immich` | `get_architecture_map` | **`11.7 ms`** | `14.0 KB` | `get_architecture` | `110.1 ms` | `2.9 KB` | **`ce` is 9.4× faster** and maps sub-projects, DBs, ingress & egress |
+| **Architecture Overview** | `twenty` | `get_architecture_map` | **`12.1 ms`** | `30.4 KB` | `get_architecture` | `266.2 ms` | `5.6 KB` | **`ce` is 22.0× faster (`12.1 ms` vs `266.2 ms`)** across the 24.5k-file monorepo |
+| **Graph Schema (1st call)** | `immich` | `get_taxonomy` | **`2.8 ms`** | `8.5 KB` | `get_graph_schema` | `34.3 ms` | `1.0 KB` | **`ce` is 12.3× faster (`2.8 ms` vs `34.3 ms`)** with compact ontology summary |
+| **Graph Schema (1st call)** | `twenty` | `get_taxonomy` | **`2.2 ms`** | `9.0 KB` | `get_graph_schema` | `71.2 ms` | `1.0 KB` | **`ce` is 32.4× faster (`2.2 ms` vs `71.2 ms`)** |
+| **Graph Schema (Cached)** | `immich` | `get_taxonomy` | **`1.7 ms`** | `8.5 KB` | `get_graph_schema` | `48.1 ms` | `1.0 KB` | **`ce` is 28.3× faster (`1.7 ms`)** |
+| **Graph Schema (Cached)** | `twenty` | `get_taxonomy` | **`1.8 ms`** | `9.0 KB` | `get_graph_schema` | `74.5 ms` | `1.0 KB` | **`ce` is 41.4× faster (`1.8 ms`)** |
+| **Symbol Search (`AuthService`)** | `immich` | `find_symbol` | **`4.3 ms`** | `2.5 KB` | `search_graph` | `66.9 ms` | `0.9 KB` | **`ce` is 15.6× faster (`4.3 ms` vs `66.9 ms`)** |
+| **Symbol Search (`AuthService`)** | `twenty` | `find_symbol` | **`4.7 ms`** | `1.2 KB` | `search_graph` | `110.1 ms` | `0.8 KB` | **`ce` is 23.4× faster (`4.7 ms` vs `110.1 ms`)** |
+| **Inbound Callers (`validate`)** | `immich` | `get_callers` | **`2.8 ms`** | **`1.0 KB`** | `trace_path` | `25.5 ms` | `15.6 KB` (`ambiguous`) | **`ce` is 9.1× faster and resolves callers in 1 call**; `CBM` returns `ambiguous` candidates |
+| **Inbound Callers (`validate`)** | `twenty` | `get_callers` | **`2.8 ms`** | **`4.9 KB`** | `trace_path` | `31.3 ms` | `42.3 KB` (`ambiguous`) | **`ce` is 11.2× faster and resolves callers in 1 call**; `CBM` dumps 42.3 KB of candidates |
+| **File Outline (`auth.*`)** | `immich` | `get_file_outline` | **`2.5 ms`** | `10.9 KB` | `get_file_outline` | `32.6 ms` | `3.9 KB` | **`ce` is 13.0× faster (`2.5 ms` vs `32.6 ms`)** |
+| **File Outline (`auth.*`)** | `twenty` | `get_file_outline` | **`2.8 ms`** | `14.9 KB` | `get_file_outline` | `60.8 ms` | `6.7 KB` | **`ce` is 21.7× faster (`2.8 ms` vs `60.8 ms`)** on 24.5k-file outline lookup |
+| **Cypher Query (`LIMIT 10`)** | `immich` | `execute_custom_read_cypher` | **`2.1 ms`** | `0.2 KB` | `query_graph` | `46.4 ms` | `0.3 KB` | **`ce` is 22.1× faster** (`2.1 ms` vs `46.4 ms`) |
+| **Cypher Query (`LIMIT 10`)** | `twenty` | `execute_custom_read_cypher` | **`1.9 ms`** | `0.3 KB` | `query_graph` | `67.9 ms` | `0.5 KB` | **`ce` is 35.7× faster** (`1.9 ms` vs `67.9 ms`) |
+| **Data Lineage (`user` substring)** | `immich` | `inspect_data_lineage` | **`10.7 ms`** | `39.6 KB` | *N/A* | — | — | `ce`-exclusive: traces SQL/ORM table readers & writers across `*user*` tables |
+| **Data Lineage (`user` substring)** | `twenty` | `inspect_data_lineage` | **`5.8 ms`** | `16.8 KB` | *N/A* | — | — | `ce`-exclusive: traces SQL/ORM table readers & writers across `*user*` tables |
+| **Project Dependencies** | `twenty` | `get_project_dependencies` | **`3.9 ms`** | `5.5 KB` | *N/A* | — | — | `ce`-exclusive: inter-package dependency graph (`3.2 ms` on `immich`) |
+| **Semantic Invariant Gates** | `twenty` | `check_semantic_gates` | **`1.4 ms`** | `0.2 KB` | *N/A* | — | — | `ce`-exclusive: empty-suite baseline overhead (`1.4 ms` on `immich`) |
 
 ---
 
@@ -185,10 +185,10 @@ In `v2.3.1`, `ce` exposes **`19` cohesive, low-schema-overhead tools** (consolid
 2. **Unique Workflow Tools (`compare_graphs`, `manage_adr`, `ingest_traces`, `search_code`):** `CBM` provides built-in graph snapshot diffing across git branches, Architecture Decision Record (ADR) management, OpenTelemetry runtime trace ingestion, and regex code search inside the same MCP binary.
 
 ### 6.2 Where `CodeExplorer` (`ce v2.3.1`, Native Rust) Excels
-1. **3.0–3.6× Faster Cold Indexing, Lower RAM & Up to 3.3× Smaller SQLite DB:** `ce v2` indexes `immich` in **`4.83 s`** (`3.64×` faster than `CBM v0.13.0`'s `17.57 s`, `422 MB` vs `660 MB` RAM, `67.2 MB` vs `224.9 MB` DB) and `twenty` in **`35.69 s`** (`2.95×` faster than `CBM v0.13.0`'s `105.24 s`, `2,000 MB` vs `2,355 MB` RAM, `449.7 MB` vs `738.9 MB` DB) while extracting `2.32×` more nodes and `1.79×` more edges with `0` parse warnings.
+1. **2.5–3.3× Faster Cold Indexing, Lower RAM & Up to 3.3× Smaller SQLite DB:** `ce v2` indexes `immich` in **`4.77 s`** (`3.34×` faster than `CBM v0.13.0`'s `15.91 s`, `409 MB` vs `657 MB` RAM, `67.2 MB` vs `225.1 MB` DB) and `twenty` in **`36.38 s`** (`2.53×` faster than `CBM v0.13.0`'s `92.11 s`, `1,994 MB` vs `2,352 MB` RAM, `449.7 MB` vs `738.7 MB` DB) while extracting `2.32×` more nodes and `1.79×` more edges with `0` parse warnings.
 2. **100% Part 1 Recall Across Framework-Driven TypeScript (`100` vs `50` Micro-Recall, `8W / 0T / 0L`):** `ce` resolves cross-file NestJS constructor-injected and inherited-field service calls (`C6`: `100` vs `85–92`), GraphQL `@Resolver` and template-literal REST controllers (`C1`: `100` vs `0–90`), interprocedurally sliced URLs, factory-injected `baseURL`s, unique-server cross-language routes, and dynamic `ArbitraryInternetResource` HTTP calls (`C2`: `100` vs `0–25`), and TypeScript `implements` + cross-package + external `ImportedType` bases/mixins (`C7`: `100` vs `15–65`).
 3. **Layer 4 & Layer 5 Architectural Ontology (`97.5%` Combined Part 2 Recall — `235/241` with Zero Hacks):** `ce` models ORM database tables (`TypeORM`, `Kysely` — `100%` on both repos), SQL/repository read/write lineage (`6,704` non-test edges on `twenty`, `2,186` on `immich` — `100%` on both repos), BullMQ producers, consumers, and symbolic enum/class topics across both direct decorators and custom wrapper/reflection layers (`95–100%` on both repos), and monorepo sub-project boundaries (`100%` on both repos).
-4. **1.4–11.8 ms MCP Queries Across Every Operation & Single-Round-Trip Caller Resolution:** Over persistent stdio, `ce v2.3.1` initializes in **`9.2 ms`** (`6.9 MB` RSS vs `4,436–4,884 ms` and `27–29 MB` RSS for `CBM v0.13.0`) and beats `CBM` on every measured MCP operation on both repos: `get_architecture_map` in **`6.6–11.8 ms`** (`40–45×` faster), `get_file_outline` in **`2.3–2.7 ms`** (`20–47×` faster), `get_taxonomy` in **`1.6–2.0 ms`** (`43–76×` faster), `find_symbol` in **`3.5–4.5 ms`** (`36–51×` faster), `get_callers` in **`2.1–2.5 ms`** (resolving callers in 1 call instead of returning an ambiguous candidate dump), and Cypher queries in **`1.7–1.8 ms`** (`41–70×` faster).
+4. **1.4–12.1 ms MCP Queries Across Every Operation & Single-Round-Trip Caller Resolution:** Over persistent stdio, `ce v2.3.1` initializes in **`10.4–12.9 ms`** (`6.9 MB` RSS vs `3,411–3,434 ms` and `28–29 MB` RSS for `CBM v0.13.0`) and beats `CBM` on every measured MCP operation on both repos: `get_architecture_map` in **`11.7–12.1 ms`** (`9.4–22×` faster), `get_file_outline` in **`2.5–2.8 ms`** (`13–22×` faster), `get_taxonomy` in **`1.7–2.8 ms`** (`12–41×` faster), `find_symbol` in **`4.3–4.7 ms`** (`16–23×` faster), `get_callers` in **`2.8 ms`** (resolving callers in 1 call instead of returning an ambiguous candidate dump), and Cypher queries in **`1.9–2.1 ms`** (`22–36×` faster).
 
 ### 6.3 Actionable Engineering Backlog for `ce` Identified by This Benchmark
 1. **Propagate Composite Relation Columns (`C10-schema` on `twenty`, Recall `76`):** Link composite relation columns defined without explicit `@Column` decorators to child `:Table` nodes.

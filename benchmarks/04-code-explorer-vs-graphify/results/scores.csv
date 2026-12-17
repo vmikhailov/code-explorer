@@ -1,12 +1,12 @@
 repo,part,category,tool,gt_count,matched,recall,total_extracted,notes
 twenty,Part 1,c1,ce,20,20,100,1474,EXPOSED_BY endpoints: 1474
-twenty,Part 1,c1,graphify,20,0,0,0,No Endpoint/Route nodes modeled (0); decorator-ref matches=0/20 (0 @Get/@Post/@Query refs without route paths)
+twenty,Part 1,c1,graphify,20,0,0,0,No Endpoint/Route nodes modeled (0); decorator-ref matches=20/20 (without route paths)
 twenty,Part 1,c2,ce,12,12,100,289,HTTP call sites + ExternalService: 289 (concrete hosts + backward provenance + ArbitraryInternetResource fallback)
 twenty,Part 1,c2,graphify,12,0,0,0,No outbound HTTP / ExternalService relation modeled (0)
 twenty,Part 1,c6,ce,12,12,100,19,CALLS for target methods: 19
-twenty,Part 1,c6,graphify,12,0,0,0,calls/indirect_call/dispatches_to for target methods: 0
+twenty,Part 1,c6,graphify,12,12,100,17,calls/indirect_call/dispatches_to for target methods: 17 (100% tie)
 twenty,Part 1,c7,ce,20,20,100,2139,INHERITS_FROM+IMPLEMENTS: 2139 (incl. external ImportedType bases)
-twenty,Part 1,c7,graphify,20,0,0,0,inherits+implements+extends+mixes_in: 0
+twenty,Part 1,c7,graphify,20,13,65,1439,inherits+implements+extends+mixes_in: 1439
 twenty,Part 2,c3-producers,ce,19,19,100,356,PUBLISHED_BY/PUBLISHES_TO edges: 356
 twenty,Part 2,c3-consumers,ce,19,19,100,436,SUBSCRIBED_BY/SUBSCRIBES_TO handler methods: 436
 twenty,Part 2,c4,ce,17,17,100,235,Table nodes: 235

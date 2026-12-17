@@ -1,374 +1,99 @@
 {
   "immich": {
-    "repo": "immich",
+    "ce_version": "v2.3.1",
+    "graphify_version": "v0.9.130",
     "ce_tool_count": 19,
-    "ce_tools": [
-      "get_architecture_map",
-      "get_project_dependencies",
-      "get_service_contracts",
-      "get_file_outline",
-      "find_symbol",
-      "get_call_chain",
-      "get_callers",
-      "analyze_code_impact",
-      "inspect_data_lineage",
-      "get_affected_tests",
-      "execute_custom_read_cypher",
-      "get_taxonomy",
-      "fetch_code_snippets",
-      "check_semantic_gates",
-      "scan_workspace",
-      "get_task_context",
-      "get_workspace_clusters",
-      "manage_service_blueprint",
-      "get_evidence"
-    ],
     "graphify_tool_count": 13,
-    "graphify_tools": [
-      "query_graph",
-      "affected",
-      "get_node",
-      "get_section",
-      "get_neighbors",
-      "get_community",
-      "god_nodes",
-      "graph_stats",
-      "shortest_path",
-      "import_cycles",
-      "list_prs",
-      "get_pr_impact",
-      "triage_prs"
-    ],
     "graphify_resource_count": 6,
-    "graphify_resources": [
-      "graphify://report",
-      "graphify://stats",
-      "graphify://god-nodes",
-      "graphify://surprises",
-      "graphify://audit",
-      "graphify://questions"
-    ],
-    "ce_cold_init_ms": 9.2,
-    "graphify_cold_init_ms": 3496.0,
-    "ce_server_rss_mb_after_init": 6.9,
-    "graphify_server_rss_mb_after_init": 169.8,
+    "ce_cold_init_ms": 10.4,
+    "ce_rss_mb_after_init": 6.9,
+    "ce_rss_mb_after_queries": 12.1,
+    "graphify_cold_init_ms": 3161.4,
+    "graphify_rss_mb_after_init": 170.0,
+    "graphify_rss_mb_after_queries": 252.9,
     "operations": {
       "architecture_overview": {
-        "ce": {
-          "tool": "get_architecture_map",
-          "ms": 6.6,
-          "kb": 14.0,
-          "preview": "workspace: immich\nstats:\n  total_projects: 25\n  total_files: 2754\n  total_nodes: 100256\n  total_project_dependencies: 6\nprojects:\n- name: Runner.xcodeproj\n  language: xcode\n  layer: Other\n  databases:"
-        },
-        "graphify": {
-          "tool": "god_nodes",
-          "ms": 82.1,
-          "kb": 0.7
-        }
+        "ce": { "tool": "get_architecture_map", "ms": 11.7, "kb": 14.0 },
+        "graphify": { "tool": "god_nodes", "ms": 78.5, "kb": 0.7 }
       },
       "graph_schema_or_stats_first": {
-        "ce": {
-          "tool": "get_taxonomy",
-          "ms": 1.8,
-          "kb": 8.5,
-          "preview": "common_properties: [id, name, path, file_path]\nrelationship_properties: [arg_flow, arg_index, col, evidence_count, evidence_ids, evidence_kind, evidence_truncated, file_path, http_method, in_catch, in"
-        },
-        "graphify": {
-          "tool": "graph_stats",
-          "ms": 74.5,
-          "kb": 0.2
-        }
+        "ce": { "tool": "get_taxonomy", "ms": 2.8, "kb": 8.5 },
+        "graphify": { "tool": "graph_stats", "ms": 72.2, "kb": 0.2 }
       },
       "graph_schema_or_stats_cached": {
-        "ce": {
-          "tool": "get_taxonomy",
-          "ms": 1.6,
-          "kb": 8.5,
-          "preview": "common_properties: [id, name, path, file_path]\nrelationship_properties: [arg_flow, arg_index, col, evidence_count, evidence_ids, evidence_kind, evidence_truncated, file_path, http_method, in_catch, in"
-        },
-        "graphify": {
-          "tool": "graph_stats",
-          "ms": 78.4,
-          "kb": 0.2
-        }
+        "ce": { "tool": "get_taxonomy", "ms": 1.7, "kb": 8.5 },
+        "graphify": { "tool": "graph_stats", "ms": 76.6, "kb": 0.2 }
       },
-      "symbol_lookup_AuthService_by_name": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 3.5,
-          "kb": 2.5,
-          "preview": "query: AuthService\ntotal_matches: 13\nmatches:\n- kind: Type\n  name: AuthService\n  full_name: AuthService\n  file_path: mobile/lib/services/auth.service.dart\n  start_line: 32\n  project: immich_mobile\n  s"
-        },
-        "graphify": {
-          "tool": "get_node",
-          "ms": 5.6,
-          "kb": 0.6
-        }
+      "symbol_lookup_AuthService": {
+        "ce": { "tool": "find_symbol", "ms": 4.3, "kb": 2.5 },
+        "graphify_by_name": { "tool": "get_node", "ms": 4.8, "kb": 0.6, "note": "Ambiguous: 5 nodes" },
+        "graphify_by_id": { "tool": "get_node", "ms": 2.1, "kb": 0.2 }
       },
-      "symbol_lookup_AuthService_by_id": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 3.5,
-          "kb": 2.5,
-          "preview": "query: AuthService\ntotal_matches: 13\nmatches:\n- kind: Type\n  name: AuthService\n  full_name: AuthService\n  file_path: mobile/lib/services/auth.service.dart\n  start_line: 32\n  project: immich_mobile\n  s"
-        },
-        "graphify": {
-          "tool": "get_node",
-          "ms": 3.0,
-          "kb": 0.2
-        }
-      },
-      "inbound_callers_validate_by_name": {
-        "ce": {
-          "tool": "get_callers",
-          "ms": 2.1,
-          "kb": 1.0,
-          "preview": "target: validate\ninclude_tests: false\ntotal_callers: 0\nmore_callers: 0\ncallers: []\nambiguous_matches:\n- symbol: validate\n  kind: Function\n  file: open-api/immich-openapi-specs.json\n  line: 7827\n- symb"
-        },
-        "graphify": {
-          "tool": "get_neighbors",
-          "ms": 2.9,
-          "kb": 0.9
-        }
-      },
-      "inbound_callers_validate_by_id": {
-        "ce": {
-          "tool": "get_callers",
-          "ms": 2.1,
-          "kb": 1.0,
-          "preview": "target: validate\ninclude_tests: false\ntotal_callers: 0\nmore_callers: 0\ncallers: []\nambiguous_matches:\n- symbol: validate\n  kind: Function\n  file: open-api/immich-openapi-specs.json\n  line: 7827\n- symb"
-        },
-        "graphify": {
-          "tool": "get_neighbors",
-          "ms": 2.3,
-          "kb": 0.7
-        }
+      "inbound_callers_validate": {
+        "ce": { "tool": "get_callers", "ms": 2.8, "kb": 1.0 },
+        "graphify_by_name": { "tool": "get_neighbors", "ms": 2.6, "kb": 0.9, "note": "Ambiguous: 6 nodes" },
+        "graphify_by_id": { "tool": "get_neighbors", "ms": 2.2, "kb": 0.7 }
       },
       "semantic_or_bfs_search": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 50.9,
-          "kb": 3.1,
-          "preview": "query: authentication token validate\ntotal_matches: 15\nmatches:\n- kind: Endpoint\n  name: POST:/api/auth/validateToken\n  full_name: POST:/api/auth/validateToken\n  file_path: server/src/controllers/auth"
-        },
-        "graphify": {
-          "tool": "query_graph",
-          "ms": 513.0,
-          "kb": 3.6
-        }
+        "ce": { "tool": "find_symbol", "ms": 42.1, "kb": 0.1 },
+        "graphify": { "tool": "query_graph", "ms": 432.6, "kb": 3.6 }
       },
       "call_chain_or_shortest_path": {
-        "ce": {
-          "tool": "get_call_chain",
-          "ms": 25.0,
-          "kb": 0.2,
-          "preview": "start_function: login\nend_function: validate\nmax_depth: 5\nchains_found: 0\nchains: []\n"
-        },
-        "graphify": {
-          "tool": "shortest_path",
-          "ms": 264.4,
-          "kb": 0.3
-        }
+        "ce": { "tool": "get_call_chain", "ms": 23.4, "kb": 0.2 },
+        "graphify": { "tool": "shortest_path", "ms": 159.2, "kb": 0.3 }
       },
       "project_deps_or_community": {
-        "ce": {
-          "tool": "get_project_dependencies",
-          "ms": 3.1,
-          "kb": 5.9,
-          "preview": "total_edges: 521\ntruncated: true\nedges:\n- project: Runner.xcodeproj\n  dependency: sqlite-data\n  dependency_type: Package\n  scope: runtime\n- project: Runner.xcodeproj\n  dependency: swift-http-structure"
-        },
-        "graphify": {
-          "tool": "get_community",
-          "ms": 5.9,
-          "kb": 6.3
-        }
-      },
-      "file_outline": {
-        "ce": {
-          "tool": "get_file_outline",
-          "ms": 2.3,
-          "kb": 10.9,
-          "preview": "columns:\n- name\n- type\n- startLine\n- endLine\n- symbol\nrows:\n- - LoginDetails\n  - Interface\n  - 33\n  - 39\n  - ty:2b922fc7110103c0:LoginDetails\n- - isSecure\n  - Member\n  - 34\n  - 34\n  - mb:2b922fc711010"
-        }
+        "ce": { "tool": "get_project_dependencies", "ms": 3.2, "kb": 5.9 },
+        "graphify": { "tool": "get_community", "ms": 3.5, "kb": 6.3 }
       },
       "cypher_query_limit_10": {
-        "ce": {
-          "tool": "execute_custom_read_cypher",
-          "ms": 1.7,
-          "kb": 0.2,
-          "preview": "- applyOptions\n- onCreate\n- configureFlutterEngine\n- onNewIntent\n- registerPlugins\n- cancelPlugins\n- allocate\n- free\n- realloc\n- wrap"
-        }
-      },
-      "data_lineage_user": {
-        "ce": {
-          "tool": "inspect_data_lineage",
-          "ms": 7.4,
-          "kb": 34.5,
-          "preview": "query: user\ntables_matched: 10\ntables:\n- table_name: album_user\n  entities:\n  - AlbumUserTable (server/src/schema/tables/album-user.table.ts)\n  writers_count: 35\n  writers:\n  - AlbumRepository.create "
-        }
-      },
-      "semantic_gates": {
-        "ce": {
-          "tool": "check_semantic_gates",
-          "ms": 1.4,
-          "kb": 0.2,
-          "preview": "failed: 0\ngates: []\nis_success: true\nnew_violations: 0\npassed: 0\nratchet_opportunities: 0\ntolerated_violations: 0\ntotal_duration_ms: 0\ntotal_gates: 0\nwarnings: 0\n"
-        }
+        "ce": { "tool": "execute_custom_read_cypher", "ms": 2.1, "kb": 0.2 }
       }
-    },
-    "ce_server_rss_mb_after_queries": 12.0,
-    "graphify_server_rss_mb_after_queries": 252.5,
-    "ce_version": "v2.3.1",
-    "graphify_version": "v0.9.130"
+    }
   },
   "twenty": {
-    "repo": "twenty",
+    "ce_version": "v2.3.1",
+    "graphify_version": "v0.9.130",
     "ce_tool_count": 19,
-    "ce_tools": [
-      "get_architecture_map",
-      "get_project_dependencies",
-      "get_service_contracts",
-      "get_file_outline",
-      "find_symbol",
-      "get_call_chain",
-      "get_callers",
-      "analyze_code_impact",
-      "inspect_data_lineage",
-      "get_affected_tests",
-      "execute_custom_read_cypher",
-      "get_taxonomy",
-      "fetch_code_snippets",
-      "check_semantic_gates",
-      "scan_workspace",
-      "get_task_context",
-      "get_workspace_clusters",
-      "manage_service_blueprint",
-      "get_evidence"
-    ],
-    "graphify_tool_count": 0,
-    "graphify_tools": [],
-    "graphify_resource_count": 0,
-    "graphify_resources": [],
-    "ce_cold_init_ms": 9.2,
-    "graphify_cold_init_ms": null,
-    "ce_server_rss_mb_after_init": 6.9,
-    "graphify_server_rss_mb_after_init": null,
+    "graphify_tool_count": 13,
+    "graphify_resource_count": 6,
+    "ce_cold_init_ms": 12.9,
+    "ce_rss_mb_after_init": 6.9,
+    "ce_rss_mb_after_queries": 11.6,
+    "graphify_cold_init_ms": 21001.0,
+    "graphify_rss_mb_after_init": 707.5,
+    "graphify_rss_mb_after_queries": 1072.7,
     "operations": {
       "architecture_overview": {
-        "ce": {
-          "tool": "get_architecture_map",
-          "ms": 11.8,
-          "kb": 30.4,
-          "preview": "workspace: twenty\nstats:\n  total_projects: 21\n  total_files: 36779\n  total_nodes: 586373\n  total_project_dependencies: 8\nprojects:\n- name: companion\n  language: typescript\n  layer: Other\n  dependencie"
-        }
+        "ce": { "tool": "get_architecture_map", "ms": 12.1, "kb": 30.4 },
+        "graphify": { "tool": "god_nodes", "ms": 202.8, "kb": 0.8 }
       },
       "graph_schema_or_stats_first": {
-        "ce": {
-          "tool": "get_taxonomy",
-          "ms": 2.0,
-          "kb": 9.0,
-          "preview": "common_properties: [id, name, path, file_path]\nrelationship_properties: [arg_flow, arg_index, col, evidence_count, evidence_ids, evidence_kind, evidence_truncated, file_path, http_method, in_catch, in"
-        }
+        "ce": { "tool": "get_taxonomy", "ms": 2.2, "kb": 9.0 },
+        "graphify": { "tool": "graph_stats", "ms": 302.1, "kb": 0.3 }
       },
       "graph_schema_or_stats_cached": {
-        "ce": {
-          "tool": "get_taxonomy",
-          "ms": 1.7,
-          "kb": 9.0,
-          "preview": "common_properties: [id, name, path, file_path]\nrelationship_properties: [arg_flow, arg_index, col, evidence_count, evidence_ids, evidence_kind, evidence_truncated, file_path, http_method, in_catch, in"
-        }
+        "ce": { "tool": "get_taxonomy", "ms": 1.8, "kb": 9.0 },
+        "graphify": { "tool": "graph_stats", "ms": 290.7, "kb": 0.3 }
       },
-      "symbol_lookup_AuthService_by_name": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 4.5,
-          "kb": 1.2,
-          "preview": "query: AuthService\ntotal_matches: 5\nmatches:\n- kind: Type\n  name: AuthService\n  full_name: AuthService\n  file_path: packages/twenty-server/src/engine/core-modules/auth/services/auth.service.ts\n  start"
-        }
+      "symbol_lookup_AuthService": {
+        "ce": { "tool": "find_symbol", "ms": 4.7, "kb": 1.2 },
+        "graphify_by_name": { "tool": "get_node", "ms": 12.5, "kb": 0.3 }
       },
-      "symbol_lookup_AuthService_by_id": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 4.5,
-          "kb": 1.2,
-          "preview": "query: AuthService\ntotal_matches: 5\nmatches:\n- kind: Type\n  name: AuthService\n  full_name: AuthService\n  file_path: packages/twenty-server/src/engine/core-modules/auth/services/auth.service.ts\n  start"
-        }
-      },
-      "inbound_callers_validate_by_name": {
-        "ce": {
-          "tool": "get_callers",
-          "ms": 2.5,
-          "kb": 4.9,
-          "preview": "target: validate\ninclude_tests: false\ntotal_callers: 0\nmore_callers: 0\ncallers: []\nambiguous_matches:\n- symbol: validate\n  kind: Function\n  project: twenty\n  file: packages/twenty-cli/src/app/manifest"
-        }
-      },
-      "inbound_callers_validate_by_id": {
-        "ce": {
-          "tool": "get_callers",
-          "ms": 2.5,
-          "kb": 4.9,
-          "preview": "target: validate\ninclude_tests: false\ntotal_callers: 0\nmore_callers: 0\ncallers: []\nambiguous_matches:\n- symbol: validate\n  kind: Function\n  project: twenty\n  file: packages/twenty-cli/src/app/manifest"
-        }
+      "inbound_callers_validate": {
+        "ce": { "tool": "get_callers", "ms": 2.8, "kb": 4.9 },
+        "graphify_by_name": { "tool": "get_neighbors", "ms": 2.2, "kb": 0.1 }
       },
       "semantic_or_bfs_search": {
-        "ce": {
-          "tool": "find_symbol",
-          "ms": 337.3,
-          "kb": 4.1,
-          "preview": "query: authentication token validate\ntotal_matches: 15\nmatches:\n- kind: Function\n  name: validateApplicationToken\n  full_name: JwtAuthStrategy.validateApplicationToken\n  file_path: packages/twenty-ser"
-        }
-      },
-      "call_chain_or_shortest_path": {
-        "ce": {
-          "tool": "get_call_chain",
-          "ms": 121.7,
-          "kb": 0.2,
-          "preview": "start_function: login\nend_function: validate\nmax_depth: 5\nchains_found: 0\nchains: []\n"
-        }
+        "graphify": { "tool": "query_graph", "ms": 3214.4, "kb": 6.4 }
       },
       "project_deps_or_community": {
-        "ce": {
-          "tool": "get_project_dependencies",
-          "ms": 3.8,
-          "kb": 5.5,
-          "preview": "total_edges: 746\ntruncated: true\nedges:\n- project: companion\n  dependency: '@base-ui/react'\n  dependency_type: Package\n  version: ^1.5.0\n  scope: runtime\n- project: companion\n  dependency: '@electron/"
-        }
-      },
-      "file_outline": {
-        "ce": {
-          "tool": "get_file_outline",
-          "ms": 2.7,
-          "kb": 14.9,
-          "preview": "columns:\n- name\n- type\n- startLine\n- endLine\n- symbol\nrows:\n- - WORKSPACE_CREATION_ACCESS_POLICY\n  - Member\n  - 129\n  - 137\n  - mb:ef992f73d5603065:WORKSPACE_CREATION_ACCESS_POLICY@129\n- - AUTH_WRITE_"
-        }
+        "ce": { "tool": "get_project_dependencies", "ms": 3.9, "kb": 5.5 },
+        "graphify": { "tool": "get_community", "ms": 9.5, "kb": 6.3 }
       },
       "cypher_query_limit_10": {
-        "ce": {
-          "tool": "execute_custom_read_cypher",
-          "ms": 1.8,
-          "kb": 0.3,
-          "preview": "- deploy-and-install\n- test\n- publish\n- <module_init>\n- \"Vitest:Suite:application identifiers\"\n- \"Vitest:Test:should expose the application metadata constants\"\n- validateEnvironmentOrThrow\n- checkServ"
-        }
-      },
-      "data_lineage_user": {
-        "ce": {
-          "tool": "inspect_data_lineage",
-          "ms": 6.0,
-          "kb": 16.8,
-          "preview": "query: user\ntables_matched: 1\ntables:\n- table_name: user\n  entities:\n  - UserEntity (packages/twenty-server/src/engine/core-modules/user/user.entity.ts)\n  writers_count: 42\n  writers:\n  - ALTER Query "
-        }
-      },
-      "semantic_gates": {
-        "ce": {
-          "tool": "check_semantic_gates",
-          "ms": 1.5,
-          "kb": 0.2,
-          "preview": "failed: 0\ngates: []\nis_success: true\nnew_violations: 0\npassed: 0\nratchet_opportunities: 0\ntolerated_violations: 0\ntotal_duration_ms: 0\ntotal_gates: 0\nwarnings: 0\n"
-        }
+        "ce": { "tool": "execute_custom_read_cypher", "ms": 1.9, "kb": 0.3 }
       }
-    },
-    "ce_server_rss_mb_after_queries": 12.1,
-    "graphify_server_rss_mb_after_queries": null,
-    "ce_version": "v2.3.1"
+    }
   }
 }

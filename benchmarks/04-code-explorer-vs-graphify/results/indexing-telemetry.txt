@@ -1,10 +1,33 @@
-ce-1.75.0-immich	wall_s=17.60	peak_ram_mb=780.5	db_mb=55.12	nodes=54978	edges=117070	state=Completed
-graphify-0.9.104-immich	wall_s=107.60	peak_ram_mb=956.9	graph_json_mb=31.98	total_dir_mb=52.31	nodes=31725	edges=76493	communities=896	state=Completed (detect=7.6s, ast_extract=72.9s, semantic=0.7s, build=11.8s, cluster=7.7s, analyze=0.5s, export=2.6s)
-ce-1.75.0-twenty	wall_s=147.33	peak_ram_mb=4660.6	db_mb=783.99	nodes=456711	edges=960660	state=Completed (L1+L2=14s, L3_single_pass_topo=51s, L4=4s, L5=19s, BulkFlush+Indices+PostIndex=58s)
-graphify-0.9.104-twenty	wall_s=>2740.0	peak_ram_mb=2140.0	graph_json_mb=0.0	total_dir_mb=8.10	nodes=0	edges=0	state=TimedOut_DNF_45m (detect=117.1s, parallel_ast_extract=415s, hung >36m in single-threaded _collect_js_symbol_resolution_facts + O(U*N) _collision_aware in extractors/resolution.py)
-ce-2.3.0-immich	wall_s=4.56	peak_ram_mb=402.3	db_mb=67.19	nodes=100209	edges=295838	state=Completed (engine=4.42s: L1+L2=60ms, L3+L4=1890ms, L5=1180ms, SQLitePersist=1285ms)
-ce-2.3.0-twenty	wall_s=35.37	peak_ram_mb=1892.8	db_mb=449.47	nodes=586260	edges=1686488	state=Completed (engine=34.88s: L1+L2=699ms, L3+L4=13517ms, L5=9918ms, SQLitePersist=10720ms)
-ce-2.3.0-v9-immich	wall_s=4.83	peak_ram_mb=421.9	db_mb=67.24	nodes=100256	edges=296329	state=Completed (engine=4.69s: L1+L2=62ms, L3+L4=2064ms, L5=1229ms [5.4b_provenance=13ms], SQLitePersist=1331ms)
-ce-2.3.0-v9-twenty	wall_s=35.69	peak_ram_mb=2000.1	db_mb=449.74	nodes=586373	edges=1688587	state=Completed (engine=35.23s: L1+L2=732ms, L3+L4=13575ms, L5=10239ms [5.4b_provenance=107ms], SQLitePersist=10649ms)
-graphify-0.9.130-immich	wall_s=85.30	peak_ram_mb=1094.8	graph_json_mb=32.84	total_dir_mb=55.28	nodes=31924	edges=77453	communities=882	state=Completed (detect=15.9s, ast_extract=51.5s, semantic=0.4s)
-graphify-0.9.130-twenty	wall_s=>600.0	peak_ram_mb=3142.1	graph_json_mb=0.0	total_dir_mb=7.80	nodes=0	edges=0	state=TimedOut_DNF_10m (completed parallel AST extraction of 37,216 files, still hung in single-threaded Python post-processing without emitting graph.json)
+=== Cold Indexing Telemetry (Clean Idle-CPU Run, Same Windows Workstation) ===
+Host: Windows 11, idle CPU (1.7%-5.5% baseline), sequential runs on C:\Work\CodeExplorer\Benchmark\repos\
+ce version: 2.3.1 (Native Rust, SQLite + Cypher, full L1-L5 pipeline)
+graphify version: 0.9.130 (graphifyy, Python 3.12, Tree-sitter + NetworkX --code-only, 13 MCP tools + 6 resources)
+
+--- immich (immich-app/immich @ 2153d22f, 3,205 repo files, 461k LOC) ---
+ce v2.3.1:
+  Wall Time:      4.77 s
+  Peak RAM:       409.3 MB
+  SQLite DB:      67.24 MB (.ce/graph.db*)
+  Parse Warnings: 0
+
+graphify v0.9.130 (--code-only --force):
+  Wall Time:      46.87 s (ce is 9.83x faster)
+  Peak RAM:       1,100.1 MB (ce uses 2.69x less RAM)
+  Output Size:    32.84 MB graph.json / 55.31 MB graphify-out/
+  Graph Size:     31,924 nodes, 77,453 edges, 882 communities (2,859 code files)
+  Parse Warnings: 9 syntax errors + 213 zero-symbol files
+
+--- twenty (twentyhq/twenty @ 12e8fae4, 24,527 source files, 2.49M LOC) ---
+ce v2.3.1:
+  Wall Time:      36.38 s
+  Peak RAM:       1,993.9 MB
+  SQLite DB:      449.68 MB (.ce/graph.db*)
+  Parse Warnings: 0
+
+graphify v0.9.130 (--code-only --force):
+  Wall Time:      691.48 s / 11m 31s (ce is 19.01x faster)
+                  [detect: 115.1s, AST extract: 441.9s, semantic: 1.0s, build: 55.7s, cluster: 41.9s, analyze: 2.4s, export: 15.0s]
+  Peak RAM:       3,138.0 MB (ce uses 1.57x less RAM)
+  Output Size:    362.56 MB graph.json / 433.14 MB graphify-out/
+  Graph Size:     164,330 nodes, 612,482 edges, 1,919 communities (37,216 code files)
+  Parse Warnings: 14 incomplete YAML templates + 3,470 zero-symbol files
