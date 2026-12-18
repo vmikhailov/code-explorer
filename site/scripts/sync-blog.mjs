@@ -379,6 +379,40 @@ function loadPosts() {
       .filter(Boolean);
     const ogImage = meta.og_image || DEFAULT_OG_IMAGE;
     const coverImage = meta.cover_image ? String(meta.cover_image).trim() : '';
+    const scanCommit = meta.scan_commit ? String(meta.scan_commit).trim() : '';
+    const scanLoc = meta.scan_loc ? String(meta.scan_loc).trim() : '';
+    const scanFiles = meta.scan_files ? String(meta.scan_files).trim() : '';
+    const scanProjects = meta.scan_projects ? String(meta.scan_projects).trim() : '';
+    const scanTime = meta.scan_time ? String(meta.scan_time).trim() : '';
+    const scanGraph = meta.scan_graph ? String(meta.scan_graph).trim() : '';
+    const findings = String(meta.findings || '')
+      .split('|')
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const idx = item.indexOf(':');
+        if (idx > 0 && idx < 48) {
+          return {
+            label: item.slice(0, idx).trim(),
+            detail: item.slice(idx + 1).trim(),
+          };
+        }
+        return { label: 'Finding', detail: item };
+      });
+    const xraySummary =
+      scanCommit || scanLoc || scanTime || findings.length > 0
+        ? {
+            commit: scanCommit || undefined,
+            commitUrl:
+              scanCommit && repoUrl ? `${repoUrl}/tree/${scanCommit}` : undefined,
+            loc: scanLoc || undefined,
+            files: scanFiles || undefined,
+            projects: scanProjects || undefined,
+            scanTime: scanTime || undefined,
+            graph: scanGraph || undefined,
+            findings,
+          }
+        : undefined;
     const readingMinutes = meta.reading_time
       ? parseInt(meta.reading_time, 10) || estimateReadingMinutes(body)
       : estimateReadingMinutes(body);
@@ -410,6 +444,7 @@ function loadPosts() {
       tags,
       ogImage,
       coverImage: coverImage || undefined,
+      xraySummary,
       readingMinutes,
       hasMermaid,
       hasCeGraph,
@@ -516,6 +551,22 @@ export interface BlogTocItem {
   level: number;
 }
 
+export interface XRayFindingItem {
+  label: string;
+  detail: string;
+}
+
+export interface XRayScanSummary {
+  commit?: string;
+  commitUrl?: string;
+  loc?: string;
+  files?: string;
+  projects?: string;
+  scanTime?: string;
+  graph?: string;
+  findings: XRayFindingItem[];
+}
+
 export interface BlogPost {
   slug: string;
   routePath: string;
@@ -532,6 +583,7 @@ export interface BlogPost {
   tags: string[];
   ogImage: string;
   coverImage?: string;
+  xraySummary?: XRayScanSummary;
   readingMinutes: number;
   hasMermaid: boolean;
   hasCeGraph: boolean;

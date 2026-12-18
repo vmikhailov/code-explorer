@@ -10,6 +10,13 @@ author: Viacheslav Mikhailov
 tags: architecture-x-ray, litellm, python, rust, fastapi, prisma
 og_image: https://code-explorer.app/og/litellm-512.png
 cover_image: /og/litellm-cover.jpg
+scan_commit: cbe95ee2
+scan_loc: 5.73M LOC
+scan_files: 16,600 files
+scan_projects: 115 projects
+scan_time: 60.19s
+scan_graph: 959.9K nodes · 3.29M edges
+findings: Core-to-proxy inversions: 73 upward calls from 24 core SDK files into litellm/proxy/ | SQL ownership sprawl: 38 non-repository files writing raw SQL to identity and spend tables | Server monolith: 23,740-line litellm/proxy/proxy_server.py | Fail-open guards: Empty catch blocks in guardrail and route permission checks
 ---
 
 Most developers treat [`BerriAI/litellm`](https://github.com/BerriAI/litellm) as a lightweight Python SDK that normalizes LLM provider APIs, with an optional proxy server layered on top. When we indexed commit `cbe95ee2` (5,734,701 lines across 16,600 files, 115 projects, and 1,302 HTTP endpoints) in 60.19 seconds with CodeExplorer, the dependency graph showed the two halves fused together.

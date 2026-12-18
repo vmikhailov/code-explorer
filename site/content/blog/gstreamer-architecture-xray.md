@@ -10,6 +10,13 @@ author: Viacheslav Mikhailov
 tags: architecture-x-ray, gstreamer, c, cpp, meson, multimedia
 og_image: https://code-explorer.app/og/gstreamer-512.png
 cover_image: /og/gstreamer-cover.jpg
+scan_commit: d305ea63
+scan_loc: 3.74M LOC
+scan_files: 9,706 files
+scan_projects: 651 Meson projects
+scan_time: 36.51s
+scan_graph: 938.2K nodes · 2.15M edges
+findings: Zero-cycle DAG: 0 upward calls from core into plugins and 0 build-target cycles after 25 years | Bad plugin gravity: gst-plugins-bad holds 43% of LOC — larger than core, base, and good combined | Complexity cliff: Function complexity spikes 18x–59x outside core in demuxers and codecs | Parallel migrations: Unfinished v1/v2 pairs (play/player, adaptivedemux/2, decklink/2) side by side
 ---
 
 Most repositories we put through Architecture X-Ray are young, fast-moving AI stacks where boundaries eroded over eighteen months. [`GStreamer/gstreamer`](https://github.com/GStreamer/gstreamer) is the opposite experiment: a 25-year-old C multimedia framework that splits its own plugins into explicit quality tiers (`core`, `base`, `good`, `bad`, `ugly`).

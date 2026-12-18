@@ -68,6 +68,8 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
         post.description,
         post.repo || '',
         post.sectionLabel,
+        post.xraySummary?.commit || '',
+        ...(post.xraySummary?.findings.map((f) => `${f.label} ${f.detail}`) || []),
         ...post.tags,
         ...post.stack,
       ]
@@ -273,7 +275,39 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
                       <h2 className="blog-card-title">
                         <a href={post.routePath}>{post.title}</a>
                       </h2>
-                      <p className="blog-card-desc">{post.description}</p>
+                      {post.xraySummary ? (
+                        <div className="blog-card-xray">
+                          <div className="blog-card-specs">
+                            {[
+                              post.xraySummary.commit ? `@${post.xraySummary.commit}` : null,
+                              post.xraySummary.loc,
+                              post.xraySummary.files,
+                              post.xraySummary.projects,
+                              post.xraySummary.scanTime
+                                ? `indexed in ${post.xraySummary.scanTime}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .map((metric) => (
+                                <span key={metric} className="blog-card-spec-chip">
+                                  {metric}
+                                </span>
+                              ))}
+                          </div>
+                          {post.xraySummary.findings.length > 0 && (
+                            <dl className="blog-card-findings">
+                              {post.xraySummary.findings.map((item) => (
+                                <div key={item.label} className="blog-card-finding-row">
+                                  <dt>{item.label}</dt>
+                                  <dd>{item.detail}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="blog-card-desc">{post.description}</p>
+                      )}
                       <a href={post.routePath} className="link-quiet blog-card-link">
                         Read article
                       </a>

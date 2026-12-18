@@ -16,6 +16,22 @@ export interface BlogTocItem {
   level: number;
 }
 
+export interface XRayFindingItem {
+  label: string;
+  detail: string;
+}
+
+export interface XRayScanSummary {
+  commit?: string;
+  commitUrl?: string;
+  loc?: string;
+  files?: string;
+  projects?: string;
+  scanTime?: string;
+  graph?: string;
+  findings: XRayFindingItem[];
+}
+
 export interface BlogPost {
   slug: string;
   routePath: string;
@@ -32,6 +48,7 @@ export interface BlogPost {
   tags: string[];
   ogImage: string;
   coverImage?: string;
+  xraySummary?: XRayScanSummary;
   readingMinutes: number;
   hasMermaid: boolean;
   hasCeGraph: boolean;
@@ -100,6 +117,33 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     "ogImage": "https://code-explorer.app/og/gstreamer-512.png",
     "coverImage": "/og/gstreamer-cover.jpg",
+    "xraySummary": {
+      "commit": "d305ea63",
+      "commitUrl": "https://github.com/GStreamer/gstreamer/tree/d305ea63",
+      "loc": "3.74M LOC",
+      "files": "9,706 files",
+      "projects": "651 Meson projects",
+      "scanTime": "36.51s",
+      "graph": "938.2K nodes · 2.15M edges",
+      "findings": [
+        {
+          "label": "Zero-cycle DAG",
+          "detail": "0 upward calls from core into plugins and 0 build-target cycles after 25 years"
+        },
+        {
+          "label": "Bad plugin gravity",
+          "detail": "gst-plugins-bad holds 43% of LOC — larger than core, base, and good combined"
+        },
+        {
+          "label": "Complexity cliff",
+          "detail": "Function complexity spikes 18x–59x outside core in demuxers and codecs"
+        },
+        {
+          "label": "Parallel migrations",
+          "detail": "Unfinished v1/v2 pairs (play/player, adaptivedemux/2, decklink/2) side by side"
+        }
+      ]
+    },
     "readingMinutes": 12,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -174,6 +218,33 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     "ogImage": "https://code-explorer.app/og/langchain-512.png",
     "coverImage": "/og/langchain-cover.jpg",
+    "xraySummary": {
+      "commit": "849d718",
+      "commitUrl": "https://github.com/langchain-ai/langchain/tree/849d718",
+      "loc": "459,541 LOC",
+      "files": "2,850 files",
+      "projects": "23 packages",
+      "scanTime": "3.31s",
+      "graph": "69.5K nodes · 198.8K edges",
+      "findings": [
+        {
+          "label": "Partner inversions",
+          "detail": "28 undeclared upward edges from partner SDKs into top-level langchain"
+        },
+        {
+          "label": "Private coupling",
+          "detail": "langchain-xai calling private BaseChatOpenAI methods across packages"
+        },
+        {
+          "label": "Core cycles",
+          "detail": "14 bidirectional call cycles inside langchain-core"
+        },
+        {
+          "label": "Hidden runtime",
+          "detail": "Unofficial ChatGPT OAuth HTTP server inside langchain-openai"
+        }
+      ]
+    },
     "readingMinutes": 10,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -246,6 +317,33 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     "ogImage": "https://code-explorer.app/og/litellm-512.png",
     "coverImage": "/og/litellm-cover.jpg",
+    "xraySummary": {
+      "commit": "cbe95ee2",
+      "commitUrl": "https://github.com/BerriAI/litellm/tree/cbe95ee2",
+      "loc": "5.73M LOC",
+      "files": "16,600 files",
+      "projects": "115 projects",
+      "scanTime": "60.19s",
+      "graph": "959.9K nodes · 3.29M edges",
+      "findings": [
+        {
+          "label": "Core-to-proxy inversions",
+          "detail": "73 upward calls from 24 core SDK files into litellm/proxy/"
+        },
+        {
+          "label": "SQL ownership sprawl",
+          "detail": "38 non-repository files writing raw SQL to identity and spend tables"
+        },
+        {
+          "label": "Server monolith",
+          "detail": "23,740-line litellm/proxy/proxy_server.py"
+        },
+        {
+          "label": "Fail-open guards",
+          "detail": "Empty catch blocks in guardrail and route permission checks"
+        }
+      ]
+    },
     "readingMinutes": 11,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -310,6 +408,33 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     "ogImage": "https://code-explorer.app/og/ollama-512.png",
     "coverImage": "/og/ollama-cover.jpg",
+    "xraySummary": {
+      "commit": "51c2b71d",
+      "commitUrl": "https://github.com/ollama/ollama/tree/51c2b71d",
+      "loc": "516,093 LOC",
+      "files": "1,607 files",
+      "projects": "7 projects",
+      "scanTime": "5.48s",
+      "graph": "112.9K nodes · 307.1K edges",
+      "findings": [
+        {
+          "label": "Runtime shift",
+          "detail": "42% of all functions (7,921 / 18,853) live in mlx/ and mlxrunner/"
+        },
+        {
+          "label": "HTTP surface",
+          "detail": "Three separate HTTP servers exposing 67 endpoints across 4 API protocols"
+        },
+        {
+          "label": "IDE DB edits",
+          "detail": "CLI launcher closes VS Code to write directly to state.vscdb"
+        },
+        {
+          "label": "Agent launchers",
+          "detail": "18 built-in coding-agent launchers alongside a React + SQLite desktop app"
+        }
+      ]
+    },
     "readingMinutes": 6,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -372,6 +497,33 @@ export const BLOG_POSTS: BlogPost[] = [
     ],
     "ogImage": "https://code-explorer.app/og/openclaw-512.png",
     "coverImage": "/og/openclaw-cover.jpg",
+    "xraySummary": {
+      "commit": "07fe0437",
+      "commitUrl": "https://github.com/openclaw/openclaw/tree/07fe0437",
+      "loc": "14.65M LOC",
+      "files": "63,847 files",
+      "projects": "242 projects",
+      "scanTime": "303.5s",
+      "graph": "3.56M nodes · 8.78M edges",
+      "findings": [
+        {
+          "label": "Plugin facade",
+          "detail": "374-export plugin-sdk barrel routing extensions around import lint rules"
+        },
+        {
+          "label": "SQL sprawl",
+          "detail": "149 files querying one SQL table directly"
+        },
+        {
+          "label": "Copy-paste guards",
+          "detail": "2,719 duplicate copies of assertCurrent across test and runtime code"
+        },
+        {
+          "label": "Test & script bloat",
+          "detail": "7.49M LOC of tests (51%) and 1,349 leftover proof scripts"
+        }
+      ]
+    },
     "readingMinutes": 7,
     "hasMermaid": false,
     "hasCeGraph": true,

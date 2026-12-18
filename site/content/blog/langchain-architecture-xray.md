@@ -10,6 +10,13 @@ author: Viacheslav Mikhailov
 tags: architecture-x-ray, langchain, python, pydantic, llm
 og_image: https://code-explorer.app/og/langchain-512.png
 cover_image: /og/langchain-cover.jpg
+scan_commit: 849d718
+scan_loc: 459,541 LOC
+scan_files: 2,850 files
+scan_projects: 23 packages
+scan_time: 3.31s
+scan_graph: 69.5K nodes · 198.8K edges
+findings: Partner inversions: 28 undeclared upward edges from partner SDKs into top-level langchain | Private coupling: langchain-xai calling private BaseChatOpenAI methods across packages | Core cycles: 14 bidirectional call cycles inside langchain-core | Hidden runtime: Unofficial ChatGPT OAuth HTTP server inside langchain-openai
 ---
 
 On paper, [`langchain-ai/langchain`](https://github.com/langchain-ai/langchain) is a layered Python monorepo: `langchain-core` defines base abstractions at the bottom, 15 partner packages (`langchain-openai`, `langchain-anthropic`, `langchain-xai`, `langchain-deepseek`, and siblings) implement provider adapters in the middle, and top-level `langchain` orchestrates agents on top.

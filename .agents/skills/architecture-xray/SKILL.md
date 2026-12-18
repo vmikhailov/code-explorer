@@ -92,8 +92,16 @@ Never publish untested YAML gates. Inside the cloned repository:
   tags: architecture-x-ray, <project>, <lang1>, <lang2>
   og_image: https://code-explorer.app/og/<name>-512.png
   cover_image: /og/<name>-cover.jpg
+  scan_commit: <short-sha>
+  scan_loc: <N> LOC
+  scan_files: <N> files
+  scan_projects: <N> projects
+  scan_time: <N.NN>s
+  scan_graph: <N> nodes · <N> edges
+  findings: <Short label>: <concrete fact with number> | <Short label>: <concrete fact with number> | <Short label>: <concrete fact with number>
   ---
   ```
+- **Structured Scan Summary instead of AI-style lead paragraph**: `BlogPostPage.tsx` and `BlogIndexPage.tsx` automatically render `scan_*` + `findings` as a compact `ce scan summary` micro-table (technical telemetry strip + 2-column findings table) instead of displaying the long prose `description` block on the page (`description` is reserved for `<meta>` / OG / RSS). Always populate `scan_commit`, `scan_loc`, `scan_files`, `scan_projects`, `scan_time`, `scan_graph`, and 3–4 concise `findings` items separated by `|`.
 - **URL routing**: `site/scripts/sync-blog.mjs` automatically publishes `section: architecture-x-ray` at `/blog/x-ray/<name>` (and adds it to `/blog`, `/blog/x-ray`, `rss.xml`, and `sitemap.xml`).
 - **Human Voice & Anti-Slop Editorial Rules (Mandatory)**:
   - **Peer-to-peer senior engineer posture**: Write plain, concrete technical prose from one practitioner to another. Never sound like a Product Hunt pitch, a vendor press release, or an AI essay.

@@ -53,7 +53,7 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
 
               <header className="blog-header">
                 <h1 className="blog-title">{post.title}</h1>
-                <p className="blog-subtitle">{post.description}</p>
+                {!post.xraySummary && <p className="blog-subtitle">{post.description}</p>}
                 <div className="blog-byline">
                   <span>{post.author}</span>
                   <time dateTime={post.date}>{post.dateDisplay}</time>
@@ -72,6 +72,82 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                       </span>
                     ))}
                   </div>
+                )}
+                {post.xraySummary && (
+                  <section className="xray-summary" aria-label="Automated scan summary">
+                    <div className="xray-summary-head">
+                      <span className="xray-summary-kicker">ce scan summary</span>
+                      {post.xraySummary.commit &&
+                        (post.xraySummary.commitUrl ? (
+                          <a
+                            href={post.xraySummary.commitUrl}
+                            target="_blank"
+                            rel="noopener"
+                            className="xray-summary-commit"
+                          >
+                            @{post.xraySummary.commit}
+                          </a>
+                        ) : (
+                          <span className="xray-summary-commit">@{post.xraySummary.commit}</span>
+                        ))}
+                    </div>
+                    <dl className="xray-summary-specs">
+                      {post.repo && (
+                        <div className="xray-summary-spec">
+                          <dt>Target</dt>
+                          <dd>
+                            {post.repoUrl ? (
+                              <a href={post.repoUrl} target="_blank" rel="noopener">
+                                {post.repo}
+                              </a>
+                            ) : (
+                              post.repo
+                            )}
+                          </dd>
+                        </div>
+                      )}
+                      {(post.xraySummary.loc ||
+                        post.xraySummary.files ||
+                        post.xraySummary.projects) && (
+                        <div className="xray-summary-spec">
+                          <dt>Codebase</dt>
+                          <dd>
+                            {[
+                              post.xraySummary.loc,
+                              post.xraySummary.files,
+                              post.xraySummary.projects,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </dd>
+                        </div>
+                      )}
+                      {post.xraySummary.graph && (
+                        <div className="xray-summary-spec">
+                          <dt>Graph</dt>
+                          <dd>{post.xraySummary.graph}</dd>
+                        </div>
+                      )}
+                      {post.xraySummary.scanTime && (
+                        <div className="xray-summary-spec">
+                          <dt>Index time</dt>
+                          <dd>{post.xraySummary.scanTime}</dd>
+                        </div>
+                      )}
+                    </dl>
+                    {post.xraySummary.findings.length > 0 && (
+                      <table className="xray-summary-table">
+                        <tbody>
+                          {post.xraySummary.findings.map((item) => (
+                            <tr key={item.label}>
+                              <th scope="row">{item.label}</th>
+                              <td>{item.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </section>
                 )}
               </header>
 

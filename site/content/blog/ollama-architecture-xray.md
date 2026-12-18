@@ -10,6 +10,13 @@ author: Viacheslav Mikhailov
 tags: architecture-x-ray, ollama, go, mlx, sqlite
 og_image: https://code-explorer.app/og/ollama-512.png
 cover_image: /og/ollama-cover.jpg
+scan_commit: 51c2b71d
+scan_loc: 516,093 LOC
+scan_files: 1,607 files
+scan_projects: 7 projects
+scan_time: 5.48s
+scan_graph: 112.9K nodes · 307.1K edges
+findings: Runtime shift: 42% of all functions (7,921 / 18,853) live in mlx/ and mlxrunner/ | HTTP surface: Three separate HTTP servers exposing 67 endpoints across 4 API protocols | IDE DB edits: CLI launcher closes VS Code to write directly to state.vscdb | Agent launchers: 18 built-in coding-agent launchers alongside a React + SQLite desktop app
 ---
 
 Most engineers still describe Ollama as a Go wrapper around `llama.cpp`. When we indexed [`ollama/ollama`](https://github.com/ollama/ollama) (commit `51c2b71d`, 516,093 lines across 1,607 code files) in 5.48 seconds with CodeExplorer, the graph showed a very different codebase.

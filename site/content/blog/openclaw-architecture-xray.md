@@ -10,6 +10,13 @@ author: Viacheslav Mikhailov
 tags: architecture-x-ray, openclaw, typescript, vibe-coding, sqlite
 og_image: https://code-explorer.app/og/openclaw-512.png
 cover_image: /og/openclaw-cover.jpg
+scan_commit: 07fe0437
+scan_loc: 14.65M LOC
+scan_files: 63,847 files
+scan_projects: 242 projects
+scan_time: 303.5s
+scan_graph: 3.56M nodes · 8.78M edges
+findings: Plugin facade: 374-export plugin-sdk barrel routing extensions around import lint rules | SQL sprawl: 149 files querying one SQL table directly | Copy-paste guards: 2,719 duplicate copies of assertCurrent across test and runtime code | Test & script bloat: 7.49M LOC of tests (51%) and 1,349 leftover proof scripts
 ---
 
 Everyone argues about what happens when coding agents write most of a large repository. [`openclaw/openclaw`](https://github.com/openclaw/openclaw) (commit `07fe0437`, PR `#226,475`) gives us a rare specimen to measure instead of guess: 14,651,546 lines of code across 63,847 files, 242 projects, and 8 languages.
