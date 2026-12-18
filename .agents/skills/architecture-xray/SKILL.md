@@ -121,9 +121,9 @@ Every X-Ray article pairs two complementary dark-mode visuals in CodeExplorer's 
 
 1. **Square `512×512` social preview icon (`site/og/<name>-512.png`)** — used for `og_image` (`og:image:width/height="512"`, `twitter:card="summary"`):
    - Invoke `image-generator` for a crisp `1:1` square hexagonal X-Ray emblem matching `site/icon-512.png`:
-     - Centered cyan-to-amber hexagonal frame on `#090D18` concentric rings.
-     - Minimal geometric metaphor of the repo's main finding inside (e.g., core cluster vs monolith bridged by coral-red arcs), readable even at `64×64` thumbnail size.
-     - Top clean pill `X-RAY`, bold white project name below (e.g., `LiteLLM`, `Ollama`, `LangChain`). No small subtitles or paragraphs.
+     - Centered cyan-to-amber hexagonal frame on `#070B14` / `#090D18` concentric radar rings and faint crosshairs.
+     - **Fluoroscopic X-Ray product symbol inside the hexagon**: take the recognizable mascot or signature symbol of the audited project (e.g., llama for Ollama, lobster claw for OpenClaw, bullet train for LiteLLM, parrot on chain links for LangChain, twin-reel cinema projector for GStreamer) and render it as a translucent glowing cyan (`#38BDF8`) X-ray scan — **stylized editorial interpretation, never a raw modified trademark SVG**. Inside the translucent body, replace organic/mechanical internals with a crisp illuminated "architectural skeleton" showing the article's headline finding (cyan circuit/graph nodes, glowing amber monolith/DB/facade, coral-red `#FB7185` violation traces), readable even at `64×64` thumbnail size.
+     - Top clean cyan pill `X-RAY`, bold white project name below (e.g., `LiteLLM`, `Ollama`, `LangChain`). No small subtitles or paragraphs.
    - Proofread via `read_file`, then resize/convert to an exact `512×512` PNG at `site/og/<name>-512.png`.
 
 2. **Widescreen `16:9` article cover (`site/og/<name>-cover.jpg`)** — used for `cover_image` at the top of the article (`BlogPostPage.tsx`):
