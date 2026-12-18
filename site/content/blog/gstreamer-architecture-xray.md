@@ -8,7 +8,7 @@ description: We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, gstreamer, c, cpp, meson, multimedia
-og_image: https://code-explorer.app/all_services.png
+og_image: https://code-explorer.app/icon-512.png
 ---
 
 Most repositories we put through Architecture X-Ray are young, fast-moving AI stacks where boundaries eroded over eighteen months. [`GStreamer/gstreamer`](https://github.com/GStreamer/gstreamer) is the opposite experiment: a 25-year-old C multimedia framework that splits its own plugins into explicit quality tiers (`core`, `base`, `good`, `bad`, `ugly`).

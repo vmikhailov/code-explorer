@@ -8,7 +8,7 @@ description: We indexed openclaw/openclaw (14.65M LOC, 63,847 files, PR #226,475
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, openclaw, typescript, vibe-coding, sqlite
-og_image: https://code-explorer.app/all_services.png
+og_image: https://code-explorer.app/icon-512.png
 ---
 
 Everyone argues about what happens when coding agents write most of a large repository. [`openclaw/openclaw`](https://github.com/openclaw/openclaw) (commit `07fe0437`, PR `#226,475`) gives us a rare specimen to measure instead of guess: 14,651,546 lines of code across 63,847 files, 242 projects, and 8 languages.

@@ -76,7 +76,12 @@ const { renderRoute, ROUTES_DATA, BLOG_POSTS, BLOG_SECTIONS } = await import(ssr
 
 function buildHtmlDocument(routePath, meta, appHtml) {
   const ogType = meta.ogType || 'website';
-  const ogImage = meta.ogImage || 'https://code-explorer.app/all_services.png';
+  const ogImage = meta.ogImage || 'https://code-explorer.app/icon-512.png';
+  const isSquareIcon = ogImage.endsWith('/icon-512.png');
+  const twitterCard = isSquareIcon ? 'summary' : 'summary_large_image';
+  const imageDimsMeta = isSquareIcon
+    ? '\n  <meta property="og:image:width" content="512">\n  <meta property="og:image:height" content="512">'
+    : '';
   const publishedMeta = meta.publishedTime
     ? `\n  <meta property="article:published_time" content="${escapeAttr(meta.publishedTime)}">`
     : '';
@@ -102,9 +107,9 @@ function buildHtmlDocument(routePath, meta, appHtml) {
   <meta property="og:title" content="${escapeAttr(meta.ogTitle || meta.title)}">
   <meta property="og:description" content="${escapeAttr(meta.ogDescription || meta.description)}">
   <meta property="og:url" content="${escapeAttr(meta.canonical)}">
-  <meta property="og:image" content="${escapeAttr(ogImage)}">${publishedMeta}
+  <meta property="og:image" content="${escapeAttr(ogImage)}">${imageDimsMeta}${publishedMeta}
 
-  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:card" content="${twitterCard}">
   <meta name="twitter:title" content="${escapeAttr(meta.twitterTitle || meta.ogTitle || meta.title)}">
   <meta name="twitter:description" content="${escapeAttr(meta.twitterDescription || meta.ogDescription || meta.description)}">
   <meta name="twitter:image" content="${escapeAttr(ogImage)}">

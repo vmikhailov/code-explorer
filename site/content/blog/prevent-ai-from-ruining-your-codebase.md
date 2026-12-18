@@ -5,7 +5,7 @@ description: We ran coding agents across four tasks on a 2.5M-LOC monorepo. Both
 date: 2026-12-17
 author: Viacheslav Mikhailov
 tags: architecture, ai-agents, ci-gates, brownfield
-og_image: https://code-explorer.app/all_services.png
+og_image: https://code-explorer.app/icon-512.png
 ---
 
 When we benchmarked coding agents on [`twentyhq/twenty`](https://github.com/twentyhq/twenty), a 2.5M-LOC TypeScript and NestJS monorepo, both agents compiled cleanly and passed all 14 acceptance unit tests. They also shipped architectural boundary violations in 4 out of 4 tasks.

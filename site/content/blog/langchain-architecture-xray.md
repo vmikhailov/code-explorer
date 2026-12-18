@@ -8,7 +8,7 @@ description: We indexed langchain-ai/langchain (459K LOC across 2,850 files and 
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, langchain, python, pydantic, llm
-og_image: https://code-explorer.app/all_services.png
+og_image: https://code-explorer.app/icon-512.png
 ---
 
 On paper, [`langchain-ai/langchain`](https://github.com/langchain-ai/langchain) is a layered Python monorepo: `langchain-core` defines base abstractions at the bottom, 15 partner packages (`langchain-openai`, `langchain-anthropic`, `langchain-xai`, `langchain-deepseek`, and siblings) implement provider adapters in the middle, and top-level `langchain` orchestrates agents on top.

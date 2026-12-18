@@ -97,7 +97,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "meson",
       "multimedia"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 12,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -170,7 +170,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "pydantic",
       "llm"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 10,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -241,7 +241,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "fastapi",
       "prisma"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 11,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -304,7 +304,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "mlx",
       "sqlite"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 5,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -365,7 +365,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "vibe-coding",
       "sqlite"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 7,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -425,7 +425,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "ci-gates",
       "brownfield"
     ],
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "readingMinutes": 7,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -470,7 +470,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "ogTitle": "CodeExplorer Engineering Blog",
     "ogDescription": "Engineering notes on architecture governance, coding agents, deterministic CI gates, and real-world brownfield benchmarks.",
     "ogType": "website",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "mainHtml": ""
   },
   "/blog/submit": {
@@ -485,7 +485,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Submit a Repo for Architecture X-Ray — CodeExplorer",
     "twitterDescription": "Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.",
     "ogType": "website",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "mainHtml": ""
   },
   "/blog/engineering": {
@@ -500,7 +500,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Engineering — CodeExplorer Blog",
     "twitterDescription": "Field notes on architecture governance, coding agents, and brownfield benchmarks.",
     "ogType": "website",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "mainHtml": ""
   },
   "/blog/x-ray": {
@@ -515,7 +515,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Architecture X-Ray — CodeExplorer Blog",
     "twitterDescription": "Static graph teardowns of popular open-source repositories: services, queues, database tables, and hidden coupling extracted straight from source code.",
     "ogType": "website",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "mainHtml": ""
   },
   "/blog/x-ray/gstreamer": {
@@ -530,7 +530,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why \"Bad\" Outgrew Core, Base, and Good Combined",
     "twitterDescription": "We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and 651 Meson projects at commit d305ea63) in 36.51 seconds with CodeExplorer. The graph confirms zero upward layer calls and zero project cycles after 25 years, while exposing why gst-plugins-bad now accounts for 43% of the entire codebase and where complexity spikes 59x outside core.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
@@ -546,7 +546,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside LangChain: 28 Upward Partner Inversions, 841 Shim Files, and xAI Calling OpenAI Privates",
     "twitterDescription": "We indexed langchain-ai/langchain (459K LOC across 2,850 files and 23 packages at commit 849d718) in 3.31 seconds with CodeExplorer. The graph exposes 28 undeclared upward edges from partner SDKs into top-level langchain, xAI calling private BaseChatOpenAI methods across packages, 14 bidirectional call cycles inside langchain-core, and an unofficial ChatGPT OAuth HTTP server inside langchain-openai.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
@@ -562,7 +562,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File",
     "twitterDescription": "We indexed BerriAI/litellm (5.73M LOC across 16,600 files at commit cbe95ee2) in 60.19 seconds with CodeExplorer. The graph reveals 73 upward calls from core SDK modules into litellm/proxy/, 38 non-repository files writing raw SQL against core identity and spend tables, and fail-open empty catches in guardrail and route checks.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
@@ -578,7 +578,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside Ollama: 42% MLX, Three HTTP Servers, and Direct Edits to VS Code's SQLite DB",
     "twitterDescription": "We indexed ollama/ollama (516K LOC, commit 51c2b71d) in 5.48 seconds with CodeExplorer. The graph shows an MLX-first engine, 67 HTTP endpoints across four API protocols, 18 coding-agent launchers, and a CLI that writes directly to VS Code's state.vscdb.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
@@ -594,7 +594,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside OpenClaw: What 14.6 Million Lines of Agent-Written Code Looks Like",
     "twitterDescription": "We indexed openclaw/openclaw (14.65M LOC, 63,847 files, PR #226,475) with CodeExplorer into 3.56M nodes and 8.78M edges. Here is what high-velocity agent development does to a real codebase: a 374-export plugin facade, 149 files querying one SQL table, 10,000-line mobile monoliths, 2,719 copies of assertCurrent, and 1,349 leftover proof scripts.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
@@ -610,7 +610,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "How to Prevent AI from Ruining Your Codebase",
     "twitterDescription": "We ran coding agents across four tasks on a 2.5M-LOC monorepo. Both passed all 14 unit tests and shipped boundary violations in 4 out of 4 tasks because they copied nearby legacy shortcuts. Here is how Cypher gates with ratchet baselines fixed it.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/all_services.png",
+    "ogImage": "https://code-explorer.app/icon-512.png",
     "publishedTime": "2026-12-17",
     "mainHtml": ""
   }

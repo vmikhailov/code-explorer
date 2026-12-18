@@ -19,7 +19,7 @@ const outRssPath = path.join(siteDir, 'rss.xml');
 const sitemapPath = path.join(siteDir, 'sitemap.xml');
 
 const SITE_ORIGIN = 'https://code-explorer.app';
-const DEFAULT_OG_IMAGE = `${SITE_ORIGIN}/all_services.png`;
+const DEFAULT_OG_IMAGE = `${SITE_ORIGIN}/icon-512.png`;
 const LONG_TOKEN_THRESHOLD = 30;
 const PUNCT_BREAK_CHARS = new Set(['/', '.', '-', '_', ':', '?', '&', '=', '@', ',']);
 

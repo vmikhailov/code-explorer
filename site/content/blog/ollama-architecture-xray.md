@@ -8,7 +8,7 @@ description: We indexed ollama/ollama (516K LOC, commit 51c2b71d) in 5.48 second
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, ollama, go, mlx, sqlite
-og_image: https://code-explorer.app/all_services.png
+og_image: https://code-explorer.app/icon-512.png
 ---
 
 Most engineers still describe Ollama as a Go wrapper around `llama.cpp`. When we indexed [`ollama/ollama`](https://github.com/ollama/ollama) (commit `51c2b71d`, 516,093 lines across 1,607 code files) in 5.48 seconds with CodeExplorer, the graph showed a very different codebase.
