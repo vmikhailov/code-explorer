@@ -805,11 +805,18 @@ impl<'a> Extractor<'a> {
                         is_db_context = true;
                     }
                     base_names.push(raw_base.clone());
+                    let is_non_concrete_decl = matches!(
+                        kind,
+                        TypeSyntaxKind::Interface
+                            | TypeSyntaxKind::Trait
+                            | TypeSyntaxKind::Protocol
+                    );
                     self.out.semantics.base_types.push(CachedBaseTypeSite {
                         owner: type_local,
                         owner_name: name.to_owned(),
                         base_raw: raw_base.clone(),
                         is_interface: is_iface,
+                        is_interface_decl: is_non_concrete_decl,
                         line: bt_node.span.start_line.saturating_add(1),
                     });
                     let base_receiver = {

@@ -95,7 +95,7 @@ test-suite acme-orders-test
                     name, role_hint, ..
                 } => {
                     assert_eq!(arena.slice_trimmed(*name, cabal_src), "acme-orders");
-                    assert_eq!(*role_hint, ProjectRoleHint::Service);
+                    assert_eq!(*role_hint, ProjectRoleHint::Library);
                     found_proj = true;
                 }
                 NodePayload::PackageDependency { name, scope, .. } => {

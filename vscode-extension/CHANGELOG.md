@@ -5,6 +5,24 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.3] - 2026-12-19
+
+### Fixed
+- **Honest L2 Manifest Parsers for Go, Haskell, and .NET Tools (`ce-parser-go`, `ce-parser-haskell`, `ce-parser-dotnet`, `ce-indexing`)**:
+  - Updated `gomod.rs` to distinguish `// indirect` transitive dependencies (`DependencyScope::Optional`) from direct module dependencies and emit `ProjectRoleHint::Unknown` for modules with direct web dependencies (instead of unconditionally asserting `Service`), added Go web/gRPC server packages to `GO_SEMANTIC_PROFILE.web_service_packages`, and ignored `optional` scope during role inference in `AttributionPass` so Go libraries and CLIs are no longer promoted to `Service` while runnable `main` + gRPC/web services remain `Service`.
+  - Updated `cabal.rs` to emit `ProjectRoleHint::Service` only when a Haskell package declares both an executable stanza and a web dependency (falling back to `Cli` or `Library` otherwise).
+  - Updated `csproj.rs` to detect `<PackAsTool>true</PackAsTool>` as an executable CLI tool (`ProjectRoleHint::Cli`).
+  - Across 200 blind-audited repositories (Set 1 + out-of-sample Set 2), `Library -> Service` misclassifications dropped by 32% overall (`-38%` out-of-sample), lifting out-of-sample `Service` precision from `51.8%` to `58.3%` (`F1 0.609 -> 0.651`) with zero recall loss.
+- **Strict Protocol-Scoped gRPC Extractors for C# and Go (`ce-semantics/dotnet`, `ce-semantics/go`)**:
+  - Fixed empty receiver/type map insertion in `dotnet/hooks.rs` and required positive gRPC proof (gRPC import, `Grpc*` prefix, or nested proto `*.*Client` type while rejecting C# `I*` interfaces) in `grpc_client_service_name`, stopping AWS (`AmazonDynamoDBClient`, `AmazonSQSClient`), Azure (`AppendBlobClient`, `CosmosClient`, `BlobContainerClient`), and Confluent SDK clients from being misattributed as gRPC external services.
+  - Tightened Go gRPC server extraction in `go/hooks.rs` to require actual gRPC/Connect imports (removing bare `protobuf` serialization imports), reject `net/http` (`http.Request` / `http.ResponseWriter`) handlers, and match Go gRPC's 1–2 parameter unary/streaming wire signature — eliminating false `RPC:/...` endpoints on HTTP/OAuth libraries.
+- **Receiver-Scoped HTTP Client Rule Isolation & Standalone Callables (`ce-indexing`, `ce-semantics/js`, `ce-semantics/python`)**:
+  - Stopped promoting non-HTTP builder methods (e.g. OkHttp/Ktor `.url(...)`, `.uri(...)`) from receiver-scoped `OutboundHttpRule` definitions into the receiver-agnostic `http_client_methods` list in `ce_bridge.rs`, preventing build-script `URL("https://...")` documentation links from emitting `ExternalService` nodes.
+  - Split `got-ky` into explicit method-call (`receiver_hints: &["got", "ky"]`) and standalone-callable (`receiver_hints: &[]`) rules in JS `catalog_2.rs`, and cleared `receiver_hints` on Python's unambiguous stdlib `urlopen` rule in `python/libraries/catalog_2.rs`.
+- **UAST CQRS/Messaging & SQL Table Hygiene (`ce-indexing`, `ce-semantics`, `semantic_lexicon.txt`)**:
+  - Propagated `is_interface_decl` from UAST (`TypeSyntaxKind::Interface | Trait | Protocol`) on `BaseTypeSite` and skipped interface declarations, lowercase primitives (`bool`, `int`), and generic type parameters (`T`, `TCommand`, `TEvent`) in `ConsumesTopic` and C# CQRS message extraction.
+  - Rejected non-alphanumeric/punctuation table names and internal `__*` sentinels in `DatabasesPass`, normalized space-separated generic ORM placeholders (`"EF Core"` -> `"ef-core"`, `"doctrine-db"`), and added `doctests`, `buildsrc`, and `build-logic` to `PathScopeLexicon`.
+
 ## [2.4.2] - 2026-12-18
 
 ### Fixed

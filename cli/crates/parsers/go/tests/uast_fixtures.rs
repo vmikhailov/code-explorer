@@ -116,7 +116,7 @@ replace github.com/acme/shared => ../shared
                         pa.slice_trimmed(*package_name, mod_src),
                         "github.com/acme/orders"
                     );
-                    assert_eq!(*role_hint, ProjectRoleHint::Service);
+                    assert_eq!(*role_hint, ProjectRoleHint::Unknown);
                     found_proj = true;
                 }
                 NodePayload::PackageDependency { name, version, .. } => {

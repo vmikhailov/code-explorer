@@ -134,6 +134,8 @@ pub struct CachedBaseTypeSite {
     pub owner_name: String,
     pub base_raw: String,
     pub is_interface: bool,
+    #[serde(default)]
+    pub is_interface_decl: bool,
     pub line: u32,
 }
 

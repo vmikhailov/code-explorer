@@ -2265,9 +2265,36 @@ fn prune_system_catalog_tables_and_schemas(ctx: &mut PassContext<'_>, stats: &mu
     for tidx in ctx.graph.collect_kind(NodeKind::Table) {
         let raw_name = ctx.graph.node(tidx).name.trim().to_owned();
         let name_low = raw_name.to_ascii_lowercase();
-        let has_bad_chars = raw_name
-            .bytes()
-            .any(|b| matches!(b, b'{' | b'}' | b'$' | b'%' | b':' | b' ' | b'\t' | b'\r' | b'\n'))
+        let has_bad_chars = !raw_name.bytes().any(|b| b.is_ascii_alphanumeric())
+            || raw_name.starts_with("__")
+            || raw_name.bytes().any(|b| {
+                matches!(
+                    b,
+                    b'{' | b'}'
+                        | b'$'
+                        | b'%'
+                        | b':'
+                        | b' '
+                        | b'\t'
+                        | b'\r'
+                        | b'\n'
+                        | b'\\'
+                        | b'"'
+                        | b'\''
+                        | b'`'
+                        | b'('
+                        | b')'
+                        | b','
+                        | b';'
+                        | b'*'
+                        | b'?'
+                        | b'='
+                        | b'<'
+                        | b'>'
+                        | b'['
+                        | b']'
+                )
+            })
             || raw_name.split_once('.').is_some_and(|(_, rhs)| {
                 rhs.starts_with('_') || rhs.eq_ignore_ascii_case("query") || rhs.eq_ignore_ascii_case("queryid")
             });

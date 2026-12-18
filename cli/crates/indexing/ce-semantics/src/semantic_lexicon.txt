@@ -551,7 +551,7 @@ typeorm sequelize prisma drizzle knex kysely mikro-orm objection
 entityframework efcore dapper hibernate nhibernate jpa jooq sqlalchemy
 django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine
 diesel-db pooled-db jdbc-db orm-db sql-db sqlx-db gorm-db ef-db knex-db
-sea-orm-db go-datastore jpa-db jdbi-db database sqlkata/repodb
+sea-orm-db go-datastore jpa-db jdbi-db database sqlkata/repodb doctrine-db ef-core
 
 [field_sensitivity]
 contains password secret
@@ -859,7 +859,7 @@ eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
 remove expire delete evict
 
 [generic_test_dirs]
-test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks
+test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests
 
 [generic_test_dir_suffixes]
 .tests .test -tests -test _tests _test -testsuite .testsuite .unittests .integrationtests .benchmarks -benchmarks .benchmark -benchmark
@@ -880,7 +880,7 @@ docs doc documentation docsite docs_src snippets scripts repo-scripts .github sn
 docs doc documentation docsite docs_src snippets examples _examples _example test-apps e2etests benchmarks benches
 
 [docs_script_config_dirs]
-docs doc documentation scripts repo-scripts apidocs
+docs doc documentation scripts repo-scripts apidocs buildsrc build-logic
 
 [docs_script_config_name_tokens]
 config-prettier config-typescript config-eslint eslint-config tsconfig
@@ -919,7 +919,7 @@ gradle.properties maven.properties pom.xml build.gradle build.gradle.kts
 .http .rest .sh .bash .zsh .md .gradle .gradle.kts
 
 [passive_metadata_dirs]
-docs doc documentation scripts repo-scripts .github
+docs doc documentation scripts repo-scripts .github buildsrc build-logic
 
 [private_local_host_prefixes]
 192.168. 10.

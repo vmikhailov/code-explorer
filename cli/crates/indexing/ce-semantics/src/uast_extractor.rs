@@ -509,6 +509,10 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     continue;
                 }
                 let simple = last_segment(base_clean);
+                let is_non_concrete_decl = matches!(
+                    kind,
+                    TypeSyntaxKind::Interface | TypeSyntaxKind::Trait | TypeSyntaxKind::Protocol
+                );
                 self.semantics.base_types.push(BaseTypeSite {
                     type_id: type_id.clone(),
                     type_name: name,
@@ -516,6 +520,7 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                     base_simple: simple,
                     line: start_line,
                     is_test: type_is_test,
+                    is_interface_decl: is_non_concrete_decl,
                 });
                 let rel = if *is_interface {
                     RelationshipKind::Implements

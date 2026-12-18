@@ -425,7 +425,7 @@ fn parse_cabal_file(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> 
     let name_slice = arena.intern_str(proj_name);
     let eco = arena.intern_str("haskell");
     let ptype = arena.intern_str("cabal");
-    let role_hint = if has_web_dep {
+    let role_hint = if has_executable && has_web_dep {
         ProjectRoleHint::Service
     } else if has_executable {
         ProjectRoleHint::Cli

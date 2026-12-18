@@ -251,6 +251,7 @@ fn csharp_redis_and_dapper_declarative_catalog_rules() {
             base_simple: "DbContext",
             line: 22,
             is_test: false,
+            is_interface_decl: false,
         }],
         ..Default::default()
     };

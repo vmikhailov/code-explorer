@@ -2327,9 +2327,8 @@ pub fn should_index_discovered_file(
 /// Returns `true` when `name` is a generic ORM/library placeholder rather than a concrete database.
 pub fn is_generic_orm_database_name(name: &str) -> bool {
     let low = name.trim().to_ascii_lowercase();
-    crate::lexicon::bridge_db()
-        .generic_orm_db_names
-        .contains(low.as_str())
+    let set = &crate::lexicon::bridge_db().generic_orm_db_names;
+    set.contains(low.as_str()) || set.contains(low.replace(' ', "-").as_str())
 }
 
 /// Infers a concrete [`DatabaseEngineKind`] from a dependency package name (e.g. `pg`, `mysql2`,

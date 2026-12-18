@@ -130,7 +130,16 @@ impl CeSemanticsAdapter {
                     }
                 }
                 for r in ext.outbound_http_rules {
+                    // For receiver-scoped rules (e.g. OkHttp `Request.Builder.url(...)`),
+                    // only promote unambiguous HTTP client verbs/callees into the receiver-agnostic
+                    // `http_client_methods` list so `URL("https://...")` / `.url()` / `.set()`
+                    // never fire as HTTP requests.
                     for &m in r.methods {
+                        if !r.receiver_hints.is_empty()
+                            && !ce_semantics::lexicon::is_http_client_callee(m)
+                        {
+                            continue;
+                        }
                         if !http_client_methods.contains(&m) {
                             http_client_methods.push(m);
                         }
@@ -659,6 +668,7 @@ fn build_ce_file_semantics<'a>(
                 base_simple: simple,
                 line: b.line,
                 is_test: l3.is_test,
+                is_interface_decl: b.is_interface_decl,
             }
         })
         .collect();

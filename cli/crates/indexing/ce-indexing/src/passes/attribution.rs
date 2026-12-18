@@ -306,6 +306,7 @@ impl GraphPass for AttributionPass {
                                     if d.scope.as_deref().is_some_and(|s| {
                                         s.eq_ignore_ascii_case("dev")
                                             || s.eq_ignore_ascii_case("test")
+                                            || s.eq_ignore_ascii_case("optional")
                                     })
                             );
                             if !is_dev_or_test {

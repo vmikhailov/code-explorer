@@ -2461,13 +2461,17 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
                         } => {
                             if let Some(trn) = arena.get(*tr) {
                                 let m_str = arena.slice_trimmed(*mname, src);
-                                let raw_ty = trn.span.slice().as_trimmed(src);
-                                let resolved = type_aliases
-                                    .get(raw_ty)
-                                    .map(String::as_str)
-                                    .unwrap_or(raw_ty);
-                                if let Some(svc) = grpc_client_service_name(resolved) {
-                                    client_var_services.insert(m_str.to_owned(), svc);
+                                if !m_str.is_empty() {
+                                    let raw_ty = trn.span.slice().as_trimmed(src);
+                                    let resolved = type_aliases
+                                        .get(raw_ty)
+                                        .map(String::as_str)
+                                        .unwrap_or(raw_ty);
+                                    if let Some(svc) =
+                                        grpc_client_service_name(resolved, has_grpc_import)
+                                    {
+                                        client_var_services.insert(m_str.to_owned(), svc);
+                                    }
                                 }
                             }
                         }
@@ -2479,13 +2483,16 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
                             ..
                         } => {
                             let fn_name = arena.slice_trimmed(*mname, src);
-                            if let Some(rt) = return_type
+                            if !fn_name.is_empty()
+                                && let Some(rt) = return_type
                                 && let Some(trn) = arena.get(*rt)
                             {
                                 let rty = trn.span.slice().as_trimmed(src);
                                 let resolved =
                                     type_aliases.get(rty).map(String::as_str).unwrap_or(rty);
-                                if let Some(svc) = grpc_client_service_name(resolved) {
+                                if let Some(svc) =
+                                    grpc_client_service_name(resolved, has_grpc_import)
+                                {
                                     factory_fn_services.insert(fn_name.to_owned(), svc);
                                 }
                             }
@@ -2563,10 +2570,12 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
             } => {
                 if let Some(trn) = arena.get(*tr) {
                     let pn = arena.slice_trimmed(*name, src);
-                    let raw_ty = trn.span.slice().as_trimmed(src);
-                    let resolved = type_aliases.get(raw_ty).map(String::as_str).unwrap_or(raw_ty);
-                    if let Some(svc) = grpc_client_service_name(resolved) {
-                        client_var_services.insert(pn.to_owned(), svc);
+                    if !pn.is_empty() {
+                        let raw_ty = trn.span.slice().as_trimmed(src);
+                        let resolved = type_aliases.get(raw_ty).map(String::as_str).unwrap_or(raw_ty);
+                        if let Some(svc) = grpc_client_service_name(resolved, has_grpc_import) {
+                            client_var_services.insert(pn.to_owned(), svc);
+                        }
                     }
                 }
             }
@@ -2584,7 +2593,7 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
                     if let Some(rest) = raw_init.strip_prefix("new ") {
                         let ty = rest.split(['(', '<', '{', ' ']).next().unwrap_or("").trim();
                         let resolved = type_aliases.get(ty).map(String::as_str).unwrap_or(ty);
-                        if let Some(svc) = grpc_client_service_name(resolved) {
+                        if let Some(svc) = grpc_client_service_name(resolved, has_grpc_import) {
                             client_var_services.insert(vn.to_owned(), svc);
                         }
                     }
@@ -2596,11 +2605,14 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
     });
 
     for m in &out.semantics.member_types {
+        if m.member_name.trim().is_empty() {
+            continue;
+        }
         let resolved = type_aliases
             .get(m.type_raw)
             .map(String::as_str)
             .unwrap_or(m.type_raw);
-        if let Some(svc) = grpc_client_service_name(resolved) {
+        if let Some(svc) = grpc_client_service_name(resolved, has_grpc_import) {
             client_var_services.insert(m.member_name.to_owned(), svc);
         }
     }
@@ -2613,6 +2625,9 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
                 .strip_prefix("this.")
                 .unwrap_or(c.receiver.trim())
                 .trim();
+            if recv.is_empty() {
+                continue;
+            }
             let svc_opt = client_var_services.get(recv).or_else(|| {
                 let meth_call = recv.trim_end_matches("()").trim();
                 factory_fn_services.get(meth_call)
@@ -2643,10 +2658,22 @@ fn apply_csharp_grpc_endpoints_and_clients<'a>(
     }
 }
 
-fn grpc_client_service_name(raw_type: &str) -> Option<String> {
+fn grpc_client_service_name(raw_type: &str, has_grpc_import: bool) -> Option<String> {
     let before_gen = raw_type.split('<').next().unwrap_or(raw_type).trim();
     let simple = before_gen.rsplit('.').next().unwrap_or(before_gen).trim();
+    // Generated C# gRPC clients are concrete classes inheriting `ClientBase<T>`, never `I*Client`
+    // interfaces, and must carry positive gRPC evidence (file imports `Grpc.*`, `Grpc*Client`
+    // prefix, or protoc's nested `ServiceName.ServiceNameClient` type layout).
+    if is_csharp_interface_name(simple) {
+        return None;
+    }
     let stripped = simple.strip_suffix("Client")?;
+    let is_nested_proto_client = before_gen
+        .rsplit_once('.')
+        .is_some_and(|(qual, _)| qual.rsplit('.').next().is_some_and(|outer| outer == stripped));
+    if !has_grpc_import && !simple.starts_with("Grpc") && !is_nested_proto_client {
+        return None;
+    }
     let svc = stripped
         .strip_prefix("Grpc")
         .unwrap_or(stripped)
@@ -3242,6 +3269,7 @@ fn apply_csharp_cqrs_handlers<'a>(
             return false;
         };
         let NodePayload::TypeDeclaration {
+            kind,
             name,
             base_types,
             members,
@@ -3250,6 +3278,9 @@ fn apply_csharp_cqrs_handlers<'a>(
         else {
             return true;
         };
+        if matches!(kind, ce_uast::TypeSyntaxKind::Interface) {
+            return true;
+        }
         let tname = arena.slice_trimmed(*name, src);
         let tid = type_id_by_name
             .get(tname)
@@ -3337,7 +3368,12 @@ fn apply_csharp_cqrs_handlers<'a>(
             }
         });
 
-        let Some(mname) = msg_name.filter(|s| !s.is_empty()) else {
+        let Some(mname) = msg_name.filter(|s| {
+            let b = s.as_bytes();
+            b.len() > 1
+                && b[0].is_ascii_uppercase()
+                && !(b[0] == b'T' && b[1].is_ascii_uppercase())
+        }) else {
             return true;
         };
         let (role, rel) = if is_query_handler {
@@ -4860,9 +4896,12 @@ mod tests {
         assert!(!is_valid_ef_schema_name("a; DROP TABLE users;"));
         assert!(!is_valid_ef_schema_name("table"));
 
-        assert_eq!(grpc_client_service_name("GrpcBasketClient").as_deref(), Some("basket"));
-        assert_eq!(grpc_client_service_name("Basket.BasketClient").as_deref(), Some("basket"));
-        assert_eq!(grpc_client_service_name("HttpClient"), None);
+        assert_eq!(grpc_client_service_name("GrpcBasketClient", false).as_deref(), Some("basket"));
+        assert_eq!(grpc_client_service_name("Basket.BasketClient", false).as_deref(), Some("basket"));
+        assert_eq!(grpc_client_service_name("HttpClient", true), None);
+        assert_eq!(grpc_client_service_name("AmazonDynamoDBClient", false), None);
+        assert_eq!(grpc_client_service_name("AppendBlobClient", false), None);
+        assert_eq!(grpc_client_service_name("ISchemaRegistryClient", true), None);
 
         let ops: Vec<(String, bool)> = crate::sql::extract_sql_table_ops(
             "INSERT INTO [OrderReadAudit] ([OrderId]) VALUES (@OrderId)",

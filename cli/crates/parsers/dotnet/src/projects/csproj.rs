@@ -616,6 +616,10 @@ fn parse_msbuild_line<'a>(
             "UseMaui" | "UseWPF" | "UseWindowsForms" if val.eq_ignore_ascii_case("true") => {
                 *is_app_ui = true
             }
+            "PackAsTool" if val.eq_ignore_ascii_case("true") => {
+                *output_type = Some("Exe");
+                *sdk_is_web = false;
+            }
             "ProjectTypeGuids"
                 if val
                     .to_ascii_lowercase()

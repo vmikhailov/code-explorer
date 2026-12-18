@@ -755,12 +755,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             is_built_in: false,
             data_store_rules: &[],
             messaging_rules: &[],
-            outbound_http_rules: &[OutboundHttpRule {
-                methods: &["get", "post", "put", "delete", "patch", "head", "got", "ky"],
-                receiver_hints: &["got", "ky"],
-                url_arg_index: 0,
-                service_label: "http",
-            }],
+            outbound_http_rules: &[
+                OutboundHttpRule {
+                    methods: &["get", "post", "put", "delete", "patch", "head"],
+                    receiver_hints: &["got", "ky"],
+                    url_arg_index: 0,
+                    service_label: "http",
+                },
+                OutboundHttpRule {
+                    methods: &["got", "ky"],
+                    receiver_hints: &[],
+                    url_arg_index: 0,
+                    service_label: "http",
+                },
+            ],
             sql_sink_rules: &[],
             http_route_rules: &[],
             ..DeclarativeExtension::EMPTY

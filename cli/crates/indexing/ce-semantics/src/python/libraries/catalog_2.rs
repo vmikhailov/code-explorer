@@ -390,7 +390,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 },
                 OutboundHttpRule {
                     methods: &["urlopen"],
-                    receiver_hints: &["urllib", "request", "http", "pool"],
+                    receiver_hints: &[],
                     url_arg_index: 0,
                     service_label: "urllib",
                 },

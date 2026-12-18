@@ -144,6 +144,15 @@ pub static GO_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfil
     orm_collection_markers: &["[]"],
     orm_pk_annotations: &["primary", "id"],
     relative_import_suffixes: &[".go"],
+    web_service_packages: &[
+        "github.com/gin-gonic/gin*",
+        "github.com/labstack/echo*",
+        "github.com/gofiber/fiber*",
+        "github.com/go-chi/chi*",
+        "github.com/gorilla/mux*",
+        "google.golang.org/grpc*",
+        "connectrpc.com/connect*",
+    ],
     worker_packages: &["asynq", "*/asynq*", "machinery", "kafka-go", "*/kafka-go*", "sarama", "*/sarama*"],
     ..LanguageSemanticProfile::EMPTY
 };

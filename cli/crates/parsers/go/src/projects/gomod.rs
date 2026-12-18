@@ -274,8 +274,12 @@ fn parse_go_mod(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     let pkg_slice = arena.intern_str(mod_str);
     let eco = arena.intern_str("go");
     let ptype = arena.intern_str("go");
+    // `go.mod` cannot distinguish a Go library from a runnable web service solely from
+    // `require` entries (middleware/framework libraries also require gin/chi/grpc/etc.).
+    // Leave web-dependency modules as `Unknown` so L4 attribution inspects real L3
+    // `func main()` / server bootstrap / route evidence.
     let role_hint = if has_web_dep {
-        ProjectRoleHint::Service
+        ProjectRoleHint::Unknown
     } else if has_cli_dep {
         ProjectRoleHint::Cli
     } else {
@@ -329,7 +333,13 @@ fn process_go_mod_line<'a>(
     proj_refs: &mut Vec<NodeId>,
     props: &mut Vec<NodeId>,
 ) {
-    let stripped = raw_line.split("//").next().unwrap_or("");
+    let (stripped, comment) = match raw_line.split_once("//") {
+        Some((code, cmt)) => (code, cmt),
+        None => (raw_line, ""),
+    };
+    let is_indirect = comment
+        .split_whitespace()
+        .any(|tok| tok.eq_ignore_ascii_case("indirect"));
     let line = stripped.trim();
     if line.is_empty() {
         return;
@@ -368,9 +378,27 @@ fn process_go_mod_line<'a>(
     } else if let Some(rest) = line.strip_prefix("replace ") {
         push_local_replace(source, rest, sp, arena, proj_refs);
     } else if *in_require_block {
-        push_go_require(source, line, sp, has_web_dep, has_cli_dep, arena, deps);
+        push_go_require(
+            source,
+            line,
+            is_indirect,
+            sp,
+            has_web_dep,
+            has_cli_dep,
+            arena,
+            deps,
+        );
     } else if let Some(rest) = line.strip_prefix("require ") {
-        push_go_require(source, rest, sp, has_web_dep, has_cli_dep, arena, deps);
+        push_go_require(
+            source,
+            rest,
+            is_indirect,
+            sp,
+            has_web_dep,
+            has_cli_dep,
+            arena,
+            deps,
+        );
     }
 }
 
@@ -412,9 +440,11 @@ fn push_local_replace(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_go_require(
     source: &str,
     line: &str,
+    is_indirect: bool,
     sp: TextSpan,
     has_web_dep: &mut bool,
     has_cli_dep: &mut bool,
@@ -426,18 +456,20 @@ fn push_go_require(
         return;
     };
     let ver = parts.next();
-    let low = pkg.to_ascii_lowercase();
-    if low.contains("gin-gonic/gin")
-        || low.contains("labstack/echo")
-        || low.contains("gofiber/fiber")
-        || low.contains("go-chi/chi")
-        || low.contains("gorilla/mux")
-        || low.contains("google.golang.org/grpc")
-        || low.contains("connectrpc.com/connect")
-    {
-        *has_web_dep = true;
-    } else if low.contains("spf13/cobra") || low.contains("urfave/cli") {
-        *has_cli_dep = true;
+    if !is_indirect {
+        let low = pkg.to_ascii_lowercase();
+        if low.contains("gin-gonic/gin")
+            || low.contains("labstack/echo")
+            || low.contains("gofiber/fiber")
+            || low.contains("go-chi/chi")
+            || low.contains("gorilla/mux")
+            || low.contains("google.golang.org/grpc")
+            || low.contains("connectrpc.com/connect")
+        {
+            *has_web_dep = true;
+        } else if low.contains("spf13/cobra") || low.contains("urfave/cli") {
+            *has_cli_dep = true;
+        }
     }
 
     let p_off = subslice_offset(source, pkg);
@@ -453,7 +485,11 @@ fn push_go_require(
         NodePayload::PackageDependency {
             name: SourceSlice::new(p_off, p_off + pkg.len()),
             version: v_slice,
-            scope: DependencyScope::Runtime,
+            scope: if is_indirect {
+                DependencyScope::Optional
+            } else {
+                DependencyScope::Runtime
+            },
             is_workspace_inherited: false,
         },
     ));

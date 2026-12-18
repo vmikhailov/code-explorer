@@ -33,6 +33,7 @@ pub struct BaseTypeSite<'a> {
     pub base_simple: &'a str,
     pub line: u32,
     pub is_test: bool,
+    pub is_interface_decl: bool,
 }
 
 /// Lightweight method declaration record for convention-based frameworks (e.g. GraphQL resolvers).
@@ -360,6 +361,9 @@ pub(crate) fn apply_base_type_rules(
                         broker,
                         use_type_name_if_no_generic,
                     } => {
+                        if bt.is_test || ctx.is_test || bt.is_interface_decl {
+                            continue;
+                        }
                         let topic_name = extract_first_generic_arg(bt.base_raw).map(str::to_owned).or_else(|| {
                             if use_type_name_if_no_generic {
                                 Some(bt.type_name.to_owned())
@@ -368,6 +372,15 @@ pub(crate) fn apply_base_type_rules(
                             }
                         });
                         if let Some(topic) = topic_name {
+                            let tb = topic.as_bytes();
+                            // Reject lowercase primitive type arguments (`bool`, `int`) and
+                            // unresolved generic type parameters (`T`, `TCommand`, `TEvent`).
+                            let is_generic_or_primitive = tb.len() <= 1
+                                || !tb[0].is_ascii_uppercase()
+                                || (tb[0] == b'T' && tb[1].is_ascii_uppercase());
+                            if is_generic_or_primitive {
+                                continue;
+                            }
                             let tid = ids::topic_id(broker, &topic);
                             pf.add_node(
                                 ExtractedNode::new(&tid, NodeKind::Topic, &topic)

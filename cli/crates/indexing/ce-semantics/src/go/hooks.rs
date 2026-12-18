@@ -332,8 +332,6 @@ fn extract_go_uast_special_constructs<'a>(
             i.contains("google.golang.org/grpc")
                 || i.contains("connectrpc.com/connect")
                 || i.contains("github.com/bufbuild/connect-go")
-                || i.contains("google.golang.org/protobuf")
-                || i.contains("github.com/golang/protobuf")
         });
 
     let mut current_fn: Option<(u32, String)> = None;
@@ -1448,7 +1446,11 @@ fn infer_go_grpc_service_from_uast(
     let mut has_ctx = false;
     let mut has_grpc_req = false;
     let mut stream_svc: Option<String> = None;
-    for &pid in arena.children_of(params) {
+    let param_children = arena.children_of(params);
+    if param_children.is_empty() || param_children.len() > 2 {
+        return None;
+    }
+    for &pid in param_children {
         let Some(pnode) = arena.get(pid) else {
             continue;
         };
@@ -1459,6 +1461,9 @@ fn infer_go_grpc_service_from_uast(
             && let Some(tn) = arena.get(*tr_id)
         {
             let t = tn.span.slice().as_trimmed(src);
+            if t.contains("http.Request") || t.contains("http.ResponseWriter") {
+                return None;
+            }
             if t == "context.Context" {
                 has_ctx = true;
             } else if t.ends_with("Server") {
@@ -1466,9 +1471,10 @@ fn infer_go_grpc_service_from_uast(
                 if let Some((prefix, _)) = t.split_once('_') {
                     stream_svc = normalize_grpc_service_name(prefix);
                 }
-            } else if t.ends_with("Request")
-                || t.ends_with("Query")
-                || t.ends_with("Empty")
+            } else if t.starts_with('*')
+                && (t.ends_with("Request")
+                    || t.ends_with("Query")
+                    || t.ends_with("Empty"))
             {
                 has_grpc_req = true;
             }
