@@ -5,6 +5,22 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- **Native Layer 5 `:Cluster` Ontology Nodes & Scan-Time Materialization (`ce-ontology`, `ce-indexing`, `ce-storage`, `ce-http-server`)**:
+  - Added canonical `NodeKind::Cluster` (`id = 61`, `OntologyLayer::L5`) with typed `ClusterProps` (`cluster_id`, `display_name`, `cluster_kind`, `is_sub_cluster`, `parent_cluster_id`, `unit_count`, `project_count`, `sub_cluster_count`, `private_*_count`, `languages`, `tier`, `zone`, `is_library`, `members_preview_json`), queryable natively in Cypher, MCP, SIG gates, and Ontology Explorer (Layer 5).
+  - Added Layer 5 `ClusterPass` (`5.10_clusters`) running after `5.9_derived_edges` (and `IndexedGraphWriter::replace_l5_clusters` on incremental scans for 0-diff full-vs-incremental parity, with `.ce/clusters.json` tracked in `config_fingerprint`). All materialized edges obey strict top-down/same-layer ontology direction (`LogicalStructure -> Cluster`, `Cluster -> Cluster`, `Cluster -> Project`, `Cluster -> Database/Topic/ExternalService`) with zero upward edges from lower layers.
+  - Split `DomainMap` / `Clusters` reads into two distinct SQL query paths: **Clusters ON (`view=clusters`, `l5-graph`)** reads only top-level `:Cluster` nodes, unclustered standalone projects, and direct `CONTAINS` drill-downs without running Leiden/coarsening at query time; **Clusters OFF (`clustered=false`)** runs a fast SQL pre-flight entity count guard (`flat-preflight-guard`) before loading flat domain entities (`flat-direct`).
+- **Large-Graph Rendering Safety Limits & `GraphTooLargeGuard` (`ce-http-server`, `vscode-extension`)**:
+  - Added configurable VS Code settings `codeExplorer.graph.maxNodes` (default `150`, `0` = unlimited) and `codeExplorer.graph.maxEdges` (default `1500`, `0` = unlimited) propagated live to both the HTTP/WS server (`maxNodes`, `maxEdges`, `force`) and all webview graph canvases (`80` for Matrix / `80` nodes + `250` edges for Mermaid).
+  - Added server-side pre-flight short-circuits (`ProjectDependencies` and flat `DomainMap`) and a shared `GraphTooLargeGuard` UI card offering instant 1-hop project scoping, switching to L5 clustered mode, opening the Node Grid table, editing limits, or explicitly overriding with **"Load anyway"**.
+
+### Fixed
+- **UI Startup Request Storm & `O(N²)`/`O(N³)` Layout Freezes on 600+ Project Workspaces (`vscode-extension`)**:
+  - Fixed `App.tsx` startup/post-scan request storm to request only the active view and populate the project scope picker via lightweight `GET /api/projects` (bumped to 5,000 projects).
+  - Eliminated quadratic/cubic layout bottlenecks in `concentricLayout.ts`, `concentricEquispacedLayout.ts`, `concentricPolarForceLayout.ts`, and `FlowGraphView.tsx`, and added auto-collapse (>40 items) and filter controls in `LayeredArchitectureView.tsx`.
+
 ## [2.3.2] - 2026-12-17
 
 ### Added
