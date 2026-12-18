@@ -1,16 +1,25 @@
 #!/usr/bin/env sh
-# Blocks pushing release tags (v*) unless full local CI passes (Clippy, ce gate check,
-# full Rust workspace + cypher-sql tests, VS Code extension tests, and site build).
-# Regular branch pushes pass through immediately without delay.
+# Blocks pushing release tags (v*) or `main` unless matching local CI checks pass
+# (Clippy, ce gate check, full Rust workspace + cypher-sql tests, VS Code extension
+# tests, and site build).
+#
+# - Release tags (`refs/tags/v*`): ALWAYS require the full 6-step CI gate.
+# - `refs/heads/main`: inspects changed files in the pushed commit range and runs only
+#   the affected suites (Rust, VS Code extension, and/or site) so docs-only or site-only
+#   pushes stay fast while broken Rust/TS/site code can never reach `main`.
+# - Skips duplicate full runs if the exact clean HEAD commit already passed full CI.
+# - Set SKIP_CI_HOOK=1 (or SKIP_RELEASE_CI_HOOK=1) to bypass in emergencies.
 
 set -eu
 
-if [ "${SKIP_RELEASE_CI_HOOK:-0}" = "1" ]; then
+if [ "${SKIP_CI_HOOK:-0}" = "1" ] || [ "${SKIP_RELEASE_CI_HOOK:-0}" = "1" ]; then
   exit 0
 fi
 
 ZERO_SHA="0000000000000000000000000000000000000000"
 PUSHING_RELEASE_TAG=""
+PUSHING_MAIN_LOCAL=""
+PUSHING_MAIN_REMOTE=""
 
 while read -r local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
@@ -19,26 +28,123 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         PUSHING_RELEASE_TAG="${remote_ref#refs/tags/}"
       fi
       ;;
+    refs/heads/main)
+      if [ "$local_sha" != "$ZERO_SHA" ]; then
+        PUSHING_MAIN_LOCAL="$local_sha"
+        PUSHING_MAIN_REMOTE="$remote_sha"
+      fi
+      ;;
   esac
 done
 
-if [ -z "$PUSHING_RELEASE_TAG" ]; then
+if [ -z "$PUSHING_RELEASE_TAG" ] && [ -z "$PUSHING_MAIN_LOCAL" ]; then
   exit 0
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
+GIT_DIR="$(git rev-parse --git-dir)"
+STAMP_FILE="${GIT_DIR}/ci-local-passed-full"
+HEAD_SHA="$(git rev-parse HEAD)"
+
+RUN_RUST=0
+RUN_EXT=0
+RUN_WEB=0
+
+if [ -n "$PUSHING_RELEASE_TAG" ]; then
+  RUN_RUST=1
+  RUN_EXT=1
+  RUN_WEB=1
+  TRIGGER_DESC="Release tag '${PUSHING_RELEASE_TAG}'"
+else
+  if [ "$PUSHING_MAIN_REMOTE" = "$ZERO_SHA" ] || ! git cat-file -e "${PUSHING_MAIN_REMOTE}^{commit}" 2>/dev/null; then
+    RUN_RUST=1
+    RUN_EXT=1
+    RUN_WEB=1
+  else
+    CHANGED_FILES="$(git diff --name-only "${PUSHING_MAIN_REMOTE}..${PUSHING_MAIN_LOCAL}")"
+    if [ -z "$CHANGED_FILES" ]; then
+      exit 0
+    fi
+    while IFS= read -r f; do
+      case "$f" in
+        cli/*|.ce/gates/*|.ce/baselines/*|Dockerfile)
+          RUN_RUST=1
+          RUN_EXT=1
+          ;;
+        proto/*)
+          RUN_RUST=1
+          RUN_EXT=1
+          RUN_WEB=1
+          ;;
+        vscode-extension/*)
+          RUN_EXT=1
+          ;;
+        site/*)
+          RUN_WEB=1
+          ;;
+      esac
+    done <<EOF
+$CHANGED_FILES
+EOF
+  fi
+  TRIGGER_DESC="Branch 'main'"
+fi
+
+if [ "$RUN_RUST" = "0" ] && [ "$RUN_EXT" = "0" ] && [ "$RUN_WEB" = "0" ]; then
+  echo "[pre-push] ${TRIGGER_DESC}: docs/config-only changes detected — skipping heavy CI suites."
+  exit 0
+fi
+
+# Skip re-running if this exact clean HEAD commit already passed the full 6-step CI gate
+# (e.g. pushing `main` and then tagging/pushing `vX.Y.Z` on the same commit).
+if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$HEAD_SHA" ] \
+   && git diff --quiet && git diff --cached --quiet; then
+  echo "[pre-push] ${TRIGGER_DESC}: commit ${HEAD_SHA} already passed full local CI — skipping duplicate run."
+  exit 0
+fi
+
+PWSH_ARGS=""
+SH_ARGS=""
+SUITES=""
+if [ "$RUN_RUST" = "1" ]; then
+  SUITES="${SUITES} rust+gates"
+else
+  PWSH_ARGS="${PWSH_ARGS} -SkipRust"
+  SH_ARGS="${SH_ARGS} --skip-rust"
+fi
+if [ "$RUN_EXT" = "1" ]; then
+  SUITES="${SUITES} vscode-extension"
+else
+  PWSH_ARGS="${PWSH_ARGS} -SkipExtension"
+  SH_ARGS="${SH_ARGS} --skip-extension"
+fi
+if [ "$RUN_WEB" = "1" ]; then
+  SUITES="${SUITES} site"
+else
+  PWSH_ARGS="${PWSH_ARGS} -SkipWeb"
+  SH_ARGS="${SH_ARGS} --skip-web"
+fi
+
 echo ""
-echo "[pre-push] Release tag '${PUSHING_RELEASE_TAG}' detected — running full local CI gate..."
-echo "[pre-push] (Matches .github/workflows/ci.yml & release.yml; set SKIP_RELEASE_CI_HOOK=1 to bypass in emergencies.)"
+echo "[pre-push] ${TRIGGER_DESC} detected — running local CI suites:${SUITES}..."
+echo "[pre-push] (Matches .github/workflows/ci.yml & release.yml; set SKIP_CI_HOOK=1 to bypass in emergencies.)"
 echo ""
 
 if command -v pwsh >/dev/null 2>&1; then
-  pwsh -NoProfile -File "${REPO_ROOT}/scripts/ci-local.ps1"
+  # shellcheck disable=SC2086
+  pwsh -NoProfile -File "${REPO_ROOT}/scripts/ci-local.ps1" $PWSH_ARGS
 elif command -v powershell.exe >/dev/null 2>&1; then
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${REPO_ROOT}/scripts/ci-local.ps1"
+  # shellcheck disable=SC2086
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${REPO_ROOT}/scripts/ci-local.ps1" $PWSH_ARGS
 elif [ -f "${REPO_ROOT}/scripts/ci-local.sh" ]; then
-  bash "${REPO_ROOT}/scripts/ci-local.sh"
+  # shellcheck disable=SC2086
+  bash "${REPO_ROOT}/scripts/ci-local.sh" $SH_ARGS
 else
   echo "[pre-push] ERROR: neither pwsh nor scripts/ci-local.sh found." >&2
   exit 1
+fi
+
+if [ "$RUN_RUST" = "1" ] && [ "$RUN_EXT" = "1" ] && [ "$RUN_WEB" = "1" ] \
+   && git diff --quiet && git diff --cached --quiet; then
+  printf '%s\n' "$HEAD_SHA" > "$STAMP_FILE"
 fi

@@ -5,6 +5,7 @@
     so pushes and releases never fail CI unexpectedly.
 #>
 param(
+    [switch]$SkipRust,
     [switch]$SkipWeb,
     [switch]$SkipExtension
 )
@@ -28,40 +29,44 @@ try {
         }
     }
 
-    Write-Host "`n[1/6] Clippy (workspace, -D warnings)..." -ForegroundColor Cyan
-    cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    Write-Host "`n[2/6] Building native CLI (shared dev target)..." -ForegroundColor Cyan
-    cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
     $ceBin = if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         Join-Path $root 'cli\target\debug\ce.exe'
     } else {
         Join-Path $root 'cli/target/debug/ce'
     }
 
-    Write-Host "`n[3/6] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..." -ForegroundColor Cyan
-    & $ceBin scan . --clear --progress quiet
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $ceBin gate check
-    if ($LASTEXITCODE -ne 0) {
-        & $ceBin gate details
-        exit 1
-    }
+    if (-not $SkipRust) {
+        Write-Host "`n[1/6] Clippy (workspace, -D warnings)..." -ForegroundColor Cyan
+        cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "`n[4/6] Running full Rust workspace & cypher-sql tests..." -ForegroundColor Cyan
-    cargo test --manifest-path cli/Cargo.toml --workspace
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Write-Host "`n[2/6] Building native CLI (shared dev target)..." -ForegroundColor Cyan
+        cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "`n[3/6] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..." -ForegroundColor Cyan
+        & $ceBin scan . --clear --progress quiet
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $ceBin gate check
+        if ($LASTEXITCODE -ne 0) {
+            & $ceBin gate details
+            exit 1
+        }
+
+        Write-Host "`n[4/6] Running full Rust workspace & cypher-sql tests..." -ForegroundColor Cyan
+        cargo test --manifest-path cli/Cargo.toml --workspace
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 
     if (-not $SkipExtension) {
         Write-Host "`n[5/6] Typechecking & testing VS Code extension (live native engine)..." -ForegroundColor Cyan
         Push-Location (Join-Path $root 'vscode-extension')
         try {
-            $env:RUST_CE_BIN = $ceBin
+            if (Test-Path $ceBin) {
+                $env:RUST_CE_BIN = $ceBin
+            }
             npm run typecheck
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             npm run test
