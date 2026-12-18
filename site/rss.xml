@@ -7,6 +7,13 @@
     <language>en-us</language>
     <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why \&quot;Bad\&quot; Outgrew Core, Base, and Good Combined</title>
+      <link>https://code-explorer.app/blog/gstreamer-architecture-xray</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/gstreamer-architecture-xray</guid>
+      <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+      <description>We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and 651 Meson projects at commit d305ea63) in 36.51 seconds with CodeExplorer. The graph confirms zero upward layer calls and zero project cycles after 25 years, while exposing why gst-plugins-bad now accounts for 43% of the entire codebase and where complexity spikes 59x outside core.</description>
+    </item>
+    <item>
       <title>Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File</title>
       <link>https://code-explorer.app/blog/litellm-architecture-xray</link>
       <guid isPermaLink="true">https://code-explorer.app/blog/litellm-architecture-xray</guid>
