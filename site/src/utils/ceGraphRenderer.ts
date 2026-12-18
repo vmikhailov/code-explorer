@@ -72,10 +72,16 @@ export interface CeGraphView {
   hint?: string;
 }
 
+export interface CeGraphLegendItem {
+  label: string;
+  tone?: 'default' | 'ok' | 'violation' | 'tolerated';
+}
+
 export interface CeGraphSpec {
   title?: string;
   subtitle?: string;
   views?: CeGraphView[];
+  legend?: CeGraphLegendItem[];
   groups: CeGraphGroup[];
   nodes: CeGraphNode[];
   edges: CeGraphEdge[];
@@ -479,8 +485,9 @@ function buildRimEdge(
   sameGroup: boolean,
   curveOffset = 0,
 ): { d: string; mx: number; my: number; endAngle: number; tipX: number; tipY: number } {
-  if (sameGroup) {
-    // Vertical connection inside the same module capsule: start cleanly below top node's label
+  const isVerticalDown = sameGroup || (Math.abs(from.cx - to.cx) < 12 && to.cy > from.cy);
+  if (isVerticalDown) {
+    // Vertical connection inside the same group or column: start cleanly below top node's label
     const x1 = from.cx;
     const y1 = from.labelBottomY + 6;
     const x2 = to.cx;
@@ -954,10 +961,28 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
 
   const legend = document.createElement('div');
   legend.className = 'ce-graph-legend';
-  legend.innerHTML =
-    '<span class="ce-graph-key ce-graph-key--ok">Owning path</span>' +
-    '<span class="ce-graph-key ce-graph-key--bad">[NEW] Blocked</span>' +
-    '<span class="ce-graph-key ce-graph-key--warn">[TOL] Baseline</span>';
+  const legendItems: CeGraphLegendItem[] =
+    spec.legend && spec.legend.length > 0
+      ? spec.legend
+      : [
+          { label: 'Owning path', tone: 'ok' },
+          { label: '[NEW] Blocked', tone: 'violation' },
+          { label: '[TOL] Baseline', tone: 'tolerated' },
+        ];
+  for (const item of legendItems) {
+    const span = document.createElement('span');
+    const cls =
+      item.tone === 'ok'
+        ? 'ce-graph-key--ok'
+        : item.tone === 'violation'
+          ? 'ce-graph-key--bad'
+          : item.tone === 'tolerated'
+            ? 'ce-graph-key--warn'
+            : 'ce-graph-key--info';
+    span.className = `ce-graph-key ${cls}`;
+    span.textContent = item.label;
+    legend.append(span);
+  }
 
   const status = document.createElement('div');
   status.className = 'ce-graph-status';

@@ -677,6 +677,7 @@
 .page-blog .ce-graph-key--ok::before { background: var(--ok); }
 .page-blog .ce-graph-key--bad::before { background: var(--bad); }
 .page-blog .ce-graph-key--warn::before { background: var(--signal); }
+.page-blog .ce-graph-key--info::before { background: #38bdf8; }
 
 .page-blog .ce-graph-status {
   font-family: var(--font-mono);

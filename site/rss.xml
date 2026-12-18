@@ -7,6 +7,13 @@
     <language>en-us</language>
     <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>Inside Ollama: 42% MLX, Three HTTP Servers, and Direct Edits to VS Code&apos;s SQLite DB</title>
+      <link>https://code-explorer.app/blog/ollama-architecture-xray</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/ollama-architecture-xray</guid>
+      <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+      <description>We indexed ollama/ollama (516K LOC, commit 51c2b71d) in 5.48 seconds with CodeExplorer. The graph shows an MLX-first engine, 67 HTTP endpoints across four API protocols, 18 coding-agent launchers, and a CLI that writes directly to VS Code&apos;s state.vscdb.</description>
+    </item>
+    <item>
       <title>How to Prevent AI from Ruining Your Codebase</title>
       <link>https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</link>
       <guid isPermaLink="true">https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</guid>
