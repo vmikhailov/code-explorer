@@ -21,6 +21,7 @@ const ARCH_ROUTE = '/architectures';
 const ONTOLOGY_ROUTE = '/ontology';
 const BENCHMARKS_ROUTE = '/benchmarks';
 const BLOG_ROUTE = '/blog';
+const BLOG_SUBMIT_ROUTE = '/blog/submit';
 const BLOG_PREFIX = '/blog/';
 const PRIVACY_ROUTE = '/privacy';
 
@@ -145,6 +146,8 @@ export const App: React.FC<AppProps> = ({ initialPath }) => {
     pageView = <BenchmarksPage />;
   } else if (currentRoute === BLOG_ROUTE) {
     pageView = <BlogIndexPage initialSection="all" />;
+  } else if (currentRoute === BLOG_SUBMIT_ROUTE) {
+    pageView = <BlogIndexPage initialSection="submit" />;
   } else if (BLOG_SECTION_BY_ROUTE[currentRoute]) {
     pageView = <BlogIndexPage initialSection={BLOG_SECTION_BY_ROUTE[currentRoute]} />;
   } else if (currentRoute.startsWith(BLOG_PREFIX)) {

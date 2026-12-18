@@ -473,6 +473,21 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "ogImage": "https://code-explorer.app/all_services.png",
     "mainHtml": ""
   },
+  "/blog/submit": {
+    "routePath": "/blog/submit",
+    "pageKind": "blog-index",
+    "title": "Submit a Repo for Architecture X-Ray | CodeExplorer (ce)",
+    "description": "Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.",
+    "canonical": "https://code-explorer.app/blog/submit",
+    "ogUrl": "https://code-explorer.app/blog/submit",
+    "ogTitle": "Submit a Repo for Architecture X-Ray — CodeExplorer",
+    "ogDescription": "Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.",
+    "twitterTitle": "Submit a Repo for Architecture X-Ray — CodeExplorer",
+    "twitterDescription": "Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.",
+    "ogType": "website",
+    "ogImage": "https://code-explorer.app/all_services.png",
+    "mainHtml": ""
+  },
   "/blog/engineering": {
     "routePath": "/blog/engineering",
     "pageKind": "blog-index",

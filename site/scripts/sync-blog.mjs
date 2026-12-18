@@ -418,6 +418,25 @@ function loadPosts() {
   return posts;
 }
 
+const SUBMIT_ROUTE_META = {
+  routePath: '/blog/submit',
+  pageKind: 'blog-index',
+  title: 'Submit a Repo for Architecture X-Ray | CodeExplorer (ce)',
+  description:
+    'Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.',
+  canonical: `${SITE_ORIGIN}/blog/submit`,
+  ogUrl: `${SITE_ORIGIN}/blog/submit`,
+  ogTitle: 'Submit a Repo for Architecture X-Ray — CodeExplorer',
+  ogDescription:
+    'Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.',
+  twitterTitle: 'Submit a Repo for Architecture X-Ray — CodeExplorer',
+  twitterDescription:
+    'Nominate a public GitHub or GitLab repository for an Architecture X-Ray teardown with CodeExplorer.',
+  ogType: 'website',
+  ogImage: DEFAULT_OG_IMAGE,
+  mainHtml: '',
+};
+
 function writeBlogDataTs(posts) {
   const routesObj = {
     '/blog': {
@@ -435,6 +454,7 @@ function writeBlogDataTs(posts) {
       ogImage: DEFAULT_OG_IMAGE,
       mainHtml: '',
     },
+    '/blog/submit': SUBMIT_ROUTE_META,
   };
 
   for (const sec of SECTION_DEFS) {
@@ -581,6 +601,7 @@ function syncSitemap(posts) {
   const blogLocs = [
     `${SITE_ORIGIN}/blog`,
     ...SECTION_DEFS.map((s) => `${SITE_ORIGIN}${s.routePath}`),
+    `${SITE_ORIGIN}/blog/submit`,
     ...posts.map((p) => `${SITE_ORIGIN}${p.routePath}`),
   ];
   const privacyIdx = nonBlogLocs.indexOf(`${SITE_ORIGIN}/privacy`);

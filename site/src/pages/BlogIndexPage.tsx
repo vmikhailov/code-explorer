@@ -7,10 +7,10 @@ import {
 } from '../generated/blogData';
 import { XRaySubmitForm } from '../components/XRaySubmitForm';
 
-type SectionFilter = 'all' | BlogSectionId;
+type SectionTab = 'all' | BlogSectionId | 'submit';
 
 export interface BlogIndexPageProps {
-  initialSection?: SectionFilter;
+  initialSection?: SectionTab;
 }
 
 function readLegacyQuerySection(): BlogSectionId | null {
@@ -26,12 +26,15 @@ function readLegacyQuerySection(): BlogSectionId | null {
 }
 
 export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = 'all' }) => {
-  const [activeSection, setActiveSection] = useState<SectionFilter>(initialSection);
+  const [activeSection, setActiveSection] = useState<SectionTab>(initialSection);
+  const [query, setQuery] = useState('');
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
 
   useEffect(() => {
     const legacy = initialSection === 'all' ? readLegacyQuerySection() : null;
     if (legacy) {
       setActiveSection(legacy);
+      setSelectedTags([]);
       if (typeof window !== 'undefined') {
         const targetRoute = BLOG_SECTION_ROUTE_BY_ID[legacy];
         window.history.replaceState({}, '', `${targetRoute}${window.location.hash}`);
@@ -39,10 +42,11 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
       return;
     }
     setActiveSection(initialSection);
+    setSelectedTags([]);
   }, [initialSection]);
 
   const counts = useMemo(() => {
-    const map: Record<SectionFilter, number> = {
+    const map: Record<'all' | BlogSectionId, number> = {
       all: BLOG_POSTS.length,
       engineering: 0,
       'architecture-x-ray': 0,
@@ -53,18 +57,69 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
     return map;
   }, []);
 
-  const filteredPosts = useMemo(
+  const sectionPosts = useMemo(() => {
+    if (activeSection === 'submit') return [];
+    if (activeSection === 'all') return BLOG_POSTS;
+    return BLOG_POSTS.filter((p) => p.section === activeSection);
+  }, [activeSection]);
+
+  const availableTags = useMemo(() => {
+    const freq = new Map<string, number>();
+    for (const post of sectionPosts) {
+      for (const tag of post.tags) {
+        if (activeSection === 'architecture-x-ray' && tag === 'architecture-x-ray') {
+          continue;
+        }
+        freq.set(tag, (freq.get(tag) || 0) + 1);
+      }
+    }
+    return [...freq.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([tag, count]) => ({ tag, count }));
+  }, [sectionPosts, activeSection]);
+
+  const filteredPosts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sectionPosts.filter((post) => {
+      if (selectedTags.length > 0) {
+        const hasAll = selectedTags.every((t) => post.tags.includes(t));
+        if (!hasAll) return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        post.title,
+        post.description,
+        post.repo || '',
+        post.sectionLabel,
+        ...post.tags,
+        ...post.stack,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [sectionPosts, selectedTags, query]);
+
+  const activeSectionMeta = useMemo(
     () =>
-      activeSection === 'all'
-        ? BLOG_POSTS
-        : BLOG_POSTS.filter((p) => p.section === activeSection),
+      activeSection === 'all' || activeSection === 'submit'
+        ? null
+        : BLOG_SECTIONS.find((s) => s.id === activeSection) || null,
     [activeSection],
   );
 
-  const activeSectionMeta = useMemo(
-    () => BLOG_SECTIONS.find((s) => s.id === activeSection) || null,
-    [activeSection],
-  );
+  const toggleTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+    );
+  };
+
+  const hasActiveFilter = query.trim().length > 0 || selectedTags.length > 0;
+
+  const clearFilters = () => {
+    setQuery('');
+    setSelectedTags([]);
+  };
 
   return (
     <main id="main-content" className="page-blog">
@@ -79,7 +134,7 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
               </p>
             </div>
             <div className="blog-index-actions">
-              <a href="#submit-repo" className="btn btn-primary blog-submit-cta">
+              <a href="/blog/submit" className="btn btn-primary blog-submit-cta">
                 Submit a repo
               </a>
               <a href="/rss.xml" className="btn blog-rss-btn">
@@ -110,77 +165,146 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
                 <span className="blog-section-count">{counts[sec.id]}</span>
               </a>
             ))}
+            <a
+              href="/blog/submit"
+              role="tab"
+              aria-selected={activeSection === 'submit'}
+              className="blog-section-tab blog-section-tab--submit"
+            >
+              <span>Submit a repo</span>
+            </a>
           </div>
 
-          {activeSectionMeta && (
-            <div className="blog-section-banner">
-              <p className="blog-section-banner-title">{activeSectionMeta.label}</p>
-              <p className="blog-section-banner-desc">{activeSectionMeta.description}</p>
-            </div>
-          )}
-
-          {activeSection === 'architecture-x-ray' && (
-            <XRaySubmitForm sourcePage="/blog/x-ray" compact />
-          )}
-
-          {filteredPosts.length === 0 ? (
-            <div className="blog-empty-card">
-              <h2 className="blog-empty-title">First Architecture X-Ray issues in progress</h2>
-              <p className="blog-empty-desc">
-                Each teardown indexes a real open-source repository locally with CodeExplorer to
-                map its services, queues, database tables, and hidden cross-module coupling.
-                Subscribe via RSS to get the first issue when it drops.
-              </p>
-              <div className="blog-empty-actions">
-                <a href="/rss.xml" className="btn">
-                  Subscribe via RSS
-                </a>
-                <a href="/blog" className="link-quiet">
-                  View all articles
-                </a>
-              </div>
+          {activeSection === 'submit' ? (
+            <div className="blog-submit-section">
+              <XRaySubmitForm sourcePage="/blog/submit" />
             </div>
           ) : (
-            <div className="blog-list">
-              {filteredPosts.map((post) => (
-                <article key={post.slug} className="blog-card">
-                  <div className="blog-card-meta">
-                    <span
-                      className={`blog-card-section ${
-                        post.section === 'architecture-x-ray' ? 'blog-card-section--xray' : ''
-                      }`}
-                    >
-                      {post.sectionLabel}
+            <>
+              {activeSectionMeta && (
+                <div className="blog-section-banner">
+                  <p className="blog-section-banner-title">{activeSectionMeta.label}</p>
+                  <p className="blog-section-banner-desc">{activeSectionMeta.description}</p>
+                </div>
+              )}
+
+              <div className="blog-filter-bar" role="search" aria-label="Filter articles">
+                <div className="blog-filter-search-row">
+                  <div className="blog-filter-input-wrap">
+                    <input
+                      type="search"
+                      className="blog-filter-input"
+                      placeholder="Filter by repo, language, topic, or title..."
+                      aria-label="Filter articles"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </div>
+                  <div className="blog-filter-status">
+                    <span className="blog-filter-count">
+                      {hasActiveFilter
+                        ? `Showing ${filteredPosts.length} of ${sectionPosts.length}`
+                        : `${sectionPosts.length} ${sectionPosts.length === 1 ? 'article' : 'articles'}`}
                     </span>
-                    {post.repo && <span className="blog-card-repo">{post.repo}</span>}
-                    <span className="blog-meta-sep" aria-hidden="true" />
-                    <time dateTime={post.date}>{post.dateDisplay}</time>
-                    <span className="blog-meta-sep" aria-hidden="true" />
-                    <span>{post.readingMinutes} min read</span>
-                    {post.tags.length > 0 && (
-                      <div className="blog-tags" aria-label="Post tags">
-                        {post.tags.map((tag) => (
-                          <span key={tag} className="blog-tag">
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
+                    {hasActiveFilter && (
+                      <button
+                        type="button"
+                        className="blog-filter-clear"
+                        onClick={clearFilters}
+                      >
+                        Clear filters
+                      </button>
                     )}
                   </div>
-                  <h2 className="blog-card-title">
-                    <a href={post.routePath}>{post.title}</a>
-                  </h2>
-                  <p className="blog-card-desc">{post.description}</p>
-                  <a href={post.routePath} className="link-quiet blog-card-link">
-                    Read article
-                  </a>
-                </article>
-              ))}
-            </div>
-          )}
+                </div>
 
-          {activeSection !== 'architecture-x-ray' && (
-            <XRaySubmitForm sourcePage={activeSectionMeta?.routePath ?? '/blog'} />
+                {availableTags.length > 0 && (
+                  <div className="blog-filter-tags" role="group" aria-label="Filter by tag">
+                    {availableTags.map(({ tag, count }) => {
+                      const active = selectedTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          className={`blog-filter-pill${active ? ' is-active' : ''}`}
+                          aria-pressed={active}
+                          onClick={() => toggleTag(tag)}
+                        >
+                          <span>{tag}</span>
+                          <span className="blog-filter-pill-count">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {filteredPosts.length === 0 ? (
+                <div className="blog-empty-card">
+                  <h2 className="blog-empty-title">No matching articles</h2>
+                  <p className="blog-empty-desc">
+                    Nothing in this section matches your current search or tag selection. Clear the
+                    filters or nominate a repository for an Architecture X-Ray teardown.
+                  </p>
+                  <div className="blog-empty-actions">
+                    <button type="button" className="btn" onClick={clearFilters}>
+                      Clear filters
+                    </button>
+                    <a href="/blog/submit" className="link-quiet">
+                      Submit a repo for X-Ray
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                <div className="blog-list">
+                  {filteredPosts.map((post) => (
+                    <article key={post.slug} className="blog-card">
+                      <div className="blog-card-meta">
+                        <span
+                          className={`blog-card-section ${
+                            post.section === 'architecture-x-ray'
+                              ? 'blog-card-section--xray'
+                              : ''
+                          }`}
+                        >
+                          {post.sectionLabel}
+                        </span>
+                        {post.repo && <span className="blog-card-repo">{post.repo}</span>}
+                        <span className="blog-meta-sep" aria-hidden="true" />
+                        <time dateTime={post.date}>{post.dateDisplay}</time>
+                        <span className="blog-meta-sep" aria-hidden="true" />
+                        <span>{post.readingMinutes} min read</span>
+                        {post.tags.length > 0 && (
+                          <div className="blog-tags" aria-label="Post tags">
+                            {post.tags.map((tag) => {
+                              const active = selectedTags.includes(tag);
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  className={`blog-tag blog-tag--btn${active ? ' is-active' : ''}`}
+                                  aria-pressed={active}
+                                  onClick={() => toggleTag(tag)}
+                                >
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <h2 className="blog-card-title">
+                        <a href={post.routePath}>{post.title}</a>
+                      </h2>
+                      <p className="blog-card-desc">{post.description}</p>
+                      <a href={post.routePath} className="link-quiet blog-card-link">
+                        Read article
+                      </a>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>

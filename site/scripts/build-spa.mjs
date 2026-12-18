@@ -152,6 +152,14 @@ for (const sec of BLOG_SECTIONS) {
   );
 }
 
+const blogSubmitDir = path.join(blogOutDir, 'submit');
+fs.mkdirSync(blogSubmitDir, { recursive: true });
+fs.writeFileSync(
+  path.join(blogSubmitDir, 'index.html'),
+  buildHtmlDocument('/blog/submit', ROUTES_DATA['/blog/submit'], renderRoute('/blog/submit')),
+  'utf8',
+);
+
 for (const post of BLOG_POSTS) {
   const relSegments = post.routePath.replace(/^\/blog\//, '').split('/').filter(Boolean);
   const postDir = path.join(blogOutDir, ...relSegments);
