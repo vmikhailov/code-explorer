@@ -245,10 +245,14 @@ function createMarkdownRenderer() {
       },
       table(token) {
         let headCells = '';
+        const headerLabels = [];
         for (let i = 0; i < token.header.length; i += 1) {
           const cell = token.header[i];
           const align = token.align[i] || 'left';
-          headCells += `<th style="text-align:${align}">${this.parser.parseInline(cell.tokens)}</th>`;
+          const headHtml = this.parser.parseInline(cell.tokens);
+          const plainLabel = headHtml.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+          headerLabels.push(plainLabel);
+          headCells += `<th style="text-align:${align}">${headHtml}</th>`;
         }
         let bodyRows = '';
         for (const row of token.rows) {
@@ -256,11 +260,12 @@ function createMarkdownRenderer() {
           for (let i = 0; i < row.length; i += 1) {
             const cell = row[i];
             const align = token.align[i] || 'left';
-            rowCells += `<td style="text-align:${align}">${this.parser.parseInline(cell.tokens)}</td>`;
+            const labelAttr = headerLabels[i] ? ` data-label="${escapeAttr(headerLabels[i])}"` : '';
+            rowCells += `<td style="text-align:${align}"${labelAttr}><span class="blog-table-val">${this.parser.parseInline(cell.tokens)}</span></td>`;
           }
           bodyRows += `<tr>${rowCells}</tr>\n`;
         }
-        return `<div class="blog-table-wrap"><table class="blog-table"><thead><tr>${headCells}</tr></thead><tbody>\n${bodyRows}</tbody></table></div>\n`;
+        return `<div class="blog-table-wrap"><table class="blog-table" data-cols="${token.header.length}"><thead><tr>${headCells}</tr></thead><tbody>\n${bodyRows}</tbody></table></div>\n`;
       },
     },
   });
