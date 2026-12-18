@@ -234,6 +234,55 @@ export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = '
                     </a>
                   </div>
                 </div>
+              ) : activeSection === 'architecture-x-ray' ? (
+                <div className="xray-tile-grid">
+                  {filteredPosts.map((post) => {
+                    const iconSrc = post.ogImage.replace(/^https:\/\/code-explorer\.app/, '');
+                    const tileTitle = post.title.replace(/^Inside\s+[^:]+:\s*/i, '');
+                    const specs = [
+                      post.xraySummary?.loc,
+                      post.xraySummary?.files,
+                      post.xraySummary?.projects,
+                    ].filter(Boolean) as string[];
+                    return (
+                      <a key={post.slug} href={post.routePath} className="xray-tile-card">
+                        <div className="xray-tile-media">
+                          <img
+                            src={iconSrc}
+                            alt={post.title}
+                            loading="lazy"
+                            decoding="async"
+                          />
+                          {post.xraySummary?.scanTime && (
+                            <span className="xray-tile-badge">{post.xraySummary.scanTime}</span>
+                          )}
+                        </div>
+                        <div className="xray-tile-body">
+                          <div className="xray-tile-meta">
+                            {post.repo && <span className="xray-tile-repo">{post.repo}</span>}
+                            {post.xraySummary?.commit && (
+                              <span className="xray-tile-commit">@{post.xraySummary.commit}</span>
+                            )}
+                          </div>
+                          <h2 className="xray-tile-title">{tileTitle}</h2>
+                          {specs.length > 0 && (
+                            <div className="xray-tile-specs">
+                              {specs.map((metric) => (
+                                <span key={metric} className="blog-card-spec-chip">
+                                  {metric}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="xray-tile-foot">
+                            <span className="xray-tile-read">{post.readingMinutes} min read</span>
+                            <span className="xray-tile-cta">Read X-Ray →</span>
+                          </div>
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
               ) : (
                 <div className="blog-list">
                   {filteredPosts.map((post) => (
