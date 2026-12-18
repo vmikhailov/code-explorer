@@ -565,6 +565,82 @@ static INDEXING_TOKENS: LazyLock<IndexingTokenLexicon> =
     LazyLock::new(|| IndexingTokenLexicon::load(&SEMANTIC_SECTIONS));
 static WORKSPACE_SCOPE_TOKENS: LazyLock<WorkspaceScopeLexicon> =
     LazyLock::new(|| WorkspaceScopeLexicon::load(&SEMANTIC_SECTIONS));
+static PATH_SCOPE: LazyLock<PathScopeLexicon> =
+    LazyLock::new(|| PathScopeLexicon::load(&SEMANTIC_SECTIONS));
+static NOISE_FILTER: LazyLock<NoiseFilterLexicon> =
+    LazyLock::new(|| NoiseFilterLexicon::load(&SEMANTIC_SECTIONS));
+static NETWORK_HYGIENE: LazyLock<NetworkHygieneLexicon> =
+    LazyLock::new(|| NetworkHygieneLexicon::load(&SEMANTIC_SECTIONS));
+
+struct PathScopeLexicon {
+    generic_test_dirs: FxHashSet<&'static str>,
+    generic_test_dir_suffixes: &'static [&'static str],
+    generic_test_dir_case_suffixes: &'static [&'static str],
+    sample_or_example_dirs: FxHashSet<&'static str>,
+    example_pkg_parents: FxHashSet<&'static str>,
+    docs_dirs: FxHashSet<&'static str>,
+    non_sample_docs_example_dirs: FxHashSet<&'static str>,
+    docs_script_config_dirs: FxHashSet<&'static str>,
+    docs_script_config_name_tokens: &'static [&'static str],
+}
+
+impl PathScopeLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            generic_test_dirs: words_set(s, "generic_test_dirs"),
+            generic_test_dir_suffixes: words_list(s, "generic_test_dir_suffixes"),
+            generic_test_dir_case_suffixes: words_list(s, "generic_test_dir_case_suffixes"),
+            sample_or_example_dirs: words_set(s, "sample_or_example_dirs"),
+            example_pkg_parents: words_set(s, "example_pkg_parents"),
+            docs_dirs: words_set(s, "docs_dirs"),
+            non_sample_docs_example_dirs: words_set(s, "non_sample_docs_example_dirs"),
+            docs_script_config_dirs: words_set(s, "docs_script_config_dirs"),
+            docs_script_config_name_tokens: words_list(s, "docs_script_config_name_tokens"),
+        }
+    }
+}
+
+struct NoiseFilterLexicon {
+    explicit_memory_cache_receivers: FxHashSet<&'static str>,
+    db_canonical_merge_aliases: FxHashMap<&'static str, &'static str>,
+    primitive_message_noise: FxHashSet<&'static str>,
+    mime_type_routes: FxHashSet<&'static str>,
+    android_intent_noise_prefixes: &'static [&'static str],
+    test_db_name_suffixes: &'static [&'static str],
+}
+
+impl NoiseFilterLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            explicit_memory_cache_receivers: words_set(s, "explicit_memory_cache_receivers"),
+            db_canonical_merge_aliases: kv_map(s, "db_canonical_merge_aliases"),
+            primitive_message_noise: words_set(s, "primitive_message_noise"),
+            mime_type_routes: words_set(s, "mime_type_routes"),
+            android_intent_noise_prefixes: words_list(s, "android_intent_noise_prefixes"),
+            test_db_name_suffixes: words_list(s, "test_db_name_suffixes"),
+        }
+    }
+}
+
+struct NetworkHygieneLexicon {
+    passive_metadata_files: FxHashSet<&'static str>,
+    passive_metadata_exts: &'static [&'static str],
+    passive_metadata_dirs: FxHashSet<&'static str>,
+    private_local_host_prefixes: &'static [&'static str],
+    private_local_host_suffixes: &'static [&'static str],
+}
+
+impl NetworkHygieneLexicon {
+    fn load(s: &Sections) -> Self {
+        Self {
+            passive_metadata_files: words_set(s, "passive_metadata_files"),
+            passive_metadata_exts: words_list(s, "passive_metadata_exts"),
+            passive_metadata_dirs: words_set(s, "passive_metadata_dirs"),
+            private_local_host_prefixes: words_list(s, "private_local_host_prefixes"),
+            private_local_host_suffixes: words_list(s, "private_local_host_suffixes"),
+        }
+    }
+}
 
 struct TopologyHostLexicon {
     disallowed_loopback_hosts: FxHashSet<&'static str>,
@@ -1104,4 +1180,170 @@ pub fn is_external_service_noise(target: &str) -> bool {
     lex.exact.contains(low.as_str())
         || lex.prefixes.iter().any(|p| low.starts_with(p))
         || lex.suffixes.iter().any(|s| low.ends_with(s))
+}
+
+/// Returns `true` when `rel_path` sits inside a language-agnostic test directory segment.
+pub fn is_generic_test_dir(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    let lex = &*PATH_SCOPE;
+    norm.split('/').any(|raw_seg| {
+        if raw_seg.len() > 5
+            && lex
+                .generic_test_dir_case_suffixes
+                .iter()
+                .any(|s| raw_seg.ends_with(s))
+        {
+            return true;
+        }
+        let seg = raw_seg.to_ascii_lowercase();
+        lex.generic_test_dirs.contains(seg.as_str())
+            || lex.generic_test_dir_suffixes.iter().any(|s| seg.ends_with(s))
+    })
+}
+
+/// Returns `true` when `rel_path` sits inside a sample, example, demo, or playground folder,
+/// avoiding Java/Kotlin package paths such as `com/example/...`.
+pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let lex = &*PATH_SCOPE;
+    let mut prev: Option<&str> = None;
+    for seg in lower.split('/') {
+        if lex.sample_or_example_dirs.contains(seg) {
+            return true;
+        }
+        if seg == "example" && !prev.is_some_and(|p| lex.example_pkg_parents.contains(p)) {
+            return true;
+        }
+        if !seg.is_empty() {
+            prev = Some(seg);
+        }
+    }
+    false
+}
+
+/// Returns `true` when `rel_path` sits inside documentation, examples, samples, or playground dirs.
+pub fn is_docs_or_example_dir(rel_path: &str) -> bool {
+    if is_sample_or_example_dir(rel_path) {
+        return true;
+    }
+    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
+    lower.split('/').any(|seg| PATH_SCOPE.docs_dirs.contains(seg))
+}
+
+/// Returns `true` for docs/example/benchmark/e2e directories excluding `samples/`.
+pub fn is_non_sample_docs_or_example_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let lex = &*PATH_SCOPE;
+    let mut prev: Option<&str> = None;
+    for seg in lower.split('/') {
+        if lex.non_sample_docs_example_dirs.contains(seg) {
+            return true;
+        }
+        if seg == "example" && !prev.is_some_and(|p| lex.example_pkg_parents.contains(p)) {
+            return true;
+        }
+        if !seg.is_empty() {
+            prev = Some(seg);
+        }
+    }
+    false
+}
+
+/// Returns `true` when a project path or name represents documentation, scripts, or shared config.
+pub fn is_docs_script_or_config_project(rel_path: &str, lower_name: &str) -> bool {
+    let lex = &*PATH_SCOPE;
+    let p = rel_path.replace('\\', "/").to_ascii_lowercase();
+    if !p.is_empty() && p.split('/').any(|seg| lex.docs_script_config_dirs.contains(seg)) {
+        return true;
+    }
+    lex.docs_script_config_name_tokens
+        .iter()
+        .any(|tok| lower_name.contains(tok))
+}
+
+/// Returns `true` for explicit in-memory cache receiver identifiers (`IMemoryCache`, `Caffeine`, etc.).
+pub fn is_explicit_memory_cache_receiver(receiver: &str) -> bool {
+    let leaf = receiver.rsplit(['.', ':']).next().unwrap_or(receiver).trim();
+    let norm: String = leaf
+        .chars()
+        .filter(|c| *c != '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    NOISE_FILTER
+        .explicit_memory_cache_receivers
+        .contains(norm.as_str())
+}
+
+/// Returns the canonical lowercase merge key for common database engine aliases.
+pub fn canonical_db_merge_key(name: &str) -> String {
+    let low = name.trim().to_ascii_lowercase();
+    if low == "sql server" {
+        return "sqlserver".to_owned();
+    }
+    NOISE_FILTER
+        .db_canonical_merge_aliases
+        .get(low.as_str())
+        .map(|&s| s.to_owned())
+        .unwrap_or(low)
+}
+
+/// Returns `true` when `name` is a primitive/built-in type name rather than a domain `Message`.
+#[inline]
+pub fn is_primitive_message_noise(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    NOISE_FILTER.primitive_message_noise.contains(low.as_str())
+}
+
+/// Returns `true` when a database name carries an explicit test database suffix (`*_test`, `*_unit_test`).
+#[inline]
+pub fn is_test_database_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    NOISE_FILTER
+        .test_db_name_suffixes
+        .iter()
+        .any(|s| low.ends_with(s))
+}
+
+/// Returns `true` when a candidate HTTP route is actually a MIME media type (`text/html`, etc.).
+pub fn is_mime_type_route(route: &str) -> bool {
+    let stripped = route
+        .trim()
+        .split_once(':')
+        .filter(|(verb, _)| ce_ontology::EndpointVerb::from_token_ci(verb.trim()).is_some())
+        .map(|(_, rest)| rest)
+        .unwrap_or(route);
+    let trimmed = stripped.trim().trim_start_matches('/').to_ascii_lowercase();
+    NOISE_FILTER.mime_type_routes.contains(trimmed.as_str())
+}
+
+/// Returns `true` when a REST route is an Android OS broadcast/widget intent action.
+pub fn is_android_intent_noise_route(route: &str) -> bool {
+    let trimmed = route.trim().trim_start_matches('/').to_ascii_lowercase();
+    NOISE_FILTER
+        .android_intent_noise_prefixes
+        .iter()
+        .any(|p| trimmed.starts_with(p))
+}
+
+/// Returns `true` when `path` is a passive build metadata, docs, or scratch HTTP script file.
+pub fn is_passive_metadata_or_script_path(path: &str) -> bool {
+    let lex = &*NETWORK_HYGIENE;
+    let norm = path.replace('\\', "/").to_ascii_lowercase();
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    lex.passive_metadata_files.contains(fname)
+        || lex.passive_metadata_exts.iter().any(|ext| fname.ends_with(ext))
+        || norm.split('/').any(|seg| lex.passive_metadata_dirs.contains(seg))
+}
+
+/// Returns `true` for RFC1918 private IPs or local/test development hostnames.
+pub fn is_private_or_local_dev_host(host_key: &str) -> bool {
+    let lex = &*NETWORK_HYGIENE;
+    lex.private_local_host_prefixes
+        .iter()
+        .any(|p| host_key.starts_with(p))
+        || lex
+            .private_local_host_suffixes
+            .iter()
+            .any(|s| host_key.ends_with(s))
+        || (host_key.ends_with(".local") && !host_key.contains(".svc."))
 }

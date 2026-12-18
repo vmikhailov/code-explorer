@@ -1753,10 +1753,14 @@ fn is_test_caller(graph: &crate::graph::WorkGraph, caller: NodeIdx) -> bool {
 
 fn is_simple_sql_table_ident(s: &str) -> bool {
     !s.is_empty()
+        && s.as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
         && !s.contains(' ')
         && !s.contains('/')
         && !s.contains(':')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+        && !ce_semantics::lexicon::is_non_value_ident_keyword(s)
 }
 
 #[cfg(test)]

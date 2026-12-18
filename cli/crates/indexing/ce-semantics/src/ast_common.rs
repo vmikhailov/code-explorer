@@ -11,35 +11,23 @@ use serde_json::json;
 use crate::ids;
 use crate::ir::{ExtractedEdge, ExtractedNode, ParsedFile};
 
-const GENERIC_TEST_DIRS: &[&str] = &[
-    "test",
-    "tests",
-    "testing",
-    "e2e",
-    "fixtures",
-    "fixture",
-    "benchmark",
-    "benchmarks",
-];
-
-const GENERIC_TEST_DIR_SUFFIXES: &[&str] = &[
-    ".tests",
-    ".test",
-    ".unittests",
-    ".integrationtests",
-];
-
 /// Returns `true` when `rel_path` sits inside a language-agnostic test directory segment.
+#[inline]
 pub fn is_generic_test_dir(rel_path: &str) -> bool {
-    let lower = rel_path.replace('\\', "/").to_ascii_lowercase();
-    for seg in lower.split('/') {
-        if GENERIC_TEST_DIRS.contains(&seg)
-            || GENERIC_TEST_DIR_SUFFIXES.iter().any(|s| seg.ends_with(s))
-        {
-            return true;
-        }
-    }
-    false
+    crate::lexicon::is_generic_test_dir(rel_path)
+}
+
+/// Returns `true` when `rel_path` sits inside a sample, example, demo, or playground folder.
+/// Avoids matching Java/Kotlin package paths such as `com/example/...` or `org/example/...`.
+#[inline]
+pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
+    crate::lexicon::is_sample_or_example_dir(rel_path)
+}
+
+/// Returns `true` when `rel_path` sits inside documentation, examples, samples, or playground dirs.
+#[inline]
+pub fn is_docs_or_example_dir(rel_path: &str) -> bool {
+    crate::lexicon::is_docs_or_example_dir(rel_path)
 }
 
 /// Language-agnostic test-path check (delegates to `is_generic_test_dir`).
@@ -916,7 +904,7 @@ pub fn is_valid_external_service_host(host: &str) -> bool {
     let trimmed = host.trim();
     if trimmed.len() < 2
         || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains(['?', '!'])
+        || trimmed.contains(['?', '!', '(', ')', '`', '{', '}', ';', ',', '"', '\''])
     {
         return false;
     }

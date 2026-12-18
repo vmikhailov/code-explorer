@@ -938,7 +938,14 @@ pub fn resolve_projects_into_graph_with_repos(
             } else {
                 base_name
             };
-            let eff_is_test = decl.is_test;
+            let eff_is_test = decl.is_test
+                || (!snap.rel_dir.is_empty()
+                    && (ce_semantics::is_generic_test_dir(&snap.rel_dir)
+                        || is_test_or_sample_project_name(&raw_effective_name)))
+                || decl.dependencies.iter().any(|d| {
+                    let low = d.name.to_ascii_lowercase();
+                    low == "benchmarkdotnet" || low == "com.android.test"
+                });
             let effective_name = refine_js_project_display_name(
                 decl,
                 &snap.rel_dir,
@@ -1822,6 +1829,65 @@ fn non_empty_or_stem(raw: &str, rel_path: &str) -> String {
     } else {
         raw.to_owned()
     }
+}
+
+fn is_test_or_sample_project_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "benchmark",
+        "benchmarks",
+        "examples",
+        "samples",
+        "demos",
+        "playground",
+        "playgrounds",
+        "baselineprofile",
+        "api_tests",
+        "api-tests",
+        "api-tester",
+    ];
+    if EXACT.contains(&low.as_str()) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "sample.",
+        "sample-",
+        "example.",
+        "example-",
+        "benchmark.",
+        "benchmark-",
+        "mock.",
+        "mock-",
+    ];
+    if PREFIXES.iter().any(|p| low.starts_with(p)) {
+        return true;
+    }
+    const SUFFIXES: &[&str] = &[
+        ".tests",
+        ".test",
+        "-tests",
+        "-test",
+        "_tests",
+        "_test",
+        "-testsuite",
+        ".testsuite",
+        ".benchmarks",
+        "-benchmarks",
+        ".benchmark",
+        "-benchmark",
+        ".mock",
+        "-mock",
+        "-example",
+        "-examples",
+        "-sample",
+        "-samples",
+        ".unittests",
+        ".integrationtests",
+    ];
+    SUFFIXES.iter().any(|s| low.ends_with(s))
 }
 
 fn non_empty_or(raw: &str, fallback: &str) -> String {

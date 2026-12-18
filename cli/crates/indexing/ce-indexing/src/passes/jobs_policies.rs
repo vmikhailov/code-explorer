@@ -210,7 +210,17 @@ impl GraphPass for JobsPoliciesPass {
                         }
                     }
 
+                    let is_test_symbol = matches!(
+                        ctx.graph.data(idx),
+                        NodeData::Function(fp) if fp.is_test
+                    ) || src_file.is_some_and(|f| {
+                        matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                    }) || src_proj.is_some_and(|p| {
+                        matches!(ctx.graph.data(p), NodeData::Project(pp) if pp.is_test)
+                    }) || profile.is_test_annotation(&attr);
+
                     if kind == NodeKind::Function
+                        && !is_test_symbol
                         && (profile
                             .job_annotations
                             .iter()
@@ -482,7 +492,66 @@ impl GraphPass for JobsPoliciesPass {
             }
         }
 
+        prune_test_only_jobs(ctx.graph, &mut stats);
         stats
+    }
+}
+
+fn is_test_or_docs_job_node(graph: &crate::graph::WorkGraph, idx: NodeIdx) -> bool {
+    let own_test = match graph.data(idx) {
+        NodeData::Function(fp) | NodeData::Test(fp) => fp.is_test,
+        NodeData::Type(tp) => tp.is_test,
+        NodeData::File(f) => f.is_test,
+        NodeData::Project(p) => p.is_test,
+        _ => false,
+    };
+    own_test
+        || graph
+            .node(idx)
+            .file_path
+            .as_deref()
+            .or(graph.node(idx).path.as_deref())
+            .is_some_and(|p| {
+                ce_semantics::is_generic_test_dir(p) || ce_semantics::is_docs_or_example_dir(p)
+            })
+        || graph.owner_file(idx).is_some_and(|f| {
+            matches!(graph.data(f), NodeData::File(fp) if fp.is_test)
+                || graph
+                    .node(f)
+                    .path
+                    .as_deref()
+                    .or(graph.node(f).file_path.as_deref())
+                    .is_some_and(|p| {
+                        ce_semantics::is_generic_test_dir(p)
+                            || ce_semantics::is_docs_or_example_dir(p)
+                    })
+        })
+        || graph
+            .owner_project(idx)
+            .is_some_and(|p| matches!(graph.data(p), NodeData::Project(pp) if pp.is_test))
+}
+
+fn prune_test_only_jobs(graph: &mut crate::graph::WorkGraph, stats: &mut PassStats) {
+    let jobs = graph.collect_kind(NodeKind::Job);
+    for jidx in jobs {
+        let handlers: Vec<NodeIdx> = graph
+            .out_edges(jidx)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RelationshipKind::Triggers | RelationshipKind::ImplementedBy
+                ) && graph.is_alive(e.to)
+            })
+            .map(|e| e.to)
+            .collect();
+        let all_test = if !handlers.is_empty() {
+            handlers.iter().all(|&h| is_test_or_docs_job_node(graph, h))
+        } else {
+            is_test_or_docs_job_node(graph, jidx)
+        };
+        if all_test && graph.tombstone_node(jidx) {
+            stats.nodes_pruned += 1;
+        }
     }
 }
 

@@ -73,7 +73,9 @@ pub fn is_unresolved_template_topic(raw: &str) -> bool {
     if trimmed.contains(['{', '}']) {
         return true;
     }
-    if trimmed.starts_with('<') && trimmed.ends_with('>') {
+    if (trimmed.starts_with('<') && trimmed.ends_with('>'))
+        || (trimmed.len() > 2 && trimmed.starts_with('%') && trimmed.ends_with('%'))
+    {
         return true;
     }
     if trimmed

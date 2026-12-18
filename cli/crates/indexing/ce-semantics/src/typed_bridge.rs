@@ -2411,6 +2411,14 @@ pub mod default_vocab {
     pub const CACHE_WRITE_METHODS: &[&str] = &["SetStringAsync", "hset", "setex", "cache_set"];
     pub const CACHE_INVALIDATE_METHODS: &[&str] =
         &["RemoveAsync", "evict", "del", "invalidate", "CacheEvict"];
+    pub const CACHE_RECEIVER_ENGINES: &[(&str, super::CacheEngineKind)] = &[
+        ("cache", super::CacheEngineKind::Memory),
+        ("memorycache", super::CacheEngineKind::Memory),
+        ("distributedcache", super::CacheEngineKind::Distributed),
+        ("redis", super::CacheEngineKind::Redis),
+        ("redisclient", super::CacheEngineKind::Redis),
+        ("memcached", super::CacheEngineKind::Memcached),
+    ];
     pub const AUTH_ANNOTATIONS: &[&str] = &[
         "Authorize",
         "AllowAnonymous",

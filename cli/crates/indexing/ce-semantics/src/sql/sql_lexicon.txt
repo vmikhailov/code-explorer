@@ -3,7 +3,7 @@
 [sql_noise_table_names]
 row rows when then else end case select from where join inner left right full
 outer cross on as in is not and or null true false values set into group order
-by having limit offset union all distinct exists unnest lateral dual over
+by having limit offset union all distinct exists unnest lateral dual over of old new
 partition range groups current preceding following unbounded tablesample pivot
 unpivot qualify window fetch next only with recursive interval date time
 timestamp datetime string int64 float64 bool json struct array bytes numeric
@@ -13,6 +13,8 @@ returning except intersect top for update share nowait skip locked begin commit
 rollback transaction declare cursor create alter drop truncate table view
 schema database function procedure trigger sequence type enum domain extension
 grant revoke deny public information_schema pg_catalog sys temp temporary
+current_timestamp current_date current_time current_user session_user
+localtime localtimestamp sysdate systimestamp
 
 [sql_ddl_block_closes]
 IF LOOP WHILE REPEAT FOR FOREACH
@@ -40,6 +42,11 @@ __efmigrationshistory flyway_schema_history schema_migrations alembic_version ty
 
 [sql_unqualified_catalog_views]
 tables columns schemata key_column_usage table_constraints routines dual
+user_tables all_tables dba_tables user_views all_views dba_views
+user_mviews all_mviews dba_mviews user_constraints all_constraints dba_constraints
+user_cons_columns all_cons_columns dba_cons_columns user_tab_cols all_tab_cols
+user_tab_columns all_tab_columns user_objects all_objects user_indexes all_indexes
+user_sequences all_sequences user_ind_columns all_ind_columns
 
 [db_config_noise_suffixes]
 self url uri src string driver-class-name templateconnectionurl template-connection-url

@@ -302,15 +302,7 @@ impl LanguageSemanticProfile {
     }
 
     pub fn classify_cache_engine_from_receiver(&self, receiver: &str) -> Option<CacheEngineKind> {
-        if self.cache_receiver_engines.is_empty() {
-            return None;
-        }
-        for &(pattern, engine) in self.cache_receiver_engines {
-            if pattern.eq_ignore_ascii_case(receiver) {
-                return Some(engine);
-            }
-        }
-        None
+        classify_cache_engine_from_receiver_table(self.cache_receiver_engines, receiver)
     }
 
     pub fn classify_cqrs_handler_annotation(
@@ -443,4 +435,73 @@ impl Default for &'static LanguageSemanticProfile {
     fn default() -> Self {
         &LanguageSemanticProfile::EMPTY
     }
+}
+
+/// Classifies a cache receiver expression against a declarative `(pattern, CacheEngineKind)` table.
+///
+/// Rejects ALL_CAPS module constants (e.g. `_PROMPT_CACHE_AFFINITY`) and non-cache property nouns
+/// (e.g. `cache_creation`, `cache_profiles`), while matching exact receivers (`_cache`, `redis_client`)
+/// and compound cache suffixes (`redisCache`, `contributorCache`, `user_cache`).
+pub fn classify_cache_engine_from_receiver_table(
+    table: &[(&str, CacheEngineKind)],
+    receiver: &str,
+) -> Option<CacheEngineKind> {
+    if table.is_empty() {
+        return None;
+    }
+    let leaf = receiver
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(receiver)
+        .trim();
+    if leaf.is_empty() {
+        return None;
+    }
+    let has_alpha = leaf.bytes().any(|b| b.is_ascii_alphabetic());
+    let has_lower = leaf.bytes().any(|b| b.is_ascii_lowercase());
+    if has_alpha && !has_lower && leaf.contains('_') {
+        return None;
+    }
+    for &(pattern, engine) in table {
+        if pattern.eq_ignore_ascii_case(receiver) || pattern.eq_ignore_ascii_case(leaf) {
+            return Some(engine);
+        }
+    }
+    let norm: String = leaf
+        .chars()
+        .filter(|c| *c != '_')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if norm.is_empty() {
+        return None;
+    }
+    for &(pattern, engine) in table {
+        let pat_norm: String = pattern
+            .chars()
+            .filter(|c| *c != '_' && *c != ':')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if !pat_norm.is_empty() && norm == pat_norm {
+            return Some(engine);
+        }
+    }
+    let mut suffix_engine: Option<CacheEngineKind> = None;
+    let mut specific_engine: Option<CacheEngineKind> = None;
+    for &(pattern, engine) in table {
+        let pat_norm: String = pattern
+            .chars()
+            .filter(|c| *c != '_' && *c != ':')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if pat_norm.len() < 4 {
+            continue;
+        }
+        if norm.ends_with(&pat_norm) {
+            suffix_engine = Some(engine);
+        }
+        if engine != CacheEngineKind::Memory && norm.contains(&pat_norm) {
+            specific_engine = Some(engine);
+        }
+    }
+    suffix_engine.map(|fallback| specific_engine.unwrap_or(fallback))
 }

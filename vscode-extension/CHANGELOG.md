@@ -5,6 +5,21 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.2] - 2026-12-18
+
+### Fixed
+- **Manifest-First Project Role & Test/Sample Classification (`ce-indexing`, `ce-semantics`, `ce-parser-dotnet`)**:
+  - Added lexicon-driven test/benchmark/sample/docs path & project classifiers (`PathScopeLexicon` in `semantic_lexicon.txt`) so test suites (`__tests__`, `testFixtures`, `tests_cfg`, `testdata`, `*-testsuite`, `BenchmarkDotNet`, `com.android.test`) and example/docs/playground/config subprojects are no longer promoted into production `Service`, `App`, `CliTool`, or `Worker` workloads (`TestSuite` accuracy jumped `20.3% -> 71.3%` across 100 blind-audited repos; `TestSuite -> Service` dropped `76 -> 26` and `TestSuite -> Worker` dropped `9 -> 0`).
+  - Stopped `AttributionPass` from promoting manifest-declared `Library` projects to `Service` or `Worker` without an executable entrypoint or service bootstrap, ignored test/docs/example `EntryPoint` nodes and `dev`/`test` dependency scopes, kept Cargo `[lib]`-only crates (`ecosystem == "rust"`) strictly as `Library`, excluded Android `DeepLink` endpoints from HTTP server attribution, and recognized legacy ASP.NET Framework `ProjectTypeGuids` (`349c5851-65df-11da-9384-00065b846f21`) in `csproj.rs`.
+- **Cache Precision (`CachesPass`)**:
+  - Required both an explicit cache dependency in the owning project and an explicit memory-cache receiver (`IMemoryCache`, `MemoryCache`, `Caffeine`, `MokaCache`, `Ehcache`, `CacheManager`, `HybridCache`) before emitting `CacheEngineKind::Memory`, eliminating bare `*cache*.get/set` variable false positives (`Cache` repo FPs dropped `45 -> 17`, with `NodeKind::Cache`-only FPs down `-96%`).
+- **Database & Table Hygiene (`DatabasesPass`, `ce-semantics/sql`)**:
+  - Stopped synthesizing phantom `Database.<proj>` nodes from bare regex `Query` hits without surviving non-test `Table` activity and stopped synthesizing `{Engine}.{proj}` databases purely from manifest driver packages on standalone `Library` projects with zero SQL/table activity; canonicalized engine aliases (`postgres`/`PostgreSQL`, `sqlite`/`sqlite3`, `mssql`/`SQL Server`, `mongo`/`MongoDB`, `mysql`/`mariadb`) and generic ORM placeholders (`diesel-db`, `pooled-db`, `jdbc-db`, `sea-orm-db`, `jpa-db`, `jdbi-db`, `go-datastore`), and pruned test-named (`*_test`) and test/docs/example-only `Database` nodes.
+  - Added Oracle/SQL catalog views (`USER_TABLES`, `ALL_CONSTRAINTS`, `DBA_*`, etc.) and SQL trigger keywords (`OF`, `OLD`, `NEW`), rejected template/expression table names (`{`, `}`, `$`, `%`, `:`, JS member chains), pruned `down.sql` rollback-only and test/docs/example-only tables (`TEST_FIXTURE_OR_SAMPLE` dropped `364 -> 2`, `SQL_KEYWORD_OR_GARBAGE` dropped `77 -> 7`), and canonically merged duplicate migration tables.
+- **External Service, Endpoint & Messaging Hygiene (`LateBindingPass`, `RoutePrefixesPass`, `CqrsPass`, `JobsPoliciesPass`, `jvm/hooks.rs`, `kotlin_catalog.rs`)**:
+  - Removed Kotlin Coroutines `Flow`/`Channel` (`coroutines-channel`) from distributed message-broker rules, stopped emitting Android OS `<intent-filter>` broadcast actions as REST `Endpoint` nodes, rejected `%...%` template topics, and pruned MIME-type false routes (`/text/html`, `/application/json`, etc.) and test/docs/example-only `Endpoint`, `Topic`, `Message`, and `Job` nodes (plus primitive/generic type-name messages).
+  - Rejected code-expression characters (`(`, `)`, `` ` ``, `{`, `}`, `?`, `;`) in `ExternalService` hosts and SPA templates, added HTTP client library names (`okhttp`, `reqwest`, `ureq`, `java-httpclient`, `axios`, `httpx`, `hyper`, `rest-template`, etc.) and proxy headers (`True-Client-IP`, `X-Forwarded-For`) to `non_service_hosts`, skipped `ArbitraryInternetResource` rebinding for `Library` callers, and pruned unbound leading-`/` relative paths, private/local dev hosts (`192.168.*`, `10.*`, `*.test`, `*.example`, `*.local`), and test/passive metadata-only (`*.gradle`, `gradle.properties`, `*.sh`, `*.http`, `docs/`, `scripts/`) external services.
+
 ## [2.4.1] - 2026-12-18
 
 ### Fixed

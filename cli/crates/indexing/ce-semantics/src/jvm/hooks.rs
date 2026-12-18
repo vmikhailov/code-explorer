@@ -2656,31 +2656,8 @@ pub fn apply_android_uast_semantics<'a>(
                     }
                 }
 
-                for action in intent_actions {
-                    let act_id = ids::endpoint_id(proj_key, "INTENT", &action);
-                    if seen_endpoints.insert(act_id.clone()) {
-                        out.parsed.add_node(
-                            ExtractedNode::new(
-                                &act_id,
-                                NodeKind::Endpoint,
-                                format!("INTENT {action}"),
-                            )
-                            .with_path(ctx.file_path)
-                            .with_file_path(ctx.file_path)
-                            .with_language("android")
-                            .with_line_range(line_no, line_no)
-                            .with_prop("http_method", json!("INTENT"))
-                            .with_prop("route", json!(action))
-                            .with_prop("protocol", json!("AndroidIntent"))
-                            .with_prop("component", json!(&fq_name)),
-                        );
-                        out.parsed.add_edge(ExtractedEdge::new(
-                            &ep_id,
-                            &act_id,
-                            RelationshipKind::Exposes,
-                        ));
-                    }
-                }
+                // Non-VIEW Android `<intent-filter>` actions are already recorded in
+                // `EntryPoint.intent_actions`; do not emit them as HTTP/REST `Endpoint` nodes.
             }
             _ => {}
         }

@@ -1540,9 +1540,10 @@ fn is_symbolic_topic_expr(raw: &str) -> bool {
 }
 
 fn is_ignored_http_receiver(recv_lower: &str) -> bool {
+    let leaf = recv_lower.rsplit(['.', ':']).next().unwrap_or(recv_lower);
     "map|set|headers|params|searchparams|cache|store"
         .split('|')
-        .any(|r| r == recv_lower)
+        .any(|r| r == recv_lower || r == leaf)
 }
 
 fn is_global_fetch_receiver(recv_lower: &str) -> bool {
@@ -1612,7 +1613,7 @@ fn apply_outbound_http_rules(
                     .and_then(|a| a.string_value.as_deref())
             })
             .or_else(|| {
-                (!raw_arg0.starts_with('{')).then_some(raw_arg0)
+                (!raw_arg0.starts_with('{') && !raw_arg0.starts_with('[')).then_some(raw_arg0)
             })
             .unwrap_or("")
             .trim()

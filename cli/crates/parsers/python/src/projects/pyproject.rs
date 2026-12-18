@@ -147,6 +147,7 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
     {
         push_prop(&mut arena, doc_span, &mut props, "build-backend", backend.trim());
     }
+    let mut has_cli_scripts = false;
     if let Some(scripts) = val
         .get("project")
         .and_then(|p| p.get("scripts"))
@@ -154,9 +155,19 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
     {
         for (sname, target) in scripts {
             if let Some(t) = target.as_str() {
+                has_cli_scripts = true;
                 push_prop(&mut arena, doc_span, &mut props, &format!("script:{sname}"), t.trim());
             }
         }
+    }
+    if val
+        .get("tool")
+        .and_then(|t| t.get("poetry"))
+        .and_then(|p| p.get("scripts"))
+        .and_then(|s| s.as_table())
+        .is_some_and(|t| !t.is_empty())
+    {
+        has_cli_scripts = true;
     }
 
     // PEP 621 `[project.dependencies]`
@@ -208,7 +219,7 @@ fn parse_pyproject_toml(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeI
     }
 
     let proj_name = pkg_name.unwrap_or_else(|| dir_name_or_default(ctx.file_path, "python-project"));
-    let (role_hint, is_test) = classify_python_role(proj_name, ctx.file_path, source);
+    let (role_hint, is_test) = classify_python_role(&arena, &deps, has_cli_scripts, source);
 
     finalize_python_project(
         arena,
@@ -240,7 +251,7 @@ fn parse_pipfile(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     }
 
     let proj_name = dir_name_or_default(ctx.file_path, "python-project");
-    let (role_hint, is_test) = classify_python_role(proj_name, ctx.file_path, source);
+    let (role_hint, is_test) = classify_python_role(&arena, &deps, false, source);
     finalize_python_project(
         arena, doc_span, proj_name, proj_name, role_hint, is_test, deps, props,
     )
@@ -270,7 +281,7 @@ fn parse_requirements_txt(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, Nod
     }
 
     let proj_name = dir_name_or_default(ctx.file_path, "python-project");
-    let (role_hint, is_test) = classify_python_role(proj_name, ctx.file_path, source);
+    let (role_hint, is_test) = classify_python_role(&arena, &deps, false, source);
     finalize_python_project(
         arena,
         doc_span,
@@ -328,7 +339,8 @@ fn parse_setup_cfg(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     }
 
     let proj_name = pkg_name.unwrap_or_else(|| dir_name_or_default(ctx.file_path, "python-project"));
-    let (role_hint, is_test) = classify_python_role(proj_name, ctx.file_path, source);
+    let has_cli_scripts = source.to_ascii_lowercase().contains("console_scripts");
+    let (role_hint, is_test) = classify_python_role(&arena, &deps, has_cli_scripts, source);
     finalize_python_project(
         arena,
         doc_span,
@@ -395,7 +407,8 @@ fn parse_setup_py(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
 
     let fallback = dir_name_or_default(ctx.file_path, "python-project");
     let proj_name = pkg_name.as_deref().unwrap_or(fallback);
-    let (role_hint, is_test) = classify_python_role(proj_name, ctx.file_path, source);
+    let has_cli_scripts = source.to_ascii_lowercase().contains("console_scripts");
+    let (role_hint, is_test) = classify_python_role(&arena, &deps, has_cli_scripts, source);
     finalize_python_project(
         arena, doc_span, proj_name, proj_name, role_hint, is_test, deps, props,
     )
@@ -562,26 +575,48 @@ fn classify_requirements_scope(file_path: &str, file_name: &str) -> DependencySc
     classify_python_dep_group(&stem, DependencyScope::Runtime)
 }
 
-fn classify_python_role(_name: &str, _file_path: &str, source: &str) -> (ProjectRoleHint, bool) {
-    let low = source.to_ascii_lowercase();
-    if low.contains("fastapi")
-        || low.contains("flask")
-        || low.contains("django")
-        || low.contains("uvicorn")
-        || low.contains("gunicorn")
-        || low.contains("tornado")
-        || low.contains("sanic")
-        || low.contains("litestar")
-        || low.contains("grpcio")
-        || low.contains("celery")
-        || low.contains("dramatiq")
-    {
+fn classify_python_role(
+    arena: &UastArena,
+    deps: &[NodeId],
+    has_cli_scripts: bool,
+    source: &str,
+) -> (ProjectRoleHint, bool) {
+    let mut has_service_dep = false;
+    let mut has_cli_dep = has_cli_scripts;
+    for &dep_id in deps {
+        if let Some(node) = arena.get(dep_id)
+            && let NodePayload::PackageDependency { name, scope, .. } = &node.payload
+            && *scope == DependencyScope::Runtime
+        {
+            let pkg = arena
+                .slice_trimmed(*name, source)
+                .to_ascii_lowercase()
+                .replace('_', "-");
+            if matches!(
+                pkg.as_str(),
+                "fastapi"
+                    | "flask"
+                    | "django"
+                    | "uvicorn"
+                    | "gunicorn"
+                    | "tornado"
+                    | "sanic"
+                    | "litestar"
+                    | "grpcio"
+                    | "celery"
+                    | "dramatiq"
+            ) {
+                has_service_dep = true;
+                break;
+            }
+            if matches!(pkg.as_str(), "typer" | "click") {
+                has_cli_dep = true;
+            }
+        }
+    }
+    if has_service_dep {
         (ProjectRoleHint::Service, false)
-    } else if low.contains("[project.scripts]")
-        || low.contains("console_scripts")
-        || low.contains("typer")
-        || low.contains("click")
-    {
+    } else if has_cli_dep {
         (ProjectRoleHint::Cli, false)
     } else {
         (ProjectRoleHint::Library, false)

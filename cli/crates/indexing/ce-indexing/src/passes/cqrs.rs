@@ -482,8 +482,71 @@ impl GraphPass for CqrsPass {
             &consumer_wrapper_fns,
             &mut stats,
         );
+        prune_test_only_topics_and_messages(ctx.graph, &mut stats);
 
         stats
+    }
+}
+
+fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassStats) {
+    let topics = graph.collect_kind(NodeKind::Topic);
+    for tidx in topics {
+        let participants: Vec<NodeIdx> = graph
+            .in_edges(tidx)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    RelationshipKind::Publishes
+                        | RelationshipKind::PublishesTo
+                        | RelationshipKind::Produces
+                        | RelationshipKind::Consumes
+                        | RelationshipKind::Subscribes
+                        | RelationshipKind::SubscribesTo
+                ) && graph.is_alive(e.from)
+            })
+            .map(|e| e.from)
+            .collect();
+        let all_test = if !participants.is_empty() {
+            participants.iter().all(|&p| is_test_node(graph, p))
+        } else {
+            is_test_node(graph, tidx)
+        };
+        if all_test && graph.tombstone_node(tidx) {
+            stats.nodes_pruned += 1;
+        }
+    }
+    let messages = graph.collect_kind(NodeKind::Message);
+    for midx in messages {
+        if ce_semantics::lexicon::is_primitive_message_noise(&graph.node(midx).name) {
+            if graph.tombstone_node(midx) {
+                stats.nodes_pruned += 1;
+            }
+            continue;
+        }
+        let participants: Vec<NodeIdx> = graph
+            .in_edges(midx)
+            .filter(|e| graph.is_alive(e.from))
+            .map(|e| e.from)
+            .chain(
+                graph
+                    .out_edges(midx)
+                    .filter(|e| {
+                        matches!(
+                            e.kind,
+                            RelationshipKind::Triggers | RelationshipKind::ImplementedBy
+                        ) && graph.is_alive(e.to)
+                    })
+                    .map(|e| e.to),
+            )
+            .collect();
+        let all_test = if !participants.is_empty() {
+            participants.iter().all(|&p| is_test_node(graph, p))
+        } else {
+            is_test_node(graph, midx)
+        };
+        if all_test && graph.tombstone_node(midx) {
+            stats.nodes_pruned += 1;
+        }
     }
 }
 
@@ -2410,13 +2473,37 @@ fn unquote_simple_str(raw: &str) -> Option<&str> {
 }
 
 fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
-    match graph.data(idx) {
+    let own_test = match graph.data(idx) {
         NodeData::Function(fp) | NodeData::Test(fp) => fp.is_test,
         NodeData::Type(tp) => tp.is_test,
         NodeData::File(f) => f.is_test,
         NodeData::Project(p) => p.is_test,
         _ => false,
-    }
+    };
+    own_test
+        || graph
+            .node(idx)
+            .file_path
+            .as_deref()
+            .or(graph.node(idx).path.as_deref())
+            .is_some_and(|p| {
+                ce_semantics::is_generic_test_dir(p) || ce_semantics::is_docs_or_example_dir(p)
+            })
+        || graph.owner_file(idx).is_some_and(|f| {
+            matches!(graph.data(f), NodeData::File(fp) if fp.is_test)
+                || graph
+                    .node(f)
+                    .path
+                    .as_deref()
+                    .or(graph.node(f).file_path.as_deref())
+                    .is_some_and(|p| {
+                        ce_semantics::is_generic_test_dir(p)
+                            || ce_semantics::is_docs_or_example_dir(p)
+                    })
+        })
+        || graph.owner_project(idx).is_some_and(|p| {
+            matches!(graph.data(p), NodeData::Project(pp) if pp.is_test)
+        })
 }
 
 fn matches_handler_base(short_head: &str, handler_bases: &[&str]) -> bool {

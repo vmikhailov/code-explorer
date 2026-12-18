@@ -59,7 +59,8 @@ pub use ast_common::{
     classify_call_literal_role_generic, classify_raw_variable, emit_call_argument_node,
     emit_call_literal_node, emit_external_service_call, emit_parameter_node, emit_scope_node,
     emit_uast_scopes, format_brace_template, format_sprintf_template, format_sprintf_template_full,
-    is_generic_test_dir, is_test_file_path, normalize_http_route,
+    is_docs_or_example_dir, is_generic_test_dir, is_sample_or_example_dir, is_test_file_path,
+    normalize_http_route,
     promote_file_calls_to_module_init,
 };
 pub use ir::{

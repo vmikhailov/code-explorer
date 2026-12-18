@@ -3,9 +3,10 @@
 //! Thanks to opaque [`crate::graph::NodeIdx`] handles, renaming an `Endpoint`'s canonical ID
 //! is **`O(1)`** with **zero** edge scanning or redirection loops.
 
-use ce_ontology::{NodeData, NodeKind};
+use ce_ontology::{EndpointProtocol, NodeData, NodeKind, RelationshipKind};
 use rustc_hash::FxHashMap;
 
+use crate::graph::{NodeIdx, WorkGraph};
 use crate::ids::{self, normalize_route};
 use crate::passes::{GraphPass, PassContext, PassStats};
 
@@ -18,6 +19,7 @@ impl GraphPass for RoutePrefixesPass {
 
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
+        prune_test_and_noise_endpoints(ctx, &mut stats);
         if ctx.scratch.route_mounts.is_empty() && ctx.scratch.global_route_prefixes.is_empty() {
             return stats;
         }
@@ -151,6 +153,80 @@ impl GraphPass for RoutePrefixesPass {
             }
         }
         stats
+    }
+}
+
+#[inline]
+fn is_mime_type_route(route: &str) -> bool {
+    ce_semantics::lexicon::is_mime_type_route(route)
+}
+
+#[inline]
+fn is_android_intent_noise_route(route: &str, proto: EndpointProtocol) -> bool {
+    proto == EndpointProtocol::Rest && ce_semantics::lexicon::is_android_intent_noise_route(route)
+}
+
+#[inline]
+fn is_non_sample_docs_or_example_path(path: &str) -> bool {
+    ce_semantics::lexicon::is_non_sample_docs_or_example_path(path)
+}
+
+fn node_is_test_endpoint_source(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    let own_test = match graph.data(idx) {
+        NodeData::Function(fp) | NodeData::Test(fp) => fp.is_test,
+        NodeData::Type(tp) => tp.is_test,
+        NodeData::File(f) => f.is_test,
+        NodeData::Project(p) => p.is_test,
+        _ => false,
+    };
+    let path_non_prod = graph
+        .owner_file(idx)
+        .and_then(|f| graph.node(f).path.as_deref().or(graph.node(f).file_path.as_deref()))
+        .or_else(|| graph.node(idx).file_path.as_deref())
+        .or_else(|| graph.node(idx).path.as_deref())
+        .is_some_and(is_non_sample_docs_or_example_path);
+    own_test
+        || path_non_prod
+        || graph.owner_file(idx).is_some_and(|f| {
+            matches!(graph.data(f), NodeData::File(fp) if fp.is_test)
+        })
+        || graph.owner_project(idx).is_some_and(|p| {
+            matches!(graph.data(p), NodeData::Project(pp) if pp.is_test)
+        })
+}
+
+pub(crate) fn prune_test_and_noise_endpoints(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let endpoints = ctx.graph.collect_kind(NodeKind::Endpoint);
+    for ep_idx in endpoints {
+        let (route, proto) = match ctx.graph.data(ep_idx) {
+            NodeData::Endpoint(ep) => (ep.route.clone(), ep.protocol),
+            _ => continue,
+        };
+        let ep_name = ctx.graph.node(ep_idx).name.clone();
+        if is_mime_type_route(&route)
+            || is_mime_type_route(&ep_name)
+            || is_android_intent_noise_route(&route, proto)
+        {
+            if ctx.graph.tombstone_node(ep_idx) {
+                stats.nodes_pruned += 1;
+            }
+            continue;
+        }
+        let has_non_test_handler = ctx.graph.out_edges(ep_idx).any(|e| {
+            e.kind == RelationshipKind::ExposedBy
+                && ctx.graph.is_alive(e.to)
+                && !node_is_test_endpoint_source(ctx.graph, e.to)
+        }) || ctx.graph.in_edges(ep_idx).any(|e| {
+            e.kind == RelationshipKind::Exposes
+                && ctx.graph.is_alive(e.from)
+                && !node_is_test_endpoint_source(ctx.graph, e.from)
+        });
+        if !has_non_test_handler
+            && node_is_test_endpoint_source(ctx.graph, ep_idx)
+            && ctx.graph.tombstone_node(ep_idx)
+        {
+            stats.nodes_pruned += 1;
+        }
     }
 }
 

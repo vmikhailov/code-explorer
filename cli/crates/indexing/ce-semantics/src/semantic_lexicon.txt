@@ -82,6 +82,8 @@ accept authorization content-type content-length user-agent referer origin
 cookie set-cookie cache-control service services host hostname url uri base
 base_url http-call http-client http-service not-supported urlquery swagger
 app prod dev stage http https
+okhttp reqwest ureq java-httpclient feign-retrofit axios httpx aiohttp superagent got undici
+true-client-ip x-forwarded-for x-real-ip cf-connecting-ip forwarded hyper surf faraday guzzle ky rest-template webclient httpclient
 
 [declarative_sdk_schemes]
 refit retrofit feign grpc dubbo tri http-symbol
@@ -102,7 +104,7 @@ Url Prefix
 x- sec-
 
 [non_service_host_suffixes]
-.localhost .localhost.localstack.cloud
+.localhost .localhost.localstack.cloud .test .example .invalid
 
 [ambiguous_http_verbs]
 get post put delete patch head options request send create open call
@@ -548,6 +550,8 @@ contains redis redis
 typeorm sequelize prisma drizzle knex kysely mikro-orm objection
 entityframework efcore dapper hibernate nhibernate jpa jooq sqlalchemy
 django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine
+diesel-db pooled-db jdbc-db orm-db sql-db sqlx-db gorm-db ef-db knex-db
+sea-orm-db go-datastore jpa-db jdbi-db database sqlkata/repodb
 
 [field_sensitivity]
 contains password secret
@@ -853,3 +857,72 @@ eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
 
 [cache_invalidate_method_tokens]
 remove expire delete evict
+
+[generic_test_dirs]
+test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks
+
+[generic_test_dir_suffixes]
+.tests .test -tests -test _tests _test -testsuite .testsuite .unittests .integrationtests .benchmarks -benchmarks .benchmark -benchmark
+
+[generic_test_dir_case_suffixes]
+Tests UITests Specs
+
+[sample_or_example_dirs]
+examples _examples _example samples demos playground playgrounds
+
+[example_pkg_parents]
+com org io net edu dev
+
+[docs_dirs]
+docs doc documentation docsite docs_src snippets scripts repo-scripts .github snippettemplates
+
+[non_sample_docs_example_dirs]
+docs doc documentation docsite docs_src snippets examples _examples _example test-apps e2etests benchmarks benches
+
+[docs_script_config_dirs]
+docs doc documentation scripts repo-scripts apidocs
+
+[docs_script_config_name_tokens]
+config-prettier config-typescript config-eslint eslint-config tsconfig
+
+[explicit_memory_cache_receivers]
+memorycache imemorycache memcache caffeinecache caffeine mokacache ehcache cachemanager icachemanager appcache iappcache hybridcache
+
+[db_canonical_merge_aliases]
+postgres = postgresql
+postgresql = postgresql
+sqlite = sqlite
+sqlite3 = sqlite
+mssql = sqlserver
+sqlserver = sqlserver
+mongo = mongodb
+mongodb = mongodb
+mysql = mysql
+mariadb = mysql
+
+[primitive_message_noise]
+int uint long ulong short byte sbyte float double decimal bool boolean string str char object any void unit never unknown bytes i32 i64 u32 u64 usize isize f32 f64 list map set collection iterable publisher subscriber tmessage tevent tcommand trequest tresponse
+
+[test_db_name_suffixes]
+_test _tests _unit_test -test -tests
+
+[mime_type_routes]
+text/html text/plain text/css text/javascript text/xml text/csv application/json application/xml application/octet-stream application/javascript application/x-www-form-urlencoded multipart/form-data image/png image/jpeg image/gif image/webp image/svg+xml
+
+[android_intent_noise_prefixes]
+android.intent.action. android.appwidget.action. android.net.conn. android.view. com.amazon.inapp.purchasing.
+
+[passive_metadata_files]
+gradle.properties maven.properties pom.xml build.gradle build.gradle.kts
+
+[passive_metadata_exts]
+.http .rest .sh .bash .zsh .md .gradle .gradle.kts
+
+[passive_metadata_dirs]
+docs doc documentation scripts repo-scripts .github
+
+[private_local_host_prefixes]
+192.168. 10.
+
+[private_local_host_suffixes]
+.test .example .invalid

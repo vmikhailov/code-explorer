@@ -1,11 +1,66 @@
 //! Stage 5.6c: Cache read / write / invalidation lineage (`Cache` + `ReadsCache`/`WritesCache`/`InvalidatesCache`).
 
-use ce_ontology::{CacheProps, EdgeData, GraphNode, NodeData, RelationshipKind};
+use ce_ontology::{CacheEngineKind, CacheProps, EdgeData, GraphNode, NodeData, NodeKind, RelationshipKind};
+use rustc_hash::FxHashSet;
 
+use crate::graph::NodeIdx;
 use crate::ids;
 use crate::passes::{GraphPass, PassContext, PassStats};
 
 pub struct CachesPass;
+
+fn is_cache_dependency_package(pkg_name: &str) -> bool {
+    let low = pkg_name.trim().to_ascii_lowercase();
+    let leaf = low.rsplit('/').next().unwrap_or(&low);
+    const EXACT_OR_SUBSTR: &[&str] = &[
+        "redis",
+        "ioredis",
+        "memcached",
+        "pymemcache",
+        "caffeine",
+        "ehcache",
+        "hazelcast",
+        "moka",
+        "bigcache",
+        "ristretto",
+        "valkey",
+        "dragonfly",
+        "cachetools",
+        "flask-caching",
+        "django-redis",
+        "cache-manager",
+        "keyv",
+        "lazycache",
+        "microsoft.extensions.caching",
+        "spring-boot-starter-cache",
+        "stackexchange.redis",
+    ];
+    EXACT_OR_SUBSTR
+        .iter()
+        .any(|pat| low == *pat || leaf == *pat || low.contains(pat))
+}
+
+#[inline]
+fn is_explicit_memory_cache_receiver(receiver: &str) -> bool {
+    ce_semantics::lexicon::is_explicit_memory_cache_receiver(receiver)
+}
+
+fn is_test_cache_source(ctx: &PassContext<'_>, src: NodeIdx) -> bool {
+    if matches!(ctx.graph.data(src), NodeData::Function(fp) if fp.is_test) {
+        return true;
+    }
+    if let Some(fidx) = ctx.graph.owner_file(src)
+        && matches!(ctx.graph.data(fidx), NodeData::File(fp) if fp.is_test)
+    {
+        return true;
+    }
+    if let Some(pidx) = ctx.graph.owner_project(src)
+        && matches!(ctx.graph.data(pidx), NodeData::Project(pp) if pp.is_test)
+    {
+        return true;
+    }
+    false
+}
 
 impl GraphPass for CachesPass {
     fn name(&self) -> &'static str {
@@ -15,51 +70,62 @@ impl GraphPass for CachesPass {
     fn run(&self, ctx: &mut PassContext<'_>) -> PassStats {
         let mut stats = PassStats::default();
 
-        let hits: Vec<(crate::graph::NodeIdx, String, RelationshipKind)> = ctx
+        let mut projs_with_cache_pkg: FxHashSet<NodeIdx> = FxHashSet::default();
+        for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+            if matches!(ctx.graph.data(pidx), NodeData::Project(pp) if pp.is_test) {
+                continue;
+            }
+            for e in ctx.graph.out_edges(pidx) {
+                if e.kind == RelationshipKind::DependsOn
+                    && ctx.graph.node(e.to).kind() == NodeKind::Package
+                    && is_cache_dependency_package(&ctx.graph.node(e.to).name)
+                {
+                    projs_with_cache_pkg.insert(pidx);
+                    break;
+                }
+            }
+        }
+
+        let hits: Vec<(NodeIdx, String, CacheEngineKind, RelationshipKind)> = ctx
             .scratch
             .unresolved_refs
             .iter()
             .filter(|r| r.kind == RelationshipKind::Calls)
             .filter_map(|r| {
+                if is_test_cache_source(ctx, r.source) {
+                    return None;
+                }
                 let lang = match ctx.graph.data(r.source) {
                     NodeData::Function(fp) => fp.language.as_deref().unwrap_or(""),
                     NodeData::Type(tp) => tp.language.as_deref().unwrap_or(""),
                     _ => "",
                 };
                 let profile = ctx.semantics.profile_for_language(lang);
-                let rel = if profile
-                    .cache_read_methods
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(&r.target_name))
-                {
-                    RelationshipKind::ReadsCache
-                } else if profile
-                    .cache_write_methods
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(&r.target_name))
-                {
-                    RelationshipKind::WritesCache
-                } else if profile
-                    .cache_invalidate_methods
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(&r.target_name))
-                {
-                    RelationshipKind::InvalidatesCache
-                } else {
-                    return None;
-                };
+                let rel = profile.classify_cache_method(&r.target_name)?;
                 let recv = r.receiver.as_deref().unwrap_or("");
-                let recv_low = recv.to_ascii_lowercase();
-                if !recv_low.contains("cache") && !recv_low.contains("redis") && !recv_low.contains("memcache") {
+                let engine = profile.classify_cache_engine_from_receiver(recv)?;
+                // Generic in-memory variables (`cache`, `_cache`, `stmtCache`, `tokenCache`) are
+                // plain HashMaps/fields unless backed by an explicit cache framework receiver AND
+                // a declared cache dependency on the owning project.
+                if engine == CacheEngineKind::Memory {
+                    let has_pkg = ctx
+                        .graph
+                        .owner_project(r.source)
+                        .is_some_and(|p| projs_with_cache_pkg.contains(&p));
+                    if !has_pkg || !is_explicit_memory_cache_receiver(recv) {
+                        return None;
+                    }
+                }
+                let cache_name = recv.rsplit(['.', ':']).next().unwrap_or(recv).trim().to_owned();
+                if cache_name.is_empty() {
                     return None;
                 }
-                let cache_name = recv.rsplit(['.', ':']).next().unwrap_or("cache").trim().to_owned();
-                Some((r.source, cache_name, rel))
+                Some((r.source, cache_name, engine, rel))
             })
             .collect();
 
         let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
-        for (src, cache_name, rel) in hits {
+        for (src, cache_name, engine, rel) in hits {
             if !ctx.graph.is_alive(src) || ctx.graph.node(src).kind() != ce_ontology::NodeKind::Function {
                 continue;
             }
@@ -68,7 +134,10 @@ impl GraphPass for CachesPass {
             let mut cnode = GraphNode::new(
                 ids::cache_id(&cache_name),
                 cache_name,
-                NodeData::Cache(CacheProps::default()),
+                NodeData::Cache(CacheProps {
+                    engine: Some(engine),
+                    ..Default::default()
+                }),
             );
             cnode.file_path = ctx.graph.node(src).file_path.clone();
             let (cidx, inserted) = ctx.graph.add_node_or_get(cnode);

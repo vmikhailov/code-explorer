@@ -236,6 +236,8 @@ impl ProjectParser for CsprojParser {
                 "nodejs"
             } else if is_aspire_apphost {
                 "aspire"
+            } else if sdk_is_web {
+                "aspnet"
             } else {
                 match sdk_val {
                     Some(s) if s.contains("Web") => "aspnet",
@@ -255,6 +257,7 @@ impl ProjectParser for CsprojParser {
             {
                 ProjectRoleHint::Application
             } else if is_dcproj
+                || sdk_is_web
                 || sdk_val.is_some_and(|s| s.contains("Web") || s.contains("Worker"))
             {
                 ProjectRoleHint::Service
@@ -612,6 +615,13 @@ fn parse_msbuild_line<'a>(
             }
             "UseMaui" | "UseWPF" | "UseWindowsForms" if val.eq_ignore_ascii_case("true") => {
                 *is_app_ui = true
+            }
+            "ProjectTypeGuids"
+                if val
+                    .to_ascii_lowercase()
+                    .contains("349c5851-65df-11da-9384-00065b846f21") =>
+            {
+                *sdk_is_web = true
             }
             _ => {}
         }

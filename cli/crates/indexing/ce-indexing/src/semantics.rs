@@ -37,6 +37,7 @@ pub struct LanguageSemanticProfile {
     pub cache_read_methods: &'static [&'static str],
     pub cache_write_methods: &'static [&'static str],
     pub cache_invalidate_methods: &'static [&'static str],
+    pub cache_receiver_engines: &'static [(&'static str, CacheEngineKind)],
     pub auth_annotations: &'static [&'static str],
     pub job_annotations: &'static [&'static str],
     pub cqrs_publish_methods: &'static [&'static str],
@@ -58,6 +59,7 @@ impl LanguageSemanticProfile {
         cache_read_methods: ce_semantics::typed_bridge::default_vocab::CACHE_READ_METHODS,
         cache_write_methods: ce_semantics::typed_bridge::default_vocab::CACHE_WRITE_METHODS,
         cache_invalidate_methods: ce_semantics::typed_bridge::default_vocab::CACHE_INVALIDATE_METHODS,
+        cache_receiver_engines: ce_semantics::typed_bridge::default_vocab::CACHE_RECEIVER_ENGINES,
         auth_annotations: ce_semantics::typed_bridge::default_vocab::AUTH_ANNOTATIONS,
         job_annotations: ce_semantics::typed_bridge::default_vocab::JOB_ANNOTATIONS,
         cqrs_publish_methods: ce_semantics::typed_bridge::default_vocab::CQRS_PUBLISH_METHODS,
@@ -70,6 +72,57 @@ impl LanguageSemanticProfile {
         global_prefix_methods: ce_semantics::typed_bridge::default_vocab::GLOBAL_PREFIX_METHODS,
         builtin_callables: &[],
     };
+
+    pub fn is_test_annotation(&self, raw_attr: &str) -> bool {
+        if self.test_annotations.is_empty() {
+            return false;
+        }
+        let clean = raw_attr
+            .trim()
+            .trim_start_matches(['@', '#', '['])
+            .trim_end_matches(']');
+        let head = clean.split('(').next().unwrap_or(clean).trim();
+        let short = head.rsplit(['.', ':']).next().unwrap_or(head);
+        let short = short.strip_suffix("Attribute").unwrap_or(short);
+        self.test_annotations.iter().any(|&t| {
+            t.eq_ignore_ascii_case(short)
+                || t.eq_ignore_ascii_case(head)
+                || (head.len() > t.len()
+                    && head[..t.len()].eq_ignore_ascii_case(t)
+                    && head.as_bytes()[t.len()] == b'.')
+        })
+    }
+
+    pub fn classify_cache_method(&self, method_name: &str) -> Option<RelationshipKind> {
+        if self
+            .cache_read_methods
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(method_name))
+        {
+            Some(RelationshipKind::ReadsCache)
+        } else if self
+            .cache_write_methods
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(method_name))
+        {
+            Some(RelationshipKind::WritesCache)
+        } else if self
+            .cache_invalidate_methods
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case(method_name))
+        {
+            Some(RelationshipKind::InvalidatesCache)
+        } else {
+            None
+        }
+    }
+
+    pub fn classify_cache_engine_from_receiver(&self, receiver: &str) -> Option<CacheEngineKind> {
+        ce_semantics::param_catalog::classify_cache_engine_from_receiver_table(
+            self.cache_receiver_engines,
+            receiver,
+        )
+    }
 }
 
 /// Read-only context supplied to Layer 4 enrichment and optional UAST-only hooks.

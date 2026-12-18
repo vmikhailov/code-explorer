@@ -51,6 +51,12 @@ impl GraphPass for AttributionPass {
         let mut projs_with_endpoints: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
             rustc_hash::FxHashSet::default();
         for idx in ctx.graph.nodes_of_kind(NodeKind::Endpoint) {
+            if matches!(
+                ctx.graph.data(idx),
+                NodeData::Endpoint(ep) if ep.protocol == ce_ontology::EndpointProtocol::DeepLink
+            ) {
+                continue;
+            }
             if let Some(p) = ctx.graph.owner_project(idx) {
                 projs_with_endpoints.insert(p);
             }
@@ -125,7 +131,8 @@ impl GraphPass for AttributionPass {
                 .path
                 .as_deref()
                 .unwrap_or("")
-                .trim_matches('/');
+                .trim_matches('/')
+                .to_owned();
             let matched_git = git_nodes
                 .iter()
                 .filter(|(gp, _)| {
@@ -152,8 +159,11 @@ impl GraphPass for AttributionPass {
                 && !projs_with_prod_fns.contains(&pidx)
                 && !projs_with_endpoints.contains(&pidx)
                 && !has_non_test_dependents;
+            let is_sample_or_example_proj =
+                !proj_path.is_empty() && ce_semantics::is_sample_or_example_dir(&proj_path);
             let is_test = matches!(ctx.graph.data(pidx), NodeData::Project(p) if p.is_test)
-                || only_test_code;
+                || only_test_code
+                || is_sample_or_example_proj;
             if is_test {
                 if let NodeData::Project(p) = ctx.graph.data_mut(pidx) {
                     p.is_test = true;
@@ -228,6 +238,29 @@ impl GraphPass for AttributionPass {
                         if k == NodeKind::Endpoint {
                             has_http_endpoints = true;
                         } else if k == NodeKind::EntryPoint {
+                            let ep_is_non_prod = target_node
+                                .file_path
+                                .as_deref()
+                                .or(target_node.path.as_deref())
+                                .or_else(|| {
+                                    ctx.graph.owner_file(e.to).and_then(|f| {
+                                        ctx.graph
+                                            .node(f)
+                                            .path
+                                            .as_deref()
+                                            .or(ctx.graph.node(f).file_path.as_deref())
+                                    })
+                                })
+                                .is_some_and(|p| {
+                                    ce_semantics::is_generic_test_dir(p)
+                                        || ce_semantics::is_docs_or_example_dir(p)
+                                })
+                                || ctx.graph.owner_file(e.to).is_some_and(|f| {
+                                    matches!(ctx.graph.data(f), NodeData::File(fp) if fp.is_test)
+                                });
+                            if ep_is_non_prod {
+                                continue;
+                            }
                             has_entrypoint = true;
                             if let NodeData::EntryPoint(ep) = &target_node.data {
                                 if ce_semantics::typed_bridge::is_executable_entrypoint_kind(&ep.kind) {
@@ -267,19 +300,30 @@ impl GraphPass for AttributionPass {
                                 has_worker_pkg = true;
                             }
                         } else if tk == NodeKind::Package {
-                            let pkg_nm = &ctx.graph.node(e.to).name;
-                            if ce_semantics::typed_bridge::is_frontend_app_package(pkg_nm) {
-                                has_frontend_pkg = true;
-                            }
-                            if ce_semantics::typed_bridge::is_worker_package(pkg_nm) {
-                                has_worker_pkg = true;
-                            }
-                            if ce_semantics::typed_bridge::is_web_service_package(pkg_nm) {
-                                has_web_pkg = true;
-                            }
-                            if ce_semantics::typed_bridge::is_standalone_web_service_package(pkg_nm)
-                            {
-                                has_standalone_web_pkg = true;
+                            let is_dev_or_test = matches!(
+                                &e.data,
+                                EdgeData::Dependency(d)
+                                    if d.scope.as_deref().is_some_and(|s| {
+                                        s.eq_ignore_ascii_case("dev")
+                                            || s.eq_ignore_ascii_case("test")
+                                    })
+                            );
+                            if !is_dev_or_test {
+                                let pkg_nm = &ctx.graph.node(e.to).name;
+                                if ce_semantics::typed_bridge::is_frontend_app_package(pkg_nm) {
+                                    has_frontend_pkg = true;
+                                }
+                                if ce_semantics::typed_bridge::is_worker_package(pkg_nm) {
+                                    has_worker_pkg = true;
+                                }
+                                if ce_semantics::typed_bridge::is_web_service_package(pkg_nm) {
+                                    has_web_pkg = true;
+                                }
+                                if ce_semantics::typed_bridge::is_standalone_web_service_package(
+                                    pkg_nm,
+                                ) {
+                                    has_standalone_web_pkg = true;
+                                }
                             }
                         }
                     }
@@ -352,74 +396,85 @@ impl GraphPass for AttributionPass {
                     ce_semantics::typed_bridge::is_worker_project_type(&props.project_type);
                 let is_infra_svc =
                     ce_semantics::typed_bridge::is_infra_service_ecosystem(&props.ecosystem);
-                let role_kind = match manifest_role {
-                    "App" => NodeKind::App,
-                    "CliTool" => {
-                        if has_worker_pkg && !has_http_endpoints {
-                            NodeKind::Worker
-                        } else {
-                            NodeKind::CliTool
-                        }
-                    }
-                    "Worker" => NodeKind::Worker,
-                    "Library" => {
-                        if in_proj_deps == 0 && has_standalone_web_pkg {
-                            NodeKind::Service
-                        } else if in_proj_deps == 0 && has_exec_entrypoint {
-                            if has_http_endpoints || has_service_bootstrap {
-                                NodeKind::Service
-                            } else if has_worker_activity || has_worker_pkg {
+                let is_docs_or_config_pkg = is_docs_script_or_config_project(&proj_path, &lower);
+                let is_cargo_lib_only = (props.ecosystem.eq_ignore_ascii_case("rust")
+                    || props.ecosystem.eq_ignore_ascii_case("cargo"))
+                    && !has_exec_entrypoint;
+                let role_kind = if is_docs_or_config_pkg || is_cargo_lib_only {
+                    NodeKind::Library
+                } else {
+                    match manifest_role {
+                        "App" => NodeKind::App,
+                        "CliTool" => {
+                            if has_worker_pkg && !has_http_endpoints {
                                 NodeKind::Worker
+                            } else {
+                                NodeKind::CliTool
+                            }
+                        }
+                        "Worker" => NodeKind::Worker,
+                        "Library" => {
+                            if in_proj_deps == 0
+                                && has_standalone_web_pkg
+                                && (has_service_bootstrap || has_exec_entrypoint)
+                            {
+                                NodeKind::Service
+                            } else if in_proj_deps == 0 && has_exec_entrypoint {
+                                if has_http_endpoints || has_service_bootstrap {
+                                    NodeKind::Service
+                                } else if has_worker_activity || has_worker_pkg {
+                                    NodeKind::Worker
+                                } else {
+                                    NodeKind::Library
+                                }
                             } else {
                                 NodeKind::Library
                             }
-                        } else {
-                            NodeKind::Library
                         }
-                    }
-                    "Service" => {
-                        if is_worker_type
-                            || ((has_job_node || has_worker_pkg || has_worker_activity)
+                        "Service" => {
+                            if is_worker_type
+                                || ((has_job_node || has_worker_pkg || has_worker_activity)
+                                    && !has_http_endpoints
+                                    && !has_service_bootstrap
+                                    && !has_web_pkg)
+                            {
+                                NodeKind::Worker
+                            } else if in_proj_deps > 0
+                                && !has_exec_entrypoint
                                 && !has_http_endpoints
                                 && !has_service_bootstrap
-                                && !has_web_pkg)
-                        {
-                            NodeKind::Worker
-                        } else if in_proj_deps > 0
-                            && !has_exec_entrypoint
-                            && !has_http_endpoints
-                            && !has_service_bootstrap
-                            && !has_web_pkg
-                        {
-                            NodeKind::Library
-                        } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
-                            NodeKind::App
-                        } else {
-                            NodeKind::Service
+                                && !has_web_pkg
+                            {
+                                NodeKind::Library
+                            } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
+                                NodeKind::App
+                            } else {
+                                NodeKind::Service
+                            }
                         }
-                    }
-                    _ => {
-                        if in_proj_deps > 0
-                            && !has_exec_entrypoint
-                            && !has_http_endpoints
-                            && !has_service_bootstrap
-                            && !has_web_pkg
-                        {
-                            NodeKind::Library
-                        } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
-                            NodeKind::App
-                        } else if has_http_endpoints
-                            || has_service_bootstrap
-                            || has_web_pkg
-                            || is_infra_svc
-                        {
-                            NodeKind::Service
-                        } else if has_worker_activity || has_worker_pkg {
-                            NodeKind::Worker
-                        } else if has_cli_entrypoint {
-                            NodeKind::CliTool
-                        } else {
-                            NodeKind::Library
+                        _ => {
+                            if in_proj_deps > 0
+                                && !has_exec_entrypoint
+                                && !has_http_endpoints
+                                && !has_service_bootstrap
+                                && !has_web_pkg
+                            {
+                                NodeKind::Library
+                            } else if has_ui_renders && !has_http_endpoints && !has_service_bootstrap {
+                                NodeKind::App
+                            } else if has_http_endpoints
+                                || has_service_bootstrap
+                                || (has_web_pkg && has_exec_entrypoint)
+                                || is_infra_svc
+                            {
+                                NodeKind::Service
+                            } else if has_worker_activity || (has_worker_pkg && has_exec_entrypoint) {
+                                NodeKind::Worker
+                            } else if has_cli_entrypoint {
+                                NodeKind::CliTool
+                            } else {
+                                NodeKind::Library
+                            }
                         }
                     }
                 };
@@ -533,6 +588,11 @@ fn compute_project_roles(
     all.push(primary.to_owned());
     all.extend(secondary.iter().cloned());
     (primary, secondary, all)
+}
+
+#[inline]
+fn is_docs_script_or_config_project(rel_path: &str, lower_name: &str) -> bool {
+    ce_semantics::lexicon::is_docs_script_or_config_project(rel_path, lower_name)
 }
 
 fn project_role_id(prefix: &str, lower_name: &str, rel_path: Option<&str>, is_duplicate: bool) -> String {

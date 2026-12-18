@@ -125,12 +125,18 @@ fn is_temp_table(name: &str) -> bool {
 
 #[inline]
 fn is_valid_table_token(tok: SqlToken<'_>) -> bool {
+    let t = tok.text.trim();
+    if t.is_empty()
+        || t.contains('{')
+        || t.contains('}')
+        || t.contains('$')
+    {
+        return false;
+    }
     match tok.kind {
-        SqlTokenKind::QuotedIdentifier => !tok.text.trim().is_empty(),
+        SqlTokenKind::QuotedIdentifier => true,
         SqlTokenKind::Identifier => {
-            let t = tok.text;
-            !t.is_empty()
-                && !t.ends_with('_')
+            !t.ends_with('_')
                 && !t.eq_ignore_ascii_case("dual")
                 && !t.eq_ignore_ascii_case("system")
                 && !is_temp_table(t)
@@ -995,7 +1001,7 @@ pub fn extract_sql_table_ops_nested(sql: &str) -> Vec<SqlTableOp> {
 /// Extracts `(table_name, ReadsFrom | WritesTo)` pairs from a SQL string using a real
 /// multi-dialect tokenizer and CTE-aware state machine.
 #[inline]
-fn is_sql_noise_table_name(lower: &str) -> bool {
+pub fn is_sql_noise_table_name(lower: &str) -> bool {
     SQL_LEXICON.noise_table_names.contains(lower)
 }
 
@@ -1040,10 +1046,15 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                     "information_schema" | "pg_catalog" | "pg_toast" | "performance_schema" | "sys"
                 )
             });
+            let has_template_chars = name
+                .bytes()
+                .any(|b| matches!(b, b'{' | b'}' | b'$' | b'%' | b' ' | b'\t' | b'\r' | b'\n'));
             if name.len() <= 1
                 || name.starts_with('_')
+                || has_template_chars
                 || is_system_schema
-                || (!is_quoted && (name.ends_with('_') || is_sql_noise_table_name(&lower)))
+                || (!is_quoted && is_sql_noise_table_name(&lower))
+                || (!is_quoted && name.ends_with('_'))
                 || cte_names.contains(&lower)
                 || is_temp_table(name)
                 || is_unresolved_interp(name, false)

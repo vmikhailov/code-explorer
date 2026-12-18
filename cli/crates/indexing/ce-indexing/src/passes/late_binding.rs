@@ -231,7 +231,9 @@ impl GraphPass for LateBindingPass {
                 continue;
             }
 
-            if is_placeholder_service_ext(&raw_target, &raw_name) {
+            if is_placeholder_service_ext(&raw_target, &raw_name)
+                || is_test_or_passive_only_external_service(ctx.graph, ext_idx)
+            {
                 if ctx.graph.tombstone_node(ext_idx) {
                     stats.nodes_pruned += 1;
                 }
@@ -538,6 +540,9 @@ impl GraphPass for LateBindingPass {
                 let keep_spa_relative = !bound_any_ep
                     && !bound_proj
                     && target_path.is_some()
+                    && !raw_target
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '`' | '{' | '}' | '?' | ';'))
                     && owner_proj.is_some_and(|p| {
                         (projs_with_fe_pkg.contains(&p) && projs_with_component_type.contains(&p))
                             || projs_with_gen_api_client.contains(&p)
@@ -586,6 +591,9 @@ impl GraphPass for LateBindingPass {
         // `Endpoint` implementations (`IMPLEMENTS_CONTRACT`) and client `ExternalService` callers
         // (`USES_CONTRACT` + contract-mediated `CALLS_ENDPOINT` / `SERVICE_CALL`).
         bind_contract_declarations(ctx, &endpoints, &mut stats);
+
+        // Prune noise endpoints (MIME types, test/docs/examples routes) after L3 constant folding.
+        crate::passes::route_prefixes::prune_test_and_noise_endpoints(ctx, &mut stats);
 
         stats
     }
@@ -739,6 +747,9 @@ fn finalize_or_prune_external_service(
                 .any(|seg| !seg.is_empty() && !is_param_segment(seg));
             let keep_spa_template = !bound_any_ep
                 && raw_target.contains('/')
+                && !raw_target
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '(' | ')' | '`' | ';'))
                 && has_concrete_segment
                 && (raw_name.eq_ignore_ascii_case("unknown-service")
                     || !is_generic_host_token(&raw_name.to_ascii_lowercase()))
@@ -765,6 +776,23 @@ fn finalize_or_prune_external_service(
     }
 
     if !kept_spa_template
+        && !bound_any_ep
+        && raw_name.starts_with('/')
+        && svc_name
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty() || s.starts_with('/'))
+        && extract_host_from_url(raw_target).is_none()
+        && !ctx
+            .graph
+            .owner_project(ext_idx)
+            .is_some_and(|p| projs_with_fe_pkg.contains(&p))
+        && ctx.graph.tombstone_node(ext_idx)
+    {
+        stats.nodes_pruned += 1;
+        return true;
+    }
+
+    if !kept_spa_template
         && !crate::semantics::is_valid_external_service_target(raw_target, svc_name, es_protocol)
         && !crate::semantics::is_valid_external_service_target(raw_name, svc_name, es_protocol)
         && ctx.graph.tombstone_node(ext_idx)
@@ -786,6 +814,7 @@ fn finalize_or_prune_external_service(
             .unwrap_or(&host)
             .to_ascii_lowercase();
         if (is_disallowed_loopback_host(&host_key)
+            || is_private_or_local_dev_host(&host_key)
             || (!is_rpc
                 && es_protocol != EndpointProtocol::GraphQl
                 && is_loopback_host(&host_key)
@@ -1630,6 +1659,14 @@ fn rebind_to_arbitrary_internet_resource(
         .filter(|e| e.kind == RelationshipKind::ServiceCall && ctx.graph.is_alive(e.from))
         .filter(|e| !node_is_test_for_dynamic_http(ctx.graph, e.from))
         .filter(|e| {
+            !ctx.graph.owner_project(e.from).is_some_and(|p| {
+                matches!(
+                    ctx.graph.data(p),
+                    NodeData::Project(pp) if pp.role.eq_ignore_ascii_case("Library")
+                )
+            })
+        })
+        .filter(|e| {
             let edge_line = match &e.data {
                 EdgeData::ServiceCall(sc) => sc.line,
                 _ => None,
@@ -1725,12 +1762,81 @@ fn node_is_test_for_dynamic_http(graph: &WorkGraph, idx: NodeIdx) -> bool {
         NodeData::Function(fp) | NodeData::Test(fp) => fp.is_test,
         NodeData::Type(tp) => tp.is_test,
         NodeData::File(f) => f.is_test,
+        NodeData::Project(p) => p.is_test,
         _ => false,
     };
     own_test
         || graph.owner_file(idx).is_some_and(|f| {
             matches!(graph.data(f), NodeData::File(fp) if fp.is_test)
+                || graph
+                    .node(f)
+                    .path
+                    .as_deref()
+                    .is_some_and(ce_semantics::is_docs_or_example_dir)
         })
+        || graph.owner_project(idx).is_some_and(|p| {
+            matches!(graph.data(p), NodeData::Project(pp) if pp.is_test)
+        })
+}
+
+#[inline]
+fn is_passive_metadata_or_script_path(path: &str) -> bool {
+    ce_semantics::lexicon::is_passive_metadata_or_script_path(path)
+}
+
+fn is_e2e_browser_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    let fn_e2e = match graph.data(idx) {
+        NodeData::Function(fp) | NodeData::Test(fp) => fp
+            .test_framework
+            .as_deref()
+            .is_some_and(|fw| matches!(fw.to_ascii_lowercase().as_str(), "cypress" | "playwright")),
+        _ => false,
+    };
+    if fn_e2e {
+        return true;
+    }
+    graph.owner_project(idx).is_some_and(|p| {
+        graph.out_edges(p).any(|e| {
+            e.kind == RelationshipKind::DependsOn
+                && graph.node(e.to).kind() == NodeKind::Package
+                && matches!(
+                    graph.node(e.to).name.to_ascii_lowercase().as_str(),
+                    "cypress" | "@playwright/test" | "playwright"
+                )
+        })
+    })
+}
+
+fn is_test_or_passive_ext_caller(graph: &WorkGraph, idx: NodeIdx) -> bool {
+    if is_e2e_browser_test_node(graph, idx) {
+        return false;
+    }
+    if node_is_test_for_dynamic_http(graph, idx) {
+        return true;
+    }
+    let path = graph
+        .owner_file(idx)
+        .and_then(|f| graph.node(f).path.as_deref().or(graph.node(f).file_path.as_deref()))
+        .or_else(|| graph.node(idx).file_path.as_deref())
+        .or_else(|| graph.node(idx).path.as_deref());
+    path.is_some_and(is_passive_metadata_or_script_path)
+}
+
+fn is_test_or_passive_only_external_service(graph: &WorkGraph, ext_idx: NodeIdx) -> bool {
+    let callers: Vec<NodeIdx> = graph
+        .in_edges(ext_idx)
+        .filter(|e| e.kind == RelationshipKind::ServiceCall && graph.is_alive(e.from))
+        .map(|e| e.from)
+        .collect();
+    if !callers.is_empty() {
+        return callers.iter().all(|&c| is_test_or_passive_ext_caller(graph, c));
+    }
+    is_test_or_passive_ext_caller(graph, ext_idx)
+}
+
+#[inline]
+fn is_private_or_local_dev_host(host_key: &str) -> bool {
+    ce_semantics::lexicon::is_private_or_local_dev_host(host_key)
 }
 
 fn is_wildcard_garbage_target(raw_target: &str, raw_name: &str) -> bool {

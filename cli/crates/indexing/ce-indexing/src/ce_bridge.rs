@@ -179,6 +179,11 @@ impl CeSemanticsAdapter {
             ce_prof.auth_annotations
         };
 
+        let cache_recv = if ce_prof.cache_receiver_engines.is_empty() {
+            LanguageSemanticProfile::EMPTY.cache_receiver_engines
+        } else {
+            ce_prof.cache_receiver_engines
+        };
         let leaked_profile: &'static LanguageSemanticProfile =
             Box::leak(Box::new(LanguageSemanticProfile {
                 test_annotations: test_anns,
@@ -187,6 +192,7 @@ impl CeSemanticsAdapter {
                 cache_read_methods: Box::leak(cache_read.into_boxed_slice()),
                 cache_write_methods: cache_write,
                 cache_invalidate_methods: cache_inv,
+                cache_receiver_engines: cache_recv,
                 auth_annotations: auth_anns,
                 job_annotations: LanguageSemanticProfile::EMPTY.job_annotations,
                 cqrs_publish_methods: LanguageSemanticProfile::EMPTY.cqrs_publish_methods,
