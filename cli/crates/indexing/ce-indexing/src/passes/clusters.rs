@@ -822,17 +822,16 @@ fn extract_input_from_store(
                 continue;
             };
 
-            if matches!(rk, RelationshipKind::ServiceCall | RelationshipKind::DependsOn) {
-                let dst_pid = proj_id_by_nid.get(&tnid).or_else(|| {
-                    role_nid_to_proj_nid
-                        .get(&tnid)
-                        .and_then(|p| proj_id_by_nid.get(p))
-                });
-                if let Some(dp) = dst_pid
-                    && dp != src_pid
-                {
-                    seen_proj_edges.insert((src_pid.clone(), dp.clone(), rk));
-                }
+            let dst_pid = proj_id_by_nid.get(&tnid).or_else(|| {
+                role_nid_to_proj_nid
+                    .get(&tnid)
+                    .and_then(|p| proj_id_by_nid.get(p))
+            });
+            if matches!(rk, RelationshipKind::ServiceCall | RelationshipKind::DependsOn)
+                && let Some(dp) = dst_pid
+                && dp != src_pid
+            {
+                seen_proj_edges.insert((src_pid.clone(), dp.clone(), rk));
             } else if tk == NodeKind::Database && rk == RelationshipKind::UsesDb {
                 seen_infra_links.insert((src_pid.clone(), tid.to_owned(), tk, RelationshipKind::UsesDb));
             } else if tk == NodeKind::Topic
