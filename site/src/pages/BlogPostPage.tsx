@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { BLOG_POSTS_BY_ROUTE } from '../generated/blogData';
+import { BLOG_POSTS_BY_ROUTE, BLOG_SECTION_ROUTE_BY_ID } from '../generated/blogData';
 import { renderBlogMermaidBlocks } from '../utils/mermaidRenderer';
 import { renderBlogCeGraphs } from '../utils/ceGraphRenderer';
 import { XRaySubmitForm } from '../components/XRaySubmitForm';
@@ -46,7 +46,7 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
               <nav className="blog-crumb" aria-label="Breadcrumb">
                 <a href="/blog">Blog</a>
                 <span aria-hidden="true">/</span>
-                <a href={`/blog?section=${post.section}`}>{post.sectionLabel}</a>
+                <a href={BLOG_SECTION_ROUTE_BY_ID[post.section]}>{post.sectionLabel}</a>
                 <span aria-hidden="true">/</span>
                 <time dateTime={post.date}>{post.dateDisplay}</time>
               </nav>

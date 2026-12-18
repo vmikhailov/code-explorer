@@ -4910,6 +4910,7 @@ body.has-fullscreen-graph {
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);

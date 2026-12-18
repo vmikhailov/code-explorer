@@ -46,7 +46,16 @@
     <loc>https://code-explorer.app/blog</loc>
   </url>
   <url>
+    <loc>https://code-explorer.app/blog/engineering</loc>
+  </url>
+  <url>
+    <loc>https://code-explorer.app/blog/x-ray</loc>
+  </url>
+  <url>
     <loc>https://code-explorer.app/blog/x-ray/gstreamer</loc>
+  </url>
+  <url>
+    <loc>https://code-explorer.app/blog/x-ray/langchain</loc>
   </url>
   <url>
     <loc>https://code-explorer.app/blog/x-ray/litellm</loc>

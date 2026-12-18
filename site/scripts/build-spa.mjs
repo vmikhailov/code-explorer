@@ -72,7 +72,7 @@ console.log(`3. Writing prerendered HTML pages with ${cssFile} and ${jsFile}...`
 const ssrModuleUrl = pathToFileURL(
   path.join(siteDir, '.prerender', 'entry-server.js'),
 ).href;
-const { renderRoute, ROUTES_DATA, BLOG_POSTS } = await import(ssrModuleUrl);
+const { renderRoute, ROUTES_DATA, BLOG_POSTS, BLOG_SECTIONS } = await import(ssrModuleUrl);
 
 function buildHtmlDocument(routePath, meta, appHtml) {
   const ogType = meta.ogType || 'website';
@@ -139,6 +139,18 @@ fs.writeFileSync(
   buildHtmlDocument('/blog', blogIndexMeta, renderRoute('/blog')),
   'utf8',
 );
+
+for (const sec of BLOG_SECTIONS) {
+  const relSegments = sec.routePath.replace(/^\/blog\//, '').split('/').filter(Boolean);
+  const secDir = path.join(blogOutDir, ...relSegments);
+  fs.mkdirSync(secDir, { recursive: true });
+  const secMeta = ROUTES_DATA[sec.routePath];
+  fs.writeFileSync(
+    path.join(secDir, 'index.html'),
+    buildHtmlDocument(sec.routePath, secMeta, renderRoute(sec.routePath)),
+    'utf8',
+  );
+}
 
 for (const post of BLOG_POSTS) {
   const relSegments = post.routePath.replace(/^\/blog\//, '').split('/').filter(Boolean);

@@ -14,6 +14,13 @@
       <description>We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and 651 Meson projects at commit d305ea63) in 36.51 seconds with CodeExplorer. The graph confirms zero upward layer calls and zero project cycles after 25 years, while exposing why gst-plugins-bad now accounts for 43% of the entire codebase and where complexity spikes 59x outside core.</description>
     </item>
     <item>
+      <title>Inside LangChain: 28 Upward Partner Inversions, 841 Shim Files, and xAI Calling OpenAI Privates</title>
+      <link>https://code-explorer.app/blog/x-ray/langchain</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/langchain</guid>
+      <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+      <description>We indexed langchain-ai/langchain (459K LOC across 2,850 files and 23 packages at commit 849d718) in 3.31 seconds with CodeExplorer. The graph exposes 28 undeclared upward edges from partner SDKs into top-level langchain, xAI calling private BaseChatOpenAI methods across packages, 14 bidirectional call cycles inside langchain-core, and an unofficial ChatGPT OAuth HTTP server inside langchain-openai.</description>
+    </item>
+    <item>
       <title>Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File</title>
       <link>https://code-explorer.app/blog/x-ray/litellm</link>
       <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/litellm</guid>

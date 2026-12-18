@@ -319,12 +319,14 @@ function extractToc(md) {
 const SECTION_DEFS = [
   {
     id: 'engineering',
+    routePath: '/blog/engineering',
     label: 'Engineering',
     description:
       'Field notes on architecture governance, coding agents, and brownfield benchmarks.',
   },
   {
     id: 'architecture-x-ray',
+    routePath: '/blog/x-ray',
     label: 'Architecture X-Ray',
     description:
       'Static graph teardowns of popular open-source repositories: services, queues, database tables, and hidden coupling extracted straight from source code.',
@@ -435,6 +437,24 @@ function writeBlogDataTs(posts) {
     },
   };
 
+  for (const sec of SECTION_DEFS) {
+    routesObj[sec.routePath] = {
+      routePath: sec.routePath,
+      pageKind: 'blog-index',
+      title: `${sec.label} | CodeExplorer (ce)`,
+      description: sec.description,
+      canonical: `${SITE_ORIGIN}${sec.routePath}`,
+      ogUrl: `${SITE_ORIGIN}${sec.routePath}`,
+      ogTitle: `${sec.label} — CodeExplorer Blog`,
+      ogDescription: sec.description,
+      twitterTitle: `${sec.label} — CodeExplorer Blog`,
+      twitterDescription: sec.description,
+      ogType: 'website',
+      ogImage: DEFAULT_OG_IMAGE,
+      mainHtml: '',
+    };
+  }
+
   for (const post of posts) {
     routesObj[post.routePath] = {
       routePath: post.routePath,
@@ -461,6 +481,7 @@ export type BlogSectionId = 'engineering' | 'architecture-x-ray';
 
 export interface BlogSectionMeta {
   id: BlogSectionId;
+  routePath: string;
   label: string;
   description: string;
 }
@@ -500,6 +521,14 @@ export interface BlogRouteEntry extends RouteEntry {
 }
 
 export const BLOG_SECTIONS: BlogSectionMeta[] = ${JSON.stringify(SECTION_DEFS, null, 2)};
+
+export const BLOG_SECTION_BY_ROUTE: Record<string, BlogSectionId> = Object.fromEntries(
+  BLOG_SECTIONS.map((sec) => [sec.routePath, sec.id]),
+);
+
+export const BLOG_SECTION_ROUTE_BY_ID: Record<BlogSectionId, string> = Object.fromEntries(
+  BLOG_SECTIONS.map((sec) => [sec.id, sec.routePath]),
+) as Record<BlogSectionId, string>;
 
 export const BLOG_POSTS: BlogPost[] = ${JSON.stringify(posts, null, 2)};
 
@@ -549,7 +578,11 @@ function syncSitemap(posts) {
     (u) => u !== `${SITE_ORIGIN}/blog` && !u.startsWith(`${SITE_ORIGIN}/blog/`),
   );
 
-  const blogLocs = [`${SITE_ORIGIN}/blog`, ...posts.map((p) => `${SITE_ORIGIN}${p.routePath}`)];
+  const blogLocs = [
+    `${SITE_ORIGIN}/blog`,
+    ...SECTION_DEFS.map((s) => `${SITE_ORIGIN}${s.routePath}`),
+    ...posts.map((p) => `${SITE_ORIGIN}${p.routePath}`),
+  ];
   const privacyIdx = nonBlogLocs.indexOf(`${SITE_ORIGIN}/privacy`);
   const merged =
     privacyIdx >= 0

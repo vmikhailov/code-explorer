@@ -8,6 +8,7 @@ import { BenchmarkCasePage } from './pages/BenchmarkCasePage';
 import { PrivacyPage } from './pages/PrivacyPage';
 import { BlogIndexPage } from './pages/BlogIndexPage';
 import { BlogPostPage } from './pages/BlogPostPage';
+import { BLOG_SECTION_BY_ROUTE } from './generated/blogData';
 import { ALL_ROUTES_DATA } from './allRoutes';
 import { extractRouteFromHref, normalizeRoute } from './router';
 
@@ -143,7 +144,9 @@ export const App: React.FC<AppProps> = ({ initialPath }) => {
   } else if (currentRoute === BENCHMARKS_ROUTE) {
     pageView = <BenchmarksPage />;
   } else if (currentRoute === BLOG_ROUTE) {
-    pageView = <BlogIndexPage />;
+    pageView = <BlogIndexPage initialSection="all" />;
+  } else if (BLOG_SECTION_BY_ROUTE[currentRoute]) {
+    pageView = <BlogIndexPage initialSection={BLOG_SECTION_BY_ROUTE[currentRoute]} />;
   } else if (currentRoute.startsWith(BLOG_PREFIX)) {
     pageView = <BlogPostPage routePath={currentRoute} />;
   } else if (currentRoute === PRIVACY_ROUTE) {

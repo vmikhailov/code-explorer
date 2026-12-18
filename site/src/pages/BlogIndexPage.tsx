@@ -1,27 +1,45 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BLOG_POSTS, BLOG_SECTIONS, type BlogSectionId } from '../generated/blogData';
+import {
+  BLOG_POSTS,
+  BLOG_SECTIONS,
+  BLOG_SECTION_ROUTE_BY_ID,
+  type BlogSectionId,
+} from '../generated/blogData';
 import { XRaySubmitForm } from '../components/XRaySubmitForm';
 
 type SectionFilter = 'all' | BlogSectionId;
 
-function readInitialSection(): SectionFilter {
-  if (typeof window === 'undefined') return 'all';
+export interface BlogIndexPageProps {
+  initialSection?: SectionFilter;
+}
+
+function readLegacyQuerySection(): BlogSectionId | null {
+  if (typeof window === 'undefined') return null;
   const param = new URLSearchParams(window.location.search).get('section');
   if (param === 'engineering' || param === 'architecture-x-ray') {
     return param;
   }
-  return 'all';
+  if (param === 'x-ray' || param === 'xray') {
+    return 'architecture-x-ray';
+  }
+  return null;
 }
 
-export const BlogIndexPage: React.FC = () => {
-  const [activeSection, setActiveSection] = useState<SectionFilter>('all');
+export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = 'all' }) => {
+  const [activeSection, setActiveSection] = useState<SectionFilter>(initialSection);
 
   useEffect(() => {
-    setActiveSection(readInitialSection());
-    const onPopState = () => setActiveSection(readInitialSection());
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+    const legacy = initialSection === 'all' ? readLegacyQuerySection() : null;
+    if (legacy) {
+      setActiveSection(legacy);
+      if (typeof window !== 'undefined') {
+        const targetRoute = BLOG_SECTION_ROUTE_BY_ID[legacy];
+        window.history.replaceState({}, '', `${targetRoute}${window.location.hash}`);
+      }
+      return;
+    }
+    setActiveSection(initialSection);
+  }, [initialSection]);
 
   const counts = useMemo(() => {
     const map: Record<SectionFilter, number> = {
@@ -48,19 +66,6 @@ export const BlogIndexPage: React.FC = () => {
     [activeSection],
   );
 
-  const selectSection = (next: SectionFilter) => {
-    setActiveSection(next);
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      if (next === 'all') {
-        url.searchParams.delete('section');
-      } else {
-        url.searchParams.set('section', next);
-      }
-      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
-    }
-  };
-
   return (
     <main id="main-content" className="page-blog">
       <section className="blog-index-hero">
@@ -84,28 +89,26 @@ export const BlogIndexPage: React.FC = () => {
           </div>
 
           <div className="blog-section-tabs" role="tablist" aria-label="Blog sections">
-            <button
-              type="button"
+            <a
+              href="/blog"
               role="tab"
               aria-selected={activeSection === 'all'}
               className="blog-section-tab"
-              onClick={() => selectSection('all')}
             >
               <span>All</span>
               <span className="blog-section-count">{counts.all}</span>
-            </button>
+            </a>
             {BLOG_SECTIONS.map((sec) => (
-              <button
+              <a
                 key={sec.id}
-                type="button"
+                href={sec.routePath}
                 role="tab"
                 aria-selected={activeSection === sec.id}
                 className="blog-section-tab"
-                onClick={() => selectSection(sec.id)}
               >
                 <span>{sec.label}</span>
                 <span className="blog-section-count">{counts[sec.id]}</span>
-              </button>
+              </a>
             ))}
           </div>
 
@@ -117,7 +120,7 @@ export const BlogIndexPage: React.FC = () => {
           )}
 
           {activeSection === 'architecture-x-ray' && (
-            <XRaySubmitForm sourcePage="/blog?section=architecture-x-ray" compact />
+            <XRaySubmitForm sourcePage="/blog/x-ray" compact />
           )}
 
           {filteredPosts.length === 0 ? (
@@ -132,13 +135,9 @@ export const BlogIndexPage: React.FC = () => {
                 <a href="/rss.xml" className="btn">
                   Subscribe via RSS
                 </a>
-                <button
-                  type="button"
-                  className="link-quiet"
-                  onClick={() => selectSection('all')}
-                >
+                <a href="/blog" className="link-quiet">
                   View all articles
-                </button>
+                </a>
               </div>
             </div>
           ) : (
@@ -181,7 +180,7 @@ export const BlogIndexPage: React.FC = () => {
           )}
 
           {activeSection !== 'architecture-x-ray' && (
-            <XRaySubmitForm sourcePage="/blog" />
+            <XRaySubmitForm sourcePage={activeSectionMeta?.routePath ?? '/blog'} />
           )}
         </div>
       </section>
