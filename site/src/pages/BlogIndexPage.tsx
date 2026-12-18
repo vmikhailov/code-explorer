@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BLOG_POSTS,
   BLOG_SECTIONS,
-  BLOG_SECTION_ROUTE_BY_ID,
   type BlogSectionId,
 } from '../generated/blogData';
 import { XRaySubmitForm } from '../components/XRaySubmitForm';
@@ -13,34 +12,12 @@ export interface BlogIndexPageProps {
   initialSection?: SectionTab;
 }
 
-function readLegacyQuerySection(): BlogSectionId | null {
-  if (typeof window === 'undefined') return null;
-  const param = new URLSearchParams(window.location.search).get('section');
-  if (param === 'engineering' || param === 'architecture-x-ray') {
-    return param;
-  }
-  if (param === 'x-ray' || param === 'xray') {
-    return 'architecture-x-ray';
-  }
-  return null;
-}
-
 export const BlogIndexPage: React.FC<BlogIndexPageProps> = ({ initialSection = 'all' }) => {
   const [activeSection, setActiveSection] = useState<SectionTab>(initialSection);
   const [query, setQuery] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
 
   useEffect(() => {
-    const legacy = initialSection === 'all' ? readLegacyQuerySection() : null;
-    if (legacy) {
-      setActiveSection(legacy);
-      setSelectedTags([]);
-      if (typeof window !== 'undefined') {
-        const targetRoute = BLOG_SECTION_ROUTE_BY_ID[legacy];
-        window.history.replaceState({}, '', `${targetRoute}${window.location.hash}`);
-      }
-      return;
-    }
     setActiveSection(initialSection);
     setSelectedTags([]);
   }, [initialSection]);

@@ -23,6 +23,8 @@ const BENCHMARKS_ROUTE = '/benchmarks';
 const BLOG_ROUTE = '/blog';
 const BLOG_SUBMIT_ROUTE = '/blog/submit';
 const BLOG_PREFIX = '/blog/';
+const HN_LEGACY_BLOG_ROUTE = '/blog/prevent-ai-from-ruining-your-codebase';
+const HN_CANONICAL_BLOG_ROUTE = '/blog/engineering/prevent-ai-from-ruining-your-codebase';
 const PRIVACY_ROUTE = '/privacy';
 
 const POPSTATE_EVENT = 'popstate';
@@ -50,11 +52,21 @@ function scrollToHashOrTop(hash: string): void {
 }
 
 export const App: React.FC<AppProps> = ({ initialPath }) => {
-  const [currentRoute, setCurrentRoute] = useState<string>(() =>
-    normalizeRoute(initialPath),
-  );
+  const [currentRoute, setCurrentRoute] = useState<string>(() => {
+    const cleaned = initialPath.replace(/\/+$/, '') || HOME_ROUTE;
+    if (cleaned === HN_LEGACY_BLOG_ROUTE) {
+      return HN_CANONICAL_BLOG_ROUTE;
+    }
+    return normalizeRoute(initialPath);
+  });
 
   useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.pathname.replace(/\/+$/, '') === HN_LEGACY_BLOG_ROUTE
+    ) {
+      window.history.replaceState(null, '', `${HN_CANONICAL_BLOG_ROUTE}${window.location.hash}`);
+    }
     const entry = ALL_ROUTES_DATA[currentRoute];
     if (entry && typeof document !== 'undefined') {
       document.title = entry.title;

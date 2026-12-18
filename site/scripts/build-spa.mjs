@@ -177,6 +177,29 @@ for (const post of BLOG_POSTS) {
   );
 }
 
+// Temporary redirect for the HN submission URL (item 50951434)
+const hnLegacyTarget = '/blog/engineering/prevent-ai-from-ruining-your-codebase';
+const hnLegacyMeta = ROUTES_DATA[hnLegacyTarget];
+if (hnLegacyMeta) {
+  const hnLegacyDir = path.join(blogOutDir, 'prevent-ai-from-ruining-your-codebase');
+  fs.mkdirSync(hnLegacyDir, { recursive: true });
+  const redirectHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${escapeHtml(hnLegacyMeta.title)}</title>
+  <link rel="canonical" href="${escapeAttr(hnLegacyMeta.canonical)}">
+  <meta http-equiv="refresh" content="0;url=${escapeAttr(hnLegacyTarget)}">
+  <script>window.location.replace(${JSON.stringify(hnLegacyTarget)} + window.location.hash);</script>
+</head>
+<body>
+  <p>Redirecting to <a href="${escapeAttr(hnLegacyTarget)}">${escapeHtml(hnLegacyMeta.title)}</a>...</p>
+</body>
+</html>
+`;
+  fs.writeFileSync(path.join(hnLegacyDir, 'index.html'), redirectHtml, 'utf8');
+}
+
 fs.rmSync(path.join(siteDir, 'dist'), { recursive: true, force: true });
 fs.rmSync(path.join(siteDir, '.prerender'), { recursive: true, force: true });
 console.log(`4. Build complete (site/index.html, site/blog/* [${BLOG_POSTS.length} post(s)], site/rss.xml, site/assets/*).`);

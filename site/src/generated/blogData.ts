@@ -410,7 +410,7 @@ export const BLOG_POSTS: BlogPost[] = [
   },
   {
     "slug": "prevent-ai-from-ruining-your-codebase",
-    "routePath": "/blog/prevent-ai-from-ruining-your-codebase",
+    "routePath": "/blog/engineering/prevent-ai-from-ruining-your-codebase",
     "section": "engineering",
     "sectionLabel": "Engineering",
     "stack": [],
@@ -598,13 +598,13 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
-  "/blog/prevent-ai-from-ruining-your-codebase": {
-    "routePath": "/blog/prevent-ai-from-ruining-your-codebase",
+  "/blog/engineering/prevent-ai-from-ruining-your-codebase": {
+    "routePath": "/blog/engineering/prevent-ai-from-ruining-your-codebase",
     "pageKind": "blog-post",
     "title": "How to Prevent AI from Ruining Your Codebase | CodeExplorer",
     "description": "We ran coding agents across four tasks on a 2.5M-LOC monorepo. Both passed all 14 unit tests and shipped boundary violations in 4 out of 4 tasks because they copied nearby legacy shortcuts. Here is how Cypher gates with ratchet baselines fixed it.",
-    "canonical": "https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase",
-    "ogUrl": "https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase",
+    "canonical": "https://code-explorer.app/blog/engineering/prevent-ai-from-ruining-your-codebase",
+    "ogUrl": "https://code-explorer.app/blog/engineering/prevent-ai-from-ruining-your-codebase",
     "ogTitle": "How to Prevent AI from Ruining Your Codebase",
     "ogDescription": "We ran coding agents across four tasks on a 2.5M-LOC monorepo. Both passed all 14 unit tests and shipped boundary violations in 4 out of 4 tasks because they copied nearby legacy shortcuts. Here is how Cypher gates with ratchet baselines fixed it.",
     "twitterTitle": "How to Prevent AI from Ruining Your Codebase",

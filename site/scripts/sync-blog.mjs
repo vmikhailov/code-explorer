@@ -389,7 +389,9 @@ function loadPosts() {
 
     const cleanXRaySlug = slug.replace(/^x-ray\//, '').replace(/-architecture-xray$/, '');
     const routePath =
-      section === 'architecture-x-ray' ? `/blog/x-ray/${cleanXRaySlug}` : `/blog/${slug}`;
+      section === 'architecture-x-ray'
+        ? `/blog/x-ray/${cleanXRaySlug}`
+        : `/blog/engineering/${slug}`;
 
     posts.push({
       slug: section === 'architecture-x-ray' ? cleanXRaySlug : slug,

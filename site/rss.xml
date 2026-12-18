@@ -43,8 +43,8 @@
     </item>
     <item>
       <title>How to Prevent AI from Ruining Your Codebase</title>
-      <link>https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</link>
-      <guid isPermaLink="true">https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</guid>
+      <link>https://code-explorer.app/blog/engineering/prevent-ai-from-ruining-your-codebase</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/engineering/prevent-ai-from-ruining-your-codebase</guid>
       <pubDate>Thu, 17 Dec 2026 12:00:00 GMT</pubDate>
       <description>We ran coding agents across four tasks on a 2.5M-LOC monorepo. Both passed all 14 unit tests and shipped boundary violations in 4 out of 4 tasks because they copied nearby legacy shortcuts. Here is how Cypher gates with ratchet baselines fixed it.</description>
     </item>
