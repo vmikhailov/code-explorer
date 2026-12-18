@@ -385,9 +385,13 @@ function loadPosts() {
     const hasCeGraph = bodyHtml.includes('data-ce-graph=');
     const toc = extractToc(body);
 
+    const cleanXRaySlug = slug.replace(/^x-ray\//, '').replace(/-architecture-xray$/, '');
+    const routePath =
+      section === 'architecture-x-ray' ? `/blog/x-ray/${cleanXRaySlug}` : `/blog/${slug}`;
+
     posts.push({
-      slug,
-      routePath: `/blog/${slug}`,
+      slug: section === 'architecture-x-ray' ? cleanXRaySlug : slug,
+      routePath,
       section,
       sectionLabel,
       repo: repo || undefined,

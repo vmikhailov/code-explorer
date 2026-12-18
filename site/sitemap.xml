@@ -46,16 +46,16 @@
     <loc>https://code-explorer.app/blog</loc>
   </url>
   <url>
-    <loc>https://code-explorer.app/blog/gstreamer-architecture-xray</loc>
+    <loc>https://code-explorer.app/blog/x-ray/gstreamer</loc>
   </url>
   <url>
-    <loc>https://code-explorer.app/blog/litellm-architecture-xray</loc>
+    <loc>https://code-explorer.app/blog/x-ray/litellm</loc>
   </url>
   <url>
-    <loc>https://code-explorer.app/blog/ollama-architecture-xray</loc>
+    <loc>https://code-explorer.app/blog/x-ray/ollama</loc>
   </url>
   <url>
-    <loc>https://code-explorer.app/blog/openclaw-architecture-xray</loc>
+    <loc>https://code-explorer.app/blog/x-ray/openclaw</loc>
   </url>
   <url>
     <loc>https://code-explorer.app/blog/prevent-ai-from-ruining-your-codebase</loc>

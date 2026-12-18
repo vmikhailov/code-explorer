@@ -474,7 +474,7 @@ ORDER BY callees DESC
 LIMIT 15;
 ```
 
-Comparing this graph to [our X-Ray of `ollama/ollama`](/blog/ollama-architecture-xray) (516K LOC, 1,724 files) highlights the real cost of unguarded agent velocity. OpenClaw proves you can ship an enormous multi-platform system with coding agents and keep import linters green, while simultaneously growing a 374-export facade, 10-way table coupling, 10,000-line mobile files, and 1,349 leftover proof scripts right underneath the checks.
+Comparing this graph to [our X-Ray of `ollama/ollama`](/blog/x-ray/ollama) (516K LOC, 1,724 files) highlights the real cost of unguarded agent velocity. OpenClaw proves you can ship an enormous multi-platform system with coding agents and keep import linters green, while simultaneously growing a 374-export facade, 10-way table coupling, 10,000-line mobile files, and 1,349 leftover proof scripts right underneath the checks.
 
 ---
 

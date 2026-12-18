@@ -141,7 +141,8 @@ fs.writeFileSync(
 );
 
 for (const post of BLOG_POSTS) {
-  const postDir = path.join(blogOutDir, post.slug);
+  const relSegments = post.routePath.replace(/^\/blog\//, '').split('/').filter(Boolean);
+  const postDir = path.join(blogOutDir, ...relSegments);
   fs.mkdirSync(postDir, { recursive: true });
   const postMeta = ROUTES_DATA[post.routePath];
   fs.writeFileSync(

@@ -8,29 +8,29 @@
     <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
     <item>
       <title>Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why &quot;Bad&quot; Outgrew Core, Base, and Good Combined</title>
-      <link>https://code-explorer.app/blog/gstreamer-architecture-xray</link>
-      <guid isPermaLink="true">https://code-explorer.app/blog/gstreamer-architecture-xray</guid>
+      <link>https://code-explorer.app/blog/x-ray/gstreamer</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/gstreamer</guid>
       <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
       <description>We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and 651 Meson projects at commit d305ea63) in 36.51 seconds with CodeExplorer. The graph confirms zero upward layer calls and zero project cycles after 25 years, while exposing why gst-plugins-bad now accounts for 43% of the entire codebase and where complexity spikes 59x outside core.</description>
     </item>
     <item>
       <title>Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File</title>
-      <link>https://code-explorer.app/blog/litellm-architecture-xray</link>
-      <guid isPermaLink="true">https://code-explorer.app/blog/litellm-architecture-xray</guid>
+      <link>https://code-explorer.app/blog/x-ray/litellm</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/litellm</guid>
       <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
       <description>We indexed BerriAI/litellm (5.73M LOC across 16,600 files at commit cbe95ee2) in 60.19 seconds with CodeExplorer. The graph reveals 73 upward calls from core SDK modules into litellm/proxy/, 38 non-repository files writing raw SQL against core identity and spend tables, and fail-open empty catches in guardrail and route checks.</description>
     </item>
     <item>
       <title>Inside Ollama: 42% MLX, Three HTTP Servers, and Direct Edits to VS Code&apos;s SQLite DB</title>
-      <link>https://code-explorer.app/blog/ollama-architecture-xray</link>
-      <guid isPermaLink="true">https://code-explorer.app/blog/ollama-architecture-xray</guid>
+      <link>https://code-explorer.app/blog/x-ray/ollama</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/ollama</guid>
       <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
       <description>We indexed ollama/ollama (516K LOC, commit 51c2b71d) in 5.48 seconds with CodeExplorer. The graph shows an MLX-first engine, 67 HTTP endpoints across four API protocols, 18 coding-agent launchers, and a CLI that writes directly to VS Code&apos;s state.vscdb.</description>
     </item>
     <item>
       <title>Inside OpenClaw: What 14.6 Million Lines of Agent-Written Code Looks Like</title>
-      <link>https://code-explorer.app/blog/openclaw-architecture-xray</link>
-      <guid isPermaLink="true">https://code-explorer.app/blog/openclaw-architecture-xray</guid>
+      <link>https://code-explorer.app/blog/x-ray/openclaw</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/x-ray/openclaw</guid>
       <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
       <description>We indexed openclaw/openclaw (14.65M LOC, 63,847 files, PR #226,475) with CodeExplorer into 3.56M nodes and 8.78M edges. Here is what high-velocity agent development does to a real codebase: a 374-export plugin facade, 149 files querying one SQL table, 10,000-line mobile monoliths, 2,719 copies of assertCurrent, and 1,349 leftover proof scripts.</description>
     </item>
