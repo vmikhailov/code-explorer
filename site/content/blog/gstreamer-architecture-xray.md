@@ -8,7 +8,8 @@ description: We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, gstreamer, c, cpp, meson, multimedia
-og_image: https://code-explorer.app/icon-512.png
+og_image: https://code-explorer.app/og/gstreamer-512.png
+cover_image: /og/gstreamer-cover.jpg
 ---
 
 Most repositories we put through Architecture X-Ray are young, fast-moving AI stacks where boundaries eroded over eighteen months. [`GStreamer/gstreamer`](https://github.com/GStreamer/gstreamer) is the opposite experiment: a 25-year-old C multimedia framework that splits its own plugins into explicit quality tiers (`core`, `base`, `good`, `bad`, `ugly`).
@@ -488,16 +489,28 @@ None of these break compilation, which is why they quietly linger for years unle
 
 ## Turning these checks into executable CI gates
 
-You do not need a rewrite to protect what GStreamer already gets right or to stop deprecated surfaces from spreading. With CodeExplorer, both invariants become deterministic YAML gates under `.codeexplorer/gates/` checked on every PR with `ce gate check`.
+Both invariants can be enforced on every pull request as deterministic YAML gates under `.ce/gates/architectural/` via `ce gate check`.
 
-First, lock down GStreamer's 25-year layering guarantee so no refactor or AI-assisted PR can ever introduce an upward call from `gstreamer` core or `gst-plugins-base` into higher plugin tiers:
+First, lock down GStreamer's 25-year layering guarantee so no refactor or AI-assisted PR can introduce an upward call from `gstreamer` core or `gst-plugins-base` into higher plugin tiers:
 
 ```yaml
+# .ce/gates/architectural/sig-gst-layer-001.yaml
 id: SIG-GST-LAYER-001
-name: Core and Base Must Never Call Into Higher Plugin Tiers
-severity: error
-cypher: |
-  MATCH (caller:Function)-[:CALLS]->(callee:Function)
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "Core and Base Must Never Call Into Higher Plugin Tiers"
+severity: Error
+description: "gstreamer core and gst-plugins-base must never call upward into plugin tiers (good, bad, ugly, libav)."
+remediation: "Move shared interfaces down into gstreamer core or gst-plugins-base instead of calling upward into plugin subprojects."
+target: "{callee.file_path}:{callee.name}"
+message: "Upward call from '{caller.name}' ({caller.file_path}) into '{callee.name}' ({callee.file_path})"
+thresholds:
+  warning: 1
+  error: 1
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(callee:Function)
   WHERE (
     caller.file_path STARTS WITH 'subprojects/gstreamer/'
     AND callee.file_path STARTS WITH 'subprojects/gst-'
@@ -510,27 +523,37 @@ cypher: |
       OR callee.file_path STARTS WITH 'subprojects/gst-libav/'
     )
   )
-  RETURN caller.file_path AS file,
-         caller.start_line AS line,
-         caller.name + ' -> ' + callee.name + ' (' + callee.file_path + ')' AS detail
+  RETURN caller, r, callee
 ```
 
 On commit `d305ea63`, `SIG-GST-LAYER-001` returns **0 violations**.
 
-Second, freeze deprecated `gst/player` usage with a ratchet baseline so existing Android/iOS/Qt examples keep building while any *new* caller fails CI immediately:
+Second, freeze deprecated `gst/player` usage with a ratchet baseline so existing Android/iOS/Qt examples keep building while any *new* caller fails CI:
 
 ```yaml
+# .ce/gates/architectural/sig-gst-migr-001.yaml
 id: SIG-GST-MIGR-001
-name: No New Callers of Deprecated gst/player Library
-severity: error
-baseline: true
-cypher: |
-  MATCH (caller:Function)-[:CALLS]->(callee:Function)
+category: Architectural
+platform: agnostic
+scope: Module
+dimension: Boundaries
+name: "No New Callers of Deprecated gst/player Library"
+severity: Error
+description: "Deprecated gst-plugins-bad/gst-libs/gst/player/ must not accumulate new callers outside its own directory."
+remediation: "Migrate callers to gst-libs/gst/play instead of adding new references to gst/player."
+target: "{callee.file_path}:{callee.name}"
+message: "Deprecated gst/player call from '{caller.name}' ({caller.file_path}) to '{callee.name}'"
+thresholds:
+  warning: 1
+  error: 1
+query: |
+  MATCH (caller:Function)-[r:CALLS]->(callee:Function)
   WHERE callee.file_path STARTS WITH 'subprojects/gst-plugins-bad/gst-libs/gst/player/'
     AND NOT caller.file_path STARTS WITH 'subprojects/gst-plugins-bad/gst-libs/gst/player/'
-  RETURN caller.file_path AS file,
-         caller.start_line AS line,
-         caller.name + ' -> ' + callee.name AS detail
+  RETURN caller, r, callee
+ratchet:
+  enabled: true
+  baseline: baselines/SIG-GST-MIGR-001.json
 ```
 
 ## Reproduce this X-Ray yourself
@@ -564,4 +587,6 @@ ce query "MATCH (fn:Function) \
   ORDER BY fn.cognitive_complexity DESC LIMIT 15"
 ```
 
-After three X-Rays on AI repositories where layering broke down quickly, indexing GStreamer gives a concrete baseline for how a large C codebase holds together over 25 years: `3.74 million` lines, `651` Meson targets, zero build cycles, and an intact `gst_private.h` boundary. Most of the real structural pressure sits outside core, where `gst-plugins-bad` has absorbed `43.2%` of the monorepo and where multi-thousand-line demuxers and unfinished v1-to-v2 rewrites continue to accumulate.
+---
+
+> Indexed on [`GStreamer/gstreamer`](https://github.com/GStreamer/gstreamer) at commit `d305ea63` (December 18, 2026) using [CodeExplorer](/) (MIT, single local Rust binary + SQLite). Every file count, line count, call matrix edge, and complexity score above was verified directly against the cloned source tree.

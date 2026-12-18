@@ -8,7 +8,8 @@ description: We indexed ollama/ollama (516K LOC, commit 51c2b71d) in 5.48 second
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, ollama, go, mlx, sqlite
-og_image: https://code-explorer.app/icon-512.png
+og_image: https://code-explorer.app/og/ollama-512.png
+cover_image: /og/ollama-cover.jpg
 ---
 
 Most engineers still describe Ollama as a Go wrapper around `llama.cpp`. When we indexed [`ollama/ollama`](https://github.com/ollama/ollama) (commit `51c2b71d`, 516,093 lines across 1,607 code files) in 5.48 seconds with CodeExplorer, the graph showed a very different codebase.
@@ -301,7 +302,9 @@ db.QueryRow("SELECT value FROM ItemTable WHERE key = 'chat.cachedLanguageModels.
 db.Exec("INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('chatModelPickerPreferences', ?)", string(data))
 ```
 
-Second, every write to Ollama's own `db.sqlite` stays cleanly inside `app/store/database.go`, with one deliberate exception: `internal/onboarding/app_state.go:39-72` (`readAppCompletion`) opens the desktop database directly from the CLI in read-only mode (`mode=ro&_query_only=1`) to check whether the user already finished onboarding in the desktop app. To stay backward-compatible, it even hardcodes knowledge of a specific desktop migration (`schema >= 1 && schema <= 16` from migration `16 -> 17`). That is a clean example of how a single shared SQLite file couples a CLI binary to a desktop app's internal schema versioning.
+Second, every write to Ollama's own `db.sqlite` stays cleanly inside `app/store/database.go`, with one deliberate exception: `internal/onboarding/app_state.go:39-72` (`readAppCompletion`) opens the desktop database directly from the CLI in read-only mode (`mode=ro&_query_only=1`) to check whether the user already finished onboarding in the desktop app. To stay backward-compatible, it even hardcodes knowledge of a specific desktop migration (`schema >= 1 && schema <= 16` from migration `16 -> 17`).
+
+Neither of those SQLite couplings shows up in `go.mod`, import graphs, or a search for `db.sqlite`. They surfaced in one data-lineage pass over `Table` nodes across Go, Objective-C, and TypeScript.
 
 ## Eighteen agent launchers and a macOS installer for Claude and ChatGPT
 

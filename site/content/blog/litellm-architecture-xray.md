@@ -53,7 +53,7 @@ Before writing custom queries, we ran `ce gate anomalies --project litellm --mod
 
 Built-in `ce gate anomalies` also surfaced `30` dead-code candidates in `litellm/rust/crates/` and `litellm/enterprise/`.
 
-However, its `empty_catches` list returned `[]` for `--project litellm`, and built-in anomaly modes do not inspect cross-module layering inversions or SQL table ownership sprawl. Those three structural problems required targeted OpenCypher queries (`ce query`) and custom `SIG-*` gates.
+However, its `empty_catches` list returned `[]` for `--project litellm`, and built-in anomaly modes do not inspect cross-module layering inversions or SQL table ownership sprawl. Those three structural problems required targeted Cypher queries (`ce query`) and custom `SIG-*` gates.
 
 ## Core SDK packages calling upward into `litellm/proxy/`
 
@@ -512,7 +512,7 @@ ce scan --init --clear --diagnostics timings
 ce gate anomalies --project litellm --mode all --limit 30
 ```
 
-The four OpenCypher queries behind the tables and graphs in this post:
+The four Cypher queries behind the tables and graphs in this post:
 
 ```cypher
 -- 1. Subsystem file and LOC breakdown inside litellm/

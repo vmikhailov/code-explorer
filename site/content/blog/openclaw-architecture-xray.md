@@ -8,7 +8,8 @@ description: We indexed openclaw/openclaw (14.65M LOC, 63,847 files, PR #226,475
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, openclaw, typescript, vibe-coding, sqlite
-og_image: https://code-explorer.app/icon-512.png
+og_image: https://code-explorer.app/og/openclaw-512.png
+cover_image: /og/openclaw-cover.jpg
 ---
 
 Everyone argues about what happens when coding agents write most of a large repository. [`openclaw/openclaw`](https://github.com/openclaw/openclaw) (commit `07fe0437`, PR `#226,475`) gives us a rare specimen to measure instead of guess: 14,651,546 lines of code across 63,847 files, 242 projects, and 8 languages.
@@ -164,7 +165,7 @@ This is what happens when an import linter forbids reaching into `src/` without 
 
 ## Anomaly 2: Database ownership spread across 10 core subdirectories
 
-Data-lineage queries over `Table` nodes exposed a second classic brownfield failure mode: no single module owns the core SQL tables.
+Data-lineage queries over `Table` nodes show that no single module owns the core SQL tables.
 
 | SQL table | Non-test files (total) | Non-test files in `src/` | Distinct `src/` subdirs |
 | :--- | ---: | ---: | ---: |
@@ -474,7 +475,7 @@ ORDER BY callees DESC
 LIMIT 15;
 ```
 
-Comparing this graph to [our X-Ray of `ollama/ollama`](/blog/x-ray/ollama) (516K LOC, 1,724 files) highlights the real cost of unguarded agent velocity. OpenClaw proves you can ship an enormous multi-platform system with coding agents and keep import linters green, while simultaneously growing a 374-export facade, 10-way table coupling, 10,000-line mobile files, and 1,349 leftover proof scripts right underneath the checks.
+Standard import linters and `rg "\.\./\.\./src/" extensions/` both return zero violations on this commit. Only walking the resolved call graph across the 374-export SDK facade and querying SQL table lineage across all 63,847 files shows 124 extensions reaching into `src/agents/`, 149 files querying `session_nodes`, 10,000-line mobile files, and 1,349 leftover proof scripts sitting underneath green checks.
 
 ---
 
