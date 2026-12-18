@@ -8,7 +8,7 @@ description: We indexed BerriAI/litellm (5.73M LOC across 16,600 files at commit
 date: 2026-12-18
 author: Viacheslav Mikhailov
 tags: architecture-x-ray, litellm, python, rust, fastapi, prisma
-og_image: https://code-explorer.app/icon-512.png
+og_image: https://code-explorer.app/og/litellm.jpg
 ---
 
 Most developers treat [`BerriAI/litellm`](https://github.com/BerriAI/litellm) as a lightweight Python SDK that normalizes LLM provider APIs, with an optional proxy server layered on top. When we indexed commit `cbe95ee2` (5,734,701 lines across 16,600 files, 115 projects, and 1,302 HTTP endpoints) in 60.19 seconds with CodeExplorer, the dependency graph showed the two halves fused together.

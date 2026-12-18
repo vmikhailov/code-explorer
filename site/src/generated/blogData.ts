@@ -241,7 +241,7 @@ export const BLOG_POSTS: BlogPost[] = [
       "fastapi",
       "prisma"
     ],
-    "ogImage": "https://code-explorer.app/icon-512.png",
+    "ogImage": "https://code-explorer.app/og/litellm.jpg",
     "readingMinutes": 11,
     "hasMermaid": false,
     "hasCeGraph": true,
@@ -562,7 +562,7 @@ export const BLOG_ROUTES_DATA: Record<string, BlogRouteEntry> = {
     "twitterTitle": "Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File",
     "twitterDescription": "We indexed BerriAI/litellm (5.73M LOC across 16,600 files at commit cbe95ee2) in 60.19 seconds with CodeExplorer. The graph reveals 73 upward calls from core SDK modules into litellm/proxy/, 38 non-repository files writing raw SQL against core identity and spend tables, and fail-open empty catches in guardrail and route checks.",
     "ogType": "article",
-    "ogImage": "https://code-explorer.app/icon-512.png",
+    "ogImage": "https://code-explorer.app/og/litellm.jpg",
     "publishedTime": "2026-12-18",
     "mainHtml": ""
   },
