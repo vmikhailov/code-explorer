@@ -83,6 +83,8 @@ const nodeTypes = {
 };
 
 function reduceTransitiveEdges(edges: FlowGraphEdgeInput[]): FlowGraphEdgeInput[] {
+  // Guard O(E * (V + E)) BFS transitive reduction on large dense graphs
+  if (edges.length > 300) return edges;
   const adj = new Map<string, string[]>();
   for (const e of edges) {
     if (!adj.has(e.source)) adj.set(e.source, []);

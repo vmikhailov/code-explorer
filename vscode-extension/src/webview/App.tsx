@@ -49,6 +49,19 @@ import {
 
 import { getVsCodeApi } from './vscodeApi';
 import { useServerTransport, webviewTransport } from './services/webviewTransport';
+import { GraphRenderLimits, isServerGraphTooLarge, useGraphLimits } from './utils/graphLimits';
+
+const SELF_LOADING_VIEW_MODES = new Set<ViewMode>([
+  'project',
+  'project-dependencies',
+  'cicd',
+  'infrastructure',
+  'grid',
+  'settings',
+  'gate-editor',
+  'ontology',
+  'icon-legend',
+]);
 
 declare global {
   interface Window {
@@ -58,6 +71,7 @@ declare global {
       workspaceRoot?: string;
       project?: string;
       initialGridCategory?: NodeCategorySelection;
+      graphLimits?: Partial<GraphRenderLimits>;
     };
   }
 }
@@ -215,6 +229,11 @@ export const App: React.FC = () => {
     return (initialConfig?.initialGridCategory as NodeCategorySelection) || null;
   });
   const { httpUrl: serverHttpUrl } = useServerTransport();
+  const graphLimits = useGraphLimits();
+  const graphLimitsRef = useRef<GraphRenderLimits>(graphLimits);
+  graphLimitsRef.current = graphLimits;
+  const serverHttpUrlRef = useRef<string | undefined>(serverHttpUrl);
+  serverHttpUrlRef.current = serverHttpUrl;
 
   // AI Settings & Models State
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
@@ -303,6 +322,22 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const fetchLightweightProjects = useCallback(() => {
+    const base = serverHttpUrlRef.current || webviewTransport.getHttpUrl();
+    if (!base) return;
+    fetch(`${base}/api/projects`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((names: unknown) => {
+        if (!Array.isArray(names) || names.length === 0) return;
+        const clean = names.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+        if (clean.length > 0) {
+          setAllProjects((prev) => (prev.length === 0 ? clean : prev));
+          setSelectedProject((prev) => (prev ? prev : clean[0]));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const requestDependencies = useCallback((projectName?: string) => {
     const req: WebSocketMessage<GetDependenciesRequest> = {
       type: 'GET_DEPENDENCIES_REQUEST',
@@ -316,29 +351,50 @@ export const App: React.FC = () => {
     sendWsMessage(req);
   }, [sendWsMessage]);
 
-  const requestArchitecture = useCallback(() => {
+  const requestArchitecture = useCallback((opts?: { force?: boolean }) => {
+    const lim = graphLimitsRef.current;
     const req: WebSocketMessage<GetArchitectureRequest> = {
       type: 'GET_ARCHITECTURE_REQUEST',
       requestId: `req_arch_${Date.now()}`,
-      payload: { format: 'graph', includeLibraries: true },
+      payload: {
+        format: 'graph',
+        includeLibraries: true,
+        maxNodes: lim.maxNodes,
+        maxEdges: lim.maxEdges,
+        ...(opts?.force ? { force: true } : {}),
+      },
     };
     sendWsMessage(req);
   }, [sendWsMessage]);
 
-  const requestContexts = useCallback(() => {
+  const requestContexts = useCallback((opts?: { force?: boolean }) => {
+    const lim = graphLimitsRef.current;
     const req: WebSocketMessage = {
       type: 'GET_VIEW_REQUEST',
       requestId: `req_view_contexts_${Date.now()}`,
-      payload: { view: 'contexts', includeLibraries: true },
+      payload: {
+        view: 'contexts',
+        includeLibraries: true,
+        maxNodes: lim.maxNodes,
+        maxEdges: lim.maxEdges,
+        ...(opts?.force ? { force: true } : {}),
+      },
     };
     sendWsMessage(req);
   }, [sendWsMessage]);
 
-  const requestC1 = useCallback(() => {
+  const requestC1 = useCallback((opts?: { force?: boolean }) => {
+    const lim = graphLimitsRef.current;
     const req: WebSocketMessage = {
       type: 'GET_VIEW_REQUEST',
       requestId: `req_view_c1_${Date.now()}`,
-      payload: { view: 'c1', includeLibraries: true },
+      payload: {
+        view: 'c1',
+        includeLibraries: true,
+        maxNodes: lim.maxNodes,
+        maxEdges: lim.maxEdges,
+        ...(opts?.force ? { force: true } : {}),
+      },
     };
     sendWsMessage(req);
   }, [sendWsMessage]);
@@ -353,27 +409,62 @@ export const App: React.FC = () => {
   }, [sendWsMessage]);
 
   const requestDomain = useCallback(
-    (opts?: { clustered?: boolean | null; expandedClusters?: string[] }) => {
+    (opts?: { clustered?: boolean | null; expandedClusters?: string[]; force?: boolean }) => {
+      const lim = graphLimitsRef.current;
       const effClustered = opts && 'clustered' in opts ? opts.clustered : clusterModeOverrideRef.current;
       const effExpanded = opts?.expandedClusters ?? expandedClustersRef.current;
+      const isExplicitClustered = effClustered === true;
       const payload: Record<string, unknown> = {
-        view: 'domain',
+        view: isExplicitClustered ? 'clusters' : 'domain',
         includeLibraries: true,
+        maxNodes: lim.maxNodes,
+        maxEdges: lim.maxEdges,
       };
-      if (effClustered !== null && effClustered !== undefined) {
-        payload.clustered = effClustered;
-      }
-      if (effExpanded && effExpanded.length > 0) {
+      if (effClustered === false) {
+        payload.clustered = false;
+      } else if (isExplicitClustered && effExpanded && effExpanded.length > 0) {
         payload.expandedClusters = effExpanded;
+      } else if (effClustered === null && effExpanded && effExpanded.length > 0) {
+        payload.expandedClusters = effExpanded;
+      }
+      if (opts?.force) {
+        payload.force = true;
       }
       const req: WebSocketMessage = {
         type: 'GET_VIEW_REQUEST',
-        requestId: `req_view_domain_${Date.now()}`,
+        requestId: `${isExplicitClustered ? 'req_view_clusters' : effClustered === false ? 'req_view_domain_flat' : 'req_view_domain'}_${Date.now()}`,
         payload,
       };
       sendWsMessage(req);
     },
     [sendWsMessage]
+  );
+
+  const requestActiveViewData = useCallback(
+    (mode: ViewMode) => {
+      if (SELF_LOADING_VIEW_MODES.has(mode)) {
+        return;
+      }
+      if (mode === 'layers') {
+        requestLayers();
+        fetchLightweightProjects();
+      } else if (mode === 'semantic' || mode === 'matrix') {
+        requestDomain();
+      } else if (mode === 'c1') {
+        requestC1();
+        fetchLightweightProjects();
+      } else if (mode === 'contexts') {
+        requestContexts();
+        fetchLightweightProjects();
+      } else if (mode === 'flow') {
+        requestDependencies(selectedProjectRef.current || undefined);
+      } else {
+        // 'full' | 'mermaid'
+        requestArchitecture();
+        fetchLightweightProjects();
+      }
+    },
+    [requestLayers, requestDomain, requestC1, requestContexts, requestDependencies, requestArchitecture, fetchLightweightProjects]
   );
 
   const handleToggleClusterMode = useCallback(() => {
@@ -512,35 +603,42 @@ export const App: React.FC = () => {
         } catch {}
       }
 
-      if (targetMode === 'flow' && selectedProjectRef.current && !flowGraphRef.current) {
-        requestDependencies(selectedProjectRef.current);
+      const isUnloaded = (g: GraphData | null) =>
+        !g || (g.nodes?.length === 0 && !isServerGraphTooLarge(g));
+
+      if (targetMode === 'flow') {
+        if (!flowGraphRef.current) {
+          requestDependencies(selectedProjectRef.current || undefined);
+        }
       } else if (targetMode === 'contexts') {
-        if (!contextsGraphRef.current || contextsGraphRef.current.nodes?.length === 0) {
+        if (isUnloaded(contextsGraphRef.current)) {
           requestContexts();
         }
       } else if (targetMode === 'layers') {
-        if (!layersGraphRef.current || layersGraphRef.current.nodes?.length === 0) {
+        if (isUnloaded(layersGraphRef.current)) {
           requestLayers();
         }
       } else if (targetMode === 'semantic' || targetMode === 'matrix') {
-        if (!domainGraphRef.current || domainGraphRef.current.nodes?.length === 0) {
+        if (isUnloaded(domainGraphRef.current)) {
           requestDomain();
         }
       } else if (targetMode === 'c1') {
-        if (!c1GraphRef.current || c1GraphRef.current.nodes?.length === 0) {
+        if (isUnloaded(c1GraphRef.current)) {
           requestC1();
         }
-      } else if (targetMode === 'project') {
-        // Project Map loads its own data over HTTP (/api/view?view=project-map).
+        fetchLightweightProjects();
       } else if (targetMode === 'settings') {
         if (vscodeApi) {
           vscodeApi.postMessage({ type: 'GET_AI_SETTINGS' });
         }
-      } else if (!fullGraphRef.current) {
+      } else if (SELF_LOADING_VIEW_MODES.has(targetMode)) {
+        // Self-loading views fetch their own scoped data over HTTP without pulling full architecture.
+      } else if (isUnloaded(fullGraphRef.current)) {
         requestArchitecture();
+        fetchLightweightProjects();
       }
     },
-    [commandManager, requestDependencies, requestArchitecture, requestContexts, requestLayers, requestDomain, requestC1]
+    [commandManager, requestDependencies, requestArchitecture, requestContexts, requestLayers, requestDomain, requestC1, fetchLightweightProjects]
   );
 
   const handleSelectProject = useCallback(
@@ -599,6 +697,22 @@ export const App: React.FC = () => {
     },
     [handleProjectMapProjectChange, handleViewModeChange]
   );
+
+  const handleOpenNodeGrid = useCallback(() => {
+    setGridCategory({ kind: 'Project', layerTitle: 'Projects' });
+    handleViewModeChange('grid');
+  }, [handleViewModeChange]);
+
+  // Re-fetch active WS view if user changes codeExplorer.graph.maxNodes/maxEdges in VS Code Settings
+  const prevLimitsKeyRef = useRef<string>(`${graphLimits.maxNodes}:${graphLimits.maxEdges}`);
+  useEffect(() => {
+    const key = `${graphLimits.maxNodes}:${graphLimits.maxEdges}`;
+    if (prevLimitsKeyRef.current === key) return;
+    prevLimitsKeyRef.current = key;
+    if (connectionStatus === 'connected') {
+      requestActiveViewData(viewModeRef.current);
+    }
+  }, [graphLimits.maxNodes, graphLimits.maxEdges, connectionStatus, requestActiveViewData]);
 
   const singleCodeProject = useMemo(() => {
     if (domainGraph?.metadata?.isClustered === 'true') return null;
@@ -999,26 +1113,8 @@ export const App: React.FC = () => {
                 timestamp: Date.now(),
               });
             } else {
-              // Fetch dedicated graph for initial view mode
-              if (viewModeRef.current === 'layers') {
-                requestLayers();
-              } else if (viewModeRef.current === 'semantic' || viewModeRef.current === 'matrix') {
-                requestDomain();
-              } else if (viewModeRef.current === 'c1') {
-                requestC1();
-              } else if (viewModeRef.current === 'contexts') {
-                requestContexts();
-              }
-
-              // Fetch full architecture for background catalog & global search
-              requestArchitecture();
-
-              // Fetch dependencies for default or active project
-              if (selectedProjectRef.current) {
-                requestDependencies(selectedProjectRef.current);
-              } else {
-                requestDependencies();
-              }
+              // Fetch ONLY the data required for the active view (avoids startup request storm on 600+ project workspaces)
+              requestActiveViewData(viewModeRef.current);
             }
             break;
           }
@@ -1058,22 +1154,8 @@ export const App: React.FC = () => {
                 setGraphStats((prev) => ({ totalNodes: scanEv.totalFiles || prev?.totalNodes || 0, totalEdges: prev?.totalEdges || 0, serverVersion: prev?.serverVersion }));
               }
               setTimeout(() => setScanNotification(null), 5000);
-              // Auto-refresh active views
-              requestArchitecture();
-              if (selectedProject) {
-                requestDependencies(selectedProject);
-              } else {
-                requestDependencies();
-              }
-              if (viewModeRef.current === 'contexts') {
-                requestContexts();
-              } else if (viewModeRef.current === 'semantic' || viewModeRef.current === 'matrix') {
-                requestDomain();
-              } else if (viewModeRef.current === 'layers') {
-                requestLayers();
-              } else if (viewModeRef.current === 'c1') {
-                requestC1();
-              }
+              // Auto-refresh active view only
+              requestActiveViewData(viewModeRef.current);
             } else if (scanEv.phase === 'Failed') {
               setIsScanning(false);
               vscodeApi?.postMessage({ type: 'SCAN_STATUS_UPDATE', isScanning: false });
@@ -1111,7 +1193,11 @@ export const App: React.FC = () => {
               const edgeCount = resp.graph.edges?.length || 0;
               const isContexts = msg.requestId?.startsWith('req_view_contexts') || resp.graph.metadata?.view === 'BoundedContexts' || resp.graph.metadata?.graphType === 'contexts';
               const isLayers = msg.requestId?.startsWith('req_view_layers') || resp.graph.metadata?.view === 'Tiers' || resp.graph.metadata?.graphType === 'tiers';
-              const isDomain = msg.requestId?.startsWith('req_view_domain') || resp.graph.metadata?.view === 'DomainMap' || resp.graph.metadata?.graphType === 'domain';
+              const isDomain =
+                msg.requestId?.startsWith('req_view_domain') ||
+                msg.requestId?.startsWith('req_view_clusters') ||
+                resp.graph.metadata?.view === 'DomainMap' ||
+                resp.graph.metadata?.graphType === 'domain';
               const isC1 = msg.requestId?.startsWith('req_view_c1');
               const isArch = msg.requestId?.startsWith('req_arch') || resp.graph.metadata?.graphType === 'architecture';
               const isFlow = msg.requestId?.startsWith('req_dep') || resp.graph.metadata?.graphType === 'flow';
@@ -1243,7 +1329,7 @@ export const App: React.FC = () => {
         console.error('Failed to parse WS message:', err);
       }
     },
-    [requestDependencies, requestArchitecture, requestContexts, requestLayers, requestDomain, requestC1, selectedProject, sendWsMessage]
+    [requestActiveViewData, requestArchitecture, requestContexts, sendWsMessage]
   );
 
   useEffect(() => {
@@ -1683,10 +1769,13 @@ export const App: React.FC = () => {
             {viewMode === 'c1' && (
               <C1SystemContextView
                 graph={c1Graph || fullGraph}
+                allProjects={allProjects}
                 onOpenFile={handleOpenFile}
                 onDrillDownToC2={handleDrillDownToFlow}
                 onSelectNode={handleSelectDrawerNode}
                 selectedNodeId={selectedDrawerNode?.id}
+                onForceLoad={() => requestC1({ force: true })}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1722,6 +1811,8 @@ export const App: React.FC = () => {
                 onRefresh={() => {
                   requestDomain();
                 }}
+                onForceLoad={() => requestDomain({ force: true })}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1731,6 +1822,7 @@ export const App: React.FC = () => {
                 project={projectMapProject}
                 onProjectChange={handleProjectMapProjectChange}
                 onOpenFile={handleOpenFile}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1741,6 +1833,7 @@ export const App: React.FC = () => {
                 onScopeChange={handleProjectMapProjectChange}
                 onOpenProjectMap={handleOpenProjectMap}
                 onOpenFile={handleOpenFile}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1749,6 +1842,7 @@ export const App: React.FC = () => {
                 serverHttpUrl={serverHttpUrl}
                 onOpenFile={handleOpenFile}
                 onSelectNode={handleSelectDrawerNode}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1756,6 +1850,7 @@ export const App: React.FC = () => {
               <DeploymentMapView
                 serverHttpUrl={serverHttpUrl}
                 onOpenFile={handleOpenFile}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1769,6 +1864,8 @@ export const App: React.FC = () => {
                   setContextsGraph(null);
                   requestContexts();
                 }}
+                onForceLoad={() => requestContexts({ force: true })}
+                onOpenNodeGrid={handleOpenNodeGrid}
                 onTriggerIntent={() => {
                   if (vscodeApi) {
                     vscodeApi.postMessage({ type: 'TRIGGER_INTENT' });
@@ -1824,6 +1921,8 @@ export const App: React.FC = () => {
                 showTests={showTests}
                 collapsedLayers={collapsedLayers}
                 onToggleLayerCollapse={handleToggleLayerCollapse}
+                onForceLoad={() => requestArchitecture({ force: true })}
+                onOpenNodeGrid={handleOpenNodeGrid}
               />
             )}
 
@@ -1861,6 +1960,7 @@ export const App: React.FC = () => {
                 graph={fullGraph}
                 serverHttpUrl={serverHttpUrl}
                 onOpenFile={handleOpenFile}
+                onOpenNodeGrid={handleOpenNodeGrid}
                 onFocusNode={(nodeId, kind) => {
                   const p = allProjects.find((name) => nodeId.toLowerCase().includes(name.toLowerCase()));
                   if (p) {

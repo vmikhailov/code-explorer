@@ -49,6 +49,20 @@ export function getViewTitle(viewMode?: string): string {
   }
 }
 
+export interface GraphRenderLimits {
+  maxNodes: number;
+  maxEdges: number;
+}
+
+function readGraphLimitsConfig(): GraphRenderLimits {
+  const cfg = vscode.workspace.getConfiguration('codeExplorer');
+  const rawNodes = cfg.get<number>('graph.maxNodes', 150);
+  const rawEdges = cfg.get<number>('graph.maxEdges', 1500);
+  const maxNodes = typeof rawNodes === 'number' && Number.isFinite(rawNodes) && rawNodes >= 0 ? Math.floor(rawNodes) : 150;
+  const maxEdges = typeof rawEdges === 'number' && Number.isFinite(rawEdges) && rawEdges >= 0 ? Math.floor(rawEdges) : 1500;
+  return { maxNodes, maxEdges };
+}
+
 export class GraphPanel {
   public static readonly VIEW_MODES = [
     'semantic',
@@ -95,6 +109,7 @@ export class GraphPanel {
         wsUrl: newWsUrl,
         workspaceRoot: panel.workspaceRoot,
         initialViewMode: panel.initialViewMode,
+        graphLimits: readGraphLimitsConfig(),
       });
     }
   }
@@ -166,6 +181,7 @@ export class GraphPanel {
         wsUrl,
         workspaceRoot,
         initialViewMode: mode,
+        graphLimits: readGraphLimitsConfig(),
       });
       existing.postMessage({ type: 'SET_VIEW_MODE', viewMode: mode });
       if (project) {
@@ -245,6 +261,7 @@ export class GraphPanel {
               wsUrl: this.wsUrl,
               workspaceRoot: this.workspaceRoot,
               initialViewMode: this.initialViewMode,
+              graphLimits: readGraphLimitsConfig(),
             });
           }
         }),
@@ -261,12 +278,28 @@ export class GraphPanel {
                 wsUrl: this.wsUrl,
                 workspaceRoot: this.workspaceRoot,
                 initialViewMode: this.initialViewMode,
+                graphLimits: readGraphLimitsConfig(),
               });
             }
           }
         })
       );
     }
+
+    // Listen for VS Code settings changes (e.g. codeExplorer.graph.maxNodes / maxEdges)
+    this.disposables.push(
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (
+          e.affectsConfiguration('codeExplorer.graph.maxNodes') ||
+          e.affectsConfiguration('codeExplorer.graph.maxEdges')
+        ) {
+          this.postMessage({
+            type: 'GRAPH_LIMITS_UPDATED',
+            graphLimits: readGraphLimitsConfig(),
+          });
+        }
+      })
+    );
 
     // Track active state for currentPanel getter
     this.panel.onDidChangeViewState(
@@ -312,6 +345,7 @@ export class GraphPanel {
               wsUrl: this.wsUrl,
               workspaceRoot: this.workspaceRoot,
               initialViewMode: this.initialViewMode,
+              graphLimits: readGraphLimitsConfig(),
             });
             const supervisor = EngineSupervisor.getInstance();
             if (this.workspaceRoot && supervisor && (supervisor.getState() !== 'Failed' || supervisor.isRecoverableFailure())) {
@@ -329,6 +363,7 @@ export class GraphPanel {
                       wsUrl: this.wsUrl,
                       workspaceRoot: this.workspaceRoot,
                       initialViewMode: this.initialViewMode,
+                      graphLimits: readGraphLimitsConfig(),
                     });
                   }
                 })
@@ -348,6 +383,7 @@ export class GraphPanel {
                       wsUrl: this.wsUrl,
                       workspaceRoot: this.workspaceRoot,
                       initialViewMode: this.initialViewMode,
+                      graphLimits: readGraphLimitsConfig(),
                     });
                   }
                 })
@@ -402,6 +438,7 @@ export class GraphPanel {
                 wsUrl: this.wsUrl,
                 workspaceRoot: this.workspaceRoot,
                 initialViewMode: this.initialViewMode,
+                graphLimits: readGraphLimitsConfig(),
               });
               // Synchronize all open panels with the active server port
               GraphPanel.updateAllWsUrls(this.wsUrl);
@@ -459,6 +496,10 @@ export class GraphPanel {
           case 'MANAGE_MODEL':
             this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] MANAGE_MODEL requested`);
             await vscode.commands.executeCommand('codeExplorer.openSettings');
+            break;
+
+          case 'OPEN_GRAPH_SETTINGS':
+            await vscode.commands.executeCommand('workbench.action.openSettings', 'codeExplorer.graph');
             break;
 
           case 'GET_AI_SETTINGS': {
@@ -872,6 +913,7 @@ export class GraphPanel {
       workspaceRoot: this.workspaceRoot,
       project: this.initialProject,
       initialGridCategory: this.initialGridCategory,
+      graphLimits: readGraphLimitsConfig(),
     };
     const configScript = `window.__CE_CONFIG__ = ${JSON.stringify(configData).replace(/</g, '\\u003c')};`;
 

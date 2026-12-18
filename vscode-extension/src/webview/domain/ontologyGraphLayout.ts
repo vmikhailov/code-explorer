@@ -72,6 +72,7 @@ const WORLD_HEIGHT = 880;
 const NODE_CLUSTER_MAP: Record<string, number> = {
   Domain: 8,
   BoundedContext: 8,
+  Cluster: 8,
   Group: 8,
 
   Module: 0,

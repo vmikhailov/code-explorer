@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { DeploymentGraphData, DeploymentZoneMetaDto, GraphNode } from '../../../../proto/types';
+import { DeploymentGraphData, DeploymentZoneMetaDto, GraphData, GraphNode } from '../../../../proto/types';
 import { useServerTransport } from '../services/webviewTransport';
 import { CloudServiceIcon } from './CloudIcons';
 import { EdgeCategory } from './flowEdgeRenderer';
@@ -9,10 +9,17 @@ import {
   FlowInspectorConnectionRef,
 } from './inspector/inspectorContext';
 import { useInspectorSync, focusInspectorSidebar } from './inspector/useInspectorSync';
+import {
+  appendGraphLimitParams,
+  evaluateGraphSizeGuard,
+  useGraphLimits,
+} from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 export interface DeploymentMapViewProps {
   serverHttpUrl?: string;
   onOpenFile: (filePath: string, lineStart?: number) => void;
+  onOpenNodeGrid?: () => void;
 }
 
 interface ZoneMetaDto {
@@ -140,13 +147,20 @@ function computeChainHighlight(
 export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
   serverHttpUrl,
   onOpenFile,
+  onOpenNodeGrid,
 }) => {
   const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
+  const graphLimits = useGraphLimits();
   const [graph, setGraph] = useState<DeploymentGraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedZoneId, setSelectedZoneId] = useState<string>('all');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [forceLoad, setForceLoad] = useState(false);
+
+  useEffect(() => {
+    setForceLoad(false);
+  }, [graphLimits.maxNodes, graphLimits.maxEdges]);
   const [activeEdgeLayers, setActiveEdgeLayers] = useState<Record<'traffic' | 'data' | 'config', boolean>>({
     traffic: true,
     data: true,
@@ -177,7 +191,7 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
 
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
-      fetch(`${currentBase}/api/view?view=infrastructure`)
+      fetch(appendGraphLimitParams(`${currentBase}/api/view?view=infrastructure`, graphLimits, forceLoad))
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
           return (await res.json()) as DeploymentGraphData;
@@ -204,7 +218,15 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [serverHttpUrl, transportHttpUrl, connectionState === 'connected', reloadToken]);
+  }, [
+    serverHttpUrl,
+    transportHttpUrl,
+    connectionState === 'connected',
+    reloadToken,
+    graphLimits.maxNodes,
+    graphLimits.maxEdges,
+    forceLoad,
+  ]);
 
   const allZones = useMemo<DeploymentZoneMetaDto[]>(() => {
     const meta = graph?.metadata;
@@ -523,6 +545,19 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
 
   useInspectorSync(inspectorState, handleInspectorAction);
 
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph: graph as unknown as GraphData | null,
+        nodeCount: visibleNodes.length,
+        edgeCount: visibleEdges.length,
+        limits: graphLimits,
+        profile: 'canvas',
+        forceBypass: forceLoad,
+      }),
+    [graph, visibleNodes.length, visibleEdges.length, graphLimits, forceLoad]
+  );
+
   if (loading && !graph) {
     return (
       <div className="flow-canvas-container">
@@ -542,6 +577,29 @@ export const DeploymentMapView: React.FC<DeploymentMapViewProps> = ({
           </div>
           <p className="empty-state-desc">{error}</p>
         </div>
+      </div>
+    );
+  }
+
+  if (sizeGuard.isGuarded) {
+    return (
+      <div className="flow-canvas-container" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <GraphTooLargeGuard
+          guard={sizeGuard}
+          viewTitle="Deployment Map"
+          scopeOptions={allZones.map((z) => ({ id: z.id, name: z.title, kind: z.provider }))}
+          scopeLabel="zone"
+          onSelectScope={
+            allZones.length > 0 && !sizeGuard.isServerGuarded
+              ? (zoneTitle) => {
+                  const found = allZones.find((z) => z.title === zoneTitle || z.id === zoneTitle);
+                  if (found) setSelectedZoneId(found.id);
+                }
+              : undefined
+          }
+          onOpenNodeGrid={onOpenNodeGrid}
+          onLoadAnyway={() => setForceLoad(true)}
+        />
       </div>
     );
   }

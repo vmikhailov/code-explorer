@@ -1,7 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { GraphData, GraphNode } from '../../../../proto/types';
 import { LayerDefinition, getLayersFromGraph } from '../layers';
 import { getNodePresentation } from '../nodePresentation';
+
+const AUTO_COLLAPSE_LAYER_THRESHOLD = 40;
 
 export interface LayeredArchitectureViewProps {
   graph: GraphData | null;
@@ -25,6 +27,8 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
   selectedNodeId,
 }) => {
   const [localCollapsedLayers, setLocalCollapsedLayers] = useState<Set<string>>(new Set());
+  const [filterQuery, setFilterQuery] = useState<string>('');
+  const autoCollapsedGraphRef = useRef<GraphData | null>(null);
   const collapsedLayers = collapsedLayersProp !== undefined ? collapsedLayersProp : localCollapsedLayers;
 
   // Parse layers from metadata or use default
@@ -37,11 +41,17 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
       map.set(def.layerId, []);
     }
 
+    const q = filterQuery.trim().toLowerCase();
     const seenNodeIds = new Set<string>();
     for (const node of graph?.nodes || []) {
       const lowerId = node.id.toLowerCase();
       if (seenNodeIds.has(lowerId) || node.kind === 'Package') continue;
       seenNodeIds.add(lowerId);
+
+      if (q) {
+        const hay = `${node.name || ''} ${node.displayName || ''} ${node.kind || ''} ${node.properties?.framework || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
 
       const rawLayerId = node.properties?.layerId || node.properties?.layer || 'layer_components';
       const layerId = map.has(rawLayerId) ? rawLayerId : 'layer_components';
@@ -51,7 +61,33 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
     }
 
     return map;
-  }, [graph, layerDefs]);
+  }, [graph, layerDefs, filterQuery]);
+
+  // Auto-collapse very large tiers (>40 items) on initial graph load to keep 600+ project workspaces snappy
+  useEffect(() => {
+    if (!graph || autoCollapsedGraphRef.current === graph || filterQuery.trim()) return;
+    autoCollapsedGraphRef.current = graph;
+    const largeLayerIds: string[] = [];
+    for (const [lid, list] of nodesByLayer.entries()) {
+      if (list.length > AUTO_COLLAPSE_LAYER_THRESHOLD) {
+        largeLayerIds.push(lid);
+      }
+    }
+    if (largeLayerIds.length === 0) return;
+    if (onToggleLayerProp) {
+      for (const lid of largeLayerIds) {
+        if (!collapsedLayers.has(lid)) {
+          onToggleLayerProp(lid);
+        }
+      }
+    } else {
+      setLocalCollapsedLayers((prev) => {
+        const next = new Set(prev);
+        for (const lid of largeLayerIds) next.add(lid);
+        return next;
+      });
+    }
+  }, [graph, nodesByLayer, filterQuery, collapsedLayers, onToggleLayerProp]);
 
   // Dependency count maps for badges
   const { incomingCounts, outgoingCounts } = useMemo(() => {
@@ -114,6 +150,23 @@ export const LayeredArchitectureView: React.FC<LayeredArchitectureViewProps> = (
           <span>Total Projects &amp; DBs: <strong>{graph?.nodes?.length || 0}</strong></span>
         </div>
         <div className="layers-action-buttons">
+          <input
+            type="text"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="Filter tiers..."
+            style={{
+              height: 24,
+              padding: '0 8px',
+              fontSize: 11,
+              borderRadius: 4,
+              border: '1px solid var(--vscode-input-border, rgba(148, 163, 184, 0.3))',
+              background: 'var(--vscode-input-background, rgba(15, 23, 42, 0.8))',
+              color: 'var(--vscode-input-foreground, #f8fafc)',
+              outline: 'none',
+              width: 150,
+            }}
+          />
           <button className="small-action-btn" onClick={expandAll} title="Expand all layers">
             Expand All
           </button>

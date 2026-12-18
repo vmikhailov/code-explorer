@@ -50,6 +50,13 @@ import {
   applyEdgeLabelVisibility,
 } from './DomainArchitectureView';
 import { RawEdgeInfo } from '../domain/inspectorSchema';
+import {
+  DEFAULT_GRAPH_MAX_NODES,
+  GraphScopeOption,
+  evaluateGraphSizeGuard,
+  useGraphLimits,
+} from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 const universalSessionMemory = new Map<string, string>();
 
@@ -145,6 +152,11 @@ export interface UniversalGraphMapProps {
   onOpenFile?: (filePath: string, lineStart?: number) => void;
   onSelectNode?: (node: GraphNode | null) => void;
   onRefresh?: () => void;
+  scopeOptions?: GraphScopeOption[];
+  scopeLabel?: string;
+  onSelectScope?: (scopeName: string) => void;
+  onOpenNodeGrid?: () => void;
+  onForceLoad?: () => void;
 }
 
 const DEFAULT_ALLOWED_LAYOUTS: Array<{ id: DomainLayoutName; label: string }> = [
@@ -1456,7 +1468,18 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   onOpenFile,
   onSelectNode,
   onRefresh,
+  scopeOptions,
+  scopeLabel,
+  onSelectScope,
+  onOpenNodeGrid,
+  onForceLoad,
 }) => {
+  const graphLimits = useGraphLimits();
+  const [localForceRender, setLocalForceRender] = useState(false);
+
+  useEffect(() => {
+    setLocalForceRender(false);
+  }, [graph]);
   const readStored = useCallback(
     (suffix: string, fallback: string): string => {
       const key = `${storagePrefix}${suffix}`;
@@ -1860,6 +1883,27 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     nodeContentMode,
   ]);
 
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: visibleNodes.length,
+        edgeCount: visibleEdges.length,
+        limits: graphLimits,
+        profile: layoutName === 'mermaid' ? 'mermaid' : 'canvas',
+        forceBypass: localForceRender,
+      }),
+    [graph, visibleNodes.length, visibleEdges.length, graphLimits, layoutName, localForceRender]
+  );
+
+  const handleGuardLoadAnyway = useCallback(() => {
+    if (sizeGuard.isServerGuarded && onForceLoad) {
+      onForceLoad();
+    } else {
+      setLocalForceRender(true);
+    }
+  }, [sizeGuard.isServerGuarded, onForceLoad]);
+
   const selectedNode = useMemo(
     () => (selectedNodeId ? effectiveDetailMap.get(selectedNodeId) ?? null : null),
     [selectedNodeId, effectiveDetailMap]
@@ -2035,8 +2079,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       hiddenCount,
       selectedNode,
       selectedEdge,
-      nodeDetailEntries: Array.from(effectiveDetailMap.entries()),
-      rawEdges: effectiveRawEdges,
+      nodeDetailEntries: sizeGuard.isGuarded ? [] : Array.from(effectiveDetailMap.entries()),
+      rawEdges: sizeGuard.isGuarded ? [] : effectiveRawEdges,
       isInspectorCollapsed,
       isEdgeInspectorCollapsed,
       availableDomains: [],
@@ -2076,6 +2120,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     hiddenCount,
     selectedNode,
     selectedEdge,
+    sizeGuard.isGuarded,
     effectiveDetailMap,
     parsedGraph,
     effectiveRawEdges,
@@ -2576,6 +2621,17 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     const cy = cyRef.current;
     if (!cy || layoutName === 'mermaid') return;
 
+    if (sizeGuard.isGuarded) {
+      cy.batch(() => {
+        cy.elements().remove();
+      });
+      setConcentricGuides([]);
+      setConcentricPositions(new Map());
+      setSwimlaneGuides([]);
+      setOrbitLegendItems([]);
+      return;
+    }
+
     cy.batch(() => {
       cy.elements().remove();
       if (visibleNodes.length > 0) {
@@ -2610,12 +2666,17 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     }));
 
     const effectiveOrder = orbitOrder(orbitConfig);
+    const useFastLargeLayout = visibleNodesInput.length > DEFAULT_GRAPH_MAX_NODES;
 
-    if (layoutName.startsWith('concentric') || layoutName === 'orbital-3d') {
+    if (
+      layoutName.startsWith('concentric') ||
+      layoutName === 'orbital-3d' ||
+      (useFastLargeLayout && layoutName !== 'swimlanes')
+    ) {
       setSwimlaneGuides([]);
       let layoutResult: ConcentricLayoutResult;
-      if (layoutName === 'concentric-equispaced') {
-        layoutResult = computeConcentricEquispacedLayout(
+      if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
+        layoutResult = computeConcentricBarycentricLayout(
           visibleNodesInput,
           visibleEdgesInput,
           spacingFactor,
@@ -2624,8 +2685,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           minOrbitNodeDistance,
           customTitlesByTier
         );
-      } else if (layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
-        layoutResult = computeConcentricBarycentricLayout(
+      } else if (layoutName === 'concentric-equispaced') {
+        layoutResult = computeConcentricEquispacedLayout(
           visibleNodesInput,
           visibleEdgesInput,
           spacingFactor,
@@ -2777,6 +2838,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     edgeLabelsOnHover,
     parsedGraph,
     relayoutCounter,
+    sizeGuard.isGuarded,
   ]);
 
   // Search highlighting
@@ -3191,7 +3253,17 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           overflow: 'hidden',
         }}
       >
-        {layoutName === 'mermaid' ? (
+        {sizeGuard.isGuarded ? (
+          <GraphTooLargeGuard
+            guard={sizeGuard}
+            viewTitle={hudTitle}
+            scopeOptions={scopeOptions}
+            scopeLabel={scopeLabel}
+            onSelectScope={onSelectScope}
+            onOpenNodeGrid={onOpenNodeGrid}
+            onLoadAnyway={handleGuardLoadAnyway}
+          />
+        ) : layoutName === 'mermaid' ? (
           <DomainMermaidView
             ref={mermaidRef}
             direction={mermaidDirection}
@@ -3308,7 +3380,12 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         <div
           ref={containerRef}
           className="domain-cytoscape-container"
-          style={{ display: layoutName === 'mermaid' || layoutName === 'orbital-3d' ? 'none' : 'block' }}
+          style={{
+            display:
+              sizeGuard.isGuarded || layoutName === 'mermaid' || layoutName === 'orbital-3d'
+                ? 'none'
+                : 'block',
+          }}
         />
         <UniversalGraphGroupingOverlays
           multiSelectedNodeIds={multiSelectedNodeIds}

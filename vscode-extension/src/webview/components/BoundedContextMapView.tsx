@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import cytoscape, { Core, EventObject } from 'cytoscape';
 import { GraphData, GraphNode, GraphEdge } from '../../../../proto/types';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
+import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 export interface BoundedContextFile {
   filePath: string;
@@ -57,6 +59,8 @@ export interface BoundedContextMapViewProps {
   onTriggerIntent?: () => void;
   onManageModel?: () => void;
   onRefresh?: () => void;
+  onForceLoad?: () => void;
+  onOpenNodeGrid?: () => void;
 }
 
 const CYTO_STYLES: cytoscape.StylesheetStyle[] = [
@@ -192,6 +196,8 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
   onTriggerIntent,
   onManageModel,
   onRefresh,
+  onForceLoad,
+  onOpenNodeGrid,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
@@ -368,9 +374,37 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
     });
   }, [contexts, graph?.edges, isolatedContextId, selectedDomainFilter, layerFilter, searchQuery]);
 
+  const graphLimits = useGraphLimits();
+  const [localForceRender, setLocalForceRender] = useState(false);
+
+  useEffect(() => {
+    setLocalForceRender(false);
+  }, [graph]);
+
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: filteredContexts.length,
+        edgeCount: graph?.edges?.length ?? 0,
+        limits: graphLimits,
+        profile: 'canvas',
+        forceBypass: localForceRender,
+      }),
+    [graph, filteredContexts.length, graphLimits, localForceRender]
+  );
+
+  const handleGuardLoadAnyway = useCallback(() => {
+    if (sizeGuard.isServerGuarded && onForceLoad) {
+      onForceLoad();
+    } else {
+      setLocalForceRender(true);
+    }
+  }, [sizeGuard.isServerGuarded, onForceLoad]);
+
   // Cytoscape initialization and graph updates
   useEffect(() => {
-    if (!containerRef.current || contexts.length === 0) {
+    if (sizeGuard.isGuarded || !containerRef.current || contexts.length === 0) {
       if (cyRef.current) {
         cyRef.current.destroy();
         cyRef.current = null;
@@ -471,27 +505,34 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       });
     }
 
-    const layoutOptions: cytoscape.LayoutOptions = cytoLayoutName === 'cose'
-      ? {
-          name: 'cose',
-          padding: 60,
-          animate: false,
-          nodeRepulsion: () => 6000,
-          idealEdgeLength: () => 120,
-          edgeElasticity: () => 32,
-          nestingFactor: 1.2,
-          gravity: 0.25,
-          numIter: 150,
-          initialTemp: 100,
-          coolingFactor: 0.95,
-          minTemp: 1.0,
-          randomize: false,
-        }
-      : {
-          name: cytoLayoutName,
-          padding: 60,
-          animate: false,
-        };
+    const layoutOptions: cytoscape.LayoutOptions =
+      filteredContexts.length > 150
+        ? {
+            name: 'grid',
+            padding: 60,
+            animate: false,
+          }
+        : cytoLayoutName === 'cose'
+          ? {
+              name: 'cose',
+              padding: 60,
+              animate: false,
+              nodeRepulsion: () => 6000,
+              idealEdgeLength: () => 120,
+              edgeElasticity: () => 32,
+              nestingFactor: 1.2,
+              gravity: 0.25,
+              numIter: 150,
+              initialTemp: 100,
+              coolingFactor: 0.95,
+              minTemp: 1.0,
+              randomize: false,
+            }
+          : {
+              name: cytoLayoutName,
+              padding: 60,
+              animate: false,
+            };
 
     const cy = cytoscape({
       container: containerRef.current,
@@ -559,7 +600,7 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
       cy.destroy();
       cyRef.current = null;
     };
-  }, [filteredContexts, graph?.edges, cytoLayoutName, minCallsFilter, lineCurveMode]);
+  }, [filteredContexts, graph?.edges, cytoLayoutName, minCallsFilter, lineCurveMode, sizeGuard.isGuarded]);
 
   // Dynamic live adjustment of bezier curvature without recreating Cytoscape
   useEffect(() => {
@@ -755,7 +796,14 @@ export const BoundedContextMapView: React.FC<BoundedContextMapViewProps> = ({
 
       {/* Main Content Area */}
       <div className="bounded-context-main">
-        {!hasIntents || contexts.length === 0 ? (
+        {sizeGuard.isGuarded ? (
+          <GraphTooLargeGuard
+            guard={sizeGuard}
+            viewTitle="Bounded Context Map"
+            onOpenNodeGrid={onOpenNodeGrid}
+            onLoadAnyway={handleGuardLoadAnyway}
+          />
+        ) : !hasIntents || contexts.length === 0 ? (
           <div className="bounded-context-empty">
             <div className="empty-icon">🧠</div>
             <div className="empty-title">No AI Bounded Contexts Discovered Yet</div>

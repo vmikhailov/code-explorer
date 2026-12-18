@@ -26,6 +26,7 @@ export type EdgeCurveMode = 'bezier' | 'straight' | 'avoid-inner';
 export type EntityKind =
   | 'Domain'
   | 'BoundedContext'
+  | 'Cluster'
   | 'Group'
   | 'Module'
   | 'Workload'

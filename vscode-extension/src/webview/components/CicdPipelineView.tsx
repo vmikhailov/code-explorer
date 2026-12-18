@@ -11,11 +11,18 @@ import {
 import { ProjectCardProtocolRow } from './ProjectCardNode';
 import { EdgeCategory } from './flowEdgeRenderer';
 import { ZapIcon, PackageIcon } from './Icons';
+import {
+  appendGraphLimitParams,
+  evaluateGraphSizeGuard,
+  useGraphLimits,
+} from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 export interface CicdPipelineViewProps {
   serverHttpUrl?: string;
   onOpenFile: (filePath: string, lineStart?: number) => void;
   onSelectNode?: (node: GraphNode | null) => void;
+  onOpenNodeGrid?: () => void;
 }
 
 const CICD_EDGE_TYPES: FlowEdgeTypeDef[] = [
@@ -35,13 +42,20 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
   serverHttpUrl,
   onOpenFile,
   onSelectNode,
+  onOpenNodeGrid,
 }) => {
   const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
+  const graphLimits = useGraphLimits();
   const [graph, setGraph] = useState<GraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedWorkflow, setSelectedWorkflow] = useState<string>('');
   const [reloadToken, setReloadToken] = useState(0);
+  const [forceLoad, setForceLoad] = useState(false);
+
+  useEffect(() => {
+    setForceLoad(false);
+  }, [graphLimits.maxNodes, graphLimits.maxEdges]);
 
   useEffect(() => {
     const baseUrl = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl);
@@ -57,7 +71,7 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
 
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
-      fetch(`${currentBase}/api/view?view=cicd`)
+      fetch(appendGraphLimitParams(`${currentBase}/api/view?view=cicd`, graphLimits, forceLoad))
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
           return (await res.json()) as GraphData;
@@ -84,7 +98,15 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [serverHttpUrl, transportHttpUrl, connectionState === 'connected', reloadToken]);
+  }, [
+    serverHttpUrl,
+    transportHttpUrl,
+    connectionState === 'connected',
+    reloadToken,
+    graphLimits.maxNodes,
+    graphLimits.maxEdges,
+    forceLoad,
+  ]);
 
   const { groups, edges } = useMemo(() => {
     const nodes = graph?.nodes || [];
@@ -276,6 +298,32 @@ export const CicdPipelineView: React.FC<CicdPipelineViewProps> = ({
     },
     []
   );
+
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: groups.length > 0 ? (groups.find((g) => g.id === selectedWorkflow)?.nodeIds.size ?? 0) : (graph?.nodes?.length ?? 0),
+        edgeCount: edges.length,
+        limits: graphLimits,
+        profile: 'canvas',
+        forceBypass: forceLoad,
+      }),
+    [graph, groups, selectedWorkflow, edges.length, graphLimits, forceLoad]
+  );
+
+  if (sizeGuard.isGuarded) {
+    return (
+      <div className="flow-canvas-container" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <GraphTooLargeGuard
+          guard={sizeGuard}
+          viewTitle="CI/CD Pipelines"
+          onOpenNodeGrid={onOpenNodeGrid}
+          onLoadAnyway={() => setForceLoad(true)}
+        />
+      </div>
+    );
+  }
 
   return (
     <FlowGraphView

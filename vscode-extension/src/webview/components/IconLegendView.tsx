@@ -23,7 +23,7 @@ export const ICON_LEGEND_SECTIONS: readonly LegendSection[] = [
     shortLabel: 'L5 Logical & Clusters',
     title: 'Layer 5 — Logical Domains & Clusters',
     subtitle: 'High-level domains, bounded contexts, and collapsed cluster containers',
-    kinds: ['Domain', 'BoundedContext', 'Group'],
+    kinds: ['Domain', 'BoundedContext', 'Cluster', 'Group'],
   },
   {
     id: 'L4-workloads',

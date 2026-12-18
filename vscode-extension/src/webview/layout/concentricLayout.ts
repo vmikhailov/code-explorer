@@ -555,8 +555,10 @@ export function optimizeSlotAssignment(
     return delta;
   };
 
-  // Iterative 2-opt pairwise slot swap using O(deg) delta updates
-  const maxIter = N > 120 ? 12 : 40;
+  // Iterative 2-opt pairwise slot swap using O(deg) delta updates.
+  // For large rings (N > 80), skip O(N^2 * deg) swaps and rely on the O(N log N) barycentric sort
+  // so 500+ node layouts complete in milliseconds instead of freezing the UI thread.
+  const maxIter = N > 80 ? 0 : N > 40 ? 12 : 40;
   let improved = true;
   let iter = 0;
   while (improved && iter < maxIter) {
@@ -893,11 +895,10 @@ export function computeConcentricLayout(
       const curr = orderedFirst[orderedFirst.length - 1];
       let bestCand = '';
       let bestScore = -1;
-      for (const cand of unvisited) {
-        const score = (graphAdj.get(curr) || []).find((n) => n.neighborId === cand)?.weight || 0;
-        if (score > bestScore) {
-          bestScore = score;
-          bestCand = cand;
+      for (const nbr of graphAdj.get(curr) || []) {
+        if (unvisited.has(nbr.neighborId) && nbr.weight > bestScore) {
+          bestScore = nbr.weight;
+          bestCand = nbr.neighborId;
         }
       }
       const nextNode = bestCand || unvisited.values().next().value!;

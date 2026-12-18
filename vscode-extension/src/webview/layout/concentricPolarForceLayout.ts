@@ -122,7 +122,7 @@ export function computeConcentricPolarForceLayout(
   }
 
   // --- POLAR FORCE SIMULATION ---
-  const iterations = 90;
+  const iterations = visibleNodes.length > 80 ? 20 : 90;
   const dt = 0.08;
   const damping = 0.82;
   const kSpring = 0.015;
@@ -153,23 +153,45 @@ export function computeConcentricPolarForceLayout(
       const idealSep = (2 * Math.PI) / N;
       const kRep = 0.08 * (idealSep * idealSep);
 
-      for (let i = 0; i < N; i++) {
-        const idA = ids[i];
-        const angA = nodeAngles.get(idA)!;
+      if (N > 60) {
+        // O(N log N) local circular window repulsion: only pairs within idealSep * 1.8 interact anyway
+        const sorted = [...ids].sort((a, b) => (nodeAngles.get(a) ?? 0) - (nodeAngles.get(b) ?? 0));
+        const windowK = Math.min(6, Math.floor((N - 1) / 2));
+        for (let i = 0; i < N; i++) {
+          const idA = sorted[i];
+          const angA = nodeAngles.get(idA)!;
+          for (let step = 1; step <= windowK; step++) {
+            const idB = sorted[(i + step) % N];
+            const angB = nodeAngles.get(idB)!;
+            const diff = normalizeAngle(angA - angB);
+            const absDiff = Math.abs(diff);
+            if (absDiff < idealSep * 1.8 && absDiff > 0.001) {
+              const repForce = Math.min(1.5, kRep / (diff * diff + 0.01));
+              const signedForce = diff > 0 ? repForce : -repForce;
+              torques.set(idA, torques.get(idA)! + signedForce);
+              torques.set(idB, torques.get(idB)! - signedForce);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < N; i++) {
+          const idA = ids[i];
+          const angA = nodeAngles.get(idA)!;
 
-        for (let j = i + 1; j < N; j++) {
-          const idB = ids[j];
-          const angB = nodeAngles.get(idB)!;
-          const diff = normalizeAngle(angA - angB);
-          const absDiff = Math.abs(diff);
+          for (let j = i + 1; j < N; j++) {
+            const idB = ids[j];
+            const angB = nodeAngles.get(idB)!;
+            const diff = normalizeAngle(angA - angB);
+            const absDiff = Math.abs(diff);
 
-          if (absDiff < idealSep * 1.8 && absDiff > 0.001) {
-            // Repulsive force inversely proportional to angular distance squared
-            const repForce = Math.min(1.5, kRep / (diff * diff + 0.01));
-            const signedForce = diff > 0 ? repForce : -repForce;
+            if (absDiff < idealSep * 1.8 && absDiff > 0.001) {
+              // Repulsive force inversely proportional to angular distance squared
+              const repForce = Math.min(1.5, kRep / (diff * diff + 0.01));
+              const signedForce = diff > 0 ? repForce : -repForce;
 
-            torques.set(idA, torques.get(idA)! + signedForce);
-            torques.set(idB, torques.get(idB)! - signedForce);
+              torques.set(idA, torques.get(idA)! + signedForce);
+              torques.set(idB, torques.get(idB)! - signedForce);
+            }
           }
         }
       }

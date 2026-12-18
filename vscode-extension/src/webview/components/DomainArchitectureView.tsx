@@ -87,6 +87,12 @@ import {
   RestoreAllHiddenNodesCommand,
 } from '../commands/commands';
 import { getVsCodeApi } from '../vscodeApi';
+import {
+  DEFAULT_GRAPH_MAX_NODES,
+  evaluateGraphSizeGuard,
+  useGraphLimits,
+} from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 const domainSessionMemory = new Map<string, string>();
 
@@ -153,6 +159,8 @@ export interface DomainArchitectureViewProps {
   onCollapseCluster?: (clusterId: string) => void;
   onCollapseAllClusters?: () => void;
   onRefresh?: () => void;
+  onForceLoad?: () => void;
+  onOpenNodeGrid?: () => void;
   gateEditorRequest?: { gateId?: string; timestamp: number } | null;
   /** Allowed layout options. */
   allowedLayouts?: Array<{ id: DomainLayoutName; label: string }>;
@@ -986,6 +994,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   onCollapseCluster,
   onCollapseAllClusters,
   onRefresh,
+  onForceLoad,
+  onOpenNodeGrid,
   hudLabel,
   hudTitle,
   headerSlot,
@@ -998,9 +1008,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   allowedLayouts,
 }) => {
   const isMatrixMode = mode === 'matrix';
+  const graphLimits = useGraphLimits();
+  const [localForceRender, setLocalForceRender] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
   const [isCyReady, setIsCyReady] = useState(false);
+
+  useEffect(() => {
+    setLocalForceRender(false);
+  }, [graph, isMatrixMode]);
 
   const onFocusInFlowRef = useRef(onFocusInFlow);
   onFocusInFlowRef.current = onFocusInFlow;
@@ -2193,7 +2209,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       // Ignore NuGet / npm package dependencies
       if (node.kind === 'Package') continue;
 
-      const isServerCluster = node.properties?.is_cluster === 'true';
+      const isServerCluster = node.properties?.is_cluster === 'true' || node.kind === 'Cluster';
       const nodeKind: EntityKind =
         isServerCluster && node.kind !== 'Library' && node.kind !== 'App'
           ? 'Group'
@@ -3728,6 +3744,27 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const nodeDetailMap = effectiveDetailMap;
 
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: visibleNodes.length,
+        edgeCount: visibleEdges.length,
+        limits: graphLimits,
+        profile: isMatrixMode ? 'matrix' : layoutName === 'mermaid' ? 'mermaid' : 'canvas',
+        forceBypass: localForceRender,
+      }),
+    [graph, visibleNodes.length, visibleEdges.length, graphLimits, isMatrixMode, layoutName, localForceRender]
+  );
+
+  const handleGuardLoadAnyway = useCallback(() => {
+    if (sizeGuard.isServerGuarded && onForceLoad) {
+      onForceLoad();
+    } else {
+      setLocalForceRender(true);
+    }
+  }, [sizeGuard.isServerGuarded, onForceLoad]);
+
   const mermaidNodes = useMemo(
     () =>
       visibleNodes
@@ -4060,6 +4097,12 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     const cy = cyRef.current;
     if (!isCyReady || !cy) return;
 
+    if (sizeGuard.isGuarded) {
+      cy.elements().remove();
+      setIsPreparing(false);
+      return;
+    }
+
     if (elements.length === 0) {
       cy.elements().remove();
       setIsPreparing(false);
@@ -4201,13 +4244,16 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         count: (e.data('count') as number) || 1,
       }));
 
+      const useFastLargeLayout = visibleNodesInput.length > DEFAULT_GRAPH_MAX_NODES;
+
       if (
         layoutName === 'concentric' ||
         layoutName === 'concentric-equispaced' ||
         layoutName === 'concentric-barycentric' ||
         layoutName === 'concentric-polar-force' ||
         layoutName === 'concentric-sectors' ||
-        layoutName === 'orbital-3d'
+        layoutName === 'orbital-3d' ||
+        (useFastLargeLayout && layoutName !== 'swimlanes' && layoutName !== 'hive')
       ) {
         setSwimlaneGuides([]);
         setIslandGuides([]);
@@ -4218,7 +4264,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
         const effectiveOrder = orbitOrder(orbitCfg);
         let layoutResult: ConcentricLayoutResult;
-        if (layoutName === 'concentric-sectors') {
+        if (!useFastLargeLayout && layoutName === 'concentric-sectors') {
           const nodeDomainMap = new Map<string, string>();
           const domainDetailsMap = new Map<string, { name: string; displayName: string }>();
 
@@ -4262,10 +4308,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         } else {
           setSectorGuides([]);
           baseSectorGuidesRef.current = [];
-          if (layoutName === 'concentric-equispaced') {
-            layoutResult = computeConcentricEquispacedLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
-          } else if (layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
+          if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
             layoutResult = computeConcentricBarycentricLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
+          } else if (layoutName === 'concentric-equispaced') {
+            layoutResult = computeConcentricEquispacedLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
           } else if (layoutName === 'concentric-polar-force') {
             layoutResult = computeConcentricPolarForceLayout(visibleNodesInput, visibleEdgesInput, spacing, effectiveOrder, orbitDistanceRef.current, minOrbitNodeDistanceRef.current, customOrbitTitlesRef.current);
           } else {
@@ -4512,7 +4558,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         activeLayoutRef.current = null;
       }
     };
-  }, [isCyReady, elements, layoutName, autoRelayoutOnFilter, relayoutTrigger]);
+  }, [isCyReady, elements, layoutName, autoRelayoutOnFilter, relayoutTrigger, sizeGuard.isGuarded]);
 
   // Record unscaled node positions relative to centroid
   const recordBasePositions = useCallback((cy: cytoscape.Core) => {
@@ -5413,8 +5459,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       hiddenCount,
       selectedNode,
       selectedEdge,
-      nodeDetailEntries: Array.from(nodeDetailMap.entries()),
-      rawEdges: inspectorRawEdges,
+      nodeDetailEntries: sizeGuard.isGuarded ? [] : Array.from(nodeDetailMap.entries()),
+      rawEdges: sizeGuard.isGuarded ? [] : inspectorRawEdges,
       isInspectorCollapsed,
       isEdgeInspectorCollapsed,
       isFocusActive: Boolean(focusState),
@@ -5457,6 +5503,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     hiddenCount,
     selectedNode,
     selectedEdge,
+    sizeGuard.isGuarded,
     nodeDetailMap,
     inspectorRawEdges,
     isInspectorCollapsed,
@@ -6104,7 +6151,15 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         <Panel id="center-canvas" minSize="30%" className="domain-dock-panel-center">
           <div className="domain-cytoscape-wrapper" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', flex: 1, position: 'relative', overflow: 'hidden' }}>
 
-      {isMatrixMode ? (
+      {sizeGuard.isGuarded ? (
+        <GraphTooLargeGuard
+          guard={sizeGuard}
+          viewTitle={hudTitle || (isMatrixMode ? 'Architecture Matrix' : 'Architecture Map')}
+          onEnableClusters={onToggleClusterMode}
+          onOpenNodeGrid={onOpenNodeGrid}
+          onLoadAnyway={handleGuardLoadAnyway}
+        />
+      ) : isMatrixMode ? (
         <DomainMatrixView
           nodes={visibleNodes.map((n) => rawGraph.detailMap.get(n.data.id)!).filter(Boolean)}
           edges={visibleEdges.map((e) => ({
@@ -6634,13 +6689,18 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           )}
             </>
           )}
-          <div
-            ref={containerRef}
-            className="domain-cytoscape-container"
-            style={{ display: layoutName === 'mermaid' || layoutName === 'orbital-3d' ? 'none' : 'block' }}
-          />
         </>
       )}
+      <div
+        ref={containerRef}
+        className="domain-cytoscape-container"
+        style={{
+          display:
+            sizeGuard.isGuarded || isMatrixMode || layoutName === 'mermaid' || layoutName === 'orbital-3d'
+              ? 'none'
+              : 'block',
+        }}
+      />
 
           {/* Floating Canvas Multi-Select Action Bar */}
           {multiSelectedNodeIds.size > 0 && (

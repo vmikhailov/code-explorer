@@ -115,6 +115,16 @@ export interface GraphMetadata {
   projects?: string;
   cycles?: string;
   test_files_excluded?: string;
+  graphTooLarge?: string;
+  totalNodes?: string;
+  totalEdges?: string;
+  maxNodes?: string;
+  maxEdges?: string;
+  tooLargeReason?: string;
+  availableProjects?: string;
+  autoClusterEligible?: string;
+  clusterCount?: string;
+  totalRawEntities?: string;
 }
 
 export interface GraphData {
@@ -185,6 +195,9 @@ export interface GetArchitectureRequest {
   projectFilter?: string;
   format?: 'graph' | 'mermaid' | 'c4';
   includeLibraries?: boolean;
+  maxNodes?: number;
+  maxEdges?: number;
+  force?: boolean;
 }
 
 export interface GetDependenciesRequest {

@@ -112,6 +112,9 @@ export function getNodePresentation(
     case 'BoundedContext':
       icon = '🧩';
       break;
+    case 'Cluster':
+      icon = '🗂️';
+      break;
     case 'TestSuite':
     case 'Test':
       icon = '🧪';

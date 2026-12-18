@@ -76,6 +76,22 @@ export const ENTITY_ICON_SPECS: Record<string, EntityBadgeSpec> = {
       <circle cx="36" cy="24" r="3" />
     `,
   },
+  Cluster: {
+    kind: 'Cluster',
+    code: 'CLU',
+    label: 'Cluster',
+    bgColor: '#4f46e5',
+    borderColor: '#a5b4fc',
+    shape: 'round-hexagon',
+    layer: 5,
+    rawIconSvg: `
+      <circle cx="32" cy="24" r="3.4" />
+      <circle cx="32" cy="14" r="2.6" />
+      <circle cx="22.5" cy="29.5" r="2.6" />
+      <circle cx="41.5" cy="29.5" r="2.6" />
+      <path d="M32 16.6 L32 20.6 M29.1 25.8 L24.7 28.2 M34.9 25.8 L39.3 28.2" />
+    `,
+  },
   Group: {
     kind: 'Group',
     code: 'GRP',
@@ -683,10 +699,10 @@ const ALIAS_MAP: Record<string, EntityKind> = {
   ctx: 'BoundedContext',
   group: 'Group',
   groups: 'Group',
-  cluster: 'Group',
-  clusters: 'Group',
+  cluster: 'Cluster',
+  clusters: 'Cluster',
   grp: 'Group',
-  clu: 'Group',
+  clu: 'Cluster',
   // L4 Workloads & Modules
   service: 'Service',
   services: 'Service',

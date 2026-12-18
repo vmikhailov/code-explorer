@@ -13,6 +13,11 @@ import {
   ProjectDependenciesEdgeMode,
   buildProjectDependenciesDisplayGraph,
 } from './projectDependenciesModel';
+import {
+  appendGraphLimitParams,
+  extractAvailableScopesFromGraph,
+  useGraphLimits,
+} from '../utils/graphLimits';
 
 export interface ProjectDependenciesViewProps {
   serverHttpUrl?: string;
@@ -20,6 +25,7 @@ export interface ProjectDependenciesViewProps {
   onScopeChange?: (projectName: string) => void;
   onOpenProjectMap?: (projectName: string) => void;
   onOpenFile: (filePath: string, lineStart?: number) => void;
+  onOpenNodeGrid?: () => void;
 }
 
 const PROJECT_DEP_ORBIT_CONFIG: OrbitConfig = {
@@ -58,12 +64,19 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
   scope = '',
   onScopeChange,
   onOpenFile,
+  onOpenNodeGrid,
 }) => {
   const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
+  const graphLimits = useGraphLimits();
   const [graph, setGraph] = useState<GraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [forceLoad, setForceLoad] = useState(false);
+
+  useEffect(() => {
+    setForceLoad(false);
+  }, [scope, graphLimits.maxNodes, graphLimits.maxEdges]);
 
   // Edge mode & call tolerance
   const [edgeMode, setEdgeMode] = useState<ProjectDependenciesEdgeMode>(() =>
@@ -107,7 +120,8 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
 
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
-      const url = `${currentBase}/api/view?view=project-dependencies&scope=${encodeURIComponent(scope)}&includeLibraries=${includeExternalPackages}`;
+      const baseQuery = `${currentBase}/api/view?view=project-dependencies&scope=${encodeURIComponent(scope)}&includeLibraries=${includeExternalPackages}`;
+      const url = appendGraphLimitParams(baseQuery, graphLimits, forceLoad);
       fetch(url)
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
@@ -135,9 +149,21 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [serverHttpUrl, transportHttpUrl, connectionState === 'connected', scope, includeExternalPackages, reloadToken]);
+  }, [
+    serverHttpUrl,
+    transportHttpUrl,
+    connectionState === 'connected',
+    scope,
+    includeExternalPackages,
+    reloadToken,
+    graphLimits.maxNodes,
+    graphLimits.maxEdges,
+    forceLoad,
+  ]);
 
   const allProjectOptions = useMemo(() => {
+    const fromMeta = extractAvailableScopesFromGraph(graph);
+    if (fromMeta.length > 0) return fromMeta;
     if (!graph?.nodes) return [];
     return graph.nodes
       .filter((n) => n.properties?.entity_kind !== 'Package')
@@ -471,6 +497,11 @@ export const ProjectDependenciesView: React.FC<ProjectDependenciesViewProps> = (
       visibilityPresetsSlot={visibilityPresetsSlot}
       onOpenFile={onOpenFile}
       onRefresh={handleRefresh}
+      scopeOptions={allProjectOptions}
+      scopeLabel="project"
+      onSelectScope={onScopeChange}
+      onOpenNodeGrid={onOpenNodeGrid}
+      onForceLoad={() => setForceLoad(true)}
     />
   );
 };

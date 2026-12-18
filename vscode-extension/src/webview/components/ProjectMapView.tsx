@@ -13,12 +13,14 @@ import {
   InspectorPresetDefinition,
   InspectorOverviewModel,
 } from './UniversalGraphMap';
+import { appendGraphLimitParams, useGraphLimits } from '../utils/graphLimits';
 
 export interface ProjectMapViewProps {
   serverHttpUrl?: string;
   project?: string;
   onProjectChange?: (projectName: string) => void;
   onOpenFile: (filePath: string, lineStart?: number) => void;
+  onOpenNodeGrid?: () => void;
 }
 
 function resolveBaseUrl(serverHttpUrl?: string): string | undefined {
@@ -32,12 +34,19 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
   project,
   onProjectChange,
   onOpenFile,
+  onOpenNodeGrid,
 }) => {
   const { httpUrl: transportHttpUrl, connectionState } = useServerTransport();
+  const graphLimits = useGraphLimits();
   const [graph, setGraph] = useState<GraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [forceLoad, setForceLoad] = useState(false);
+
+  useEffect(() => {
+    setForceLoad(false);
+  }, [project, graphLimits.maxNodes, graphLimits.maxEdges]);
 
   // Filters state
   const [hideUtilities, setHideUtilities] = useState(false);
@@ -59,7 +68,8 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
 
     const loadWithRetry = (attempt: number) => {
       const currentBase = serverHttpUrl || transportHttpUrl || resolveBaseUrl(serverHttpUrl) || baseUrl;
-      fetch(`${currentBase}/api/view?view=project-map&scope=${encodeURIComponent(project ?? '')}`)
+      const baseQuery = `${currentBase}/api/view?view=project-map&scope=${encodeURIComponent(project ?? '')}`;
+      fetch(appendGraphLimitParams(baseQuery, graphLimits, forceLoad))
         .then(async (res) => {
           if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
           return (await res.json()) as GraphData;
@@ -86,7 +96,16 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [serverHttpUrl, transportHttpUrl, connectionState === 'connected', project, reloadToken]);
+  }, [
+    serverHttpUrl,
+    transportHttpUrl,
+    connectionState === 'connected',
+    project,
+    reloadToken,
+    graphLimits.maxNodes,
+    graphLimits.maxEdges,
+    forceLoad,
+  ]);
 
   const model: ProjectMapModel = useMemo(() => parseProjectMapGraph(graph), [graph]);
   const visible = useMemo(
@@ -222,6 +241,11 @@ export const ProjectMapView: React.FC<ProjectMapViewProps> = ({
       visibilityPresetsSlot={visibilityPresetsSlot}
       onOpenFile={onOpenFile}
       onRefresh={handleRefresh}
+      scopeOptions={model.projects.map((p) => ({ id: p.id, name: p.name }))}
+      scopeLabel="project"
+      onSelectScope={onProjectChange}
+      onOpenNodeGrid={onOpenNodeGrid}
+      onForceLoad={() => setForceLoad(true)}
     />
   );
 };

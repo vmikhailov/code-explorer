@@ -2,12 +2,20 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import mermaid from 'mermaid';
 import { GraphData, isProjectKind } from '../../../../proto/types';
 import { calculateNormalizedZoomFactor, calculateAnchorPan } from '../utils/wheelZoom';
+import {
+  estimateMermaidGraphSize,
+  evaluateGraphSizeGuard,
+  GraphSizeGuardResult,
+  useGraphLimits,
+} from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 interface MermaidDiagramViewProps {
   graph: GraphData | null;
   serverHttpUrl?: string;
   onOpenFile: (filePath: string, lineStart?: number) => void;
   onFocusNode?: (nodeId: string, kind?: string) => void;
+  onOpenNodeGrid?: () => void;
 }
 
 export type DiagramType = 'domain' | 'architecture' | 'flow' | 'lineage' | 'cqrs';
@@ -17,7 +25,9 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
   serverHttpUrl,
   onOpenFile,
   onFocusNode,
+  onOpenNodeGrid,
 }) => {
+  const graphLimits = useGraphLimits();
   const [diagramType, setDiagramType] = useState<DiagramType>('domain');
   const [mermaidSource, setMermaidSource] = useState<string>('');
   const [svgHtml, setSvgHtml] = useState<string>('');
@@ -25,6 +35,12 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
   const [copied, setCopied] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [forceRender, setForceRender] = useState<boolean>(false);
+  const [guardState, setGuardState] = useState<GraphSizeGuardResult | null>(null);
+
+  useEffect(() => {
+    setForceRender(false);
+  }, [diagramType, graph, graphLimits.maxNodes, graphLimits.maxEdges]);
 
   // Pan & Zoom state
   const [zoom, setZoom] = useState<number>(1);
@@ -243,6 +259,24 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
 
     setMermaidSource(src);
 
+    // Guard before invoking mermaid.render() on massive diagrams that freeze dagre/SVG
+    const est = estimateMermaidGraphSize(src);
+    const guard = evaluateGraphSizeGuard({
+      graph: est.nodes > 0 || est.edges > 0 ? null : graph,
+      nodeCount: est.nodes,
+      edgeCount: est.edges,
+      limits: graphLimits,
+      profile: 'mermaid',
+      forceBypass: forceRender,
+    });
+    if (guard.isGuarded) {
+      setGuardState(guard);
+      setSvgHtml('');
+      setLoading(false);
+      return;
+    }
+    setGuardState(null);
+
     // Render Mermaid to SVG
     try {
       const renderId = `mermaid_svg_${Date.now()}`;
@@ -255,7 +289,7 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [serverHttpUrl, diagramType, generateClientMermaid]);
+  }, [serverHttpUrl, diagramType, generateClientMermaid, graph, graphLimits, forceRender]);
 
   useEffect(() => {
     fetchDiagram();
@@ -473,6 +507,18 @@ export const MermaidDiagramView: React.FC<MermaidDiagramViewProps> = ({
               <code>{mermaidSource}</code>
             </pre>
           </div>
+        ) : guardState?.isGuarded ? (
+          <GraphTooLargeGuard
+            guard={guardState}
+            viewTitle="Mermaid Diagram"
+            onOpenNodeGrid={onOpenNodeGrid}
+            secondaryAction={
+              mermaidSource
+                ? { label: '📝 View Mermaid Code', onClick: () => setShowRawCode(true) }
+                : undefined
+            }
+            onLoadAnyway={() => setForceRender(true)}
+          />
         ) : (
           <div
             className="mermaid-svg-viewport"

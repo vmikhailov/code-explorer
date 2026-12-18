@@ -4,6 +4,8 @@ import dagre from 'cytoscape-dagre';
 import { GraphData, GraphNode } from '../../../../proto/types';
 import { LayerDefinition, getLayersFromGraph } from '../layers';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
+import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 cytoscape.use(dagre);
 
@@ -17,6 +19,8 @@ export interface CytoscapeViewProps {
   semanticOnly?: boolean;
   collapsedLayers?: Set<string>;
   onToggleLayerCollapse?: (layerId: string) => void;
+  onForceLoad?: () => void;
+  onOpenNodeGrid?: () => void;
 }
 
 export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
@@ -29,9 +33,17 @@ export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
   semanticOnly,
   collapsedLayers: collapsedLayersProp,
   onToggleLayerCollapse: onToggleLayerCollapseProp,
+  onForceLoad,
+  onOpenNodeGrid,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<cytoscape.Core | null>(null);
+  const graphLimits = useGraphLimits();
+  const [localForceRender, setLocalForceRender] = useState(false);
+
+  useEffect(() => {
+    setLocalForceRender(false);
+  }, [graph]);
 
   const [localCollapsedLayers, setLocalCollapsedLayers] = useState<Set<string>>(new Set());
   const collapsedLayers = collapsedLayersProp !== undefined ? collapsedLayersProp : localCollapsedLayers;
@@ -110,6 +122,27 @@ export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
         count: counts[l.layerId],
       }));
   }, [graph, layerDefs, showTests]);
+
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: graph?.nodes?.length ?? 0,
+        edgeCount: graph?.edges?.length ?? 0,
+        limits: graphLimits,
+        profile: 'canvas',
+        forceBypass: localForceRender,
+      }),
+    [graph, graphLimits, localForceRender]
+  );
+
+  const handleGuardLoadAnyway = useCallback(() => {
+    if (sizeGuard.isServerGuarded && onForceLoad) {
+      onForceLoad();
+    } else {
+      setLocalForceRender(true);
+    }
+  }, [sizeGuard.isServerGuarded, onForceLoad]);
 
   // 1. Initialize Cytoscape instance
   useEffect(() => {
@@ -365,6 +398,11 @@ export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
 
     cy.elements().remove();
 
+    if (sizeGuard.isGuarded) {
+      cy.elements().remove();
+      return;
+    }
+
     const elements: cytoscape.ElementDefinition[] = [];
 
     // Filter test nodes if showTests is false, and filter libraries if semanticOnly is true
@@ -618,24 +656,45 @@ export const CytoscapeView: React.FC<CytoscapeViewProps> = ({
 
     cy.add(safeElements);
 
-    const layout = cy.layout({
-      name: 'dagre',
-      rankDir: 'TB',
-      nodeSep: semanticOnly ? 60 : 40,
-      rankSep: semanticOnly ? 80 : 60,
-      animate: true,
-      animationDuration: 300,
-    } as any);
+    const layout = cy.layout(
+      finalNodeIds.size > 150
+        ? {
+            name: 'grid',
+            fit: true,
+            padding: 40,
+            animate: false,
+          }
+        : ({
+            name: 'dagre',
+            rankDir: 'TB',
+            nodeSep: semanticOnly ? 60 : 40,
+            rankSep: semanticOnly ? 80 : 60,
+            animate: true,
+            animationDuration: 300,
+          } as any)
+    );
 
     layout.run();
-  }, [graph, groupLayers, collapsedLayers, showTests, layerDefs, semanticOnly]);
+  }, [graph, groupLayers, collapsedLayers, showTests, layerDefs, semanticOnly, sizeGuard.isGuarded]);
 
   return (
     <div className="cytoscape-view-wrapper">
-      <div ref={containerRef} className="cytoscape-viewport" />
+      {sizeGuard.isGuarded && (
+        <GraphTooLargeGuard
+          guard={sizeGuard}
+          viewTitle="Physical Graph"
+          onOpenNodeGrid={onOpenNodeGrid}
+          onLoadAnyway={handleGuardLoadAnyway}
+        />
+      )}
+      <div
+        ref={containerRef}
+        className="cytoscape-viewport"
+        style={{ display: sizeGuard.isGuarded ? 'none' : 'block' }}
+      />
 
       {/* Floating System Layers HUD inside Cytoscape canvas */}
-      {groupLayers && activeLayers.length > 0 && (
+      {!sizeGuard.isGuarded && groupLayers && activeLayers.length > 0 && (
         <div className="cytoscape-layers-hud">
           <div className="hud-header">
             <span className="hud-title">🏛️ System Layers</span>

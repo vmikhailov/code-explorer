@@ -40,6 +40,8 @@ import {
   ConcentricEdgeInput,
   ConcentricOrbitGuide,
 } from '../layout/concentricLayout';
+import { evaluateGraphSizeGuard, useGraphLimits } from '../utils/graphLimits';
+import { GraphTooLargeGuard } from './GraphTooLargeGuard';
 
 try {
   cytoscape.use(cytoscapeDagre);
@@ -48,10 +50,13 @@ try {
 export interface C1SystemContextViewProps {
   graph: GraphData | null;
   serverHttpUrl?: string;
+  allProjects?: string[];
   onDrillDownToC2?: (projectName: string) => void;
   onOpenFile?: (filePath: string, lineStart?: number) => void;
   onSelectNode?: (node: GraphNode | null) => void;
   selectedNodeId?: string;
+  onForceLoad?: () => void;
+  onOpenNodeGrid?: () => void;
 }
 
 export type C1Variant =
@@ -214,13 +219,22 @@ function C1ReactFlowCanvas({
 export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
   graph,
   serverHttpUrl,
+  allProjects,
   onDrillDownToC2,
   onOpenFile,
   onSelectNode,
   selectedNodeId,
+  onForceLoad,
+  onOpenNodeGrid,
 }) => {
   // Active Layout Variant
   const [variant, setVariant] = useState<C1Variant>('playground');
+  const graphLimits = useGraphLimits();
+  const [localForceRender, setLocalForceRender] = useState(false);
+
+  useEffect(() => {
+    setLocalForceRender(false);
+  }, [graph, variant]);
 
   // Concentric radial guides & viewport transform state for SVG overlay
   const [concentricGuides, setConcentricGuides] = useState<ConcentricOrbitGuide[]>([]);
@@ -393,11 +407,33 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
     );
   }, [c1Edges, visibleNodeIdSet]);
 
+  const sizeGuard = useMemo(
+    () =>
+      evaluateGraphSizeGuard({
+        graph,
+        nodeCount: variant === 'focus' ? 0 : filteredNodes.length,
+        edgeCount: variant === 'focus' ? 0 : filteredEdges.length,
+        limits: graphLimits,
+        profile: variant === 'matrix' ? 'matrix' : variant === 'mermaid' ? 'mermaid' : 'canvas',
+        forceBypass: localForceRender,
+      }),
+    [graph, variant, filteredNodes.length, filteredEdges.length, graphLimits, localForceRender]
+  );
+
+  const handleGuardLoadAnyway = useCallback(() => {
+    if (sizeGuard.isServerGuarded && onForceLoad) {
+      onForceLoad();
+    } else {
+      setLocalForceRender(true);
+    }
+  }, [sizeGuard.isServerGuarded, onForceLoad]);
+
   // --------------------------------------------------------------------------
   // Step 4: Compute ReactFlow Nodes & Edges based on Active Variant
   // --------------------------------------------------------------------------
   const { rfNodesData, rfEdgesData } = useMemo(() => {
     if (
+      sizeGuard.isGuarded ||
       variant === 'mermaid' ||
       variant === 'cytoscape' ||
       variant === 'concentric' ||
@@ -797,7 +833,13 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
   // Step 5: Cytoscape Force-Directed (Variant 5)
   // --------------------------------------------------------------------------
   useEffect(() => {
-    if ((variant !== 'cytoscape' && variant !== 'concentric') || !cyContainerRef.current) return;
+    if (sizeGuard.isGuarded || (variant !== 'cytoscape' && variant !== 'concentric') || !cyContainerRef.current) {
+      if (cyInstanceRef.current) {
+        cyInstanceRef.current.destroy();
+        cyInstanceRef.current = null;
+      }
+      return;
+    }
 
     if (cyInstanceRef.current) {
       cyInstanceRef.current.destroy();
@@ -1136,7 +1178,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
   }, [filteredNodes, filteredEdges, idToNodeMap]);
 
   useEffect(() => {
-    if (variant !== 'mermaid' || !mermaidSource) return;
+    if (sizeGuard.isGuarded || variant !== 'mermaid' || !mermaidSource) return;
 
     let isMounted = true;
     setMermaidError(null);
@@ -1160,7 +1202,7 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [variant, mermaidSource]);
+  }, [variant, mermaidSource, sizeGuard.isGuarded]);
 
   // Mermaid Pan & Zoom Handlers with refs to avoid stale closures
   const mermaidZoomRef = useRef(mermaidZoom);
@@ -1617,7 +1659,21 @@ export const C1SystemContextView: React.FC<C1SystemContextViewProps> = ({
 
       {/* Main Viewport Content */}
       <main className="c1-main-viewport">
-        {variant === 'mermaid' ? (
+        {sizeGuard.isGuarded ? (
+          <GraphTooLargeGuard
+            guard={sizeGuard}
+            viewTitle="C1 System Context"
+            scopeOptions={
+              allProjects && allProjects.length > 0
+                ? allProjects.map((name) => ({ id: name, name }))
+                : undefined
+            }
+            scopeLabel="project"
+            onSelectScope={onDrillDownToC2}
+            onOpenNodeGrid={onOpenNodeGrid}
+            onLoadAnyway={handleGuardLoadAnyway}
+          />
+        ) : variant === 'mermaid' ? (
           <div
             ref={mermaidContainerRef}
             className="c1-mermaid-container"

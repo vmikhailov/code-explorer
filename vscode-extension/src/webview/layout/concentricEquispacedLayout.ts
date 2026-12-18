@@ -143,11 +143,10 @@ export function computeConcentricEquispacedLayout(
       const curr = orderedFirst[orderedFirst.length - 1];
       let bestCand = '';
       let bestScore = -1;
-      for (const cand of unvisited) {
-        const score = (graphAdj.get(curr) || []).find((n) => n.neighborId === cand)?.weight || 0;
-        if (score > bestScore) {
-          bestScore = score;
-          bestCand = cand;
+      for (const nbr of graphAdj.get(curr) || []) {
+        if (unvisited.has(nbr.neighborId) && nbr.weight > bestScore) {
+          bestScore = nbr.weight;
+          bestCand = nbr.neighborId;
         }
       }
       const nextNode = bestCand || unvisited.values().next().value!;
@@ -175,25 +174,30 @@ export function computeConcentricEquispacedLayout(
     }
 
     // Refine with inward + outward passes so inner rings also align with outer ring clusters while preserving seed anchor
+    const sortByCurrentSlot = (ids: string[], slots: number[]): string[] => {
+      if (slots.length === 0) return [...ids];
+      const startAng = slots[0];
+      const toUnrolled = (ang: number): number => {
+        let rel = (ang - startAng) % (2 * Math.PI);
+        if (rel < 0) rel += 2 * Math.PI;
+        return rel;
+      };
+      return [...ids].sort(
+        (a, b) => toUnrolled(nodeAngles.get(a) ?? 0) - toUnrolled(nodeAngles.get(b) ?? 0)
+      );
+    };
+
     for (let pass = 0; pass < 2; pass++) {
       for (let idx = populatedOrbits.length - 2; idx > firstNonZeroRingIdx; idx--) {
         const orbit = populatedOrbits[idx];
         const slots = getEquispacedSlots(orbit.nodeIds.length, orbit.radius);
-        const currentOrdered = [...orbit.nodeIds].sort((a, b) => {
-          const idxA = slots.findIndex((s) => Math.abs(normalizeAngle(s - (nodeAngles.get(a) ?? 0))) < 1e-3);
-          const idxB = slots.findIndex((s) => Math.abs(normalizeAngle(s - (nodeAngles.get(b) ?? 0))) < 1e-3);
-          return idxA - idxB;
-        });
+        const currentOrdered = sortByCurrentSlot(orbit.nodeIds, slots);
         optimizeSlotAssignment(currentOrdered, slots, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
       }
       for (let idx = firstNonZeroRingIdx + 1; idx < populatedOrbits.length; idx++) {
         const orbit = populatedOrbits[idx];
         const slots = getEquispacedSlots(orbit.nodeIds.length, orbit.radius);
-        const currentOrdered = [...orbit.nodeIds].sort((a, b) => {
-          const idxA = slots.findIndex((s) => Math.abs(normalizeAngle(s - (nodeAngles.get(a) ?? 0))) < 1e-3);
-          const idxB = slots.findIndex((s) => Math.abs(normalizeAngle(s - (nodeAngles.get(b) ?? 0))) < 1e-3);
-          return idxA - idxB;
-        });
+        const currentOrdered = sortByCurrentSlot(orbit.nodeIds, slots);
         optimizeSlotAssignment(currentOrdered, slots, orbit.radius, nodeAngles, nodeRadii, graphAdj, true);
       }
     }
