@@ -104,8 +104,10 @@ function parseFrontmatter(raw) {
     if (!m) continue;
     const key = m[1].trim();
     let val = m[2].trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
+    if (val.startsWith('"') && val.endsWith('"')) {
+      val = val.slice(1, -1).replace(/\\(["\\])/g, '$1');
+    } else if (val.startsWith("'") && val.endsWith("'")) {
+      val = val.slice(1, -1).replace(/''/g, "'");
     }
     meta[key] = val;
   }

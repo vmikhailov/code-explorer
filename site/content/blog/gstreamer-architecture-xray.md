@@ -3,7 +3,7 @@ slug: gstreamer-architecture-xray
 section: architecture-x-ray
 repo: GStreamer/gstreamer
 stack: C, C++, Meson, GObject, C#, Python, Rust
-title: "Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why \"Bad\" Outgrew Core, Base, and Good Combined"
+title: 'Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why "Bad" Outgrew Core, Base, and Good Combined'
 description: We indexed the GStreamer monorepo (3.74M LOC across 9,706 files and 651 Meson projects at commit d305ea63) in 36.51 seconds with CodeExplorer. The graph confirms zero upward layer calls and zero project cycles after 25 years, while exposing why gst-plugins-bad now accounts for 43% of the entire codebase and where complexity spikes 59x outside core.
 date: 2026-12-18
 author: Viacheslav Mikhailov

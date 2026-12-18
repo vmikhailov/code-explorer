@@ -7,7 +7,7 @@
     <language>en-us</language>
     <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
     <item>
-      <title>Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why \&quot;Bad\&quot; Outgrew Core, Base, and Good Combined</title>
+      <title>Inside GStreamer: 25 Years of Zero-Cycle Discipline, and Why &quot;Bad&quot; Outgrew Core, Base, and Good Combined</title>
       <link>https://code-explorer.app/blog/gstreamer-architecture-xray</link>
       <guid isPermaLink="true">https://code-explorer.app/blog/gstreamer-architecture-xray</guid>
       <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
