@@ -20,25 +20,47 @@ public static class ScanCommandHandler
         try
         {
             var targetPath = Path.GetFullPath(opts.Path ?? Directory.GetCurrentDirectory());
-            var ws = WorkspaceLocator.Find(targetPath);
-            if (ws == null)
+            string wsRoot;
+            string dbPath;
+            if (!string.IsNullOrWhiteSpace(opts.Output))
             {
-                if (opts.ShouldAutoInit)
+                wsRoot = targetPath;
+                dbPath = Path.GetFullPath(opts.Output);
+                var dbDir = Path.GetDirectoryName(dbPath);
+                if (!string.IsNullOrEmpty(dbDir))
                 {
-                    var name = new DirectoryInfo(targetPath).Name;
-                    ws = WorkspaceLocator.Initialize(targetPath, name);
-                    logger.LogInformation("Initialized new CodeExplorer workspace at '{WorkspaceRoot}'", ws.RootDirectory);
-                }
-                else
-                {
-                    ws = WorkspaceLocator.FindOrThrow(targetPath);
+                    Directory.CreateDirectory(dbDir);
                 }
             }
+            else
+            {
+                var ws = WorkspaceLocator.Find(targetPath);
+                if (ws == null)
+                {
+                    if (opts.ShouldAutoInit)
+                    {
+                        var name = new DirectoryInfo(targetPath).Name;
+                        ws = WorkspaceLocator.Initialize(targetPath, name);
+                        logger.LogInformation("Initialized new CodeExplorer workspace at '{WorkspaceRoot}'", ws.RootDirectory);
+                    }
+                    else
+                    {
+                        ws = WorkspaceLocator.FindOrThrow(targetPath);
+                    }
+                }
+                wsRoot = ws.RootDirectory;
+                dbPath = ws.DbPath;
+            }
 
-            logger.LogInformation("Workspace: {WorkspaceRoot} ({DbPath})", ws.RootDirectory, ws.DbPath);
+            if (opts.MaxLayer is >= 1 and <= 5)
+            {
+                Environment.SetEnvironmentVariable("CE_MAX_LAYER", opts.MaxLayer.ToString());
+            }
+
+            logger.LogInformation("Workspace: {WorkspaceRoot} ({DbPath})", wsRoot, dbPath);
             logger.LogInformation("Scanning:  {TargetPath}...", targetPath);
 
-            await using var client = new SqliteGraphClient(ws.DbPath, clientLogger);
+            await using var client = new SqliteGraphClient(dbPath, clientLogger);
 
             var shouldClear = opts.ShouldClear;
             var hasExistingRegistry = !shouldClear && await client.HasFileRegistryDataAsync();
@@ -76,7 +98,7 @@ public static class ScanCommandHandler
 
             var result = await indexer.IndexAsync(
                 targetPath,
-                ws.RootDirectory,
+                wsRoot,
                 clear: shouldClear,
                 enableIntentAnalysis: false);
             scanSw.Stop();
@@ -123,7 +145,7 @@ public static class ScanCommandHandler
                     {
                         var watchResult = await indexer.IndexAsync(
                             targetPath,
-                            ws.RootDirectory,
+                            wsRoot,
                             cancellationToken: cts.Token,
                             enableIntentAnalysis: false,
                             knownChangedFiles: batch);

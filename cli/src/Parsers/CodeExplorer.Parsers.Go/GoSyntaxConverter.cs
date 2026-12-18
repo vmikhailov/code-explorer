@@ -13,10 +13,12 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
         rawKind switch
         {
             "package_clause" => new NamespaceDeclSyntax { Span = span },
-            "import_declaration" or "import_spec" => new ImportDeclSyntax { Span = span },
+            "import_declaration" => new SyntaxList { Span = span, Kind = SyntaxListKind.Imports },
+            "import_spec" => new ImportDeclSyntax { Span = span },
 
-            "type_spec" or "struct_type" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Struct },
-            "interface_type" when parentRawKind == "type_spec" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Interface },
+            "type_spec" => new TypeDeclSyntax { Span = span, Kind = TypeSyntaxKind.Struct },
+            "struct_type" or "interface_type" => new SyntaxList { Span = span, Kind = SyntaxListKind.Declarations },
+            "field_declaration" when parentRawKind == "field_declaration_list" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Field },
 
             "function_declaration" => new FunctionDeclSyntax { Span = span, Kind = FunctionSyntaxKind.Function },
             "method_declaration" => new FunctionDeclSyntax { Span = span, Kind = FunctionSyntaxKind.Method },
@@ -98,7 +100,7 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
             "import_spec_list" => new SyntaxList { Span = span, Kind = SyntaxListKind.Imports },
             "expression_list" => new SyntaxList { Span = span, Kind = SyntaxListKind.Expressions },
 
-            "expression_statement" => new ControlFlowStmtSyntax { Span = span, Kind = ControlFlowKind.Expression },
+            "expression_statement" => new SyntaxList { Span = span, Kind = SyntaxListKind.General },
 
             _ => new SyntaxList { Span = span, Kind = SyntaxListKind.General }
         };
@@ -109,6 +111,72 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
 
         switch (node)
         {
+            case TypeDeclSyntax ty:
+                ApplyGoVisibility(ty, ty.Name);
+                var rawTy = doc.Slice(ty.Span);
+                if (rawTy.Contains(" struct", StringComparison.Ordinal) || rawTy.Contains("\tstruct", StringComparison.Ordinal))
+                    ty.Kind = TypeSyntaxKind.Struct;
+                else if (rawTy.Contains(" interface", StringComparison.Ordinal) || rawTy.Contains("\tinterface", StringComparison.Ordinal))
+                    ty.Kind = TypeSyntaxKind.Interface;
+                else
+                    ty.Kind = TypeSyntaxKind.TypeAlias;
+                break;
+
+            case FunctionDeclSyntax fn:
+                ApplyGoVisibility(fn, fn.Name);
+                break;
+
+            case MemberDeclSyntax mem:
+                ApplyGoVisibility(mem, mem.Name);
+                if (mem.Kind == MemberSyntaxKind.Constant)
+                {
+                    mem.Modifiers |= SyntaxModifiers.Static | SyntaxModifiers.Const;
+                }
+                break;
+
+            case VariableDeclSyntax vd when !vd.IsDeclarator && !vd.HasName:
+                var leftField = vd.GetChildForField("left");
+                if (leftField is IdentifierExprSyntax singleLeftId)
+                {
+                    vd.NameSlice = new SourceSlice(singleLeftId.Span.StartByte, singleLeftId.Span.Length);
+                }
+                else if (leftField != null)
+                {
+                    var firstId = leftField.FirstChildOfType<IdentifierExprSyntax>();
+                    if (firstId != null)
+                        vd.NameSlice = new SourceSlice(firstId.Span.StartByte, firstId.Span.Length);
+                }
+                if (vd.HasName && vd.Parent is SyntaxDocument or NamespaceDeclSyntax)
+                {
+                    ApplyGoVisibility(vd, vd.Name);
+                    vd.Modifiers |= SyntaxModifiers.Static;
+                }
+                break;
+
+            case VariableDeclSyntax vd when vd.IsDeclarator && vd.HasName:
+                ApplyGoVisibility(vd, vd.Name);
+                if (vd.Parent?.Parent is SyntaxDocument or NamespaceDeclSyntax)
+                {
+                    vd.Modifiers |= SyntaxModifiers.Static;
+                }
+                break;
+
+            case ParameterDeclSyntax param:
+                var hasSymbolId = false;
+                for (var i = 0; i < param.Children.Count; i++)
+                {
+                    if (param.Children[i] is IdentifierExprSyntax { Role: IdentifierRole.Symbol })
+                    {
+                        hasSymbolId = true;
+                        break;
+                    }
+                }
+                if (!hasSymbolId)
+                {
+                    param.NameSlice = default;
+                }
+                break;
+
             case CallExprSyntax callExpr:
                 var fnNode = callExpr.GetChildForField("function");
                 if (fnNode is ExprSyntax fnExpr) callExpr.Callee = fnExpr;
@@ -120,6 +188,7 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
                 }
                 else if (fnNode != null)
                 {
+                    callExpr.CallKind = CallSyntaxKind.Function;
                     callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnNode.Span.Length);
                 }
                 break;
@@ -131,6 +200,12 @@ public sealed class GoSyntaxConverter : TreeSitterSyntaxConverterBase
                 if (propNode != null) memExpr.MemberNameSlice = new SourceSlice(propNode.Span.StartByte, propNode.Span.Length);
                 break;
         }
+    }
+
+    private static void ApplyGoVisibility(DeclarationSyntax decl, string name)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        decl.Modifiers |= char.IsUpper(name[0]) ? SyntaxModifiers.Public : SyntaxModifiers.Internal;
     }
 }
 

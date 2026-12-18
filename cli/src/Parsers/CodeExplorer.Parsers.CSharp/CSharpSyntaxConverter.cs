@@ -156,7 +156,10 @@ public sealed class CSharpSyntaxConverter : TreeSitterSyntaxConverterBase
                 }
                 else if (fnNode != null)
                 {
-                    callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnNode.Span.Length);
+                    var fnSpan = doc.Slice(fnNode.Span);
+                    var ltIdx = fnSpan.IndexOf('<');
+                    var fnLen = ltIdx > 0 ? ltIdx : fnNode.Span.Length;
+                    callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnLen);
                 }
                 break;
 

@@ -28,6 +28,12 @@ public class ScanOptions
     [Option("auto-init", Default = false, Hidden = true, HelpText = "Alias for --init.")]
     public bool AutoInit { get; set; }
 
+    [Option('o', "output", Required = false, HelpText = "Explicit output path for graph.db (bypasses .codeexplorer lookup).")]
+    public string? Output { get; set; }
+
+    [Option("max-layer", Default = 5, HelpText = "Maximum analysis layer to execute (1-5; use 3 for Layer 1-3 parity).")]
+    public int MaxLayer { get; set; } = 5;
+
     public bool ShouldAutoInit => Init || AutoInit;
 }
 

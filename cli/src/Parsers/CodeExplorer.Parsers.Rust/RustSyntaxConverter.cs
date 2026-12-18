@@ -30,6 +30,8 @@ public sealed class RustSyntaxConverter : TreeSitterSyntaxConverterBase
 
             "parameter" or "self_parameter" =>
                 new ParameterDeclSyntax { Span = span, PassingMode = rawKind == "self_parameter" ? ParameterPassingMode.Receiver : ParameterPassingMode.Value },
+            "identifier" or "mut_pattern" or "unit_expression" when parentRawKind == "closure_parameters" =>
+                new ParameterDeclSyntax { Span = span },
             "variadic_parameter" =>
                 new ParameterDeclSyntax { Span = span, PassingMode = ParameterPassingMode.VariadicArgs },
 
@@ -52,12 +54,12 @@ public sealed class RustSyntaxConverter : TreeSitterSyntaxConverterBase
             "call_expression" => new CallExprSyntax { Span = span, CallKind = CallSyntaxKind.Method },
             "macro_invocation" => new CallExprSyntax { Span = span, CallKind = CallSyntaxKind.Macro },
 
-            "string_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.String },
-            "raw_string_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.RawString },
-            "char_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Char },
-            "integer_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Integer },
-            "float_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Float },
-            "boolean_literal" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Boolean },
+            "string_literal" when parentRawKind != "match_pattern" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.String },
+            "raw_string_literal" when parentRawKind != "match_pattern" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.RawString },
+            "char_literal" when parentRawKind != "match_pattern" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Char },
+            "integer_literal" when parentRawKind is not ("field_expression" or "match_pattern" or "token_tree") => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Integer },
+            "float_literal" when parentRawKind != "token_tree" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Float },
+            "boolean_literal" when parentRawKind is not ("match_pattern" or "token_tree") => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Boolean },
 
             "array_expression" => new CollectionExprSyntax { Span = span, Kind = CollectionSyntaxKind.Array },
             "struct_expression" => new CollectionExprSyntax { Span = span, Kind = CollectionSyntaxKind.Object },
@@ -118,7 +120,7 @@ public sealed class RustSyntaxConverter : TreeSitterSyntaxConverterBase
             "use_list" => new SyntaxList { Span = span, Kind = SyntaxListKind.Imports },
             "visibility_modifier" => new SyntaxList { Span = span, Kind = SyntaxListKind.Attributes },
 
-            "expression_statement" => new ControlFlowStmtSyntax { Span = span, Kind = ControlFlowKind.Expression },
+            "expression_statement" => new SyntaxList { Span = span, Kind = SyntaxListKind.General },
 
             _ => new SyntaxList { Span = span, Kind = SyntaxListKind.General }
         };
@@ -129,28 +131,154 @@ public sealed class RustSyntaxConverter : TreeSitterSyntaxConverterBase
 
         switch (node)
         {
+            case ImportDeclSyntax imp when string.IsNullOrEmpty(imp.ModulePath):
+                var impSpan = doc.Slice(imp.Span).Trim();
+                var useIdx = impSpan.IndexOf("use ", StringComparison.Ordinal);
+                if (useIdx >= 0)
+                {
+                    var body = impSpan[(useIdx + 4)..].TrimEnd(';').Trim();
+                    if (body.EndsWith("::*", StringComparison.Ordinal))
+                    {
+                        imp.IsWildcard = true;
+                        body = body[..^3].TrimEnd();
+                    }
+                    var asIdx = body.LastIndexOf(" as ", StringComparison.Ordinal);
+                    if (asIdx > 0 && body.IndexOf('{') < 0)
+                    {
+                        imp.Alias = body[(asIdx + 4)..].Trim().ToString();
+                        body = body[..asIdx].Trim();
+                    }
+                    if (!body.IsEmpty)
+                    {
+                        imp.ModulePath = body.ToString();
+                    }
+                }
+                break;
+
+            case AnnotationSyntax ann when string.IsNullOrEmpty(ann.Name):
+                var aText = doc.Slice(ann.Span).Trim();
+                if (aText.StartsWith("#[", StringComparison.Ordinal) && aText.EndsWith("]", StringComparison.Ordinal))
+                {
+                    var inner = aText[2..^1].Trim();
+                    var pIdx = inner.IndexOf('(');
+                    if (pIdx > 0) inner = inner[..pIdx].Trim();
+                    var colIdx = inner.LastIndexOf("::", StringComparison.Ordinal);
+                    if (colIdx >= 0) inner = inner[(colIdx + 2)..];
+                    if (!inner.IsEmpty)
+                    {
+                        var off = doc.Slice(ann.Span).IndexOf(inner, StringComparison.Ordinal);
+                        if (off >= 0)
+                            ann.NameSlice = new SourceSlice(ann.Span.StartByte + off, inner.Length);
+                    }
+                }
+                break;
+
+            case FunctionDeclSyntax fn:
+                if (IsInsideImpl(fn))
+                {
+                    fn.Kind = FunctionSyntaxKind.Method;
+                }
+                var fnText = doc.Slice(fn.Span).TrimStart();
+                if (fnText.Contains("async fn ", StringComparison.Ordinal))
+                {
+                    fn.Modifiers |= SyntaxModifiers.Async;
+                }
+                break;
+
+            case ParameterDeclSyntax param:
+                var pSpan = doc.Slice(param.Span).TrimStart();
+                if (pSpan.StartsWith("_:", StringComparison.Ordinal) || pSpan.StartsWith("_ ", StringComparison.Ordinal))
+                {
+                    param.NameSlice = new SourceSlice(param.Span.StartByte + (doc.Slice(param.Span).Length - pSpan.Length), 1);
+                }
+                if (pSpan.StartsWith("mut ", StringComparison.Ordinal) || pSpan.StartsWith("&mut ", StringComparison.Ordinal))
+                {
+                    param.Modifiers |= SyntaxModifiers.Mutable;
+                }
+                break;
+
+            case VariableDeclSyntax vd when !vd.HasName:
+                var patNode = vd.GetChildForField("pattern");
+                if (patNode != null)
+                {
+                    vd.NameSlice = new SourceSlice(patNode.Span.StartByte, patNode.Span.Length);
+                }
+                else
+                {
+                    var vdText = doc.Slice(vd.Span).TrimStart();
+                    if (vdText.StartsWith("let _", StringComparison.Ordinal))
+                    {
+                        var usIdx = vdText.IndexOf('_');
+                        vd.NameSlice = new SourceSlice(vd.Span.StartByte + (doc.Slice(vd.Span).Length - vdText.Length) + usIdx, 1);
+                    }
+                }
+                if (doc.Slice(vd.Span).TrimStart().StartsWith("let mut ", StringComparison.Ordinal))
+                {
+                    vd.Modifiers |= SyntaxModifiers.Mutable;
+                }
+                break;
+
             case CallExprSyntax callExpr:
                 var fnNode = callExpr.GetChildForField("function") ?? callExpr.GetChildForField("macro");
+                if (fnNode is TypeCastExprSyntax { IsGenericInstantiation: true } genFn)
+                {
+                    fnNode = genFn.GetChildForField("function") ?? genFn.Children.FirstOrDefault() ?? fnNode;
+                }
                 if (fnNode is ExprSyntax fnExpr) callExpr.Callee = fnExpr;
                 if (fnNode is MemberAccessExprSyntax memberCallee)
                 {
+                    if (memberCallee.Operator == "::" && callExpr.CallKind == CallSyntaxKind.Method)
+                    {
+                        callExpr.CallKind = CallSyntaxKind.Function;
+                    }
                     callExpr.Receiver = memberCallee.Object;
                     callExpr.MethodNameSlice = memberCallee.MemberNameSlice;
                     if (memberCallee.HasExplicitMemberName) callExpr.MethodName = memberCallee.MemberName;
                 }
                 else if (fnNode != null)
                 {
-                    callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnNode.Span.Length);
+                    if (callExpr.CallKind == CallSyntaxKind.Method)
+                    {
+                        callExpr.CallKind = CallSyntaxKind.Function;
+                    }
+                    var fnRaw = doc.Slice(fnNode.Span);
+                    var genIdx = fnRaw.IndexOf("::<", StringComparison.Ordinal);
+                    var fnLen = genIdx > 0 ? genIdx : fnNode.Span.Length;
+                    callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnLen);
                 }
                 break;
 
             case MemberAccessExprSyntax memExpr:
                 var objNode = memExpr.GetChildForField("value") ?? memExpr.GetChildForField("path");
                 var propNode = memExpr.GetChildForField("field") ?? memExpr.GetChildForField("name");
-                if (objNode is ExprSyntax objExpr) memExpr.Object = objExpr;
+                if (objNode is ExprSyntax objExpr)
+                {
+                    memExpr.Object = objExpr;
+                }
+                else if (objNode != null)
+                {
+                    memExpr.Object = new IdentifierExprSyntax
+                    {
+                        Span = objNode.Span,
+                        Document = objNode.Document,
+                        Parent = memExpr
+                    };
+                }
                 if (propNode != null) memExpr.MemberNameSlice = new SourceSlice(propNode.Span.StartByte, propNode.Span.Length);
                 break;
         }
+    }
+
+    private static bool IsInsideImpl(SyntaxNode node)
+    {
+        var cur = node.Parent;
+        while (cur != null)
+        {
+            if (cur is ImplDeclSyntax or TypeDeclSyntax { Kind: TypeSyntaxKind.Trait }) return true;
+            if (cur is TypeDeclSyntax or FunctionDeclSyntax or NamespaceDeclSyntax or SyntaxDocument) return false;
+            cur = cur.Parent;
+        }
+        return false;
     }
 }
 

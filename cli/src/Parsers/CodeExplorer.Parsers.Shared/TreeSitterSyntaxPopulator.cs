@@ -65,6 +65,10 @@ internal static class TreeSitterSyntaxPopulator
         {
             imp.ModulePath = memPath.Text;
         }
+        else if (imp.FirstChildOfType<IdentifierExprSyntax>() is { } idPath)
+        {
+            imp.ModulePath = idPath.Text;
+        }
 
         if (imp.IsReExport)
         {
@@ -179,16 +183,14 @@ internal static class TreeSitterSyntaxPopulator
         lambda.Parameters = ExtractParameters(lambda);
         if (lambda.Parameters.Count == 0 && lambda.GetChildForField(FieldParameter) is IdentifierExprSyntax singleParamId)
         {
-            lambda.Parameters =
-            [
-                new ParameterDeclSyntax
-                {
-                    NameSlice = new SourceSlice(singleParamId.Span.StartByte, singleParamId.Span.Length),
-                    Span = singleParamId.Span,
-                    Document = singleParamId.Document,
-                    Parent = lambda
-                }
-            ];
+            var paramNode = new ParameterDeclSyntax
+            {
+                NameSlice = new SourceSlice(singleParamId.Span.StartByte, singleParamId.Span.Length),
+                Span = singleParamId.Span,
+                Document = singleParamId.Document,
+                Parent = lambda
+            };
+            lambda.Parameters = [paramNode];
         }
 
         var bodyField = lambda.GetChildForField(SyntaxFields.Body);

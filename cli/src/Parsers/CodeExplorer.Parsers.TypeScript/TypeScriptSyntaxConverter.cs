@@ -35,7 +35,9 @@ public sealed class TypeScriptSyntaxConverter : TreeSitterSyntaxConverterBase
 
             "required_parameter" or "optional_parameter" =>
                 new ParameterDeclSyntax { Span = span },
-            "rest_pattern" =>
+            "identifier" or "assignment_pattern" or "object_pattern" or "array_pattern" when parentRawKind == "formal_parameters" =>
+                new ParameterDeclSyntax { Span = span },
+            "rest_pattern" when parentRawKind == "formal_parameters" =>
                 new ParameterDeclSyntax { Span = span, PassingMode = ParameterPassingMode.VariadicArgs },
 
             "public_field_definition" or "property_definition" => new MemberDeclSyntax { Span = span, Kind = MemberSyntaxKind.Field },
@@ -79,7 +81,8 @@ public sealed class TypeScriptSyntaxConverter : TreeSitterSyntaxConverterBase
             "array_pattern" =>
                 new PatternSyntax { Span = span, Kind = PatternKind.Array },
 
-            "string" or "string_fragment" or "escape_sequence" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.String },
+            "string" when parentRawKind != "pair_pattern" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.String },
+            "string_fragment" when parentRawKind == "template_string" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.String },
             "number" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Integer },
             "true" or "false" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Boolean },
             "null" or "undefined" => new LiteralExprSyntax { Span = span, LiteralKind = LiteralSyntaxKind.Null },
@@ -163,9 +166,90 @@ public sealed class TypeScriptSyntaxConverter : TreeSitterSyntaxConverterBase
                     callExpr.MethodNameSlice = memberCallee.MemberNameSlice;
                     if (memberCallee.HasExplicitMemberName) callExpr.MethodName = memberCallee.MemberName;
                 }
-                else if (fnNode != null && (fnNode.Span.EndByte - fnNode.Span.StartByte) <= 128)
+                else if (fnNode != null)
                 {
-                    callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnNode.Span.Length);
+                    if (callExpr.CallKind == CallSyntaxKind.Method)
+                    {
+                        callExpr.CallKind = CallSyntaxKind.Function;
+                    }
+                    if ((fnNode.Span.EndByte - fnNode.Span.StartByte) <= 128)
+                    {
+                        callExpr.MethodNameSlice = new SourceSlice(fnNode.Span.StartByte, fnNode.Span.Length);
+                    }
+                }
+                break;
+
+            case CatchClauseSyntax catchClause:
+                var typeNode = catchClause.FirstChildOfType<TypeRefSyntax>();
+                if (typeNode == null)
+                {
+                    catchClause.ExceptionType = null;
+                }
+                else
+                {
+                    var raw = typeNode.Text.TrimStart(':').Trim();
+                    if (string.IsNullOrEmpty(raw) || raw is "any" or "unknown")
+                    {
+                        catchClause.ExceptionType = null;
+                    }
+                }
+                break;
+
+            case FunctionDeclSyntax fn when fn.Kind == FunctionSyntaxKind.Method && fn.Name == "constructor":
+                fn.Kind = FunctionSyntaxKind.Constructor;
+                break;
+
+            case LiteralExprSyntax lit when lit.LiteralKind == LiteralSyntaxKind.Integer:
+                var litSpan = doc.Slice(lit.Span);
+                if (litSpan.IndexOf('.') >= 0 || litSpan.IndexOf('e') >= 0 || litSpan.IndexOf('E') >= 0)
+                {
+                    lit.LiteralKind = LiteralSyntaxKind.Float;
+                }
+                break;
+
+            case MemberDeclSyntax mem:
+                var memSpan = doc.Slice(mem.Span).TrimStart();
+                if (memSpan.StartsWith("declare ", StringComparison.Ordinal) ||
+                    memSpan.Contains("\n  declare ", StringComparison.Ordinal) ||
+                    memSpan.Contains(") declare ", StringComparison.Ordinal) ||
+                    memSpan.Contains("\ndeclare ", StringComparison.Ordinal))
+                {
+                    mem.Modifiers |= SyntaxModifiers.Extern;
+                }
+                else if (mem.Annotations.Count > 0)
+                {
+                    var lastAnnEnd = mem.Annotations[^1].Span.EndByte;
+                    if (lastAnnEnd > mem.Span.StartByte && lastAnnEnd < mem.Span.EndByte)
+                    {
+                        var afterAnn = doc.Slice(mem.Span)[(lastAnnEnd - mem.Span.StartByte)..].TrimStart();
+                        if (afterAnn.StartsWith("declare ", StringComparison.Ordinal))
+                        {
+                            mem.Modifiers |= SyntaxModifiers.Extern;
+                        }
+                    }
+                }
+                break;
+
+            case ParameterDeclSyntax paramDecl when string.IsNullOrEmpty(paramDecl.Name):
+                var firstId = paramDecl.FirstChildOfType<IdentifierExprSyntax>();
+                if (firstId != null)
+                {
+                    paramDecl.NameSlice = new SourceSlice(firstId.Span.StartByte, firstId.Span.Length);
+                }
+                break;
+
+            case ImportDeclSyntax imp when string.IsNullOrEmpty(imp.Alias):
+                var importClause = imp.Children.FirstOrDefault(c => c is SyntaxList { Kind: SyntaxListKind.Imports });
+                if (importClause != null)
+                {
+                    foreach (var ch in importClause.Children)
+                    {
+                        if (ch is KeyValueExprSyntax nsImp && nsImp.FirstChildOfType<IdentifierExprSyntax>() is { } nsId)
+                        {
+                            imp.Alias = nsId.Text;
+                            break;
+                        }
+                    }
                 }
                 break;
 

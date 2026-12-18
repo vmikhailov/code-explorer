@@ -533,6 +533,10 @@ public abstract class TreeSitterSyntaxConverterBase
 
     private static void ApplyNamedModifierSpan(SyntaxNode parent, ReadOnlySpan<char> modSpan)
     {
+        if (parent is SyntaxList { Kind: SyntaxListKind.Attributes, Parent: DeclarationSyntax attrDecl })
+        {
+            parent = attrDecl;
+        }
         if (parent is LambdaExprSyntax lam && modSpan is "async")
         {
             lam.IsAsync = true;
@@ -548,6 +552,9 @@ public abstract class TreeSitterSyntaxConverterBase
             case "readonly":
                 decl.Modifiers |= SyntaxModifiers.ReadOnly;
                 if (decl is VariableDeclSyntax vdRo) vdRo.IsConstant = true;
+                break;
+            case "final":
+                decl.Modifiers |= SyntaxModifiers.ReadOnly | SyntaxModifiers.Sealed;
                 break;
             case "mut":
                 decl.Modifiers |= SyntaxModifiers.Mutable;
@@ -605,6 +612,10 @@ public abstract class TreeSitterSyntaxConverterBase
 
     private static void ApplyUnnamedTokenMetadata(SyntaxNode parent, string tokenKind, string? fieldRole)
     {
+        if (parent is SyntaxList { Kind: SyntaxListKind.Attributes, Parent: DeclarationSyntax attrDecl })
+        {
+            parent = attrDecl;
+        }
         switch (parent)
         {
             case BinaryExprSyntax bin when string.IsNullOrEmpty(bin.Operator) &&
@@ -635,6 +646,12 @@ public abstract class TreeSitterSyntaxConverterBase
                     case "readonly":
                         decl.Modifiers |= SyntaxModifiers.ReadOnly;
                         if (decl is VariableDeclSyntax vdRo) vdRo.IsConstant = true;
+                        break;
+                    case "final":
+                        decl.Modifiers |= SyntaxModifiers.ReadOnly | SyntaxModifiers.Sealed;
+                        break;
+                    case "abstract":
+                        decl.Modifiers |= SyntaxModifiers.Abstract;
                         break;
                     case "mut":
                         decl.Modifiers |= SyntaxModifiers.Mutable;

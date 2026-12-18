@@ -256,7 +256,35 @@ public class WorkspaceIndexer
                     semanticCtx.ProjectsStructure = l2.ProjectsStructure;
                     sink.ReportProgress(14, Layer3SyntacticProgressTitle, $"Discovered {l2.Projects.Count} projects. Starting syntax parsing...", 0, l1.Files.Count);
 
-                    if (!scope.LightweightAstScanMode)
+                    var maxLayerEnv = Environment.GetEnvironmentVariable("CE_MAX_LAYER");
+                    var maxLayer = int.TryParse(maxLayerEnv, out var parsedMaxLayer) ? parsedMaxLayer : 5;
+
+                    if (maxLayer <= 3)
+                    {
+                        var l3Ctx = new Layer3Context(scope, sink, l1, l2, dirIndex, symbols, semanticCtx, treeRels)
+                        {
+                            IncrementalChangedFiles = plan.IncrementalChangedFiles
+                        };
+                        var l3 = await new Layer3SyntacticParser().ParseAsync(l3Ctx);
+                        syntaxStructure = l3.SyntaxStructure;
+                        parsedTreeCount = l3.SyntaxTrees.Count;
+                        skippedFiles = l3.DiscoveredContentSkippedFiles;
+                        precomputedSnapshots = FileRegistrySynchronizer.PrecomputeSnapshots(l3.SyntaxTrees);
+
+                        var uploadCtx = new Layer4Context(scope, sink, git, l1, l2, l3, symbols, semanticCtx, globalProjectDeps, treeRels);
+                        await OntologyUploader.UploadNodeTreeAsync(l1.Workspace, null, uploadCtx);
+                        if (treeRels.Count > 0)
+                        {
+                            await uploadCtx.EnqueueUploadRelationshipsAsync(treeRels);
+                        }
+                        if (globalProjectDeps.Count > 0)
+                        {
+                            await uploadCtx.EnqueueUploadRelationshipsAsync(globalProjectDeps);
+                        }
+                        PipelineMemoryEvictor.ReleaseSyntaxTreesAfterLayer4(l3, scope.LightweightAstScanMode);
+                        l4 = null!;
+                    }
+                    else if (!scope.LightweightAstScanMode)
                     {
                         var streamed = await ProjectStreamingPipeline.RunFusedLayers3And4Async(
                             scope,
@@ -298,25 +326,29 @@ public class WorkspaceIndexer
                     }
                 }
 
-                sink.ReportProgress(68, Layer5GlobalProgressTitle, Layer5GlobalProgressMessage, parsedTreeCount, l1.Files.Count);
-                var l5Ctx = new Layer5Context(
-                    scope,
-                    sink,
-                    l1.Workspace,
-                    l1.FilesStructure,
-                    l1.Files,
-                    l2,
-                    syntaxStructure,
-                    l4,
-                    symbols,
-                    semanticCtx.NamedBeanTypes,
-                    globalProjectDeps,
-                    treeRels)
+                var runLayer5 = !int.TryParse(Environment.GetEnvironmentVariable("CE_MAX_LAYER"), out var ml5) || ml5 >= 5;
+                if (runLayer5)
                 {
-                    IncrementalChangedFiles = plan.IncrementalChangedFiles
-                };
-                await new Layer5AnalysisParser().ParseAsync(l5Ctx);
-                sink.ReportProgress(86, FinalizingProgressTitle, PostIndexingCompleteProgressMessage, parsedTreeCount, l1.Files.Count);
+                    sink.ReportProgress(68, Layer5GlobalProgressTitle, Layer5GlobalProgressMessage, parsedTreeCount, l1.Files.Count);
+                    var l5Ctx = new Layer5Context(
+                        scope,
+                        sink,
+                        l1.Workspace,
+                        l1.FilesStructure,
+                        l1.Files,
+                        l2,
+                        syntaxStructure,
+                        l4,
+                        symbols,
+                        semanticCtx.NamedBeanTypes,
+                        globalProjectDeps,
+                        treeRels)
+                    {
+                        IncrementalChangedFiles = plan.IncrementalChangedFiles
+                    };
+                    await new Layer5AnalysisParser().ParseAsync(l5Ctx);
+                    sink.ReportProgress(86, FinalizingProgressTitle, PostIndexingCompleteProgressMessage, parsedTreeCount, l1.Files.Count);
+                }
             }
         }
         finally

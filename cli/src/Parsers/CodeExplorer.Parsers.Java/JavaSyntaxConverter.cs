@@ -112,7 +112,7 @@ public sealed class JavaSyntaxConverter : TreeSitterSyntaxConverterBase
 
             "generic_type" => new TypeRefSyntax { Span = span, Kind = TypeRefKind.Generic },
             "array_type" => new TypeRefSyntax { Span = span, Kind = TypeRefKind.Array },
-            "scoped_type_identifier" => new TypeRefSyntax { Span = span, Kind = TypeRefKind.Named },
+            "scoped_type_identifier" or "catch_type" => new TypeRefSyntax { Span = span, Kind = TypeRefKind.Named },
             "integral_type" or "floating_point_type" or "boolean_type" or "void_type" =>
                 new TypeRefSyntax { Span = span, Kind = TypeRefKind.Predefined },
 
@@ -125,7 +125,7 @@ public sealed class JavaSyntaxConverter : TreeSitterSyntaxConverterBase
             "modifiers" => new SyntaxList { Span = span, Kind = SyntaxListKind.Attributes },
             "catch_formal_parameter" or "finally_clause" => new SyntaxList { Span = span, Kind = SyntaxListKind.Clauses },
 
-            "expression_statement" => new ControlFlowStmtSyntax { Span = span, Kind = ControlFlowKind.Expression },
+            "expression_statement" => new SyntaxList { Span = span, Kind = SyntaxListKind.General },
 
             _ => new SyntaxList { Span = span, Kind = SyntaxListKind.General }
         };
@@ -136,7 +136,34 @@ public sealed class JavaSyntaxConverter : TreeSitterSyntaxConverterBase
 
         switch (node)
         {
+            case NamespaceDeclSyntax ns when !ns.HasName:
+                var nsNode = ns.FirstChildOfType<MemberAccessExprSyntax>() ?? (SyntaxNode?)ns.FirstChildOfType<IdentifierExprSyntax>();
+                if (nsNode != null) ns.NameSlice = new SourceSlice(nsNode.Span.StartByte, nsNode.Span.Length);
+                break;
+
+            case MemberDeclSyntax mem:
+                if (mem.Modifiers.HasFlag(SyntaxModifiers.ReadOnly))
+                {
+                    mem.Modifiers |= SyntaxModifiers.Sealed;
+                }
+                if (mem.Modifiers.HasFlag(SyntaxModifiers.Static) && mem.Modifiers.HasFlag(SyntaxModifiers.ReadOnly))
+                {
+                    mem.Kind = MemberSyntaxKind.Constant;
+                    mem.Modifiers |= SyntaxModifiers.Const;
+                }
+                var varDecl = mem.FirstChildOfType<VariableDeclSyntax>();
+                if (varDecl != null && varDecl.HasName)
+                {
+                    mem.NameSlice = varDecl.NameSlice;
+                }
+                break;
+
             case CallExprSyntax callExpr:
+                if (callExpr.CallKind == CallSyntaxKind.ThisConstructor &&
+                    doc.Slice(callExpr.Span).TrimStart().StartsWith("super", StringComparison.Ordinal))
+                {
+                    callExpr.CallKind = CallSyntaxKind.SuperConstructor;
+                }
                 var objNode = callExpr.GetChildForField("object");
                 var fnNode = callExpr.GetChildForField("name") ?? callExpr.GetChildForField("type");
                 if (objNode is ExprSyntax recvExpr) callExpr.Receiver = recvExpr;
