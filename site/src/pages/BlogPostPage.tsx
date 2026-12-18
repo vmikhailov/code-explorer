@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { BLOG_POSTS_BY_ROUTE } from '../generated/blogData';
 import { renderBlogMermaidBlocks } from '../utils/mermaidRenderer';
 import { renderBlogCeGraphs } from '../utils/ceGraphRenderer';
+import { XRaySubmitForm } from '../components/XRaySubmitForm';
 
 export interface BlogPostPageProps {
   routePath: string;
@@ -80,6 +81,10 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                 dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
               />
 
+              {post.section === 'architecture-x-ray' && (
+                <XRaySubmitForm sourcePage={post.routePath} compact />
+              )}
+
               <footer className="blog-post-footer">
                 <a href="/blog" className="link-quiet">
                   All articles
@@ -136,6 +141,9 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                   >
                     CodeExplorer on GitHub
                   </a>
+                  {post.section === 'architecture-x-ray' && (
+                    <a href="#submit-repo">Submit a repo for X-Ray</a>
+                  )}
                   <a href="/rss.xml">Subscribe via RSS</a>
                 </div>
               </aside>

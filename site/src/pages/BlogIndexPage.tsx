@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { BLOG_POSTS, BLOG_SECTIONS, type BlogSectionId } from '../generated/blogData';
+import { XRaySubmitForm } from '../components/XRaySubmitForm';
 
 type SectionFilter = 'all' | BlogSectionId;
 
@@ -72,9 +73,14 @@ export const BlogIndexPage: React.FC = () => {
                 teardowns of real open-source codebases.
               </p>
             </div>
-            <a href="/rss.xml" className="btn blog-rss-btn">
-              RSS Feed
-            </a>
+            <div className="blog-index-actions">
+              <a href="#submit-repo" className="btn btn-primary blog-submit-cta">
+                Submit a repo
+              </a>
+              <a href="/rss.xml" className="btn blog-rss-btn">
+                RSS Feed
+              </a>
+            </div>
           </div>
 
           <div className="blog-section-tabs" role="tablist" aria-label="Blog sections">
@@ -108,6 +114,10 @@ export const BlogIndexPage: React.FC = () => {
               <p className="blog-section-banner-title">{activeSectionMeta.label}</p>
               <p className="blog-section-banner-desc">{activeSectionMeta.description}</p>
             </div>
+          )}
+
+          {activeSection === 'architecture-x-ray' && (
+            <XRaySubmitForm sourcePage="/blog?section=architecture-x-ray" compact />
           )}
 
           {filteredPosts.length === 0 ? (
@@ -168,6 +178,10 @@ export const BlogIndexPage: React.FC = () => {
                 </article>
               ))}
             </div>
+          )}
+
+          {activeSection !== 'architecture-x-ray' && (
+            <XRaySubmitForm sourcePage="/blog" />
           )}
         </div>
       </section>
