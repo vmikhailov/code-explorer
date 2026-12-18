@@ -382,6 +382,22 @@
   margin-top: var(--s-4);
 }
 
+.page-blog .blog-cover {
+  margin: var(--s-6) 0 var(--s-5);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--bg-sunk);
+}
+
+.page-blog .blog-cover img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
 .page-blog .blog-tag {
   font-size: var(--text-xs);
   color: var(--ink-2);

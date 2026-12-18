@@ -75,6 +75,17 @@ export const BlogPostPage: React.FC<BlogPostPageProps> = ({ routePath }) => {
                 )}
               </header>
 
+              {post.coverImage && (
+                <figure className="blog-cover">
+                  <img
+                    src={post.coverImage}
+                    alt={post.title}
+                    loading="eager"
+                    decoding="async"
+                  />
+                </figure>
+              )}
+
               <div
                 ref={proseRef}
                 className="blog-prose"

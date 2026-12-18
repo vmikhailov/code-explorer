@@ -77,7 +77,7 @@ const { renderRoute, ROUTES_DATA, BLOG_POSTS, BLOG_SECTIONS } = await import(ssr
 function buildHtmlDocument(routePath, meta, appHtml) {
   const ogType = meta.ogType || 'website';
   const ogImage = meta.ogImage || 'https://code-explorer.app/icon-512.png';
-  const isSquareIcon = ogImage.endsWith('/icon-512.png');
+  const isSquareIcon = ogImage.endsWith('-512.png');
   const twitterCard = isSquareIcon ? 'summary' : 'summary_large_image';
   const imageDimsMeta = isSquareIcon
     ? '\n  <meta property="og:image:width" content="512">\n  <meta property="og:image:height" content="512">'

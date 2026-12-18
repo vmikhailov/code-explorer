@@ -83,7 +83,8 @@ Never publish untested YAML gates. Inside the cloned repository:
   date: YYYY-MM-DD
   author: Viacheslav Mikhailov
   tags: architecture-x-ray, <project>, <lang1>, <lang2>
-  og_image: https://code-explorer.app/og/<name>.jpg
+  og_image: https://code-explorer.app/og/<name>-512.png
+  cover_image: /og/<name>-cover.jpg
   ---
   ```
 - **URL routing**: `site/scripts/sync-blog.mjs` automatically publishes `section: architecture-x-ray` at `/blog/x-ray/<name>` (and adds it to `/blog`, `/blog/x-ray`, `rss.xml`, and `sitemap.xml`).
@@ -101,25 +102,28 @@ Never publish untested YAML gates. Inside the cloned repository:
 
 ---
 
-## 5. Generate a Custom 16:9 OG Cover Image
+## 5. Generate Visual Assets (512×512 Preview Icon + 16:9 Article Cover)
 
-Every X-Ray article gets a custom `16:9` social preview image saved to `site/og/<name>.jpg` (so `og:image` renders as `twitter:card="summary_large_image"` on LinkedIn, X, Telegram, and Slack).
+Every X-Ray article pairs two complementary dark-mode visuals in CodeExplorer's Console palette (`#090D18` obsidian-navy background, `#1E293B` blueprint grid/rings, `#38BDF8` cyan core layers, `#F6AD55` amber monoliths/databases/badges, `#F87171` coral-red architectural violations; **strictly forbidden**: sci-fi robots, glowing brains, human hands, cyberpunk clutter, or illegible micro-text):
 
-1. Invoke the `image-generator` subagent with CodeExplorer's unified visual spec:
-   - **Aspect ratio**: `16:9` landscape widescreen.
-   - **Palette**: Deep obsidian-navy background (`#090D18`), subtle technical dot/blueprint grid (`#1E293B`), cyan (`#38BDF8`) for clean base/core layers, warm amber (`#F6AD55`) for monoliths/data stores/badges, coral-red (`#F87171`) for architectural violations/inversions.
-   - **Aesthetic**: Clean Swiss-editorial engineering cover (Stripe Press / Cloudflare Blog / Linear style). **Strictly forbidden**: sci-fi robots, glowing brains, human hands, cyberpunk clutter, or illegible micro-code text.
-   - **Two-column layout**:
-     - **Left ~52% (Typography)**:
-       - Top-left pill badge with amber outline: `ARCHITECTURE X-RAY`
-       - Bold white headline: `Inside <Project>`
-       - Crisp 2-line subtitle with 3 concrete numbers from the article
-       - Subtle monospace footer: `<org>/<repo>  ·  <LOC>  ·  code-explorer.app`
-     - **Right ~48% (Abstract X-Ray Diagram)**:
-       - Clean geometric schematic tailored to the article's core structural finding (e.g., core cluster vs oversized monolith separated by a dashed boundary line, pierced by coral-red violation arcs, or multi-layer hub with database cylinders). Purely geometric — no tiny unreadable node text.
-2. **Mandatory visual inspection**:
-   - Call `read_file` on the generated image immediately and proofread **every single letter, digit, comma, and domain character**. Regenerate if any text artifact appears.
-3. Copy the verified image to `site/og/<name>.jpg` and set `og_image: https://code-explorer.app/og/<name>.jpg` in the article's frontmatter.
+1. **Square `512×512` social preview icon (`site/og/<name>-512.png`)** — used for `og_image` (`og:image:width/height="512"`, `twitter:card="summary"`):
+   - Invoke `image-generator` for a crisp `1:1` square hexagonal X-Ray emblem matching `site/icon-512.png`:
+     - Centered cyan-to-amber hexagonal frame on `#090D18` concentric rings.
+     - Minimal geometric metaphor of the repo's main finding inside (e.g., core cluster vs monolith bridged by coral-red arcs), readable even at `64×64` thumbnail size.
+     - Top clean pill `X-RAY`, bold white project name below (e.g., `LiteLLM`, `Ollama`, `LangChain`). No small subtitles or paragraphs.
+   - Proofread via `read_file`, then resize/convert to an exact `512×512` PNG at `site/og/<name>-512.png`.
+
+2. **Widescreen `16:9` article cover (`site/og/<name>-cover.jpg`)** — used for `cover_image` at the top of the article (`BlogPostPage.tsx`):
+   - Invoke `image-generator` for a clean Swiss-editorial `16:9` cover (Stripe Press / Cloudflare Blog / Linear style):
+     - **Left ~52% (Typography)**: amber pill `ARCHITECTURE X-RAY`, bold white `Inside <Project>`, crisp 2-line subtitle with 3 concrete numbers from the article, subtle monospace footer `<org>/<repo> · <LOC> · code-explorer.app`.
+     - **Right ~48% (Abstract X-Ray Diagram)**: geometric dark-glass architectural graph showing the headline structural finding (dashed boundary, monolith, database cylinders, coral-red violation arcs; purely geometric, no unreadable micro-text).
+   - Proofread **every single letter, digit, and comma** via `read_file` before copying to `site/og/<name>-cover.jpg`.
+
+Set both in the article frontmatter:
+```yaml
+og_image: https://code-explorer.app/og/<name>-512.png
+cover_image: /og/<name>-cover.jpg
+```
 
 ---
 
@@ -135,8 +139,8 @@ Every X-Ray article gets a custom `16:9` social preview image saved to `site/og/
    ```
 2. Verify the prerendered HTML at `site/blog/x-ray/<name>/index.html`:
    - `<title>`, `<link rel="canonical" href="https://code-explorer.app/blog/x-ray/<name>">`
-   - `<meta property="og:image" content="https://code-explorer.app/og/<name>.jpg">`
-   - `<meta name="twitter:card" content="summary_large_image">`
+   - `<meta property="og:image" content="https://code-explorer.app/og/<name>-512.png">` (`512×512`) and `<meta name="twitter:card" content="summary">`
+   - `<figure class="blog-cover"><img src="/og/<name>-cover.jpg" ...>` rendered in article body
    - All `ce-graph` JSON blocks parsed cleanly into `site/src/generated/blogData.ts`.
 3. **Commit & push (No CLI Version Bump)**:
    - Per `.agents/skills/versioning/SKILL.md` §1.0, blog posts and `site/` changes never bump the CLI version or create a release tag.

@@ -378,6 +378,7 @@ function loadPosts() {
       .map((t) => t.trim())
       .filter(Boolean);
     const ogImage = meta.og_image || DEFAULT_OG_IMAGE;
+    const coverImage = meta.cover_image ? String(meta.cover_image).trim() : '';
     const readingMinutes = meta.reading_time
       ? parseInt(meta.reading_time, 10) || estimateReadingMinutes(body)
       : estimateReadingMinutes(body);
@@ -408,6 +409,7 @@ function loadPosts() {
       author,
       tags,
       ogImage,
+      coverImage: coverImage || undefined,
       readingMinutes,
       hasMermaid,
       hasCeGraph,
@@ -529,6 +531,7 @@ export interface BlogPost {
   author: string;
   tags: string[];
   ogImage: string;
+  coverImage?: string;
   readingMinutes: number;
   hasMermaid: boolean;
   hasCeGraph: boolean;
