@@ -33,7 +33,7 @@ fn full_pipeline_and_incremental_equivalence() {
     assert_eq!(s1.projects_discovered, 3); // Core, Api, nested ClientApp
     assert!(s1.files_parsed >= 5);
     assert!(s1.unresolved_refs_resolved > 0);
-    assert_eq!(s1.pass_telemetry.len(), 15);
+    assert_eq!(s1.pass_telemetry.len(), 16);
 
     // Verify metadata, nested ownership, inheritance, and L5 semantic graph features.
     {

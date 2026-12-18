@@ -961,7 +961,7 @@ public class OrderController : ControllerBase
             | "TestSuite" | "EntryPoint" | "Endpoint" | "Database" | "DbSchema" | "Table"
             | "Query" | "StoredProcedure" | "DataSet" | "ExternalService" | "Topic" | "Cloud"
             | "CloudService" | "ApiInUse" => 4,
-            "LogicalStructure" | "Domain" | "BoundedContext" => 5,
+            "LogicalStructure" | "Cluster" | "Domain" | "BoundedContext" => 5,
             _ => 0,
         }
     };

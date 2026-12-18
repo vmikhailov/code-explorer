@@ -47,6 +47,10 @@ impl HttpRequest {
             .unwrap_or(default)
     }
 
+    pub fn query_opt_usize(&self, key: &str) -> Option<usize> {
+        self.query_param(key).and_then(|v| v.parse::<usize>().ok())
+    }
+
     pub fn query_f64(&self, key: &str, default: f64) -> f64 {
         self.query_param(key)
             .and_then(|v| v.parse::<f64>().ok())

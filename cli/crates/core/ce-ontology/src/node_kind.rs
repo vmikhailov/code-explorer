@@ -83,6 +83,7 @@ pub enum NodeKind {
     Container = 58,
     ContractDeclaration = 59,
     Telemetry = 60,
+    Cluster = 61,
 }
 
 /// Concrete node kinds expanded from abstract `NodeKind::Workload`.
@@ -167,6 +168,7 @@ impl NodeKind {
         NodeKind::Container,
         NodeKind::ContractDeclaration,
         NodeKind::Telemetry,
+        NodeKind::Cluster,
     ];
 
     /// Integer ID stored in `nodes.kind` in `graph.db` v7.
@@ -239,6 +241,7 @@ impl NodeKind {
             58 => Some(Self::Container),
             59 => Some(Self::ContractDeclaration),
             60 => Some(Self::Telemetry),
+            61 => Some(Self::Cluster),
             _ => None,
         }
     }
@@ -307,6 +310,7 @@ impl NodeKind {
             Self::Container => "Container",
             Self::ContractDeclaration => "ContractDeclaration",
             Self::Telemetry => "Telemetry",
+            Self::Cluster => "Cluster",
         }
     }
 
@@ -387,6 +391,7 @@ impl NodeKind {
                 Some(Self::ContractDeclaration)
             }
             b"telemetry" | b"observability" | b"span" | b"telemetry_span" => Some(Self::Telemetry),
+            b"cluster" | b"service_cluster" | b"subcluster" => Some(Self::Cluster),
             _ => None,
         }
     }
@@ -462,6 +467,7 @@ impl NodeKind {
             Self::Container => &[Self::Container],
             Self::ContractDeclaration => &[Self::ContractDeclaration],
             Self::Telemetry => &[Self::Telemetry],
+            Self::Cluster => &[Self::Cluster],
         }
     }
 
@@ -656,6 +662,7 @@ impl NodeKind {
             Self::Query => meta(self, "SQL Queries", "search", true, OntologyLayer::L4),
             Self::Message => meta(self, "CQRS Messages", "comment", true, OntologyLayer::L4),
 
+            Self::Cluster => meta(self, "Clusters", "symbol-namespace", false, OntologyLayer::L5),
             Self::Domain => meta(self, "Domains", "globe", false, OntologyLayer::L5),
             Self::BoundedContext => {
                 meta(self, "Bounded Contexts", "layers", false, OntologyLayer::L5)

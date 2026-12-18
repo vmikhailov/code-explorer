@@ -673,6 +673,7 @@ fn get_clustered_domain_map_groups_nodes_into_domain_clusters() {
             shared_databases_only: false,
             clustered: Some(true),
             expanded_clusters: Vec::new(),
+            ..Default::default()
         },
     )
     .expect("clustered");
@@ -765,6 +766,7 @@ fn clustered_domain_map_assigns_semantic_cluster_tiers_without_forcing_tier_1() 
             shared_databases_only: false,
             clustered: Some(true),
             expanded_clusters: Vec::new(),
+            ..Default::default()
         },
     )
     .expect("clustered with libs");

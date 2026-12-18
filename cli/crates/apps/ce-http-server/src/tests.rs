@@ -422,3 +422,440 @@ fn topological_orbit_layers_handles_shortcuts_cycles_and_10_orbit_cap() {
         assert!(deep_orbits[&format!("n{i}")] <= deep_orbits[&format!("n{}", i + 1)]);
     }
 }
+
+#[test]
+fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_force() {
+    use crate::views::{DEFAULT_MAX_RENDER_NODES, GraphSizeLimits, ViewQueryOptions, build_view_graph_with_opts};
+    use ce_ontology::{NodeKind, RelationshipKind};
+    use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    assert_eq!(
+        GraphSizeLimits::resolve(None, None, false),
+        Some(GraphSizeLimits {
+            max_nodes: DEFAULT_MAX_RENDER_NODES,
+            max_edges: 1500
+        })
+    );
+    assert_eq!(GraphSizeLimits::resolve(None, None, true), None);
+    assert_eq!(GraphSizeLimits::resolve(Some(0), Some(0), false), None);
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("ce_large_graph_634_{nanos}"));
+    let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
+
+    let total_projects = 634usize;
+    let ids: Vec<String> = (0..total_projects).map(|i| format!("ws:p:proj-{i:03}")).collect();
+    let names: Vec<String> = (0..total_projects).map(|i| format!("proj-{i:03}")).collect();
+    let paths: Vec<String> = (0..total_projects)
+        .map(|i| format!("services/proj-{i:03}/Cargo.toml"))
+        .collect();
+
+    let mut nodes: Vec<IndexedNodeRecord<'_>> = Vec::with_capacity(total_projects);
+    for i in 0..total_projects {
+        nodes.push(IndexedNodeRecord {
+            nid: (i + 1) as i64,
+            id: &ids[i],
+            kind: NodeKind::Project,
+            name: &names[i],
+            path: Some(&paths[i]),
+            file_path: Some(&paths[i]),
+            properties_json: r#"{"role":"Service"}"#.to_owned(),
+        });
+    }
+
+    // Chain + fan-out dependencies across 634 projects
+    let mut edges: Vec<IndexedEdgeRecord> = Vec::with_capacity(total_projects * 2);
+    for i in 0..(total_projects - 1) {
+        edges.push(IndexedEdgeRecord {
+            from_nid: (i + 1) as i64,
+            to_nid: (i + 2) as i64,
+            kind: RelationshipKind::DependsOn,
+            properties_json: None,
+        });
+        if i + 5 < total_projects {
+            edges.push(IndexedEdgeRecord {
+                from_nid: (i + 1) as i64,
+                to_nid: (i + 6) as i64,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            });
+        }
+    }
+
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write 634-project graph");
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path),
+        version: "2.3.2".to_owned(),
+        parsers: std::sync::Arc::new(ce_parser_sdk::ParserRegistry::new()),
+    };
+
+    // 1. Default unscoped project-dependencies must short-circuit cleanly with metadata + 634 availableProjects
+    let t0 = Instant::now();
+    let guarded = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "project-dependencies",
+            scope: None,
+            include_libs: false,
+            shared_databases_only: false,
+            clustered: None,
+            expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: false,
+        },
+    )
+    .expect("guarded project-dependencies");
+    assert!(
+        t0.elapsed().as_millis() < 2000,
+        "pre-flight guard on 634 projects should be fast, took {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(guarded["metadata"]["graphTooLarge"], "true");
+    assert_eq!(guarded["metadata"]["totalNodes"], "634");
+    assert_eq!(guarded["nodes"].as_array().map_or(99, Vec::len), 0);
+    assert_eq!(guarded["edges"].as_array().map_or(99, Vec::len), 0);
+    let avail: Vec<serde_json::Value> = serde_json::from_str(
+        guarded["metadata"]["availableProjects"]
+            .as_str()
+            .expect("availableProjects json"),
+    )
+    .expect("parse availableProjects");
+    assert_eq!(avail.len(), 634);
+
+    // 2. Scoped 1-hop query on a single project must succeed without triggering guard
+    let scoped = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "project-dependencies",
+            scope: Some("proj-010"),
+            include_libs: false,
+            shared_databases_only: false,
+            clustered: None,
+            expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: false,
+        },
+    )
+    .expect("scoped project-dependencies");
+    assert!(scoped["metadata"].get("graphTooLarge").is_none());
+    let scoped_nodes = scoped["nodes"].as_array().expect("scoped nodes");
+    assert!(
+        !scoped_nodes.is_empty() && scoped_nodes.len() <= 10,
+        "1-hop neighborhood around proj-010 should stay small, got {}",
+        scoped_nodes.len()
+    );
+
+    // 3. Explicit force=true bypasses guard and returns all 634 projects
+    let forced = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "project-dependencies",
+            scope: None,
+            include_libs: false,
+            shared_databases_only: false,
+            clustered: None,
+            expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: true,
+        },
+    )
+    .expect("forced project-dependencies");
+    assert!(forced["metadata"].get("graphTooLarge").is_none());
+    assert_eq!(forced["nodes"].as_array().map_or(0, Vec::len), 634);
+
+    // 4. SystemContext (C1) is guarded on 634 projects, while Tiers (collapsible DOM cards) is exempt by default
+    let c1_guarded = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "systemcontext",
+            scope: None,
+            include_libs: true,
+            shared_databases_only: false,
+            clustered: None,
+            expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: false,
+        },
+    )
+    .expect("guarded systemcontext");
+    assert_eq!(c1_guarded["metadata"]["graphTooLarge"], "true");
+    assert_eq!(c1_guarded["nodes"].as_array().map_or(99, Vec::len), 0);
+
+    let tiers = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "layers",
+            scope: None,
+            include_libs: true,
+            shared_databases_only: false,
+            clustered: None,
+            expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: false,
+        },
+    )
+    .expect("layers tiers view");
+    assert!(tiers["metadata"].get("graphTooLarge").is_none());
+    assert_eq!(tiers["nodes"].as_array().map_or(0, Vec::len), 634);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn l5_cluster_nodes_power_distinct_clustered_and_flat_query_paths_on_634_projects() {
+    use crate::views::{ViewQueryOptions, build_view_graph_with_opts};
+    use ce_ontology::{NodeKind, RelationshipKind};
+    use ce_storage::{GraphStore, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
+    use std::collections::BTreeMap;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("ce_l5_clusters_634_{nanos}"));
+    let db_path = ce_storage::resolve_ce_data_dir(&dir).join(ce_storage::GRAPH_DB_FILE);
+
+    // Build 634 projects grouped into 10 cohesive domain families with dense intra-family deps
+    let total_projects = 634usize;
+    let domains = [
+        "billing", "orders", "shipping", "inventory", "identity", "catalog", "payments",
+        "analytics", "notify", "search",
+    ];
+    let ids: Vec<String> = (0..total_projects)
+        .map(|i| {
+            let d = domains[i % domains.len()];
+            format!("ws:p:{d}-svc-{i:03}")
+        })
+        .collect();
+    let names: Vec<String> = (0..total_projects)
+        .map(|i| {
+            let d = domains[i % domains.len()];
+            format!("{d}-svc-{i:03}")
+        })
+        .collect();
+    let paths: Vec<String> = (0..total_projects)
+        .map(|i| {
+            let d = domains[i % domains.len()];
+            format!("{d}/{d}-svc-{i:03}/Cargo.toml")
+        })
+        .collect();
+
+    let mut nodes: Vec<IndexedNodeRecord<'_>> = Vec::with_capacity(total_projects + 2);
+    nodes.push(IndexedNodeRecord {
+        nid: 1,
+        id: "ws:root",
+        kind: NodeKind::Workspace,
+        name: "workspace",
+        path: None,
+        file_path: None,
+        properties_json: r#"{"root_path":"."}"#.to_owned(),
+    });
+    for i in 0..total_projects {
+        nodes.push(IndexedNodeRecord {
+            nid: (i + 2) as i64,
+            id: &ids[i],
+            kind: NodeKind::Project,
+            name: &names[i],
+            path: Some(&paths[i]),
+            file_path: Some(&paths[i]),
+            properties_json: r#"{"role":"Service","language":"rust"}"#.to_owned(),
+        });
+    }
+    let db_nid = (total_projects + 2) as i64;
+    nodes.push(IndexedNodeRecord {
+        nid: db_nid,
+        id: "ws:res:db:shared_pg",
+        kind: NodeKind::Database,
+        name: "shared_pg",
+        path: None,
+        file_path: None,
+        properties_json: r#"{"engine":"PostgreSql"}"#.to_owned(),
+    });
+
+    // Intra-domain edges so Leiden forms clean multi-project clusters + shared DB usage
+    let mut edges: Vec<IndexedEdgeRecord> = Vec::with_capacity(total_projects * 2);
+    for i in 0..total_projects {
+        if i + domains.len() < total_projects {
+            edges.push(IndexedEdgeRecord {
+                from_nid: (i + 2) as i64,
+                to_nid: (i + domains.len() + 2) as i64,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            });
+        }
+        if i % 25 == 0 && i + 1 < total_projects {
+            edges.push(IndexedEdgeRecord {
+                from_nid: (i + 2) as i64,
+                to_nid: (i + 3) as i64,
+                kind: RelationshipKind::DependsOn,
+                properties_json: None,
+            });
+        }
+        if i < 2 {
+            edges.push(IndexedEdgeRecord {
+                from_nid: (i + 2) as i64,
+                to_nid: db_nid,
+                kind: RelationshipKind::UsesDb,
+                properties_json: None,
+            });
+        }
+    }
+
+    IndexedGraphWriter::write_atomic(&db_path, &dir, &nodes, &edges, &[], &[], false)
+        .expect("write 634-project graph");
+
+    // Materialize native Layer 5 `:Cluster` nodes and top-down edges (identical to Stage 5.10)
+    let parsers = ce_parser_sdk::ParserRegistry::new();
+    ce_indexing::passes::clusters::refresh_l5_clusters_in_db(&db_path, &dir, &parsers)
+        .expect("materialize L5 clusters");
+
+    // Verify native L5 `:Cluster` nodes exist in SQLite and ZERO upward edges point to `:Cluster`!
+    {
+        let ro = GraphStore::open_read_only(&db_path).expect("open read-only");
+        let empty = BTreeMap::new();
+        let cluster_cnt = ro
+            .execute_cypher("MATCH (c:Cluster) RETURN count(c) AS cnt", &empty)
+            .expect("cypher cluster count")
+            .rows[0][0]
+            .as_i64()
+            .unwrap_or(0);
+        assert!(cluster_cnt >= 2, "expected native L5 :Cluster nodes, got {cluster_cnt}");
+
+        let upward_to_cluster = ro
+            .execute_sql(
+                &format!(
+                    "SELECT COUNT(*) FROM edges e \
+                     JOIN nodes s ON s.nid = e.from_id \
+                     JOIN nodes t ON t.nid = e.to_id \
+                     WHERE t.kind = {} AND s.kind NOT IN ({}, {})",
+                    NodeKind::Cluster.id(),
+                    NodeKind::Cluster.id(),
+                    NodeKind::LogicalStructure.id()
+                ),
+                &empty,
+            )
+            .expect("check zero upward edges to Cluster")
+            .rows[0][0]
+            .as_i64()
+            .unwrap_or(-1);
+        assert_eq!(
+            upward_to_cluster, 0,
+            "lower-layer nodes must NEVER have outgoing edges pointing up to L5 :Cluster"
+        );
+    }
+
+    let ctx = ServerContext {
+        workspace_root: dir.clone(),
+        db_path: Some(db_path.clone()),
+        version: "2.3.2".to_owned(),
+        parsers: std::sync::Arc::new(parsers),
+    };
+
+    // PATH A1: Clusters ON (collapsed overview) reads native L5 `:Cluster` nodes directly from SQLite!
+    let t_clustered = Instant::now();
+    let clustered_dto = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            ..Default::default()
+        },
+    )
+    .expect("clustered query");
+    assert!(
+        t_clustered.elapsed().as_millis() < 500,
+        "L5 clustered SQL query took too long: {:?}",
+        t_clustered.elapsed()
+    );
+    assert_eq!(clustered_dto["metadata"]["isClustered"], "true");
+    assert_eq!(clustered_dto["metadata"]["clusterSource"], "l5-graph");
+    let c_nodes = clustered_dto["nodes"].as_array().expect("clustered nodes");
+    assert!(
+        !c_nodes.is_empty() && c_nodes.len() <= 150,
+        "collapsed L5 clustered view on 634 projects should be compact, got {} nodes",
+        c_nodes.len()
+    );
+
+    // PATH A2: Expanding a single cluster reads its `CONTAINS` children directly from SQLite!
+    let first_cluster_id = c_nodes
+        .iter()
+        .find_map(|n| n["properties"]["cluster_id"].as_str().map(str::to_owned))
+        .expect("at least one cluster node");
+    let expanded_dto = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "clusters",
+            include_libs: true,
+            expanded_clusters: vec![first_cluster_id],
+            force: true,
+            ..Default::default()
+        },
+    )
+    .expect("expanded cluster query");
+    assert_eq!(expanded_dto["metadata"]["isClustered"], "true");
+    assert_eq!(expanded_dto["metadata"]["clusterSource"], "l5-graph");
+
+    // PATH B1: Clusters OFF (`clustered=false`) on 634 projects short-circuits via flat-preflight-guard!
+    let t_flat_guard = Instant::now();
+    let flat_guarded = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "domain",
+            include_libs: true,
+            clustered: Some(false),
+            ..Default::default()
+        },
+    )
+    .expect("flat guarded query");
+    assert!(
+        t_flat_guard.elapsed().as_millis() < 250,
+        "flat preflight guard should be near-instant, took {:?}",
+        t_flat_guard.elapsed()
+    );
+    assert_eq!(flat_guarded["metadata"]["graphTooLarge"], "true");
+    assert_eq!(flat_guarded["metadata"]["isClustered"], "false");
+    assert_eq!(flat_guarded["metadata"]["autoClusterEligible"], "true");
+    assert_eq!(flat_guarded["metadata"]["clusterSource"], "flat-preflight-guard");
+    assert_eq!(flat_guarded["nodes"].as_array().map_or(99, Vec::len), 0);
+
+    // PATH B2: Clusters OFF with `force=true` runs direct flat query and returns 634 projects (+ shared DB), zero `:Cluster` nodes!
+    let flat_forced = build_view_graph_with_opts(
+        &ctx,
+        &ViewQueryOptions {
+            view: "domain",
+            include_libs: true,
+            clustered: Some(false),
+            force: true,
+            ..Default::default()
+        },
+    )
+    .expect("flat forced query");
+    assert!(flat_forced["metadata"].get("graphTooLarge").is_none());
+    assert_eq!(flat_forced["metadata"]["isClustered"], "false");
+    assert_eq!(flat_forced["metadata"]["clusterSource"], "flat-direct");
+    let flat_nodes = flat_forced["nodes"].as_array().expect("flat nodes");
+    assert!(
+        flat_nodes.len() >= total_projects,
+        "expected >= {total_projects} flat nodes, got {}",
+        flat_nodes.len()
+    );
+    assert!(
+        flat_nodes.iter().all(|n| n["kind"] != "Cluster"),
+        "flat unclustered view must never include L5 :Cluster nodes"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

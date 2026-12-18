@@ -148,8 +148,11 @@ pub fn discover_workspace_with_progress(
 
     let (settings_excludes, placeholder_topics, settings_hash) = read_ce_settings(root);
     let (custom_detectors, detectors_hash) = load_workspace_custom_detectors(root);
+    let clusters_cfg_hash = std::fs::read(ce_storage::resolve_ce_data_dir(root).join("clusters.json"))
+        .map(|bytes| crate::ids::sha256_hex(&bytes))
+        .unwrap_or_default();
     let config_fingerprint = crate::ids::sha256_hex(
-        format!("{settings_hash}:{detectors_hash}").as_bytes(),
+        format!("{settings_hash}:{detectors_hash}:{clusters_cfg_hash}").as_bytes(),
     );
 
     let mut builder = WalkBuilder::new(walk_root);

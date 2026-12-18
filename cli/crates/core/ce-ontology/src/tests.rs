@@ -2,10 +2,11 @@ use super::*;
 
 #[test]
 fn node_kind_round_trip_all_ids_and_labels() {
-    assert_eq!(NodeKind::ALL.len(), 59);
+    assert_eq!(NodeKind::ALL.len(), 60);
     assert_eq!(NodeKind::from_id(0), Some(NodeKind::Unspecified));
     assert_eq!(NodeKind::from_id(31), None);
-    assert_eq!(NodeKind::from_id(61), None);
+    assert_eq!(NodeKind::from_id(61), Some(NodeKind::Cluster));
+    assert_eq!(NodeKind::from_id(62), None);
     assert_eq!(NodeKind::from_id(-1), None);
     assert_eq!(decode_node_kind(0), None);
     assert_eq!(decode_node_kind(31), None);

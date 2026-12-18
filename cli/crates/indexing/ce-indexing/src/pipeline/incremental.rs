@@ -621,10 +621,20 @@ pub fn try_incremental_update(
     )?;
 
     let write_stats = IndexedGraphWriter::apply_incremental_delta(&options.output_db, &delta)?;
+    let (final_nodes, final_edges) = if options.max_layer >= OntologyLayer::L5 {
+        crate::passes::clusters::refresh_l5_clusters_in_db(
+            &options.output_db,
+            &options.workspace_root,
+            parsers,
+        )?
+        .unwrap_or((write_stats.total_nodes, write_stats.total_edges))
+    } else {
+        (write_stats.total_nodes, write_stats.total_edges)
+    };
     let persist_ms = persist_t.elapsed().as_millis() as u64;
 
-    stats.nodes_written = write_stats.total_nodes;
-    stats.edges_written = write_stats.total_edges;
+    stats.nodes_written = final_nodes;
+    stats.edges_written = final_edges;
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
     if options.diagnostics.is_enabled() {
         stats.diagnostics = Some(ScanDiagnostics {

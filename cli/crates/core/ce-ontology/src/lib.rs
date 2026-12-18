@@ -31,14 +31,15 @@ pub use edge_data::{
 pub use endpoint_verb::EndpointVerb;
 pub use layer::OntologyLayer;
 pub use node_data::{
-    ArtifactRole, CacheProps, CallArgumentProps, CallLiteralProps, CloudProps, ContainerProps,
-    ContractDeclarationProps, CounterProps, DatabaseProps, DbSchemaProps, DocumentProps,
-    DomainProps, EndpointProps, EndpointProtocol, EntryPointProps, ExternalServiceProps, FileProps,
-    FlatNodeProperties, FolderProps, FunctionKind, FunctionProps, GitSettingsProps, GraphNode,
-    IssueSeverity, JobProps, LiteralKind, MemberKind, MemberProps, MessageProps, NodeData,
-    PackageProps, ParameterProps, PipelineProps, PolicyProps, ProjectProps, ProjectSyntaxProps,
-    QueryProps, ScanIssueProps, ScopeKind, ScopeProps, TableProps, TargetRefKind, TelemetryProps,
-    TopicProps, TransactionProps, TypeKind, TypeProps, Visibility, WorkspaceProps,
+    ArtifactRole, CacheProps, CallArgumentProps, CallLiteralProps, CloudProps, ClusterProps,
+    ContainerProps, ContractDeclarationProps, CounterProps, DatabaseProps, DbSchemaProps,
+    DocumentProps, DomainProps, EndpointProps, EndpointProtocol, EntryPointProps,
+    ExternalServiceProps, FileProps, FlatNodeProperties, FolderProps, FunctionKind, FunctionProps,
+    GitSettingsProps, GraphNode, IssueSeverity, JobProps, LiteralKind, MemberKind, MemberProps,
+    MessageProps, NodeData, PackageProps, ParameterProps, PipelineProps, PolicyProps, ProjectProps,
+    ProjectSyntaxProps, QueryProps, ScanIssueProps, ScopeKind, ScopeProps, TableProps,
+    TargetRefKind, TelemetryProps, TopicProps, TransactionProps, TypeKind, TypeProps, Visibility,
+    WorkspaceProps,
 };
 pub use parameter_nature::ParameterNature;
 pub use project_taxonomy::{

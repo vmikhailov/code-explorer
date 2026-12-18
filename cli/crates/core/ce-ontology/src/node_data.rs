@@ -797,6 +797,7 @@ pub enum NodeData {
     Job(JobProps),
     Domain(DomainProps),
     BoundedContext(DomainProps),
+    Cluster(ClusterProps),
 }
 
 impl NodeData {
@@ -855,6 +856,7 @@ impl NodeData {
             Self::Job(_) => NodeKind::Job,
             Self::Domain(_) => NodeKind::Domain,
             Self::BoundedContext(_) => NodeKind::BoundedContext,
+            Self::Cluster(_) => NodeKind::Cluster,
         }
     }
 
@@ -919,6 +921,7 @@ impl Serialize for FlatNodeProperties<'_> {
             NodeData::Policy(p) => p.serialize(serializer),
             NodeData::Job(p) => p.serialize(serializer),
             NodeData::Domain(p) | NodeData::BoundedContext(p) => p.serialize(serializer),
+            NodeData::Cluster(p) => p.serialize(serializer),
         }
     }
 }
@@ -1668,6 +1671,43 @@ pub struct DomainProps {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClusterProps {
+    pub cluster_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cluster_kind: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_sub_cluster: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_cluster_id: Option<String>,
+    #[serde(default)]
+    pub unit_count: u32,
+    #[serde(default)]
+    pub project_count: u32,
+    #[serde(default)]
+    pub sub_cluster_count: u32,
+    #[serde(default)]
+    pub private_db_count: u32,
+    #[serde(default)]
+    pub private_topic_count: u32,
+    #[serde(default)]
+    pub private_ext_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_library: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members_preview_json: Option<String>,
 }
 
 #[inline]

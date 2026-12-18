@@ -104,7 +104,12 @@ fn dispatch_get(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpRespo
     }
     if path == "/api/architecture" {
         let incl = req.query_bool("includeLibraries").unwrap_or(false);
-        return match crate::views::build_tiers_or_c1_dto(ctx, incl, true) {
+        let limits = crate::views::GraphSizeLimits::resolve(
+            req.query_opt_usize("maxNodes"),
+            req.query_opt_usize("maxEdges"),
+            req.query_bool("force").unwrap_or(false),
+        );
+        return match crate::views::build_tiers_or_c1_dto_with_limits(ctx, incl, true, limits) {
             Ok(v) => HttpResponse::ok_json(&v),
             Err(e) => HttpResponse::server_error(e),
         };
@@ -324,7 +329,7 @@ fn handle_projects(ctx: &ServerContext) -> HttpResponse {
         Err(e) => return HttpResponse::server_error(e),
     };
     let sql = format!(
-        "SELECT DISTINCT coalesce(name, id) FROM nodes WHERE kind = {} ORDER BY lower(coalesce(name, id)) ASC LIMIT 1000;",
+        "SELECT DISTINCT coalesce(name, id) FROM nodes WHERE kind = {} ORDER BY lower(coalesce(name, id)) ASC LIMIT 5000;",
         NodeKind::Project.id()
     );
     match store.execute_sql(&sql, &BTreeMap::new()) {
@@ -366,6 +371,10 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         })
         .unwrap_or_default();
 
+    let max_nodes = req.query_opt_usize("maxNodes");
+    let max_edges = req.query_opt_usize("maxEdges");
+    let force = req.query_bool("force").unwrap_or(false);
+
     let opts = ViewQueryOptions {
         view,
         scope,
@@ -373,6 +382,9 @@ fn handle_view(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
         shared_databases_only,
         clustered,
         expanded_clusters,
+        max_nodes,
+        max_edges,
+        force,
     };
     match crate::views::build_view_graph_with_opts(ctx, &opts) {
         Ok(graph) => HttpResponse::ok_json(&graph),

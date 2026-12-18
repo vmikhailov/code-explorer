@@ -7,6 +7,7 @@
 //!    `{"status":"ready","port":...,"wsUrl":"ws://127.0.0.1:<port>/ws","httpUrl":"http://127.0.0.1:<port>","workspace":"...","version":"..."}`
 //! 3. Serves 33 `/api/*` REST routes and `/ws` WebSocket connections with optional idle shutdown.
 
+pub(crate) mod cluster_l5_query;
 pub mod cluster_projector;
 pub mod evidence;
 pub mod http;

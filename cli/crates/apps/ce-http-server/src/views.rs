@@ -2,7 +2,157 @@
 //! `BoundedContexts`, `Tiers`, `SystemContext`, and `/api/domain/architecture`.
 
 use crate::routes::ServerContext;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+/// Default visual node limit for graph-canvas projections (`0` = unlimited).
+pub const DEFAULT_MAX_RENDER_NODES: usize = 150;
+/// Default visual edge limit for graph-canvas projections (`0` = unlimited).
+pub const DEFAULT_MAX_RENDER_EDGES: usize = 1500;
+
+/// Optional server-side size limits for graph projections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphSizeLimits {
+    pub max_nodes: usize,
+    pub max_edges: usize,
+}
+
+impl GraphSizeLimits {
+    /// Resolves effective limits from optional query/WS parameters and `force` flag.
+    /// Returns `None` when `force == true` or both limits are explicitly `0` (unlimited).
+    pub fn resolve(
+        max_nodes: Option<usize>,
+        max_edges: Option<usize>,
+        force: bool,
+    ) -> Option<Self> {
+        if force {
+            return None;
+        }
+        let mn = max_nodes.unwrap_or(DEFAULT_MAX_RENDER_NODES);
+        let me = max_edges.unwrap_or(DEFAULT_MAX_RENDER_EDGES);
+        if mn == 0 && me == 0 {
+            return None;
+        }
+        Some(Self {
+            max_nodes: mn,
+            max_edges: me,
+        })
+    }
+
+    pub fn exceeds(&self, node_count: usize, edge_count: usize) -> bool {
+        (self.max_nodes > 0 && node_count > self.max_nodes)
+            || (self.max_edges > 0 && edge_count > self.max_edges)
+    }
+
+    pub fn exceeds_nodes(&self, node_count: usize) -> bool {
+        self.max_nodes > 0 && node_count > self.max_nodes
+    }
+
+    pub fn format_reason(&self, node_count: usize, edge_count: Option<usize>) -> String {
+        let nodes_over = self.max_nodes > 0 && node_count > self.max_nodes;
+        let edges_over = edge_count.is_some_and(|e| self.max_edges > 0 && e > self.max_edges);
+        match (nodes_over, edges_over, edge_count) {
+            (true, true, Some(e)) => format!(
+                "Graph has {node_count} nodes and {e} edges, exceeding visual limits ({} nodes / {} edges).",
+                self.max_nodes, self.max_edges
+            ),
+            (true, _, Some(e)) => format!(
+                "Graph has {node_count} nodes ({e} edges), exceeding the visual limit of {} nodes.",
+                self.max_nodes
+            ),
+            (true, _, None) => format!(
+                "Graph has {node_count} nodes, exceeding the visual limit of {} nodes.",
+                self.max_nodes
+            ),
+            (false, true, Some(e)) => format!(
+                "Graph has {e} edges ({node_count} nodes), exceeding the visual limit of {} edges.",
+                self.max_edges
+            ),
+            _ => format!("Graph exceeds visual render limits ({node_count} nodes)."),
+        }
+    }
+}
+
+/// Builds a lightweight guarded `GraphDataDto` response without shipping giant node/edge arrays.
+pub fn build_graph_too_large_dto(
+    view: &str,
+    graph_type: Option<&str>,
+    total_nodes: usize,
+    total_edges: Option<usize>,
+    limits: GraphSizeLimits,
+    mut extra_meta: Map<String, Value>,
+) -> Value {
+    extra_meta.insert("view".into(), json!(view));
+    if let Some(gt) = graph_type {
+        extra_meta.insert("graphType".into(), json!(gt));
+    }
+    extra_meta.insert("graphTooLarge".into(), json!("true"));
+    extra_meta.insert("totalNodes".into(), json!(total_nodes.to_string()));
+    if let Some(e) = total_edges {
+        extra_meta.insert("totalEdges".into(), json!(e.to_string()));
+    }
+    extra_meta.insert("maxNodes".into(), json!(limits.max_nodes.to_string()));
+    extra_meta.insert("maxEdges".into(), json!(limits.max_edges.to_string()));
+    extra_meta.insert(
+        "tooLargeReason".into(),
+        json!(limits.format_reason(total_nodes, total_edges)),
+    );
+    json!({
+        "nodes": [],
+        "edges": [],
+        "metadata": Value::Object(extra_meta)
+    })
+}
+
+/// Checks a built `GraphDataDto` JSON against `limits` and, if exceeded, strips the
+/// heavy `nodes`/`edges` arrays (plus heavy inline edge blobs) while preserving lightweight
+/// metadata needed by the UI guard (scope lists, cluster hints, view identifiers).
+pub fn apply_graph_size_guard(graph: Value, limits: Option<GraphSizeLimits>) -> Value {
+    let Some(lim) = limits else {
+        return graph;
+    };
+    let already_guarded = graph
+        .get("metadata")
+        .and_then(|m| m.get("graphTooLarge"))
+        .and_then(Value::as_str)
+        == Some("true");
+    if already_guarded {
+        return graph;
+    }
+    let node_count = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let edge_count = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    if !lim.exceeds(node_count, edge_count) {
+        return graph;
+    }
+
+    let mut meta = graph
+        .get("metadata")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    // Strip heavy serialized edge payloads so the guarded response stays tiny.
+    meta.remove("call_edges_json");
+    meta.insert("graphTooLarge".into(), json!("true"));
+    meta.insert("totalNodes".into(), json!(node_count.to_string()));
+    meta.insert("totalEdges".into(), json!(edge_count.to_string()));
+    meta.insert("maxNodes".into(), json!(lim.max_nodes.to_string()));
+    meta.insert("maxEdges".into(), json!(lim.max_edges.to_string()));
+    meta.insert(
+        "tooLargeReason".into(),
+        json!(lim.format_reason(node_count, Some(edge_count))),
+    );
+
+    json!({
+        "nodes": [],
+        "edges": [],
+        "metadata": Value::Object(meta)
+    })
+}
 
 /// Options for `/api/view` and WS `GET_VIEW_REQUEST`.
 #[derive(Debug, Clone, Default)]
@@ -13,6 +163,9 @@ pub struct ViewQueryOptions<'a> {
     pub shared_databases_only: bool,
     pub clustered: Option<bool>,
     pub expanded_clusters: Vec<String>,
+    pub max_nodes: Option<usize>,
+    pub max_edges: Option<usize>,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -99,6 +252,9 @@ pub fn build_view_graph_dto(
             shared_databases_only: false,
             clustered: None,
             expanded_clusters: Vec::new(),
+            max_nodes: None,
+            max_edges: None,
+            force: false,
         },
     )
 }
@@ -108,52 +264,78 @@ pub fn build_view_graph_with_opts(
     ctx: &ServerContext,
     opts: &ViewQueryOptions<'_>,
 ) -> Result<Value, String> {
-    match parse_view_kind(opts.view) {
-        ViewKind::ServiceFlow => crate::views_project::build_service_flow_dto(ctx, opts.scope),
-        ViewKind::CallFlow => crate::views_project::build_call_flow_dto(ctx, opts.scope),
-        ViewKind::Components => crate::views_project::build_component_view_dto(ctx, opts.scope),
-        ViewKind::ProjectMap => crate::views_project::build_project_map_dto(ctx, opts.scope),
+    let view_kind = parse_view_kind(opts.view);
+    let limits = GraphSizeLimits::resolve(opts.max_nodes, opts.max_edges, opts.force);
+    // LayeredArchitectureView (Tiers) is a collapsible DOM card stack rather than a force/orbital
+    // graph canvas, so it is exempt from the default canvas limit unless the caller explicitly passes limits.
+    let effective_limits = if matches!(view_kind, ViewKind::Tiers)
+        && opts.max_nodes.is_none()
+        && opts.max_edges.is_none()
+    {
+        None
+    } else {
+        limits
+    };
+
+    let raw = match view_kind {
+        ViewKind::ServiceFlow => crate::views_project::build_service_flow_dto(ctx, opts.scope)?,
+        ViewKind::CallFlow => crate::views_project::build_call_flow_dto(ctx, opts.scope)?,
+        ViewKind::Components => crate::views_project::build_component_view_dto(ctx, opts.scope)?,
+        ViewKind::ProjectMap => crate::views_project::build_project_map_dto(ctx, opts.scope)?,
         ViewKind::ProjectDependencies => {
-            crate::views_project::build_project_dependencies_dto(ctx, opts.scope, opts.include_libs)
+            return crate::views_project::build_project_dependencies_dto_with_limits(
+                ctx,
+                opts.scope,
+                opts.include_libs,
+                effective_limits,
+            );
         }
-        ViewKind::Contexts => build_contexts_view_dto(ctx),
-        ViewKind::Clusters => build_domain_map_dto_with_opts(
-            ctx,
-            opts.include_libs,
-            opts.shared_databases_only,
-            Some(true),
-            &opts.expanded_clusters,
-        ),
-        ViewKind::Domain => build_domain_map_dto_with_opts(
-            ctx,
-            opts.include_libs,
-            opts.shared_databases_only,
-            opts.clustered,
-            &opts.expanded_clusters,
-        ),
+        ViewKind::Contexts => build_contexts_view_dto(ctx)?,
+        ViewKind::Clusters => {
+            return build_domain_map_dto_with_limits(
+                ctx,
+                opts.include_libs,
+                opts.shared_databases_only,
+                Some(true),
+                &opts.expanded_clusters,
+                effective_limits,
+            );
+        }
+        ViewKind::Domain => {
+            return build_domain_map_dto_with_limits(
+                ctx,
+                opts.include_libs,
+                opts.shared_databases_only,
+                opts.clustered,
+                &opts.expanded_clusters,
+                effective_limits,
+            );
+        }
         ViewKind::Tiers => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
             false,
-        ),
+        )?,
         ViewKind::DatabaseMap => crate::views_project::build_database_map_dto(
             ctx,
             opts.scope,
             opts.shared_databases_only,
-        ),
-        ViewKind::DataFlow => crate::views_project::build_data_flow_dto(ctx, opts.scope),
-        ViewKind::Cicd => crate::views_infra::build_cicd_pipeline_map_dto(ctx, opts.scope),
+        )?,
+        ViewKind::DataFlow => crate::views_project::build_data_flow_dto(ctx, opts.scope)?,
+        ViewKind::Cicd => crate::views_infra::build_cicd_pipeline_map_dto(ctx, opts.scope)?,
         ViewKind::Infrastructure => {
-            crate::views_infra::build_infrastructure_map_dto(ctx, opts.scope)
+            crate::views_infra::build_infrastructure_map_dto(ctx, opts.scope)?
         }
         ViewKind::SystemContext => crate::topology::build_system_context_or_tiers_json_with_opts(
             ctx,
             opts.include_libs,
             opts.shared_databases_only,
             true,
-        ),
-    }
+        )?,
+    };
+
+    Ok(apply_graph_size_guard(raw, effective_limits))
 }
 
 /// Builds `DomainMap` (both flat and `clustered=true` with optional `expanded_clusters`,
@@ -175,8 +357,27 @@ pub fn build_domain_map_dto_with_opts(
     clustered: Option<bool>,
     expanded_clusters: &[String],
 ) -> Result<Value, String> {
+    build_domain_map_dto_with_limits(
+        ctx,
+        include_libs,
+        shared_databases_only,
+        clustered,
+        expanded_clusters,
+        None,
+    )
+}
+
+/// Builds `DomainMap` / `Clusters` using split query paths and optional size limits.
+pub fn build_domain_map_dto_with_limits(
+    ctx: &ServerContext,
+    include_libs: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+    limits: Option<GraphSizeLimits>,
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
-    crate::cluster_projector::build_domain_or_clustered_json_with_parsers(
+    crate::cluster_projector::build_domain_or_clustered_json_with_limits(
         &store,
         &ctx.workspace_root,
         include_libs,
@@ -184,6 +385,7 @@ pub fn build_domain_map_dto_with_opts(
         clustered,
         expanded_clusters,
         &ctx.parsers,
+        limits,
     )
 }
 
@@ -311,7 +513,18 @@ pub fn build_tiers_or_c1_dto(
     include_libs: bool,
     is_c1: bool,
 ) -> Result<Value, String> {
-    crate::topology::build_system_context_or_tiers_json(ctx, include_libs, is_c1)
+    build_tiers_or_c1_dto_with_limits(ctx, include_libs, is_c1, None)
+}
+
+/// Builds `Tiers` or `SystemContext` with optional graph size guard limits.
+pub fn build_tiers_or_c1_dto_with_limits(
+    ctx: &ServerContext,
+    include_libs: bool,
+    is_c1: bool,
+    limits: Option<GraphSizeLimits>,
+) -> Result<Value, String> {
+    let graph = crate::topology::build_system_context_or_tiers_json(ctx, include_libs, is_c1)?;
+    Ok(apply_graph_size_guard(graph, limits))
 }
 
 /// Builds `GET /api/domain/architecture`: `{ nodes, edges, stats }`.

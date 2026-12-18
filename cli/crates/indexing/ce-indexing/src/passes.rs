@@ -4,6 +4,7 @@ pub mod arg_propagation;
 pub mod attribution;
 pub mod backward_provenance;
 pub mod caches;
+pub mod clusters;
 pub mod complexity;
 pub mod constants;
 pub mod cqrs;
@@ -167,7 +168,7 @@ struct PassDescriptor<'p> {
     weight: f32,
 }
 
-const TOTAL_POST_PARSE_PASSES: usize = 15;
+const TOTAL_POST_PARSE_PASSES: usize = 16;
 
 /// Executes Layer 3 cross-file resolution passes (Stages 5.1 → 5.4: route prefixes,
 /// constants, global symbol resolution, and inter-procedural call-argument propagation).
@@ -236,7 +237,7 @@ pub fn run_l4_architecture_passes(
     stats: &mut IndexStats,
     tracker: &ProgressTracker,
 ) -> usize {
-    let pipeline: [PassDescriptor<'_>; 11] = [
+    let pipeline: [PassDescriptor<'_>; 12] = [
         PassDescriptor { pass: &backward_provenance::BackwardProvenancePass, weight: 0.4 },
         PassDescriptor { pass: &late_binding::LateBindingPass, weight: 0.4 },
         PassDescriptor { pass: &cqrs::CqrsPass, weight: 0.8 },
@@ -248,6 +249,7 @@ pub fn run_l4_architecture_passes(
         PassDescriptor { pass: &complexity::ComplexityPass, weight: 0.4 },
         PassDescriptor { pass: &attribution::AttributionPass, weight: 0.4 },
         PassDescriptor { pass: &derived_edges::DerivedEdgesPass, weight: 5.0 },
+        PassDescriptor { pass: &clusters::ClusterPass, weight: 0.5 },
     ];
     run_pass_batch(
         ProgressPhase::Layer4,

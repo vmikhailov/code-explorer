@@ -21,6 +21,18 @@ pub fn build_project_dependencies_dto(
     scope: Option<&str>,
     include_packages: bool,
 ) -> Result<Value, String> {
+    build_project_dependencies_dto_with_limits(ctx, scope, include_packages, None)
+}
+
+/// Builds `ProjectDependencies` with optional server-side size guard.
+/// When unscoped and the project count exceeds `limits.max_nodes`, short-circuits
+/// before running full-graph symbol call aggregation (`load_project_cross_call_counts`).
+pub fn build_project_dependencies_dto_with_limits(
+    ctx: &ServerContext,
+    scope: Option<&str>,
+    include_packages: bool,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
     let store = ctx.open_store()?;
     let empty = BTreeMap::new();
     let proj_rows = store
@@ -152,6 +164,58 @@ pub fn build_project_dependencies_dto(
                 props: out_props,
             },
         );
+    }
+
+    let mut available_projects: Vec<Value> = nodes_by_id
+        .values()
+        .map(|n| json!({ "id": n.id, "name": n.name, "kind": n.kind }))
+        .collect();
+    available_projects.sort_by(|a, b| {
+        let an = a.get("name").and_then(Value::as_str).unwrap_or("");
+        let bn = b.get("name").and_then(Value::as_str).unwrap_or("");
+        an.to_ascii_lowercase().cmp(&bn.to_ascii_lowercase())
+    });
+    let available_projects_json =
+        serde_json::to_string(&available_projects).unwrap_or_else(|_| "[]".into());
+
+    let trimmed_scope = scope.map(str::trim).filter(|s| !s.is_empty());
+    if trimmed_scope.is_none()
+        && let Some(lim) = limits
+        && lim.exceeds_nodes(nodes_by_id.len())
+    {
+        let proj_edge_count = store
+            .execute_sql(
+                &format!(
+                    "SELECT count(*) \
+                     FROM edges e \
+                     JOIN nodes s ON s.nid = e.from_id \
+                     JOIN nodes t ON t.nid = e.to_id \
+                     WHERE e.kind IN ({}, {}) \
+                       AND s.kind = {} \
+                       AND t.kind = {} \
+                       AND e.from_id <> e.to_id;",
+                    RelationshipKind::DependsOn.id(),
+                    RelationshipKind::ServiceCall.id(),
+                    NodeKind::Project.id(),
+                    NodeKind::Project.id()
+                ),
+                &empty,
+            )
+            .ok()
+            .and_then(|r| r.rows.first().and_then(|row| row.first()).and_then(Value::as_u64))
+            .map(|c| c as usize);
+        let mut extra = serde_json::Map::new();
+        extra.insert("scope".into(), json!(""));
+        extra.insert("project_count".into(), json!(project_count.to_string()));
+        extra.insert("availableProjects".into(), json!(available_projects_json));
+        return Ok(crate::views::build_graph_too_large_dto(
+            "project-dependencies",
+            Some("project-dependencies"),
+            nodes_by_id.len(),
+            proj_edge_count,
+            lim,
+            extra,
+        ));
     }
 
     let edge_rows = store
@@ -524,7 +588,7 @@ pub fn build_project_dependencies_dto(
         })
         .collect();
 
-    Ok(json!({
+    let dto = json!({
         "nodes": nodes_json,
         "edges": edges_json,
         "metadata": {
@@ -532,11 +596,13 @@ pub fn build_project_dependencies_dto(
             "scope": scope.unwrap_or(""),
             "cycle_count": cycles.len().to_string(),
             "project_count": project_count.to_string(),
+            "availableProjects": available_projects_json,
             "total_call_edges": total_call_edges.to_string(),
             "max_call_count": max_call_count.to_string(),
             "call_edges_json": call_edges_json
         }
-    }))
+    });
+    Ok(crate::views::apply_graph_size_guard(dto, limits))
 }
 
 fn load_project_cross_call_counts(

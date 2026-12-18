@@ -1118,6 +1118,7 @@ fn try_load_project_map_data_indexed(
         NodeKind::Project.id(),
         NodeKind::Database.id(),
         NodeKind::Domain.id(),
+        NodeKind::Cluster.id(),
     ]
     .into_iter()
     .collect();
@@ -2286,7 +2287,12 @@ fn load_resource_links(
     warnings: &mut Vec<String>,
 ) -> Vec<PmResourceLink> {
     let res_kinds_sql = node_kinds_in_sql(RESOURCE_NODE_KINDS);
-    let excl_s_sql = node_kinds_in_sql(&[NodeKind::Project, NodeKind::Database, NodeKind::Domain]);
+    let excl_s_sql = node_kinds_in_sql(&[
+        NodeKind::Project,
+        NodeKind::Database,
+        NodeKind::Domain,
+        NodeKind::Cluster,
+    ]);
     let acc_rels_sql = rel_kinds_in_sql(&[
         RelationshipKind::AccessedBy,
         RelationshipKind::TransitivelyCalls,

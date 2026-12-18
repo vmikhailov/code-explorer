@@ -98,6 +98,7 @@ impl TempWorkspace {
                 shared_databases_only: false,
                 clustered: Some(true),
                 expanded_clusters: expanded,
+                ..Default::default()
             },
         )
         .expect("build domain view")

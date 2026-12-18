@@ -96,6 +96,7 @@ impl TempWorkspace {
                 shared_databases_only: false,
                 clustered: Some(false),
                 expanded_clusters: Vec::new(),
+                ..Default::default()
             },
         )
         .expect("build tiers view");

@@ -665,6 +665,9 @@ fn hydrate_non_subtree_graph(
             structural_nids.insert(nid, kind);
             continue;
         }
+        if kind == NodeKind::Cluster {
+            continue;
+        }
 
         let is_proj = kind == NodeKind::Project || is_project_role_kind(kind);
         let path_rebased = if raw_path.is_empty() && !is_proj && kind != NodeKind::Folder {
@@ -966,6 +969,7 @@ pub(crate) fn deserialize_node_data(kind: NodeKind, val: &serde_json::Value) -> 
         NodeKind::Transaction => deserialize_props::<TransactionProps>(val).map(NodeData::Transaction),
         NodeKind::Policy => deserialize_props::<PolicyProps>(val).map(NodeData::Policy),
         NodeKind::Job => deserialize_props::<JobProps>(val).map(NodeData::Job),
+        NodeKind::Cluster => deserialize_props::<ClusterProps>(val).map(NodeData::Cluster),
         _ => None,
     }
 }

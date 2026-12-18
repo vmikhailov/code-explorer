@@ -85,7 +85,7 @@ impl OntologyLayer {
             Self::L4 => {
                 "Runtime architecture (Services, Endpoints, Databases, Topics, External APIs)"
             }
-            Self::L5 => "Domain-Driven Design architecture (Domains, Bounded Contexts)",
+            Self::L5 => "Logical architecture (Clusters, Domains, Bounded Contexts)",
         }
     }
 
@@ -144,7 +144,7 @@ impl OntologyLayer {
                 NodeKind::Query,
                 NodeKind::Message,
             ],
-            Self::L5 => &[NodeKind::Domain, NodeKind::BoundedContext],
+            Self::L5 => &[NodeKind::Cluster, NodeKind::Domain, NodeKind::BoundedContext],
         }
     }
 
@@ -162,8 +162,8 @@ impl OntologyLayer {
 }
 
 impl NodeKind {
-    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=60`).
-    pub const SLOT_COUNT: usize = 61;
+    /// Number of dense array slots needed to index any `NodeKind` discriminant (`0..=61`).
+    pub const SLOT_COUNT: usize = 62;
 
     /// Returns the dense array slot index (`self as usize`, always `< Self::SLOT_COUNT`).
     #[inline]
@@ -232,6 +232,7 @@ impl NodeKind {
             | Self::Telemetry => OntologyLayer::L4,
 
             Self::LogicalStructure
+            | Self::Cluster
             | Self::Domain
             | Self::BoundedContext
             | Self::DbSchema

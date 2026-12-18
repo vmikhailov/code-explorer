@@ -627,7 +627,7 @@ mod tests {
                 total_cats += 1;
             }
         }
-        assert_eq!(total_cats, 37);
+        assert_eq!(total_cats, 38);
     }
 
     #[test]

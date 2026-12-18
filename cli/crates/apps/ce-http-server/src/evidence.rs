@@ -69,7 +69,7 @@ const LAYER4_KINDS: &[NodeKind] = &[
     NodeKind::Transaction,
     NodeKind::Message,
 ];
-const LAYER5_KINDS: &[NodeKind] = &[NodeKind::Domain, NodeKind::BoundedContext];
+const LAYER5_KINDS: &[NodeKind] = &[NodeKind::Cluster, NodeKind::Domain, NodeKind::BoundedContext];
 
 const NON_INTERNAL_TOPIC_PRED: &str = "(n.kind <> 18 OR (coalesce(json_extract(n.properties, '$.is_internal'), 'false') <> 'true' AND coalesce(json_extract(n.properties, '$.broker_type'), '') NOT IN ('mediatr', 'in-memory')))";
 

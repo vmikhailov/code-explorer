@@ -569,6 +569,111 @@ impl IndexedGraphWriter {
         stats.elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(stats)
     }
+
+    /// Atomically replaces all Layer 5 `:Cluster` nodes and their outgoing edges in `graph.db`
+    /// while maintaining `LogicalStructure`, `identifier_fts`, and `taxonomy_v2_json` in a single
+    /// WAL transaction. Used by incremental scans to guarantee 0-diff parity with full scans.
+    pub fn replace_l5_clusters(
+        db_path: &Path,
+        nodes: &[DeltaNode],
+        edges: &[DeltaEdge],
+    ) -> Result<(usize, usize)> {
+        let mut conn = open_rw(db_path)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut tax = TaxonomyDelta::load(&tx)?;
+
+        // 1. Delete all existing `:Cluster` nodes and their incident edges.
+        let old_cluster_nids: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT nid FROM nodes WHERE kind = ?1")?;
+            let rows = stmt.query_map(params![NodeKind::Cluster.id()], |r| r.get::<_, i64>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        for nid in old_cluster_nids {
+            tax.register_nid_kind(nid, NodeKind::Cluster.id());
+            delete_node_and_edges(&tx, nid, &mut tax)?;
+        }
+
+        // 2. If no clusters remain, prune `LogicalStructure` if it has no other children (Domain/BoundedContext).
+        if nodes.is_empty() {
+            let logical_nids: Vec<i64> = {
+                let mut stmt = tx.prepare("SELECT nid FROM nodes WHERE kind = ?1")?;
+                let rows =
+                    stmt.query_map(params![NodeKind::LogicalStructure.id()], |r| r.get::<_, i64>(0))?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                out
+            };
+            for lnid in logical_nids {
+                let child_count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM edges WHERE from_id = ?1",
+                    params![lnid],
+                    |r| r.get(0),
+                )?;
+                if child_count == 0 {
+                    tax.register_nid_kind(lnid, NodeKind::LogicalStructure.id());
+                    delete_node_and_edges(&tx, lnid, &mut tax)?;
+                }
+            }
+        } else {
+            let empty_jsonb: Vec<u8> = tx.query_row("SELECT jsonb('{}')", [], |r| r.get(0))?;
+            let mut next_nid: i64 =
+                tx.query_row("SELECT COALESCE(MAX(nid), 0) + 1 FROM nodes", [], |r| r.get(0))?;
+            let mut id_to_nid: FxHashMap<String, i64> = FxHashMap::default();
+
+            for node in nodes {
+                if let Some((existing_nid, existing_kind_id, _)) =
+                    lookup_node_meta_by_id(&tx, &node.id)?
+                {
+                    id_to_nid.insert(node.id.clone(), existing_nid);
+                    tax.register_nid_kind(existing_nid, existing_kind_id);
+                    if node.kind == NodeKind::Cluster {
+                        update_existing_node_properties(&tx, existing_nid, node, &empty_jsonb)?;
+                    }
+                } else {
+                    let nid = next_nid;
+                    next_nid += 1;
+                    insert_new_node(&tx, nid, node, &empty_jsonb, &mut tax)?;
+                    id_to_nid.insert(node.id.clone(), nid);
+                }
+            }
+
+            for edge in edges {
+                let Some(from_nid) = resolve_or_lookup_nid(&tx, &mut id_to_nid, &edge.from_id)?
+                else {
+                    continue;
+                };
+                let Some(to_nid) = resolve_or_lookup_nid(&tx, &mut id_to_nid, &edge.to_id)? else {
+                    continue;
+                };
+                if from_nid == to_nid {
+                    continue;
+                }
+                upsert_edge(
+                    &tx,
+                    from_nid,
+                    to_nid,
+                    edge.kind,
+                    edge.properties_json.as_deref(),
+                    &mut tax,
+                )?;
+            }
+        }
+
+        let (total_nodes, total_edges, taxonomy) = tax.finish(&tx)?;
+        if let Ok(tax_json) = serde_json::to_string(&taxonomy) {
+            let mut stmt_meta =
+                tx.prepare_cached("INSERT OR REPLACE INTO metadata (key, value) VALUES (?1, ?2)")?;
+            stmt_meta.execute(params![META_TAXONOMY_KEY, tax_json.as_str()])?;
+        }
+        tx.commit()?;
+        Ok((total_nodes, total_edges))
+    }
 }
 
 fn open_rw(db_path: &Path) -> Result<Connection> {
@@ -610,6 +715,7 @@ fn is_protected_from_file_deletion(kind: NodeKind) -> bool {
                 | NodeKind::SyntaxStructure
                 | NodeKind::SemanticStructure
                 | NodeKind::LogicalStructure
+                | NodeKind::Cluster
                 | NodeKind::Folder
                 | NodeKind::Project
                 | NodeKind::ProjectSyntax

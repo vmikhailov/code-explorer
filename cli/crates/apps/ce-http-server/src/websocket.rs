@@ -520,6 +520,18 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                         .collect()
                 })
                 .unwrap_or_default();
+            let max_nodes = payload
+                .get("maxNodes")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let max_edges = payload
+                .get("maxEdges")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let opts = ViewQueryOptions {
                 view,
                 scope,
@@ -527,6 +539,9 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 shared_databases_only,
                 clustered,
                 expanded_clusters,
+                max_nodes,
+                max_edges,
+                force,
             };
             match build_view_graph_with_opts(ctx, &opts) {
                 Ok(graph) => envelope(
@@ -572,7 +587,20 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                 .get("includeLibraries")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match crate::views::build_tiers_or_c1_dto(ctx, incl, true) {
+            let max_nodes = payload
+                .get("maxNodes")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let max_edges = payload
+                .get("maxEdges")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limits = crate::views::GraphSizeLimits::resolve(max_nodes, max_edges, force);
+            match crate::views::build_tiers_or_c1_dto_with_limits(ctx, incl, true, limits) {
                 Ok(graph) => envelope(
                     "QUERY_RESPONSE",
                     req_id,

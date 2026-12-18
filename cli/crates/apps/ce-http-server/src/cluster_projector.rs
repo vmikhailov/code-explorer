@@ -248,44 +248,8 @@ struct ClusteredSnapshot {
     private_infra_counts: HashMap<String, (usize, usize, usize)>,
 }
 
-/// Entry point for `DomainMap` (`clustered = None | Some(false) | Some(true)`), matching C# `GetDomainOrClusteredGraphAsync`.
-pub fn build_domain_or_clustered_json(
-    store: &GraphStore,
-    workspace_root: &Path,
-    include_libraries: bool,
-    shared_databases_only: bool,
-    clustered: Option<bool>,
-    expanded_clusters: &[String],
-) -> Result<Value, String> {
-    let empty_parsers = ce_parser_sdk::ParserRegistry::new();
-    build_domain_or_clustered_json_with_parsers(
-        store,
-        workspace_root,
-        include_libraries,
-        shared_databases_only,
-        clustered,
-        expanded_clusters,
-        &empty_parsers,
-    )
-}
-
-/// Entry point for `DomainMap` using the active [`ce_parser_sdk::ParserRegistry`].
-pub fn build_domain_or_clustered_json_with_parsers(
-    store: &GraphStore,
-    workspace_root: &Path,
-    include_libraries: bool,
-    shared_databases_only: bool,
-    clustered: Option<bool>,
-    expanded_clusters: &[String],
-    parsers: &ce_parser_sdk::ParserRegistry,
-) -> Result<Value, String> {
-    let raw_domain = build_domain_architecture(store, workspace_root, true)?;
-    let coarsened = build_coarsened_workspace_graph(store, parsers);
-    let partition = partition_clusters(&coarsened, &raw_domain, workspace_root, 1.0, 0.15);
-    let snap = build_cluster_snapshot(raw_domain, &partition, coarsened);
-
-    let raw_service_and_lib_count = snap
-        .raw_domain
+fn count_raw_service_and_lib_entities(raw_domain: &DomainArchitecture) -> usize {
+    raw_domain
         .nodes
         .iter()
         .filter(|n| {
@@ -302,40 +266,321 @@ pub fn build_domain_or_clustered_json_with_parsers(
                 )
             )
         })
-        .count();
-    let cluster_count = snap.cluster_by_id.len();
-    let auto_eligible =
-        raw_service_and_lib_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && cluster_count >= 2;
-    let use_clusters = clustered.unwrap_or(auto_eligible);
+        .count()
+}
 
-    if use_clusters {
-        let g = project_clustered_graph(
+fn compute_live_cluster_snapshot(
+    store: &GraphStore,
+    workspace_root: &Path,
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> Result<(ClusteredSnapshot, usize, usize, bool), String> {
+    let raw_domain = build_domain_architecture(store, workspace_root, true)?;
+    let coarsened = build_coarsened_workspace_graph(store, parsers);
+    let partition = partition_clusters(&coarsened, &raw_domain, workspace_root, 1.0, 0.15);
+    let snap = build_cluster_snapshot(raw_domain, &partition, coarsened);
+    let raw_count = count_raw_service_and_lib_entities(&snap.raw_domain);
+    let cluster_count = snap.cluster_by_id.len();
+    let auto_eligible = raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && cluster_count >= 2;
+    Ok((snap, raw_count, cluster_count, auto_eligible))
+}
+
+/// Entry point for `DomainMap` (`clustered = None | Some(false) | Some(true)`), matching C# `GetDomainOrClusteredGraphAsync`.
+pub fn build_domain_or_clustered_json(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+) -> Result<Value, String> {
+    let empty_parsers = ce_parser_sdk::ParserRegistry::new();
+    build_domain_or_clustered_json_with_limits(
+        store,
+        workspace_root,
+        include_libraries,
+        shared_databases_only,
+        clustered,
+        expanded_clusters,
+        &empty_parsers,
+        None,
+    )
+}
+
+/// Entry point for `DomainMap` using the active [`ce_parser_sdk::ParserRegistry`].
+pub fn build_domain_or_clustered_json_with_parsers(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+) -> Result<Value, String> {
+    build_domain_or_clustered_json_with_limits(
+        store,
+        workspace_root,
+        include_libraries,
+        shared_databases_only,
+        clustered,
+        expanded_clusters,
+        parsers,
+        None,
+    )
+}
+
+/// Entry point for `DomainMap` / `Clusters` with sharply separated SQL query paths:
+/// - **Clustered path** (`clustered == Some(true)` or auto-clustered): queries materialized
+///   Layer 5 `:Cluster` nodes and top-down edges directly from SQLite (`l5-graph`), avoiding
+///   workspace coarsening and Leiden clustering on every request.
+/// - **Flat path** (`clustered == Some(false)` or small workspace): NEVER reads `:Cluster`
+///   nodes for projection and NEVER runs coarsening or Leiden; performs a fast SQL pre-flight
+///   count guard before loading `build_domain_architecture`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_domain_or_clustered_json_with_limits(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    clustered: Option<bool>,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    let l5_cluster_count = crate::cluster_l5_query::count_l5_top_clusters(store);
+
+    match clustered {
+        Some(true) => query_clustered_domain_graph(
+            store,
+            workspace_root,
+            include_libraries,
+            shared_databases_only,
+            expanded_clusters,
+            parsers,
+            l5_cluster_count,
+            limits,
+        ),
+        Some(false) => query_flat_domain_graph(
+            store,
+            workspace_root,
+            include_libraries,
+            shared_databases_only,
+            parsers,
+            l5_cluster_count,
+            limits,
+        ),
+        None => {
+            if l5_cluster_count >= 2 {
+                let (_, raw_count) =
+                    crate::cluster_l5_query::count_flat_domain_entities(store, true, parsers);
+                if raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD {
+                    return query_clustered_domain_graph(
+                        store,
+                        workspace_root,
+                        include_libraries,
+                        shared_databases_only,
+                        expanded_clusters,
+                        parsers,
+                        l5_cluster_count,
+                        limits,
+                    );
+                }
+                return query_flat_domain_graph(
+                    store,
+                    workspace_root,
+                    include_libraries,
+                    shared_databases_only,
+                    parsers,
+                    l5_cluster_count,
+                    limits,
+                );
+            }
+
+            if let Ok(Some(proj_count)) = store.get_cached_kind_count(NodeKind::Project)
+                && (proj_count as usize) < AUTO_CLUSTER_ENTITY_THRESHOLD
+            {
+                return query_flat_domain_graph(
+                    store,
+                    workspace_root,
+                    include_libraries,
+                    shared_databases_only,
+                    parsers,
+                    l5_cluster_count,
+                    limits,
+                );
+            }
+
+            // Legacy DB without L5 `:Cluster` nodes on a larger workspace: live fallback.
+            query_legacy_auto_domain_graph(
+                store,
+                workspace_root,
+                include_libraries,
+                shared_databases_only,
+                expanded_clusters,
+                parsers,
+                limits,
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn query_legacy_auto_domain_graph(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    let (snap, raw_count, cluster_count, auto_eligible) =
+        compute_live_cluster_snapshot(store, workspace_root, parsers)?;
+    if auto_eligible {
+        let mut g = project_clustered_graph(
             &snap,
             include_libraries,
             shared_databases_only,
             expanded_clusters,
             auto_eligible,
         );
-        return Ok(g.to_json());
+        g.metadata.insert("clusterSource".into(), "live".into());
+        return Ok(crate::views::apply_graph_size_guard(g.to_json(), limits));
     }
-
     let mut unclustered =
         build_flat_domain_graph_from_arch(&snap.raw_domain, include_libraries, shared_databases_only);
-    unclustered
-        .metadata
-        .insert("isClustered".into(), "false".into());
-    unclustered.metadata.insert(
+    populate_flat_metadata(&mut unclustered, raw_count, cluster_count, false, "live");
+    Ok(crate::views::apply_graph_size_guard(
+        unclustered.to_json(),
+        limits,
+    ))
+}
+
+/// **Query Path A (Clusters ON)**: reads materialized Layer 5 `:Cluster` nodes and top-down
+/// edges directly from SQLite (`l5-graph`), falling back to live clustering only on legacy DBs
+/// that contain zero L5 `:Cluster` nodes.
+#[allow(clippy::too_many_arguments)]
+fn query_clustered_domain_graph(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    expanded_clusters: &[String],
+    parsers: &ce_parser_sdk::ParserRegistry,
+    l5_cluster_count: usize,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    if l5_cluster_count > 0 {
+        let graph = crate::cluster_l5_query::query_l5_clustered_graph(
+            store,
+            include_libraries,
+            shared_databases_only,
+            expanded_clusters,
+            parsers,
+        )?;
+        return Ok(crate::views::apply_graph_size_guard(graph.to_json(), limits));
+    }
+
+    let (snap, _raw_count, _cluster_count, auto_eligible) =
+        compute_live_cluster_snapshot(store, workspace_root, parsers)?;
+    let mut graph = project_clustered_graph(
+        &snap,
+        include_libraries,
+        shared_databases_only,
+        expanded_clusters,
+        auto_eligible,
+    );
+    graph.metadata.insert("clusterSource".into(), "live".into());
+    Ok(crate::views::apply_graph_size_guard(graph.to_json(), limits))
+}
+
+/// **Query Path B (Clusters OFF / Flat)**: NEVER queries `:Cluster` nodes for projection and
+/// NEVER runs coarsening or Leiden. Short-circuits via fast SQL count pre-flight when flat
+/// entity count exceeds `limits`.
+fn query_flat_domain_graph(
+    store: &GraphStore,
+    workspace_root: &Path,
+    include_libraries: bool,
+    shared_databases_only: bool,
+    parsers: &ce_parser_sdk::ParserRegistry,
+    l5_cluster_count: usize,
+    limits: Option<crate::views::GraphSizeLimits>,
+) -> Result<Value, String> {
+    if !shared_databases_only
+        && let Some(lim) = limits
+        && lim.max_nodes > 0
+    {
+        let (expected_nodes, raw_count) =
+            crate::cluster_l5_query::count_flat_domain_entities(store, include_libraries, parsers);
+        if expected_nodes > lim.max_nodes {
+            let auto_eligible =
+                raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 2;
+            let extra = build_flat_guard_extra_meta(raw_count, l5_cluster_count, auto_eligible);
+            return Ok(crate::views::build_graph_too_large_dto(
+                "DomainMap",
+                Some("architecture"),
+                expected_nodes,
+                None,
+                lim,
+                extra,
+            ));
+        }
+    }
+
+    let raw_domain = build_domain_architecture(store, workspace_root, include_libraries)?;
+    let mut unclustered =
+        build_flat_domain_graph_from_arch(&raw_domain, include_libraries, shared_databases_only);
+    let raw_count = count_raw_service_and_lib_entities(&raw_domain);
+    let auto_eligible = raw_count >= AUTO_CLUSTER_ENTITY_THRESHOLD && l5_cluster_count >= 2;
+    populate_flat_metadata(
+        &mut unclustered,
+        raw_count,
+        l5_cluster_count,
+        auto_eligible,
+        "flat-direct",
+    );
+    Ok(crate::views::apply_graph_size_guard(
+        unclustered.to_json(),
+        limits,
+    ))
+}
+
+fn build_flat_guard_extra_meta(
+    raw_count: usize,
+    cluster_count: usize,
+    auto_eligible: bool,
+) -> serde_json::Map<String, Value> {
+    let mut extra = serde_json::Map::new();
+    extra.insert("level".into(), serde_json::json!("Domain"));
+    extra.insert("isClustered".into(), serde_json::json!("false"));
+    extra.insert(
+        "autoClusterEligible".into(),
+        serde_json::json!(if auto_eligible { "true" } else { "false" }),
+    );
+    extra.insert("totalRawEntities".into(), serde_json::json!(raw_count.to_string()));
+    extra.insert("clusterCount".into(), serde_json::json!(cluster_count.to_string()));
+    extra.insert("clusterSource".into(), serde_json::json!("flat-preflight-guard"));
+    extra
+}
+
+fn populate_flat_metadata(
+    graph: &mut TopoGraph,
+    raw_count: usize,
+    cluster_count: usize,
+    auto_eligible: bool,
+    source: &str,
+) {
+    graph.metadata.insert("isClustered".into(), "false".into());
+    graph.metadata.insert(
         "autoClusterEligible".into(),
         if auto_eligible { "true" } else { "false" }.into(),
     );
-    unclustered.metadata.insert(
-        "totalRawEntities".into(),
-        raw_service_and_lib_count.to_string(),
-    );
-    unclustered
+    graph
+        .metadata
+        .insert("totalRawEntities".into(), raw_count.to_string());
+    graph
         .metadata
         .insert("clusterCount".into(), cluster_count.to_string());
-    Ok(unclustered.to_json())
+    graph.metadata.insert("clusterSource".into(), source.into());
 }
 
 fn build_coarsened_workspace_graph(
