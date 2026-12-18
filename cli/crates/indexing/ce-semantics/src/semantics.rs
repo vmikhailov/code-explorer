@@ -708,32 +708,62 @@ fn apply_data_store_rules(
 
         let mut emitted_db_id: Option<String> = None;
         let db_name = rule.static_target.unwrap_or(rule.db_engine);
-        let is_sql_engine = ce_ontology::DatabaseEngineKind::from_label(rule.db_engine)
-            .is_some_and(ce_ontology::DatabaseEngineKind::is_sql_compatible);
-        if !ctx.is_test && is_file_active {
-            let db_id = ids::database_id(rule.db_engine, db_name);
-            pf.add_node(
-                ExtractedNode::new(&db_id, NodeKind::Database, db_name)
-                    .with_prop("engine", json!(rule.db_engine))
-                    .with_prop("extension", json!(ext.id)),
-            );
-            pf.add_edge(
-                ExtractedEdge::new(&call.enclosing_id, &db_id, RelationshipKind::UsesDb)
-                    .with_prop("via", json!(ext.id))
-                    .with_prop("provider", json!(rule.db_engine)),
-            );
-
-            if rule.emit_dataset {
-                maybe_emit_dataset_node(call, rule.db_engine, &db_id, pf);
-            }
-            emitted_db_id = Some(db_id);
-        }
+        let is_cache_engine = ce_ontology::DatabaseCategoryKind::from_label(rule.db_engine)
+            == Some(ce_ontology::DatabaseCategoryKind::Cache);
+        let is_sql_engine = !is_cache_engine
+            && ce_ontology::DatabaseEngineKind::from_label(rule.db_engine)
+                .is_some_and(ce_ontology::DatabaseEngineKind::is_sql_compatible);
         let is_write = rule
             .is_write_methods
             .iter()
             .any(|m| m.eq_ignore_ascii_case(call.method));
+        if !ctx.is_test && is_file_active {
+            if is_cache_engine {
+                let cache_id = format!("cache:{}", db_name.to_ascii_lowercase());
+                let cache_rel = if is_write {
+                    let mlow = call.method.to_ascii_lowercase();
+                    if crate::lexicon::bridge_db()
+                        .cache_invalidate_method_tokens
+                        .iter()
+                        .any(|tok| mlow.contains(tok))
+                    {
+                        RelationshipKind::InvalidatesCache
+                    } else {
+                        RelationshipKind::WritesCache
+                    }
+                } else {
+                    RelationshipKind::ReadsCache
+                };
+                pf.add_node(
+                    ExtractedNode::new(&cache_id, NodeKind::Cache, db_name)
+                        .with_prop("engine", json!(ce_ontology::CacheEngineKind::Memory.as_str()))
+                        .with_prop("extension", json!(ext.id)),
+                );
+                pf.add_edge(
+                    ExtractedEdge::new(&call.enclosing_id, &cache_id, cache_rel)
+                        .with_prop("via", json!(ext.id)),
+                );
+            } else {
+                let db_id = ids::database_id(rule.db_engine, db_name);
+                pf.add_node(
+                    ExtractedNode::new(&db_id, NodeKind::Database, db_name)
+                        .with_prop("engine", json!(rule.db_engine))
+                        .with_prop("extension", json!(ext.id)),
+                );
+                pf.add_edge(
+                    ExtractedEdge::new(&call.enclosing_id, &db_id, RelationshipKind::UsesDb)
+                        .with_prop("via", json!(ext.id))
+                        .with_prop("provider", json!(rule.db_engine)),
+                );
+
+                if rule.emit_dataset {
+                    maybe_emit_dataset_node(call, rule.db_engine, &db_id, pf);
+                }
+                emitted_db_id = Some(db_id);
+            }
+        }
         let mut ds_query_id: Option<String> = None;
-        if rule.emit_query && !emitted_ds_query {
+        if rule.emit_query && !is_cache_engine && !emitted_ds_query {
             *query_seq += 1;
             let qid = emit_datastore_query_node(
                 ext,

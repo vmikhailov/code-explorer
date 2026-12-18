@@ -835,3 +835,21 @@ baseurl base_url prefixurl
 
 [url_accessor_properties]
 href origin pathname
+
+[non_db_conn_str_values]
+prefix | amqp:// | broker
+prefix | amqps:// | broker
+contains | endpoint=sb:// | broker
+contains | usedevelopmentstorage= | storage
+contains | defaultendpointsprotocol= | storage
+contains | blobendpoint= | storage
+contains | queueendpoint= | storage
+contains | fileendpoint= | storage
+contains | accountkey= | storage
+contains | sharedaccesssignature= | storage
+
+[non_db_conn_str_keys]
+eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
+
+[cache_invalidate_method_tokens]
+remove expire delete evict

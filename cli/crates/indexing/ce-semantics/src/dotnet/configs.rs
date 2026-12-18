@@ -38,7 +38,10 @@ pub fn classify_dotnet_config_kv(
 ) -> Option<ce_ontology::GraphNode> {
     let low_key = key.to_ascii_lowercase();
     let low_val = value.to_ascii_lowercase();
-    if low_val.is_empty() || !low_key.contains("connectionstring") {
+    if low_val.is_empty()
+        || !low_key.contains("connectionstring")
+        || !looks_like_connection_string(value)
+    {
         return None;
     }
     crate::typed_bridge::build_db_config_node(project_key, rel_path, key, &low_val)
@@ -277,16 +280,30 @@ fn emit_connection_string_db(
     let low = conn_str.to_ascii_lowercase();
 
     if name_low.contains("rabbitmq")
+        || name_low.contains("eventbus")
+        || name_low.contains("servicebus")
+        || name_low.contains("notificationhub")
+        || name_low.contains("eventhub")
         || low.starts_with("amqp://")
         || low.starts_with("amqps://")
         || low.contains("host=rabbitmq")
+        || low.contains("endpoint=sb://")
     {
-        let topic_id = ids::topic_id("rabbitmq", conn_name);
+        let broker = if low.contains("endpoint=sb://")
+            || name_low.contains("servicebus")
+            || name_low.contains("notificationhub")
+            || name_low.contains("eventhub")
+        {
+            "azure_servicebus"
+        } else {
+            "rabbitmq"
+        };
+        let topic_id = ids::topic_id(broker, conn_name);
         pf.add_node(
             ExtractedNode::new(&topic_id, NodeKind::Topic, conn_name)
                 .with_path(file_path)
                 .with_file_path(file_path)
-                .with_prop("broker", "rabbitmq")
+                .with_prop("broker", broker)
                 .with_prop("channel", conn_name)
                 .with_prop("target_kind", "broker"),
         );
@@ -300,6 +317,10 @@ fn emit_connection_string_db(
             file_id,
             RelationshipKind::DeclaredIn,
         ));
+        return;
+    }
+
+    if crate::typed_bridge::is_non_database_connection_string(&name_low, &low) {
         return;
     }
 
@@ -323,8 +344,19 @@ fn emit_connection_string_db(
         || low.contains(":memory:")
     {
         ("SQLite", "relational")
-    } else {
+    } else if low.contains("sqlserver")
+        || low.contains("mssql")
+        || low.contains("server=")
+        || low.contains("data source=")
+        || low.contains("initial catalog=")
+        || low.contains("database=")
+        || low.contains("trusted_connection=")
+        || low.contains("integrated security=")
+        || low.contains("multipleactiveresultsets=")
+    {
         ("SqlServer", "relational")
+    } else {
+        return;
     };
 
     let extracted_db = extract_conn_str_kv(conn_str, &["Database", "Initial Catalog"])

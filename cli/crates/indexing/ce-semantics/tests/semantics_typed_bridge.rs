@@ -759,4 +759,57 @@ fn m2c_lexicon_known_extensions_cloud_and_structural_validation() {
         })
     );
     assert!(ce_semantics::lexicon::is_build_tool_script("src/gulpfile.js"));
+
+    // Non-database connection strings (Azure Storage / Azurite, AMQP/EventBus, Service Bus)
+    // must not be misclassified as SQL Server / Database nodes.
+    assert!(
+        classify_config_kv_entry(
+            "EventsProcessor",
+            "src/EventsProcessor/appsettings.Development.json",
+            "azureStorageConnectionString",
+            "UseDevelopmentStorage=true",
+            2,
+        )
+        .is_none()
+    );
+    assert!(
+        classify_config_kv_entry(
+            "Api",
+            "src/Api/appsettings.Development.json",
+            "globalSettings.attachment.connectionString",
+            "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret",
+            10,
+        )
+        .is_none()
+    );
+    assert!(
+        classify_config_kv_entry(
+            "Basket.API",
+            "src/Basket.API/appsettings.json",
+            "ConnectionStrings.EventBus",
+            "amqp://localhost",
+            15,
+        )
+        .is_none()
+    );
+    assert!(
+        classify_config_kv_entry(
+            "Api",
+            "src/Api/appsettings.json",
+            "globalSettings.notificationHub.connectionString",
+            "Endpoint=sb://demo.servicebus.windows.net/;SharedAccessKeyName=Root",
+            20,
+        )
+        .is_none()
+    );
+    assert!(
+        classify_config_kv_entry(
+            "Api",
+            "src/Api/appsettings.json",
+            "globalSettings.storage.connectionString",
+            "SECRET",
+            10,
+        )
+        .is_none()
+    );
 }

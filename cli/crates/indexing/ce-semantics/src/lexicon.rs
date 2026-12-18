@@ -324,6 +324,9 @@ impl BridgeOntologyLexicon {
 pub(crate) struct BridgeDbLexicon {
     pub visibility_kinds: FxHashMap<&'static str, &'static str>,
     pub conn_str_engines: &'static [PatternRule],
+    pub non_db_conn_str_values: &'static [PatternRule],
+    pub non_db_conn_str_keys: &'static [&'static str],
+    pub cache_invalidate_method_tokens: &'static [&'static str],
     pub db_package_engines: &'static [PatternRule],
     pub generic_orm_db_names: FxHashSet<&'static str>,
     pub primitive_types: FxHashSet<&'static str>,
@@ -334,6 +337,9 @@ impl BridgeDbLexicon {
         Self {
             visibility_kinds: kv_map(s, "visibility_kinds"),
             conn_str_engines: pattern_rules(s, "conn_str_engines"),
+            non_db_conn_str_values: pattern_rules(s, "non_db_conn_str_values"),
+            non_db_conn_str_keys: words_list(s, "non_db_conn_str_keys"),
+            cache_invalidate_method_tokens: words_list(s, "cache_invalidate_method_tokens"),
             db_package_engines: pattern_rules(s, "db_package_engines"),
             generic_orm_db_names: words_set(s, "generic_orm_db_names"),
             primitive_types: words_set(s, "primitive_types"),

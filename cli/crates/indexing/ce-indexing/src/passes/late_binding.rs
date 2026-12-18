@@ -437,7 +437,8 @@ impl GraphPass for LateBindingPass {
                         {
                             stats.edges_added += 1;
                         }
-                        if let Some(caller_proj) = ctx.graph.owner_project(caller)
+                        if !is_passive_config_file_caller(ctx.graph, caller)
+                            && let Some(caller_proj) = ctx.graph.owner_project(caller)
                             && let Some(ep_proj) = ctx.graph.owner_project(ep_idx)
                             && caller_proj != ep_proj
                         {
@@ -644,6 +645,34 @@ fn collect_frontend_project_flags(
     )
 }
 
+fn is_passive_config_file_caller(graph: &WorkGraph, caller: NodeIdx) -> bool {
+    let node = graph.node(caller);
+    if node.kind() != NodeKind::File {
+        return false;
+    }
+    let raw = node
+        .file_path
+        .as_deref()
+        .or(node.path.as_deref())
+        .unwrap_or(&node.name);
+    let fname = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .to_ascii_lowercase();
+    if fname == ".env" || fname.starts_with(".env.") {
+        return true;
+    }
+    if fname.starts_with("ocelot.") || fname.starts_with("yarp.") {
+        return false;
+    }
+    let Some((_, ext)) = fname.rsplit_once('.') else {
+        return false;
+    };
+    ce_semantics::KnownUnparsedExtensions::is_config_ext(ext)
+        || matches!(ext, "properties" | "env" | "conf")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_or_prune_external_service(
     ctx: &mut PassContext<'_>,
@@ -665,6 +694,9 @@ fn finalize_or_prune_external_service(
 ) -> bool {
     if let Some(target_proj) = matched_target_proj {
         for &caller in callers {
+            if is_passive_config_file_caller(ctx.graph, caller) {
+                continue;
+            }
             if let Some(caller_proj) = ctx.graph.owner_project(caller)
                 && caller_proj != target_proj
                 && ctx
@@ -2908,5 +2940,101 @@ mod tests {
             g.data(arb_targets[0]),
             NodeData::ExternalService(es) if es.target_kind == TargetRefKind::Dynamic
         ));
+    }
+
+    #[test]
+    fn passive_config_file_urls_do_not_emit_inter_service_calls() {
+        use crate::options::IndexOptions;
+        use crate::passes::AnalysisScratch;
+        use crate::semantics::SemanticsRegistry;
+        use ce_ontology::{
+            ExternalServiceProps, FileProps, FunctionProps, GraphNode, ProjectProps,
+        };
+        use ce_parser_sdk::ParserRegistry;
+
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (p_icons, _) = g.add_node_or_get(GraphNode::new(
+            "proj:icons",
+            "Icons",
+            NodeData::Project(ProjectProps {
+                role: "service".into(),
+                ..Default::default()
+            }),
+        ));
+        let (p_api, _) = g.add_node_or_get(GraphNode::new(
+            "proj:api",
+            "Api",
+            NodeData::Project(ProjectProps {
+                role: "service".into(),
+                ..Default::default()
+            }),
+        ));
+        let (p_identity, _) = g.add_node_or_get(GraphNode::new(
+            "proj:identity",
+            "Identity",
+            NodeData::Project(ProjectProps {
+                role: "service".into(),
+                ..Default::default()
+            }),
+        ));
+
+        let (cfg_file, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:src/Icons/appsettings.Development.json",
+                "appsettings.Development.json",
+                NodeData::File(FileProps::default()),
+            )
+            .with_file_path("src/Icons/appsettings.Development.json"),
+        );
+        g.set_owner(cfg_file, Some(cfg_file), Some(p_icons), 0);
+
+        let (api_fn, _) = g.add_node_or_get(
+            GraphNode::new(
+                "fn:Api.TokenClient.Fetch",
+                "Fetch",
+                NodeData::Function(FunctionProps::default()),
+            )
+            .with_file_path("src/Api/TokenClient.cs"),
+        );
+        g.set_owner(api_fn, None, Some(p_api), 0);
+
+        let (ext_id, _) = g.add_node_or_get(GraphNode::new(
+            "es:identity",
+            "identity.example.com",
+            NodeData::ExternalService(ExternalServiceProps {
+                protocol: EndpointProtocol::Rest,
+                target: "https://identity.example.com".into(),
+                target_kind: TargetRefKind::Concrete,
+                service_name: Some("identity.example.com".into()),
+                ..Default::default()
+            }),
+        ));
+        g.add_edge(cfg_file, ext_id, RelationshipKind::ServiceCall, EdgeData::None);
+        g.add_edge(api_fn, ext_id, RelationshipKind::ServiceCall, EdgeData::None);
+
+        let parsers = ParserRegistry::new();
+        let semantics = SemanticsRegistry::new();
+        let options = IndexOptions::new(".", "test.db");
+        let mut ctx = PassContext {
+            graph: &mut g,
+            scratch: &mut scratch,
+            parsers: &parsers,
+            semantics: &semantics,
+            options: &options,
+        };
+        LateBindingPass.run(&mut ctx);
+
+        assert!(
+            !g.out_edges(p_icons)
+                .any(|e| e.kind == RelationshipKind::ServiceCall && e.to == p_identity),
+            "passive appsettings.json URL must not create Icons -> Identity ServiceCall"
+        );
+        assert!(
+            g.out_edges(p_api)
+                .any(|e| e.kind == RelationshipKind::ServiceCall && e.to == p_identity),
+            "real Function caller must still create Api -> Identity ServiceCall"
+        );
     }
 }

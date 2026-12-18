@@ -5,6 +5,16 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.1] - 2026-12-18
+
+### Fixed
+- **False Inter-Service Calls from Passive Configuration Files (`ce-indexing`)**:
+  - Updated `LateBindingPass` (`is_passive_config_file_caller` backed by `KnownUnparsedExtensions::is_config_ext`) so URLs declared in passive configuration files (`appsettings*.json`, `*.yaml`, `*.toml`, `*.config`, `*.env`, `*.properties`) do not synthesize `Project -> Project` `SERVICE_CALL` edges without an executable caller in code (preserving API gateway manifests such as `ocelot.*` and `yarp.*`). Eliminates false service-to-service fan-out when shared base-URI blocks are duplicated across microservice configs.
+- **Database & Cache Classification Hygiene (`ce-semantics`)**:
+  - Updated `apply_data_store_rules` so `db_engine = "Cache"` rules emit canonical `NodeKind::Cache` (`cache:<name>`) + `ReadsCache`/`WritesCache`/`InvalidatesCache` edges instead of `NodeKind::Database` + `UsesDb`.
+  - Filtered non-database connection strings (Azure Storage / Azurite `UseDevelopmentStorage=true`, `DefaultEndpointsProtocol=`, `AccountKey=`; message brokers `amqp://`, `Endpoint=sb://`, `EventBus`, `ServiceBus`, `NotificationHub`) and structureless placeholder values (`"SECRET"`, `"TODO"`) out of `Database` / `SqlServer` inference in `build_db_config_node` and `.NET` config extraction.
+  - Mapped shell DB CLI tools (`sqlcmd`, `psql`, `mysql`, `sqlite3`, `bq`) in `common_hooks.rs` to their canonical database engine names (`SQL Server`, `PostgreSQL`, `MySQL`, `SQLite`, `BigQuery`) instead of emitting tool-named database nodes.
+
 ## [2.4.0] - 2026-12-18
 
 ### Added

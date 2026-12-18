@@ -2090,13 +2090,36 @@ pub fn classify_param_nature_generic(
     }
 }
 
+/// Returns `true` when a configuration key/value represents cloud object/blob storage
+/// (e.g., Azure Storage / Azurite) or a message broker (e.g., AMQP / Azure Service Bus /
+/// EventBus / NotificationHub) rather than a database engine.
+pub(crate) fn is_non_database_connection_string(low_key: &str, low_val: &str) -> bool {
+    let lex = crate::lexicon::bridge_db();
+    if crate::lexicon::first_rule_match(lex.non_db_conn_str_values, low_val).is_some() {
+        return true;
+    }
+    detect_db_engine_from_conn_str(low_val).is_none()
+        && lex.non_db_conn_str_keys.iter().any(|k| low_key.contains(k))
+}
+
 pub(crate) fn build_db_config_node(
     project_key: &str,
     rel_path: &str,
     key: &str,
     low_val: &str,
 ) -> Option<GraphNode> {
+    if is_non_database_connection_string(&key.to_ascii_lowercase(), low_val) {
+        return None;
+    }
     let engine = detect_db_engine_from_conn_str(low_val);
+    let has_conn_structure = low_val.contains('=')
+        || low_val.contains("://")
+        || low_val.contains(':')
+        || low_val.contains('.')
+        || low_val.contains('/');
+    if engine.is_none() && !has_conn_structure {
+        return None;
+    }
     let leaf = key.rsplit(['.', ':']).next().unwrap_or(key);
     let leaf_low = leaf.to_ascii_lowercase();
     let is_generic_leaf = crate::lexicon::bridge_misc()

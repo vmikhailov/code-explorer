@@ -531,14 +531,22 @@ pub fn apply_shell_uast_semantics<'a>(
             }
 
             if DB_CLI_TOOLS.contains(&lower.as_str()) {
-                let db_id = ids::database_id(&lower, &lower);
+                let engine_name = match lower.as_str() {
+                    "sqlcmd" => "SQL Server",
+                    "psql" => "PostgreSQL",
+                    "mysql" => "MySQL",
+                    "sqlite3" => "SQLite",
+                    "bq" => "BigQuery",
+                    _ => lower.as_str(),
+                };
+                let db_id = ids::database_id(engine_name, engine_name);
                 if seen_nodes.insert(db_id.clone()) {
                     out.parsed.add_node(
-                        ExtractedNode::new(&db_id, NodeKind::Database, lower.as_str())
+                        ExtractedNode::new(&db_id, NodeKind::Database, engine_name)
                             .with_path(ctx.file_path)
                             .with_file_path(ctx.file_path)
                             .with_language("shell")
-                            .with_prop("engine", json!(&lower)),
+                            .with_prop("engine", json!(engine_name)),
                     );
                 }
                 add_edge_once(
