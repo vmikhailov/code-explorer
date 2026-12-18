@@ -1654,8 +1654,7 @@ fn load_manual_cluster_overrides(
 ) -> (FxHashMap<usize, String>, FxHashMap<String, String>) {
     let mut assignments: FxHashMap<usize, String> = FxHashMap::default();
     let mut display_names: FxHashMap<String, String> = FxHashMap::default();
-    let cfg_path = ce_storage::resolve_ce_data_dir(workspace_root).join("clusters.json");
-    let Ok(text) = std::fs::read_to_string(cfg_path) else {
+    let Some(text) = crate::discovery::read_ce_clusters_config(workspace_root) else {
         return (assignments, display_names);
     };
     let Ok(parsed) = serde_json::from_str::<ManualClusterFile>(&text) else {

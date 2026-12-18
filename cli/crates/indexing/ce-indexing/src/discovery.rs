@@ -120,6 +120,11 @@ pub struct DiscoveryResult {
     pub placeholder_topics: Vec<String>,
 }
 
+/// Reads optional manual cluster overrides from `.ce/clusters.json`.
+pub(crate) fn read_ce_clusters_config(root: &Path) -> Option<String> {
+    std::fs::read_to_string(ce_storage::resolve_ce_data_dir(root).join("clusters.json")).ok()
+}
+
 /// Walks `options.workspace_root` once respecting `.gitignore` and ignore directories.
 pub fn discover_workspace(
     options: &IndexOptions,
