@@ -85,7 +85,7 @@ Count the inversions:
 ```ce-graph
 {
   "title": "Cross-Subproject Call Graph Across GStreamer Monorepo (commit d305ea63)",
-  "subtitle": "Hover any node or edge to inspect resolved call counts; zero upward calls exist into plugins",
+  "subtitle": "Click any node or edge to inspect resolved call counts; zero upward calls exist into plugins",
   "views": [
     { "id": "all", "label": "All edges" },
     { "id": "strict_dag", "label": "Core & Base DAG" },
@@ -287,7 +287,7 @@ We also checked whether core's private boundary (`gst_private.h` and `_priv_*` s
 ```ce-graph
 {
   "title": "Internal Layering of subprojects/gstreamer Core (349K LOC)",
-  "subtitle": "Hover nodes to inspect LOC and gst_private.h access; gst/ makes zero upward calls",
+  "subtitle": "Click nodes to inspect LOC and gst_private.h access; gst/ makes zero upward calls",
   "views": [
     { "id": "all", "label": "All internal links" },
     { "id": "private_boundary", "label": "gst_private.h consumers" }

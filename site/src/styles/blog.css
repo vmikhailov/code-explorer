@@ -577,7 +577,8 @@
   overflow: hidden;
 }
 
-.page-blog .ce-graph-head {
+.page-blog .ce-graph-head,
+.blog-diagram-modal--ce-graph .ce-graph-modal-head {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -588,19 +589,41 @@
   border-bottom: 1px solid var(--line);
 }
 
-.page-blog .ce-graph-title {
+.page-blog .ce-graph-head-actions,
+.blog-diagram-modal--ce-graph .ce-graph-head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-blog .ce-graph-expand-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.blog-diagram-modal--ce-graph .ce-graph-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-blog .ce-graph-title,
+.blog-diagram-modal--ce-graph .ce-graph-title {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--ink-2);
 }
 
-.page-blog .ce-graph-views {
+.page-blog .ce-graph-views,
+.blog-diagram-modal--ce-graph .ce-graph-views {
   display: inline-flex;
   flex-wrap: wrap;
   gap: var(--s-1);
 }
 
-.page-blog .ce-graph-pill {
+.page-blog .ce-graph-pill,
+.blog-diagram-modal--ce-graph .ce-graph-pill {
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   color: var(--ink-2);
@@ -612,12 +635,14 @@
   transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
 }
 
-.page-blog .ce-graph-pill:hover {
+.page-blog .ce-graph-pill:hover,
+.blog-diagram-modal--ce-graph .ce-graph-pill:hover {
   color: var(--ink);
   border-color: var(--line-strong);
 }
 
-.page-blog .ce-graph-pill[aria-selected="true"] {
+.page-blog .ce-graph-pill[aria-selected="true"],
+.blog-diagram-modal--ce-graph .ce-graph-pill[aria-selected="true"] {
   color: var(--ink);
   background: var(--bg-raise-2);
   border-color: var(--signal);
@@ -635,12 +660,15 @@
 }
 
 .page-blog .ce-graph-edge,
-.page-blog .ce-graph-node {
+.page-blog .ce-graph-node,
+.blog-diagram-modal--ce-graph .ce-graph-edge,
+.blog-diagram-modal--ce-graph .ce-graph-node {
   transition: opacity 160ms var(--ease);
   cursor: pointer;
 }
 
-.page-blog .ce-graph-foot {
+.page-blog .ce-graph-foot,
+.blog-diagram-modal--ce-graph .ce-graph-foot {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -652,7 +680,8 @@
   font-size: var(--text-xs);
 }
 
-.page-blog .ce-graph-legend {
+.page-blog .ce-graph-legend,
+.blog-diagram-modal--ce-graph .ce-graph-legend {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -660,13 +689,15 @@
   color: var(--ink-3);
 }
 
-.page-blog .ce-graph-key {
+.page-blog .ce-graph-key,
+.blog-diagram-modal--ce-graph .ce-graph-key {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.page-blog .ce-graph-key::before {
+.page-blog .ce-graph-key::before,
+.blog-diagram-modal--ce-graph .ce-graph-key::before {
   content: "";
   width: 12px;
   height: 2px;
@@ -674,15 +705,29 @@
   background: var(--ink-3);
 }
 
-.page-blog .ce-graph-key--ok::before { background: var(--ok); }
-.page-blog .ce-graph-key--bad::before { background: var(--bad); }
-.page-blog .ce-graph-key--warn::before { background: var(--signal); }
-.page-blog .ce-graph-key--info::before { background: #38bdf8; }
+.page-blog .ce-graph-key--ok::before,
+.blog-diagram-modal--ce-graph .ce-graph-key--ok::before { background: var(--ok); }
+.page-blog .ce-graph-key--bad::before,
+.blog-diagram-modal--ce-graph .ce-graph-key--bad::before { background: var(--bad); }
+.page-blog .ce-graph-key--warn::before,
+.blog-diagram-modal--ce-graph .ce-graph-key--warn::before { background: var(--signal); }
+.page-blog .ce-graph-key--info::before,
+.blog-diagram-modal--ce-graph .ce-graph-key--info::before { background: #38bdf8; }
 
-.page-blog .ce-graph-status {
+.page-blog .ce-graph-status,
+.blog-diagram-modal--ce-graph .ce-graph-status {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--ink-2);
+}
+
+.blog-diagram-modal--ce-graph {
+  width: min(1440px, 96vw);
+  height: min(90vh, 920px);
+}
+
+.blog-diagram-modal--ce-graph .ce-graph-modal-viewport {
+  background: #0b101b;
 }
 
 .page-blog .ce-graph-fallback {

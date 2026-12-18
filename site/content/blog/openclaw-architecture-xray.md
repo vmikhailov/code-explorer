@@ -55,7 +55,7 @@ Then we inspected `package.json` and `src/plugin-sdk/`. Out of 377 total entries
 ```ce-graph
 {
   "title": "Goodhart's Law on OpenClaw's Plugin Boundary (commit 07fe0437)",
-  "subtitle": "Hover any node or edge to inspect exact counts, or switch views to trace plugin fan-out through the SDK facade",
+  "subtitle": "Click any node or edge to inspect exact counts, or switch views to trace plugin fan-out through the SDK facade",
   "views": [
     { "id": "all", "label": "All paths" },
     { "id": "entry", "label": "Plugin -> SDK" },
@@ -182,7 +182,7 @@ The strangest split sits between `src/config/` and `src/state/`. `src/config/ses
 ```ce-graph
 {
   "title": "SQL Table Ownership Spread Across src/ and scripts/",
-  "subtitle": "Hover any node or edge to inspect file counts and read/write operations",
+  "subtitle": "Click any node or edge to inspect file counts and read/write operations",
   "views": [
     { "id": "all", "label": "All table access" },
     { "id": "sessions", "label": "session_nodes (149 files)" },

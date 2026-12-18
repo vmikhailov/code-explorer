@@ -42,7 +42,7 @@ One surprise from extracting endpoints was that Ollama runs three distinct HTTP 
 ```ce-graph
 {
   "title": "Ollama Server Topology and Runtime Dispatch (commit 51c2b71d)",
-  "subtitle": "Hover any node or edge to inspect files, or switch views to isolate inference vs desktop storage",
+  "subtitle": "Click any node or edge to inspect files, or switch views to isolate inference vs desktop storage",
   "views": [
     { "id": "all", "label": "All layers" },
     { "id": "inference", "label": "Inference dispatch" },
@@ -178,7 +178,7 @@ Two other table accesses stood out immediately.
 ```ce-graph
 {
   "title": "SQLite Table Data Lineage Inside ollama/ollama",
-  "subtitle": "Hover any node or edge to inspect exact file paths and SQL operations",
+  "subtitle": "Click any node or edge to inspect exact file paths and SQL operations",
   "views": [
     { "id": "all", "label": "All SQLite paths" },
     { "id": "vscode", "label": "VS Code state.vscdb" },

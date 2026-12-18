@@ -54,7 +54,7 @@ You need a local, queryable graph that connects functions and types to HTTP and 
 ```ce-graph
 {
   "title": "SIG-TWENTY-003: Cross-Module Table Encapsulation (twentyhq/twenty)",
-  "subtitle": "Hover any node or edge to inspect rule status, or toggle Before / After gate",
+  "subtitle": "Click any node or edge to inspect rule status, or toggle Before / After gate",
   "views": [
     { "id": "all", "label": "All paths" },
     { "id": "before", "label": "Before gate (Fail)" },

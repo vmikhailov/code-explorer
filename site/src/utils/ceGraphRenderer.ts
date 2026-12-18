@@ -569,26 +569,104 @@ function buildTokenShapeElement(
 }
 
 let graphUid = 0;
+let activeCeModalCleanup: (() => void) | null = null;
 
-function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
+interface MountCeGraphOptions {
+  isModal?: boolean;
+  initialView?: string;
+  initialSelectedNodeId?: string | null;
+  initialSelectedEdgeIndex?: number | null;
+  onClose?: () => void;
+}
+
+function openCeGraphModal(
+  spec: CeGraphSpec,
+  initialView: string,
+  initialSelectedNodeId: string | null,
+  initialSelectedEdgeIndex: number | null,
+): void {
+  activeCeModalCleanup?.();
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'blog-diagram-modal-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+  backdrop.setAttribute('aria-label', spec.title || 'Expanded architecture diagram');
+
+  const modal = document.createElement('div');
+  modal.className = 'blog-diagram-modal blog-diagram-modal--ce-graph';
+  backdrop.append(modal);
+  document.body.appendChild(backdrop);
+
+  const prevOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+
+  let modalInternalCleanup: (() => void) | null = null;
+
+  const close = () => {
+    modalInternalCleanup?.();
+    document.removeEventListener('keydown', onKeyDown);
+    backdrop.removeEventListener('click', onBackdropClick);
+    document.body.style.overflow = prevOverflow;
+    backdrop.remove();
+    if (activeCeModalCleanup === close) {
+      activeCeModalCleanup = null;
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      close();
+    }
+  };
+  const onBackdropClick = (e: MouseEvent) => {
+    if (e.target === backdrop) {
+      close();
+    }
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  backdrop.addEventListener('click', onBackdropClick);
+  activeCeModalCleanup = close;
+
+  modalInternalCleanup = mountCeGraph(modal, spec, {
+    isModal: true,
+    initialView,
+    initialSelectedNodeId,
+    initialSelectedEdgeIndex,
+    onClose: close,
+  });
+}
+
+function mountCeGraph(
+  figure: HTMLElement,
+  spec: CeGraphSpec,
+  opts: MountCeGraphOptions = {},
+): () => void {
+  const isModal = Boolean(opts.isModal);
   const uid = ++graphUid;
   const { width, height, groupRects, nodePositions } = layoutGraph(spec);
   const views = spec.views && spec.views.length > 0 ? spec.views : [];
-  let activeView = views[0]?.id || 'all';
+  let activeView = opts.initialView || views[0]?.id || 'all';
 
   figure.innerHTML = '';
 
-  // Top HUD bar with title + view filter pills
+  // Top HUD bar with title + view filter pills + Expand (or zoom/Close in modal)
   const head = document.createElement('div');
-  head.className = 'ce-graph-head';
+  head.className = isModal ? 'blog-diagram-modal-head ce-graph-modal-head' : 'ce-graph-head';
 
   const titleWrap = document.createElement('div');
   titleWrap.className = 'ce-graph-title-wrap';
   const titleSpan = document.createElement('span');
-  titleSpan.className = 'ce-graph-title';
+  titleSpan.className = isModal ? 'blog-diagram-modal-title ce-graph-title' : 'ce-graph-title';
   titleSpan.textContent = spec.title || 'Architecture graph';
   titleWrap.append(titleSpan);
   head.append(titleWrap);
+
+  const actionsWrap = document.createElement('div');
+  actionsWrap.className = isModal
+    ? 'blog-diagram-modal-controls ce-graph-head-actions'
+    : 'ce-graph-head-actions';
 
   const pills: HTMLButtonElement[] = [];
   if (views.length > 0) {
@@ -607,13 +685,64 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
       pillGroup.append(btn);
       pills.push(btn);
     }
-    head.append(pillGroup);
+    actionsWrap.append(pillGroup);
   }
+
+  let zoomOutBtn: HTMLButtonElement | null = null;
+  let zoomResetBtn: HTMLButtonElement | null = null;
+  let zoomInBtn: HTMLButtonElement | null = null;
+  let expandBtn: HTMLButtonElement | null = null;
+
+  if (isModal) {
+    const zoomGroup = document.createElement('div');
+    zoomGroup.className = 'ce-graph-zoom-controls';
+
+    zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.className = 'btn btn--sm';
+    zoomOutBtn.textContent = '-';
+    zoomOutBtn.setAttribute('aria-label', 'Zoom out');
+
+    zoomResetBtn = document.createElement('button');
+    zoomResetBtn.type = 'button';
+    zoomResetBtn.className = 'btn btn--sm measured';
+    zoomResetBtn.textContent = '100%';
+
+    zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.className = 'btn btn--sm';
+    zoomInBtn.textContent = '+';
+    zoomInBtn.setAttribute('aria-label', 'Zoom in');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn btn--primary btn--sm';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => opts.onClose?.());
+
+    zoomGroup.append(zoomOutBtn, zoomResetBtn, zoomInBtn, closeBtn);
+    actionsWrap.append(zoomGroup);
+  } else {
+    expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'btn btn--sm ce-graph-expand-btn';
+    expandBtn.textContent = 'Expand';
+    expandBtn.setAttribute('aria-label', `Expand ${spec.title || 'architecture diagram'}`);
+    actionsWrap.append(expandBtn);
+  }
+
+  head.append(actionsWrap);
   figure.append(head);
 
-  // Canvas stage
+  // Canvas stage (or pan/zoom viewport in modal)
   const stage = document.createElement('div');
-  stage.className = 'ce-graph-stage';
+  stage.className = isModal ? 'blog-diagram-modal-stage ce-graph-modal-stage' : 'ce-graph-stage';
+  let viewport: HTMLDivElement | null = null;
+  if (isModal) {
+    viewport = document.createElement('div');
+    viewport.className = 'blog-diagram-modal-viewport ce-graph-modal-viewport';
+    viewport.append(stage);
+  }
 
   const svg = el('svg', {
     class: 'ce-graph-svg',
@@ -953,11 +1082,15 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
   }
 
   stage.append(svg);
-  figure.append(stage);
+  if (isModal && viewport) {
+    figure.append(viewport);
+  } else {
+    figure.append(stage);
+  }
 
-  // Footer with compact legend + interactive provenance status
+  // Footer with compact legend + interactive click-selection status
   const foot = document.createElement('div');
-  foot.className = 'ce-graph-foot';
+  foot.className = isModal ? 'ce-graph-foot ce-graph-modal-foot' : 'ce-graph-foot';
 
   const legend = document.createElement('div');
   legend.className = 'ce-graph-legend';
@@ -984,20 +1117,31 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
     legend.append(span);
   }
 
+  const normalizeHint = (raw?: string): string => {
+    const base = raw || 'Click any node or edge to inspect details.';
+    return base.replace(/\bHover\b/g, 'Click');
+  };
+
+  const getDefaultStatus = (): string => {
+    const hint = normalizeHint(views.find((v) => v.id === activeView)?.hint || spec.subtitle);
+    return isModal ? `${hint} Drag to pan, scroll wheel to zoom, press Esc to close.` : hint;
+  };
+
   const status = document.createElement('div');
   status.className = 'ce-graph-status';
-  const defaultStatus =
-    views.find((v) => v.id === activeView)?.hint ||
-    spec.subtitle ||
-    'Hover any node or edge to inspect rule status.';
-  status.textContent = defaultStatus;
+  status.textContent = getDefaultStatus();
 
   foot.append(legend, status);
   figure.append(foot);
 
-  // View filtering + ego-hover highlighting
-  let hoveredNodeId: string | null = null;
-  let hoveredEdge: CeGraphEdge | null = null;
+  // View filtering + click-to-focus highlighting (no hover flicker)
+  let selectedNodeId: string | null = opts.initialSelectedNodeId ?? null;
+  let selectedEdge: CeGraphEdge | null =
+    typeof opts.initialSelectedEdgeIndex === 'number' &&
+    opts.initialSelectedEdgeIndex >= 0 &&
+    opts.initialSelectedEdgeIndex < edgeBindings.length
+      ? edgeBindings[opts.initialSelectedEdgeIndex].edge
+      : null;
 
   const isEdgeInView = (edge: CeGraphEdge): boolean =>
     !edge.views || edge.views.length === 0 || edge.views.includes(activeView);
@@ -1011,10 +1155,10 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
       if (!inView) continue;
 
       let opacity = '1';
-      if (hoveredEdge) {
-        opacity = hoveredEdge === edge ? '1' : '0.18';
-      } else if (hoveredNodeId) {
-        const incident = edge.from === hoveredNodeId || edge.to === hoveredNodeId;
+      if (selectedEdge) {
+        opacity = selectedEdge === edge ? '1' : '0.18';
+      } else if (selectedNodeId) {
+        const incident = edge.from === selectedNodeId || edge.to === selectedNodeId;
         opacity = incident ? '1' : '0.16';
         if (incident) {
           activeNodes.add(edge.from);
@@ -1025,33 +1169,31 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
       pillGroup.style.opacity = opacity;
     }
 
-    if (hoveredEdge) {
-      activeNodes.add(hoveredEdge.from);
-      activeNodes.add(hoveredEdge.to);
+    if (selectedEdge) {
+      activeNodes.add(selectedEdge.from);
+      activeNodes.add(selectedEdge.to);
     }
-    if (hoveredNodeId) {
-      activeNodes.add(hoveredNodeId);
+    if (selectedNodeId) {
+      activeNodes.add(selectedNodeId);
     }
 
     for (const { node, el: nodeEl } of nodeBindings) {
-      const dim = (hoveredNodeId || hoveredEdge) && !activeNodes.has(node.id);
+      const dim = (selectedNodeId || selectedEdge) && !activeNodes.has(node.id);
       nodeEl.style.opacity = dim ? '0.28' : '1';
+      nodeEl.setAttribute('aria-pressed', selectedNodeId === node.id ? 'true' : 'false');
     }
 
-    if (hoveredEdge) {
+    if (selectedEdge) {
       status.textContent =
-        hoveredEdge.note ||
-        hoveredEdge.detail ||
-        `${hoveredEdge.from} -[${hoveredEdge.label}]-> ${hoveredEdge.to}`;
-    } else if (hoveredNodeId) {
-      const n = nodeMap.get(hoveredNodeId);
+        selectedEdge.note ||
+        selectedEdge.detail ||
+        `${selectedEdge.from} -[${selectedEdge.label}]-> ${selectedEdge.to}`;
+    } else if (selectedNodeId) {
+      const n = nodeMap.get(selectedNodeId);
       const sub = n?.note || n?.detail || n?.subtitle || n?.meta;
       status.textContent = sub ? `${n?.label} (${n?.kind}): ${sub}` : `${n?.label} (${n?.kind})`;
     } else {
-      status.textContent =
-        views.find((v) => v.id === activeView)?.hint ||
-        spec.subtitle ||
-        'Hover any node or edge to inspect rule status.';
+      status.textContent = getDefaultStatus();
     }
   };
 
@@ -1061,45 +1203,187 @@ function mountCeGraph(figure: HTMLElement, spec: CeGraphSpec): void {
       for (const b of pills) {
         b.setAttribute('aria-selected', b.dataset.view === activeView ? 'true' : 'false');
       }
-      hoveredNodeId = null;
-      hoveredEdge = null;
+      selectedNodeId = null;
+      selectedEdge = null;
       applyState();
     });
   }
 
+  let suppressClickAfterDrag = false;
+
+  const toggleNode = (nodeId: string, e: Event) => {
+    if (suppressClickAfterDrag) return;
+    e.stopPropagation();
+    selectedEdge = null;
+    selectedNodeId = selectedNodeId === nodeId ? null : nodeId;
+    applyState();
+  };
+
+  const toggleEdge = (edge: CeGraphEdge, e: Event) => {
+    if (suppressClickAfterDrag) return;
+    e.stopPropagation();
+    selectedNodeId = null;
+    selectedEdge = selectedEdge === edge ? null : edge;
+    applyState();
+  };
+
   for (const { node, el: nodeEl } of nodeBindings) {
-    const enter = () => {
-      hoveredNodeId = node.id;
-      hoveredEdge = null;
-      applyState();
-    };
-    const leave = () => {
-      hoveredNodeId = null;
-      applyState();
-    };
-    nodeEl.addEventListener('mouseenter', enter);
-    nodeEl.addEventListener('mouseleave', leave);
-    nodeEl.addEventListener('focus', enter);
-    nodeEl.addEventListener('blur', leave);
+    nodeEl.setAttribute('role', 'button');
+    nodeEl.setAttribute('aria-pressed', 'false');
+    nodeEl.addEventListener('click', (e) => toggleNode(node.id, e));
+    nodeEl.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleNode(node.id, e);
+      }
+    });
   }
 
   for (const { edge, lineGroup, pillGroup } of edgeBindings) {
-    const enter = () => {
-      hoveredEdge = edge;
-      hoveredNodeId = null;
+    lineGroup.addEventListener('click', (e) => toggleEdge(edge, e));
+    pillGroup.addEventListener('click', (e) => toggleEdge(edge, e));
+  }
+
+  // Click empty canvas to clear selection
+  svg.addEventListener('click', () => {
+    if (suppressClickAfterDrag) return;
+    if (selectedNodeId || selectedEdge) {
+      selectedNodeId = null;
+      selectedEdge = null;
       applyState();
-    };
-    const leave = () => {
-      hoveredEdge = null;
-      applyState();
-    };
-    lineGroup.addEventListener('mouseenter', enter);
-    lineGroup.addEventListener('mouseleave', leave);
-    pillGroup.addEventListener('mouseenter', enter);
-    pillGroup.addEventListener('mouseleave', leave);
+    }
+  });
+
+  if (expandBtn) {
+    expandBtn.addEventListener('click', () => {
+      const edgeIdx = selectedEdge
+        ? edgeBindings.findIndex((b) => b.edge === selectedEdge)
+        : null;
+      openCeGraphModal(spec, activeView, selectedNodeId, edgeIdx);
+    });
   }
 
   applyState();
+
+  // Pan/zoom controller when mounted inside the expanded modal
+  if (isModal && viewport && zoomOutBtn && zoomResetBtn && zoomInBtn) {
+    const vp = viewport;
+    const zOut = zoomOutBtn;
+    const zReset = zoomResetBtn;
+    const zIn = zoomInBtn;
+
+    const vpRect = vp.getBoundingClientRect();
+    const fitScale = Math.min(
+      1.65,
+      Math.max(360, vpRect.width - 48) / width,
+      Math.max(260, vpRect.height - 48) / height,
+    );
+    const baseW = width * Math.max(0.85, fitScale);
+    const baseH = height * Math.max(0.85, fitScale);
+
+    let scale = 1;
+    let panX = 0;
+    let panY = 0;
+    let pointerDown = false;
+    let dragging = false;
+    let downX = 0;
+    let downY = 0;
+    let startPanX = 0;
+    let startPanY = 0;
+
+    const applyTransform = () => {
+      svg.style.display = 'block';
+      svg.style.width = `${Math.round(baseW * scale)}px`;
+      svg.style.height = `${Math.round(baseH * scale)}px`;
+      svg.style.maxWidth = 'none';
+      stage.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
+      zReset.textContent = `${Math.round(scale * 100)}%`;
+    };
+
+    const clampScale = (next: number) => Math.max(0.5, Math.min(3.5, next));
+
+    const onZoomOut = () => {
+      scale = clampScale(scale / 1.2);
+      applyTransform();
+    };
+    const onZoomIn = () => {
+      scale = clampScale(scale * 1.2);
+      applyTransform();
+    };
+    const onReset = () => {
+      scale = 1;
+      panX = 0;
+      panY = 0;
+      applyTransform();
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      scale = clampScale(scale * factor);
+      applyTransform();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      pointerDown = true;
+      dragging = false;
+      suppressClickAfterDrag = false;
+      downX = e.clientX;
+      downY = e.clientY;
+      startPanX = panX;
+      startPanY = panY;
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - downX;
+      const dy = e.clientY - downY;
+      if (!dragging && Math.hypot(dx, dy) >= 5) {
+        dragging = true;
+        vp.setPointerCapture(e.pointerId);
+      }
+      if (dragging) {
+        panX = startPanX + dx;
+        panY = startPanY + dy;
+        applyTransform();
+      }
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (dragging) {
+        suppressClickAfterDrag = true;
+        setTimeout(() => {
+          suppressClickAfterDrag = false;
+        }, 0);
+        if (vp.hasPointerCapture(e.pointerId)) {
+          vp.releasePointerCapture(e.pointerId);
+        }
+      }
+      pointerDown = false;
+      dragging = false;
+    };
+
+    zOut.addEventListener('click', onZoomOut);
+    zIn.addEventListener('click', onZoomIn);
+    zReset.addEventListener('click', onReset);
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    vp.addEventListener('pointerdown', onPointerDown);
+    vp.addEventListener('pointermove', onPointerMove);
+    vp.addEventListener('pointerup', onPointerUp);
+    vp.addEventListener('pointercancel', onPointerUp);
+
+    applyTransform();
+
+    return () => {
+      zOut.removeEventListener('click', onZoomOut);
+      zIn.removeEventListener('click', onZoomIn);
+      zReset.removeEventListener('click', onReset);
+      vp.removeEventListener('wheel', onWheel);
+      vp.removeEventListener('pointerdown', onPointerDown);
+      vp.removeEventListener('pointermove', onPointerMove);
+      vp.removeEventListener('pointerup', onPointerUp);
+      vp.removeEventListener('pointercancel', onPointerUp);
+    };
+  }
+
+  return () => {};
 }
 
 export function renderBlogCeGraphs(root: HTMLElement | null): void {

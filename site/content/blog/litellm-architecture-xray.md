@@ -75,7 +75,7 @@ Going the opposite way, `73` resolved calls across `24` core files reach upward 
 ```ce-graph
 {
   "title": "Bidirectional Core SDK to Proxy Coupling in BerriAI/litellm (commit cbe95ee2)",
-  "subtitle": "Hover any node or edge to inspect exact call counts and file:line coordinates",
+  "subtitle": "Click any node or edge to inspect exact call counts and file:line coordinates",
   "views": [
     { "id": "all", "label": "All edges" },
     { "id": "inversions", "label": "Upward inversions (73)" },
@@ -310,7 +310,7 @@ Yet querying `(fn:Function)-[r:READS_FROM|WRITES_TO]->(t:Table)` across non-test
 ```ce-graph
 {
   "title": "SQL Table Ownership Sprawl Across LiteLLM Modules (commit cbe95ee2)",
-  "subtitle": "Hover nodes or edges to compare intended repository owners against bypass modules",
+  "subtitle": "Click nodes or edges to compare intended repository owners against bypass modules",
   "views": [
     { "id": "all", "label": "All table access" },
     { "id": "bypass", "label": "Repository bypasses (106 edges)" },
