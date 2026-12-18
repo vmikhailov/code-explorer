@@ -127,6 +127,7 @@ jobs:
             .well-known \
             assets \
             blog \
+            og \
             vendor \
             index.html \
             rss.xml \
