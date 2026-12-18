@@ -32,26 +32,33 @@ Every X-Ray article must uncover structural truths that **grep, IDE navigation, 
 
 ---
 
-## 2. Find What Other Tools Cannot See (Cypher Investigation)
+## 2. The "No-Grep / No-LLM-Guess" Finding Bar (Core Filter)
 
-Always start with built-in detectors, then pivot to cross-layer Cypher queries (`ce query`):
+An Architecture X-Ray must **never** read like a README summary, a `wc -l` directory count, or a list of `TODO` comments that any coding agent could grep in 10 seconds.
 
-1. **Complete Inventory (No Missing Cells)**:
+**Every headline finding must pass the "No-Grep / No-LLM-Guess" test**: ask *"Could an engineer with an LLM + `ripgrep` discover this reliably without reading hundreds of files?"* If the answer is yes, demote it to background context and keep digging.
+
+### What qualifies as a true X-Ray finding (prioritize these)
+1. **Undeclared layer inversions hidden from manifests**: `pyproject.toml`, `package.json`, `go.mod`, or `.csproj` looks strictly acyclic, yet production `CALLS` / `INHERITS_FROM` edges pierce upward across layers via lazy inline imports, `sys.modules` probes, or `try/except ImportError` (e.g., `core -> proxy`, `partner -> top-level`, `domain -> infrastructure`).
+2. **Cross-package coupling to private internals**: Sibling packages inheriting monolithic base classes and calling private `_*` methods or working around private validator names across independent package boundaries.
+3. **Direct bidirectional module cycles (`A <-> B`)**: Mutual cross-file `CALLS` loops inside core packages (`f1.file_path < f2.file_path`) masked by deferred local imports (`# avoid circular import`).
+4. **Multi-hop transitive blast radius & inheritance depth**: Exact `INHERITS_FROM*4..9` chains across packages and how many production subclasses/packages break if one base class or file changes.
+5. **AST-level defects blind to regex/grep**: Multi-line `has_empty_catch = true` in security/auth/guardrail/policy paths (especially with comments sitting between `except:` and `pass`), duplicated implementations living on opposite sides of a package boundary, or unexpected fan-in gravity centers (e.g., a compatibility shim called from >50% of all files).
+6. **Layer 4 runtime & data-lineage surprises**: Direct SQL sprawling across dozens of non-repository files, hidden HTTP servers, unexpected `ExternalService` calls (e.g., an unofficial OAuth flow with a hardcoded client ID and local HTTP callback server inside an SDK), or a CLI editing an external app's SQLite database.
+
+### Mandatory investigation & proof steps
+1. **Complete Inventory (Zero Missing Cells)**:
    - Count `Files`, `Total LOC`, `Prod Files`, and `Prod LOC` per top-level subsystem or package (`NOT f.path CONTAINS '/tests/' AND NOT f.path STARTS WITH 'tests/'`).
    - Verify arithmetic sums match repository totals to the exact file and line. **Never leave `—` dashes in inventory tables.**
 2. **Built-in Anomaly Scan**:
    - Run `ce gate anomalies --project <name> --limit 30` to surface god files/classes, dead code candidates, and empty catches.
-3. **High-Signal Graph Queries**:
-   - **Undeclared layer inversions**: Compare declared manifest dependencies (`pyproject.toml`, `package.json`, `go.mod`, `.csproj`) against actual production `CALLS` and `INHERITS_FROM` edges (`core -> proxy`, `partner -> top-level`, `domain -> infrastructure`).
-   - **Cross-package private coupling**: Look for sibling packages calling private (`_*`) methods or shadowing internal validators across package boundaries.
-   - **Direct bidirectional module cycles (`A <-> B`)**: Find mutual cross-file `CALLS` loops inside core packages (`f1.file_path < f2.file_path`) and check for inline `# avoid circular import` workarounds.
-   - **Transitive blast radius & inheritance depth**: Measure exact `INHERITS_FROM*4..9` hop chains and how many production subclasses/packages depend transitively on a single monolithic base class.
-   - **Fail-open empty catches in security/auth/guardrail paths**: Query `Function.has_empty_catch = true` in auth, guardrail, policy, and payment modules. **Read every hit on disk** — separate benign fail-closed guards (e.g., `except ValueError: pass` before a hostname check) from genuine fail-open bugs. Never sensationalize a safe guard.
-   - **Layer 4 runtime surprises**: Inspect `ExternalService`, `Database`, `Table`, and `Endpoint` nodes for unexpected outbound endpoints (e.g., unofficial OAuth flows, embedded local HTTP servers, raw SQL sprawling outside repositories, or tools editing external app databases).
-   - **Dead weight / compatibility shims**: Rank functions by distinct callers (`count(DISTINCT caller)`) to spot unexpected gravity centers (e.g., proxy importers or giant utility buckets).
-4. **Mandatory Verification & `rg` Benchmark**:
-   - Open and read the exact source lines for every claim, snippet, and file:line coordinate cited in the article.
-   - Measure `ripgrep` (`rg`) noise vs a single `ce query` on at least one major finding (exact match counts and file counts) so readers can verify why a graph beats text search.
+3. **Read Every Single Claim on Disk (Zero Blind Graph Citations)**:
+   - Open and inspect the exact source lines for every call site, inheritance edge, empty catch, and external endpoint cited in the article.
+   - Separate benign fail-closed guards (e.g., `except ValueError: pass` before a hostname validator) from genuine fail-open bugs. **Never sensationalize a safe guard or invent a CVE** — honest architectural precision earns trust on HN/Reddit; inflated security drama destroys it.
+   - Pre-empt skeptical parser questions explicitly in prose (e.g., show that a call targets `ModelRequest.override(...)`, not `typing_extensions.override`).
+4. **Prove Why `rg` + LLMs Miss It (Mandatory Comparison)**:
+   - Include at least one concrete `ripgrep` (`rg`) vs `ce query` measurement with exact command, noisy match count, file count (showing how text search mixes tests, docstrings, fixtures, and comments), and the exact production count returned by one Cypher query.
+   - Where relevant, contrast diff-only LLM code review (blind to multi-hop transitive edges outside the diff and non-deterministic) against deterministic graph gates (`SIG-*` + ratchet baseline).
 
 ---
 
@@ -88,11 +95,17 @@ Never publish untested YAML gates. Inside the cloned repository:
   ---
   ```
 - **URL routing**: `site/scripts/sync-blog.mjs` automatically publishes `section: architecture-x-ray` at `/blog/x-ray/<name>` (and adds it to `/blog`, `/blog/x-ray`, `rss.xml`, and `sitemap.xml`).
-- **Editorial tone (Anti-Slop / HN-Ready)**:
-  - Lead with **myth vs graph reality** in plain, verifiable engineering prose.
-  - Put the most surprising / shareable findings in the **first half** of the article — never bury the best hook at the bottom.
-  - Avoid AI-prose tells (`not just X, but Y`, dramatic one-line morals, hype adjectives, sales language). Let file paths, line numbers, code snippets, and counts speak for themselves.
-  - Clarify subtle Python/TS symbol resolutions explicitly (e.g., distinguish `ModelRequest.override(...)` from `typing_extensions.override`) so skeptical HN/Reddit readers cannot dismiss a finding as a parser mistake.
+- **Human Voice & Anti-Slop Editorial Rules (Mandatory)**:
+  - **Peer-to-peer senior engineer posture**: Write plain, concrete technical prose from one practitioner to another. Never sound like a Product Hunt pitch, a vendor press release, or an AI essay.
+  - **Myth vs graph reality up front**: Open with what developers assume about the repo, then immediately contrast it with verified graph numbers. Put the sharpest, most surprising findings in the **first half** of the article — never bury the best hook at the bottom.
+  - **Cut AI-prose tells**:
+    - No staged `not just X, but Y` / `less X, more Y` / `rather than simply` contrasts (keep a contrast only when correcting a real misconception where both halves carry concrete facts).
+    - No dramatic one-line closers, verdicts, or generic morals (`"That is the real win."`, `"Let that sink in."`, `"Ultimately, this proves..."`, `"This matters because..."`). When a code snippet and a count make the point, stop there.
+    - No forced triads, em-dash spam, bold lead-in labels on every paragraph, or inflated adjectives (`"ultrafast"`, `"groundbreaking"`, `"seamless"`, `"nice looking visuals"`).
+    - No spec-sheet plumbing or README inventories (`"41 node kinds, 51 edge kinds"`, `"CTE pushdown"`, `"empirical data"`).
+  - **Conversational engineering vocabulary**: Write `Cypher` (never `OpenCypher`). Avoid ecosystem-bubble jargon (like `Roslyn-style`) when writing about non-.NET repositories.
+  - **CodeExplorer stays in the background**: Never pitch CodeExplorer features mid-article. Let `ce scan`, `ce query`, `ce gate anomalies`, and `ce gate check` prove their value strictly through the findings they uncover.
+  - **Accompanying HN / LinkedIn notes (if requested)**: Keep them to 2–3 dry engineering paragraphs (what assumption we checked, the 1–2 concrete graph findings, and where the tool/approach has limits). Never dump feature bullet lists, never use sales clichés, and prefer a single root link (`https://code-explorer.app`) or the direct article URL.
 - **Interactive ` ```ce-graph ` blocks (1–2 per article)**:
   - Include switchable `views`, clear `legend`, `groups`, `nodes`, and `edges` (`status: ok | violation | tolerated | default`) with exact file:line citations in `note`.
 - **Closing footer**:
