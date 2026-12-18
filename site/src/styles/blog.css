@@ -591,18 +591,28 @@
 
 .page-blog .ce-graph-head-actions,
 .blog-diagram-modal--ce-graph .ce-graph-head-actions {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--s-2);
 }
 
 .page-blog .ce-graph-expand-btn {
+  margin-left: auto;
   flex-shrink: 0;
   white-space: nowrap;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: var(--text-xs);
+  line-height: 1;
+  border-radius: var(--s-2);
 }
 
 .blog-diagram-modal--ce-graph .ce-graph-zoom-controls {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
@@ -619,18 +629,24 @@
 .blog-diagram-modal--ce-graph .ce-graph-views {
   display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-1);
 }
 
 .page-blog .ce-graph-pill,
 .blog-diagram-modal--ce-graph .ce-graph-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  height: 30px;
   font-family: var(--font-sans);
   font-size: var(--text-xs);
+  line-height: 1;
   color: var(--ink-2);
   background: var(--bg-sunk);
   border: 1px solid var(--line);
   border-radius: var(--s-2);
-  padding: 4px 12px;
+  padding: 0 12px;
   cursor: pointer;
   transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
 }
