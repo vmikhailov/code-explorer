@@ -7,6 +7,13 @@
     <language>en-us</language>
     <atom:link href="https://code-explorer.app/rss.xml" rel="self" type="application/rss+xml" />
     <item>
+      <title>Inside LiteLLM: 73 Core-to-Proxy Inversions, 38-File SQL Sprawl, and a 23,740-Line Server File</title>
+      <link>https://code-explorer.app/blog/litellm-architecture-xray</link>
+      <guid isPermaLink="true">https://code-explorer.app/blog/litellm-architecture-xray</guid>
+      <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+      <description>We indexed BerriAI/litellm (5.73M LOC across 16,600 files at commit cbe95ee2) in 60.19 seconds with CodeExplorer. The graph reveals 73 upward calls from core SDK modules into litellm/proxy/, 38 non-repository files writing raw SQL against core identity and spend tables, and fail-open empty catches in guardrail and route checks.</description>
+    </item>
+    <item>
       <title>Inside Ollama: 42% MLX, Three HTTP Servers, and Direct Edits to VS Code&apos;s SQLite DB</title>
       <link>https://code-explorer.app/blog/ollama-architecture-xray</link>
       <guid isPermaLink="true">https://code-explorer.app/blog/ollama-architecture-xray</guid>
