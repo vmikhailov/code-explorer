@@ -810,6 +810,7 @@ const MAX_IMPORTED_FILES_PER_FILE: usize = 512;
 struct ScopedCandidates {
     by_file: FxHashMap<NodeIdx, Vec<NodeIdx>>,
     by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>>,
+    unowned: Vec<NodeIdx>,
     is_sorted_by_node_id: bool,
 }
 
@@ -817,6 +818,7 @@ impl ScopedCandidates {
     fn build(graph: &WorkGraph, candidates: &[NodeIdx]) -> Self {
         let mut by_file: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         let mut by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
+        let mut unowned: Vec<NodeIdx> = Vec::new();
         let mut is_sorted_by_node_id = true;
         let mut prev_id: Option<&str> = None;
         for &cand in candidates {
@@ -832,6 +834,8 @@ impl ScopedCandidates {
             }
             if let Some(p) = graph.owner_project(cand) {
                 by_proj.entry(p).or_default().push(cand);
+            } else {
+                unowned.push(cand);
             }
         }
         for v in by_file.values_mut() {
@@ -844,9 +848,13 @@ impl ScopedCandidates {
                 v.sort_unstable_by(|&a, &b| graph.node(a).id.cmp(&graph.node(b).id));
             }
         }
+        if unowned.len() > 1 {
+            unowned.sort_unstable_by(|&a, &b| graph.node(a).id.cmp(&graph.node(b).id));
+        }
         Self {
             by_file,
             by_proj,
+            unowned,
             is_sorted_by_node_id,
         }
     }
@@ -912,6 +920,8 @@ struct SymbolIndex {
     friend_projects: FxHashMap<NodeIdx, FxHashSet<NodeIdx>>,
     /// Ecosystems that declare explicit local `Project -[:DEPENDS_ON]-> Project` edges in this workspace.
     strict_ecosystems: FxHashSet<String>,
+    /// Lowercase normalized project/package name -> matching `Project` nodes for O(1) qualified calls.
+    projects_by_norm_name: FxHashMap<String, Vec<NodeIdx>>,
     /// Go workspace modules sorted by module path length descending: `(module_path_low, proj_dir_low)`.
     go_module_roots: Vec<(String, String)>,
     /// Lowercase directory path -> non-test `.go` `File` nodes in that Go package directory.
@@ -1368,6 +1378,25 @@ impl SymbolIndex {
             }
         }
 
+        let mut projects_by_norm_name: FxHashMap<String, Vec<NodeIdx>> = FxHashMap::default();
+        for pidx in graph.nodes_of_kind(NodeKind::Project) {
+            let norm_name = graph.node(pidx).name.to_ascii_lowercase().replace('-', "_");
+            if !norm_name.is_empty() {
+                projects_by_norm_name.entry(norm_name).or_default().push(pidx);
+            }
+            if let NodeData::Project(p) = graph.data(pidx)
+                && let Some(ref pkg) = p.package_name
+            {
+                let norm_pkg = pkg.to_ascii_lowercase().replace('-', "_");
+                if !norm_pkg.is_empty() {
+                    let entry = projects_by_norm_name.entry(norm_pkg).or_default();
+                    if !entry.contains(&pidx) {
+                        entry.push(pidx);
+                    }
+                }
+            }
+        }
+
         go_module_roots.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
 
         Self {
@@ -1402,6 +1431,7 @@ impl SymbolIndex {
             reachable_projects,
             friend_projects,
             strict_ecosystems,
+            projects_by_norm_name,
             go_module_roots,
             go_files_by_dir,
             go_dir_pkg_name,
@@ -1968,18 +1998,38 @@ impl SymbolIndex {
                         {
                             return Some(hit);
                         }
-                        if let Some(cands) = self.fns_by_name.get(target_name) {
-                            let proj_cands: Vec<NodeIdx> = cands
-                                .iter()
-                                .copied()
-                                .filter(|&c| {
-                                    graph.is_alive(c)
-                                        && src_proj.is_some()
-                                        && graph.owner_project(c) == src_proj
-                                })
-                                .collect();
-                            if proj_cands.len() == 1 {
-                                return Some(proj_cands[0]);
+                        if let Some(sp) = src_proj
+                            && let Some(cands) = self.fns_by_name.get(target_name)
+                        {
+                            let mut unique_hit: Option<NodeIdx> = None;
+                            let mut hit_count = 0usize;
+                            if let Some(scoped) = self.scoped_for(cands) {
+                                if let Some(proj_slice) = scoped.by_proj.get(&sp) {
+                                    for &c in proj_slice {
+                                        if graph.is_alive(c) {
+                                            unique_hit = Some(c);
+                                            hit_count += 1;
+                                            if hit_count > 1 {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                for &c in cands {
+                                    if graph.is_alive(c) && graph.owner_project(c) == Some(sp) {
+                                        unique_hit = Some(c);
+                                        hit_count += 1;
+                                        if hit_count > 1 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if hit_count == 1
+                                && let Some(hit) = unique_hit
+                            {
+                                return Some(hit);
                             }
                         }
                     } else if bound_opt.is_none()
@@ -2046,19 +2096,18 @@ impl SymbolIndex {
                 let is_builtin = is_builtin_callable(graph, semantics, source, src_file, target_name);
                 let caller_owner_ty = self.fn_owner_type.get(&source).copied();
                 if is_builtin {
-                    if let Some(cands) = self.fns_by_name.get(target_name) {
-                        let standalone: Vec<NodeIdx> = cands
-                            .iter()
-                            .copied()
-                            .filter(|&c| !self.fn_owner_type.contains_key(&c))
-                            .collect();
-                        if !standalone.is_empty()
-                            && let Some(hit) = self.pick_imported_only(
-                                graph, source, &standalone, src_file, src_proj, src_family,
-                            )
-                        {
-                            return Some(hit);
-                        }
+                    if let Some(cands) = self.fns_by_name.get(target_name)
+                        && let Some(hit) = self.pick_imported_only_filtered(
+                            graph,
+                            source,
+                            cands,
+                            src_file,
+                            src_proj,
+                            src_family,
+                            |c| !self.fn_owner_type.contains_key(&c),
+                        )
+                    {
+                        return Some(hit);
                     }
                     return None;
                 }
@@ -2068,45 +2117,37 @@ impl SymbolIndex {
                 // receiver), then check direct name, export alias chains, JavaBean getters, and
                 // callable `Type` constructor invocation.
                 if let Some(cands) = self.fns_by_name.get(target_name) {
-                    let callable_cands: Vec<NodeIdx> = cands
-                        .iter()
-                        .copied()
-                        .filter(|&c| {
-                            match self.fn_owner_type.get(&c) {
-                                None => true,
-                                Some(&ty) => {
-                                    Some(ty) == caller_owner_ty || is_static_fn(graph, c)
-                                }
-                            }
-                        })
-                        .collect();
-                    if !callable_cands.is_empty() {
-                        if let Some(hit) = self.pick_best(
+                    let is_callable = |c: NodeIdx| match self.fn_owner_type.get(&c) {
+                        None => true,
+                        Some(&ty) => Some(ty) == caller_owner_ty || is_static_fn(graph, c),
+                    };
+                    if let Some(hit) = self.pick_best_filtered(
+                        graph,
+                        source,
+                        cands,
+                        src_file,
+                        src_proj,
+                        src_family,
+                        false,
+                        is_callable,
+                    ) {
+                        return Some(hit);
+                    }
+                    // Cross-service GraphQL resolver hooks (`publishedItems.resolve`, `auditLogs.resolve`)
+                    // cross project boundaries over HTTP without a manifest package dependency.
+                    if target_name.ends_with(".resolve")
+                        && let Some(hit) = self.pick_best_filtered(
                             graph,
                             source,
-                            &callable_cands,
+                            cands,
                             src_file,
-                            src_proj,
-                            src_family,
+                            None,
+                            0,
                             false,
-                        ) {
-                            return Some(hit);
-                        }
-                        // Cross-service GraphQL resolver hooks (`publishedItems.resolve`, `auditLogs.resolve`)
-                        // cross project boundaries over HTTP without a manifest package dependency.
-                        if target_name.ends_with(".resolve")
-                            && let Some(hit) = self.pick_best(
-                                graph,
-                                source,
-                                &callable_cands,
-                                src_file,
-                                None,
-                                0,
-                                false,
-                            )
-                        {
-                            return Some(hit);
-                        }
+                            is_callable,
+                        )
+                    {
+                        return Some(hit);
                     }
                 }
                 if let Some(hit) =
@@ -2380,6 +2421,16 @@ impl SymbolIndex {
     /// - `2`: same project
     /// - `1`: direct Layer 2 project dependency (`direct_proj_deps`)
     /// - `0`: transitive dependency or unowned workspace symbol
+    #[inline]
+    fn scoped_for(&self, candidates: &[NodeIdx]) -> Option<&ScopedCandidates> {
+        if candidates.len() > HOT_CANDIDATE_THRESHOLD {
+            self.hot_scoped
+                .get(&(candidates.as_ptr() as usize, candidates.len()))
+        } else {
+            None
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pick_best(
         &self,
@@ -2391,9 +2442,31 @@ impl SymbolIndex {
         src_family: u8,
         allow_overloads: bool,
     ) -> Option<NodeIdx> {
-        if candidates.len() > HOT_CANDIDATE_THRESHOLD
-            && let Some(scoped) = self.hot_scoped.get(&(candidates.as_ptr() as usize, candidates.len()))
-        {
+        self.pick_best_filtered(
+            graph,
+            source,
+            candidates,
+            src_file,
+            src_proj,
+            src_family,
+            allow_overloads,
+            |_| true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_best_filtered(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+        allow_overloads: bool,
+        extra_filter: impl Fn(NodeIdx) -> bool,
+    ) -> Option<NodeIdx> {
+        if let Some(scoped) = self.scoped_for(candidates) {
             return self.pick_best_scoped(
                 graph,
                 source,
@@ -2403,6 +2476,7 @@ impl SymbolIndex {
                 src_proj,
                 src_family,
                 allow_overloads,
+                extra_filter,
             );
         }
 
@@ -2416,7 +2490,7 @@ impl SymbolIndex {
         let mut top_tier_owner: Option<Option<NodeIdx>> = None;
 
         for &cand in candidates {
-            if !graph.is_alive(cand) {
+            if !graph.is_alive(cand) || !extra_filter(cand) {
                 continue;
             }
             let cfam = graph.runtime_family(cand);
@@ -2515,10 +2589,11 @@ impl SymbolIndex {
         src_proj: Option<NodeIdx>,
         src_family: u8,
         allow_overloads: bool,
+        extra_filter: impl Fn(NodeIdx) -> bool,
     ) -> Option<NodeIdx> {
         let imported = src_file.and_then(|f| self.imported_files.get(&f));
         let is_eligible = |cand: NodeIdx| -> bool {
-            if !graph.is_alive(cand) {
+            if !graph.is_alive(cand) || !extra_filter(cand) {
                 return false;
             }
             let cfam = graph.runtime_family(cand);
@@ -2579,6 +2654,7 @@ impl SymbolIndex {
         }
 
         // Tier 2: same project — unambiguous single hit, overload-allowed, or same owning type.
+        // `by_proj` buckets are pre-sorted by canonical `node.id` ascending.
         if let Some(sp) = src_proj
             && let Some(cands) = scoped.by_proj.get(&sp)
         {
@@ -2590,22 +2666,23 @@ impl SymbolIndex {
                 if !is_eligible(cand) {
                     continue;
                 }
+                if allow_overloads {
+                    return Some(cand);
+                }
                 let ot = self.fn_owner_type.get(&cand).copied();
                 if count == 0 {
                     owner_ty = Some(ot);
+                    best = Some(cand);
                 } else if owner_ty != Some(ot) {
                     same_owner = false;
                 }
                 count += 1;
-                if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
-                    best = Some(cand);
+                if count >= 2 && (!same_owner || owner_ty.flatten().is_none()) {
+                    return None;
                 }
             }
             if let Some(idx) = best {
-                if count == 1
-                    || allow_overloads
-                    || (same_owner && owner_ty.flatten().is_some())
-                {
+                if count == 1 || (same_owner && owner_ty.flatten().is_some()) {
                     return Some(idx);
                 }
                 return None;
@@ -2613,6 +2690,7 @@ impl SymbolIndex {
         }
 
         // Tier 1: direct Layer 2 project dependencies.
+        // Each `by_proj` bucket is pre-sorted by canonical `node.id` ascending.
         if let Some(deps) = src_proj.and_then(|p| self.direct_proj_deps.get(&p)) {
             let mut best: Option<NodeIdx> = None;
             let mut count = 0usize;
@@ -2627,6 +2705,12 @@ impl SymbolIndex {
                         if !is_eligible(cand) {
                             continue;
                         }
+                        if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
+                            best = Some(cand);
+                        }
+                        if allow_overloads {
+                            break;
+                        }
                         let ot = self.fn_owner_type.get(&cand).copied();
                         if count == 0 {
                             owner_ty = Some(ot);
@@ -2634,8 +2718,8 @@ impl SymbolIndex {
                             same_owner = false;
                         }
                         count += 1;
-                        if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
-                            best = Some(cand);
+                        if count >= 2 && (!same_owner || owner_ty.flatten().is_none()) {
+                            return None;
                         }
                     }
                 }
@@ -2653,6 +2737,75 @@ impl SymbolIndex {
 
         // Tier 0: transitive dependency or unowned workspace symbol.
         // Tiers 4/3/2/1 had 0 eligible candidates, so any eligible candidate here is Tier 0.
+        // When `src_proj` is bound by strict project reachability (or a manifest-backed
+        // ecosystem with no namespace imports on `src_file`), probe `scoped.by_proj` only
+        // for `reachable_projects[sp]` plus `scoped.unowned` instead of scanning every
+        // unreachable candidate across the entire workspace.
+        let use_reachable_buckets = if let Some(sp) = src_proj
+            && let Some(eco) = project_ecosystem(graph, sp)
+        {
+            let eco_low = eco.to_ascii_lowercase();
+            let is_strict = self.strict_ecosystems.contains(&eco_low);
+            let is_open_dir = matches!(
+                eco_low.as_str(),
+                "directory" | "workspace" | "unknown" | "generic"
+            );
+            let has_ns_imports = src_file
+                .and_then(|sf| self.imported_namespaces.get(&sf))
+                .is_some_and(|s| !s.is_empty());
+            is_strict || (!is_open_dir && !has_ns_imports)
+        } else {
+            false
+        };
+
+        if use_reachable_buckets && let Some(sp) = src_proj {
+            let direct_deps = self.direct_proj_deps.get(&sp);
+            let mut best: Option<NodeIdx> = None;
+            let mut count = 0usize;
+            if let Some(reach) = self.reachable_projects.get(&sp) {
+                for &rp in reach {
+                    if rp == sp || direct_deps.is_some_and(|d| d.contains(&rp)) {
+                        continue;
+                    }
+                    if let Some(cands) = scoped.by_proj.get(&rp) {
+                        for &cand in cands {
+                            if !is_eligible(cand) {
+                                continue;
+                            }
+                            count += 1;
+                            if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
+                                best = Some(cand);
+                            }
+                            if allow_overloads {
+                                break;
+                            } else if count >= 2 {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+            for &cand in &scoped.unowned {
+                if !is_eligible(cand) {
+                    continue;
+                }
+                count += 1;
+                if best.is_none_or(|cur| graph.node(cand).id < graph.node(cur).id) {
+                    best = Some(cand);
+                }
+                if allow_overloads {
+                    break;
+                } else if count >= 2 {
+                    return None;
+                }
+            }
+            return if count == 1 || (count > 0 && allow_overloads) {
+                best
+            } else {
+                None
+            };
+        }
+
         let mut best: Option<NodeIdx> = None;
         let mut count = 0usize;
         for &cand in candidates {
@@ -2991,15 +3144,29 @@ impl SymbolIndex {
         // Intra-project module path (`crate::mod::fn`, `self::mod::fn`, `super::mod::fn`).
         if ce_semantics::lexicon::is_rust_intra_crate_root(&root_norm) {
             let sp = src_proj?;
-            let proj_fns: Vec<NodeIdx> = candidates
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    graph.is_alive(c)
-                        && !self.fn_owner_type.contains_key(&c)
-                        && graph.owner_project(c) == Some(sp)
-                })
-                .collect();
+            let proj_fns: Vec<NodeIdx> = if let Some(scoped) = self.scoped_for(candidates) {
+                scoped
+                    .by_proj
+                    .get(&sp)
+                    .map(|slice| {
+                        slice
+                            .iter()
+                            .copied()
+                            .filter(|&c| graph.is_alive(c) && !self.fn_owner_type.contains_key(&c))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|&c| {
+                        graph.is_alive(c)
+                            && !self.fn_owner_type.contains_key(&c)
+                            && graph.owner_project(c) == Some(sp)
+                    })
+                    .collect()
+            };
             if proj_fns.is_empty() {
                 return None;
             }
@@ -3023,35 +3190,49 @@ impl SymbolIndex {
         }
 
         // Workspace project/crate-qualified call (`dep_crate::fn`, `dep_crate::mod::fn`).
-        let proj_fns: Vec<NodeIdx> = candidates
-            .iter()
-            .copied()
-            .filter(|&c| {
-                graph.is_alive(c)
-                    && !self.fn_owner_type.contains_key(&c)
-                    && graph
-                        .owner_project(c)
-                        .is_some_and(|cp| project_matches_identifier(graph, cp, &root_norm))
-            })
-            .collect();
-        if !proj_fns.is_empty() {
-            if let Some(ref tail) = sub_tail_norm {
-                let mod_fns: Vec<NodeIdx> = proj_fns
-                    .iter()
-                    .copied()
-                    .filter(|&c| candidate_file_matches_module(graph, c, tail))
-                    .collect();
-                if !mod_fns.is_empty()
-                    && let Some(hit) = self.pick_best(
-                        graph, source, &mod_fns, src_file, src_proj, src_family, false,
-                    )
-                {
-                    return Some(hit);
+        if let Some(matching_projs) = self.projects_by_norm_name.get(&root_norm) {
+            let mut proj_fns: Vec<NodeIdx> = Vec::new();
+            if let Some(scoped) = self.scoped_for(candidates) {
+                for &cp in matching_projs {
+                    if let Some(slice) = scoped.by_proj.get(&cp) {
+                        for &c in slice {
+                            if graph.is_alive(c) && !self.fn_owner_type.contains_key(&c) {
+                                proj_fns.push(c);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for &c in candidates {
+                    if graph.is_alive(c)
+                        && !self.fn_owner_type.contains_key(&c)
+                        && graph
+                            .owner_project(c)
+                            .is_some_and(|cp| matching_projs.contains(&cp))
+                    {
+                        proj_fns.push(c);
+                    }
                 }
             }
-            return self.pick_best(
-                graph, source, &proj_fns, src_file, src_proj, src_family, false,
-            );
+            if !proj_fns.is_empty() {
+                if let Some(ref tail) = sub_tail_norm {
+                    let mod_fns: Vec<NodeIdx> = proj_fns
+                        .iter()
+                        .copied()
+                        .filter(|&c| candidate_file_matches_module(graph, c, tail))
+                        .collect();
+                    if !mod_fns.is_empty()
+                        && let Some(hit) = self.pick_best(
+                            graph, source, &mod_fns, src_file, src_proj, src_family, false,
+                        )
+                    {
+                        return Some(hit);
+                    }
+                }
+                return self.pick_best(
+                    graph, source, &proj_fns, src_file, src_proj, src_family, false,
+                );
+            }
         }
 
         // Imported file/module-qualified call (`import utils; utils.helper()`, `import utils as u; u.helper()`).
@@ -3064,16 +3245,33 @@ impl SymbolIndex {
             .as_deref()
             .or(sub_tail_norm.as_deref())
             .unwrap_or(root_norm.as_str());
-        let imported_mod_fns: Vec<NodeIdx> = candidates
-            .iter()
-            .copied()
-            .filter(|&c| {
-                graph.is_alive(c)
-                    && !self.fn_owner_type.contains_key(&c)
-                    && graph.owner_file(c).is_some_and(|cf| imported.contains(&cf))
-                    && candidate_file_matches_module(graph, c, mod_needle)
-            })
-            .collect();
+        let imported_mod_fns: Vec<NodeIdx> = if let Some(scoped) = self.scoped_for(candidates) {
+            let mut hits = Vec::new();
+            for &imp_f in imported {
+                if let Some(slice) = scoped.by_file.get(&imp_f) {
+                    for &c in slice {
+                        if graph.is_alive(c)
+                            && !self.fn_owner_type.contains_key(&c)
+                            && candidate_file_matches_module(graph, c, mod_needle)
+                        {
+                            hits.push(c);
+                        }
+                    }
+                }
+            }
+            hits
+        } else {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&c| {
+                    graph.is_alive(c)
+                        && !self.fn_owner_type.contains_key(&c)
+                        && graph.owner_file(c).is_some_and(|cf| imported.contains(&cf))
+                        && candidate_file_matches_module(graph, c, mod_needle)
+                })
+                .collect()
+        };
         if imported_mod_fns.is_empty() {
             return None;
         }
@@ -3114,14 +3312,28 @@ impl SymbolIndex {
         if !recv_is_imported_alias {
             return None;
         }
-        let filtered: Vec<NodeIdx> = candidates
-            .iter()
-            .copied()
-            .filter(|&cand| {
-                !self.fn_owner_type.contains_key(&cand)
-                    && graph.owner_file(cand).is_some_and(|cf| imported.contains(&cf))
-            })
-            .collect();
+        let filtered: Vec<NodeIdx> = if let Some(scoped) = self.scoped_for(candidates) {
+            let mut hits = Vec::new();
+            for &imp_f in imported {
+                if let Some(slice) = scoped.by_file.get(&imp_f) {
+                    for &cand in slice {
+                        if !self.fn_owner_type.contains_key(&cand) {
+                            hits.push(cand);
+                        }
+                    }
+                }
+            }
+            hits
+        } else {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&cand| {
+                    !self.fn_owner_type.contains_key(&cand)
+                        && graph.owner_file(cand).is_some_and(|cf| imported.contains(&cf))
+                })
+                .collect()
+        };
         if filtered.is_empty() {
             return None;
         }
@@ -3138,17 +3350,70 @@ impl SymbolIndex {
         src_proj: Option<NodeIdx>,
         src_family: u8,
     ) -> Option<NodeIdx> {
+        self.pick_imported_only_filtered(
+            graph,
+            source,
+            candidates,
+            src_file,
+            src_proj,
+            src_family,
+            |_| true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_imported_only_filtered(
+        &self,
+        graph: &WorkGraph,
+        source: NodeIdx,
+        candidates: &[NodeIdx],
+        src_file: Option<NodeIdx>,
+        src_proj: Option<NodeIdx>,
+        src_family: u8,
+        extra_filter: impl Fn(NodeIdx) -> bool,
+    ) -> Option<NodeIdx> {
         let imported = src_file.and_then(|f| self.imported_files.get(&f));
-        let filtered: Vec<NodeIdx> = candidates
-            .iter()
-            .copied()
-            .filter(|&cand| {
-                let cf = graph.owner_file(cand);
-                (src_file.is_some() && cf == src_file)
-                    || (imported.is_some()
-                        && cf.is_some_and(|f| imported.is_some_and(|set| set.contains(&f))))
-            })
-            .collect();
+        let filtered: Vec<NodeIdx> = if let Some(scoped) = self.scoped_for(candidates) {
+            let mut hits = Vec::new();
+            if let Some(sf) = src_file
+                && let Some(slice) = scoped.by_file.get(&sf)
+            {
+                for &cand in slice {
+                    if extra_filter(cand) {
+                        hits.push(cand);
+                    }
+                }
+            }
+            if let Some(imp_set) = imported {
+                for &imp_f in imp_set {
+                    if Some(imp_f) == src_file {
+                        continue;
+                    }
+                    if let Some(slice) = scoped.by_file.get(&imp_f) {
+                        for &cand in slice {
+                            if extra_filter(cand) {
+                                hits.push(cand);
+                            }
+                        }
+                    }
+                }
+            }
+            hits
+        } else {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&cand| {
+                    if !extra_filter(cand) {
+                        return false;
+                    }
+                    let cf = graph.owner_file(cand);
+                    (src_file.is_some() && cf == src_file)
+                        || (imported.is_some()
+                            && cf.is_some_and(|f| imported.is_some_and(|set| set.contains(&f))))
+                })
+                .collect()
+        };
         if filtered.is_empty() {
             return None;
         }
