@@ -577,6 +577,8 @@ struct PathScopeLexicon {
     generic_test_dir_suffixes: &'static [&'static str],
     generic_test_dir_case_suffixes: &'static [&'static str],
     sample_or_example_dirs: FxHashSet<&'static str>,
+    sample_or_example_dir_suffixes: &'static [&'static str],
+    sample_or_example_dir_prefixes: &'static [&'static str],
     example_pkg_parents: FxHashSet<&'static str>,
     docs_dirs: FxHashSet<&'static str>,
     non_sample_docs_example_dirs: FxHashSet<&'static str>,
@@ -591,6 +593,8 @@ impl PathScopeLexicon {
             generic_test_dir_suffixes: words_list(s, "generic_test_dir_suffixes"),
             generic_test_dir_case_suffixes: words_list(s, "generic_test_dir_case_suffixes"),
             sample_or_example_dirs: words_set(s, "sample_or_example_dirs"),
+            sample_or_example_dir_suffixes: words_list(s, "sample_or_example_dir_suffixes"),
+            sample_or_example_dir_prefixes: words_list(s, "sample_or_example_dir_prefixes"),
             example_pkg_parents: words_set(s, "example_pkg_parents"),
             docs_dirs: words_set(s, "docs_dirs"),
             non_sample_docs_example_dirs: words_set(s, "non_sample_docs_example_dirs"),
@@ -1208,7 +1212,24 @@ pub fn is_sample_or_example_dir(rel_path: &str) -> bool {
     let lex = &*PATH_SCOPE;
     let mut prev: Option<&str> = None;
     for seg in lower.split('/') {
-        if lex.sample_or_example_dirs.contains(seg) {
+        // Inside JVM/Android source roots (`src/<sourceSet>/(java|kotlin|groovy|scala)/...`),
+        // subsequent segments are reverse-DNS package namespaces (e.g. `com/google/samples/...`,
+        // `org/springframework/samples/...`), never sample/example project folders.
+        if (seg == "main" && prev == Some("src"))
+            || (prev.is_some() && matches!(seg, "java" | "kotlin" | "groovy" | "scala"))
+        {
+            break;
+        }
+        if lex.sample_or_example_dirs.contains(seg)
+            || lex
+                .sample_or_example_dir_suffixes
+                .iter()
+                .any(|s| seg.ends_with(s))
+            || lex
+                .sample_or_example_dir_prefixes
+                .iter()
+                .any(|p| seg.starts_with(p))
+        {
             return true;
         }
         if seg == "example" && !prev.is_some_and(|p| lex.example_pkg_parents.contains(p)) {
@@ -1236,6 +1257,11 @@ pub fn is_non_sample_docs_or_example_path(path: &str) -> bool {
     let lex = &*PATH_SCOPE;
     let mut prev: Option<&str> = None;
     for seg in lower.split('/') {
+        if (seg == "main" && prev == Some("src"))
+            || (prev.is_some() && matches!(seg, "java" | "kotlin" | "groovy" | "scala"))
+        {
+            break;
+        }
         if lex.non_sample_docs_example_dirs.contains(seg) {
             return true;
         }
@@ -1346,4 +1372,95 @@ pub fn is_private_or_local_dev_host(host_key: &str) -> bool {
             .iter()
             .any(|s| host_key.ends_with(s))
         || (host_key.ends_with(".local") && !host_key.contains(".svc."))
+}
+
+static CLOUD_RESOURCE_ENGINE_RULES: LazyLock<&'static [PatternRule]> =
+    LazyLock::new(|| pattern_rules(&CLOUD_SECTIONS, "cloud_resource_engines"));
+
+/// Maps cloud object-storage or secret-manager engine labels (`AWS-S3`, `AzureBlob`, `Gcs`, etc.)
+/// to their canonical lowercase cloud provider (`"aws"`, `"azure"`, `"gcp"`).
+#[inline]
+pub fn cloud_resource_provider(engine: &str) -> Option<&'static str> {
+    let low = engine.trim().to_ascii_lowercase();
+    first_rule_match(&CLOUD_RESOURCE_ENGINE_RULES, &low)
+}
+
+static CONTAINER_IMAGE_INFRA_RULES: LazyLock<&'static [PatternRule]> =
+    LazyLock::new(|| pattern_rules(&CLOUD_SECTIONS, "container_image_infra"));
+
+/// Classifies a container image reference (e.g. `postgres:16`, `redis:7-alpine`, `rabbitmq:3`)
+/// into `(category, engine_or_broker)` such as `("db", "PostgreSQL")`, `("cache", "Redis")`,
+/// or `("broker", "rabbitmq")`.
+#[inline]
+pub fn classify_container_image_infra(image: &str) -> Option<(&'static str, &'static str)> {
+    let repo_part = image
+        .trim()
+        .split('@')
+        .next()
+        .unwrap_or(image)
+        .split(':')
+        .next()
+        .unwrap_or(image)
+        .rsplit('/')
+        .next()
+        .unwrap_or(image)
+        .to_ascii_lowercase();
+    let mapped = first_rule_match(&CONTAINER_IMAGE_INFRA_RULES, &repo_part)?;
+    mapped.split_once(':')
+}
+
+static COMPILED_BINARY_ECOSYSTEMS: LazyLock<FxHashSet<&'static str>> =
+    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "compiled_binary_ecosystems"));
+
+/// Returns `true` when `ecosystem` represents a compiled binary ecosystem where an unreferenced
+/// executable `main` entrypoint indicates a standalone `CliTool` binary.
+#[inline]
+pub fn is_compiled_binary_ecosystem(ecosystem: &str) -> bool {
+    let low = ecosystem.trim().to_ascii_lowercase();
+    COMPILED_BINARY_ECOSYSTEMS.contains(low.as_str())
+}
+
+static STATIC_ASSET_EXTENSIONS: LazyLock<FxHashSet<&'static str>> =
+    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "static_asset_extensions"));
+
+/// Returns `true` when a relative URL path ends with a static document or asset file extension.
+#[inline]
+pub fn is_static_asset_path(path: &str) -> bool {
+    let Some(last_seg) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some((_, ext)) = last_seg.rsplit_once('.') else {
+        return false;
+    };
+    let low = ext.to_ascii_lowercase();
+    STATIC_ASSET_EXTENSIONS.contains(low.as_str())
+}
+
+static TABLE_PARAMETER_TOKENS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    words_set(&SEMANTIC_SECTIONS, "table_parameter_tokens")
+        .into_iter()
+        .collect()
+});
+
+/// Returns `true` when a function parameter name explicitly identifies a database table or collection.
+#[inline]
+pub fn is_table_parameter_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    TABLE_PARAMETER_TOKENS.iter().any(|tok| low.contains(tok))
+}
+
+static CACHE_DEPENDENCY_PACKAGES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    words_set(&SEMANTIC_SECTIONS, "cache_dependency_packages")
+        .into_iter()
+        .collect()
+});
+
+/// Returns `true` when `pkg_name` identifies a known cache/Redis client or caching framework package.
+#[inline]
+pub fn is_cache_dependency_package(pkg_name: &str) -> bool {
+    let low = pkg_name.trim().to_ascii_lowercase();
+    let leaf = low.rsplit('/').next().unwrap_or(&low);
+    CACHE_DEPENDENCY_PACKAGES
+        .iter()
+        .any(|pat| low == *pat || leaf == *pat || low.contains(pat))
 }

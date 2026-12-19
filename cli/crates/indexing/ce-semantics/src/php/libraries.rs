@@ -20,12 +20,51 @@ pub fn php_extension_registry() -> &'static ExtensionRegistry {
 
 fn build_php_extensions() -> ExtensionRegistry {
     ExtensionRegistry::new(vec![
-        // 1. Laravel Routing, DB, Queue/Event
+        // 1. WordPress `$wpdb` Database (runs before generic `$db` adapter so `$wpdb` resolves to
+        //    MySQL `wordpress` instead of `laravel-db`; in-process `add_action`/`do_action` hooks
+        //    are NOT a distributed message bus).
+        DeclarativeExtension {
+            id: "wordpress-wpdb",
+            name: "WordPress wpdb",
+            supported_patterns: &[],
+            is_built_in: true,
+            data_store_rules: &[DataStoreRule {
+                methods: &[
+                    "get_results",
+                    "get_row",
+                    "get_var",
+                    "get_col",
+                    "query",
+                    "insert",
+                    "update",
+                    "delete",
+                    "replace",
+                ],
+                receiver_hints: &["wpdb"],
+                db_engine: "MySQL",
+                static_target: Some("wordpress"),
+                is_write_methods: &["insert", "update", "delete", "replace"],
+                emit_query: true,
+                emit_dataset: false,
+            }],
+            sql_sink_rules: &[SqlSinkRule {
+                methods: &["query", "prepare", "get_results", "get_row", "get_var", "get_col"],
+                receiver_hints: &["wpdb"],
+                db_engine: "MySQL",
+                require_sql_text: true,
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        // 2. Laravel Routing, DB, Queue/Event
         DeclarativeExtension {
             id: "laravel-router",
             name: "Laravel Router",
-            supported_patterns: &["illuminate/support/facades/route", "illuminate/routing*"],
-            is_built_in: true,
+            supported_patterns: &[
+                "illuminate/support/facades/route",
+                "illuminate/routing*",
+                "laravel/framework*",
+            ],
+            is_built_in: false,
             http_route_rules: &[HttpRouteRule {
                 methods: &["get", "post", "put", "delete", "patch", "options", "any"],
                 receiver_hints: &["route", "router"],
@@ -35,8 +74,12 @@ fn build_php_extensions() -> ExtensionRegistry {
         },
         DeclarativeExtension {
             id: "laravel-db",
-            name: "Laravel DB",
-            supported_patterns: &["illuminate/support/facades/db", "illuminate/database*"],
+            name: "Laravel / Generic PHP DB Adapter",
+            supported_patterns: &[
+                "illuminate/support/facades/db",
+                "illuminate/database*",
+                "laravel/framework*",
+            ],
             is_built_in: true,
             data_store_rules: &[DataStoreRule {
                 methods: &["table", "select", "insert", "update", "delete", "statement"],
@@ -62,8 +105,9 @@ fn build_php_extensions() -> ExtensionRegistry {
                 "illuminate/support/facades/queue",
                 "illuminate/support/facades/event",
                 "illuminate/support/facades/bus",
+                "laravel/framework*",
             ],
-            is_built_in: true,
+            is_built_in: false,
             messaging_rules: &[MessagingRule {
                 broker: "laravel-queue",
                 publish_methods: &["push", "later", "dispatch", "dispatchSync", "broadcast"],
@@ -71,22 +115,6 @@ fn build_php_extensions() -> ExtensionRegistry {
                 receiver_hints: &["queue", "event", "bus"],
                 topic_arg_index: 0,
                 static_topic: Some("laravel-jobs"),
-            }],
-            ..DeclarativeExtension::EMPTY
-        },
-        // 2. WordPress Hooks
-        DeclarativeExtension {
-            id: "wordpress-hooks",
-            name: "WordPress Hooks",
-            supported_patterns: &[],
-            is_built_in: true,
-            messaging_rules: &[MessagingRule {
-                broker: "wordpress-hooks",
-                publish_methods: &["do_action", "apply_filters"],
-                subscribe_methods: &["add_action", "add_filter"],
-                receiver_hints: &[],
-                topic_arg_index: 0,
-                static_topic: None,
             }],
             ..DeclarativeExtension::EMPTY
         },

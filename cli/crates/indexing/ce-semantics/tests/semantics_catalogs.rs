@@ -46,6 +46,7 @@ fn run_registry(
         project_name: "demo",
         imports: &imp_owned,
         project_packages: &pkg_owned,
+        produced_packages: &[],
         is_test,
     };
     let mut pf = ParsedFile::new(file_path, lang);

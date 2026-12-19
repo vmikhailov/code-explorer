@@ -67,6 +67,10 @@ pub struct SemanticContext<'a> {
     pub project_name: &'a str,
     pub imports: &'a [String],
     pub project_packages: &'a [String],
+    /// Packages produced by the owning library project itself (empty for apps/services/tests).
+    /// Non-built-in extensions matching a produced package without an external dependency are
+    /// suppressed because the library is implementing that API rather than consuming it.
+    pub produced_packages: &'a [String],
     pub is_test: bool,
 }
 
@@ -80,8 +84,15 @@ impl<'a> SemanticContext<'a> {
     pub fn matches_any_file_or_project_pattern(&self, patterns: &[&str]) -> bool {
         Self::slice_matches_patterns(self.imports, patterns)
             || Self::slice_matches_patterns(self.project_packages, patterns)
-            || (!self.project_name.is_empty()
-                && Self::single_import_matches_patterns(self.project_name, patterns))
+    }
+
+    /// Returns `true` when the owning project itself produces the library matched by `patterns`
+    /// and does NOT declare an external dependency on another package matching `patterns`.
+    pub fn is_self_implemented(&self, patterns: &[&str]) -> bool {
+        !patterns.is_empty()
+            && !self.produced_packages.is_empty()
+            && Self::slice_matches_patterns(self.produced_packages, patterns)
+            && !Self::slice_matches_patterns(self.project_packages, patterns)
     }
 
     pub fn single_import_matches_patterns(imp: &str, patterns: &[&str]) -> bool {
@@ -351,17 +362,71 @@ impl ExtensionRegistry {
 
     /// Evaluates all matching extensions against full file semantic sites
     /// (member types, base types, decorators, method conventions, and calls).
+    fn self_implemented_domains(
+        &self,
+        ctx: &SemanticContext<'_>,
+    ) -> (FxHashSet<&'static str>, FxHashSet<&'static str>) {
+        let mut engines: FxHashSet<&'static str> = FxHashSet::default();
+        let mut brokers: FxHashSet<&'static str> = FxHashSet::default();
+        if ctx.produced_packages.is_empty() {
+            return (engines, brokers);
+        }
+        for ext in &self.extensions {
+            if !ext.is_built_in && ctx.is_self_implemented(ext.supported_patterns) {
+                for r in ext.data_store_rules {
+                    engines.insert(r.db_engine);
+                }
+                for r in ext.messaging_rules {
+                    brokers.insert(r.broker);
+                }
+            }
+        }
+        (engines, brokers)
+    }
+
+    fn is_suppressed_by_self_impl(
+        ext: &DeclarativeExtension,
+        ctx: &SemanticContext<'_>,
+        self_engines: &FxHashSet<&'static str>,
+        self_brokers: &FxHashSet<&'static str>,
+    ) -> bool {
+        if ext.is_built_in {
+            return false;
+        }
+        if ctx.is_self_implemented(ext.supported_patterns) {
+            return true;
+        }
+        if self_engines.is_empty() && self_brokers.is_empty() {
+            return false;
+        }
+        let has_ds_or_msg = !ext.data_store_rules.is_empty() || !ext.messaging_rules.is_empty();
+        has_ds_or_msg
+            && ext
+                .data_store_rules
+                .iter()
+                .all(|r| self_engines.contains(r.db_engine))
+            && ext
+                .messaging_rules
+                .iter()
+                .all(|r| self_brokers.contains(r.broker))
+            && ext.outbound_http_rules.is_empty()
+            && ext.http_route_rules.is_empty()
+    }
+
     pub fn apply(
         &self,
         sem: &FileSemantics<'_>,
         ctx: &SemanticContext<'_>,
         pf: &mut ParsedFile,
     ) {
+        let (self_engines, self_brokers) = self.self_implemented_domains(ctx);
         let active: Vec<bool> = self
             .extensions
             .iter()
             .map(|ext| {
-                ext.is_built_in || ctx.matches_any_file_or_project_pattern(ext.supported_patterns)
+                ext.is_built_in
+                    || (!Self::is_suppressed_by_self_impl(ext, ctx, &self_engines, &self_brokers)
+                        && ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
             })
             .collect();
 
@@ -412,7 +477,7 @@ impl ExtensionRegistry {
             pf,
             &mut seen_tables,
         );
-        let db_rank = self.compute_db_rank(ctx, &pf.language);
+        let db_rank = self.compute_db_rank(ctx, &pf.language, &self_engines, &self_brokers);
         self.apply_calls_with_active(&sem.calls, &active, &db_rank, ctx, pf);
         apply_fluent_call_chains(
             &sem.calls,
@@ -434,17 +499,28 @@ impl ExtensionRegistry {
             return;
         }
 
+        let (self_engines, self_brokers) = self.self_implemented_domains(ctx);
         let file_active: Vec<bool> = self
             .extensions
             .iter()
-            .map(|ext| ext.is_built_in || ctx.matches_any_pattern(ext.supported_patterns))
+            .map(|ext| {
+                ext.is_built_in
+                    || (!Self::is_suppressed_by_self_impl(ext, ctx, &self_engines, &self_brokers)
+                        && ctx.matches_any_pattern(ext.supported_patterns))
+            })
             .collect();
-        let db_rank = self.compute_db_rank(ctx, &pf.language);
+        let db_rank = self.compute_db_rank(ctx, &pf.language, &self_engines, &self_brokers);
 
         self.apply_calls_with_active(calls, &file_active, &db_rank, ctx, pf);
     }
 
-    fn compute_db_rank(&self, ctx: &SemanticContext<'_>, language: &str) -> Vec<usize> {
+    fn compute_db_rank(
+        &self,
+        ctx: &SemanticContext<'_>,
+        language: &str,
+        self_engines: &FxHashSet<&'static str>,
+        self_brokers: &FxHashSet<&'static str>,
+    ) -> Vec<usize> {
         let mut db_order: Vec<usize> = Vec::new();
         let mut db_seen = vec![false; self.extensions.len()];
         let _ = language;
@@ -454,6 +530,7 @@ impl ExtensionRegistry {
             for (idx, ext) in self.extensions.iter().enumerate() {
                 if !db_seen[idx]
                     && !ext.supported_patterns.is_empty()
+                    && !Self::is_suppressed_by_self_impl(ext, ctx, self_engines, self_brokers)
                     && SemanticContext::single_import_matches_patterns(imp, ext.supported_patterns)
                 {
                     db_seen[idx] = true;
@@ -468,17 +545,12 @@ impl ExtensionRegistry {
                 db_order.push(idx);
             }
         }
-        // 3. Project-wide packages and project name fallback last.
-        let proj_name_iter = (!ctx.project_name.is_empty()).then_some(ctx.project_name);
-        for pkg in ctx
-            .project_packages
-            .iter()
-            .map(String::as_str)
-            .chain(proj_name_iter)
-        {
+        // 3. Project-wide external dependencies last.
+        for pkg in ctx.project_packages.iter().map(String::as_str) {
             for (idx, ext) in self.extensions.iter().enumerate() {
                 if !db_seen[idx]
                     && !ext.supported_patterns.is_empty()
+                    && !Self::is_suppressed_by_self_impl(ext, ctx, self_engines, self_brokers)
                     && SemanticContext::single_import_matches_patterns(pkg, ext.supported_patterns)
                 {
                     db_seen[idx] = true;
@@ -708,9 +780,12 @@ fn apply_data_store_rules(
 
         let mut emitted_db_id: Option<String> = None;
         let db_name = rule.static_target.unwrap_or(rule.db_engine);
-        let is_cache_engine = ce_ontology::DatabaseCategoryKind::from_label(rule.db_engine)
-            == Some(ce_ontology::DatabaseCategoryKind::Cache);
-        let is_sql_engine = !is_cache_engine
+        let cloud_provider = crate::lexicon::cloud_resource_provider(rule.db_engine);
+        let is_cache_engine = cloud_provider.is_none()
+            && ce_ontology::DatabaseCategoryKind::from_label(rule.db_engine)
+                == Some(ce_ontology::DatabaseCategoryKind::Cache);
+        let is_sql_engine = cloud_provider.is_none()
+            && !is_cache_engine
             && ce_ontology::DatabaseEngineKind::from_label(rule.db_engine)
                 .is_some_and(ce_ontology::DatabaseEngineKind::is_sql_compatible);
         let is_write = rule
@@ -718,7 +793,23 @@ fn apply_data_store_rules(
             .iter()
             .any(|m| m.eq_ignore_ascii_case(call.method));
         if !ctx.is_test && is_file_active {
-            if is_cache_engine {
+            if let Some(provider) = cloud_provider {
+                let cr_id = format!("ws:cloud:{provider}:{}", db_name.to_ascii_lowercase());
+                pf.add_node(
+                    ExtractedNode::new(&cr_id, NodeKind::CloudResource, db_name)
+                        .with_prop("provider", json!(provider))
+                        .with_prop("resource_type", json!(rule.db_engine))
+                        .with_prop("extension", json!(ext.id)),
+                );
+                pf.add_edge(
+                    ExtractedEdge::new(&call.enclosing_id, &cr_id, RelationshipKind::DependsOn)
+                        .with_prop("via", json!(ext.id))
+                        .with_prop("provider", json!(provider)),
+                );
+                if rule.emit_dataset {
+                    maybe_emit_dataset_node(call, rule.db_engine, &cr_id, pf);
+                }
+            } else if is_cache_engine {
                 let cache_id = format!("cache:{}", db_name.to_ascii_lowercase());
                 let cache_rel = if is_write {
                     let mlow = call.method.to_ascii_lowercase();
@@ -763,7 +854,7 @@ fn apply_data_store_rules(
             }
         }
         let mut ds_query_id: Option<String> = None;
-        if rule.emit_query && !is_cache_engine && !emitted_ds_query {
+        if rule.emit_query && cloud_provider.is_none() && !is_cache_engine && !emitted_ds_query {
             *query_seq += 1;
             let qid = emit_datastore_query_node(
                 ext,
@@ -2950,6 +3041,7 @@ mod tests {
             project_name: "proj",
             imports: &[],
             project_packages: &[],
+            produced_packages: &[],
             is_test: true,
         };
         let mut pf_test = ParsedFile::new("test/cookies.js", "javascript");
@@ -2961,6 +3053,7 @@ mod tests {
             project_name: "proj",
             imports: &[],
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let mut pf_prod = ParsedFile::new("src/client.ts", "typescript");
@@ -3088,6 +3181,7 @@ mod tests {
             project_name: "gateway",
             imports: &imports,
             project_packages: &pkgs,
+            produced_packages: &[],
             is_test: false,
         };
         let calls = vec![

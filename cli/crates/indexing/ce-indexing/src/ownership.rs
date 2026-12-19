@@ -26,8 +26,11 @@ pub struct ResolvedProject {
     pub package_name: Option<String>,
     pub package_version: Option<String>,
     pub target_framework: Option<String>,
-    /// Sorted unique lowercase dependency names (used for Layer 4 matching).
+    /// Sorted unique lowercase external dependency names (used for Layer 4 matching).
     pub packages: Vec<String>,
+    /// Sorted unique lowercase package names produced by this library project itself
+    /// (empty for executable services/apps/workers/CLIs and test suites).
+    pub produced_packages: Vec<String>,
     /// `WorkGraph` handle assigned during Phase 2.
     pub graph_node: Option<NodeIdx>,
     /// `ProjectSyntax` handle assigned during Phase 3 (if `max_layer >= L3`).
@@ -49,6 +52,8 @@ impl OwnershipIndex {
         for p in &mut projects {
             p.packages.sort();
             p.packages.dedup();
+            p.produced_packages.sort();
+            p.produced_packages.dedup();
         }
         // Sort deterministically by `(rel_dir, manifest_path, id)`.
         projects.sort_by(|a, b| {

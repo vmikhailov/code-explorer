@@ -2688,11 +2688,21 @@ impl SymbolIndex {
         src_proj: Option<NodeIdx>,
         src_family: u8,
     ) -> Option<NodeIdx> {
-        let spec = raw_spec.trim().trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
+        let trimmed_raw = raw_spec.trim();
+        let is_angle_include = trimmed_raw.starts_with('<') && trimmed_raw.ends_with('>');
+        let spec = trimmed_raw.trim_matches(|c| c == '"' || c == '\'' || c == '<' || c == '>');
         if spec.is_empty() {
             return None;
         }
         let spec_slash = spec.replace('\\', "/");
+        // Bare angle-bracket C/C++ includes (`#include <inttypes.h>`, `<windows.h>`,
+        // `<dlfcn.h>`, `<vector>`) refer to toolchain/OS headers rather than arbitrary
+        // identically named files in sibling monorepo subprojects. Namespaced angle
+        // includes with `/` (e.g. `#include <llvm/IR/Module.h>`, `#include <gst/gst.h>`)
+        // still resolve normally via path suffix matching below.
+        if is_angle_include && !spec_slash.contains('/') {
+            return src_proj.and_then(|proj| self.resolve_external_package(proj, &spec_slash));
+        }
         let src_path = src_file.and_then(|f| graph.node(f).path.as_deref()).unwrap_or("");
 
         // 1. Relative file imports (`./foo`, `../bar/baz`) resolved against importer's directory.

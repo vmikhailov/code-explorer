@@ -157,6 +157,7 @@ pub fn apply_go_uast_semantics<'a>(
             project_name: project_key,
             imports: &out.imports,
             project_packages: ctx.project_packages,
+            produced_packages: &[],
             is_test: out.is_test,
         };
         apply_go_special_semantics(&out.semantics.calls, &sem_ctx, &mut out.parsed);
@@ -540,22 +541,24 @@ fn extract_go_uast_special_constructs<'a>(
                         ));
                     }
                 }
-                if let Some(topic) = extract_collection_kv_ident_or_string(
-                    arena,
-                    *elements,
-                    &["TopicID", "TopicName"],
-                    &const_strings,
-                    src,
-                )
-                .or_else(|| {
-                    extract_collection_kv_ident_or_string(
+                if has_gcp_pubsub
+                    && let Some(topic) = extract_collection_kv_ident_or_string(
                         arena,
                         *elements,
-                        &["SubID"],
+                        &["TopicID", "TopicName"],
                         &const_strings,
                         src,
                     )
-                }) {
+                    .or_else(|| {
+                        extract_collection_kv_ident_or_string(
+                            arena,
+                            *elements,
+                            &["SubID"],
+                            &const_strings,
+                            src,
+                        )
+                    })
+                {
                     let tid = ids::topic_id("gcp", &topic);
                     out.parsed.add_node(
                         ExtractedNode::new(&tid, NodeKind::Topic, topic.as_str())

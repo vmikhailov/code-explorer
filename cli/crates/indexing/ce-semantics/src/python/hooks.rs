@@ -1213,6 +1213,38 @@ fn apply_python_library_extras<'a>(
 
     let mut new_nodes = Vec::new();
     let mut new_edges = Vec::new();
+
+    // Django-storages cloud storage backends (`storages.backends.s3boto3`, `gcloud`, `azure_storage`).
+    if !ctx.is_test_project {
+        for imp in &out.imports {
+            let low = imp.to_ascii_lowercase();
+            let backend = if low.starts_with("storages.backends.s3") {
+                Some(("ws:cloud:aws:s3", "aws:s3", "aws", "AWS-S3"))
+            } else if low.starts_with("storages.backends.gcloud") {
+                Some(("ws:cloud:gcp:gcs", "gcp:gcs", "gcp", "GCP-GCS"))
+            } else if low.starts_with("storages.backends.azure_storage") {
+                Some(("ws:cloud:azure:blob", "azure:blob", "azure", "Azure-Blob"))
+            } else {
+                None
+            };
+            if let Some((cr_id, name, provider, rtype)) = backend {
+                if seen_nodes.insert(cr_id.to_owned()) {
+                    new_nodes.push(
+                        ExtractedNode::new(cr_id, NodeKind::CloudResource, name)
+                            .with_path(ctx.file_path)
+                            .with_file_path(ctx.file_path)
+                            .with_prop("provider", provider)
+                            .with_prop("resource_type", rtype),
+                    );
+                }
+                new_edges.push(ExtractedEdge::new(
+                    file_id,
+                    cr_id,
+                    RelationshipKind::DependsOn,
+                ));
+            }
+        }
+    }
     let mut ext_calls: Vec<(String, &'static str, u32)> = Vec::new();
 
     for call in &out.semantics.calls {
@@ -1310,23 +1342,19 @@ fn apply_python_library_extras<'a>(
                 .iter()
                 .any(|a| a.string_value.as_deref() == Some("s3"))
         {
-            let db_id = ids::database_id("AWS-S3", "aws:s3");
-            if seen_nodes.insert(db_id.clone()) {
+            let cr_id = "ws:cloud:aws:s3".to_owned();
+            if seen_nodes.insert(cr_id.clone()) {
                 new_nodes.push(
-                    ExtractedNode::new(&db_id, NodeKind::Database, "aws:s3")
+                    ExtractedNode::new(&cr_id, NodeKind::CloudResource, "aws:s3")
                         .with_path(ctx.file_path)
                         .with_file_path(ctx.file_path)
-                        .with_prop("engine", "AWS-S3"),
+                        .with_prop("provider", "aws")
+                        .with_prop("resource_type", "AWS-S3"),
                 );
             }
             new_edges.push(ExtractedEdge::new(
                 &call.enclosing_id,
-                &db_id,
-                RelationshipKind::UsesDb,
-            ));
-            new_edges.push(ExtractedEdge::new(
-                &call.enclosing_id,
-                &db_id,
+                &cr_id,
                 RelationshipKind::DependsOn,
             ));
         }
@@ -1727,6 +1755,11 @@ fn apply_python_main_guard<'a>(
             if cond_txt.contains("__name__") && cond_txt.contains("__main__") {
                 let (sl, el) = node.span.line_range_1based();
                 let fname = ctx.file_name();
+                if fname.eq_ignore_ascii_case("setup.py")
+                    || fname.eq_ignore_ascii_case("conftest.py")
+                {
+                    return false;
+                }
                 let ep_id = ids::entrypoint_id(project_name, "python-main", fname);
                 if seen_nodes.insert(ep_id.clone()) {
                     out.parsed.add_node(

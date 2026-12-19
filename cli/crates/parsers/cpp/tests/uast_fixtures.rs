@@ -30,6 +30,19 @@ int process_order(Order *o) {
     let ctx = ParseContext::new("src/orders.c", src);
     let (arena, root) = c::CParser.parse_to_uast(&ctx).expect("parse C");
     assert_eq!(arena.all_imports.len(), 2);
+    let import_sources: Vec<&str> = arena
+        .all_imports
+        .iter()
+        .filter_map(|&id| match &arena.get(id)?.payload {
+            NodePayload::ImportDeclaration { source, .. } => Some(arena.slice_trimmed(*source, src)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        import_sources,
+        vec!["<stdio.h>", "orders.h"],
+        "angle-bracket includes must preserve <> while quoted includes strip quotes"
+    );
     assert!(!arena.all_types.is_empty());
     assert!(arena.all_functions.len() >= 2);
     assert!(!arena.all_calls.is_empty());
@@ -108,6 +121,47 @@ public:
         true
     });
     assert!(found_ns && found_base && found_catch);
+}
+
+#[test]
+fn cpp_and_c_deep_unnamed_pointer_declarators_stay_linear() {
+    let stars = "*".repeat(45);
+    let src = format!("struct X {{}};\nvoid f(X{stars}, X{stars}) {{}}\n");
+    let t0 = std::time::Instant::now();
+    let (cpp_arena, _) = cpp::CppParser
+        .parse_to_uast(&ParseContext::new("mangle-extreme.cpp", &src))
+        .expect("parse deep C++ pointers");
+    let (c_arena, _) = c::CParser
+        .parse_to_uast(&ParseContext::new("mangle-extreme.c", &src))
+        .expect("parse deep C pointers");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(2),
+        "deep unnamed pointer declarators must not trigger exponential recursion (took {:?})",
+        t0.elapsed()
+    );
+    assert!(!cpp_arena.all_functions.is_empty());
+    assert!(!c_arena.all_functions.is_empty());
+}
+
+#[test]
+fn cpp_and_c_deeply_nested_expressions_do_not_overflow_stack() {
+    let open = "(".repeat(1200);
+    let close = ")".repeat(1200);
+    let src = format!("int f(int x) {{ return {open}x{close}; }}\n");
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (cpp_arena, _) = cpp::CppParser
+                .parse_to_uast(&ParseContext::new("deep.cpp", &src))
+                .expect("parse deeply nested C++");
+            let (c_arena, _) = c::CParser
+                .parse_to_uast(&ParseContext::new("deep.c", &src))
+                .expect("parse deeply nested C");
+            assert!(!cpp_arena.all_functions.is_empty());
+            assert!(!c_arena.all_functions.is_empty());
+        })
+        .expect("spawn thread");
+    handle.join().expect("must not overflow stack on 1200-deep nesting");
 }
 
 #[test]

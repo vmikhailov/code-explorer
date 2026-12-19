@@ -243,11 +243,15 @@ pub static CSHARP_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     cache_type_engines: &[
         ("redis", CacheEngineKind::Redis),
         ("redisson", CacheEngineKind::Redis),
+        ("connectionmultiplexer", CacheEngineKind::Redis),
         ("hybridcache", CacheEngineKind::Hybrid),
+        ("fusioncache", CacheEngineKind::Hybrid),
         ("distributedcache", CacheEngineKind::Distributed),
         ("memcached", CacheEngineKind::Memcached),
         ("memorycache", CacheEngineKind::Memory),
         ("cachemanager", CacheEngineKind::Memory),
+        ("easycaching", CacheEngineKind::Memory),
+        ("lazycache", CacheEngineKind::Memory),
     ],
     cache_receiver_engines: &[
         ("cache", CacheEngineKind::Memory),

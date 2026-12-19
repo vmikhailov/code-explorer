@@ -1048,17 +1048,24 @@ fn apply_csharp_library_expansion_enhancements<'a>(
     let mut masstransit_sagas: FxHashSet<String> = FxHashSet::default();
     let mut msg_endpoints: Vec<(String, &'static str, String, u32)> = Vec::new();
     for bt in &out.semantics.base_types {
+        if bt.is_interface_decl {
+            continue;
+        }
         if bt.base_simple == "MassTransitStateMachine" {
             masstransit_sagas.insert(bt.type_id.clone());
         }
         let msg_broker = match bt.base_simple {
-            "IConsumer" | "IJobConsumer" => Some("masstransit"),
+            // MassTransit `IConsumer<TMessage>` has a single type argument; skip two-argument
+            // interfaces such as `Confluent.Kafka.IConsumer<TKey, TValue>`.
+            "IConsumer" => (!bt.base_raw.contains(',')).then_some("masstransit"),
+            "IJobConsumer" => Some("masstransit"),
             "IMessageHandler" => Some("kafka"),
             "IIntegrationEventHandler" => Some("eventbus"),
             _ => None,
         };
         if let Some(broker) = msg_broker
             && let Some(msg_ty) = extract_first_generic_arg(bt.base_raw, bt.base_simple)
+            && !crate::semantics_structural::is_generic_type_param_name(msg_ty)
         {
             msg_endpoints.push((bt.type_id.clone(), broker, msg_ty.to_owned(), bt.line));
         }

@@ -32,6 +32,19 @@ use workspace_init::{
 };
 
 fn main() -> ExitCode {
+    // Windows defaults worker thread stacks to 1 MB, which overflows during deep
+    // recursive AST lowering on large C++/template codebases (e.g., LLVM).
+    // Virtual stack reservation costs no physical RAM until pages are touched.
+    const DEFAULT_WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+    let worker_stack = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_WORKER_STACK_BYTES)
+        .max(DEFAULT_WORKER_STACK_BYTES);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .stack_size(worker_stack)
+        .build_global();
+
     let args = Cli::parse_args();
     if let Some(ref dd) = args.data_dir {
         // SAFETY: invoked once on the main thread before any worker threads are spawned.
@@ -39,7 +52,17 @@ fn main() -> ExitCode {
             std::env::set_var(ce_storage::CE_DATA_DIR_ENV, dd);
         }
     }
-    match run(args) {
+    // Run `run(args)` on a thread with the same 32 MB virtual stack so Rayon's
+    // calling-thread work-stealing never runs deep AST traversal on Windows's
+    // fixed 1 MB main-thread PE stack.
+    let result = std::thread::Builder::new()
+        .name("ce-main".to_owned())
+        .stack_size(worker_stack)
+        .spawn(move || run(args))
+        .expect("spawn ce-main thread")
+        .join()
+        .unwrap_or_else(|_| Err("ce-main thread panicked".to_owned()));
+    match result {
         Ok(code) => code,
         Err(msg) => {
             eprintln!("error: {msg}");

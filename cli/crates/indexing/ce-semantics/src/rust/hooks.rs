@@ -142,25 +142,27 @@ pub fn apply_rust_uast_semantics<'a>(
         })
         .collect();
 
-    for (fn_id, sl, el) in main_fns {
-        let ep_id = ids::entrypoint_id(project_key, "main-method", ctx.file_name());
-        out.parsed.add_node(
-            ExtractedNode::new(&ep_id, NodeKind::EntryPoint, "main")
-                .with_path(ctx.file_path)
-                .with_file_path(ctx.file_path)
-                .with_language("rust")
-                .with_line_range(sl, el),
-        );
-        out.parsed.add_edge(ExtractedEdge::new(
-            &file_id,
-            &ep_id,
-            RelationshipKind::HasEntrypoint,
-        ));
-        out.parsed.add_edge(ExtractedEdge::new(
-            &ep_id,
-            &fn_id,
-            RelationshipKind::ImplementedBy,
-        ));
+    if !ctx.file_name().eq_ignore_ascii_case("build.rs") {
+        for (fn_id, sl, el) in main_fns {
+            let ep_id = ids::entrypoint_id(project_key, "main-method", ctx.file_name());
+            out.parsed.add_node(
+                ExtractedNode::new(&ep_id, NodeKind::EntryPoint, "main")
+                    .with_path(ctx.file_path)
+                    .with_file_path(ctx.file_path)
+                    .with_language("rust")
+                    .with_line_range(sl, el),
+            );
+            out.parsed.add_edge(ExtractedEdge::new(
+                &file_id,
+                &ep_id,
+                RelationshipKind::HasEntrypoint,
+            ));
+            out.parsed.add_edge(ExtractedEdge::new(
+                &ep_id,
+                &fn_id,
+                RelationshipKind::ImplementedBy,
+            ));
+        }
     }
 
     if !out.is_test {
@@ -179,6 +181,7 @@ pub fn apply_rust_uast_semantics<'a>(
             project_name: project_key,
             imports: &out.imports,
             project_packages: ctx.project_packages,
+            produced_packages: &[],
             is_test: out.is_test,
         };
         apply_rust_special_semantics(&out.semantics.calls, &sem_ctx, &mut out.parsed);

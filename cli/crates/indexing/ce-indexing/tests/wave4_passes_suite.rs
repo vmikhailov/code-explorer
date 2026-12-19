@@ -392,6 +392,51 @@ fn symbol_resolution_resolves_relative_barrel_include_and_external_package_impor
 }
 
 #[test]
+fn symbol_resolution_skips_bare_angle_system_headers_but_resolves_namespaced_and_quoted() {
+    let mut g = WorkGraph::new();
+    let mut scratch = AnalysisScratch::default();
+    let p_core = add_project(&mut g, "proj:llvm", "llvm", "cpp", "llvm");
+    let p_clang = add_project(&mut g, "proj:clang", "clang", "cpp", "clang");
+
+    let reader_f = add_file(&mut g, "llvm/lib/DebugInfo/Reader.cpp", "cpp", Some(p_core), 3);
+    let local_h = add_file(&mut g, "llvm/lib/DebugInfo/Local.h", "cpp", Some(p_core), 3);
+    let module_h = add_file(&mut g, "llvm/include/llvm/IR/Module.h", "cpp", Some(p_core), 3);
+    let clang_inttypes = add_file(&mut g, "clang/lib/Headers/inttypes.h", "c", Some(p_clang), 3);
+    let lldb_win = add_file(&mut g, "lldb/include/lldb/Host/windows/windows.h", "c", Some(p_clang), 3);
+
+    for spec in ["<inttypes.h>", "<windows.h>", "<llvm/IR/Module.h>", "Local.h"] {
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: reader_f,
+            target_name: spec.to_owned(),
+            receiver: None,
+            kind: RelationshipKind::DependsOn,
+            line: Some(1),
+            col: None,
+            runtime_family: 3,
+        });
+    }
+
+    run_pass(&SymbolResolutionPass, &mut g, &mut scratch);
+
+    assert!(
+        !g.has_edge(reader_f, RelationshipKind::DependsOn, clang_inttypes),
+        "bare <inttypes.h> must not collide with sibling subproject clang/lib/Headers/inttypes.h"
+    );
+    assert!(
+        !g.has_edge(reader_f, RelationshipKind::DependsOn, lldb_win),
+        "bare <windows.h> must not collide with sibling subproject windows.h"
+    );
+    assert!(
+        g.has_edge(reader_f, RelationshipKind::DependsOn, module_h),
+        "namespaced <llvm/IR/Module.h> must still resolve"
+    );
+    assert!(
+        g.has_edge(reader_f, RelationshipKind::DependsOn, local_h),
+        "quoted Local.h must still resolve"
+    );
+}
+
+#[test]
 fn symbol_resolution_handles_receiver_dispatch_go_receiver_javabean_and_family_isolation() {
     let mut g = WorkGraph::new();
     let mut scratch = AnalysisScratch::default();

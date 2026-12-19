@@ -277,6 +277,7 @@ impl LanguageSemantics for CeSemanticsAdapter {
             project_name: ctx.project_key,
             imports: &l3.semantics.imports,
             project_packages: ctx.project_packages,
+            produced_packages: ctx.produced_packages,
             is_test: ctx.is_test,
         });
         let file_sem = sem_ctx_opt.as_ref().map(|sem_ctx| {
@@ -579,10 +580,20 @@ fn build_ce_file_semantics<'a>(
         enriched_recvs.push(recv);
     }
 
+    let l3_enclosing_is_test = |idx: LocalNodeIdx| -> bool {
+        if idx.0 == 0 {
+            return false;
+        }
+        l3.nodes
+            .get((idx.0 - 1) as usize)
+            .is_some_and(|n| matches!(&n.data, NodeData::Function(fp) if fp.is_test))
+    };
+
     let calls = sem
         .calls
         .iter()
         .zip(enriched_recvs.iter().zip(full_callees.iter()))
+        .filter(|(c, _)| sem_ctx.is_some_and(|sc| sc.is_test) || !l3_enclosing_is_test(c.enclosing))
         .map(|(c, (recv_s, full))| CallSite {
             receiver: recv_s.as_str(),
             method: c.method.as_str(),

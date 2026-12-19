@@ -204,6 +204,7 @@ fn read_dependencies(arena: &UastArena, range: NodeRange, source: &str) -> Vec<M
                 name: dep_name.to_owned(),
                 version: non_empty_opt(arena.slice_trimmed(*version, source)),
                 scope: Some(scope_label(*scope).to_owned()),
+                is_dev_or_test: matches!(*scope, DependencyScope::Test | DependencyScope::Dev),
                 is_workspace_inherited: *is_workspace_inherited,
             });
         }
@@ -233,9 +234,11 @@ fn read_project_refs(
             refs.push(ManifestProjectRef {
                 target_path: target.to_owned(),
                 alias: non_empty_opt(arena.slice_trimmed(*alias, source)),
-                is_workspace_member: !matches!(kind, ProjectRefKind::ProjectRef)
-                    && (default_member
-                        || matches!(kind, ProjectRefKind::SolutionMember | ProjectRefKind::WorkspaceGlob)),
+                is_workspace_member: !matches!(
+                    kind,
+                    ProjectRefKind::ProjectRef | ProjectRefKind::ExcludeGlob
+                ) && (default_member
+                    || matches!(kind, ProjectRefKind::SolutionMember | ProjectRefKind::WorkspaceGlob)),
             });
         }
     }
@@ -855,22 +858,26 @@ pub fn resolve_projects_into_graph_with_repos(
                     continue;
                 }
             }
-            // Respect explicit workspace `members` descriptor: skip non-member child manifests of the same ecosystem.
+            // Respect explicit workspace `members` descriptor: check the nearest enclosing
+            // workspace scope (so multi-level Maven/Cargo/pnpm hierarchies like root -> admin -> admin-web
+            // evaluate `admin/admin-web` against `admin/pom.xml` rather than root `pom.xml`).
             if decl.kind == ManifestKind::Project && !decl.is_aggregator {
                 let eco_low = decl.ecosystem.to_ascii_lowercase();
-                let excluded_by_ws = ws_scopes.iter().any(|ws| {
-                    if ws.ecosystem != eco_low || snap_dir_low == ws.ws_dir {
-                        return false;
-                    }
-                    let inside_ws = ws.ws_dir.is_empty()
-                        || snap_dir_low.starts_with(&format!("{}/", ws.ws_dir));
-                    inside_ws
-                        && !ws
-                            .member_patterns
-                            .iter()
-                            .any(|pat| workspace_member_glob_matches(pat, &snap_dir_low))
-                });
-                if excluded_by_ws {
+                let nearest_ws = ws_scopes
+                    .iter()
+                    .filter(|ws| {
+                        ws.ecosystem == eco_low
+                            && snap_dir_low != ws.ws_dir
+                            && (ws.ws_dir.is_empty()
+                                || snap_dir_low.starts_with(&format!("{}/", ws.ws_dir)))
+                    })
+                    .max_by_key(|ws| ws.ws_dir.len());
+                if let Some(ws) = nearest_ws
+                    && !ws
+                        .member_patterns
+                        .iter()
+                        .any(|pat| workspace_member_glob_matches(pat, &snap_dir_low))
+                {
                     continue;
                 }
             }
@@ -961,14 +968,29 @@ pub fn resolve_projects_into_graph_with_repos(
             let eff_is_aggregator = decl.is_aggregator
                 || (decl.ecosystem.eq_ignore_ascii_case("js")
                     && has_child_js_proj
-                    && js_workspace_dirs.contains(&snap_dir_low));
+                    && js_workspace_dirs.contains(&snap_dir_low)
+                    && !matches!(
+                        decl.role,
+                        NodeKind::Service | NodeKind::App | NodeKind::Worker | NodeKind::CliTool
+                    ));
             let eff_role = if eff_is_test {
                 NodeKind::TestSuite
             } else {
                 decl.role
             };
-            let pid = ids::project_id(&decl.ecosystem, &snap.rel_dir, &effective_name);
             let eco_low = decl.ecosystem.to_ascii_lowercase();
+            let pid = if eff_is_aggregator
+                && decl.kind == ManifestKind::Workspace
+                && concrete_dirs.contains(&(eco_low.clone(), snap_dir_low.clone()))
+            {
+                ids::project_id(
+                    &format!("{}:ws", decl.ecosystem),
+                    &snap.rel_dir,
+                    &effective_name,
+                )
+            } else {
+                ids::project_id(&decl.ecosystem, &snap.rel_dir, &effective_name)
+            };
 
             // Merge ancestor build properties (nearest ancestor wins, local overrides all).
             let mut merged_props = collect_ancestor_map(&inherited_props, &eco_low, &snap.rel_dir);
@@ -1155,18 +1177,8 @@ pub fn resolve_projects_into_graph_with_repos(
                     }
                 }
                 for dep in &combined_deps {
-                    pkg_names.push(dep.name.to_ascii_lowercase());
-                }
-                // Include the project's own package name in-memory (NOT as an external L2 `Package`
-                // node) so library repos activate their own L4 semantic rules in examples/samples.
-                let self_name_low = effective_name.to_ascii_lowercase();
-                if !self_name_low.is_empty() && !pkg_names.contains(&self_name_low) {
-                    pkg_names.push(self_name_low);
-                }
-                if let Some(ref own_pkg) = decl.package_name {
-                    let own_low = own_pkg.to_ascii_lowercase();
-                    if !own_low.is_empty() && !pkg_names.contains(&own_low) {
-                        pkg_names.push(own_low);
+                    if eff_is_test || !dep.is_dev_or_test {
+                        pkg_names.push(dep.name.to_ascii_lowercase());
                     }
                 }
                 pending_pkgs.push(PendingPackages {
@@ -1222,11 +1234,33 @@ pub fn resolve_projects_into_graph_with_repos(
                 }
             }
 
+            let mut produced_pkgs: Vec<String> = Vec::new();
+            if !eff_is_test
+                && !eff_is_aggregator
+                && !matches!(eff_role, NodeKind::Service | NodeKind::App | NodeKind::Worker)
+            {
+                let self_low = effective_name.to_ascii_lowercase();
+                if !self_low.is_empty() {
+                    produced_pkgs.push(self_low);
+                }
+                if let Some(ref own_pkg) = decl.package_name {
+                    let own_low = own_pkg.to_ascii_lowercase();
+                    if !own_low.is_empty() && !produced_pkgs.contains(&own_low) {
+                        produced_pkgs.push(own_low);
+                    }
+                }
+            }
+
             let pid_static = leak_or_match_parser_id(&snap.parser_id);
             if let Some(existing) = resolved_projects.iter_mut().find(|p| p.id == pid) {
                 for p in pkg_names {
                     if !existing.packages.contains(&p) {
                         existing.packages.push(p);
+                    }
+                }
+                for p in produced_pkgs {
+                    if !existing.produced_packages.contains(&p) {
+                        existing.produced_packages.push(p);
                     }
                 }
             } else {
@@ -1245,12 +1279,23 @@ pub fn resolve_projects_into_graph_with_repos(
                     package_version,
                     target_framework,
                     packages: pkg_names,
+                    produced_packages: produced_pkgs,
                     graph_node: Some(proj_node_idx),
                     syntax_node: None,
                     semantic_node: None,
                 });
             }
         }
+    }
+
+    // Keep `ResolvedProject.packages` strictly to external dependencies (excluding local workspace
+    // projects in `proj_by_name`) so internal sibling references inside a library monorepo
+    // (e.g., `@mikro-orm/postgresql` -> `@mikro-orm/core`) do not bypass self-implementation
+    // suppression by pretending to be an external third-party dependency.
+    for rp in &mut resolved_projects {
+        let eco_low = rp.ecosystem.to_ascii_lowercase();
+        rp.packages
+            .retain(|dep| !proj_by_name.contains_key(&(eco_low.clone(), dep.clone())));
     }
 
     let MaterializedPackages {
@@ -1517,6 +1562,7 @@ fn catalog_entry_to_dep(entry: &str, orig: &ManifestDependency) -> ManifestDepen
         name,
         version: ver.or_else(|| orig.version.clone()),
         scope: orig.scope.clone(),
+        is_dev_or_test: orig.is_dev_or_test,
         is_workspace_inherited: true,
     }
 }

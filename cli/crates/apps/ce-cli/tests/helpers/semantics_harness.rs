@@ -214,6 +214,7 @@ pub fn parse_typed_l4_with_opts(
             project_name: project,
             imports: &imports,
             project_packages: &pkg_owned,
+            produced_packages: &[],
             is_test,
         };
         delta.extend(apply_extension_registry_typed(

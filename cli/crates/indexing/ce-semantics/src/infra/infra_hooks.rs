@@ -211,6 +211,64 @@ pub fn apply_docker_uast_semantics<'a>(
     }
 }
 
+fn emit_container_image_infra(
+    pf: &mut crate::ParsedFile,
+    seen_nodes: &mut FxHashSet<String>,
+    seen_edges: &mut FxHashSet<(String, String, RelationshipKind)>,
+    file_path: &str,
+    owner_id: &str,
+    svc_name: &str,
+    image: &str,
+) {
+    let Some((cat, eng)) = crate::lexicon::classify_container_image_infra(image) else {
+        return;
+    };
+    let label = if svc_name.trim().is_empty() {
+        eng
+    } else {
+        svc_name.trim()
+    };
+    match cat {
+        "db" => {
+            let db_id = ids::database_id(eng, label);
+            if seen_nodes.insert(db_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&db_id, NodeKind::Database, label)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_prop("engine", json!(eng)),
+                );
+            }
+            add_edge_once(pf, seen_edges, owner_id, &db_id, RelationshipKind::Contains);
+        }
+        "cache" => {
+            let cache_id = format!("cache:{}", label.to_ascii_lowercase());
+            if seen_nodes.insert(cache_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&cache_id, NodeKind::Cache, label)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_prop("engine", json!(eng.to_ascii_lowercase())),
+                );
+            }
+            add_edge_once(pf, seen_edges, owner_id, &cache_id, RelationshipKind::Contains);
+        }
+        "broker" => {
+            let topic_id = ids::topic_id(eng, label);
+            if seen_nodes.insert(topic_id.clone()) {
+                pf.add_node(
+                    ExtractedNode::new(&topic_id, NodeKind::Topic, label)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_prop("broker", json!(eng)),
+                );
+            }
+            add_edge_once(pf, seen_edges, owner_id, &topic_id, RelationshipKind::Contains);
+        }
+        _ => {}
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 2. Kubernetes (`kubernetes`)
 // ---------------------------------------------------------------------------
@@ -355,6 +413,17 @@ pub fn apply_kubernetes_uast_semantics<'a>(
                         img,
                         RelationshipKind::Deploys,
                     ));
+                    if !ctx.is_test_project && !crate::is_generic_test_dir(ctx.file_path) {
+                        emit_container_image_infra(
+                            &mut out.parsed,
+                            &mut seen_nodes,
+                            &mut seen_edges,
+                            ctx.file_path,
+                            &res_id,
+                            rname,
+                            img,
+                        );
+                    }
                 }
                 for svc in backends {
                     out.parsed.add_unresolved(UnresolvedRef::new(
@@ -382,6 +451,12 @@ pub fn apply_cloudformation_uast_semantics<'a>(
     ctx: &SemanticFileContext<'a>,
     out: &mut UastExtractOutput<'a>,
 ) {
+    if ctx.is_test_project
+        || crate::is_generic_test_dir(ctx.file_path)
+        || crate::is_docs_or_example_dir(ctx.file_path)
+    {
+        return;
+    }
     let src = ctx.source;
     let file_id = ctx.file_id();
     let project_name = ctx.project_name.unwrap_or(ctx.file_path);
@@ -1600,6 +1675,12 @@ pub fn apply_serverless_uast_semantics<'a>(
     ctx: &SemanticFileContext<'a>,
     out: &mut UastExtractOutput<'a>,
 ) {
+    if ctx.is_test_project
+        || crate::is_generic_test_dir(ctx.file_path)
+        || crate::is_docs_or_example_dir(ctx.file_path)
+    {
+        return;
+    }
     // Reuse CloudFormation hook for any embedded `resources.Resources` (`cfn:resource`).
     apply_cloudformation_uast_semantics(arena, root, ctx, out);
 
@@ -2098,20 +2179,41 @@ fn emit_cfn_classified_child<'a, F>(
                 .or_else(|| prop("DomainName"))
                 .or_else(|| prop("DatabaseName"))
                 .unwrap_or(logical_id);
-            let db_id = ids::database_id(classif.db_system.unwrap_or("rds"), db_name);
-            if seen_nodes.insert(db_id.clone()) {
-                let mut n = ExtractedNode::new(&db_id, NodeKind::Database, db_name)
-                    .with_path(file_path)
-                    .with_file_path(file_path)
-                    .with_language("cloudformation")
-                    .with_prop("provider", json!("aws"))
-                    .with_prop("resource_type", json!(res_type));
-                if let Some(eng) = classif.db_system {
-                    n = n.with_prop("engine", json!(eng));
+            let is_elasticache = res_type.starts_with("AWS::ElastiCache::");
+            if is_elasticache {
+                let cache_engine = match classif.db_system {
+                    Some("memcached") => ce_ontology::CacheEngineKind::Memcached,
+                    _ => ce_ontology::CacheEngineKind::Redis,
+                };
+                let cache_id = format!("cache:{}", db_name.to_ascii_lowercase());
+                if seen_nodes.insert(cache_id.clone()) {
+                    pf.add_node(
+                        ExtractedNode::new(&cache_id, NodeKind::Cache, db_name)
+                            .with_path(file_path)
+                            .with_file_path(file_path)
+                            .with_language("cloudformation")
+                            .with_prop("provider", json!("aws"))
+                            .with_prop("engine", json!(cache_engine.as_str()))
+                            .with_prop("resource_type", json!(res_type)),
+                    );
                 }
-                pf.add_node(n);
+                add_edge_once(pf, seen_edges, cr_id, &cache_id, RelationshipKind::Contains);
+            } else {
+                let db_id = ids::database_id(classif.db_system.unwrap_or("rds"), db_name);
+                if seen_nodes.insert(db_id.clone()) {
+                    let mut n = ExtractedNode::new(&db_id, NodeKind::Database, db_name)
+                        .with_path(file_path)
+                        .with_file_path(file_path)
+                        .with_language("cloudformation")
+                        .with_prop("provider", json!("aws"))
+                        .with_prop("resource_type", json!(res_type));
+                    if let Some(eng) = classif.db_system {
+                        n = n.with_prop("engine", json!(eng));
+                    }
+                    pf.add_node(n);
+                }
+                add_edge_once(pf, seen_edges, cr_id, &db_id, RelationshipKind::Contains);
             }
-            add_edge_once(pf, seen_edges, cr_id, &db_id, RelationshipKind::Contains);
         }
         InfraCategory::Topic => {
             let topic_name = prop("QueueName")

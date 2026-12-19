@@ -787,6 +787,7 @@ fn hydrate_workspace_skeleton(
                 package_version: pp.package_version,
                 target_framework: pp.target_framework,
                 packages: Vec::new(),
+                produced_packages: Vec::new(),
                 graph_node: Some(idx),
                 syntax_node: None,
                 semantic_node: None,

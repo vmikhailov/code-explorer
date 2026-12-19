@@ -47,6 +47,36 @@ fn convert_root(arena: &mut UastArena, root: Node<'_>, source: &str) -> NodeId {
     doc
 }
 
+const MAX_AST_DEPTH: u32 = 128;
+
+thread_local! {
+    static CPP_AST_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct CppDepthGuard;
+
+impl CppDepthGuard {
+    #[inline]
+    fn enter() -> Option<Self> {
+        CPP_AST_DEPTH.with(|d| {
+            let cur = d.get();
+            if cur >= MAX_AST_DEPTH {
+                None
+            } else {
+                d.set(cur + 1);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for CppDepthGuard {
+    #[inline]
+    fn drop(&mut self) {
+        CPP_AST_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 fn convert_node(
     arena: &mut UastArena,
     node: Node<'_>,
@@ -56,6 +86,15 @@ fn convert_node(
 ) -> NodeId {
     let k = kinds();
     let span = ts_node_span(node);
+    let Some(_depth_guard) = CppDepthGuard::enter() else {
+        return arena.alloc(
+            span,
+            NodePayload::SyntaxList {
+                kind: SyntaxListKind::General,
+                items: NodeRange::EMPTY,
+            },
+        );
+    };
 
     if is_kind(node, k.template_declaration) {
         // Unwrap template wrapper to preserve inner class/function declaration directly
@@ -1272,16 +1311,14 @@ fn strip_include_delimiters(node: Node<'_>, source: &str) -> SourceSlice {
     let s = node.start_byte();
     let e = node.end_byte();
     let raw = source.get(s..e).unwrap_or("");
-    let start_trim = if raw.starts_with('"') || raw.starts_with('<') {
-        1
-    } else {
-        0
-    };
-    let end_trim = if raw.ends_with('"') || raw.ends_with('>') {
-        1
-    } else {
-        0
-    };
+    // Preserve `<...>` on angle-bracket system/library includes so symbol resolution
+    // can distinguish bare toolchain headers (`<inttypes.h>`, `<windows.h>`, `<vector>`)
+    // from quoted local headers (`"foo.h"`) and namespaced headers (`<llvm/IR/Module.h>`).
+    if raw.starts_with('<') && raw.ends_with('>') {
+        return ts_node_slice(node);
+    }
+    let start_trim = usize::from(raw.starts_with('"'));
+    let end_trim = usize::from(raw.ends_with('"'));
     if s + start_trim < e.saturating_sub(end_trim) {
         SourceSlice::new(s + start_trim, e - end_trim)
     } else {
@@ -1346,16 +1383,19 @@ fn extract_declarator_slice(k: &CppKinds, node: Node<'_>) -> Option<SourceSlice>
     {
         return Some(ts_node_slice(node));
     }
-    if let Some(inner) = node.child_by_field_name("declarator")
+    let declarator_child = node.child_by_field_name("declarator");
+    if let Some(inner) = declarator_child
         && let Some(sl) = extract_declarator_slice(k, inner)
     {
         return Some(sl);
     }
+    let declarator_id = declarator_child.map(|n| n.id());
     let mut cursor = node.walk();
     if cursor.goto_first_child() {
         loop {
             let c = cursor.node();
             if c.is_named()
+                && Some(c.id()) != declarator_id
                 && let Some(sl) = extract_declarator_slice(k, c)
             {
                 return Some(sl);

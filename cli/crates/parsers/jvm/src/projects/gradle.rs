@@ -394,8 +394,20 @@ fn parse_build_gradle(
 
     let is_android_app = source.lines().any(|raw_line| {
         let line = raw_line.split("//").next().unwrap_or("");
-        (line.contains("android.application") || line.contains("android-application"))
-            && !line.contains("apply false")
+        if line.contains("apply false") {
+            return false;
+        }
+        line.contains("android.application")
+            || line.contains("android-application")
+            || ((line.contains("id(")
+                || line.contains("id ")
+                || line.contains("alias(")
+                || line.contains("plugin"))
+                && (line.contains("android.app\"")
+                    || line.contains("android.app'")
+                    || line.contains("android-app\"")
+                    || line.contains("android-app'")
+                    || line.contains(".android.app)")))
     });
     let is_java_library = source.contains("java-library")
         || source.contains("com.android.library")
@@ -407,13 +419,33 @@ fn parse_build_gradle(
     let is_web = !is_java_library
         && (has_spring_boot_plugin
             || source.contains("io.ktor.plugin")
+            || source.contains("libs.plugins.ktor")
+            || source.contains("ktorLibs.server")
             || source.contains("ktor-server")
             || source.contains("quarkus-resteasy")
             || source.contains("micronaut-http-server"));
+    let is_gradle_application = !is_android_app
+        && !is_java_library
+        && !is_web
+        && source.lines().any(|raw_line| {
+            let line = raw_line.split("//").next().unwrap_or("").trim();
+            if line.contains("apply false") {
+                return false;
+            }
+            line == "application"
+                || line == "application()"
+                || line.contains("id(\"application\")")
+                || line.contains("id 'application'")
+                || line.contains("id(\"org.gradle.application\")")
+                || line.contains("id 'org.gradle.application'")
+                || line.contains("plugin: 'application'")
+                || line.contains("plugin: \"application\"")
+        });
     let is_test = has_gradle_test_harness_plugin(source)
         || (!is_android_app
             && !is_java_library
             && !is_web
+            && !is_gradle_application
             && has_runtime_test_dep
             && !has_non_test_runtime_dep);
     let role_hint = if is_test {
@@ -422,6 +454,8 @@ fn parse_build_gradle(
         ProjectRoleHint::Application
     } else if is_web {
         ProjectRoleHint::Service
+    } else if is_gradle_application {
+        ProjectRoleHint::Cli
     } else {
         ProjectRoleHint::Library
     };

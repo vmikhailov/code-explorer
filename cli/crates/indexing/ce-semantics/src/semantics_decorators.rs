@@ -775,6 +775,7 @@ mod tests {
             project_name: "sample",
             imports: &imports,
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let active: Vec<bool> = reg
@@ -878,6 +879,7 @@ mod tests {
             project_name: "sample",
             imports: &imports,
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let active: Vec<bool> = reg

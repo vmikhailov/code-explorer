@@ -528,7 +528,12 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         Some(Value::String(s)) => !s.trim().is_empty(),
         Some(Value::Object(m)) => !m.is_empty(),
         _ => false,
-    };
+    } || val
+        .get("directories")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("bin"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
     if has_bin {
         return (ProjectRoleHint::Cli, false);
     }
@@ -555,24 +560,45 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     let has_app_run_script = val
         .get("scripts")
         .and_then(Value::as_object)
-        .is_some_and(|m| m.contains_key("start") || m.contains_key("dev") || m.contains_key("serve"));
+        .is_some_and(|m| {
+            ["start", "dev", "serve"].iter().any(|k| {
+                m.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| !is_library_watch_script(cmd))
+            })
+        });
 
-    let has_lib_contract = val.get("peerDependencies").is_some()
-        || val.get("publishConfig").is_some()
+    let has_frontend_runtime = has_any_dep(val, &["dependencies"], FRONTEND_DEPS);
+    let is_private = val.get("private").and_then(Value::as_bool) == Some(true);
+    let has_publish_or_peer =
+        val.get("peerDependencies").is_some() || val.get("publishConfig").is_some();
+    let has_lib_contract = has_publish_or_peer
         || val.get("ngPackage").is_some()
-        || ((val.get("exports").is_some() || val.get("types").is_some()) && !has_app_run_script);
+        || val.get("exports").is_some()
+        || val.get("types").is_some();
 
-    if has_lib_contract && !has_app_run_script {
+    if has_publish_or_peer && !is_private && !has_app_run_script {
+        return (ProjectRoleHint::Library, false);
+    }
+    if has_lib_contract && !has_app_run_script && !has_web && !has_frontend_runtime {
         return (ProjectRoleHint::Library, false);
     }
     if has_web {
         return (ProjectRoleHint::Service, false);
     }
-    if has_frontend {
+    if has_frontend && (!has_lib_contract || has_frontend_runtime || has_app_run_script) {
         return (ProjectRoleHint::Frontend, false);
     }
-    if val.get("private").and_then(Value::as_bool) == Some(true)
-        && (val.get("workspaces").is_some() || (!has_runtime_deps && !has_app_run_script))
+    let is_release_tooling_only = !has_runtime_deps
+        && !has_app_run_script
+        && val
+            .get("scripts")
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.contains_key("semantic-release") || m.contains_key("release"));
+    if (is_private
+        && (val.get("workspaces").is_some() || (!has_runtime_deps && !has_app_run_script)))
+        || is_release_tooling_only
+        || (!has_runtime_deps && !has_app_run_script && val.get("files").is_some())
     {
         return (ProjectRoleHint::Library, false);
     }
@@ -580,6 +606,21 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
         return (ProjectRoleHint::Library, false);
     }
     (ProjectRoleHint::Service, false)
+}
+
+fn is_library_watch_script(cmd: &str) -> bool {
+    let first = cmd
+        .split(['&', ';', '|'])
+        .next()
+        .unwrap_or(cmd)
+        .split_whitespace()
+        .find(|tok| !tok.contains('='))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "tsc" | "tsup" | "rollup" | "esbuild" | "unbuild" | "pkgroll" | "swc" | "babel" | "rimraf"
+    )
 }
 
 fn dir_name_or_default<'a>(file_path: &'a str, fallback: &'a str) -> &'a str {

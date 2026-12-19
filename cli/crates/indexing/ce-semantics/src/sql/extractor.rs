@@ -24,6 +24,7 @@ struct SqlLexicon {
     interp_suffix_hints: &'static [&'static str],
     system_catalog_schemas: FxHashSet<&'static str>,
     system_catalog_schema_prefixes: &'static [&'static str],
+    system_catalog_table_prefixes: &'static [&'static str],
     migration_history_prefixes: &'static [&'static str],
     migration_history_tables: FxHashSet<&'static str>,
     unqualified_catalog_views: FxHashSet<&'static str>,
@@ -40,6 +41,7 @@ type SqlSyntaxTuple = (
 
 type SqlCatalogTuple = (
     FxHashSet<&'static str>,
+    &'static [&'static str],
     &'static [&'static str],
     &'static [&'static str],
     FxHashSet<&'static str>,
@@ -60,6 +62,7 @@ impl SqlLexicon {
         let (
             system_catalog_schemas,
             system_catalog_schema_prefixes,
+            system_catalog_table_prefixes,
             migration_history_prefixes,
             migration_history_tables,
             unqualified_catalog_views,
@@ -73,6 +76,7 @@ impl SqlLexicon {
             interp_suffix_hints,
             system_catalog_schemas,
             system_catalog_schema_prefixes,
+            system_catalog_table_prefixes,
             migration_history_prefixes,
             migration_history_tables,
             unqualified_catalog_views,
@@ -94,6 +98,7 @@ impl SqlLexicon {
         (
             words_set(sections, "sql_system_catalog_schemas"),
             words_list(sections, "sql_system_catalog_schema_prefixes"),
+            words_list(sections, "sql_system_catalog_table_prefixes"),
             words_list(sections, "sql_migration_history_prefixes"),
             words_set(sections, "sql_migration_history_tables"),
             words_set(sections, "sql_unqualified_catalog_views"),
@@ -525,6 +530,13 @@ pub fn looks_like_sql(raw: &str) -> bool {
         return false;
     }
     if is_ui_or_natural_language(trimmed, &tokens) {
+        return false;
+    }
+    // Valid SQL `SELECT` requires a non-empty projection list before `FROM`;
+    // `"select from empty iterator"` / `"select from menu"` is English prose.
+    if tokens.first().is_some_and(|t| t.kind == SqlTokenKind::Select)
+        && tokens.get(1).is_some_and(|t| t.kind == SqlTokenKind::From)
+    {
         return false;
     }
     let Some(first_stmt_tok) = tokens
@@ -1811,6 +1823,16 @@ pub fn is_system_catalog_schema(schema: &str) -> bool {
             .system_catalog_schema_prefixes
             .iter()
             .any(|p| low.starts_with(p))
+}
+
+/// Returns `true` for system catalog table prefixes (`pg_*`, `sqlite_*`, `pragma_*`).
+#[inline]
+pub fn is_system_catalog_table_prefix(tbl_low: &str) -> bool {
+    let low = tbl_low.trim().to_ascii_lowercase();
+    SQL_LEXICON
+        .system_catalog_table_prefixes
+        .iter()
+        .any(|p| low.starts_with(p))
 }
 
 /// Returns `true` for schema-migration tracking tables (`databasechangelog*`, `__efmigrationshistory`,

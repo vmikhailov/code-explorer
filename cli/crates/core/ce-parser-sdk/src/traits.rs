@@ -248,6 +248,12 @@ pub trait FileParser: Send + Sync {
         false
     }
 
+    /// Optional content matcher for files whose extension is generic (e.g. `.yaml` Kubernetes
+    /// manifests living outside conventional `k8s/` directories).
+    fn matches_content(&self, _rel_path: &str, _source: &str) -> bool {
+        false
+    }
+
     /// Returns `true` when `rel_path` is a test file according to this language's conventions.
     fn is_test_file(&self, rel_path: &str) -> bool {
         is_test_file_path(rel_path)

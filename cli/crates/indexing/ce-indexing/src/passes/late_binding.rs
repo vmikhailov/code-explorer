@@ -537,8 +537,12 @@ impl GraphPass for LateBindingPass {
                     }
                 }
                 let owner_proj = ctx.graph.owner_project(ext_idx);
+                let is_static_asset_path = target_path
+                    .as_deref()
+                    .is_some_and(ce_semantics::lexicon::is_static_asset_path);
                 let keep_spa_relative = !bound_any_ep
                     && !bound_proj
+                    && !is_static_asset_path
                     && target_path.is_some()
                     && !raw_target
                         .chars()

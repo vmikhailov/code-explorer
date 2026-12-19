@@ -481,10 +481,7 @@ pub(crate) fn process_one_file(
     let owner = owner_pair.map(|(_, p)| p);
     let project_path = owner.map(|p| p.rel_dir.clone()).unwrap_or_default();
 
-    if df.is_oversized
-        || is_non_semantic_artifact(&df.rel_path, &df.file_name)
-        || (owner.is_none() && has_projects && !options.index_unowned_files)
-    {
+    if df.is_oversized || is_non_semantic_artifact(&df.rel_path, &df.file_name) {
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
             tombstone_file: false,
@@ -509,15 +506,31 @@ pub(crate) fn process_one_file(
         rel_path: &df.rel_path,
         file_name: &df.file_name,
         is_test_project: owner.is_some_and(|p| p.is_test),
-        is_test_file: parser.is_test_file(&df.rel_path),
+        is_test_file: parser.is_test_file(&df.rel_path)
+            || ce_semantics::is_generic_test_dir(&df.rel_path),
         is_project_config: parsers.is_known_config_file(&df.file_name),
     };
     let policy = parser.extraction_policy(&extract_ctx);
-    if policy.is_empty() {
+    let may_sniff_k8s_yaml = parser.id().as_str() == "yaml"
+        && !extract_ctx.is_test()
+        && !ce_semantics::is_docs_or_example_dir(&df.rel_path);
+    if policy.is_empty() && !may_sniff_k8s_yaml {
         return FileWorkOutcome::UnparsedTracked {
             entry: untracked_entry(df, project_path),
             tombstone_file: false,
         };
+    }
+    if owner.is_none() && has_projects && !options.index_unowned_files {
+        let is_unowned_infra = policy == ExtractionPolicy::INFRA_DECLARATIVE
+            || (parser.id().as_str() == "yaml"
+                && !ce_semantics::is_generic_test_dir(&df.rel_path)
+                && !ce_semantics::is_docs_or_example_dir(&df.rel_path));
+        if !is_unowned_infra {
+            return FileWorkOutcome::UnparsedTracked {
+                entry: untracked_entry(df, project_path),
+                tombstone_file: false,
+            };
+        }
     }
     let is_test = extract_ctx.is_test();
 
@@ -551,22 +564,50 @@ pub(crate) fn process_one_file(
         };
     }
 
+    // Content-sniff generic `.yaml`/`.yml` files that are actually Kubernetes manifests
+    // (top-level `apiVersion:` + `kind:`) outside conventional `k8s/` folders.
+    let (eff_parser, eff_lang_sem, eff_policy) = if parser_id.as_str() == "yaml"
+        && let Some(k8s_parser) = parsers.get_file_parser(ce_parser_sdk::ParserId("kubernetes"))
+        && k8s_parser.matches_content(&df.rel_path, &source)
+    {
+        (
+            k8s_parser.as_ref(),
+            semantics.get(k8s_parser.id()),
+            k8s_parser.extraction_policy(&extract_ctx),
+        )
+    } else {
+        (parser.as_ref(), lang_sem, policy)
+    };
+    if eff_policy.is_empty() {
+        return FileWorkOutcome::UnparsedTracked {
+            entry: FileRegistryEntry {
+                relative_path: df.rel_path.clone(),
+                content_hash,
+                last_modified_utc: df.mtime_utc.clone(),
+                size_bytes: df.size_bytes as i64,
+                project_path,
+            },
+            tombstone_file: false,
+        };
+    }
+
     // Full single-pass parse -> UastArena -> Layer 3 (+ Layer 4) -> drop UastArena immediately.
     let mut outcome = parse_fresh_file(
         df,
         discovery,
         &source,
         content_hash,
-        parser.as_ref(),
+        eff_parser,
         parsers,
-        lang_sem,
+        eff_lang_sem,
         owner_idx,
         owner,
+        has_projects,
         project_path,
         project_key,
         project_pkgs,
         is_test,
-        policy,
+        eff_policy,
         run_l4,
     );
     if let FileWorkOutcome::Ready {
@@ -590,6 +631,7 @@ fn parse_fresh_file(
     lang_sem: &dyn crate::semantics::LanguageSemantics,
     owner_idx: Option<usize>,
     owner: Option<&crate::ownership::ResolvedProject>,
+    has_projects: bool,
     project_path: String,
     project_key: &str,
     project_pkgs: &[String],
@@ -632,13 +674,22 @@ fn parse_fresh_file(
     );
 
     let mut l4 = if run_l4 {
+        let produced_pkgs: &[String] = owner
+            .map(|p| p.produced_packages.as_slice())
+            .unwrap_or(&[]);
+        let owner_is_example_proj =
+            owner.is_some_and(|p| ce_semantics::is_docs_or_example_dir(&p.rel_dir));
+        let is_nested_example_file = (owner.is_some() || has_projects)
+            && !owner_is_example_proj
+            && ce_semantics::is_docs_or_example_dir(&df.rel_path);
         let sem_ctx = SemanticFileContext {
             rel_path: &df.rel_path,
             file_name: &df.file_name,
             source: Some(source),
             project_key,
             project_packages: project_pkgs,
-            is_test,
+            produced_packages: produced_pkgs,
+            is_test: is_test || is_nested_example_file,
         };
         let mut out = enrich_file_layer4(
             lang_sem,
@@ -1564,6 +1615,7 @@ mod tests {
             package_version: None,
             target_framework: None,
             packages: Vec::new(),
+            produced_packages: Vec::new(),
             graph_node: Some(nidx),
             syntax_node: None,
             semantic_node: None,

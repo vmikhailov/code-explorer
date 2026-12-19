@@ -718,7 +718,7 @@ public class CloudWorker
     assert!(parsed
         .nodes
         .iter()
-        .any(|n| n.kind == NodeKind::ExternalService));
+        .any(|n| n.kind == NodeKind::CloudResource && n.name == "aws:s3"));
 }
 
 #[test]

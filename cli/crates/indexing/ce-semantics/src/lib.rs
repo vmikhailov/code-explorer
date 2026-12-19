@@ -266,6 +266,7 @@ pub fn parse_file_via_uast(
             project_name: ctx.project_name.unwrap_or("default"),
             imports: &out.imports,
             project_packages: sem_file_ctx.project_packages,
+            produced_packages: &[],
             is_test: out.is_test,
         };
         registry.apply(&out.semantics, &sem_ctx, &mut out.parsed);

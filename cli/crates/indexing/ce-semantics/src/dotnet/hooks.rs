@@ -4170,6 +4170,15 @@ pub fn apply_vbnet_uast_semantics<'a>(
     let src = ctx.source;
     let file_id = ctx.file_id();
     let project_name = ctx.project_name.unwrap_or("default");
+    let is_designer_file = ctx.file_path.to_ascii_lowercase().ends_with(".designer.vb");
+    let has_http_client_ctx = !is_designer_file
+        && (out.imports.iter().any(|i| {
+            let low = i.to_ascii_lowercase();
+            low.starts_with("system.net") || low.starts_with("restsharp") || low.starts_with("flurl")
+        }) || src.contains("HttpClient")
+            || src.contains("WebClient")
+            || src.contains("WebRequest")
+            || src.contains("RestClient"));
 
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
@@ -4208,7 +4217,7 @@ pub fn apply_vbnet_uast_semantics<'a>(
                     ));
                 }
             }
-            NodePayload::LiteralExpression { value, .. } => {
+            NodePayload::LiteralExpression { value, .. } if has_http_client_ctx => {
                 let v = arena.slice_trimmed(*value, src).trim_matches('"');
                 if let Some(uri) = crate::uri::parse_uri(v)
                     && uri.is_remote_rpc_endpoint()

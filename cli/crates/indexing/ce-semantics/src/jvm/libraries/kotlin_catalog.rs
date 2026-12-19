@@ -904,6 +904,42 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
+            id: "firebase-messaging-kotlin",
+            name: "Firebase Cloud Messaging (Kotlin)",
+            supported_patterns: &[
+                "com.google.firebase.messaging*",
+                "*firebase-messaging*",
+            ],
+            is_built_in: false,
+            data_store_rules: &[DataStoreRule {
+                methods: &[
+                    "subscribeToTopic",
+                    "unsubscribeFromTopic",
+                    "send",
+                    "sendMulticast",
+                    "getToken",
+                ],
+                receiver_hints: &["messaging", "fcm", "firebase", "firebasemessaging"],
+                db_engine: "FirebaseFcm",
+                static_target: Some("firebase-fcm"),
+                is_write_methods: &["send", "sendMulticast"],
+                emit_query: false,
+                emit_dataset: false,
+            }],
+            messaging_rules: &[MessagingRule {
+                broker: "fcm",
+                publish_methods: &["send", "sendMulticast"],
+                subscribe_methods: &["subscribeToTopic"],
+                receiver_hints: &["messaging", "fcm", "firebase", "firebasemessaging"],
+                topic_arg_index: 0,
+                static_topic: None,
+            }],
+            outbound_http_rules: &[],
+            sql_sink_rules: &[],
+            http_route_rules: &[],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
             id: "kotest-mockk",
             name: "Kotest & MockK",
             supported_patterns: &["io.kotest*", "io.mockk*"],

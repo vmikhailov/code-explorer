@@ -281,6 +281,8 @@ pub struct ManifestDependency {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub is_dev_or_test: bool,
     pub is_workspace_inherited: bool,
 }
 

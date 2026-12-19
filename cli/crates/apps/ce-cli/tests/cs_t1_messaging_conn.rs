@@ -98,6 +98,7 @@ fn make_resolved_project(id: &str, name: &str, rel_dir: &str) -> ResolvedProject
         package_version: None,
         target_framework: None,
         packages: Vec::new(),
+        produced_packages: Vec::new(),
         graph_node: None,
         syntax_node: None,
         semantic_node: None,

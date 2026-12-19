@@ -122,6 +122,10 @@ pub static GO_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProfil
         ("memcached", CacheEngineKind::Memcached),
         ("memorycache", CacheEngineKind::Memory),
         ("cachemanager", CacheEngineKind::Memory),
+        ("ristretto", CacheEngineKind::Memory),
+        ("bigcache", CacheEngineKind::Memory),
+        ("freecache", CacheEngineKind::Memory),
+        ("gocache", CacheEngineKind::Memory),
     ],
     cache_receiver_engines: &[
         ("cache", CacheEngineKind::Memory),

@@ -814,8 +814,17 @@ fn synthesize_structural_projects(
     discovery: &DiscoveryResult,
     snapshots: &mut Vec<ManifestSnapshot>,
 ) {
-    // 1. Go multi-binary `cmd/<bin>/main.go` subproject splitting (>= 2 targets inside module).
+    // 1. Go multi-binary `cmd/<bin>/main.go` subproject splitting (>= 2 targets inside module, skipping dirs with their own go.mod).
     let mut go_modules: Vec<(String, String)> = Vec::new();
+    let existing_go_dirs: rustc_hash::FxHashSet<String> = snapshots
+        .iter()
+        .filter(|s| {
+            s.declarations
+                .iter()
+                .any(|d| d.ecosystem.eq_ignore_ascii_case("go"))
+        })
+        .map(|s| s.rel_dir.trim_matches('/').to_ascii_lowercase())
+        .collect();
     for snap in snapshots.iter() {
         for decl in &snap.declarations {
             if decl.ecosystem.eq_ignore_ascii_case("go")
@@ -840,7 +849,9 @@ fn synthesize_structural_projects(
                 && !bin_name.is_empty()
             {
                 let bin_dir = format!("{cmd_prefix}{bin_name}");
-                cmd_bins.push((bin_name.to_owned(), bin_dir));
+                if !existing_go_dirs.contains(&bin_dir.trim_matches('/').to_ascii_lowercase()) {
+                    cmd_bins.push((bin_name.to_owned(), bin_dir));
+                }
             }
         }
         if cmd_bins.len() >= 2 {
@@ -856,7 +867,7 @@ fn synthesize_structural_projects(
                         package_name: None,
                         ecosystem: "go".to_owned(),
                         project_type: "go".to_owned(),
-                        role: NodeKind::App,
+                        role: NodeKind::Project,
                         is_test: false,
                         is_aggregator: false,
                         extends: None,

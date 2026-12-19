@@ -104,7 +104,10 @@ impl GraphPass for CqrsPass {
                         continue;
                     };
                     let short_msg = clean_type_name(first_arg);
-                    if short_msg.is_empty() || is_likely_type_param(short_msg, &declared_types) {
+                    if short_msg.is_empty()
+                        || is_likely_type_param(short_msg, &declared_types)
+                        || is_cqrs_marker_interface_name(short_msg)
+                    {
                         continue;
                     }
 
@@ -525,7 +528,7 @@ fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassSt
         }
         let participants: Vec<NodeIdx> = graph
             .in_edges(midx)
-            .filter(|e| graph.is_alive(e.from))
+            .filter(|e| e.kind != RelationshipKind::Contains && graph.is_alive(e.from))
             .map(|e| e.from)
             .chain(
                 graph
@@ -559,6 +562,9 @@ fn emit_message_and_handler(
     msg_type_idx: Option<NodeIdx>,
     stats: &mut PassStats,
 ) {
+    if is_cqrs_marker_interface_name(short_msg) {
+        return;
+    }
     let owner_src = msg_type_idx.unwrap_or(handler_target);
     let src_file = graph.owner_file(owner_src).or_else(|| graph.owner_file(handler_target));
     let src_proj = graph
@@ -2470,6 +2476,13 @@ fn unquote_simple_str(raw: &str) -> Option<&str> {
         }
     }
     None
+}
+
+fn is_cqrs_marker_interface_name(name: &str) -> bool {
+    matches!(
+        name,
+        "INotification" | "IRequest" | "IBaseRequest" | "IStreamRequest"
+    )
 }
 
 fn is_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {

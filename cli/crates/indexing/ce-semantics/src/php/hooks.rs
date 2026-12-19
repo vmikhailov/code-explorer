@@ -895,6 +895,7 @@ mod tests {
             project_name: "demo",
             imports: &[],
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let mut pf = ParsedFile::new(ctx.file_path, "php");

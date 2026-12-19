@@ -34,6 +34,9 @@ information_schema performance_schema sys mysql
 [sql_system_catalog_schema_prefixes]
 pg_
 
+[sql_system_catalog_table_prefixes]
+pg_ sqlite_ pragma_
+
 [sql_migration_history_prefixes]
 databasechangelog
 
@@ -45,8 +48,10 @@ tables columns schemata key_column_usage table_constraints routines dual
 user_tables all_tables dba_tables user_views all_views dba_views
 user_mviews all_mviews dba_mviews user_constraints all_constraints dba_constraints
 user_cons_columns all_cons_columns dba_cons_columns user_tab_cols all_tab_cols
-user_tab_columns all_tab_columns user_objects all_objects user_indexes all_indexes
+user_tab_columns all_tab_columns user_tab_comments all_tab_comments dba_tab_comments
+user_arguments all_arguments dba_arguments user_objects all_objects user_indexes all_indexes
 user_sequences all_sequences user_ind_columns all_ind_columns
+all_users dba_users user_users fn_listextendedproperty
 
 [db_config_noise_suffixes]
 self url uri src string driver-class-name templateconnectionurl template-connection-url

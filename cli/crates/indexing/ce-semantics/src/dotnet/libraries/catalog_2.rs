@@ -505,7 +505,37 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 "Microsoft.Azure.WebJobs*",
             ],
             is_built_in: false,
-            data_store_rules: &[],
+            data_store_rules: &[
+                DataStoreRule {
+                    methods: &[
+                        "GetBlobClient",
+                        "GetBlobContainerClient",
+                        "UploadAsync",
+                        "DownloadAsync",
+                        "DownloadToAsync",
+                    ],
+                    receiver_hints: &["blob", "storage", "container"],
+                    db_engine: "AzureBlob",
+                    static_target: Some("azure:blob-storage"),
+                    is_write_methods: &["UploadAsync"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
+                DataStoreRule {
+                    methods: &[
+                        "GetSecretAsync",
+                        "SetSecretAsync",
+                        "GetKeyAsync",
+                        "GetCertificateAsync",
+                    ],
+                    receiver_hints: &["keyvault", "secretclient", "keyclient", "vault"],
+                    db_engine: "AzureKeyVault",
+                    static_target: Some("azure:key-vault"),
+                    is_write_methods: &["SetSecretAsync"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
+            ],
             messaging_rules: &[MessagingRule {
                 broker: "azure-servicebus",
                 publish_methods: &[
@@ -519,26 +549,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 topic_arg_index: 0,
                 static_topic: Some("azure-servicebus"),
             }],
-            outbound_http_rules: &[
-                OutboundHttpRule {
-                    methods: &[
-                        "GetBlobClient",
-                        "GetBlobContainerClient",
-                        "UploadAsync",
-                        "DownloadAsync",
-                        "DownloadToAsync",
-                    ],
-                    receiver_hints: &["blob", "storage", "container"],
-                    url_arg_index: 0,
-                    service_label: "azure:blob-storage",
-                },
-                OutboundHttpRule {
-                    methods: &["GetSecretAsync", "SetSecretAsync", "GetKeyAsync", "GetCertificateAsync"],
-                    receiver_hints: &["keyvault", "secretclient", "keyclient", "vault"],
-                    url_arg_index: 0,
-                    service_label: "azure:key-vault",
-                },
-            ],
+            outbound_http_rules: &[],
             sql_sink_rules: &[],
             http_route_rules: &[],
             decorator_rules: &[DecoratorRule {
@@ -606,6 +617,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     emit_query: false,
                     emit_dataset: false,
                 },
+                DataStoreRule {
+                    methods: &[
+                        "PutObjectAsync",
+                        "GetObjectAsync",
+                        "DeleteObjectAsync",
+                        "ListObjectsV2Async",
+                    ],
+                    receiver_hints: &["s3", "bucket", "client"],
+                    db_engine: "AWS-S3",
+                    static_target: Some("aws:s3"),
+                    is_write_methods: &["PutObjectAsync", "DeleteObjectAsync"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
             ],
             messaging_rules: &[
                 MessagingRule {
@@ -634,17 +659,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 },
             ],
             outbound_http_rules: &[
-                OutboundHttpRule {
-                    methods: &[
-                        "PutObjectAsync",
-                        "GetObjectAsync",
-                        "DeleteObjectAsync",
-                        "ListObjectsV2Async",
-                    ],
-                    receiver_hints: &["s3", "bucket", "client"],
-                    url_arg_index: 0,
-                    service_label: "aws:s3",
-                },
                 OutboundHttpRule {
                     methods: &["InvokeAsync"],
                     receiver_hints: &["lambda"],
@@ -682,7 +696,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             data_store_rules: &[DataStoreRule {
                 methods: &["Table", "DatabaseInstance", "Bucket", "Secret"],
                 receiver_hints: &[],
-                db_engine: "AWS",
+                db_engine: "AwsCdk",
                 static_target: Some("aws:cdk-storage"),
                 is_write_methods: &[],
                 emit_query: false,
@@ -740,6 +754,21 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     emit_query: false,
                     emit_dataset: false,
                 },
+                DataStoreRule {
+                    methods: &[
+                        "UploadObjectAsync",
+                        "UploadObject",
+                        "DownloadObjectAsync",
+                        "DownloadObject",
+                        "DeleteObjectAsync",
+                    ],
+                    receiver_hints: &["storage", "gcs"],
+                    db_engine: "Gcs",
+                    static_target: Some("gcp:storage"),
+                    is_write_methods: &["UploadObjectAsync", "UploadObject", "DeleteObjectAsync"],
+                    emit_query: false,
+                    emit_dataset: false,
+                },
             ],
             messaging_rules: &[
                 MessagingRule {
@@ -760,12 +789,6 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 },
             ],
             outbound_http_rules: &[
-                OutboundHttpRule {
-                    methods: &["UploadObjectAsync", "UploadObject", "DownloadObjectAsync", "DownloadObject", "DeleteObjectAsync"],
-                    receiver_hints: &["storage", "gcs"],
-                    url_arg_index: 0,
-                    service_label: "gcp:storage",
-                },
                 OutboundHttpRule {
                     methods: &["Encrypt", "EncryptAsync", "Decrypt", "DecryptAsync", "AsymmetricSignAsync"],
                     receiver_hints: &["kms", "keymanagement"],

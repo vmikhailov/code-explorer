@@ -1,6 +1,6 @@
 //! Declarative Python semantic and scope profiles (`ce-semantics/src/python/profiles.rs`).
 
-use ce_ontology::{CacheEngineKind, CqrsMessageRole, RelationshipKind};
+use ce_ontology::{CacheEngineKind, CqrsMessageRole};
 use ce_uast::enricher::ScopeAnalysisProfile;
 
 use crate::{LanguageSemanticProfile, ParameterNature};
@@ -125,7 +125,7 @@ pub static PYTHON_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     cache_read_methods: REDIS_CACHE_READ,
     cache_write_methods: REDIS_CACHE_WRITE,
     cache_invalidate_methods: REDIS_CACHE_INVALIDATE,
-    cache_attr_rules: &[("lru_cache", RelationshipKind::ReadsCache)],
+    cache_attr_rules: &[],
     explicit_tx_methods: &["atomic", "begin"],
     contextual_tx_receivers: &["db", "session", "_session", "conn", "connection"],
     auth_annotations: &[

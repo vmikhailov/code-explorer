@@ -68,6 +68,23 @@ impl GraphPass for AttributionPass {
                 projs_with_jobs.insert(p);
             }
         }
+        // Propagate hosted Job modules backward along internal `Project -[:DEPENDS_ON]-> Project`
+        // edges so deployable Service/App hosts (e.g. ASP.NET API or Android App depending on an
+        // internal Jobs/WorkManager module) also carry the `Worker` secondary role.
+        let mut projs_hosting_jobs: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
+            projs_with_jobs.clone();
+        let mut job_queue: std::collections::VecDeque<crate::graph::NodeIdx> =
+            projs_with_jobs.iter().copied().collect();
+        while let Some(cur) = job_queue.pop_front() {
+            for e in ctx.graph.in_edges(cur) {
+                if e.kind == RelationshipKind::DependsOn
+                    && matches!(ctx.graph.data(e.from), NodeData::Project(pp) if !pp.is_test)
+                    && projs_hosting_jobs.insert(e.from)
+                {
+                    job_queue.push_back(e.from);
+                }
+            }
+        }
         let mut projs_with_topic_consumers: rustc_hash::FxHashSet<crate::graph::NodeIdx> =
             rustc_hash::FxHashSet::default();
         for tidx in ctx.graph.nodes_of_kind(NodeKind::Topic) {
@@ -237,7 +254,13 @@ impl GraphPass for AttributionPass {
                         let target_node = ctx.graph.node(e.to);
                         let k = target_node.kind();
                         if k == NodeKind::Endpoint {
-                            has_http_endpoints = true;
+                            if !matches!(
+                                &target_node.data,
+                                NodeData::Endpoint(ep)
+                                    if ep.protocol == ce_ontology::EndpointProtocol::DeepLink
+                            ) {
+                                has_http_endpoints = true;
+                            }
                         } else if k == NodeKind::EntryPoint {
                             let ep_is_non_prod = target_node
                                 .file_path
@@ -315,6 +338,7 @@ impl GraphPass for AttributionPass {
                                         s.eq_ignore_ascii_case("dev")
                                             || s.eq_ignore_ascii_case("test")
                                             || s.eq_ignore_ascii_case("optional")
+                                            || s.eq_ignore_ascii_case("peer")
                                     })
                             );
                             if !is_dev_or_test {
@@ -415,7 +439,9 @@ impl GraphPass for AttributionPass {
                     match manifest_role {
                         "App" => NodeKind::App,
                         "CliTool" => {
-                            if has_worker_pkg && !has_http_endpoints {
+                            if has_web_pkg && has_http_endpoints {
+                                NodeKind::Service
+                            } else if has_worker_pkg && !has_http_endpoints {
                                 NodeKind::Worker
                             } else {
                                 NodeKind::CliTool
@@ -433,6 +459,8 @@ impl GraphPass for AttributionPass {
                                     NodeKind::Service
                                 } else if has_worker_activity || has_worker_pkg {
                                     NodeKind::Worker
+                                } else if has_cli_entrypoint {
+                                    NodeKind::CliTool
                                 } else {
                                     NodeKind::Library
                                 }
@@ -479,7 +507,14 @@ impl GraphPass for AttributionPass {
                                 NodeKind::Service
                             } else if has_worker_activity || (has_worker_pkg && has_exec_entrypoint) {
                                 NodeKind::Worker
-                            } else if has_cli_entrypoint {
+                            } else if has_cli_entrypoint
+                                || (has_main_entrypoint
+                                    && in_proj_deps == 0
+                                    && !has_ui_renders
+                                    && ce_semantics::lexicon::is_compiled_binary_ecosystem(
+                                        &props.ecosystem,
+                                    ))
+                            {
                                 NodeKind::CliTool
                             } else {
                                 NodeKind::Library
@@ -488,12 +523,13 @@ impl GraphPass for AttributionPass {
                     }
                 };
                 let prefix = role_prefix(role_kind);
+                let has_hosted_job = projs_hosting_jobs.contains(&pidx);
                 let (primary_label, secondary_roles, all_roles) = compute_project_roles(
                     role_kind,
                     has_web_pkg,
                     has_http_endpoints,
                     has_service_bootstrap,
-                    has_job_node,
+                    has_job_node || has_hosted_job,
                     has_worker_pkg,
                     has_worker_activity,
                     has_ui_renders,
@@ -586,7 +622,15 @@ fn compute_project_roles(
                 secondary.push(NodeKind::App.label().to_owned());
             }
         }
-        NodeKind::App | NodeKind::Worker
+        NodeKind::App => {
+            if has_web_pkg || has_http_endpoints || has_service_bootstrap {
+                secondary.push(NodeKind::Service.label().to_owned());
+            }
+            if has_job_node || has_worker_pkg || has_worker_activity {
+                secondary.push(NodeKind::Worker.label().to_owned());
+            }
+        }
+        NodeKind::Worker
             if has_web_pkg || has_http_endpoints || has_service_bootstrap =>
         {
             secondary.push(NodeKind::Service.label().to_owned());

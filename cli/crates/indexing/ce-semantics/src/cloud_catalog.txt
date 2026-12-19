@@ -36,3 +36,39 @@ contains aurora AWS
 contains cosmos Azure
 contains azure Azure
 contains supabase Supabase
+
+[cloud_resource_engines]
+exact aws-s3 aws
+exact s3 aws
+exact awscdk aws
+exact awssecrets aws
+exact aws-secrets aws
+exact azure-blob azure
+exact azureblob azure
+exact azurestorage azure
+exact azure-keyvault azure
+exact azurekeyvault azure
+exact gcp-storage gcp
+exact gcs gcp
+exact gcp-secretmanager gcp
+exact gcpsecretmanager gcp
+exact firebasefcm gcp
+
+[container_image_infra]
+contains postgres db:PostgreSQL
+contains postgis db:PostgreSQL
+contains timescale db:PostgreSQL
+contains mysql db:MySQL
+contains mariadb db:MariaDB
+contains mongo db:MongoDB
+contains cockroach db:CockroachDB
+contains clickhouse db:ClickHouse
+contains cassandra db:Cassandra
+contains redis cache:Redis
+contains valkey cache:Valkey
+contains memcached cache:Memcached
+contains rabbitmq broker:rabbitmq
+contains kafka broker:kafka
+contains redpanda broker:kafka
+contains nats broker:nats
+contains pulsar broker:pulsar

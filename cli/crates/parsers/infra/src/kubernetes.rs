@@ -60,6 +60,30 @@ impl FileParser for KubernetesParser {
         is_k8s_path(rel_path)
     }
 
+    fn matches_content(&self, _rel_path: &str, source: &str) -> bool {
+        let mut has_api_version = false;
+        let mut has_kind = false;
+        for line in source.lines().take(80) {
+            let trimmed = line.trim_end();
+            if trimmed.starts_with("AWSTemplateFormatVersion:")
+                || trimmed.starts_with("openapi:")
+                || trimmed.starts_with("swagger:")
+                || trimmed.starts_with("asyncapi:")
+            {
+                return false;
+            }
+            if trimmed.starts_with("apiVersion:") {
+                has_api_version = true;
+            } else if trimmed.starts_with("kind:") {
+                has_kind = true;
+            }
+            if has_api_version && has_kind {
+                return true;
+            }
+        }
+        false
+    }
+
     #[inline]
     fn extraction_policy(
         &self,

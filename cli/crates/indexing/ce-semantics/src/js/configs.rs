@@ -26,6 +26,9 @@ pub fn apply_js_config_uast(
         .to_ascii_lowercase();
 
     if fname == "wrangler.toml" || fname == "wrangler.jsonc" || fname == "wrangler.json" {
+        if crate::is_generic_test_dir(file_path) || crate::is_docs_or_example_dir(file_path) {
+            return;
+        }
         extract_wrangler_uast(arena, root, source, file_path, &file_id, pf);
     } else if fname == "package.json" {
         extract_package_json_uast(arena, root, source, file_path, &file_id, pf);

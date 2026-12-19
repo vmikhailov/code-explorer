@@ -624,6 +624,7 @@ impl GraphPass for ArgPropagationPass {
                     .or(callee_prop.as_deref())
                     .unwrap_or("");
                 let mut callee_param_nature: Option<ParameterNature> = None;
+                let mut callee_param_is_table_name = false;
                 if !callee_str.is_empty() {
                     let short_c = callee_str.rsplit('.').next().unwrap_or(callee_str);
                     let has_recv = callee_str.contains('.');
@@ -637,6 +638,11 @@ impl GraphPass for ArgPropagationPass {
                                 flows.push((arg_idx_node, dst_param));
                                 if callee_param_nature.is_none() {
                                     callee_param_nature = param_natures.get(&dst_param).copied();
+                                }
+                                if ce_semantics::lexicon::is_table_parameter_name(
+                                    &ctx.graph.node(dst_param).name,
+                                ) {
+                                    callee_param_is_table_name = true;
                                 }
                                 if let Some(src_param) = src_param_opt
                                     && src_param != dst_param
@@ -806,8 +812,8 @@ impl GraphPass for ArgPropagationPass {
                     } else if is_simple_sql_table_ident(rv) {
                         if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
                             targeted.push((existing_tbl, arg_idx_node));
-                        } else if (direct_sink_nature == Some(ParameterNature::SqlQuery)
-                            || callee_param_nature == Some(ParameterNature::SqlQuery))
+                        } else if callee_param_is_table_name
+                            && unquote_simple(expr).is_some()
                             && !rv.starts_with("this.")
                             && !rv.starts_with("self.")
                         {
@@ -944,6 +950,14 @@ impl GraphPass for ArgPropagationPass {
                     fn_param_by_pos
                         .get(&(c, target_pos))
                         .and_then(|p| param_natures.get(p).copied())
+                })
+            });
+            let callee_param_is_table = callee_cands.is_some_and(|cals| {
+                cals.iter().any(|&c| {
+                    let target_pos = callee_param_pos(c, cs.arg_index, has_recv);
+                    fn_param_by_pos.get(&(c, target_pos)).is_some_and(|&p| {
+                        ce_semantics::lexicon::is_table_parameter_name(&ctx.graph.node(p).name)
+                    })
                 })
             });
 
@@ -1137,9 +1151,8 @@ impl GraphPass for ArgPropagationPass {
                 } else if is_simple_sql_table_ident(rv) {
                     if let Some(&existing_tbl) = tables_by_name.get(&rv.to_ascii_lowercase()) {
                         targeted.push((existing_tbl, arg_idx));
-                    } else if (sink_nat == Some(ParameterNature::SqlQuery)
-                        || callee_param_nat == Some(ParameterNature::SqlQuery)
-                        || cs.role == CallLiteralRole::QueryBuilder)
+                    } else if (cs.role == CallLiteralRole::QueryBuilder || callee_param_is_table)
+                        && unquote_simple(cs.raw_expr.trim()).is_some()
                         && !rv.starts_with("this.")
                         && !rv.starts_with("self.")
                     {

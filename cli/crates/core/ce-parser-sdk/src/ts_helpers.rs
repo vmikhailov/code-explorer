@@ -104,11 +104,11 @@ pub fn parse_tree(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let bytes = source.as_bytes();
     let has_utf8_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
-    let mut ticks: u32 = 0;
-    let mut cb = |_: &tree_sitter::ParseState| {
-        ticks = ticks.wrapping_add(1);
-        (ticks & 0x3FF) == 0 && std::time::Instant::now() >= deadline
-    };
+    // Check the deadline on every progress tick rather than masking every 1024 ticks:
+    // pathological small files with exponential GLR ambiguity (e.g. 40 chained `*`
+    // pointer declarators in C++) can spend minutes per byte advance without ever
+    // reaching 1024 ticks.
+    let mut cb = |_: &tree_sitter::ParseState| std::time::Instant::now() >= deadline;
     let opts = tree_sitter::ParseOptions::new().progress_callback(&mut cb);
     parser
         .parse_with_options(

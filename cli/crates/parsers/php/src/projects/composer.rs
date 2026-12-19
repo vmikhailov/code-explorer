@@ -125,14 +125,15 @@ impl ProjectParser for ComposerParser {
                             continue;
                         }
                         let low = dep_name.to_ascii_lowercase();
-                        if low.starts_with("laravel/")
-                            || low == "symfony/symfony"
-                            || low.starts_with("symfony/framework-bundle")
-                            || low.starts_with("slim/")
-                            || low.starts_with("cakephp/")
-                            || low.starts_with("yiisoft/")
-                            || low.starts_with("laminas/")
-                            || low.contains("wordpress")
+                        if scope == DependencyScope::Runtime
+                            && (low.starts_with("laravel/")
+                                || low == "symfony/symfony"
+                                || low.starts_with("symfony/framework-bundle")
+                                || low.starts_with("slim/")
+                                || low.starts_with("cakephp/")
+                                || low.starts_with("yiisoft/")
+                                || low.starts_with("laminas/")
+                                || low.contains("wordpress"))
                         {
                             is_web_framework = true;
                         }
@@ -156,7 +157,21 @@ impl ProjectParser for ComposerParser {
         let full_pkg = pkg_name_opt.as_deref().unwrap_or(fallback_name);
         let short_name = full_pkg.rsplit('/').next().unwrap_or(full_pkg);
         let is_test = false;
-        let role_hint = if is_web_framework {
+        let is_explicit_lib_type = comp_type_opt.as_deref().is_some_and(|t| {
+            matches!(
+                t,
+                "library"
+                    | "symfony-bundle"
+                    | "symfony-bridge"
+                    | "drupal-module"
+                    | "wordpress-plugin"
+                    | "composer-plugin"
+                    | "metapackage"
+            )
+        });
+        let role_hint = if is_explicit_lib_type {
+            ProjectRoleHint::Library
+        } else if is_web_framework {
             ProjectRoleHint::Service
         } else if comp_type_opt.as_deref() == Some("project") {
             ProjectRoleHint::Application

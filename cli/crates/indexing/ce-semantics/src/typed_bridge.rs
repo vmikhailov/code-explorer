@@ -864,6 +864,7 @@ fn apply_uast_fluent_call_chains(
         project_name: ctx.project_name.unwrap_or("default"),
         imports: &out.imports,
         project_packages: ctx.project_packages,
+        produced_packages: &[],
         is_test: out.is_test,
     };
     let mut seen_tables: FxHashSet<String> = out

@@ -264,10 +264,16 @@ fn parse_go_mod(ctx: &ParseContext<'_>) -> ParseResult<(UastArena, NodeId)> {
     }
 
     let mod_str = module_path.unwrap_or_else(|| dir_name_from_path(ctx.file_path));
+    // Go Modules semantic import versioning appends `/v2`, `/v3`, ... to module paths;
+    // skip trailing major-version segments so `github.com/org/migrate/v4` names as `migrate`.
     let short_name = mod_str
         .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
+        .find(|seg| {
+            !seg.is_empty()
+                && !seg
+                    .strip_prefix('v')
+                    .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        })
         .unwrap_or(mod_str);
 
     let name_slice = arena.intern_str(short_name);

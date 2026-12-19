@@ -247,6 +247,7 @@ fn make_resolved_proj(id: &str, name: &str, rel_dir: &str, is_aggregator: bool) 
         package_version: None,
         target_framework: None,
         packages: vec!["zpkg".to_owned(), "apkg".to_owned(), "apkg".to_owned()],
+        produced_packages: Vec::new(),
         graph_node: None,
         syntax_node: None,
         semantic_node: None,
@@ -361,6 +362,7 @@ fn project_resolver_inherits_cpm_versions_with_catalog_root_and_ancestor_props()
         name: "org.slf4j:slf4j-api".to_owned(),
         version: Some("2.0.12".to_owned()),
         scope: None,
+        is_dev_or_test: false,
         is_workspace_inherited: false,
     });
 
@@ -376,6 +378,7 @@ fn project_resolver_inherits_cpm_versions_with_catalog_root_and_ancestor_props()
         name: "org.slf4j:slf4j-api".to_owned(),
         version: None,
         scope: None,
+        is_dev_or_test: false,
         is_workspace_inherited: false,
     });
 
@@ -419,6 +422,7 @@ fn project_resolver_merges_sibling_packages_config_into_csproj() {
         name: "Dapper".to_owned(),
         version: Some("2.1.35".to_owned()),
         scope: None,
+        is_dev_or_test: false,
         is_workspace_inherited: false,
     });
 
@@ -561,12 +565,14 @@ fn project_resolver_distinguishes_dev_vs_prod_local_project_deps() {
         name: "core-lib".to_owned(),
         version: Some("workspace:*".to_owned()),
         scope: None,
+        is_dev_or_test: false,
         is_workspace_inherited: false,
     });
     app.dependencies.push(ManifestDependency {
         name: "lint-tools".to_owned(),
         version: Some("workspace:*".to_owned()),
         scope: Some("dev".to_owned()),
+        is_dev_or_test: true,
         is_workspace_inherited: false,
     });
 

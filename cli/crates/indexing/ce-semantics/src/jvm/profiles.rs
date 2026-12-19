@@ -160,6 +160,11 @@ pub static JAVA_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
         ("memcached", CacheEngineKind::Memcached),
         ("memorycache", CacheEngineKind::Memory),
         ("cachemanager", CacheEngineKind::Memory),
+        ("loadingcache", CacheEngineKind::Memory),
+        ("asynccache", CacheEngineKind::Memory),
+        ("caffeine", CacheEngineKind::Memory),
+        ("ehcache", CacheEngineKind::Memory),
+        ("hazelcast", CacheEngineKind::Memory),
     ],
     cache_receiver_engines: &[
         ("cache", CacheEngineKind::Memory),
@@ -211,7 +216,15 @@ pub static JAVA_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".java"],
     worker_packages: &["quartz", "temporalio"],
-    web_service_packages: &["*spring-boot-starter-web*"],
+    web_service_packages: &[
+        "*spring-boot-starter-web*",
+        "*spring-boot-starter-jersey*",
+        "*spring-boot-starter-graphql*",
+        "*spring-cloud-config-server*",
+        "*spring-cloud-starter-zuul*",
+        "*spring-cloud-starter-gateway*",
+        "*spring-cloud-starter-netflix-eureka-server*",
+    ],
     job_annotations: &["scheduled", "cron"],
     job_base_types: &["IJob"],
     ..LanguageSemanticProfile::EMPTY
@@ -236,9 +249,9 @@ pub static KOTLIN_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     http_option_callees: &["request", "get", "post"],
     test_annotations: &["Test", "ParameterizedTest", "RepeatedTest"],
     type_wrappers: &["Deferred", "Flow"],
-    cache_read_methods: &["get"],
+    cache_read_methods: &["get", "getifpresent", "getallpresent"],
     cache_write_methods: &["put", "set"],
-    cache_invalidate_methods: &["evict", "remove", "clearcache"],
+    cache_invalidate_methods: &["evict", "remove", "clearcache", "invalidate", "invalidateall"],
     cache_attr_rules: &[
         ("Cacheable", RelationshipKind::ReadsCache),
         ("CachePut", RelationshipKind::WritesCache),
@@ -257,6 +270,11 @@ pub static KOTLIN_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
         ("memcached", CacheEngineKind::Memcached),
         ("memorycache", CacheEngineKind::Memory),
         ("cachemanager", CacheEngineKind::Memory),
+        ("loadingcache", CacheEngineKind::Memory),
+        ("asynccache", CacheEngineKind::Memory),
+        ("caffeine", CacheEngineKind::Memory),
+        ("ehcache", CacheEngineKind::Memory),
+        ("hazelcast", CacheEngineKind::Memory),
     ],
     cache_receiver_engines: &[
         ("cache", CacheEngineKind::Memory),
@@ -283,6 +301,15 @@ pub static KOTLIN_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticPr
     orm_required_annotations: &["notnull", "required"],
     orm_unique_annotations: &["unique"],
     relative_import_suffixes: &[".kt"],
+    worker_packages: &["*work-runtime*", "*androidx.work*", "quartz", "temporalio"],
+    web_service_packages: &[
+        "*ktor-server*",
+        "*spring-boot-starter-web*",
+        "*http4k-server*",
+        "*micronaut-http-server*",
+    ],
+    job_annotations: &["scheduled", "cron"],
+    job_base_types: &["IJob", "CoroutineWorker", "ListenableWorker"],
     ..LanguageSemanticProfile::EMPTY
 };
 

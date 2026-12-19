@@ -118,6 +118,7 @@ pub static RUST_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
         ("memcached", CacheEngineKind::Memcached),
         ("memorycache", CacheEngineKind::Memory),
         ("cachemanager", CacheEngineKind::Memory),
+        ("moka", CacheEngineKind::Memory),
     ],
     cache_receiver_engines: &[
         ("cache", CacheEngineKind::Memory),
@@ -129,6 +130,16 @@ pub static RUST_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemanticProf
     orm_collection_markers: &["Vec<"],
     orm_pk_annotations: &["primary", "id"],
     relative_import_suffixes: &[".rs", "/mod.rs"],
+    web_service_packages: &[
+        "axum",
+        "actix-web",
+        "rocket",
+        "tonic",
+        "warp",
+        "poem",
+        "salvo",
+        "tide",
+    ],
     worker_packages: &["apalis", "apalis-*", "rdkafka", "lapin"],
     ..LanguageSemanticProfile::EMPTY
 };

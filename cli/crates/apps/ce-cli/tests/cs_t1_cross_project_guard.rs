@@ -198,6 +198,7 @@ fn extract_project_name_handles_workspace_relative_paths_with_nested_services_an
         package_version: None,
         target_framework: None,
         packages: Vec::new(),
+        produced_packages: Vec::new(),
         graph_node: None,
         syntax_node: None,
         semantic_node: None,

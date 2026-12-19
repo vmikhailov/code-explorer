@@ -26,7 +26,7 @@ use crate::snapshot::{
 };
 
 /// Bump whenever declarative Layer 4 semantics behavior changes to invalidate cached L4 payloads.
-pub const SEMANTICS_VERSION: &str = "v2.2";
+pub const SEMANTICS_VERSION: &str = "v2.3";
 
 /// Declarative per-language semantic vocabulary consumed by `extract.rs` and Layer 5 passes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -132,6 +132,7 @@ pub struct SemanticFileContext<'a> {
     pub source: Option<&'a str>,
     pub project_key: &'a str,
     pub project_packages: &'a [String],
+    pub produced_packages: &'a [String],
     pub is_test: bool,
 }
 
@@ -369,7 +370,7 @@ pub fn enrich_file_layer4(
     apply_decorator_endpoints(ctx, l3, sem, semantics.extension_rules(), &mut l4);
     apply_entity_set_tables(ctx, sem, profile, &mut l4, &mut db_hints);
     semantics.apply_uast_hook(arena, root, ctx, l3, &mut l4);
-    apply_sql_sites(ctx, sem, &mut l4, &mut db_hints);
+    apply_sql_sites(ctx, l3, sem, &mut l4, &mut db_hints);
     apply_call_semantics(ctx, sem, profile, semantics.extension_rules(), &mut l4, &mut db_hints);
     apply_config_kv_semantics(ctx, l3, &mut l4);
 
@@ -701,11 +702,23 @@ fn apply_entity_set_tables(
 
 fn apply_sql_sites(
     ctx: &SemanticFileContext<'_>,
+    l3: &Layer3FilePayload,
     sem: &CachedFileSemantics,
     l4: &mut Layer4FilePayload,
     db_hints: &mut FileDbHints,
 ) {
+    if ctx.is_test {
+        return;
+    }
     for sql in &sem.sql_sites {
+        if sql.enclosing.0 > 0
+            && l3
+                .nodes
+                .get((sql.enclosing.0 - 1) as usize)
+                .is_some_and(|n| matches!(&n.data, NodeData::Function(fp) if fp.is_test))
+        {
+            continue;
+        }
         let normalized: String = sql.raw_sql.split_whitespace().collect::<Vec<_>>().join(" ");
         if normalized.is_empty() {
             continue;
@@ -2023,6 +2036,7 @@ mod tests {
             source: None,
             project_key: "app",
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let mut l3 = Layer3FilePayload::default();
@@ -2058,6 +2072,7 @@ mod tests {
             source: None,
             project_key: "app",
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let mut sem = CachedFileSemantics::default();
@@ -2081,7 +2096,7 @@ mod tests {
         });
         let mut l4 = Layer4FilePayload::default();
         let mut hints = FileDbHints::default();
-        apply_sql_sites(&ctx, &sem, &mut l4, &mut hints);
+        apply_sql_sites(&ctx, &Layer3FilePayload::default(), &sem, &mut l4, &mut hints);
 
         assert!(l4.nodes.iter().any(|n| matches!(
             &n.data,
@@ -2102,6 +2117,7 @@ mod tests {
             source: None,
             project_key: "app",
             project_packages: &[],
+            produced_packages: &[],
             is_test: false,
         };
         let mut sem = CachedFileSemantics::default();
@@ -2119,7 +2135,7 @@ mod tests {
         });
         let mut l4 = Layer4FilePayload::default();
         let mut hints = FileDbHints::default();
-        apply_sql_sites(&ctx, &sem, &mut l4, &mut hints);
+        apply_sql_sites(&ctx, &Layer3FilePayload::default(), &sem, &mut l4, &mut hints);
 
         assert!(l4.nodes.iter().any(|n| n.id == "tbl:user" && n.name == "user"));
         assert!(l4.nodes.iter().any(|n| n.id == "tbl:article" && n.name == "article"));

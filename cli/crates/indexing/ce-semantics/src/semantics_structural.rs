@@ -950,7 +950,7 @@ fn extract_ctor_first_string(base_raw: &str) -> Option<&str> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn is_generic_type_param_name(name: &str) -> bool {
+pub(crate) fn is_generic_type_param_name(name: &str) -> bool {
     const NON_GENERIC_T_TYPES: &[&str] =
         &["Task", "Table", "Topic", "Transaction", "Token", "Tenant"];
     let t = name.trim();

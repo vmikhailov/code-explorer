@@ -125,15 +125,18 @@ impl GraphPass for DatabasesPass {
                 ctx.graph.data(pidx),
                 NodeData::Project(p) if p.role.eq_ignore_ascii_case("Library")
             );
-            let has_non_test_dependent = ctx.graph.in_edges(pidx).any(|e| {
+            let has_non_test_db_or_exec_dependent = ctx.graph.in_edges(pidx).any(|e| {
                 e.kind == RelationshipKind::DependsOn
                     && matches!(
                         ctx.graph.data(e.from),
-                        NodeData::Project(pp) if !pp.is_test
+                        NodeData::Project(pp)
+                            if !pp.is_test
+                                && (!pp.role.eq_ignore_ascii_case("Library")
+                                    || projects_with_non_test_db_code.contains(&e.from))
                     )
             });
             if is_manifest_lib
-                && !has_non_test_dependent
+                && !has_non_test_db_or_exec_dependent
                 && !projects_with_non_test_db_code.contains(&pidx)
             {
                 continue;
@@ -2209,10 +2212,8 @@ fn is_system_catalog_table_name(tbl_low: &str, schema_low: Option<&str>) -> bool
     if schema_low.is_some_and(ce_semantics::sql::is_system_catalog_schema) {
         return true;
     }
-    if tbl_low.starts_with("pg_") || tbl_low.starts_with("sqlite_") {
-        return true;
-    }
-    ce_semantics::sql::is_migration_history_table_name(tbl_low)
+    ce_semantics::sql::is_system_catalog_table_prefix(tbl_low)
+        || ce_semantics::sql::is_migration_history_table_name(tbl_low)
         || (schema_low.is_none()
             && ce_semantics::sql::is_unqualified_catalog_view_name(tbl_low))
 }

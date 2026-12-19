@@ -859,7 +859,7 @@ eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
 remove expire delete evict
 
 [generic_test_dirs]
-test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests fuzztest
+test tests __tests__ testing itests testfixtures test_fixtures test-fixtures tests_cfg testdata testassets test-assets test_assets testharness test-harness test_harness test-utils test_utils testutils testutil test_suite testsuite tests-integration tests_integration testbackends bugfixes testimages test-images test_images perf performance benchmarkapps benchmark-apps e2e fixtures _fixtures fixture bench benchmark benchmarks benches regress baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests fuzztest afl fuzz fuzzers
 
 [generic_test_dir_suffixes]
 .tests .test -tests -test _tests _test -testsuite .testsuite .unittests .integrationtests .benchmarks -benchmarks .benchmark -benchmark
@@ -868,7 +868,13 @@ test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg 
 Tests UITests Specs
 
 [sample_or_example_dirs]
-examples _examples _example samples demos playground playgrounds
+examples _examples _example sample samples demos playground playgrounds
+
+[sample_or_example_dir_suffixes]
+-samples -sample -examples -example _samples _examples
+
+[sample_or_example_dir_prefixes]
+example- examples- sample- samples- example_ sample_
 
 [example_pkg_parents]
 com org io net edu dev
@@ -926,3 +932,15 @@ docs doc documentation scripts repo-scripts .github .ci buildsrc build-logic
 
 [private_local_host_suffixes]
 .test .example .invalid
+
+[compiled_binary_ecosystems]
+go rust cargo dotnet csharp fsharp vbnet c cpp zig
+
+[static_asset_extensions]
+md mdx html htm css js mjs svg png jpg jpeg gif webp ico woff woff2 ttf pdf txt map
+
+[table_parameter_tokens]
+table collection
+
+[cache_dependency_packages]
+redis ioredis lettuce jedis redisson gocache memcached pymemcache caffeine ehcache hazelcast moka bigcache ristretto valkey dragonfly cachetools flask-caching django-redis cache-manager keyv lazycache microsoft.extensions.caching spring-boot-starter-cache stackexchange.redis
