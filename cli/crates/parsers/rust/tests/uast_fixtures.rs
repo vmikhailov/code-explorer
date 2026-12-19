@@ -161,7 +161,7 @@ rstest = "0.23"
                     name, role_hint, ..
                 } => {
                     assert_eq!(pa.slice_trimmed(*name, pkg_src), "orders-api");
-                    assert_eq!(*role_hint, ProjectRoleHint::Service);
+                    assert_eq!(*role_hint, ProjectRoleHint::Unknown);
                     found_proj = true;
                 }
                 NodePayload::PackageDependency {

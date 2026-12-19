@@ -2549,7 +2549,7 @@ pub fn infer_cloud_provider_for_external(target: &str) -> Option<&'static str> {
 /// Returns `true` when an `EntryPoint.kind` represents an explicit executable entry point
 /// (`main-method`, framework bootstrap, CLI bin, worker entry) rather than passive top-level script statements.
 pub fn is_executable_entrypoint_kind(kind: &str) -> bool {
-    !kind.eq_ignore_ascii_case("top-level")
+    !kind.eq_ignore_ascii_case("top-level") && !kind.eq_ignore_ascii_case("background_task")
 }
 
 /// Returns `true` when a dependency package name belongs to a background-job / queue worker framework.

@@ -216,6 +216,7 @@ impl GraphPass for AttributionPass {
             let mut has_http_endpoints = false;
             let mut has_entrypoint = false;
             let mut has_exec_entrypoint = false;
+            let mut has_main_entrypoint = false;
             let mut has_cli_entrypoint = false;
             let mut has_service_bootstrap = false;
             let mut has_worker_activity = false;
@@ -263,11 +264,18 @@ impl GraphPass for AttributionPass {
                             }
                             has_entrypoint = true;
                             if let NodeData::EntryPoint(ep) = &target_node.data {
+                                let ep_role =
+                                    ce_semantics::typed_bridge::classify_entrypoint_role(&ep.kind);
                                 if ce_semantics::typed_bridge::is_executable_entrypoint_kind(&ep.kind) {
                                     has_exec_entrypoint = true;
+                                    if !matches!(
+                                        ep_role,
+                                        ce_semantics::typed_bridge::EntryPointRole::Cli
+                                    ) {
+                                        has_main_entrypoint = true;
+                                    }
                                 }
-                                match ce_semantics::typed_bridge::classify_entrypoint_role(&ep.kind)
-                                {
+                                match ep_role {
                                     ce_semantics::typed_bridge::EntryPointRole::ServiceBootstrap => {
                                         has_service_bootstrap = true;
                                     }
@@ -465,7 +473,7 @@ impl GraphPass for AttributionPass {
                                 NodeKind::App
                             } else if has_http_endpoints
                                 || has_service_bootstrap
-                                || (has_web_pkg && has_exec_entrypoint)
+                                || (has_web_pkg && has_main_entrypoint)
                                 || is_infra_svc
                             {
                                 NodeKind::Service

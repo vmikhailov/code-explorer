@@ -252,8 +252,10 @@ impl ProjectParser for CargoTomlParser {
             }
 
             let has_bin = val.get("bin").is_some();
-            let role_hint = if has_web_dep {
+            let role_hint = if has_web_dep && has_bin {
                 ProjectRoleHint::Service
+            } else if has_web_dep {
+                ProjectRoleHint::Unknown
             } else if has_bin || has_cli_dep {
                 ProjectRoleHint::Cli
             } else {
@@ -308,7 +310,11 @@ fn collect_cargo_deps(
     has_cli_dep: &mut bool,
 ) {
     for (dep_name, dep_val) in table {
-        if scope == DependencyScope::Runtime {
+        let is_optional = dep_val
+            .get("optional")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if scope == DependencyScope::Runtime && !is_optional {
             let low = dep_name.to_ascii_lowercase();
             if matches!(
                 low.as_str(),
@@ -338,10 +344,6 @@ fn collect_cargo_deps(
 
         let is_ws = dep_val
             .get("workspace")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_optional = dep_val
-            .get("optional")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let version_str = dep_val

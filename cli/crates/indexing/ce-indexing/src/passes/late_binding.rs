@@ -1796,30 +1796,33 @@ fn is_e2e_browser_test_node(graph: &WorkGraph, idx: NodeIdx) -> bool {
         return true;
     }
     graph.owner_project(idx).is_some_and(|p| {
-        graph.out_edges(p).any(|e| {
-            e.kind == RelationshipKind::DependsOn
-                && graph.node(e.to).kind() == NodeKind::Package
-                && matches!(
-                    graph.node(e.to).name.to_ascii_lowercase().as_str(),
-                    "cypress" | "@playwright/test" | "playwright"
-                )
-        })
+        matches!(graph.data(p), NodeData::Project(pp) if pp.is_test)
+            && graph.out_edges(p).any(|e| {
+                e.kind == RelationshipKind::DependsOn
+                    && graph.node(e.to).kind() == NodeKind::Package
+                    && matches!(
+                        graph.node(e.to).name.to_ascii_lowercase().as_str(),
+                        "cypress" | "@playwright/test" | "playwright"
+                    )
+            })
     })
 }
 
 fn is_test_or_passive_ext_caller(graph: &WorkGraph, idx: NodeIdx) -> bool {
-    if is_e2e_browser_test_node(graph, idx) {
-        return false;
-    }
-    if node_is_test_for_dynamic_http(graph, idx) {
-        return true;
-    }
     let path = graph
         .owner_file(idx)
         .and_then(|f| graph.node(f).path.as_deref().or(graph.node(f).file_path.as_deref()))
         .or_else(|| graph.node(idx).file_path.as_deref())
         .or_else(|| graph.node(idx).path.as_deref());
-    path.is_some_and(is_passive_metadata_or_script_path)
+    if path.is_some_and(|p| {
+        is_passive_metadata_or_script_path(p) || ce_semantics::is_docs_or_example_dir(p)
+    }) {
+        return true;
+    }
+    if is_e2e_browser_test_node(graph, idx) {
+        return false;
+    }
+    node_is_test_for_dynamic_http(graph, idx)
 }
 
 fn is_test_or_passive_only_external_service(graph: &WorkGraph, ext_idx: NodeIdx) -> bool {

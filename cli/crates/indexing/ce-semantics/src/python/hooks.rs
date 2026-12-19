@@ -991,14 +991,21 @@ fn apply_python_orm_models<'a>(
         .iter()
         .any(|imp| imp.to_ascii_lowercase().starts_with("tortoise"));
     let has_orm_import = has_tortoise_import
-        || out.imports.iter().any(|imp| {
-            let low = imp.to_ascii_lowercase();
-            low.starts_with("django")
-                || low.starts_with("sqlalchemy")
-                || low.starts_with("flask_sqlalchemy")
-                || low.starts_with("sqlmodel")
-                || low.starts_with("peewee")
-        });
+        || out
+            .imports
+            .iter()
+            .chain(ctx.project_packages.iter())
+            .any(|imp| {
+                let low = imp.to_ascii_lowercase();
+                low.starts_with("django")
+                    || low.starts_with("sqlalchemy")
+                    || low.starts_with("flask_sqlalchemy")
+                    || low.starts_with("flask-sqlalchemy")
+                    || low.starts_with("sqlmodel")
+                    || low.starts_with("peewee")
+                    || low.starts_with("mongoengine")
+                    || low.starts_with("beanie")
+            });
 
     arena.walk_preorder_pruning(root, |id| {
         let Some(node) = arena.get(id) else {
@@ -1106,14 +1113,12 @@ fn apply_python_orm_models<'a>(
                         "models.Model"
                             | "db.Model"
                             | "peewee.Model"
-                            | "Base"
                             | "DeclarativeBase"
                             | "AbstractUser"
                             | "AbstractBaseUser"
-                            | "Document"
-                            | "DynamicDocument"
                     ) || (leaf == "SQLModel" && has_table_true)
-                        || (leaf == "Model" && has_orm_import)
+                        || (matches!(leaf, "Model" | "Base" | "Document" | "DynamicDocument")
+                            && has_orm_import)
                     {
                         is_orm_base = true;
                         break;

@@ -301,7 +301,8 @@ pub(crate) fn apply_entity_set_calls(
                     continue;
                 }
                 let is_known_prop = known_entity_sets.contains(prop);
-                let owner_matches = is_context_receiver(owner_ident, rule.context_receiver_hints);
+                let owner_matches =
+                    active[ext_idx] && is_context_receiver(owner_ident, rule.context_receiver_hints);
                 if !is_known_prop && !owner_matches {
                     continue;
                 }

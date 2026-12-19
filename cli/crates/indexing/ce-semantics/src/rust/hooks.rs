@@ -65,7 +65,7 @@ pub fn apply_rust_uast_semantics<'a>(
             && let NodePayload::NamespaceDeclaration { name, children, .. } = &node.payload
         {
             let mname = name.as_trimmed(src);
-            let has_cfg_test = mname == "tests"
+            let has_cfg_test = matches!(mname, "test" | "tests")
                 || arena.children_of(*children).iter().any(|&cid| {
                     arena.get(cid).is_some_and(|cn| {
                         if let NodePayload::Annotation {
@@ -74,11 +74,12 @@ pub fn apply_rust_uast_semantics<'a>(
                         } = &cn.payload
                         {
                             aname.as_trimmed(src) == "cfg"
-                                && arena.children_of(*arguments).iter().any(|&aid| {
-                                    arena
-                                        .get(aid)
-                                        .is_some_and(|an| an.span.slice().as_trimmed(src).contains("test"))
-                                })
+                                && (cn.span.slice().as_trimmed(src).contains("test")
+                                    || arena.children_of(*arguments).iter().any(|&aid| {
+                                        arena
+                                            .get(aid)
+                                            .is_some_and(|an| an.span.slice().as_trimmed(src).contains("test"))
+                                    }))
                         } else {
                             false
                         }

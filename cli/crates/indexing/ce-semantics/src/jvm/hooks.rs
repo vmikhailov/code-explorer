@@ -1670,22 +1670,39 @@ pub fn apply_java_uast_semantics<'a>(
         }
         if has_axon_import
             && matches!(leaf_m, "send" | "sendAndWait" | "publish" | "apply")
-            && let Some(arg0) = call.args.first()
-            && let Some(ev) = resolve_jvm_event_arg(arg0.raw, arg0.string_value.as_deref(), &var_types)
         {
-            emit_java_topic(
-                &mut out.parsed,
-                &mut seen_nodes,
-                ctx.file_path,
-                &call.enclosing_id,
-                &file_id,
-                "axon",
-                &ev,
-                true,
-                false,
-                call.line,
-                None,
-            );
+            let recv_low = call.receiver.trim().to_ascii_lowercase();
+            let axon_recv_ok = if leaf_m == "apply" {
+                recv_low.is_empty() || recv_low.ends_with("aggregatelifecycle")
+            } else {
+                recv_low.is_empty()
+                    || recv_low.contains("gateway")
+                    || recv_low.contains("bus")
+                    || recv_low.contains("lifecycle")
+                    || recv_low.contains("axon")
+                    || recv_low.contains("dispatcher")
+                    || recv_low.contains("emitter")
+                    || recv_low.contains("publisher")
+            };
+            if axon_recv_ok
+                && let Some(arg0) = call.args.first()
+                && let Some(ev) =
+                    resolve_jvm_event_arg(arg0.raw, arg0.string_value.as_deref(), &var_types)
+            {
+                emit_java_topic(
+                    &mut out.parsed,
+                    &mut seen_nodes,
+                    ctx.file_path,
+                    &call.enclosing_id,
+                    &file_id,
+                    "axon",
+                    &ev,
+                    true,
+                    false,
+                    call.line,
+                    None,
+                );
+            }
         }
         if has_camel_import {
             if matches!(leaf_m, "from" | "fromF")
@@ -2989,7 +3006,7 @@ fn emit_java_topic(
     handler: Option<(&str, &str)>,
 ) {
     let clean = topic_name.trim();
-    if clean.is_empty() {
+    if clean.len() <= 1 {
         return;
     }
     let tid = ids::topic_id(broker, clean);

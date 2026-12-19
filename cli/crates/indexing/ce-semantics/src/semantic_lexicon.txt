@@ -82,7 +82,7 @@ accept authorization content-type content-length user-agent referer origin
 cookie set-cookie cache-control service services host hostname url uri base
 base_url http-call http-client http-service not-supported urlquery swagger
 app prod dev stage http https
-okhttp reqwest ureq java-httpclient feign-retrofit axios httpx aiohttp superagent got undici
+okhttp reqwest ureq java-httpclient feign-retrofit axios httpx aiohttp superagent got undici resty-http fasthttp-service
 true-client-ip x-forwarded-for x-real-ip cf-connecting-ip forwarded hyper surf faraday guzzle ky rest-template webclient httpclient
 
 [declarative_sdk_schemes]
@@ -859,7 +859,7 @@ eventbus servicebus rabbitmq notificationhub eventhub azurestorage blobstorage
 remove expire delete evict
 
 [generic_test_dirs]
-test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests
+test tests __tests__ testing testfixtures test_fixtures test-fixtures tests_cfg testdata e2e fixtures fixture benchmark benchmarks benches baselineprofile api_tests api-tests api-tester test-apps e2etests mocks doctests fuzztest
 
 [generic_test_dir_suffixes]
 .tests .test -tests -test _tests _test -testsuite .testsuite .unittests .integrationtests .benchmarks -benchmarks .benchmark -benchmark
@@ -874,13 +874,13 @@ examples _examples _example samples demos playground playgrounds
 com org io net edu dev
 
 [docs_dirs]
-docs doc documentation docsite docs_src snippets scripts repo-scripts .github snippettemplates
+docs doc documentation docsite docs_src snippets scripts repo-scripts .github .ci snippettemplates
 
 [non_sample_docs_example_dirs]
 docs doc documentation docsite docs_src snippets examples _examples _example test-apps e2etests benchmarks benches
 
 [docs_script_config_dirs]
-docs doc documentation scripts repo-scripts apidocs buildsrc build-logic
+docs doc documentation scripts repo-scripts .ci apidocs buildsrc build-logic
 
 [docs_script_config_name_tokens]
 config-prettier config-typescript config-eslint eslint-config tsconfig
@@ -919,7 +919,7 @@ gradle.properties maven.properties pom.xml build.gradle build.gradle.kts
 .http .rest .sh .bash .zsh .md .gradle .gradle.kts
 
 [passive_metadata_dirs]
-docs doc documentation scripts repo-scripts .github buildsrc build-logic
+docs doc documentation scripts repo-scripts .github .ci buildsrc build-logic
 
 [private_local_host_prefixes]
 192.168. 10.

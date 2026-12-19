@@ -394,7 +394,8 @@ fn parse_build_gradle(
 
     let is_android_app = source.lines().any(|raw_line| {
         let line = raw_line.split("//").next().unwrap_or("");
-        line.contains("android.application") && !line.contains("apply false")
+        (line.contains("android.application") || line.contains("android-application"))
+            && !line.contains("apply false")
     });
     let is_java_library = source.contains("java-library")
         || source.contains("com.android.library")

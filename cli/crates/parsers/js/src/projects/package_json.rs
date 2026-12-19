@@ -571,8 +571,8 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     if has_frontend {
         return (ProjectRoleHint::Frontend, false);
     }
-    if val.get("workspaces").is_some()
-        && val.get("private").and_then(Value::as_bool) == Some(true)
+    if val.get("private").and_then(Value::as_bool) == Some(true)
+        && (val.get("workspaces").is_some() || (!has_runtime_deps && !has_app_run_script))
     {
         return (ProjectRoleHint::Library, false);
     }

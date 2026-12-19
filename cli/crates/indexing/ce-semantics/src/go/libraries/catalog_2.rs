@@ -52,7 +52,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 methods: &[
                     "Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "Execute",
                 ],
-                receiver_hints: &[],
+                receiver_hints: &["client", "resty", "req", "http", "retry"],
                 url_arg_index: 0,
                 service_label: "resty-http",
             }],

@@ -143,6 +143,11 @@ impl GraphPass for DatabasesPass {
             };
             let proj_name = ctx.graph.node(pidx).name.clone();
             for &eng in engines {
+                if eng == ce_ontology::DatabaseEngineKind::Redis
+                    && !projects_with_non_test_db_code.contains(&pidx)
+                {
+                    continue;
+                }
                 if projects_with_concrete_db.contains(&pidx)
                     && !matches!(
                         eng,
@@ -779,7 +784,9 @@ fn is_dev_or_test_dep(data: &EdgeData) -> bool {
         data,
         EdgeData::Dependency(d)
             if d.scope.as_deref().is_some_and(|s| {
-                s.eq_ignore_ascii_case("dev") || s.eq_ignore_ascii_case("test")
+                s.eq_ignore_ascii_case("dev")
+                    || s.eq_ignore_ascii_case("test")
+                    || s.eq_ignore_ascii_case("optional")
             })
     )
 }
@@ -2244,8 +2251,21 @@ fn prune_test_only_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
             .filter(|e| {
                 matches!(
                     e.kind,
-                    RelationshipKind::UsesDb | RelationshipKind::QueriesDb
+                    RelationshipKind::UsesDb
+                        | RelationshipKind::QueriesDb
+                        | RelationshipKind::Configures
                 ) && ctx.graph.is_alive(e.from)
+                    && !matches!(
+                        ctx.graph.node(e.from).kind(),
+                        NodeKind::Project
+                            | NodeKind::Library
+                            | NodeKind::Service
+                            | NodeKind::App
+                            | NodeKind::Worker
+                            | NodeKind::CliTool
+                            | NodeKind::TestSuite
+                            | NodeKind::Cluster
+                    )
             })
             .map(|e| e.from)
             .collect();

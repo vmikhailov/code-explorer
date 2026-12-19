@@ -619,6 +619,7 @@ fn parse_msbuild_line<'a>(
             "PackAsTool" if val.eq_ignore_ascii_case("true") => {
                 *output_type = Some("Exe");
                 *sdk_is_web = false;
+                *sdk_val = None;
             }
             "ProjectTypeGuids"
                 if val

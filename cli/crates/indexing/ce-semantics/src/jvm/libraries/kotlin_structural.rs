@@ -64,9 +64,11 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     },
                     require_import: false,
                 },
-                // Method-level REST routes (Spring Boot, Micronaut, JAX-RS)
+                // Method-level REST routes: Spring Boot `*Mapping` annotations are unambiguous,
+                // while short Micronaut/JAX-RS verbs (`@Get`, `@Delete`, etc.) require framework
+                // imports so Android Room `@Delete` DAO methods are not emitted as REST endpoints.
                 DecoratorRule {
-                    names: &["GetMapping", "Get", "GET"],
+                    names: &["GetMapping"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "GET",
@@ -80,7 +82,21 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PostMapping", "Post", "POST"],
+                    names: &["Get", "GET"],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "GET",
+                        protocol: "REST",
+                        framework: "spring-boot-kotlin",
+                        arg_names: &["value", "path", "uri"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: true,
+                },
+                DecoratorRule {
+                    names: &["PostMapping"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "POST",
@@ -94,7 +110,21 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PutMapping", "Put", "PUT"],
+                    names: &["Post", "POST"],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "POST",
+                        protocol: "REST",
+                        framework: "spring-boot-kotlin",
+                        arg_names: &["value", "path", "uri"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: true,
+                },
+                DecoratorRule {
+                    names: &["PutMapping"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "PUT",
@@ -108,7 +138,21 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["DeleteMapping", "Delete", "DELETE"],
+                    names: &["Put", "PUT"],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "PUT",
+                        protocol: "REST",
+                        framework: "spring-boot-kotlin",
+                        arg_names: &["value", "path", "uri"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: true,
+                },
+                DecoratorRule {
+                    names: &["DeleteMapping"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "DELETE",
@@ -122,7 +166,21 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
-                    names: &["PatchMapping", "Patch", "PATCH"],
+                    names: &["Delete", "DELETE"],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "DELETE",
+                        protocol: "REST",
+                        framework: "spring-boot-kotlin",
+                        arg_names: &["value", "path", "uri"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: true,
+                },
+                DecoratorRule {
+                    names: &["PatchMapping"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
                         http_method: "PATCH",
@@ -136,6 +194,20 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     require_import: false,
                 },
                 DecoratorRule {
+                    names: &["Patch", "PATCH"],
+                    is_type_level: false,
+                    action: DecoratorAction::TypedEndpoint {
+                        http_method: "PATCH",
+                        protocol: "REST",
+                        framework: "spring-boot-kotlin",
+                        arg_names: &["value", "path", "uri"],
+                        join_with_class_prefix: true,
+                        fallback_to_target_name: false,
+                        leading_slash_for_fallback: false,
+                    },
+                    require_import: true,
+                },
+                DecoratorRule {
                     names: &["HEAD", "Head"],
                     is_type_level: false,
                     action: DecoratorAction::TypedEndpoint {
@@ -147,7 +219,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                         fallback_to_target_name: false,
                         leading_slash_for_fallback: false,
                     },
-                    require_import: false,
+                    require_import: true,
                 },
                 DecoratorRule {
                     names: &["OPTIONS", "Options"],
@@ -161,7 +233,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                         fallback_to_target_name: false,
                         leading_slash_for_fallback: false,
                     },
-                    require_import: false,
+                    require_import: true,
                 },
                 DecoratorRule {
                     names: &["ServerWebSocket"],

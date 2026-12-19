@@ -509,26 +509,61 @@ fn strip_abap_comment(line: &str) -> &str {
 }
 
 fn extract_abap_opensql_table<'a>(kw0: &str, tokens: &[&'a str]) -> Option<&'a str> {
+    let has_kw = |kw: &str| tokens.iter().any(|t| t.eq_ignore_ascii_case(kw));
+    let has_kw_pair = |a: &str, b: &str| {
+        tokens
+            .windows(2)
+            .any(|w| w[0].eq_ignore_ascii_case(a) && w[1].eq_ignore_ascii_case(b))
+    };
     let candidate = match kw0 {
         "SELECT" => tokens
             .windows(2)
             .find(|w| w[0].eq_ignore_ascii_case("FROM"))
             .map(|w| w[1]),
         "INSERT" => {
+            // ABAP internal-table operations (`INSERT wa INTO TABLE itab`,
+            // `INSERT LINES OF ...`, `INSERT INITIAL LINE ...`) mutate in-memory
+            // tables, not database tables. OpenSQL uses `INSERT INTO dbtab` or
+            // `INSERT dbtab FROM ...`.
+            if has_kw_pair("INTO", "TABLE")
+                || has_kw_pair("LINES", "OF")
+                || has_kw_pair("INITIAL", "LINE")
+                || has_kw("INDEX")
+            {
+                return None;
+            }
             if tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("INTO")) {
                 tokens.get(2).copied()
-            } else {
+            } else if has_kw("FROM") {
                 tokens.get(1).copied()
+            } else {
+                None
             }
         }
         "DELETE" => {
+            if has_kw_pair("ADJACENT", "DUPLICATES") || has_kw("INDEX") {
+                return None;
+            }
             if tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("FROM")) {
                 tokens.get(2).copied()
             } else {
                 None
             }
         }
-        "UPDATE" | "MODIFY" => tokens.get(1).copied(),
+        "UPDATE" => tokens.get(1).copied(),
+        "MODIFY" => {
+            // ABAP internal-table `MODIFY itab INDEX ... / TRANSPORTING ...` or
+            // `MODIFY TABLE itab` are in-memory operations; OpenSQL requires `FROM`.
+            if tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("TABLE"))
+                || has_kw("INDEX")
+                || has_kw("TRANSPORTING")
+                || has_kw("ASSIGNING")
+                || !has_kw("FROM")
+            {
+                return None;
+            }
+            tokens.get(1).copied()
+        }
         _ => None,
     }?;
 
