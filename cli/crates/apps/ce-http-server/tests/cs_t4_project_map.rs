@@ -590,6 +590,70 @@ fn build_domain_architecture_keeps_architectural_subsystem_library() {
 }
 
 #[test]
+fn build_domain_architecture_excludes_workspace_aggregators() {
+    let ws = PmWorkspace::new("dom_arch_ws_agg");
+    let nodes = vec![
+        node(
+            "proj:rust:cli:cli",
+            NodeKind::Project,
+            "cli",
+            "cli/Cargo.toml",
+            json!({ "role": "Project", "primary_role": "Project", "project_type": "workspace", "is_aggregator": true }),
+        ),
+        node(
+            "proj:dotnet:bitwarden-server",
+            NodeKind::Project,
+            "bitwarden-server",
+            "bitwarden-server.slnx",
+            json!({ "role": "Project", "project_type": "workspace", "is_aggregator": true }),
+        ),
+        node(
+            "proj:rust:cli/crates/apps/ce-cli:ce-cli",
+            NodeKind::Project,
+            "ce-cli",
+            "cli/crates/apps/ce-cli/Cargo.toml",
+            json!({ "role": "CliTool", "project_type": "rust" }),
+        ),
+        node(
+            "ws:cli:ce-cli",
+            NodeKind::CliTool,
+            "ce-cli",
+            "cli/crates/apps/ce-cli",
+            json!({ "project_id": "proj:rust:cli/crates/apps/ce-cli:ce-cli", "project_type": "rust" }),
+        ),
+        node(
+            "ws:app:code-explorer-vscode",
+            NodeKind::App,
+            "code-explorer-vscode",
+            "vscode-extension",
+            json!({ "project_type": "typescript" }),
+        ),
+    ];
+    ws.write_graph(&nodes, &[]);
+
+    let arch = build_domain_architecture_dto(&ws.ctx(), true).expect("domain arch");
+    let names: Vec<&str> = arch["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .filter_map(|n| n["name"].as_str())
+        .collect();
+    assert!(names.iter().any(|n| *n == "ce-cli"), "expected ce-cli in {names:?}");
+    assert!(
+        names.iter().any(|n| *n == "code-explorer-vscode"),
+        "expected code-explorer-vscode in {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.eq_ignore_ascii_case("cli")),
+        "Cargo workspace aggregator `cli` must not appear as a Service in {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.eq_ignore_ascii_case("bitwarden-server")),
+        ".NET solution aggregator `bitwarden-server` must not appear as a Service in {names:?}"
+    );
+}
+
+#[test]
 fn remaining_project_map_metadata_includes_four_tier_legend_and_counts() {
     let ws = PmWorkspace::new("pm_rem_meta");
     let nodes = vec![

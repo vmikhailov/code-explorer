@@ -615,7 +615,7 @@ pub fn build_domain_architecture(
         ) {
             continue;
         }
-        if is_aspire_orchestrator(node) {
+        if is_aspire_orchestrator(node) || is_workspace_aggregator_props(&node.props) {
             continue;
         }
 
@@ -1703,7 +1703,7 @@ fn extract_project_catalog(rows: &[RawNodeRow]) -> (String, String) {
         ) {
             continue;
         }
-        if r.name.is_empty() {
+        if r.name.is_empty() || is_workspace_aggregator_props(&r.props) {
             continue;
         }
         let low = r.name.to_ascii_lowercase();
@@ -2440,6 +2440,11 @@ fn process_project_or_workload_node(
                     set_tiers_layer_props(&mut existing_w.props, spec, true);
                 }
             }
+            return;
+        }
+        // L2 workspace/solution aggregators (`cli/Cargo.toml`, `*.sln`/`*.slnx`, parent `pom.xml`,
+        // `pnpm-workspace.yaml`) have no L4 Workload/Module role and must not materialize as Services.
+        if is_workspace_aggregator_props(&props) {
             return;
         }
     }
@@ -4226,6 +4231,15 @@ pub fn format_domain_display_name(canonical: &str) -> String {
         spaced.push(ch);
     }
     spaced.replace(" And ", " & ")
+}
+
+fn is_workspace_aggregator_props(props: &BTreeMap<String, String>) -> bool {
+    props
+        .get("is_aggregator")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        || props
+            .get("project_type")
+            .is_some_and(|v| v.eq_ignore_ascii_case("workspace"))
 }
 
 fn is_aspire_orchestrator(node: &TopoNode) -> bool {

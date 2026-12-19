@@ -207,6 +207,7 @@ impl<'a> AnalysisService<'a> {
             primary_role: String,
             project_type: String,
             is_library: bool,
+            is_aggregator: bool,
         }
         let mut props_by_nid: FxHashMap<i64, PersistedProjProps> = FxHashMap::default();
         const ALL_MODULE_PROP_KINDS: &[NodeKind] = &[
@@ -245,6 +246,7 @@ impl<'a> AnalysisService<'a> {
                         NodeKind::from_label(&primary_role),
                         Some(NodeKind::Library | NodeKind::SharedLibrary)
                     );
+                let is_aggregator = row.get(8).is_some_and(val_bool);
                 props_by_nid.insert(
                     nid,
                     PersistedProjProps {
@@ -254,6 +256,7 @@ impl<'a> AnalysisService<'a> {
                         primary_role,
                         project_type: val_str(&row[5]).to_string(),
                         is_library,
+                        is_aggregator,
                     },
                 );
             }
@@ -270,6 +273,11 @@ impl<'a> AnalysisService<'a> {
                     }
                 }
                 let props = props_by_nid.get(&nid);
+                if props.is_some_and(|p| {
+                    p.is_aggregator || p.project_type.eq_ignore_ascii_case("workspace")
+                }) {
+                    continue;
+                }
                 let layer = match props {
                     Some(p) => classify_project_layer(
                         p.is_test,

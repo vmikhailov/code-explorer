@@ -89,7 +89,8 @@ impl GraphStore {
                     COALESCE(json_extract(properties, '$.primary_role'), ''), \
                     COALESCE(json_extract(properties, '$.project_type'), ''), \
                     COALESCE(json_extract(properties, '$.is_library'), 0), \
-                    ce_node_kind(kind) \
+                    ce_node_kind(kind), \
+                    COALESCE(json_extract(properties, '$.is_aggregator'), 0) \
              FROM nodes WHERE kind IN ({kinds_sql})"
         );
         self.execute_sql(&sql, &BTreeMap::new())
