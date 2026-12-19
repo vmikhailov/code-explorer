@@ -273,6 +273,284 @@ pub enum GateOutputFormat {
     Github,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum XrayOutputFormat {
+    Markdown,
+    Json,
+    Yaml,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct XrayArgs {
+    /// Optional workspace directory path
+    pub path: Option<PathBuf>,
+    /// Maximum findings per detector section
+    #[arg(short = 'l', long, default_value_t = 10, help_heading = "Output Options")]
+    pub limit: usize,
+    /// Output format (markdown, json, yaml)
+    #[arg(short = 'f', long, value_enum, default_value_t = XrayOutputFormat::Markdown, help_heading = "Output Options")]
+    pub format: XrayOutputFormat,
+    /// Write discovered 99%-pure layer & data-ownership laws as SIG YAML gates under .ce/gates/discovered/
+    #[arg(long = "emit-gates", default_value_t = false, help_heading = "Gate Discovery")]
+    pub emit_gates: bool,
+    /// Path to workspace directory (auto-discovered if omitted)
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to .ce/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MapArgs {
+    /// Optional positional project name filter
+    pub project_pos: Option<String>,
+    /// Architecture viewpoint (overview, c1, c2, c3, layers, domain, bounded-context, services, database, project-map, class-map)
+    #[arg(long, default_value = "overview", help_heading = "View Options")]
+    pub view: String,
+    /// Optional project name filter
+    #[arg(long, help_heading = "View Options")]
+    pub project: Option<String>,
+    /// Include shared libraries alongside deployable services
+    #[arg(long = "include-libs", default_value_t = false, help_heading = "View Options")]
+    pub include_libs: bool,
+    /// Output format (yaml, json, mermaid, c4)
+    #[arg(long, value_enum, default_value_t = MapOutputFormat::Yaml, help_heading = "Output Options")]
+    pub format: MapOutputFormat,
+    /// Path to workspace directory (auto-discovered if omitted)
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to .ce/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DepsArgs {
+    /// Optional positional project filter
+    pub project_pos: Option<String>,
+    /// Optional project name substring filter
+    #[arg(long, help_heading = "Filters")]
+    pub project: Option<String>,
+    /// Dependency type filter: all, runtime, build
+    #[arg(long = "type", default_value = "all", help_heading = "Filters")]
+    pub dep_type: String,
+    /// Maximum number of edges to return
+    #[arg(long, default_value_t = 50, help_heading = "Output Options")]
+    pub limit: usize,
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    pub format: OutputFormat,
+    /// Path to workspace directory (auto-discovered if omitted)
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to .ce/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct FindArgs {
+    /// Symbol name or substring to search
+    pub symbol: String,
+    /// Optional node kind filter (e.g. Type, Function, Endpoint, Table)
+    #[arg(long, alias = "type", help_heading = "Search Filters")]
+    pub kind: Option<String>,
+    /// Optional project name filter
+    #[arg(long, help_heading = "Search Filters")]
+    pub project: Option<String>,
+    /// Search mode: substring or hybrid
+    #[arg(long, default_value = "substring", help_heading = "Search Filters")]
+    pub mode: String,
+    /// Maximum number of matches to return
+    #[arg(long, default_value_t = 50, help_heading = "Output Options")]
+    pub limit: usize,
+    /// Output format
+    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    pub format: OutputFormat,
+    /// Path to workspace directory (auto-discovered if omitted)
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to .ce/graph.db (auto-discovered if omitted)
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ExportArgs {
+    /// Diagram type: architecture, lineage, er, cqrs, domain, bounded-contexts
+    #[arg(long = "type", short = 't', default_value = "architecture", help_heading = "Diagram Options")]
+    pub diagram_type: String,
+    /// Optional project filter
+    #[arg(long, help_heading = "Diagram Options")]
+    pub project: Option<String>,
+    /// Include shared libraries
+    #[arg(long = "include-libs", default_value_t = false, help_heading = "Diagram Options")]
+    pub include_libs: bool,
+    /// Output format: mermaid or c4
+    #[arg(long, short = 'f', default_value = "mermaid", help_heading = "Output Options")]
+    pub format: String,
+    /// Optional output file path (writes to stdout if omitted)
+    #[arg(long, short = 'o', help_heading = "Output Options")]
+    pub out: Option<PathBuf>,
+    /// Path to workspace directory
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CallersArgs {
+    /// Target symbol, service, table, or topic (supports `Project::Symbol` or `path::Symbol`)
+    pub target: String,
+    /// Optional interface/abstract method name
+    #[arg(short = 'm', long)]
+    pub method: Option<String>,
+    /// Optional file path substring to disambiguate identically named symbols
+    #[arg(long)]
+    pub file: Option<String>,
+    /// Optional project name to disambiguate identically named symbols
+    #[arg(short = 'p', long)]
+    pub project: Option<String>,
+    /// Merge callers across all matching projects when a bare symbol name is ambiguous
+    #[arg(long, default_value_t = false)]
+    pub all: bool,
+    /// Include callers from test projects
+    #[arg(long = "include-tests", default_value_t = false)]
+    pub include_tests: bool,
+    /// Path to workspace directory
+    #[arg(long, short = 'd')]
+    pub dir: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CoverageArgs {
+    /// Filter analysis to a specific project name
+    #[arg(short = 'p', long, help_heading = "Coverage Filters")]
+    pub project: Option<String>,
+    /// Filter analysis to files matching path prefix
+    #[arg(long = "path", alias = "path-prefix", help_heading = "Coverage Filters")]
+    pub path_prefix: Option<String>,
+    /// Coverage status filter: all, covered, or uncovered
+    #[arg(long, help_heading = "Coverage Filters")]
+    pub status: Option<String>,
+    /// Display only uncovered classes and methods
+    #[arg(long = "uncovered-only", default_value_t = false, help_heading = "Coverage Filters")]
+    pub uncovered_only: bool,
+    /// Display only covered classes and methods
+    #[arg(long = "covered-only", default_value_t = false, help_heading = "Coverage Filters")]
+    pub covered_only: bool,
+    /// Minimum acceptable method coverage percentage for CI gating
+    #[arg(long, help_heading = "CI Enforcement")]
+    pub threshold: Option<f64>,
+    /// Maximum number of symbol coverage entries to return (1 to 500)
+    #[arg(short = 'l', long, default_value_t = 100, help_heading = "Output Options")]
+    pub limit: usize,
+    /// Output format: yaml or json
+    #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
+    pub format: OutputFormat,
+    /// Path to workspace directory
+    #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
+    pub dir: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct DomainArgs {
+    /// Action: list (default), add, remove, assign, unassign
+    #[arg(default_value = "list")]
+    pub action: String,
+    /// Domain name (for add/remove) or service name (for assign/unassign)
+    pub target: Option<String>,
+    /// Target domain name when assigning a service
+    #[arg(short = 'd', long, help_heading = "Assignment Options")]
+    pub domain: Option<String>,
+    /// Bounded context name when assigning a service
+    #[arg(short = 'c', long, help_heading = "Assignment Options")]
+    pub context: Option<String>,
+    /// Target domain to reassign services to when removing a domain
+    #[arg(long = "reassign", help_heading = "Assignment Options")]
+    pub reassign_to: Option<String>,
+    /// Human-readable display name for the domain
+    #[arg(long = "display", help_heading = "Metadata Options")]
+    pub display_name: Option<String>,
+    /// Description of the domain's business capabilities
+    #[arg(long = "desc", help_heading = "Metadata Options")]
+    pub description: Option<String>,
+    /// Emoji or icon identifier
+    #[arg(long, help_heading = "Metadata Options")]
+    pub icon: Option<String>,
+    /// Hex color code for visualization
+    #[arg(long, help_heading = "Metadata Options")]
+    pub color: Option<String>,
+    /// Workspace root directory
+    #[arg(short = 'r', long, alias = "dir", help_heading = "Workspace & Configuration")]
+    pub root: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct IntentArgs {
+    /// Distill bounded-context domains heuristically without requiring an external LLM
+    #[arg(long = "domains-only", default_value_t = false)]
+    pub domains_only: bool,
+    /// Stop any background intent distillation process
+    #[arg(long, default_value_t = false)]
+    pub stop: bool,
+    /// Clear cached architectural intent records
+    #[arg(long, default_value_t = false)]
+    pub clear: bool,
+    /// Reset error counters on failed files
+    #[arg(long = "reset-errors", default_value_t = false)]
+    pub reset_errors: bool,
+    /// Optional OpenAI-compatible LLM endpoint URL
+    #[arg(long)]
+    pub endpoint: Option<String>,
+    /// Optional LLM model identifier
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Optional API key for LLM endpoint
+    #[arg(long = "api-key")]
+    pub api_key: Option<String>,
+    /// Path to workspace directory
+    #[arg(long, short = 'd')]
+    pub dir: Option<PathBuf>,
+    /// Path to graph.db
+    #[arg(long, alias = "db-path")]
+    pub db: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ServeArgs {
+    /// Bind host address
+    #[arg(long, default_value = "127.0.0.1", help_heading = "Server Options")]
+    pub host: String,
+    /// TCP port to bind (0 = ephemeral OS port)
+    #[arg(long, default_value_t = 0, help_heading = "Server Options")]
+    pub port: u16,
+    /// Idle shutdown timeout in seconds (0 = disabled)
+    #[arg(long = "idle-timeout", default_value_t = 0, help_heading = "Server Options")]
+    pub idle_timeout: u64,
+    /// Suppress non-handshake console output
+    #[arg(long, default_value_t = false, help_heading = "Output Options")]
+    pub quiet: bool,
+    /// Path to workspace root (auto-discovered if omitted)
+    #[arg(long, alias = "workspace", alias = "dir", help_heading = "Workspace & Configuration")]
+    pub root: Option<PathBuf>,
+    /// Explicit path to graph.db (optional)
+    #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
+    pub db: Option<PathBuf>,
+}
+
 #[derive(Debug, clap::Args)]
 pub struct ScanArgs {
     /// Path to scan and index (defaults to current working directory)
@@ -520,81 +798,15 @@ pub enum Command {
 
     /// Display workspace architecture map (overview, c1-c3, layers, domain, db...)
     #[command(display_order = HelpGroup::Architecture.order(1))]
-    Map {
-        /// Optional positional project name filter
-        project_pos: Option<String>,
-        /// Architecture viewpoint (overview, c1, c2, c3, layers, domain, bounded-context, services, database, project-map, class-map)
-        #[arg(long, default_value = "overview", help_heading = "View Options")]
-        view: String,
-        /// Optional project name filter
-        #[arg(long, help_heading = "View Options")]
-        project: Option<String>,
-        /// Include shared libraries alongside deployable services
-        #[arg(long = "include-libs", default_value_t = false, help_heading = "View Options")]
-        include_libs: bool,
-        /// Output format (yaml, json, mermaid, c4)
-        #[arg(long, value_enum, default_value_t = MapOutputFormat::Yaml, help_heading = "Output Options")]
-        format: MapOutputFormat,
-        /// Path to workspace directory (auto-discovered if omitted)
-        #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
-        dir: Option<PathBuf>,
-        /// Path to .ce/graph.db (auto-discovered if omitted)
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Map(Box<MapArgs>),
 
     /// Display directed project and package dependencies
     #[command(name = "dependencies", visible_alias = "deps", display_order = HelpGroup::Architecture.order(2))]
-    Deps {
-        /// Optional positional project filter
-        project_pos: Option<String>,
-        /// Optional project name substring filter
-        #[arg(long, help_heading = "Filters")]
-        project: Option<String>,
-        /// Dependency type filter: all, runtime, build
-        #[arg(long = "type", default_value = "all", help_heading = "Filters")]
-        dep_type: String,
-        /// Maximum number of edges to return
-        #[arg(long, default_value_t = 50, help_heading = "Output Options")]
-        limit: usize,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
-        format: OutputFormat,
-        /// Path to workspace directory (auto-discovered if omitted)
-        #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
-        dir: Option<PathBuf>,
-        /// Path to .ce/graph.db (auto-discovered if omitted)
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Deps(Box<DepsArgs>),
 
     /// Find code declarations and ontology entities
     #[command(name = "symbol", visible_alias = "find", display_order = HelpGroup::Navigation.order(1))]
-    Find {
-        /// Symbol name or substring to search
-        symbol: String,
-        /// Optional node kind filter (e.g. Type, Function, Endpoint, Table)
-        #[arg(long, alias = "type", help_heading = "Search Filters")]
-        kind: Option<String>,
-        /// Optional project name filter
-        #[arg(long, help_heading = "Search Filters")]
-        project: Option<String>,
-        /// Search mode: substring or hybrid
-        #[arg(long, default_value = "substring", help_heading = "Search Filters")]
-        mode: String,
-        /// Maximum number of matches to return
-        #[arg(long, default_value_t = 50, help_heading = "Output Options")]
-        limit: usize,
-        /// Output format
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
-        format: OutputFormat,
-        /// Path to workspace directory (auto-discovered if omitted)
-        #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
-        dir: Option<PathBuf>,
-        /// Path to .ce/graph.db (auto-discovered if omitted)
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Find(Box<FindArgs>),
 
     /// Fuzzy/hybrid identifier search across the workspace graph
     #[command(display_order = HelpGroup::Navigation.order(2))]
@@ -654,29 +866,7 @@ pub enum Command {
 
     /// Export architecture, lineage, ER, CQRS, or domain diagrams (Mermaid / C4)
     #[command(display_order = HelpGroup::Architecture.order(6))]
-    Export {
-        /// Diagram type: architecture, lineage, er, cqrs, domain, bounded-contexts
-        #[arg(long = "type", short = 't', default_value = "architecture", help_heading = "Diagram Options")]
-        diagram_type: String,
-        /// Optional project filter
-        #[arg(long, help_heading = "Diagram Options")]
-        project: Option<String>,
-        /// Include shared libraries
-        #[arg(long = "include-libs", default_value_t = false, help_heading = "Diagram Options")]
-        include_libs: bool,
-        /// Output format: mermaid or c4
-        #[arg(long, short = 'f', default_value = "mermaid", help_heading = "Output Options")]
-        format: String,
-        /// Optional output file path (writes to stdout if omitted)
-        #[arg(long, short = 'o', help_heading = "Output Options")]
-        out: Option<PathBuf>,
-        /// Path to workspace directory
-        #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
-        dir: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Export(Box<ExportArgs>),
 
     /// Inspect service contracts, entry points, and cross-service flows
     #[command(display_order = HelpGroup::Architecture.order(4))]
@@ -729,31 +919,7 @@ pub enum Command {
 
     /// Find inbound callers or resolve interface implementations
     #[command(display_order = HelpGroup::Navigation.order(5))]
-    Callers {
-        /// Target symbol, service, table, or topic (supports `Project::Symbol` or `path::Symbol`)
-        target: String,
-        /// Optional interface/abstract method name
-        #[arg(short = 'm', long)]
-        method: Option<String>,
-        /// Optional file path substring to disambiguate identically named symbols
-        #[arg(long)]
-        file: Option<String>,
-        /// Optional project name to disambiguate identically named symbols
-        #[arg(short = 'p', long)]
-        project: Option<String>,
-        /// Merge callers across all matching projects when a bare symbol name is ambiguous
-        #[arg(long, default_value_t = false)]
-        all: bool,
-        /// Include callers from test projects
-        #[arg(long = "include-tests", default_value_t = false)]
-        include_tests: bool,
-        /// Path to workspace directory
-        #[arg(long, short = 'd')]
-        dir: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path")]
-        db: Option<PathBuf>,
-    },
+    Callers(Box<CallersArgs>),
 
     /// Trace function-to-function call chains
     #[command(display_order = HelpGroup::Navigation.order(6))]
@@ -814,75 +980,11 @@ pub enum Command {
 
     /// Analyze static test reachability coverage with optional CI threshold
     #[command(display_order = HelpGroup::TestingAndGates.order(2))]
-    Coverage {
-        /// Filter analysis to a specific project name
-        #[arg(short = 'p', long, help_heading = "Coverage Filters")]
-        project: Option<String>,
-        /// Filter analysis to files matching path prefix
-        #[arg(long = "path", alias = "path-prefix", help_heading = "Coverage Filters")]
-        path_prefix: Option<String>,
-        /// Coverage status filter: all, covered, or uncovered
-        #[arg(long, help_heading = "Coverage Filters")]
-        status: Option<String>,
-        /// Display only uncovered classes and methods
-        #[arg(long = "uncovered-only", default_value_t = false, help_heading = "Coverage Filters")]
-        uncovered_only: bool,
-        /// Display only covered classes and methods
-        #[arg(long = "covered-only", default_value_t = false, help_heading = "Coverage Filters")]
-        covered_only: bool,
-        /// Minimum acceptable method coverage percentage for CI gating
-        #[arg(long, help_heading = "CI Enforcement")]
-        threshold: Option<f64>,
-        /// Maximum number of symbol coverage entries to return (1 to 500)
-        #[arg(short = 'l', long, default_value_t = 100, help_heading = "Output Options")]
-        limit: usize,
-        /// Output format: yaml or json
-        #[arg(long, value_enum, default_value_t = OutputFormat::Yaml, help_heading = "Output Options")]
-        format: OutputFormat,
-        /// Path to workspace directory
-        #[arg(long, short = 'd', help_heading = "Workspace & Configuration")]
-        dir: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Coverage(Box<CoverageArgs>),
 
     /// Manage architectural domains, metadata, and service-to-domain overrides
     #[command(display_order = HelpGroup::Configuration.order(1))]
-    Domain {
-        /// Action: list (default), add, remove, assign, unassign
-        #[arg(default_value = "list")]
-        action: String,
-        /// Domain name (for add/remove) or service name (for assign/unassign)
-        target: Option<String>,
-        /// Target domain name when assigning a service
-        #[arg(short = 'd', long, help_heading = "Assignment Options")]
-        domain: Option<String>,
-        /// Bounded context name when assigning a service
-        #[arg(short = 'c', long, help_heading = "Assignment Options")]
-        context: Option<String>,
-        /// Target domain to reassign services to when removing a domain
-        #[arg(long = "reassign", help_heading = "Assignment Options")]
-        reassign_to: Option<String>,
-        /// Human-readable display name for the domain
-        #[arg(long = "display", help_heading = "Metadata Options")]
-        display_name: Option<String>,
-        /// Description of the domain's business capabilities
-        #[arg(long = "desc", help_heading = "Metadata Options")]
-        description: Option<String>,
-        /// Emoji or icon identifier
-        #[arg(long, help_heading = "Metadata Options")]
-        icon: Option<String>,
-        /// Hex color code for visualization
-        #[arg(long, help_heading = "Metadata Options")]
-        color: Option<String>,
-        /// Workspace root directory
-        #[arg(short = 'r', long, alias = "dir", help_heading = "Workspace & Configuration")]
-        root: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Domain(Box<DomainArgs>),
 
     /// Show workspace summary and index health
     #[command(visible_alias = "info", display_order = HelpGroup::Workspace.order(3))]
@@ -998,35 +1100,7 @@ pub enum Command {
 
     /// Distill or manage architectural domain intents (experimental)
     #[command(display_order = HelpGroup::Configuration.order(4))]
-    Intent {
-        /// Distill bounded-context domains heuristically without requiring an external LLM
-        #[arg(long = "domains-only", default_value_t = false)]
-        domains_only: bool,
-        /// Stop any background intent distillation process
-        #[arg(long, default_value_t = false)]
-        stop: bool,
-        /// Clear cached architectural intent records
-        #[arg(long, default_value_t = false)]
-        clear: bool,
-        /// Reset error counters on failed files
-        #[arg(long = "reset-errors", default_value_t = false)]
-        reset_errors: bool,
-        /// Optional OpenAI-compatible LLM endpoint URL
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// Optional LLM model identifier
-        #[arg(long)]
-        model: Option<String>,
-        /// Optional API key for LLM endpoint
-        #[arg(long = "api-key")]
-        api_key: Option<String>,
-        /// Path to workspace directory
-        #[arg(long, short = 'd')]
-        dir: Option<PathBuf>,
-        /// Path to graph.db
-        #[arg(long, alias = "db-path")]
-        db: Option<PathBuf>,
-    },
+    Intent(Box<IntentArgs>),
 
     /// Manage local AI intent distillation model status (experimental)
     #[command(display_order = HelpGroup::Configuration.order(5))]
@@ -1037,26 +1111,7 @@ pub enum Command {
 
     /// Start the HTTP REST & WebSocket server for VS Code Extension
     #[command(display_order = HelpGroup::Servers.order(2))]
-    Serve {
-        /// Bind host address
-        #[arg(long, default_value = "127.0.0.1", help_heading = "Server Options")]
-        host: String,
-        /// TCP port to bind (0 = ephemeral OS port)
-        #[arg(long, default_value_t = 0, help_heading = "Server Options")]
-        port: u16,
-        /// Idle shutdown timeout in seconds (0 = disabled)
-        #[arg(long = "idle-timeout", default_value_t = 0, help_heading = "Server Options")]
-        idle_timeout: u64,
-        /// Suppress non-handshake console output
-        #[arg(long, default_value_t = false, help_heading = "Output Options")]
-        quiet: bool,
-        /// Path to workspace root (auto-discovered if omitted)
-        #[arg(long, alias = "workspace", alias = "dir", help_heading = "Workspace & Configuration")]
-        root: Option<PathBuf>,
-        /// Explicit path to graph.db (optional)
-        #[arg(long, alias = "db-path", help_heading = "Workspace & Configuration")]
-        db: Option<PathBuf>,
-    },
+    Serve(Box<ServeArgs>),
 
     /// Dump canonical UAST JSONL for a manifest of source files (differential parity oracle)
     #[command(name = "dump-uast", hide = true)]
@@ -1085,6 +1140,10 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<Box<EvidenceCommand>>,
     },
+
+    /// Run zero-config graph Architecture X-Ray (99%-pure laws, SCC surgical cuts, loop/lock I/O bombs, WL clones)
+    #[command(visible_alias = "discover", display_order = HelpGroup::Architecture.order(10))]
+    Xray(Box<XrayArgs>),
 }
 
 #[derive(Debug, Subcommand)]

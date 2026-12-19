@@ -16,10 +16,15 @@ pub mod types;
 pub mod value;
 pub mod workspace_paths;
 pub mod writer_v2;
+pub mod xray_queries;
 
 pub use blueprint_queries::{
     BlueprintGraphSnapshot, RawDataNodeRow, RawEndpointRow, RawEntryPointRow, RawProjectRow,
     RawSymbolRow,
+};
+pub use xray_queries::{
+    XrayCallEdge, XrayFileRow, XrayFnRow, XrayGraphSnapshot, XrayScopeRow, XraySinkRow,
+    XrayTableAccess,
 };
 pub use call_lineage_queries::{TargetCandidate, TargetScope};
 pub use error::{Result, StorageError};

@@ -8,6 +8,7 @@ mod detectors;
 mod dx_commands;
 mod platform_wiring;
 mod workspace_init;
+mod xray_cmd;
 
 use ce_analysis::{AnalysisService, DependencyScope, OutputFormat as AnalysisFormat, format_report};
 use ce_gates::{
@@ -32,33 +33,33 @@ use workspace_init::{
 };
 
 fn main() -> ExitCode {
-    // Windows defaults worker thread stacks to 1 MB, which overflows during deep
-    // recursive AST lowering on large C++/template codebases (e.g., LLVM).
-    // Virtual stack reservation costs no physical RAM until pages are touched.
+    // Windows defaults the main PE stack to 1 MB and worker thread stacks to 1 MB,
+    // which overflows in unoptimized debug clap parsing or during deep recursive AST
+    // lowering on large C++/template codebases (e.g., LLVM). Virtual stack reservation
+    // costs no physical RAM until pages are touched.
     const DEFAULT_WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
     let worker_stack = std::env::var("RUST_MIN_STACK")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(DEFAULT_WORKER_STACK_BYTES)
         .max(DEFAULT_WORKER_STACK_BYTES);
-    let _ = rayon::ThreadPoolBuilder::new()
-        .stack_size(worker_stack)
-        .build_global();
 
-    let args = Cli::parse_args();
-    if let Some(ref dd) = args.data_dir {
-        // SAFETY: invoked once on the main thread before any worker threads are spawned.
-        unsafe {
-            std::env::set_var(ce_storage::CE_DATA_DIR_ENV, dd);
-        }
-    }
-    // Run `run(args)` on a thread with the same 32 MB virtual stack so Rayon's
-    // calling-thread work-stealing never runs deep AST traversal on Windows's
-    // fixed 1 MB main-thread PE stack.
     let result = std::thread::Builder::new()
         .name("ce-main".to_owned())
         .stack_size(worker_stack)
-        .spawn(move || run(args))
+        .spawn(move || {
+            let args = Cli::parse_args();
+            if let Some(ref dd) = args.data_dir {
+                // SAFETY: main thread is parked in `.join()` and no Rayon/worker threads exist yet.
+                unsafe {
+                    std::env::set_var(ce_storage::CE_DATA_DIR_ENV, dd);
+                }
+            }
+            let _ = rayon::ThreadPoolBuilder::new()
+                .stack_size(worker_stack)
+                .build_global();
+            run(args)
+        })
         .expect("spawn ce-main thread")
         .join()
         .unwrap_or_else(|_| Err("ce-main thread panicked".to_owned()));
@@ -157,57 +158,66 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 cmd_taxonomy(db.as_deref(), dir.as_deref(), format)
             }
         }
-        Command::Map {
-            project_pos,
-            db,
-            dir,
-            view,
-            project,
-            include_libs,
-            format,
-        } => cmd_map(
-            db.as_deref(),
-            dir.as_deref(),
-            Some(view.as_str()),
-            project.as_deref().or(project_pos.as_deref()),
-            include_libs,
-            format,
-        ),
-        Command::Deps {
-            project_pos,
-            db,
-            dir,
-            project,
-            dep_type,
-            limit,
-            format,
-        } => cmd_deps(
-            db.as_deref(),
-            dir.as_deref(),
-            project.as_deref().or(project_pos.as_deref()),
-            &dep_type,
-            limit,
-            format,
-        ),
-        Command::Find {
-            symbol,
-            db,
-            dir,
-            kind,
-            project,
-            mode,
-            limit,
-            format,
-        } => cmd_find(
-            &symbol,
-            db.as_deref(),
-            dir.as_deref(),
-            kind.as_deref(),
-            project.as_deref(),
-            Some(mode.as_str()),
-            limit,
-            format,
-        ),
+        Command::Map(m_args) => {
+            let cli::MapArgs {
+                project_pos,
+                db,
+                dir,
+                view,
+                project,
+                include_libs,
+                format,
+            } = *m_args;
+            cmd_map(
+                db.as_deref(),
+                dir.as_deref(),
+                Some(view.as_str()),
+                project.as_deref().or(project_pos.as_deref()),
+                include_libs,
+                format,
+            )
+        }
+        Command::Deps(d_args) => {
+            let cli::DepsArgs {
+                project_pos,
+                db,
+                dir,
+                project,
+                dep_type,
+                limit,
+                format,
+            } = *d_args;
+            cmd_deps(
+                db.as_deref(),
+                dir.as_deref(),
+                project.as_deref().or(project_pos.as_deref()),
+                &dep_type,
+                limit,
+                format,
+            )
+        }
+        Command::Find(f_args) => {
+            let cli::FindArgs {
+                symbol,
+                db,
+                dir,
+                kind,
+                project,
+                mode,
+                limit,
+                format,
+            } = *f_args;
+            cmd_find(
+                &symbol,
+                db.as_deref(),
+                dir.as_deref(),
+                kind.as_deref(),
+                project.as_deref(),
+                Some(mode.as_str()),
+                limit,
+                format,
+            )
+        }
         Command::Search {
             query,
             db,
@@ -242,23 +252,26 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             dir,
             db,
         } => cmd_slice(&seeds, max_units, dir.as_deref(), db.as_deref()),
-        Command::Export {
-            diagram_type,
-            format,
-            project,
-            include_libs,
-            out,
-            dir,
-            db,
-        } => dx_commands::cmd_export(
-            &diagram_type,
-            &format,
-            project.as_deref(),
-            include_libs,
-            out.as_deref(),
-            dir.as_deref(),
-            db.as_deref(),
-        ),
+        Command::Export(e_args) => {
+            let cli::ExportArgs {
+                diagram_type,
+                format,
+                project,
+                include_libs,
+                out,
+                dir,
+                db,
+            } = *e_args;
+            dx_commands::cmd_export(
+                &diagram_type,
+                &format,
+                project.as_deref(),
+                include_libs,
+                out.as_deref(),
+                dir.as_deref(),
+                db.as_deref(),
+            )
+        }
         Command::Contracts {
             service,
             direction,
@@ -280,25 +293,28 @@ fn run(args: Cli) -> Result<ExitCode, String> {
         Command::Snippets { ranges, nodes, dir } => {
             commands_extended::cmd_snippets(&ranges, nodes.as_deref(), dir.as_deref())
         }
-        Command::Callers {
-            target,
-            method,
-            file,
-            project,
-            all,
-            include_tests,
-            dir,
-            db,
-        } => commands_extended::cmd_callers(
-            &target,
-            method.as_deref(),
-            file.as_deref(),
-            project.as_deref(),
-            all,
-            include_tests,
-            dir.as_deref(),
-            db.as_deref(),
-        ),
+        Command::Callers(c_args) => {
+            let cli::CallersArgs {
+                target,
+                method,
+                file,
+                project,
+                all,
+                include_tests,
+                dir,
+                db,
+            } = *c_args;
+            commands_extended::cmd_callers(
+                &target,
+                method.as_deref(),
+                file.as_deref(),
+                project.as_deref(),
+                all,
+                include_tests,
+                dir.as_deref(),
+                db.as_deref(),
+            )
+        }
         Command::Trace {
             start,
             end,
@@ -362,54 +378,60 @@ fn run(args: Cli) -> Result<ExitCode, String> {
                 db.as_deref(),
             )
         }
-        Command::Coverage {
-            project,
-            path_prefix,
-            status,
-            limit,
-            uncovered_only,
-            covered_only,
-            threshold,
-            format,
-            dir,
-            db,
-        } => commands_extended::cmd_coverage(
-            project.as_deref(),
-            path_prefix.as_deref(),
-            status.as_deref(),
-            limit,
-            uncovered_only,
-            covered_only,
-            threshold,
-            format,
-            dir.as_deref(),
-            db.as_deref(),
-        ),
-        Command::Domain {
-            action,
-            target,
-            domain,
-            context,
-            display_name,
-            description,
-            icon,
-            color,
-            reassign_to,
-            root,
-            db,
-        } => commands_extended::cmd_domain(
-            &action,
-            target.as_deref(),
-            domain.as_deref(),
-            context.as_deref(),
-            display_name.as_deref(),
-            description.as_deref(),
-            icon.as_deref(),
-            color.as_deref(),
-            reassign_to.as_deref(),
-            root.as_deref(),
-            db.as_deref(),
-        ),
+        Command::Coverage(cov_args) => {
+            let cli::CoverageArgs {
+                project,
+                path_prefix,
+                status,
+                limit,
+                uncovered_only,
+                covered_only,
+                threshold,
+                format,
+                dir,
+                db,
+            } = *cov_args;
+            commands_extended::cmd_coverage(
+                project.as_deref(),
+                path_prefix.as_deref(),
+                status.as_deref(),
+                limit,
+                uncovered_only,
+                covered_only,
+                threshold,
+                format,
+                dir.as_deref(),
+                db.as_deref(),
+            )
+        }
+        Command::Domain(dom_args) => {
+            let cli::DomainArgs {
+                action,
+                target,
+                domain,
+                context,
+                display_name,
+                description,
+                icon,
+                color,
+                reassign_to,
+                root,
+                db,
+            } = *dom_args;
+            commands_extended::cmd_domain(
+                &action,
+                target.as_deref(),
+                domain.as_deref(),
+                context.as_deref(),
+                display_name.as_deref(),
+                description.as_deref(),
+                icon.as_deref(),
+                color.as_deref(),
+                reassign_to.as_deref(),
+                root.as_deref(),
+                db.as_deref(),
+            )
+        }
         Command::Status { dir, db } => commands_extended::cmd_status(dir.as_deref(), db.as_deref()),
         Command::Clear { dir, db } => commands_extended::cmd_clear(dir.as_deref(), db.as_deref()),
         Command::Gate { action } => match action.map(|a| *a) {
@@ -536,36 +558,40 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             });
             cmd_serve(eff_ws, db)
         }
-        Command::Intent {
-            domains_only,
-            stop,
-            clear,
-            reset_errors,
-            endpoint: _,
-            model: _,
-            api_key: _,
-            dir,
-            db,
-        } => dx_commands::cmd_intent(
-            domains_only,
-            stop,
-            clear,
-            reset_errors,
-            dir.as_deref(),
-            db.as_deref(),
-        ),
+        Command::Intent(i_args) => {
+            let cli::IntentArgs {
+                domains_only,
+                stop,
+                clear,
+                reset_errors,
+                endpoint: _,
+                model: _,
+                api_key: _,
+                dir,
+                db,
+            } = *i_args;
+            dx_commands::cmd_intent(
+                domains_only,
+                stop,
+                clear,
+                reset_errors,
+                dir.as_deref(),
+                db.as_deref(),
+            )
+        }
         Command::Model { action } => match action {
             None => print_subcommand_help(Some("model")),
             Some(act) => dx_commands::cmd_model(act),
         },
-        Command::Serve {
-            root,
-            port,
-            idle_timeout,
-            host,
-            quiet,
-            db,
-        } => {
+        Command::Serve(srv_args) => {
+            let cli::ServeArgs {
+                root,
+                port,
+                idle_timeout,
+                host,
+                quiet,
+                db,
+            } = *srv_args;
             let ws_root = match root {
                 Some(p) => p,
                 None => std::env::current_dir()
@@ -593,6 +619,24 @@ fn run(args: Cli) -> Result<ExitCode, String> {
             None => print_subcommand_help(Some("blueprint")),
             Some(act) => blueprint_cmd::cmd_blueprint(*act),
         },
+        Command::Xray(x_args) => {
+            let cli::XrayArgs {
+                path,
+                limit,
+                format,
+                emit_gates,
+                dir,
+                db,
+            } = *x_args;
+            xray_cmd::cmd_xray(
+                path.as_deref(),
+                dir.as_deref(),
+                db.as_deref(),
+                limit,
+                format,
+                emit_gates,
+            )
+        }
         Command::Evidence { action } => match action {
             None => print_subcommand_help(Some("evidence")),
             Some(act) => cmd_evidence(*act),

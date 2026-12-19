@@ -15,6 +15,7 @@ pub mod lineage;
 pub mod models;
 pub mod service;
 pub mod views;
+pub mod xray;
 
 pub use affected_tests::{
     build_runner_commands_from_groups, format_coverage_markdown, format_impact_markdown,

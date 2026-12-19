@@ -22,14 +22,14 @@ fn parses_all_required_cli_subcommands() {
 
     let m =
         Cli::try_parse_from(["ce", "map", "--view", "overview", "--project", "Core"]).unwrap();
-    assert!(matches!(m.command, Some(Command::Map { .. })));
+    assert!(matches!(m.command, Some(Command::Map(_))));
 
     let d =
         Cli::try_parse_from(["ce", "deps", "--project", "Core", "--limit", "25"]).unwrap();
-    assert!(matches!(d.command, Some(Command::Deps { limit: 25, .. })));
+    assert!(matches!(d.command, Some(Command::Deps(ref a)) if a.limit == 25));
 
     let f = Cli::try_parse_from(["ce", "find", "SqliteGraphClient"]).unwrap();
-    assert!(matches!(f.command, Some(Command::Find { .. })));
+    assert!(matches!(f.command, Some(Command::Find(_))));
 
     let g = Cli::try_parse_from([
         "ce",
@@ -45,7 +45,7 @@ fn parses_all_required_cli_subcommands() {
     ));
 
     let s = Cli::try_parse_from(["ce", "serve", "--workspace", "."]).unwrap();
-    assert!(matches!(s.command, Some(Command::Serve { .. })));
+    assert!(matches!(s.command, Some(Command::Serve(_))));
 
     let init_cmd = Cli::try_parse_from(["ce", "init", "my-ws", "-d", ".", "--force"]).unwrap();
     assert!(matches!(
@@ -151,11 +151,8 @@ fn parses_all_required_cli_subcommands() {
     .unwrap();
     assert!(matches!(
         cov.command,
-        Some(Command::Coverage {
-            uncovered_only: true,
-            threshold: Some(t),
-            ..
-        }) if (t - 75.0).abs() < 0.001
+        Some(Command::Coverage(ref a))
+            if a.uncovered_only && a.threshold.is_some_and(|t| (t - 75.0).abs() < 0.001)
     ));
 
     let dom = Cli::try_parse_from([
@@ -167,7 +164,13 @@ fn parses_all_required_cli_subcommands() {
         "Finance",
     ])
     .unwrap();
-    assert!(matches!(dom.command, Some(Command::Domain { .. })));
+    assert!(matches!(dom.command, Some(Command::Domain(_))));
+
+    let xr = Cli::try_parse_from(["ce", "xray", "--limit", "15", "--emit-gates"]).unwrap();
+    assert!(matches!(
+        xr.command,
+        Some(Command::Xray(ref a)) if a.limit == 15 && a.emit_gates
+    ));
 
     let aliases_domains = Cli::try_parse_from(["ce", "domains"]).unwrap();
     assert!(matches!(aliases_domains.command, Some(Command::Clusters { .. })));
