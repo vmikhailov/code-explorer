@@ -24,6 +24,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DATA_PATH = path.join(ROOT, 'benchmarks', 'benchmarks-data.json');
 const CHECK_ONLY = process.argv.includes('--check');
+const siteDirArgIdx = process.argv.indexOf('--site-dir');
+const SITE_DIR =
+  siteDirArgIdx >= 0 && process.argv[siteDirArgIdx + 1]
+    ? path.resolve(ROOT, process.argv[siteDirArgIdx + 1])
+    : path.join(ROOT, 'site');
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers (enforcing .agents/rules/website-and-benchmarks.md)
@@ -1648,23 +1653,14 @@ for (const [key, val] of Object.entries(bindings)) {
   }
 }
 
-const htmlTargets = [
-  'site/index.html',
-  'site/benchmarks.html',
-  'site/benchmarks/01-agent-audit-ce-vs-cbm-on-twenty.html',
-  'site/benchmarks/02-enterprise-microservices-deep-audit.html',
-  'site/benchmarks/03-code-explorer-vs-codebase-memory-mcp.html',
-  'site/benchmarks/04-code-explorer-vs-graphify.html',
-  'site/benchmarks/05-polyglot-architecture-and-blast-radius.html',
-  'site/benchmarks/06-precommit-architectural-guard.html',
-];
-
-for (const rel of htmlTargets) {
-  if (syncHtmlFile(rel, bindings, data)) changedFiles.push(rel);
-}
-
-if (syncRoutesDataFile('site/src/generated/routesData.ts', bindings, data)) {
-  changedFiles.push('site/src/generated/routesData.ts');
+if (fs.existsSync(SITE_DIR)) {
+  const routesDataAbs = path.join(SITE_DIR, 'src', 'generated', 'routesData.ts');
+  if (fs.existsSync(routesDataAbs)) {
+    const relRoutes = path.relative(ROOT, routesDataAbs);
+    if (syncRoutesDataFile(relRoutes, bindings, data)) {
+      changedFiles.push(relRoutes);
+    }
+  }
 }
 
 const mdTargets = [

@@ -48,18 +48,15 @@ HEAD_SHA="$(git rev-parse HEAD)"
 
 RUN_RUST=0
 RUN_EXT=0
-RUN_WEB=0
 
 if [ -n "$PUSHING_RELEASE_TAG" ]; then
   RUN_RUST=1
   RUN_EXT=1
-  RUN_WEB=1
   TRIGGER_DESC="Release tag '${PUSHING_RELEASE_TAG}'"
 else
   if [ "$PUSHING_MAIN_REMOTE" = "$ZERO_SHA" ] || ! git cat-file -e "${PUSHING_MAIN_REMOTE}^{commit}" 2>/dev/null; then
     RUN_RUST=1
     RUN_EXT=1
-    RUN_WEB=1
   else
     CHANGED_FILES="$(git diff --name-only "${PUSHING_MAIN_REMOTE}..${PUSHING_MAIN_LOCAL}")"
     if [ -z "$CHANGED_FILES" ]; then
@@ -67,20 +64,12 @@ else
     fi
     while IFS= read -r f; do
       case "$f" in
-        cli/*|.ce/gates/*|.ce/baselines/*|Dockerfile)
+        cli/*|.ce/gates/*|.ce/baselines/*|Dockerfile|proto/*)
           RUN_RUST=1
           RUN_EXT=1
-          ;;
-        proto/*)
-          RUN_RUST=1
-          RUN_EXT=1
-          RUN_WEB=1
           ;;
         vscode-extension/*)
           RUN_EXT=1
-          ;;
-        site/*)
-          RUN_WEB=1
           ;;
       esac
     done <<EOF
@@ -90,7 +79,7 @@ EOF
   TRIGGER_DESC="Branch 'main'"
 fi
 
-if [ "$RUN_RUST" = "0" ] && [ "$RUN_EXT" = "0" ] && [ "$RUN_WEB" = "0" ]; then
+if [ "$RUN_RUST" = "0" ] && [ "$RUN_EXT" = "0" ]; then
   echo "[pre-push] ${TRIGGER_DESC}: docs/config-only changes detected — skipping heavy CI suites."
   exit 0
 fi
@@ -118,12 +107,6 @@ else
   PWSH_ARGS="${PWSH_ARGS} -SkipExtension"
   SH_ARGS="${SH_ARGS} --skip-extension"
 fi
-if [ "$RUN_WEB" = "1" ]; then
-  SUITES="${SUITES} site"
-else
-  PWSH_ARGS="${PWSH_ARGS} -SkipWeb"
-  SH_ARGS="${SH_ARGS} --skip-web"
-fi
 
 echo ""
 echo "[pre-push] ${TRIGGER_DESC} detected — running local CI suites:${SUITES}..."
@@ -144,7 +127,7 @@ else
   exit 1
 fi
 
-if [ "$RUN_RUST" = "1" ] && [ "$RUN_EXT" = "1" ] && [ "$RUN_WEB" = "1" ] \
+if [ "$RUN_RUST" = "1" ] && [ "$RUN_EXT" = "1" ] \
    && git diff --quiet && git diff --cached --quiet; then
   printf '%s\n' "$HEAD_SHA" > "$STAMP_FILE"
 fi

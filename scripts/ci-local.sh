@@ -16,26 +16,26 @@ for arg in "$@"; do
 done
 
 if [ "$SKIP_RUST" = "0" ]; then
-  echo "[1/6] Clippy (workspace, -D warnings)..."
+  echo "[1/5] Clippy (workspace, -D warnings)..."
   cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
 
-  echo "[2/6] Building native CLI (shared dev target)..."
+  echo "[2/5] Building native CLI (shared dev target)..."
   cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
 
-  echo "[3/6] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..."
+  echo "[3/5] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..."
   ./cli/target/debug/ce scan . --clear --progress quiet
   if ! ./cli/target/debug/ce gate check; then
     ./cli/target/debug/ce gate details
     exit 1
   fi
 
-  echo "[4/6] Running full Rust workspace & cypher-sql tests..."
+  echo "[4/5] Running full Rust workspace & cypher-sql tests..."
   cargo test --manifest-path cli/Cargo.toml --workspace
   cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
 fi
 
 if [ "$SKIP_EXTENSION" = "0" ]; then
-  echo "[5/6] Typechecking & testing VS Code extension (live native engine)..."
+  echo "[5/5] Typechecking & testing VS Code extension (live native engine)..."
   (
     cd "$ROOT/vscode-extension"
     if [ -x "$ROOT/cli/target/debug/ce" ]; then
@@ -45,15 +45,6 @@ if [ "$SKIP_EXTENSION" = "0" ]; then
       npm run typecheck
       npm run test
     fi
-  )
-fi
-
-if [ "$SKIP_WEB" = "0" ]; then
-  echo "[6/6] Typechecking & building website SPA..."
-  (
-    cd "$ROOT/site"
-    npm run typecheck
-    npm run build
   )
 fi
 

@@ -36,15 +36,15 @@ try {
     }
 
     if (-not $SkipRust) {
-        Write-Host "`n[1/6] Clippy (workspace, -D warnings)..." -ForegroundColor Cyan
+        Write-Host "`n[1/5] Clippy (workspace, -D warnings)..." -ForegroundColor Cyan
         cargo clippy --manifest-path cli/Cargo.toml --workspace --lib --bins -- -D warnings
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-        Write-Host "`n[2/6] Building native CLI (shared dev target)..." -ForegroundColor Cyan
+        Write-Host "`n[2/5] Building native CLI (shared dev target)..." -ForegroundColor Cyan
         cargo build --manifest-path cli/Cargo.toml -p ce-cli --bin ce
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-        Write-Host "`n[3/6] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..." -ForegroundColor Cyan
+        Write-Host "`n[3/5] Dogfooding Semantic Invariant Gates (ce scan + ce gate check)..." -ForegroundColor Cyan
         & $ceBin scan . --clear --progress quiet
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         & $ceBin gate check
@@ -53,7 +53,7 @@ try {
             exit 1
         }
 
-        Write-Host "`n[4/6] Running full Rust workspace & cypher-sql tests..." -ForegroundColor Cyan
+        Write-Host "`n[4/5] Running full Rust workspace & cypher-sql tests..." -ForegroundColor Cyan
         cargo test --manifest-path cli/Cargo.toml --workspace
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         cargo test --manifest-path cli/crates/core/cypher-sql/Cargo.toml
@@ -61,7 +61,7 @@ try {
     }
 
     if (-not $SkipExtension) {
-        Write-Host "`n[5/6] Typechecking & testing VS Code extension (live native engine)..." -ForegroundColor Cyan
+        Write-Host "`n[5/5] Typechecking & testing VS Code extension (live native engine)..." -ForegroundColor Cyan
         Push-Location (Join-Path $root 'vscode-extension')
         try {
             if (Test-Path $ceBin) {
@@ -70,19 +70,6 @@ try {
             npm run typecheck
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             npm run test
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    if (-not $SkipWeb) {
-        Write-Host "`n[6/6] Typechecking & building website SPA..." -ForegroundColor Cyan
-        Push-Location (Join-Path $root 'site')
-        try {
-            npm run typecheck
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            npm run build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             Pop-Location

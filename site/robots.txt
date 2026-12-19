@@ -1,7 +1,0 @@
-User-agent: *
-Allow: /
-
-# Permit search indexing, AI-powered retrieval, and model training.
-Content-Signal: search=yes, ai-input=yes, ai-train=yes
-
-Sitemap: https://code-explorer.app/sitemap.xml
