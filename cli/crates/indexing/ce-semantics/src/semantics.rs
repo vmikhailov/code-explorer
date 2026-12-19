@@ -267,6 +267,13 @@ pub struct DeclarativeExtension {
     /// Query-builder methods whose first string literal argument names a SQL table
     /// (e.g. Kysely `selectFrom`/`insertInto`/`updateTable`/`deleteFrom`/`innerJoin`, Knex `from`/`into`/`table`).
     pub table_arg_methods: &'static [&'static str],
+    /// Known receiver type/interface simple names (case-insensitive) for this extension
+    /// (e.g. `IAmazonDynamoDB`, `AmazonDynamoDBClient`, `TableClient`, `ServiceBusSender`).
+    /// When non-empty and a call's receiver has a resolved local/field/parameter type:
+    /// - a match positively activates the extension even under project-level DI / `global using`,
+    ///   and satisfies receiver matching regardless of local variable naming;
+    /// - a mismatch hard-rejects the call instead of falling back to substring `receiver_hints`.
+    pub receiver_types: &'static [&'static str],
 }
 
 impl DeclarativeExtension {
@@ -286,6 +293,7 @@ impl DeclarativeExtension {
         decorator_rules: &[],
         method_convention_rules: &[],
         table_arg_methods: &[],
+        receiver_types: &[],
     };
 }
 
@@ -420,7 +428,7 @@ impl ExtensionRegistry {
         pf: &mut ParsedFile,
     ) {
         let (self_engines, self_brokers) = self.self_implemented_domains(ctx);
-        let active: Vec<bool> = self
+        let project_active: Vec<bool> = self
             .extensions
             .iter()
             .map(|ext| {
@@ -429,13 +437,22 @@ impl ExtensionRegistry {
                         && ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
             })
             .collect();
+        let file_active: Vec<bool> = self
+            .extensions
+            .iter()
+            .map(|ext| {
+                ext.is_built_in
+                    || (!Self::is_suppressed_by_self_impl(ext, ctx, &self_engines, &self_brokers)
+                        && ctx.matches_any_pattern(ext.supported_patterns))
+            })
+            .collect();
 
         let mut seen_tables: FxHashSet<String> = FxHashSet::default();
         let mut seen_endpoints: FxHashSet<String> = FxHashSet::default();
 
         let known_entity_sets = crate::semantics_structural::apply_entity_set_members(
             &self.extensions,
-            &active,
+            &project_active,
             &sem.member_types,
             ctx,
             pf,
@@ -443,7 +460,7 @@ impl ExtensionRegistry {
         );
         let rpc_services = crate::semantics_structural::apply_base_type_rules(
             &self.extensions,
-            &active,
+            &project_active,
             &sem.base_types,
             ctx,
             pf,
@@ -452,7 +469,7 @@ impl ExtensionRegistry {
         );
         crate::semantics_structural::apply_decorator_rules(
             &self.extensions,
-            &active,
+            &project_active,
             &sem.decorators,
             ctx,
             pf,
@@ -461,7 +478,7 @@ impl ExtensionRegistry {
         );
         crate::semantics_structural::apply_method_convention_rules(
             &self.extensions,
-            &active,
+            &project_active,
             &sem.methods,
             &rpc_services,
             ctx,
@@ -470,7 +487,7 @@ impl ExtensionRegistry {
         );
         crate::semantics_structural::apply_entity_set_calls(
             &self.extensions,
-            &active,
+            &project_active,
             &sem.calls,
             &known_entity_sets,
             ctx,
@@ -478,7 +495,7 @@ impl ExtensionRegistry {
             &mut seen_tables,
         );
         let db_rank = self.compute_db_rank(ctx, &pf.language, &self_engines, &self_brokers);
-        self.apply_calls_with_active(&sem.calls, &active, &db_rank, ctx, pf);
+        self.apply_calls_with_active(&sem.calls, &file_active, &project_active, &db_rank, ctx, pf);
         apply_fluent_call_chains(
             &sem.calls,
             ctx,
@@ -509,9 +526,18 @@ impl ExtensionRegistry {
                         && ctx.matches_any_pattern(ext.supported_patterns))
             })
             .collect();
+        let project_active: Vec<bool> = self
+            .extensions
+            .iter()
+            .map(|ext| {
+                ext.is_built_in
+                    || (!Self::is_suppressed_by_self_impl(ext, ctx, &self_engines, &self_brokers)
+                        && ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
+            })
+            .collect();
         let db_rank = self.compute_db_rank(ctx, &pf.language, &self_engines, &self_brokers);
 
-        self.apply_calls_with_active(calls, &file_active, &db_rank, ctx, pf);
+        self.apply_calls_with_active(calls, &file_active, &project_active, &db_rank, ctx, pf);
     }
 
     fn compute_db_rank(
@@ -569,6 +595,7 @@ impl ExtensionRegistry {
         &self,
         calls: &[CallSite<'_>],
         file_active: &[bool],
+        project_active: &[bool],
         db_rank: &[usize],
         ctx: &SemanticContext<'_>,
         pf: &mut ParsedFile,
@@ -576,6 +603,8 @@ impl ExtensionRegistry {
         if calls.is_empty() {
             return;
         }
+
+        let var_types = build_var_type_map(pf);
 
         // Precompute per-extension activation tier once per file:
         // 0 = explicitly imported in this file, 1 = built-in fallback, 2 = project-only dependency.
@@ -602,25 +631,37 @@ impl ExtensionRegistry {
                 continue;
             };
             let recv_lower = call.receiver.to_ascii_lowercase();
+            let resolved_recv_type = resolve_receiver_type(&recv_lower, &var_types);
 
-            // 1. Evaluate DB/SQL/Query rules prioritizing explicitly imported file drivers first,
-            //    then built-ins, then project-wide dependencies; within each tier, `DataStoreRule`
-            //    extensions (ORMs, drivers, caches) run before pure `SqlSinkRule` extensions.
+            // 1. Evaluate DB/SQL/Query rules prioritizing positive receiver-type matches first,
+            //    then explicitly imported file drivers, then built-ins, then project-wide dependencies;
+            //    within each tier, `DataStoreRule` extensions run before pure `SqlSinkRule` extensions.
             let mut ordered_db_exts: Vec<usize> = ext_indices
                 .iter()
                 .copied()
                 .filter(|&i| db_rank[i] != usize::MAX)
                 .collect();
             ordered_db_exts.sort_unstable_by_key(|&i| {
-                let is_pure_sql_sink = self.extensions[i].data_store_rules.is_empty()
-                    && !self.extensions[i].sql_sink_rules.is_empty();
-                (ext_active_tier[i], u8::from(is_pure_sql_sink), db_rank[i])
+                let ext = &self.extensions[i];
+                let type_priority = u8::from(
+                    evaluate_receiver_type_verdict(resolved_recv_type, ext)
+                        != ReceiverTypeVerdict::PositiveMatch,
+                );
+                let is_pure_sql_sink =
+                    ext.data_store_rules.is_empty() && !ext.sql_sink_rules.is_empty();
+                (type_priority, ext_active_tier[i], u8::from(is_pure_sql_sink), db_rank[i])
             });
 
             let mut call_query_emitted = false;
             for ext_idx in ordered_db_exts {
                 let ext = &self.extensions[ext_idx];
-                let is_file_act = file_active[ext_idx];
+                let verdict = evaluate_receiver_type_verdict(resolved_recv_type, ext);
+                if verdict == ReceiverTypeVerdict::HardReject {
+                    continue;
+                }
+                let positive_type_match = verdict == ReceiverTypeVerdict::PositiveMatch;
+                let is_effective_active =
+                    file_active[ext_idx] || (project_active[ext_idx] && positive_type_match);
                 if !call_query_emitted {
                     let sql_emitted = apply_sql_sink_rules(
                         ext,
@@ -629,7 +670,7 @@ impl ExtensionRegistry {
                         ctx,
                         pf,
                         &mut query_seq,
-                        is_file_act,
+                        is_effective_active,
                     );
                     if sql_emitted {
                         call_query_emitted = true;
@@ -642,7 +683,8 @@ impl ExtensionRegistry {
                         pf,
                         &mut query_seq,
                         call_query_emitted,
-                        is_file_act,
+                        is_effective_active,
+                        positive_type_match,
                     );
                     if ds_q {
                         call_query_emitted = true;
@@ -654,24 +696,161 @@ impl ExtensionRegistry {
                 continue;
             }
 
-            // 2. Non-DB semantic rules (messaging, outbound HTTP, HTTP routes) remain gated on file_active;
-            //    API capability rules also activate when the crate/package is declared at project level.
+            // 2. Non-DB semantic rules (messaging, outbound HTTP, HTTP routes) are gated on
+            //    `file_active` OR (`project_active` + positive `receiver_types` match), and hard-rejected
+            //    when the call's resolved receiver type conflicts with the extension's `receiver_types`.
             for &ext_idx in ext_indices {
                 let ext = &self.extensions[ext_idx];
-                if file_active[ext_idx] {
-                    apply_messaging_rules(ext, call, &recv_lower, ctx.file_path, pf);
-                    apply_outbound_http_rules(ext, call, &recv_lower, ctx, pf);
+                let verdict = evaluate_receiver_type_verdict(resolved_recv_type, ext);
+                let positive_type_match = verdict == ReceiverTypeVerdict::PositiveMatch;
+                if verdict != ReceiverTypeVerdict::HardReject
+                    && (file_active[ext_idx] || (project_active[ext_idx] && positive_type_match))
+                {
+                    apply_messaging_rules(
+                        ext,
+                        call,
+                        &recv_lower,
+                        ctx.file_path,
+                        pf,
+                        positive_type_match,
+                        resolved_recv_type,
+                    );
+                    apply_outbound_http_rules(
+                        ext,
+                        call,
+                        &recv_lower,
+                        ctx,
+                        pf,
+                        positive_type_match,
+                    );
                     apply_http_route_rules(ext, call, &recv_lower, ctx, pf);
                 }
                 if !ext.api_capability_rules.is_empty()
-                    && (file_active[ext_idx]
-                        || ctx.matches_any_file_or_project_pattern(ext.supported_patterns))
+                    && (file_active[ext_idx] || project_active[ext_idx])
                 {
                     apply_api_capability_rules(ext, call, pf);
                 }
             }
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReceiverTypeVerdict {
+    PositiveMatch,
+    HardReject,
+    Neutral,
+}
+
+fn normalize_simple_type_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    // Strip leading/trailing ref, pointer, nullable, slice, and array markers.
+    s = s
+        .trim_start_matches(['*', '&', '?'])
+        .trim_end_matches(['?', '*', '&', '[', ']'])
+        .trim();
+    if let Some(rest) = s.strip_prefix("mut ") {
+        s = rest.trim();
+    }
+    // Unwrap common transparent wrapper generics (`Task<T>`, `ValueTask<T>`, `Lazy<T>`, `Option<T>`, `Arc<T>`, `Box<T>`).
+    if let Some((outer, inner_rest)) = s.split_once('<')
+        && let Some(inner) = inner_rest.rsplit_once('>').map(|(a, _)| a.trim())
+    {
+        let outer_leaf = outer.rsplit(['.', ':']).next().unwrap_or(outer).trim();
+        if crate::lexicon::is_transparent_type_wrapper(outer_leaf) && !inner.is_empty() {
+            let first_arg = inner.split(',').next().unwrap_or(inner).trim();
+            return normalize_simple_type_name(first_arg);
+        }
+        s = outer.trim();
+    }
+    if let Some((before_bracket, _)) = s.split_once('[') {
+        s = before_bracket.trim();
+    }
+    let leaf = s
+        .rsplit("::")
+        .next()
+        .unwrap_or(s)
+        .rsplit('.')
+        .next()
+        .unwrap_or(s)
+        .trim();
+    if leaf.is_empty() {
+        None
+    } else {
+        Some(leaf.to_ascii_lowercase())
+    }
+}
+
+fn build_var_type_map(pf: &ParsedFile) -> FxHashMap<String, String> {
+    let mut map: FxHashMap<String, String> = FxHashMap::default();
+    for (var_name, raw_ty) in &pf.var_bindings {
+        let key = var_name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(norm_ty) = normalize_simple_type_name(raw_ty) {
+            map.entry(key).or_insert(norm_ty);
+        }
+    }
+    map
+}
+
+fn resolve_receiver_type<'a>(
+    recv_lower: &str,
+    var_types: &'a FxHashMap<String, String>,
+) -> Option<&'a str> {
+    let cleaned = recv_lower
+        .trim()
+        .trim_start_matches("await ")
+        .trim_start_matches("this.")
+        .trim_start_matches("self.")
+        .trim_start_matches(['*', '&', '('])
+        .trim_end_matches([')', '?', '!'])
+        .trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if let Some(ty) = var_types.get(cleaned) {
+        return Some(ty.as_str());
+    }
+    let leaf = cleaned
+        .rsplit("::")
+        .next()
+        .unwrap_or(cleaned)
+        .rsplit('.')
+        .next()
+        .unwrap_or(cleaned)
+        .trim();
+    var_types.get(leaf).map(String::as_str)
+}
+
+fn evaluate_receiver_type_verdict(
+    resolved_recv_type: Option<&str>,
+    ext: &DeclarativeExtension,
+) -> ReceiverTypeVerdict {
+    let Some(ty) = resolved_recv_type else {
+        return ReceiverTypeVerdict::Neutral;
+    };
+    if !ext.receiver_types.is_empty() {
+        if ext
+            .receiver_types
+            .iter()
+            .any(|expected| ty.eq_ignore_ascii_case(expected))
+        {
+            return ReceiverTypeVerdict::PositiveMatch;
+        }
+        return ReceiverTypeVerdict::HardReject;
+    }
+    // Cross-domain protection even for extensions that do not yet list `receiver_types`:
+    // an HTTP/DNS client receiver (`HttpClient`, `IHttpClientFactory`, `ILookupClient`) must never
+    // fire messaging or data-store rules.
+    if ext.outbound_http_rules.is_empty() && crate::lexicon::is_non_datastore_receiver_type(ty) {
+        return ReceiverTypeVerdict::HardReject;
+    }
+    ReceiverTypeVerdict::Neutral
 }
 
 fn apply_api_capability_rules(
@@ -762,6 +941,7 @@ fn apply_data_store_rules(
     query_seq: &mut usize,
     sql_emitted: bool,
     is_file_active: bool,
+    positive_type_match: bool,
 ) -> bool {
     let mut emitted_ds_query = sql_emitted;
     let is_case_sensitive_ext = ext.id == "redis";
@@ -774,7 +954,10 @@ fn apply_data_store_rules(
         } else {
             rule.methods.iter().any(|m| m.eq_ignore_ascii_case(call.method))
         };
-        if !method_ok || !datastore_receiver_hint_ok(ext.id, rule, call, recv_lower, ctx) {
+        if !method_ok
+            || (!positive_type_match
+                && !datastore_receiver_hint_ok(ext.id, rule, call, recv_lower, ctx))
+        {
             continue;
         }
 
@@ -825,9 +1008,16 @@ fn apply_data_store_rules(
                 } else {
                     RelationshipKind::ReadsCache
                 };
+                let cache_eng = if db_name.eq_ignore_ascii_case("redis") {
+                    ce_ontology::CacheEngineKind::Redis
+                } else if db_name.eq_ignore_ascii_case("memcached") {
+                    ce_ontology::CacheEngineKind::Memcached
+                } else {
+                    ce_ontology::CacheEngineKind::Memory
+                };
                 pf.add_node(
                     ExtractedNode::new(&cache_id, NodeKind::Cache, db_name)
-                        .with_prop("engine", json!(ce_ontology::CacheEngineKind::Memory.as_str()))
+                        .with_prop("engine", json!(cache_eng.as_str()))
                         .with_prop("extension", json!(ext.id)),
                 );
                 pf.add_edge(
@@ -1572,6 +1762,8 @@ fn apply_messaging_rules(
     recv_lower: &str,
     file_path: &str,
     pf: &mut ParsedFile,
+    positive_type_match: bool,
+    _resolved_recv_type: Option<&str>,
 ) {
     for rule in ext.messaging_rules {
         let is_pub = rule
@@ -1583,7 +1775,9 @@ fn apply_messaging_rules(
             .iter()
             .any(|m| m.eq_ignore_ascii_case(call.method));
         if (!is_pub && !is_sub)
-            || (!rule.receiver_hints.is_empty() && !receiver_matches(recv_lower, rule.receiver_hints))
+            || (!positive_type_match
+                && !rule.receiver_hints.is_empty()
+                && !receiver_matches(recv_lower, rule.receiver_hints))
         {
             continue;
         }
@@ -1662,6 +1856,7 @@ fn apply_outbound_http_rules(
     recv_lower: &str,
     ctx: &SemanticContext<'_>,
     pf: &mut ParsedFile,
+    positive_type_match: bool,
 ) {
     if ctx.is_test {
         return;
@@ -1676,12 +1871,15 @@ fn apply_outbound_http_rules(
         if !rule.methods.iter().any(|m| m.eq_ignore_ascii_case(call.method)) {
             continue;
         }
-        if rule.receiver_hints.is_empty() {
-            if call.method.eq_ignore_ascii_case("fetch") && !is_global_fetch_receiver(recv_lower) {
+        if !positive_type_match {
+            if rule.receiver_hints.is_empty() {
+                if call.method.eq_ignore_ascii_case("fetch") && !is_global_fetch_receiver(recv_lower)
+                {
+                    continue;
+                }
+            } else if !receiver_matches(recv_lower, rule.receiver_hints) {
                 continue;
             }
-        } else if !receiver_matches(recv_lower, rule.receiver_hints) {
-            continue;
         }
         if is_ignored_http_receiver(recv_lower) {
             continue;
@@ -1747,6 +1945,27 @@ fn apply_outbound_http_rules(
             }
         }
 
+        let effective_label = if rule.service_label == "axios-http" {
+            "http"
+        } else {
+            rule.service_label
+        };
+        // Dedicated SaaS / Cloud / LLM SDK rules (`stripe:api`, `aws:lambda`, `gcp:kms`,
+        // `llm:openai`, etc.) target a statically known service where `arg0` is a domain
+        // identifier/request payload rather than an HTTP URL. Emit the concrete service
+        // directly unless the call explicitly passes a full URI.
+        if is_static_sdk_service_label(effective_label) && crate::uri::parse_uri(url).is_none() {
+            let _ = emit_external_service_call(
+                pf,
+                ctx.file_path,
+                &call.enclosing_id,
+                effective_label,
+                http_method,
+                "",
+                call.line,
+            );
+            continue;
+        }
         if url.contains('\n') || url.len() > 500 {
             continue;
         }
@@ -1769,11 +1988,6 @@ fn apply_outbound_http_rules(
             }
             continue;
         }
-        let effective_label = if rule.service_label == "axios-http" {
-            "http"
-        } else {
-            rule.service_label
-        };
         let emitted = match classify_outbound_target(url, effective_label) {
             OutboundTarget::Concrete { service_name } => emit_external_service_call(
                 pf,
@@ -1798,6 +2012,20 @@ fn apply_outbound_http_rules(
         };
         let _ = emitted;
     }
+}
+
+/// Returns `true` when `service_label` is an opaque SaaS/Cloud/LLM SDK identifier
+/// (`stripe:api`, `aws:lambda`, `gcp:kms`, `llm:openai`) whose call arguments are domain
+/// payloads rather than HTTP URLs, excluding generic HTTP/RPC proxy wrappers.
+fn is_static_sdk_service_label(label: &str) -> bool {
+    let Some((scheme, _)) = crate::uri::parse_opaque_uri(label) else {
+        return false;
+    };
+    let lower = scheme.to_ascii_lowercase();
+    !crate::lexicon::ast_http()
+        .declarative_sdk_schemes
+        .contains(lower.as_str())
+        && !matches!(lower.as_str(), "yarp" | "ocelot" | "wcf" | "dapr")
 }
 
 fn extract_url_from_new_url_ctor(raw: &str) -> Option<String> {
@@ -3045,7 +3273,7 @@ mod tests {
             is_test: true,
         };
         let mut pf_test = ParsedFile::new("test/cookies.js", "javascript");
-        apply_outbound_http_rules(&ext, &call_api, "axios", &test_ctx, &mut pf_test);
+        apply_outbound_http_rules(&ext, &call_api, "axios", &test_ctx, &mut pf_test, false);
         assert!(pf_test.nodes.is_empty(), "test file must not emit ExternalService");
 
         let prod_ctx = SemanticContext {
@@ -3057,10 +3285,10 @@ mod tests {
             is_test: false,
         };
         let mut pf_prod = ParsedFile::new("src/client.ts", "typescript");
-        apply_outbound_http_rules(&ext, &call_root, "request", &prod_ctx, &mut pf_prod);
+        apply_outbound_http_rules(&ext, &call_root, "request", &prod_ctx, &mut pf_prod, false);
         assert!(pf_prod.nodes.is_empty(), "bare '/' must not emit ExternalService");
 
-        apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod);
+        apply_outbound_http_rules(&ext, &call_api, "axios", &prod_ctx, &mut pf_prod, false);
         assert_eq!(pf_prod.nodes.len(), 1);
         assert_eq!(pf_prod.nodes[0].kind, NodeKind::ExternalService);
 
@@ -3098,7 +3326,7 @@ mod tests {
             enclosing_id: "fn:predict".to_owned(),
         };
         let mut pf_fetch = ParsedFile::new("src/ml.repository.ts", "typescript");
-        apply_outbound_http_rules(&fetch_ext, &call_new_url, "", &prod_ctx, &mut pf_fetch);
+        apply_outbound_http_rules(&fetch_ext, &call_new_url, "", &prod_ctx, &mut pf_fetch, false);
         assert_eq!(pf_fetch.nodes.len(), 1);
         assert_eq!(pf_fetch.nodes[0].name, "/predict");
         let prop = |k: &str| {
@@ -3152,9 +3380,96 @@ mod tests {
             enclosing_id: "fn:validate".to_owned(),
         };
         let mut pf_empty = ParsedFile::new("src/captcha.driver.ts", "typescript");
-        apply_outbound_http_rules(&ext, &call_empty, "this.httpservice", &prod_ctx, &mut pf_empty);
+        apply_outbound_http_rules(&ext, &call_empty, "this.httpservice", &prod_ctx, &mut pf_empty, false);
         assert_eq!(pf_empty.nodes.len(), 1);
         assert_eq!(pf_empty.nodes[0].kind, NodeKind::ExternalService);
+    }
+
+    #[test]
+    fn phase0_receiver_type_and_file_active_prevent_cross_library_false_positives() {
+        let dynamo_ext = DeclarativeExtension {
+            id: "aws-dynamodb-dotnet",
+            name: "AWS DynamoDB",
+            supported_patterns: &["AWSSDK.DynamoDBv2*", "Amazon.DynamoDBv2*"],
+            receiver_types: &["IAmazonDynamoDB", "AmazonDynamoDBClient", "DynamoDBContext"],
+            data_store_rules: &[DataStoreRule {
+                methods: &["QueryAsync", "GetItemAsync"],
+                receiver_hints: &["dynamo", "dynamodb"],
+                db_engine: "DynamoDB",
+                static_target: Some("aws:dynamodb"),
+                is_write_methods: &[],
+                emit_query: true,
+                emit_dataset: false,
+            }],
+            ..DeclarativeExtension::EMPTY
+        };
+        let reg = ExtensionRegistry::new(vec![dynamo_ext]);
+
+        // Case 1: Project depends on DynamoDB, but file only imports Azure.Data.Tables with `_tableClient: TableClient`.
+        // Must hard-reject `aws:dynamodb`.
+        let mut pf_azure = ParsedFile::new("src/EventRepository.cs", "csharp");
+        pf_azure.add_var_binding("_tableClient", "TableClient");
+        let sem_azure = FileSemantics {
+            calls: vec![CallSite {
+                receiver: "_tableClient",
+                method: "QueryAsync",
+                full_callee: "_tableClient.QueryAsync",
+                args: vec![],
+                line: 20,
+                col: 1,
+                enclosing_id: "fn:get".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let ctx_azure = SemanticContext {
+            file_path: "src/EventRepository.cs",
+            project_name: "Core",
+            imports: &["Azure".to_owned(), "Azure.Data.Tables".to_owned()],
+            project_packages: &["AWSSDK.DynamoDBv2".to_owned(), "Azure.Data.Tables".to_owned()],
+            produced_packages: &[],
+            is_test: false,
+        };
+        reg.apply(&sem_azure, &ctx_azure, &mut pf_azure);
+        assert!(
+            !pf_azure.nodes.iter().any(|n| n.kind == NodeKind::Database),
+            "TableClient must NEVER trigger aws:dynamodb: {:?}",
+            pf_azure.nodes
+        );
+
+        // Case 2: Project depends on DynamoDB (DI / global using, no per-file `using`), and variable
+        // is named `_store` (not in receiver_hints) with declared type `IAmazonDynamoDB`.
+        // Positive receiver_types match MUST emit `aws:dynamodb`!
+        let mut pf_di = ParsedFile::new("src/OrderStore.cs", "csharp");
+        pf_di.add_var_binding("_store", "IAmazonDynamoDB");
+        let sem_di = FileSemantics {
+            calls: vec![CallSite {
+                receiver: "_store",
+                method: "QueryAsync",
+                full_callee: "_store.QueryAsync",
+                args: vec![],
+                line: 30,
+                col: 1,
+                enclosing_id: "fn:load".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let ctx_di = SemanticContext {
+            file_path: "src/OrderStore.cs",
+            project_name: "Core",
+            imports: &[],
+            project_packages: &["AWSSDK.DynamoDBv2".to_owned()],
+            produced_packages: &[],
+            is_test: false,
+        };
+        reg.apply(&sem_di, &ctx_di, &mut pf_di);
+        assert!(
+            pf_di
+                .nodes
+                .iter()
+                .any(|n| n.kind == NodeKind::Database && n.name == "aws:dynamodb"),
+            "IAmazonDynamoDB positive receiver_types match must emit aws:dynamodb even under DI: {:?}",
+            pf_di.nodes
+        );
     }
 
     #[test]

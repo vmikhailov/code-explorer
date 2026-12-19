@@ -981,6 +981,18 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 type_raw: ty_name,
                 line: start_line,
             });
+        } else if let Some(init_id) = initializer
+            && let Some(ctor_ty) = self.find_constructor_type(init_id)
+        {
+            extracted.set_prop("data_type", ctor_ty);
+            self.pf.add_var_binding(name, ctor_ty);
+            self.semantics.member_types.push(MemberTypeSite {
+                parent_id: parent_id.to_owned(),
+                member_id: mid.clone(),
+                member_name: name,
+                type_raw: ctor_ty,
+                line: start_line,
+            });
         }
         self.pf.add_node(extracted);
         self.pf
@@ -1034,6 +1046,19 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
                 collect_assignment_slice_uast(
                     self.arena, *l, *r, caller_id, src, in_test, env, self.pf,
                 );
+                if let Some(ctor_ty) = self.find_constructor_type(*r)
+                    && let Some(lhs_node) = self.arena.get(*l)
+                {
+                    let lhs_raw = lhs_node.span.slice().as_trimmed(src);
+                    let lhs_leaf = lhs_raw.rsplit(['.', ':']).next().unwrap_or(lhs_raw).trim();
+                    if !lhs_leaf.is_empty()
+                        && lhs_leaf
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                    {
+                        self.pf.add_var_binding(lhs_leaf, ctor_ty);
+                    }
+                }
             }
             NodePayload::LiteralExpression {
                 kind: LiteralSyntaxKind::String | LiteralSyntaxKind::RawString,
@@ -1371,6 +1396,37 @@ impl<'a, 'b, S: LanguageSemantics + ?Sized> UniversalUastExtractor<'a, 'b, S> {
             } => {
                 let m = self.arena.slice_trimmed(*method, self.ctx.source);
                 (!m.is_empty()).then_some(m)
+            }
+            NodePayload::CallExpression {
+                receiver, method, ..
+            } => {
+                let m = self.arena.slice_trimmed(*method, self.ctx.source);
+                if m.is_empty() {
+                    return None;
+                }
+                let recv = self.arena.slice_trimmed(*receiver, self.ctx.source);
+                if recv.is_empty() {
+                    // Python/Kotlin/Go PascalCase constructor calls without `new`, e.g. `TableClient(...)`.
+                    if m.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+                        && m.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b':')
+                    {
+                        return Some(m);
+                    }
+                } else if matches!(m, "new" | "from_env" | "connect" | "open" | "build")
+                    && recv.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.')
+                    })
+                    && recv
+                        .rsplit(['.', ':'])
+                        .next()
+                        .and_then(|seg| seg.bytes().next())
+                        .is_some_and(|b| b.is_ascii_uppercase())
+                {
+                    // Static factory on a type path, e.g. `reqwest::Client::new()`, `aws_sdk_s3::Client::new()`.
+                    return Some(recv);
+                }
+                None
             }
             NodePayload::SyntaxList { items, .. } => {
                 for &c in self.arena.children_of(*items) {

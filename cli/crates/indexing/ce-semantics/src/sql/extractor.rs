@@ -1017,6 +1017,103 @@ pub fn is_sql_noise_table_name(lower: &str) -> bool {
     SQL_LEXICON.noise_table_names.contains(lower)
 }
 
+/// Collects T-SQL / PL-SQL cursor names declared via `DECLARE <name> [INSENSITIVE|SCROLL] CURSOR`.
+fn collect_cursor_names<'a>(tokens: &[SqlToken<'a>]) -> FxHashSet<String> {
+    let mut names = FxHashSet::default();
+    let len = tokens.len();
+    for i in 0..len {
+        if tokens[i].text.eq_ignore_ascii_case("DECLARE")
+            && i + 2 < len
+            && matches!(
+                tokens[i + 1].kind,
+                SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier
+            )
+        {
+            let name = tokens[i + 1].text;
+            let limit = (i + 6).min(len);
+            if (i + 2..limit).any(|k| tokens[k].text.eq_ignore_ascii_case("CURSOR")) {
+                names.insert(name.to_ascii_lowercase());
+            }
+        }
+    }
+    names
+}
+
+/// Resolves T-SQL `UPDATE <alias> SET ... FROM <RealTable> [AS] <alias>` by scanning the
+/// current statement's `FROM` / `JOIN` clauses for a matching table alias.
+fn resolve_tsql_update_target_alias<'a>(
+    tokens: &[SqlToken<'a>],
+    start: usize,
+    target_alias: &str,
+) -> Option<(Option<&'a str>, Option<&'a str>, &'a str, bool)> {
+    let len = tokens.len();
+    let mut k = start;
+    let mut depth = 0usize;
+    while k < len {
+        match tokens[k].kind {
+            SqlTokenKind::LParen => {
+                depth += 1;
+                k += 1;
+            }
+            SqlTokenKind::RParen => {
+                depth = depth.saturating_sub(1);
+                k += 1;
+            }
+            SqlTokenKind::Semicolon
+            | SqlTokenKind::Select
+            | SqlTokenKind::Insert
+            | SqlTokenKind::Update
+            | SqlTokenKind::Delete
+            | SqlTokenKind::Merge
+            | SqlTokenKind::Create
+            | SqlTokenKind::Alter
+            | SqlTokenKind::Drop
+                if depth == 0 =>
+            {
+                break;
+            }
+            SqlTokenKind::From | SqlTokenKind::Join | SqlTokenKind::StraightJoin if depth == 0 => {
+                k += 1;
+                while let Some((db, sch, tbl, mut next, quoted)) =
+                    read_table_name_quoted(tokens, k, true)
+                {
+                    let mut alias: Option<&str> = None;
+                    if next < len && tokens[next].kind == SqlTokenKind::As {
+                        next += 1;
+                        if next < len
+                            && matches!(
+                                tokens[next].kind,
+                                SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier
+                            )
+                        {
+                            alias = Some(tokens[next].text);
+                            next += 1;
+                        }
+                    } else if next < len && tokens[next].kind == SqlTokenKind::Identifier {
+                        alias = Some(tokens[next].text);
+                        next += 1;
+                    }
+                    if let Some(al) = alias
+                        && al.eq_ignore_ascii_case(target_alias)
+                    {
+                        return Some((db, sch, tbl, quoted));
+                    }
+                    if next < len && tokens[next].kind == SqlTokenKind::Comma {
+                        k = next + 1;
+                        continue;
+                    }
+                    k = next;
+                    break;
+                }
+            }
+            _ => {
+                k += 1;
+            }
+        }
+    }
+    None
+}
+
 pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
     let trimmed = sql.trim();
     let pre = preprocess_template_sql(sql);
@@ -1027,6 +1124,7 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
     }
 
     let cte_names = collect_cte_names(&tokens);
+    let cursor_names = collect_cursor_names(&tokens);
     let mut out: Vec<SqlTableOp> = Vec::new();
     let mut seen: FxHashSet<(Option<String>, Option<String>, String, RelationshipKind)> =
         FxHashSet::default();
@@ -1068,6 +1166,7 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 || (!is_quoted && is_sql_noise_table_name(&lower))
                 || (!is_quoted && name.ends_with('_'))
                 || cte_names.contains(&lower)
+                || cursor_names.contains(&lower)
                 || is_temp_table(name)
                 || is_unresolved_interp(name, false)
                 || schema.is_some_and(|s| is_unresolved_interp(s, false))
@@ -1160,6 +1259,21 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 i += 1;
             }
             SqlTokenKind::From => {
+                // Skip T-SQL / PL-SQL cursor fetches (`FETCH [NEXT|PRIOR|FIRST|LAST|...] FROM <cursor>`).
+                let is_cursor_fetch = (i.saturating_sub(4)..i)
+                    .any(|k| tokens[k].kind == SqlTokenKind::Fetch);
+                if is_cursor_fetch {
+                    i += 1;
+                    if i < len
+                        && matches!(
+                            tokens[i].kind,
+                            SqlTokenKind::Identifier | SqlTokenKind::QuotedIdentifier
+                        )
+                    {
+                        i += 1;
+                    }
+                    continue;
+                }
                 let rel = if in_delete_stmt {
                     in_delete_stmt = false;
                     RelationshipKind::WritesTo
@@ -1248,7 +1362,18 @@ pub fn extract_sql_table_ops(sql: &str) -> Vec<SqlTableOp> {
                 if let Some((db, sch, tbl, next, quoted)) =
                     read_table_name_quoted(&tokens, i, false)
                 {
-                    push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
+                    // T-SQL `UPDATE <alias> SET ... FROM <RealTable> [AS] <alias>` (including
+                    // bracket-quoted `UPDATE [OU] ... FROM [dbo].[OrganizationUser] AS OU`)
+                    // targets an alias declared in the statement's `FROM`/`JOIN` clause.
+                    if db.is_none()
+                        && sch.is_none()
+                        && let Some((rdb, rsch, rtbl, rquoted)) =
+                            resolve_tsql_update_target_alias(&tokens, next, tbl)
+                    {
+                        push_op(rdb, rsch, rtbl, RelationshipKind::WritesTo, rquoted);
+                    } else {
+                        push_op(db, sch, tbl, RelationshipKind::WritesTo, quoted);
+                    }
                     i = next;
                 }
             }

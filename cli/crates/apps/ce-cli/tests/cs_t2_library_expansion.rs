@@ -258,8 +258,8 @@ public class OrderStateMachine : MassTransitStateMachine<OrderState>
         parsed.unresolved_refs
     );
     assert!(
-        has_ref(&parsed, RelationshipKind::SubscribesTo, "quartz:InvoiceJob"),
-        "refs: {:?}",
+        has_ref(&parsed, RelationshipKind::Implements, "IJob"),
+        "Quartz IJob should be captured as Implements(IJob) for JobsPoliciesPass, not a Topic: {:?}",
         parsed.unresolved_refs
     );
     assert!(

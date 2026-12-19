@@ -292,3 +292,107 @@ pub static TYPESCRIPT_SEMANTIC_PROFILE: LanguageSemanticProfile = LanguageSemant
     worker_packages: &["agenda", "bullmq", "bull", "temporalio"],
     ..LanguageSemanticProfile::EMPTY
 };
+
+/// Returns `true` when a file's language tag or path belongs to the JavaScript/TypeScript family.
+pub fn is_js_ts_language(language: Option<&str>, path: Option<&str>) -> bool {
+    if language.is_some_and(|l| {
+        l.eq_ignore_ascii_case("typescript")
+            || l.eq_ignore_ascii_case("javascript")
+            || l.eq_ignore_ascii_case("tsx")
+            || l.eq_ignore_ascii_case("jsx")
+    }) {
+        return true;
+    }
+    path.is_some_and(|p| {
+        let low = p.to_ascii_lowercase();
+        low.ends_with(".ts")
+            || low.ends_with(".tsx")
+            || low.ends_with(".mts")
+            || low.ends_with(".cts")
+            || low.ends_with(".js")
+            || low.ends_with(".jsx")
+            || low.ends_with(".mjs")
+            || low.ends_with(".cjs")
+    })
+}
+
+/// Maps TypeScript ESM (`moduleResolution: "nodenext" | "bundler"`) emitted JS extensions
+/// back to their corresponding TypeScript source extensions.
+pub fn ts_source_extensions_for_js_spec(low: &str) -> Option<(&str, &'static [&'static str])> {
+    if let Some(base) = low.strip_suffix(".js") {
+        Some((base, &[".ts", ".tsx", ".d.ts", ".mts", ".cts"]))
+    } else if let Some(base) = low.strip_suffix(".jsx") {
+        Some((base, &[".tsx", ".ts"]))
+    } else if let Some(base) = low.strip_suffix(".mjs") {
+        Some((base, &[".mts", ".d.mts"]))
+    } else if let Some(base) = low.strip_suffix(".cjs") {
+        Some((base, &[".cts", ".d.cts"]))
+    } else {
+        None
+    }
+}
+
+/// Strips common tsconfig/bundler path-alias prefixes (`@/`, `~/`, `#/`) from a lowercase specifier.
+pub fn strip_ts_alias_prefix(spec_low: &str) -> &str {
+    spec_low
+        .strip_prefix("@/")
+        .or_else(|| spec_low.strip_prefix("~/"))
+        .or_else(|| spec_low.strip_prefix("#/"))
+        .unwrap_or(spec_low)
+}
+
+/// Returns `true` for Node.js built-in module specifiers (`node:*` or bare stdlib roots such as
+/// `path`, `fs/promises`, `inspector`) so they never fuzzy-match unrelated workspace files.
+pub fn is_node_builtin_module(spec_low: &str) -> bool {
+    if spec_low.starts_with("node:") {
+        return true;
+    }
+    let root = spec_low.split('/').next().unwrap_or(spec_low);
+    matches!(
+        root,
+        "assert"
+            | "async_hooks"
+            | "buffer"
+            | "child_process"
+            | "cluster"
+            | "console"
+            | "constants"
+            | "crypto"
+            | "dgram"
+            | "diagnostics_channel"
+            | "dns"
+            | "domain"
+            | "events"
+            | "fs"
+            | "http"
+            | "http2"
+            | "https"
+            | "inspector"
+            | "module"
+            | "net"
+            | "os"
+            | "path"
+            | "perf_hooks"
+            | "process"
+            | "punycode"
+            | "querystring"
+            | "readline"
+            | "repl"
+            | "sqlite"
+            | "stream"
+            | "string_decoder"
+            | "sys"
+            | "test"
+            | "timers"
+            | "tls"
+            | "trace_events"
+            | "tty"
+            | "url"
+            | "util"
+            | "v8"
+            | "vm"
+            | "wasi"
+            | "worker_threads"
+            | "zlib"
+    )
+}

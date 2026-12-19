@@ -73,6 +73,7 @@ pub enum SqlTokenKind {
     Or,
     Ignore,
     For,
+    Fetch,
     // Identifiers & literals
     Identifier,
     QuotedIdentifier,
@@ -164,6 +165,7 @@ const SQL_KW_CTE_PROC: &[(&[u8], SqlTokenKind)] = &[
     (b"EXEC", SqlTokenKind::Exec),
     (b"EXECUTE", SqlTokenKind::Execute),
     (b"CALL", SqlTokenKind::Call),
+    (b"FETCH", SqlTokenKind::Fetch),
 ];
 
 const SQL_KW_SET_DCL: &[(&[u8], SqlTokenKind)] = &[

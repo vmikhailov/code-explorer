@@ -2886,23 +2886,48 @@ impl SymbolIndex {
                     })
                 })
         };
-        if (spec_slash.starts_with("./") || spec_slash.starts_with("../"))
+        let is_js_ts = src_file.is_some_and(|f| is_js_ts_file(graph, f));
+        let is_relative_spec = spec_slash.starts_with("./")
+            || spec_slash.starts_with("../")
+            || spec_slash == "."
+            || spec_slash == "..";
+        if is_relative_spec
             && let Some(rel_path) = resolve_relative_import_path(src_path, &spec_slash)
         {
             let low = rel_path.to_ascii_lowercase();
             if let Some(&hit) = self.files_by_path.get(&low) {
                 return Some(hit);
             }
+            // TypeScript ESM (`moduleResolution: "nodenext" | "bundler"`) uses `.js`/`.jsx`/
+            // `.mjs`/`.cjs` extensions to import `.ts`/`.tsx`/`.mts`/`.cts` source files.
+            if is_js_ts
+                && let Some((base, exts)) = ce_semantics::js::profiles::ts_source_extensions_for_js_spec(&low)
+            {
+                for ext in exts {
+                    let cand_path = format!("{base}{ext}");
+                    if let Some(&hit) = self.files_by_path.get(&cand_path) {
+                        return Some(hit);
+                    }
+                }
+            }
             if let Some(cands) = self.files_by_stem.get(&low)
                 && let Some(hit) = pick_relative_file(cands)
             {
                 return Some(hit);
             }
-            if let Some(cands) = self.files_by_dir_index.get(&low)
+            let dir_key = low.trim_end_matches('/');
+            if let Some(cands) = self.files_by_dir_index.get(dir_key)
                 && let Some(hit) = pick_relative_file(cands)
             {
                 return Some(hit);
             }
+            // A JS/TS relative path explicitly names a file/folder on disk; if it is missing
+            // (e.g. a non-code asset or generated file), never fall through to fuzzy tail matching.
+            if is_js_ts {
+                return None;
+            }
+        } else if is_relative_spec && is_js_ts {
+            return None;
         }
 
         // 2. Exact path or C/C++/PHP `#include "sub/header.h"` suffix match.
@@ -2911,11 +2936,13 @@ impl SymbolIndex {
         if let Some(&hit) = self.files_by_path.get(&clean_low) {
             return Some(hit);
         }
-        if let Some(fname) = clean_low.rsplit('/').next()
-            && fname.contains('.')
-            && let Some(cands) = self.files_by_filename.get(fname)
-        {
-            let suffix = format!("/{clean_low}");
+        let match_path_suffix = |target_low: &str| -> Option<NodeIdx> {
+            let fname = target_low.rsplit('/').next()?;
+            if !fname.contains('.') {
+                return None;
+            }
+            let cands = self.files_by_filename.get(fname)?;
+            let suffix = format!("/{target_low}");
             let mut best: Option<(usize, NodeIdx)> = None;
             for &cand in cands {
                 let cpath = graph
@@ -2924,7 +2951,7 @@ impl SymbolIndex {
                     .as_deref()
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if cpath == clean_low || cpath.ends_with(&suffix) {
+                if cpath == target_low || cpath.ends_with(&suffix) {
                     let prefix_score = common_path_prefix_len(src_path, &cpath);
                     if best.is_none_or(|(bs, bi)| {
                         prefix_score > bs
@@ -2936,8 +2963,25 @@ impl SymbolIndex {
                     }
                 }
             }
-            if let Some((_, hit)) = best {
-                return Some(hit);
+            best.map(|(_, hit)| hit)
+        };
+        if let Some(hit) = match_path_suffix(&clean_low) {
+            return Some(hit);
+        }
+        // Non-relative TypeScript ESM / `baseUrl` specifiers with `.js` suffix (e.g. `vs/base/common/lifecycle.js`).
+        if is_js_ts
+            && let Some((base, exts)) = ce_semantics::js::profiles::ts_source_extensions_for_js_spec(&clean_low)
+        {
+            for ext in exts {
+                let cand_low = format!("{base}{ext}");
+                if let Some(&hit) = self.files_by_path.get(&cand_low) {
+                    return Some(hit);
+                }
+                if clean_low.contains('/')
+                    && let Some(hit) = match_path_suffix(&cand_low)
+                {
+                    return Some(hit);
+                }
             }
         }
 
@@ -2954,6 +2998,80 @@ impl SymbolIndex {
         // `go_module_roots`), external `go.mod` modules (resolved above), or Go stdlib — never
         // fuzzy-match Go stdlib names like `"context"` or `"sync"` to unrelated local files.
         if src_file.is_some_and(|f| is_go_file(graph, f)) && !self.go_module_roots.is_empty() {
+            return None;
+        }
+
+        // JS/TS non-relative bare imports (`path`, `node:fs`, `inspector`, `vscode`, `react`)
+        // are Node built-ins, ambient host modules, or npm packages (resolved in step 3 above)
+        // — never fuzzy-match them to unrelated local files like `src/vs/base/common/path.ts`.
+        // Subpath/alias imports (`vs/base/common/lifecycle`, `@/utils/foo`) resolve only by
+        // full stem or strict path-suffix match, never unconstrained single-segment tail match.
+        if is_js_ts {
+            if ce_semantics::js::profiles::is_node_builtin_module(&clean_low)
+                || !clean_low.contains('/')
+            {
+                return None;
+            }
+            let trimmed_js = clean_low.trim_start_matches("../");
+            if let Some(cands) = self.files_by_stem.get(trimmed_js) {
+                let filtered = filter_import_candidates(graph, cands, src_file, src_proj, None);
+                if !filtered.is_empty()
+                    && let Some(hit) = self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+            }
+            if let Some(cands) = self.files_by_dir_index.get(trimmed_js) {
+                let filtered = filter_import_candidates(graph, cands, src_file, src_proj, None);
+                if !filtered.is_empty()
+                    && let Some(hit) = self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+            }
+            let alias_stripped = ce_semantics::js::profiles::strip_ts_alias_prefix(trimmed_js);
+            let stem_suffix = ce_semantics::js::profiles::ts_source_extensions_for_js_spec(alias_stripped)
+                .map(|(base, _)| base)
+                .unwrap_or(alias_stripped)
+                .trim_end_matches('/');
+            if let Some(cands) = self.files_by_dir_index.get(stem_suffix) {
+                let filtered = filter_import_candidates(graph, cands, src_file, src_proj, None);
+                if !filtered.is_empty()
+                    && let Some(hit) = self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+                {
+                    return Some(hit);
+                }
+            }
+            let tail = stem_suffix.rsplit('/').next().unwrap_or(stem_suffix);
+            if !tail.is_empty()
+                && let Some(cands) = self.files_by_stem.get(tail)
+            {
+                let suffix_slash = format!("/{stem_suffix}");
+                let suffix_matched: Vec<NodeIdx> = cands
+                    .iter()
+                    .copied()
+                    .filter(|&cand| {
+                        let cpath = graph
+                            .node(cand)
+                            .path
+                            .as_deref()
+                            .unwrap_or("")
+                            .replace('\\', "/")
+                            .to_ascii_lowercase();
+                        let cstem = cpath.rsplit_once('.').map(|(s, _)| s).unwrap_or(&cpath);
+                        cstem == stem_suffix || cstem.ends_with(&suffix_slash)
+                    })
+                    .collect();
+                if !suffix_matched.is_empty() {
+                    let filtered = filter_import_candidates(graph, &suffix_matched, src_file, src_proj, None);
+                    if !filtered.is_empty()
+                        && let Some(hit) =
+                            self.pick_best(graph, source, &filtered, src_file, src_proj, src_family, false)
+                    {
+                        return Some(hit);
+                    }
+                }
+            }
             return None;
         }
 
@@ -3515,6 +3633,14 @@ fn is_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
         graph.data(fidx),
         NodeData::File(fp) if fp.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("go"))
     )
+}
+
+fn is_js_ts_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
+    let language = match graph.data(fidx) {
+        NodeData::File(fp) => fp.language.as_deref(),
+        _ => None,
+    };
+    ce_semantics::js::profiles::is_js_ts_language(language, graph.node(fidx).path.as_deref())
 }
 
 fn is_non_test_go_file(graph: &WorkGraph, fidx: NodeIdx) -> bool {
@@ -4511,5 +4637,73 @@ mod tests {
         // Relative workspace import and USES_TYPE do NOT materialize external ImportedType nodes.
         assert!(g.out_edges(loc).all(|e| e.kind != RelationshipKind::InheritsFrom));
         assert!(g.out_edges(m1).all(|e| e.kind != RelationshipKind::UsesType));
+    }
+
+    #[test]
+    fn test_ts_esm_js_extension_imports_and_node_builtin_hygiene() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+        let make_ts = |g: &mut WorkGraph, path: &str, name: &str| {
+            let (idx, _) = g.add_node_or_get(
+                GraphNode::new(
+                    format!("file:{path}"),
+                    name,
+                    NodeData::File(FileProps {
+                        language: Some("typescript".into()),
+                        ..Default::default()
+                    }),
+                )
+                .with_path(path),
+            );
+            g.set_owner(idx, Some(idx), None, 2);
+            idx
+        };
+
+        let f_src = make_ts(&mut g, "src/vs/workbench/contrib/chat/browser/widget.ts", "widget.ts");
+        let f_lifecycle = make_ts(&mut g, "src/vs/base/common/lifecycle.ts", "lifecycle.ts");
+        let f_path = make_ts(&mut g, "src/vs/base/common/path.ts", "path.ts");
+        let f_vscode_tsx = make_ts(&mut g, "extensions/copilot/src/prompts/vscode.tsx", "vscode.tsx");
+        let f_inspector = make_ts(&mut g, "extensions/copilot/src/inspector.ts", "inspector.ts");
+        let f_mts = make_ts(&mut g, "src/vs/workbench/contrib/chat/browser/helper.mts", "helper.mts");
+        let f_alias = make_ts(&mut g, "src/utils/format.ts", "format.ts");
+
+        for (idx, spec) in [
+            "../../../../base/common/lifecycle.js",
+            "./helper.mjs",
+            "@/utils/format",
+            "path",
+            "node:path",
+            "inspector",
+            "fs/promises",
+            "vscode",
+            "./missing_path.js",
+        ]
+        .iter()
+        .enumerate()
+        {
+            scratch.unresolved_refs.push(ScratchUnresolvedRef {
+                source: f_src,
+                target_name: (*spec).into(),
+                receiver: None,
+                kind: RelationshipKind::DependsOn,
+                line: Some(1 + idx as u32),
+                col: None,
+                runtime_family: 2,
+            });
+        }
+
+        run_pass(&mut g, &mut scratch);
+
+        let deps: Vec<NodeIdx> = g
+            .out_edges(f_src)
+            .filter(|e| e.kind == RelationshipKind::DependsOn)
+            .map(|e| e.to)
+            .collect();
+        assert!(deps.contains(&f_lifecycle), "expected .js relative import to resolve to lifecycle.ts");
+        assert!(deps.contains(&f_mts), "expected .mjs relative import to resolve to helper.mts");
+        assert!(deps.contains(&f_alias), "expected @/utils/format alias import to resolve to src/utils/format.ts");
+        assert!(!deps.contains(&f_path), "Node builtin 'path' must not match src/vs/base/common/path.ts");
+        assert!(!deps.contains(&f_vscode_tsx), "ambient 'vscode' must not match copilot vscode.tsx");
+        assert!(!deps.contains(&f_inspector), "Node builtin 'inspector' must not match copilot inspector.ts");
     }
 }

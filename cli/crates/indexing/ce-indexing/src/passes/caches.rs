@@ -232,10 +232,15 @@ impl GraphPass for CachesPass {
                         return None;
                     }
                 }
-                let cache_name = recv_leaf.to_owned();
-                if cache_name.is_empty() {
-                    return None;
+                let cache_name = match engine {
+                    CacheEngineKind::Redis => "Redis",
+                    CacheEngineKind::Memcached => "Memcached",
+                    CacheEngineKind::Hybrid => "HybridCache",
+                    CacheEngineKind::Distributed => "DistributedCache",
+                    CacheEngineKind::Memory => "MemoryCache",
+                    CacheEngineKind::HttpOutput => "HttpOutputCache",
                 }
+                .to_owned();
                 Some((r.source, cache_name, engine, rel))
             })
             .collect();

@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim
 
 ARG TARGETARCH
-ARG CE_VERSION=2.4.3
+ARG CE_VERSION=2.4.4
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl tar \

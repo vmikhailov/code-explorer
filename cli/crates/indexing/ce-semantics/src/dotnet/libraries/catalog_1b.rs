@@ -311,15 +311,32 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
             ..DeclarativeExtension::EMPTY
         },
         DeclarativeExtension {
+            id: "dotnet-redis-cache",
+            name: "Microsoft.Extensions.Caching.StackExchangeRedis",
+            supported_patterns: &[
+                "Microsoft.Extensions.Caching.StackExchangeRedis",
+                "Microsoft.Extensions.Caching.StackExchangeRedis.*",
+            ],
+            is_built_in: false,
+            data_store_rules: &[DataStoreRule {
+                methods: &["AddStackExchangeRedisCache"],
+                receiver_hints: &["services", "builder"],
+                db_engine: "Cache",
+                static_target: Some("Redis"),
+                is_write_methods: &[],
+                emit_query: false,
+                emit_dataset: false,
+            }],
+            ..DeclarativeExtension::EMPTY
+        },
+        DeclarativeExtension {
             id: "stackexchange-redis",
             name: "StackExchange.Redis",
             supported_patterns: &[
                 "StackExchange.Redis",
                 "StackExchange.Redis.*",
-                "Microsoft.Extensions.Caching.StackExchangeRedis",
-                "Microsoft.Extensions.Caching.StackExchangeRedis.*",
-                "Microsoft.Extensions.Caching.Distributed",
             ],
+            receiver_types: &["IConnectionMultiplexer", "ConnectionMultiplexer", "IDatabase", "IDatabaseAsync", "ISubscriber"],
             is_built_in: false,
             data_store_rules: &[DataStoreRule {
                 methods: &[
@@ -349,9 +366,8 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                     "SetAddAsync",
                     "SortedSetAdd",
                     "SortedSetAddAsync",
-                    "AddStackExchangeRedisCache",
                 ],
-                receiver_hints: &["redis", "cache", "db", "database", "multiplexer", "services"],
+                receiver_hints: &["redis", "cache", "db", "database", "multiplexer"],
                 db_engine: "Redis",
                 static_target: Some("redis"),
                 is_write_methods: &[
@@ -419,7 +435,7 @@ pub(super) fn specs() -> Vec<DeclarativeExtension> {
                 ],
                 receiver_hints: &["cache", "fusioncache", "memorycache", "distributedcache"],
                 db_engine: "Cache",
-                static_target: Some("memory-distributed-cache"),
+                static_target: Some("MemoryCache"),
                 is_write_methods: &["SetAsync", "RemoveAsync", "ExpireAsync"],
                 emit_query: true,
                 emit_dataset: false,

@@ -103,12 +103,60 @@ fn all_eight_language_extension_registries_initialize_with_extensions() {
         ("rust", rust_extension_registry()),
         ("php", php_extension_registry()),
     ];
+    let mut violations: Vec<String> = Vec::new();
     for (name, reg) in registries {
         assert!(
             !reg.extensions().is_empty(),
             "extension registry for {name} must not be empty"
         );
+        for ext in reg.extensions() {
+            for &pat in ext.supported_patterns {
+                if matches!(
+                    pat,
+                    "AWSSDK.*"
+                        | "@aws-sdk/*"
+                        | "@google-cloud/*"
+                        | "Google.Cloud.*"
+                        | "google.cloud.*"
+                        | "azure.*"
+                        | "github.com/aws/aws-sdk-go*"
+                        | "github.com/aws/aws-sdk-go-v2*"
+                ) {
+                    violations.push(format!(
+                        "mega-bundle wildcard `{pat}` in {name}/{}",
+                        ext.id
+                    ));
+                }
+            }
+            for rule in ext.data_store_rules {
+                let has_generic_method = rule.methods.iter().any(|m| {
+                    matches!(
+                        m.to_ascii_lowercase().as_str(),
+                        "query" | "queryasync" | "scan" | "scanasync"
+                    )
+                });
+                let is_cloud_sdk = ext.id.starts_with("aws")
+                    || ext.id.starts_with("gcp")
+                    || ext.id.starts_with("google-cloud")
+                    || ext.id.starts_with("azure")
+                    || ext.id == "boto3";
+                if is_cloud_sdk
+                    && has_generic_method
+                    && rule.receiver_hints.iter().any(|h| matches!(*h, "client" | "svc"))
+                {
+                    violations.push(format!(
+                        "generic Query/Scan + bare client/svc in cloud SDK {name}/{} (`{}`)",
+                        ext.id, rule.db_engine
+                    ));
+                }
+            }
+        }
     }
+    assert!(
+        violations.is_empty(),
+        "Catalog hygiene violations:\n{}",
+        violations.join("\n")
+    );
 }
 
 // ===========================================================================

@@ -5,6 +5,26 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.4] - 2026-12-19
+
+### Fixed
+- **Local Type Resolution & File-Scoped Rule Activation (`ce-semantics`)**:
+  - Fixed `ExtensionRegistry::apply` passing project-wide `active` into `file_active`, eliminating cross-file false-positive rule leakage across unrelated libraries.
+  - Added `DeclarativeExtension::receiver_types`, `LocalTypeEnv` (`var_bindings` capture on untyped fields, `self.x = Foo(...)` assignments, PascalCase constructors, and static factories), transparent wrapper unwrapping (`[transparent_type_wrappers]`), and `[non_datastore_receiver_types]` hard-rejection so library rules fire on matching client types (including under DI / `global using`) rather than generic variable names.
+- **Per-Service Cloud SDK Extensions & Catalog Hygiene (`ce-semantics`)**:
+  - Split catch-all AWS, Azure, and Google Cloud SDK mega-bundles into dedicated per-service extensions with explicit `receiver_types` across C#/.NET, Go, TypeScript/JS, and Python (adding `azure-table-dotnet`, `azure-queue-dotnet`, `aws-ses-dotnet`, and per-service `google.cloud.*` / `azure.*` Python extensions), removed bare `"client"` hints from DynamoDB/cloud `Query`/`Scan` rules in PHP/Rust/Python, and enforced these invariants in `tests/semantics_catalogs.rs`.
+- **Database, Cache, Topic & ExternalService Plausibility (`ce-indexing`, `ce-semantics`)**:
+  - Deduplicated databases by `(project, engine)` and consolidated synthetic `{Engine}.{Project}` databases across `DEPENDS_ON`-connected components while preserving isolated per-microservice databases; excluded pure Redis caching packages (`*Caching*`) from `:Database` inference; added `UseNpgsql` and `UseMySql` EF Core provider rules; and added `NHibernate/Linq2Db`, `linq2db`, `mybatis`, `exposed`, `jdbi`, `peewee` to `[generic_orm_db_names]`.
+  - Canonicalized `Cache` node names (`DistributedCache`, `HybridCache`, `MemoryCache`, `Redis`, `Memcached`) instead of raw local variable names (`_cache`, `_memoryCache`) and unified `memory-distributed-cache` into `MemoryCache`.
+  - Filtered generic type parameters (`object?`, `TRequest`) from `Topic`/`Message` nodes, removed Quartz scheduler jobs from `Topic`, pruned passive-config-only raw HTTP URLs (`appsettings*.json`, `.env`) from `ExternalService` and inter-service call rollups, and rejected dotted PascalCase property chains on non-gRPC targets.
+  - Updated `apply_outbound_http_rules` and `LateBindingPass` so fixed SaaS/Cloud/LLM SDK calls (`stripe:api`, `aws:lambda`, `gcp:kms`, `llm:*`) emit concrete `ExternalService` nodes preserving their `provider:service` name instead of parsing entity IDs into `ArbitraryInternetResource` or truncating names to bare `api`.
+- **T-SQL, Manifest, Kubernetes & Discovery Precision (`ce-semantics/sql`, `ce-parser-js`, `ce-parser-jvm`, `ce-parser-infra`)**:
+  - Added `SqlTokenKind::Fetch`, cursor declaration tracking (`DECLARE <name> CURSOR`), `FETCH ... FROM <cursor>` skipping, and T-SQL `UPDATE [alias] ... FROM <RealTable> [AS] <alias>` alias resolution so cursors and update aliases no longer emit phantom `Table` nodes.
+  - Classified asset/template-build-only `package.json` packages as `Library`, recognized Spring Cloud server starters (`spring-cloud-config-server`, `spring-cloud-starter-netflix-eureka-server`, `spring-boot-admin-starter-server`) as `Service` in Maven, filtered unresolved `helm_expr` placeholders in Kubernetes manifests, and added `.semgrep` to `[default_ignore_dirs]`.
+- **Symbol Resolution Performance & TypeScript ESM Imports (`ce-indexing`, `ce-semantics/js`)**:
+  - Replaced repeated linear scans with `O(1)` scoped lookup maps and early exits across `SymbolResolutionPass` (7.2x faster `pass2b_calls`).
+  - Added TypeScript ESM `.js`/`.jsx`/`.mjs`/`.cjs` → `.ts`/`.tsx`/`.mts`/`.cts` source resolution, `@/`/`~/`/`#/` path-alias stripping, and Node.js built-in module guards in `ce-semantics/src/js/profiles.rs` so stdlib imports never fuzzy-match workspace files.
+
 ## [2.4.3] - 2026-12-19
 
 ### Fixed

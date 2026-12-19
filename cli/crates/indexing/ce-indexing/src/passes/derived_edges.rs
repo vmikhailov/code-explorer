@@ -433,6 +433,13 @@ impl GraphPass for DerivedEdgesPass {
                         }
                     }
                     RelationshipKind::ServiceCall if dst_kind == NodeKind::ExternalService => {
+                        if src_kind == NodeKind::File
+                            && crate::passes::late_binding::is_passive_config_file_caller(
+                                ctx.graph, e.from,
+                            )
+                        {
+                            continue;
+                        }
                         if src_kind == NodeKind::Function {
                             called_by_with_data.push((e.to, e.from, e.data.clone()));
                         }

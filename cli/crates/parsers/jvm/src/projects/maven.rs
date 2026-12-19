@@ -247,6 +247,9 @@ impl ProjectParser for MavenProjectParser {
                 && (source.contains("spring-boot-starter-web")
                     || source.contains("spring-boot-starter-webflux")
                     || source.contains("spring-cloud-starter-gateway")
+                    || source.contains("spring-cloud-config-server")
+                    || source.contains("spring-cloud-starter-netflix-eureka-server")
+                    || source.contains("spring-boot-admin-starter-server")
                     || source.contains("quarkus-resteasy")
                     || source.contains("quarkus-rest")
                     || source.contains("micronaut-http-server"));

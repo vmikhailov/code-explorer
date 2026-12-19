@@ -646,7 +646,9 @@ public class NightlyReportJob : IJob
 "#;
     let parsed = parse_dotnet("src/NightlyReportJob.cs", src);
 
-    assert!(parsed
+    // Quartz.NET is a background job scheduler (`:Job` via `JobsPoliciesPass`), not a message broker,
+    // so `IJob` subclasses and `ScheduleJob` must NOT pollute `:Topic`; Hangfire queue topics remain.
+    assert!(!parsed
         .nodes
         .iter()
         .any(|n| n.kind == NodeKind::Topic && n.name == "NightlyReportJob"));
@@ -655,17 +657,13 @@ public class NightlyReportJob : IJob
         .iter()
         .any(|n| n.kind == NodeKind::Topic && n.name == "send-nightly-summary"));
     assert!(parsed
-        .nodes
-        .iter()
-        .any(|n| n.kind == NodeKind::Topic && n.name == "nightly-report-trigger"));
-    assert!(parsed
         .edges
         .iter()
         .any(|e| e.kind == RelationshipKind::Publishes));
     assert!(parsed
-        .edges
+        .unresolved_refs
         .iter()
-        .any(|e| e.kind == RelationshipKind::Consumes));
+        .any(|r| r.kind == RelationshipKind::Implements && r.target_name == "IJob"));
 }
 
 #[test]

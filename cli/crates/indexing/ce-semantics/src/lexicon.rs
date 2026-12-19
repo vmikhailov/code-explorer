@@ -1464,3 +1464,40 @@ pub fn is_cache_dependency_package(pkg_name: &str) -> bool {
         .iter()
         .any(|pat| low == *pat || leaf == *pat || low.contains(pat))
 }
+
+static BUILD_SCRIPT_FILES: LazyLock<FxHashSet<&'static str>> =
+    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "build_script_files"));
+
+/// Returns `true` when `path` refers to a build-time or test-harness script (`build.rs`,
+/// `setup.py`, `conftest.py`) whose `main()` must never be promoted to a runtime CLI entrypoint.
+#[inline]
+pub fn is_build_script_file(path: &str) -> bool {
+    let fname = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .trim()
+        .to_ascii_lowercase();
+    BUILD_SCRIPT_FILES.contains(fname.as_str())
+}
+
+static TRANSPARENT_TYPE_WRAPPERS: LazyLock<FxHashSet<&'static str>> =
+    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "transparent_type_wrappers"));
+
+/// Returns `true` when `outer_type` is a transparent generic wrapper (`Task<T>`, `Lazy<T>`,
+/// `Option<T>`, `Arc<T>`, `Promise<T>`) whose inner type should be unwrapped for receiver typing.
+#[inline]
+pub fn is_transparent_type_wrapper(outer_type: &str) -> bool {
+    let low = outer_type.trim().to_ascii_lowercase();
+    TRANSPARENT_TYPE_WRAPPERS.contains(low.as_str())
+}
+
+static NON_DATASTORE_RECEIVER_TYPES: LazyLock<FxHashSet<&'static str>> =
+    LazyLock::new(|| words_set(&SEMANTIC_SECTIONS, "non_datastore_receiver_types"));
+
+/// Returns `true` when a resolved receiver type (e.g. `HttpClient`, `ILookupClient`) must never
+/// trigger non-HTTP data-store or message-broker rules.
+#[inline]
+pub fn is_non_datastore_receiver_type(ty_lower: &str) -> bool {
+    NON_DATASTORE_RECEIVER_TYPES.contains(ty_lower)
+}

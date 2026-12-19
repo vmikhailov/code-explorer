@@ -602,7 +602,29 @@ fn classify_package_json_role(name: &str, file_path: &str, val: &Value) -> (Proj
     {
         return (ProjectRoleHint::Library, false);
     }
-    if val.get("main").is_some() {
+    let is_asset_or_build_only_pkg = !has_app_run_script
+        && !has_web
+        && !has_frontend
+        && val
+            .get("scripts")
+            .and_then(Value::as_object)
+            .is_some_and(|m| {
+                !m.is_empty()
+                    && m.get("build")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cmd| {
+                            let low = cmd.to_ascii_lowercase();
+                            low.contains("webpack")
+                                || low.contains("mjml")
+                                || low.contains("sass")
+                                || low.contains("gulp")
+                                || low.contains("grunt")
+                                || low.contains("parcel")
+                                || low.contains("build.js")
+                                || is_library_watch_script(cmd)
+                        })
+            });
+    if val.get("main").is_some() || is_asset_or_build_only_pkg {
         return (ProjectRoleHint::Library, false);
     }
     (ProjectRoleHint::Service, false)

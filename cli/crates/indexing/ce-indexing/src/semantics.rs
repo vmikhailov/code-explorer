@@ -398,7 +398,7 @@ fn apply_top_level_entrypoint(
     sem: &CachedFileSemantics,
     l4: &mut Layer4FilePayload,
 ) {
-    if ctx.is_test {
+    if ctx.is_test || ce_semantics::lexicon::is_build_script_file(ctx.rel_path) {
         return;
     }
     for (i, node) in l3.nodes.iter().enumerate() {
@@ -591,7 +591,9 @@ pub(crate) fn is_generic_type_param_name(name: &str) -> bool {
     bytes.len() >= 2
         && bytes[0] == b'T'
         && bytes[1].is_ascii_uppercase()
-        && trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && bytes.iter().any(|b| b.is_ascii_lowercase())
+        && !trimmed.contains('_')
+        && trimmed.chars().all(|c| c.is_ascii_alphanumeric())
         && !T_PREFIX_CONCRETE_TYPES.contains(&trimmed)
 }
 
@@ -707,7 +709,7 @@ fn apply_sql_sites(
     l4: &mut Layer4FilePayload,
     db_hints: &mut FileDbHints,
 ) {
-    if ctx.is_test {
+    if ctx.is_test || ce_semantics::lexicon::is_build_script_file(ctx.rel_path) {
         return;
     }
     for sql in &sem.sql_sites {
@@ -1551,12 +1553,29 @@ fn is_loopback_host_allowed_for_non_probe(
     !clean_path.is_empty() && !ce_semantics::lexicon::is_probe_endpoint_path(clean_path)
 }
 
-fn is_version_or_code_ident_chain(s: &str) -> bool {
+fn is_version_or_code_ident_chain(s: &str, protocol: EndpointProtocol) -> bool {
     let trimmed = s.trim();
-    ce_semantics::lexicon::is_external_service_noise(trimmed)
-        || trimmed
-            .split_once('.')
-            .is_some_and(|(_, rest)| rest.contains('_'))
+    if ce_semantics::lexicon::is_external_service_noise(trimmed) {
+        return true;
+    }
+    if let Some((_, rest)) = trimmed.split_once('.') {
+        if rest.contains('_') {
+            return true;
+        }
+        // Dotted code property/member access chains like `message.Configuration.Uri` or
+        // `opts.BaseUrl` contain mixed-case PascalCase/camelCase segments after `.`, unlike
+        // real DNS hosts (gRPC/SOAP service contracts like `Orders.OrderService` are allowed).
+        if !trimmed.contains("://")
+            && !matches!(protocol, EndpointProtocol::Grpc)
+            && rest.split('.').any(|seg| {
+                seg.bytes().any(|b| b.is_ascii_uppercase())
+                    && seg.bytes().any(|b| b.is_ascii_lowercase())
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Validates whether a candidate `ExternalService` target represents a genuine external service
@@ -1578,7 +1597,7 @@ pub(crate) fn is_valid_external_service_target(
         return is_loopback_host_allowed_for_non_probe(uri.host, uri.path, uri.port, protocol);
     }
     if ce_semantics::canonical::is_unresolved_template_topic(trimmed)
-        || is_version_or_code_ident_chain(trimmed)
+        || is_version_or_code_ident_chain(trimmed, protocol)
     {
         return false;
     }

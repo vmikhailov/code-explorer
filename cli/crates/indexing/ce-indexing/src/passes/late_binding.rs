@@ -657,7 +657,7 @@ fn collect_frontend_project_flags(
     )
 }
 
-fn is_passive_config_file_caller(graph: &WorkGraph, caller: NodeIdx) -> bool {
+pub(crate) fn is_passive_config_file_caller(graph: &WorkGraph, caller: NodeIdx) -> bool {
     let node = graph.node(caller);
     if node.kind() != NodeKind::File {
         return false;
@@ -733,6 +733,30 @@ fn finalize_or_prune_external_service(
         }
     }
 
+    // ExternalService must represent an actual executable call (or explicit SaaS/RPC/broker
+    // integration), not passive base URLs listed in configuration files (`appsettings*.json`,
+    // `application*.yml`, `.env`). API Gateway manifests (`ocelot.*`, `yarp.*`) are excluded by
+    // `is_passive_config_file_caller`.
+    let passive_config_only = if !callers.is_empty() {
+        callers
+            .iter()
+            .all(|&c| is_passive_config_file_caller(ctx.graph, c))
+    } else {
+        ctx.graph
+            .owner_file(ext_idx)
+            .is_some_and(|f| is_passive_config_file_caller(ctx.graph, f))
+    };
+    if passive_config_only
+        && !is_rpc
+        && es_protocol == EndpointProtocol::Rest
+        && raw_target.contains("://")
+        && (raw_name.contains('.') || raw_name.contains("://"))
+        && ctx.graph.tombstone_node(ext_idx)
+    {
+        stats.nodes_pruned += 1;
+        return true;
+    }
+
     let mut kept_spa_template = false;
     if target_kind == TargetRefKind::TemplateExpr {
         if bound_any_ep && extract_host_from_url(raw_target).is_none() {
@@ -805,18 +829,35 @@ fn finalize_or_prune_external_service(
         return true;
     }
 
-    let norm_host = svc_name
-        .filter(|s| !s.is_empty() && !s.contains("://"))
-        .map(str::to_owned)
-        .or_else(|| extract_host_from_url(raw_target))
-        .or_else(|| extract_host_from_url(raw_name))
-        .map(normalize_loopback_host);
+    let is_opaque_sdk_name = !raw_name.contains("://")
+        && raw_name.split_once(':').is_some_and(|(scheme, rest)| {
+            !scheme.is_empty()
+                && !rest.is_empty()
+                && !rest.bytes().all(|b| b.is_ascii_digit())
+                && !matches!(
+                    scheme.to_ascii_lowercase().as_str(),
+                    "http" | "https" | "ws" | "wss"
+                )
+        });
+    let norm_host = if is_opaque_sdk_name {
+        Some(raw_name.to_owned())
+    } else {
+        svc_name
+            .filter(|s| !s.is_empty() && !s.contains("://"))
+            .map(str::to_owned)
+            .or_else(|| extract_host_from_url(raw_target))
+            .or_else(|| extract_host_from_url(raw_name))
+            .map(normalize_loopback_host)
+    };
     if let Some(host) = norm_host {
-        let host_key = host
-            .split(':')
-            .next()
-            .unwrap_or(&host)
-            .to_ascii_lowercase();
+        let host_key = if is_opaque_sdk_name {
+            host.to_ascii_lowercase()
+        } else {
+            host.split(':')
+                .next()
+                .unwrap_or(&host)
+                .to_ascii_lowercase()
+        };
         if (is_disallowed_loopback_host(&host_key)
             || is_private_or_local_dev_host(&host_key)
             || (!is_rpc

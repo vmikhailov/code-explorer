@@ -62,13 +62,22 @@ impl GraphPass for DatabasesPass {
         // depend on concrete DB drivers and had no explicit `Database` node yet.
         let mut projects_with_concrete_db: FxHashSet<NodeIdx> = FxHashSet::default();
         let mut projects_with_concrete_sql_db: FxHashSet<NodeIdx> = FxHashSet::default();
+        let mut concrete_db_engines_by_proj: FxHashSet<(NodeIdx, ce_ontology::DatabaseEngineKind)> =
+            FxHashSet::default();
         let mut concrete_dbs_by_proj: FxHashMap<NodeIdx, Vec<NodeIdx>> = FxHashMap::default();
         for db_idx in ctx.graph.collect_kind(NodeKind::Database) {
             let db_is_sql = is_sql_compatible_db(ctx.graph, db_idx);
+            let db_eng = match ctx.graph.data(db_idx) {
+                NodeData::Database(dp) => dp.engine,
+                _ => None,
+            };
             if let Some(p) = ctx.graph.owner_project(db_idx) {
                 projects_with_concrete_db.insert(p);
                 if db_is_sql {
                     projects_with_concrete_sql_db.insert(p);
+                }
+                if let Some(eng) = db_eng {
+                    concrete_db_engines_by_proj.insert((p, eng));
                 }
                 let entry = concrete_dbs_by_proj.entry(p).or_default();
                 if !entry.contains(&db_idx) {
@@ -81,6 +90,9 @@ impl GraphPass for DatabasesPass {
                     if db_is_sql {
                         projects_with_concrete_sql_db.insert(p);
                     }
+                    if let Some(eng) = db_eng {
+                        concrete_db_engines_by_proj.insert((p, eng));
+                    }
                     let entry = concrete_dbs_by_proj.entry(p).or_default();
                     if !entry.contains(&db_idx) {
                         entry.push(db_idx);
@@ -90,6 +102,9 @@ impl GraphPass for DatabasesPass {
                     projects_with_concrete_db.insert(e.from);
                     if db_is_sql {
                         projects_with_concrete_sql_db.insert(e.from);
+                    }
+                    if let Some(eng) = db_eng {
+                        concrete_db_engines_by_proj.insert((e.from, eng));
                     }
                     let entry = concrete_dbs_by_proj.entry(e.from).or_default();
                     if !entry.contains(&db_idx) {
@@ -151,13 +166,7 @@ impl GraphPass for DatabasesPass {
                 {
                     continue;
                 }
-                if projects_with_concrete_db.contains(&pidx)
-                    && !matches!(
-                        eng,
-                        ce_ontology::DatabaseEngineKind::BigQuery
-                            | ce_ontology::DatabaseEngineKind::ClickHouse
-                    )
-                {
+                if concrete_db_engines_by_proj.contains(&(pidx, eng)) {
                     continue;
                 }
                 let scoped_name = format!("{}.{proj_name}", eng.as_str());
@@ -190,6 +199,7 @@ impl GraphPass for DatabasesPass {
                     stats.edges_added += 1;
                 }
                 projects_with_concrete_db.insert(pidx);
+                concrete_db_engines_by_proj.insert((pidx, eng));
                 if eng.is_sql_compatible() {
                     projects_with_concrete_sql_db.insert(pidx);
                 }
@@ -301,6 +311,12 @@ impl GraphPass for DatabasesPass {
                 stats.edges_added += 1;
             }
         }
+
+        // 3a. Consolidate synthetic per-project `{Engine}.{Project}` databases into a unique
+        //     non-synthetic canonical database of the same engine (e.g. `sqlserver` or `postgres`),
+        //     preventing 5+ duplicate `{Engine}.{Proj}` nodes in multi-project monorepos while
+        //     keeping distinct named microservice DBs (`orders_db`, `billing_db`) separate.
+        consolidate_synthetic_engine_project_dbs(ctx, &mut stats);
 
         // 3b. Link owning projects & SemanticStructure to every `Database` (`BELONGS_TO`, `DECLARED_IN`, `USES_DB`).
         let sem_struct = ctx.graph.get_by_id(ids::SEMANTIC_STRUCT_ID);
@@ -2097,6 +2113,148 @@ fn extract_db_name_from_conn_str(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn consolidate_synthetic_engine_project_dbs(ctx: &mut PassContext<'_>, stats: &mut PassStats) {
+    let proj_names: FxHashSet<String> = ctx
+        .graph
+        .nodes_of_kind(NodeKind::Project)
+        .map(|p| ctx.graph.node(p).name.to_ascii_lowercase())
+        .collect();
+
+    let dbs = ctx.graph.collect_kind(NodeKind::Database);
+    let mut non_synthetic_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
+        FxHashMap::default();
+    let mut synthetic_dbs: Vec<(NodeIdx, ce_ontology::DatabaseEngineKind)> = Vec::new();
+
+    for &db_idx in &dbs {
+        let (eng_opt, has_conn) = match ctx.graph.data(db_idx) {
+            NodeData::Database(dp) => (dp.engine, dp.connection_name.is_some()),
+            _ => continue,
+        };
+        let Some(eng) = eng_opt else {
+            continue;
+        };
+        let name = &ctx.graph.node(db_idx).name;
+        let prefix = format!("{}.", eng.as_str());
+        let is_synthetic_proj_db = !has_conn
+            && name.len() > prefix.len()
+            && name[..prefix.len()].eq_ignore_ascii_case(&prefix)
+            && proj_names.contains(&name[prefix.len()..].to_ascii_lowercase());
+        if is_synthetic_proj_db {
+            synthetic_dbs.push((db_idx, eng));
+        } else {
+            non_synthetic_by_engine.entry(eng).or_default().push(db_idx);
+        }
+    }
+
+    // 1. Merge synthetic `{Engine}.{Project}` DBs into the unique non-synthetic canonical DB
+    //    of the same engine when one exists in the workspace.
+    let mut remaining_by_engine: FxHashMap<ce_ontology::DatabaseEngineKind, Vec<NodeIdx>> =
+        FxHashMap::default();
+    for (db_idx, eng) in synthetic_dbs {
+        if let Some(canon_list) = non_synthetic_by_engine.get(&eng)
+            && canon_list.len() == 1
+        {
+            let target = canon_list[0];
+            if target != db_idx
+                && ctx.graph.is_alive(target)
+                && ctx.graph.merge_and_tombstone(db_idx, target)
+            {
+                stats.nodes_pruned += 1;
+            }
+        } else if non_synthetic_by_engine
+            .get(&eng)
+            .is_none_or(Vec::is_empty)
+        {
+            remaining_by_engine.entry(eng).or_default().push(db_idx);
+        }
+    }
+
+    // 2. When NO non-synthetic DB exists for engine `E` and multiple synthetic `{E}.{Proj}` DBs
+    //    exist, merge only synthetic DBs whose owning projects share a `Project -[:DEPENDS_ON]-> Project`
+    //    relationship (so `Api -> Infrastructure.EF` consolidates, while independent microservices
+    //    `OrderService` and `BillingService` keep separate DBs).
+    let mut proj_by_name_low: FxHashMap<String, NodeIdx> = FxHashMap::default();
+    for pidx in ctx.graph.nodes_of_kind(NodeKind::Project) {
+        proj_by_name_low.insert(ctx.graph.node(pidx).name.to_ascii_lowercase(), pidx);
+    }
+    let proj_depends_on = |a: NodeIdx, b: NodeIdx| -> bool {
+        ctx.graph
+            .out_edges(a)
+            .any(|e| e.kind == RelationshipKind::DependsOn && e.to == b)
+            || ctx
+                .graph
+                .out_edges(b)
+                .any(|e| e.kind == RelationshipKind::DependsOn && e.to == a)
+    };
+    let mut merge_pairs: Vec<(NodeIdx, NodeIdx)> = Vec::new();
+    for (eng, mut synth_list) in remaining_by_engine {
+        if synth_list.len() <= 1 {
+            continue;
+        }
+        synth_list.sort_by_key(|d| d.0);
+        let prefix = format!("{}.", eng.as_str());
+        let db_proj: Vec<(NodeIdx, Option<NodeIdx>)> = synth_list
+            .iter()
+            .map(|&d| {
+                let n = &ctx.graph.node(d).name;
+                let p = n
+                    .get(prefix.len()..)
+                    .and_then(|s| proj_by_name_low.get(&s.to_ascii_lowercase()).copied());
+                (d, p)
+            })
+            .collect();
+        // Connected components over `proj_depends_on`.
+        let mut visited = vec![false; db_proj.len()];
+        for start in 0..db_proj.len() {
+            if visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut comp = vec![start];
+            let mut head = 0;
+            while head < comp.len() {
+                let cur = comp[head];
+                head += 1;
+                if let Some(cp) = db_proj[cur].1 {
+                    for nxt in 0..db_proj.len() {
+                        if !visited[nxt]
+                            && let Some(np) = db_proj[nxt].1
+                            && proj_depends_on(cp, np)
+                        {
+                            visited[nxt] = true;
+                            comp.push(nxt);
+                        }
+                    }
+                }
+            }
+            if comp.len() <= 1 {
+                continue;
+            }
+            let Some(canonical) = comp
+                .iter()
+                .map(|&i| db_proj[i].0)
+                .max_by_key(|&d| (ctx.graph.in_edges(d).count(), std::cmp::Reverse(d.0)))
+            else {
+                continue;
+            };
+            for &i in &comp {
+                let db_idx = db_proj[i].0;
+                if db_idx != canonical {
+                    merge_pairs.push((db_idx, canonical));
+                }
+            }
+        }
+    }
+    for (db_idx, canonical) in merge_pairs {
+        if ctx.graph.is_alive(db_idx)
+            && ctx.graph.is_alive(canonical)
+            && ctx.graph.merge_and_tombstone(db_idx, canonical)
+        {
+            stats.nodes_pruned += 1;
+        }
+    }
 }
 
 fn normalize_and_merge_databases(ctx: &mut PassContext<'_>, stats: &mut PassStats) {

@@ -43,9 +43,11 @@ exact s3 aws
 exact awscdk aws
 exact awssecrets aws
 exact aws-secrets aws
+exact awsses aws
 exact azure-blob azure
 exact azureblob azure
 exact azurestorage azure
+exact azuretable azure
 exact azure-keyvault azure
 exact azurekeyvault azure
 exact gcp-storage gcp

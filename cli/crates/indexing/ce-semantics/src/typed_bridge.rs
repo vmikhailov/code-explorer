@@ -2336,8 +2336,14 @@ pub fn is_generic_orm_database_name(name: &str) -> bool {
 /// `@google-cloud/bigquery`, `@clickhouse/client`, `mongoose`, `ioredis`).
 pub fn infer_db_engine_from_package(pkg: &str) -> Option<DatabaseEngineKind> {
     let low = pkg.trim().to_ascii_lowercase();
-    crate::lexicon::first_rule_match(crate::lexicon::bridge_db().db_package_engines, &low)
-        .and_then(DatabaseEngineKind::from_label)
+    let engine = crate::lexicon::first_rule_match(crate::lexicon::bridge_db().db_package_engines, &low)
+        .and_then(DatabaseEngineKind::from_label)?;
+    // Pure caching adapter packages (e.g. `Microsoft.Extensions.Caching.StackExchangeRedis`,
+    // `cache-manager-redis`, `flask-caching`) belong to the Cache layer rather than a primary DB.
+    if engine == DatabaseEngineKind::Redis && low.contains("cach") {
+        return None;
+    }
+    Some(engine)
 }
 
 const ALL_LANGUAGE_PROFILES: &[&crate::LanguageSemanticProfile] = &[

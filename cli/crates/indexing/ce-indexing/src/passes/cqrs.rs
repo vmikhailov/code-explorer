@@ -491,9 +491,30 @@ impl GraphPass for CqrsPass {
     }
 }
 
+fn is_noise_topic_or_message_name(name: &str, concrete_types: &FxHashSet<String>) -> bool {
+    let trimmed = name.trim().trim_end_matches(['?', '[', ']']).trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if ce_semantics::lexicon::is_primitive_message_noise(trimmed) {
+        return true;
+    }
+    crate::semantics::is_generic_type_param_name(trimmed) && !concrete_types.contains(trimmed)
+}
+
 fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassStats) {
+    let concrete_types: FxHashSet<String> = graph
+        .nodes_of_kind(NodeKind::Type)
+        .map(|t| graph.node(t).name.clone())
+        .collect();
     let topics = graph.collect_kind(NodeKind::Topic);
     for tidx in topics {
+        if is_noise_topic_or_message_name(&graph.node(tidx).name, &concrete_types) {
+            if graph.tombstone_node(tidx) {
+                stats.nodes_pruned += 1;
+            }
+            continue;
+        }
         let participants: Vec<NodeIdx> = graph
             .in_edges(tidx)
             .filter(|e| {
@@ -520,7 +541,7 @@ fn prune_test_only_topics_and_messages(graph: &mut WorkGraph, stats: &mut PassSt
     }
     let messages = graph.collect_kind(NodeKind::Message);
     for midx in messages {
-        if ce_semantics::lexicon::is_primitive_message_noise(&graph.node(midx).name) {
+        if is_noise_topic_or_message_name(&graph.node(midx).name, &concrete_types) {
             if graph.tombstone_node(midx) {
                 stats.nodes_pruned += 1;
             }

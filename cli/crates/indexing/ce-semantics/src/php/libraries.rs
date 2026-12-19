@@ -419,7 +419,7 @@ fn build_php_extensions() -> ExtensionRegistry {
                 },
                 DataStoreRule {
                     methods: &["putItem", "getItem", "updateItem", "deleteItem", "query", "scan"],
-                    receiver_hints: &["dynamo", "dynamodb", "client"],
+                    receiver_hints: &["dynamo", "dynamodb"],
                     db_engine: "DynamoDB",
                     static_target: Some("aws:dynamodb"),
                     is_write_methods: &["putItem", "updateItem", "deleteItem"],

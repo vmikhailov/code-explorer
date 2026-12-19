@@ -548,8 +548,8 @@ contains redis redis
 
 [generic_orm_db_names]
 typeorm sequelize prisma drizzle knex kysely mikro-orm objection
-entityframework efcore dapper hibernate nhibernate jpa jooq sqlalchemy
-django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine
+entityframework efcore dapper hibernate nhibernate nhibernate/linq2db linq2db jpa jooq sqlalchemy
+django-orm gorm sqlx diesel sea-orm activerecord eloquent doctrine mybatis exposed jdbi peewee
 diesel-db pooled-db jdbc-db orm-db sql-db sqlx-db gorm-db ef-db knex-db
 sea-orm-db go-datastore jpa-db jdbi-db database sqlkata/repodb doctrine-db ef-core
 
@@ -655,7 +655,7 @@ metrics graphql ws wss
 _service -service _svc -svc _host -host _url -url _uri -uri
 
 [default_ignore_dirs]
-.git .vscode .hg .svn .ce .codeexplorer .packages .agents .gemini .claude
+.git .vscode .hg .svn .ce .codeexplorer .packages .agents .gemini .claude .semgrep
 .cursor .codex .worktrees .turbo worktrees scratch third_party thirdparty
 3rdparty node_modules target obj bin .venv venv __pycache__ .pytest_cache
 .mypy_cache .next .nuxt dist build out .gradle .idea vendor
@@ -944,3 +944,12 @@ table collection
 
 [cache_dependency_packages]
 redis ioredis lettuce jedis redisson gocache memcached pymemcache caffeine ehcache hazelcast moka bigcache ristretto valkey dragonfly cachetools flask-caching django-redis cache-manager keyv lazycache microsoft.extensions.caching spring-boot-starter-cache stackexchange.redis
+
+[build_script_files]
+build.rs setup.py conftest.py
+
+[transparent_type_wrappers]
+task valuetask lazy option result arc rc box refcell mutex rwlock weak nullable optional promise
+
+[non_datastore_receiver_types]
+httpclient ihttpclientfactory restclient irestclient ilookupclient

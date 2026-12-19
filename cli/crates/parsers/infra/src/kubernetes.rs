@@ -182,7 +182,7 @@ fn collect_container_images<'a>(doc: &'a Value, out: &mut Vec<&'a str>) {
             for c in seq {
                 if let Some(img) = c.get("image").and_then(Value::as_str)
                     && !img.is_empty()
-                    && img != "helm_expr"
+                    && !img.contains("helm_expr")
                 {
                     out.push(img);
                 }
@@ -194,7 +194,9 @@ fn collect_container_images<'a>(doc: &'a Value, out: &mut Vec<&'a str>) {
 fn collect_ingress_hosts<'a>(doc: &'a Value, out: &mut Vec<&'a str>) {
     if let Some(rules) = yaml_path(doc, &["spec", "rules"]).and_then(Value::as_sequence) {
         for r in rules {
-            if let Some(host) = r.get("host").and_then(Value::as_str) {
+            if let Some(host) = r.get("host").and_then(Value::as_str)
+                && !host.contains("helm_expr")
+            {
                 out.push(host);
             }
         }
@@ -209,6 +211,7 @@ fn collect_ingress_backend_services<'a>(doc: &'a Value, out: &mut Vec<&'a str>) 
                     if let Some(svc) = yaml_path(p, &["backend", "service", "name"])
                         .or_else(|| yaml_path(p, &["backend", "serviceName"]))
                         .and_then(Value::as_str)
+                        && !svc.contains("helm_expr")
                     {
                         out.push(svc);
                     }
@@ -317,6 +320,9 @@ fn build_k8s_uast(source: &str) -> (UastArena, NodeId) {
             let res_name = yaml_path(doc, &["metadata", "name"])
                 .and_then(Value::as_str)
                 .unwrap_or(kind);
+            if res_name.contains("helm_expr") {
+                continue;
+            }
             let dest_ns = yaml_path(doc, &["spec", "destination", "namespace"])
                 .or_else(|| yaml_path(doc, &["spec", "template", "spec", "destination", "namespace"]))
                 .and_then(Value::as_str)
@@ -400,6 +406,9 @@ fn build_k8s_uast(source: &str) -> (UastArena, NodeId) {
         let res_name = yaml_path(doc, &["metadata", "name"])
             .and_then(Value::as_str)
             .unwrap_or(kind);
+        if res_name.contains("helm_expr") {
+            continue;
+        }
         let ns = yaml_path(doc, &["metadata", "namespace"]).and_then(Value::as_str);
         let (mut name_slice, res_span) = li.find_slice(source, res_name, 0);
         if name_slice.is_empty() {
