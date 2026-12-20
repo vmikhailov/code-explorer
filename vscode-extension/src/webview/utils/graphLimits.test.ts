@@ -49,11 +49,11 @@ test('normalizeGraphLimits falls back to defaults and preserves 0 (unlimited)', 
 });
 
 test('resolveProfileLimits tightens matrix & mermaid unless unlimited (0)', () => {
-  const base = { maxNodes: 150, maxEdges: 1500 };
+  const base = { maxNodes: DEFAULT_GRAPH_MAX_NODES, maxEdges: DEFAULT_GRAPH_MAX_EDGES };
   assert.deepEqual(resolveProfileLimits(base, 'canvas'), base);
   assert.deepEqual(resolveProfileLimits(base, 'matrix'), {
     maxNodes: DEFAULT_MATRIX_MAX_NODES,
-    maxEdges: 1500,
+    maxEdges: DEFAULT_GRAPH_MAX_EDGES,
   });
   assert.deepEqual(resolveProfileLimits(base, 'mermaid'), {
     maxNodes: DEFAULT_MERMAID_MAX_NODES,
@@ -127,20 +127,20 @@ test('evaluateGraphSizeGuard respects server graphTooLarge metadata and parses a
 });
 
 test('evaluateGraphSizeGuard blocks oversized client matrix/canvas graphs and supports forceBypass', () => {
-  const limits = { maxNodes: 150, maxEdges: 1500 };
+  const limits = { maxNodes: DEFAULT_GRAPH_MAX_NODES, maxEdges: DEFAULT_GRAPH_MAX_EDGES };
 
   const matrixGuarded = evaluateGraphSizeGuard({
-    nodeCount: 100,
-    edgeCount: 200,
+    nodeCount: 200,
+    edgeCount: 300,
     limits,
     profile: 'matrix',
   });
   assert.equal(matrixGuarded.isGuarded, true);
-  assert.match(matrixGuarded.reason, /10,000 cells/);
+  assert.match(matrixGuarded.reason, /40,000 cells/);
 
   const canvasOk = evaluateGraphSizeGuard({
-    nodeCount: 100,
-    edgeCount: 200,
+    nodeCount: 200,
+    edgeCount: 300,
     limits,
     profile: 'canvas',
   });

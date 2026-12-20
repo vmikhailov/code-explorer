@@ -8,11 +8,11 @@ export interface GraphRenderLimits {
   maxEdges: number;
 }
 
-export const DEFAULT_GRAPH_MAX_NODES = 150;
-export const DEFAULT_GRAPH_MAX_EDGES = 1500;
-export const DEFAULT_MATRIX_MAX_NODES = 80;
-export const DEFAULT_MERMAID_MAX_NODES = 80;
-export const DEFAULT_MERMAID_MAX_EDGES = 250;
+export const DEFAULT_GRAPH_MAX_NODES = 300;
+export const DEFAULT_GRAPH_MAX_EDGES = 3000;
+export const DEFAULT_MATRIX_MAX_NODES = 160;
+export const DEFAULT_MERMAID_MAX_NODES = 160;
+export const DEFAULT_MERMAID_MAX_EDGES = 500;
 
 export type GraphRendererProfile = 'canvas' | 'matrix' | 'mermaid';
 

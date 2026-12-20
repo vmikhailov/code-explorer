@@ -553,13 +553,13 @@
         },
         "codeExplorer.graph.maxNodes": {
           "type": "number",
-          "default": 150,
+          "default": 300,
           "minimum": 0,
           "description": "Maximum number of nodes to load and render automatically in interactive graph views (0 = unlimited). Larger graphs show a scope/filter guard to prevent UI freezes."
         },
         "codeExplorer.graph.maxEdges": {
           "type": "number",
-          "default": 1500,
+          "default": 3000,
           "minimum": 0,
           "description": "Maximum number of edges to load and render automatically in interactive graph views (0 = unlimited). Larger graphs show a scope/filter guard to prevent UI freezes."
         },

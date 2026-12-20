@@ -5,9 +5,9 @@ use crate::routes::ServerContext;
 use serde_json::{Map, Value, json};
 
 /// Default visual node limit for graph-canvas projections (`0` = unlimited).
-pub const DEFAULT_MAX_RENDER_NODES: usize = 150;
+pub const DEFAULT_MAX_RENDER_NODES: usize = 300;
 /// Default visual edge limit for graph-canvas projections (`0` = unlimited).
-pub const DEFAULT_MAX_RENDER_EDGES: usize = 1500;
+pub const DEFAULT_MAX_RENDER_EDGES: usize = 3000;
 
 /// Optional server-side size limits for graph projections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

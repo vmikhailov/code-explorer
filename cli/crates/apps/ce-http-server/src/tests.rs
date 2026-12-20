@@ -425,7 +425,10 @@ fn topological_orbit_layers_handles_shortcuts_cycles_and_10_orbit_cap() {
 
 #[test]
 fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_force() {
-    use crate::views::{DEFAULT_MAX_RENDER_NODES, GraphSizeLimits, ViewQueryOptions, build_view_graph_with_opts};
+    use crate::views::{
+        DEFAULT_MAX_RENDER_EDGES, DEFAULT_MAX_RENDER_NODES, GraphSizeLimits, ViewQueryOptions,
+        build_view_graph_with_opts,
+    };
     use ce_ontology::{NodeKind, RelationshipKind};
     use ce_storage::{IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord};
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -434,7 +437,7 @@ fn graph_size_limits_short_circuits_634_project_workspace_and_allows_scope_or_fo
         GraphSizeLimits::resolve(None, None, false),
         Some(GraphSizeLimits {
             max_nodes: DEFAULT_MAX_RENDER_NODES,
-            max_edges: 1500
+            max_edges: DEFAULT_MAX_RENDER_EDGES
         })
     );
     assert_eq!(GraphSizeLimits::resolve(None, None, true), None);

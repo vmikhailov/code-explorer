@@ -68,10 +68,10 @@ export interface GraphRenderLimits {
 
 function readGraphLimitsConfig(): GraphRenderLimits {
   const cfg = vscode.workspace.getConfiguration('codeExplorer');
-  const rawNodes = cfg.get<number>('graph.maxNodes', 150);
-  const rawEdges = cfg.get<number>('graph.maxEdges', 1500);
-  const maxNodes = typeof rawNodes === 'number' && Number.isFinite(rawNodes) && rawNodes >= 0 ? Math.floor(rawNodes) : 150;
-  const maxEdges = typeof rawEdges === 'number' && Number.isFinite(rawEdges) && rawEdges >= 0 ? Math.floor(rawEdges) : 1500;
+  const rawNodes = cfg.get<number>('graph.maxNodes', 300);
+  const rawEdges = cfg.get<number>('graph.maxEdges', 3000);
+  const maxNodes = typeof rawNodes === 'number' && Number.isFinite(rawNodes) && rawNodes >= 0 ? Math.floor(rawNodes) : 300;
+  const maxEdges = typeof rawEdges === 'number' && Number.isFinite(rawEdges) && rawEdges >= 0 ? Math.floor(rawEdges) : 3000;
   return { maxNodes, maxEdges };
 }
 
