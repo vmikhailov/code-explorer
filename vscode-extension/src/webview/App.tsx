@@ -36,6 +36,8 @@ import {
   CommandManager,
   CommandProvider,
   ViewMode,
+  SELF_LOADING_VIEW_MODES,
+  computeNeedsInitialGraph,
   ChangeViewModeCommand,
   SelectProjectCommand,
   ToggleShowTestsCommand,
@@ -51,19 +53,6 @@ import {
 import { getVsCodeApi } from './vscodeApi';
 import { useServerTransport, webviewTransport } from './services/webviewTransport';
 import { GraphRenderLimits, isServerGraphTooLarge, useGraphLimits } from './utils/graphLimits';
-
-const SELF_LOADING_VIEW_MODES = new Set<ViewMode>([
-  'project',
-  'project-dependencies',
-  'cicd',
-  'infrastructure',
-  'grid',
-  'settings',
-  'gate-editor',
-  'ontology',
-  'icon-legend',
-  'domain-identifier',
-]);
 
 declare global {
   interface Window {
@@ -1709,31 +1698,17 @@ export const App: React.FC = () => {
 
         <main className="main-viewport">
         {(() => {
-          const needsInitialGraph =
-            ((viewMode === 'flow' && !flowGraph) ||
-              (viewMode === 'contexts' && !contextsGraph) ||
-              (viewMode === 'layers' && !layersGraph && !fullGraph) ||
-              ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
-              (viewMode === 'c1' && !c1Graph && !fullGraph) ||
-              (viewMode !== 'flow' &&
-                viewMode !== 'contexts' &&
-                viewMode !== 'layers' &&
-                viewMode !== 'semantic' &&
-                viewMode !== 'matrix' &&
-                viewMode !== 'project' &&
-                viewMode !== 'project-dependencies' &&
-                viewMode !== 'cicd' &&
-                viewMode !== 'infrastructure' &&
-                viewMode !== 'c1' &&
-                viewMode !== 'settings' &&
-                viewMode !== 'gate-editor' &&
-                viewMode !== 'ontology' &&
-                viewMode !== 'icon-legend' &&
-                viewMode !== 'domain-identifier' &&
-                !fullGraph)) &&
-            connectionStatus !== 'error' &&
-            connectionStatus !== 'disconnected' &&
-            activeError?.code !== 'SCHEMA_OUTDATED';
+          const needsInitialGraph = computeNeedsInitialGraph({
+            viewMode,
+            hasFullGraph: Boolean(fullGraph),
+            hasFlowGraph: Boolean(flowGraph),
+            hasContextsGraph: Boolean(contextsGraph),
+            hasLayersGraph: Boolean(layersGraph),
+            hasDomainGraph: Boolean(domainGraph),
+            hasC1Graph: Boolean(c1Graph),
+            connectionStatus,
+            activeErrorCode: activeError?.code,
+          });
 
           const isMigratingStage = Boolean(
             scanProgress?.isMigrating || scanProgress?.stage === 'migration'

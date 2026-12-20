@@ -4,6 +4,72 @@ import { EdgeCategory } from '../components/ProjectFlowView';
 
 export type ViewMode = 'c1' | 'semantic' | 'matrix' | 'project' | 'project-dependencies' | 'cicd' | 'infrastructure' | 'layers' | 'flow' | 'full' | 'grid' | 'mermaid' | 'contexts' | 'settings' | 'gate-editor' | 'ontology' | 'icon-legend' | 'domain-identifier';
 
+/**
+ * View modes that fetch their own scoped data over HTTP (or render purely locally)
+ * without requesting the full WebSocket architecture graph (`fullGraph`).
+ */
+export const SELF_LOADING_VIEW_MODES: ReadonlySet<ViewMode> = new Set<ViewMode>([
+  'project',
+  'project-dependencies',
+  'cicd',
+  'infrastructure',
+  'grid',
+  'settings',
+  'gate-editor',
+  'ontology',
+  'icon-legend',
+  'domain-identifier',
+]);
+
+export interface InitialGraphLoadCheckInput {
+  viewMode: ViewMode;
+  hasFullGraph: boolean;
+  hasFlowGraph: boolean;
+  hasContextsGraph: boolean;
+  hasLayersGraph: boolean;
+  hasDomainGraph: boolean;
+  hasC1Graph: boolean;
+  connectionStatus: string;
+  activeErrorCode?: string;
+}
+
+/**
+ * Determines whether the central WebSocket graph-loading overlay should be displayed.
+ * Self-loading views (such as `'grid'` opened when navigating `Graph Layers` nodes)
+ * never load `fullGraph` and manage their own HTTP loading indicators, so they must
+ * never display the central WebSocket graph spinner.
+ */
+export function computeNeedsInitialGraph(input: InitialGraphLoadCheckInput): boolean {
+  if (SELF_LOADING_VIEW_MODES.has(input.viewMode)) {
+    return false;
+  }
+  if (
+    input.connectionStatus === 'error' ||
+    input.connectionStatus === 'disconnected' ||
+    input.activeErrorCode === 'SCHEMA_OUTDATED'
+  ) {
+    return false;
+  }
+  switch (input.viewMode) {
+    case 'flow':
+      return !input.hasFlowGraph;
+    case 'contexts':
+      return !input.hasContextsGraph;
+    case 'layers':
+      return !input.hasLayersGraph && !input.hasFullGraph;
+    case 'semantic':
+    case 'matrix':
+      return !input.hasDomainGraph && !input.hasFullGraph;
+    case 'c1':
+      return !input.hasC1Graph && !input.hasFullGraph;
+    case 'full':
+    case 'mermaid':
+      return !input.hasFullGraph;
+    default:
+      return false;
+  }
+}
+
 function getViewModeLabel(mode: ViewMode): string {
   switch (mode) {
     case 'c1':

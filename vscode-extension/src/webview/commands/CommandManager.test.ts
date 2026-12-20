@@ -281,3 +281,40 @@ test('Semantic commands: HideNodeCommand, RestoreAllHiddenNodesCommand execute/u
   assert.equal(manager.undo(), true);
   assert.equal(hidden.has('A'), true);
 });
+
+test('computeNeedsInitialGraph: never sticks loading overlay on self-loading views (including Graph Layers grid)', () => {
+  const { SELF_LOADING_VIEW_MODES, computeNeedsInitialGraph } = require('./commands') as typeof import('./commands');
+
+  const emptyBase = {
+    hasFullGraph: false,
+    hasFlowGraph: false,
+    hasContextsGraph: false,
+    hasLayersGraph: false,
+    hasDomainGraph: false,
+    hasC1Graph: false,
+    connectionStatus: 'connected',
+  };
+
+  for (const mode of SELF_LOADING_VIEW_MODES) {
+    assert.equal(
+      computeNeedsInitialGraph({ ...emptyBase, viewMode: mode }),
+      false,
+      `Self-loading mode '${mode}' must never display the central WebSocket graph loading overlay`
+    );
+  }
+
+  // WebSocket-backed diagram views must show the initial loader until their graph arrives
+  for (const mode of ['c1', 'semantic', 'matrix', 'layers', 'flow', 'contexts', 'full', 'mermaid'] as const) {
+    assert.equal(
+      computeNeedsInitialGraph({ ...emptyBase, viewMode: mode }),
+      true,
+      `Diagram mode '${mode}' should show initial loader while unloaded`
+    );
+  }
+
+  assert.equal(computeNeedsInitialGraph({ ...emptyBase, viewMode: 'c1', hasC1Graph: true }), false);
+  assert.equal(computeNeedsInitialGraph({ ...emptyBase, viewMode: 'semantic', hasDomainGraph: true }), false);
+  assert.equal(computeNeedsInitialGraph({ ...emptyBase, viewMode: 'flow', hasFlowGraph: true }), false);
+  assert.equal(computeNeedsInitialGraph({ ...emptyBase, viewMode: 'full', hasFullGraph: true }), false);
+  assert.equal(computeNeedsInitialGraph({ ...emptyBase, viewMode: 'full', connectionStatus: 'disconnected' }), false);
+});
