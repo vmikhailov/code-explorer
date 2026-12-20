@@ -2,11 +2,21 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { LlmBridgeService } from './services/llmBridgeService';
+import {
+  buildDomainIdentificationPrompt,
+  buildDomainsConfigFromEditedList,
+  collectDomainSkeleton,
+  executeDomainIdentificationDraft,
+  loadDomainsFile,
+  saveDomainsFile,
+  WorkspaceDomainSkeleton,
+} from './services/domainIdentifierService';
 import { GateStateManager } from './gateStateManager';
 import { ServerTransport } from './serverTransport';
 import { GraphInspectorViewProvider } from './graphInspectorViewProvider';
 import { HostRpcBroker } from './rpc/hostRpcBroker';
 import { EngineSupervisor } from './engine/engineSupervisor';
+import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
 
 export function getViewTitle(viewMode?: string): string {
   switch (viewMode) {
@@ -44,6 +54,8 @@ export function getViewTitle(viewMode?: string): string {
       return 'CodeExplorer: Ontology Map';
     case 'icon-legend':
       return 'CodeExplorer: Icon & Shape Legend';
+    case 'domain-identifier':
+      return 'CodeExplorer: Identify Domains';
     default:
       return 'CodeExplorer: Architecture';
   }
@@ -82,6 +94,7 @@ export class GraphPanel {
     'gate-editor',
     'ontology',
     'icon-legend',
+    'domain-identifier',
   ] as const;
   public static readonly panels = new Map<string, GraphPanel>();
   public static activePanel: GraphPanel | undefined;
@@ -120,6 +133,8 @@ export class GraphPanel {
   private disposables: vscode.Disposable[] = [];
   private isWebviewReady = false;
   private pendingMessages: any[] = [];
+  private domainIdCts: vscode.CancellationTokenSource | null = null;
+  private cachedDomainSkeleton: WorkspaceDomainSkeleton | null = null;
 
   public static revive(
     panel: vscode.WebviewPanel,
@@ -461,12 +476,17 @@ export class GraphPanel {
             this.outputChannel?.appendLine(`[Webview:${this.viewMode} ${message.level || 'INFO'}] ${message.message}`);
             break;
 
-          case 'SCAN_STATUS_UPDATE':
-            EngineSupervisor.getInstance()?.setScanning(
-              Boolean(message.isScanning),
-              typeof message.scanLabel === 'string' ? message.scanLabel : undefined
-            );
+          case 'SCAN_STATUS_UPDATE': {
+            const scanning = Boolean(message.isScanning);
+            const label = typeof message.scanLabel === 'string' ? message.scanLabel : undefined;
+            const coordinator = WorkspaceProgressCoordinator.getInstance();
+            if (coordinator) {
+              coordinator.notifyWebviewScanState(scanning, label);
+            } else {
+              EngineSupervisor.getInstance()?.setScanning(scanning, label);
+            }
             break;
+          }
 
           case 'OPEN_VIEW':
             this.outputChannel?.appendLine(`[GraphPanel:${this.viewMode}] OPEN_VIEW requested: ${message.viewMode} (project=${message.project}, gateId=${message.gateId})`);
@@ -535,6 +555,141 @@ export class GraphPanel {
 
           case 'DOWNLOAD_GGUF_MODEL': {
             await vscode.commands.executeCommand('codeExplorer.downloadModel', false);
+            break;
+          }
+
+          case 'DOMAIN_ID_INIT': {
+            const llm = LlmBridgeService.getInstance();
+            const currentSettings = llm.getSettings();
+            const [skeleton, modelsInfo] = await Promise.all([
+              collectDomainSkeleton(this.transport, this.workspaceRoot).catch((err) => {
+                this.outputChannel?.appendLine(`[DomainIdentifier] collectDomainSkeleton error: ${err?.message || err}`);
+                return {
+                  workspaceName: path.basename(this.workspaceRoot),
+                  isMonolith: false,
+                  projects: [],
+                  topologicalClusters: [],
+                  sourceFolders: [],
+                } as WorkspaceDomainSkeleton;
+              }),
+              llm.listAvailableModels(),
+            ]);
+            this.cachedDomainSkeleton = skeleton;
+            const savedConfig = loadDomainsFile(this.workspaceRoot);
+            const { systemPrompt, userPrompt, payloadJson } = buildDomainIdentificationPrompt(skeleton);
+            const fullPromptText = `[System]\n${systemPrompt}\n\n[User]\n${userPrompt}`;
+            const payloadKb = (Buffer.byteLength(fullPromptText, 'utf8') / 1024).toFixed(1);
+            this.panel.webview.postMessage({
+              type: 'DOMAIN_ID_STATE',
+              skeleton,
+              payloadJson,
+              payloadKb,
+              fullPromptText,
+              savedConfig,
+              aiSettings: currentSettings,
+              builtinModels: modelsInfo.builtinModels,
+              externalModels: modelsInfo.externalModels,
+            });
+            break;
+          }
+
+          case 'DOMAIN_ID_RUN': {
+            if (this.domainIdCts) {
+              this.domainIdCts.cancel();
+              this.domainIdCts.dispose();
+            }
+            const cts = new vscode.CancellationTokenSource();
+            this.domainIdCts = cts;
+            const llm = LlmBridgeService.getInstance();
+            const skeleton =
+              this.cachedDomainSkeleton ||
+              (await collectDomainSkeleton(this.transport, this.workspaceRoot));
+            this.cachedDomainSkeleton = skeleton;
+
+            try {
+              const res = await executeDomainIdentificationDraft({
+                skeleton,
+                workspaceRoot: this.workspaceRoot,
+                extensionRoot: this.extensionUri.fsPath,
+                customHint: message.customHint,
+                llmBridge: llm,
+                overrideSettings: message.overrideSettings,
+                modelLabel: message.modelLabel || 'IDE AI',
+                token: cts.token,
+                onStage: (stage, stageMsg) => {
+                  this.panel.webview.postMessage({
+                    type: 'DOMAIN_ID_PROGRESS',
+                    stage,
+                    message: stageMsg,
+                  });
+                },
+              });
+              if (cts.token.isCancellationRequested) {
+                this.panel.webview.postMessage({ type: 'DOMAIN_ID_RESULT', cancelled: true });
+              } else {
+                this.panel.webview.postMessage({
+                  type: 'DOMAIN_ID_RESULT',
+                  draftConfig: res.draftConfig,
+                  rawResponse: res.rawResponse,
+                  elapsedMs: res.elapsedMs,
+                });
+              }
+            } catch (err: any) {
+              const errMsg = err?.message || String(err);
+              if (cts.token.isCancellationRequested || /cancelled by user/i.test(errMsg)) {
+                this.panel.webview.postMessage({ type: 'DOMAIN_ID_RESULT', cancelled: true });
+              } else {
+                this.outputChannel?.appendLine(`[DomainIdentifier Error] ${errMsg}`);
+                this.panel.webview.postMessage({
+                  type: 'DOMAIN_ID_RESULT',
+                  error: errMsg,
+                });
+              }
+            } finally {
+              if (this.domainIdCts === cts) {
+                this.domainIdCts = null;
+              }
+              cts.dispose();
+            }
+            break;
+          }
+
+          case 'DOMAIN_ID_CANCEL': {
+            if (this.domainIdCts) {
+              this.domainIdCts.cancel();
+              this.domainIdCts.dispose();
+              this.domainIdCts = null;
+            }
+            this.panel.webview.postMessage({ type: 'DOMAIN_ID_RESULT', cancelled: true });
+            break;
+          }
+
+          case 'DOMAIN_ID_SAVE': {
+            try {
+              const rebuilt = buildDomainsConfigFromEditedList(
+                Array.isArray(message.domains) ? message.domains : [],
+                message.model
+              );
+              saveDomainsFile(this.workspaceRoot, rebuilt);
+              await vscode.commands.executeCommand('codeExplorer.refreshTree');
+              GraphPanel.broadcast({ type: 'RELOAD_CONTEXTS' });
+              this.panel.webview.postMessage({
+                type: 'DOMAIN_ID_SAVED',
+                savedConfig: rebuilt,
+              });
+            } catch (err: any) {
+              vscode.window.showErrorMessage(`Failed to save .ce/domains.json: ${err?.message || err}`);
+            }
+            break;
+          }
+
+          case 'DOMAIN_ID_OPEN_FILE': {
+            await vscode.commands.executeCommand('codeExplorer.openDomainsConfig');
+            break;
+          }
+
+          case 'DOMAIN_ID_SHOW_TERMINAL': {
+            LlmBridgeService.getInstance().revealTerminal();
             break;
           }
 
@@ -941,6 +1096,11 @@ export class GraphPanel {
   }
 
   public dispose() {
+    if (this.domainIdCts) {
+      this.domainIdCts.cancel();
+      this.domainIdCts.dispose();
+      this.domainIdCts = null;
+    }
     GraphPanel.panels.delete(this.viewMode);
     if (GraphPanel.activePanel === this) {
       GraphPanel.activePanel = GraphPanel.panels.values().next().value;

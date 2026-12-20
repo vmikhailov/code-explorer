@@ -594,6 +594,45 @@ pub(crate) mod v8_opt_enum_serde {
     }
 }
 
+/// Encodes a canonical or case-insensitive ontology enum label into its `graph.db` v8 `u8`
+/// discriminant code given the registered enum type name (e.g. `"LiteralRole"`, `"Visibility"`).
+pub fn encode_ontology_enum(enum_name: &str, label: &str) -> Option<u8> {
+    match enum_name {
+        "LiteralRole" | "CallLiteralRole" => {
+            <CallLiteralRole as NumericOntologyEnum>::parse_label(label).map(CallLiteralRole::code)
+        }
+        "ParameterNature" => {
+            <ParameterNature as NumericOntologyEnum>::parse_label(label).map(ParameterNature::code)
+        }
+        "ScopeKind" => <ScopeKind as NumericOntologyEnum>::parse_label(label).map(ScopeKind::code),
+        "Visibility" => {
+            <Visibility as NumericOntologyEnum>::parse_label(label).map(Visibility::code)
+        }
+        "TypeKind" => <TypeKind as NumericOntologyEnum>::parse_label(label).map(TypeKind::code),
+        "FunctionKind" => {
+            <FunctionKind as NumericOntologyEnum>::parse_label(label).map(FunctionKind::code)
+        }
+        "MemberKind" => {
+            <MemberKind as NumericOntologyEnum>::parse_label(label).map(MemberKind::code)
+        }
+        "LiteralKind" => {
+            <LiteralKind as NumericOntologyEnum>::parse_label(label).map(LiteralKind::code)
+        }
+        "ArtifactRole" => {
+            <ArtifactRole as NumericOntologyEnum>::parse_label(label).map(ArtifactRole::code)
+        }
+        "IssueSeverity" => {
+            <IssueSeverity as NumericOntologyEnum>::parse_label(label).map(IssueSeverity::code)
+        }
+        "DataSensitivity" => {
+            <DataSensitivity as NumericOntologyEnum>::parse_label(label).map(DataSensitivity::code)
+        }
+        "EndpointProtocol" => <EndpointProtocol as NumericOntologyEnum>::parse_label(label)
+            .map(EndpointProtocol::code),
+        _ => None,
+    }
+}
+
 /// Decodes a `graph.db` v8 integer enum code back to its canonical string name given the
 /// registered enum type name (e.g. `"LiteralRole"`, `"ScopeKind"`, `"Visibility"`).
 pub fn decode_ontology_enum(enum_name: &str, code: i64) -> Option<&'static str> {

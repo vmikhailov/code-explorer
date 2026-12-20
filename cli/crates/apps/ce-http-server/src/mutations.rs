@@ -519,12 +519,101 @@ pub fn mutate_domains_config(
     }))
 }
 
-/// Tracks active in-flight workspace scans so `HANDSHAKE_RESPONSE` and `/api/status`
-/// can report live `isScanning` and latest `scanProgress` accurately.
+/// Tracks active in-flight workspace scans and DB migrations so `HANDSHAKE_RESPONSE` and `/api/status`
+/// report live `isScanning`, `isMigrating`, and latest `scanProgress` without blocking on SQLite locks.
 fn active_scans() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Value>> {
-    static ACTIVE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Value>>> =
-        std::sync::OnceLock::new();
+    static ACTIVE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Value>>,
+    > = std::sync::OnceLock::new();
     ACTIVE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+type WsClientEntry = (u64, std::sync::Arc<std::sync::Mutex<std::net::TcpStream>>);
+
+fn active_ws_clients()
+-> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<WsClientEntry>>> {
+    static CLIENTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<WsClientEntry>>>,
+    > = std::sync::OnceLock::new();
+    CLIENTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn next_ws_client_id() -> u64 {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub struct WsClientRegistration {
+    workspace_root: PathBuf,
+    client_id: u64,
+}
+
+impl Drop for WsClientRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut map) = active_ws_clients().lock()
+            && let Some(list) = map.get_mut(&self.workspace_root)
+        {
+            list.retain(|(id, _)| *id != self.client_id);
+            if list.is_empty() {
+                map.remove(&self.workspace_root);
+            }
+        }
+    }
+}
+
+pub fn register_ws_client(
+    workspace_root: &Path,
+    writer: std::sync::Arc<std::sync::Mutex<std::net::TcpStream>>,
+) -> WsClientRegistration {
+    let client_id = next_ws_client_id();
+    if let Ok(mut map) = active_ws_clients().lock() {
+        map.entry(workspace_root.to_path_buf())
+            .or_default()
+            .push((client_id, writer));
+    }
+    WsClientRegistration {
+        workspace_root: workspace_root.to_path_buf(),
+        client_id,
+    }
+}
+
+pub fn broadcast_ws_message(
+    workspace_root: &Path,
+    msg_type: &str,
+    request_id: &str,
+    payload: Value,
+) {
+    let clients: Vec<WsClientEntry> = active_ws_clients()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(workspace_root).cloned())
+        .unwrap_or_default();
+    if clients.is_empty() {
+        return;
+    }
+
+    let frame_str = json!({
+        "type": msg_type,
+        "requestId": request_id,
+        "payload": payload
+    })
+    .to_string();
+
+    let mut failed_ids = Vec::new();
+    for (id, writer) in clients {
+        if let Ok(mut sock) = writer.lock()
+            && crate::websocket::write_ws_frame(&mut sock, 0x1, frame_str.as_bytes()).is_err()
+        {
+            failed_ids.push(id);
+        }
+    }
+
+    if !failed_ids.is_empty()
+        && let Ok(mut map) = active_ws_clients().lock()
+        && let Some(list) = map.get_mut(workspace_root)
+    {
+        list.retain(|(id, _)| !failed_ids.contains(id));
+    }
 }
 
 struct ActiveScanGuard {
@@ -540,9 +629,27 @@ impl ActiveScanGuard {
         Self { key }
     }
 
+    fn try_acquire(workspace_root: &Path, initial: Value) -> Option<Self> {
+        let key = workspace_root.to_path_buf();
+        if let Ok(mut map) = active_scans().lock() {
+            if map.contains_key(&key) {
+                return None;
+            }
+            map.insert(key.clone(), initial);
+            return Some(Self { key });
+        }
+        None
+    }
+
     fn update(&self, payload: Value) {
         if let Ok(mut map) = active_scans().lock() {
             map.insert(self.key.clone(), payload);
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut map) = active_scans().lock() {
+            map.remove(&self.key);
         }
     }
 }
@@ -594,14 +701,19 @@ pub fn run_workspace_scan_streaming(
     detail: ce_indexing::ProgressDetail,
     on_event: ce_indexing::ProgressEventSink,
 ) -> Result<IndexStats, String> {
-    let db_path = ctx.db_path.clone().unwrap_or_else(|| {
-        ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join(ce_storage::GRAPH_DB_FILE)
-    });
-    if clear && db_path.exists() {
-        let _ = std::fs::remove_file(&db_path);
-    }
+    run_workspace_scan_streaming_with_req_id(ctx, clear, detail, "", on_event)
+}
 
-    let guard = std::sync::Arc::new(ActiveScanGuard::acquire(
+/// Same as [`run_workspace_scan_streaming`], stamping `broadcast_request_id` onto every
+/// broadcasted `SCAN_PROGRESS_EVENT` frame so WebSocket callers keep correlation IDs intact.
+pub fn run_workspace_scan_streaming_with_req_id(
+    ctx: &ServerContext,
+    clear: bool,
+    detail: ce_indexing::ProgressDetail,
+    broadcast_request_id: &str,
+    on_event: ce_indexing::ProgressEventSink,
+) -> Result<IndexStats, String> {
+    let guard = ActiveScanGuard::acquire(
         &ctx.workspace_root,
         json!({
             "phase": "Starting",
@@ -610,20 +722,223 @@ pub fn run_workspace_scan_streaming(
             "totalFiles": 0,
             "processedFiles": 0
         }),
-    ));
+    );
+    run_workspace_scan_with_guard(ctx, clear, detail, broadcast_request_id, guard, on_event)
+}
+
+fn run_workspace_scan_with_guard(
+    ctx: &ServerContext,
+    clear: bool,
+    detail: ce_indexing::ProgressDetail,
+    broadcast_request_id: &str,
+    guard: ActiveScanGuard,
+    on_event: ce_indexing::ProgressEventSink,
+) -> Result<IndexStats, String> {
+    let db_path = ctx.db_path.clone().unwrap_or_else(|| {
+        ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join(ce_storage::GRAPH_DB_FILE)
+    });
+    if clear && db_path.exists() {
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    let guard = std::sync::Arc::new(guard);
     let guard_cb = std::sync::Arc::clone(&guard);
+    let ws_root_cb = ctx.workspace_root.clone();
+    let req_id_cb = broadcast_request_id.to_owned();
 
     let opts = IndexOptions::new(&ctx.workspace_root, db_path)
         .with_clear(clear)
         .with_progress_detail(detail)
         .with_progress_events(std::sync::Arc::new(move |ev| {
-            guard_cb.update(progress_event_to_ws_payload(ev));
+            let ws_payload = progress_event_to_ws_payload(ev);
+            if ws_payload.get("phase").and_then(Value::as_str) == Some("Completed") {
+                guard_cb.clear();
+            } else {
+                guard_cb.update(ws_payload.clone());
+            }
+            broadcast_ws_message(&ws_root_cb, "SCAN_PROGRESS_EVENT", &req_id_cb, ws_payload);
             on_event(ev);
         }));
 
     let semantics = SemanticsRegistry::with_all_platforms();
     let indexer = IndexerV2::new(ctx.parsers.as_ref(), &semantics);
     indexer.scan(&opts).map_err(|e| format!("Scan failed: {e}"))
+}
+
+/// Checks whether `.ce/graph.db` needs schema migration on `ce serve` startup; if so, marks
+/// the workspace active immediately and runs the migration on a background thread while
+/// streaming live milestones to `/api/status` and all connected WebSocket clients.
+pub fn spawn_startup_migration_if_needed(ctx: &std::sync::Arc<ServerContext>) {
+    let db_path = ctx.db_path.clone().unwrap_or_else(|| {
+        ce_storage::resolve_ce_data_dir(&ctx.workspace_root).join(ce_storage::GRAPH_DB_FILE)
+    });
+    let Ok(Some(from_ver)) = ce_storage::migration::peek_needs_migration(&db_path) else {
+        return;
+    };
+    let to_ver = ce_storage::CURRENT_SCHEMA_VERSION;
+    let init_msg = format!("Migrating graph database (v{from_ver} -> v{to_ver})...");
+    let Some(guard) = ActiveScanGuard::try_acquire(
+        &ctx.workspace_root,
+        json!({
+            "phase": "Indexing",
+            "stage": "migration",
+            "tag": "DB",
+            "isMigrating": true,
+            "fromVersion": from_ver,
+            "toVersion": to_ver,
+            "percentage": 2,
+            "currentFile": init_msg,
+            "message": init_msg
+        }),
+    ) else {
+        return;
+    };
+
+    let ws_root = ctx.workspace_root.clone();
+    std::thread::spawn(move || {
+        let res = ce_storage::migration::migrate_database_file_with_progress(
+            &db_path,
+            from_ver,
+            |pct, step_msg| {
+                let payload = json!({
+                    "phase": "Indexing",
+                    "stage": "migration",
+                    "tag": "DB",
+                    "isMigrating": true,
+                    "fromVersion": from_ver,
+                    "toVersion": to_ver,
+                    "percentage": pct,
+                    "currentFile": step_msg,
+                    "message": step_msg
+                });
+                guard.update(payload.clone());
+                broadcast_ws_message(&ws_root, "SCAN_PROGRESS_EVENT", "startup-migration", payload);
+            },
+        );
+
+        // Release active migration guard BEFORE notifying clients so immediate follow-up
+        // queries see `isScanning = false` and read the newly committed v9 database.
+        drop(guard);
+
+        match res {
+            Ok(final_ver) => {
+                let done_msg = format!("Database migrated (v{from_ver} -> v{final_ver})");
+                broadcast_ws_message(
+                    &ws_root,
+                    "SCAN_PROGRESS_EVENT",
+                    "startup-migration",
+                    json!({
+                        "phase": "Completed",
+                        "stage": "migration",
+                        "tag": "DB",
+                        "percentage": 100,
+                        "currentFile": done_msg,
+                        "message": done_msg
+                    }),
+                );
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                broadcast_ws_message(
+                    &ws_root,
+                    "GRAPH_PATCH_EVENT",
+                    "startup-migration",
+                    json!({
+                        "timestamp": now_ms,
+                        "reason": "migration_completed",
+                        "addedNodes": [],
+                        "updatedNodes": [],
+                        "removedNodeIds": [],
+                        "addedEdges": [],
+                        "removedEdgeIds": []
+                    }),
+                );
+            }
+            Err(e) => {
+                let err_msg = format!("Database migration failed: {e}");
+                broadcast_ws_message(
+                    &ws_root,
+                    "SCAN_PROGRESS_EVENT",
+                    "startup-migration",
+                    json!({
+                        "phase": "Failed",
+                        "stage": "migration",
+                        "tag": "DB",
+                        "percentage": 0,
+                        "currentFile": err_msg,
+                        "message": err_msg
+                    }),
+                );
+            }
+        }
+    });
+}
+
+/// Starts a background workspace scan (`POST /api/scan`) if no scan or migration is currently
+/// active on `ctx.workspace_root`. Returns `true` if a new scan started, or `false` if one was
+/// already running (callers can attach to `/api/status` or WebSocket broadcasts in both cases).
+pub fn start_workspace_scan_background(ctx: std::sync::Arc<ServerContext>, clear: bool) -> bool {
+    let initial = json!({
+        "phase": "Starting",
+        "stage": "discovery",
+        "tag": "L1",
+        "percentage": 0,
+        "currentFile": ctx.workspace_root_str(),
+        "message": "Starting workspace scan...",
+        "totalFiles": 0,
+        "processedFiles": 0
+    });
+    let Some(guard) = ActiveScanGuard::try_acquire(&ctx.workspace_root, initial.clone()) else {
+        return false;
+    };
+    broadcast_ws_message(&ctx.workspace_root, "SCAN_PROGRESS_EVENT", "http-scan", initial);
+    std::thread::spawn(move || {
+        let ws_root = ctx.workspace_root.clone();
+        let res = run_workspace_scan_with_guard(
+            &ctx,
+            clear,
+            ce_indexing::ProgressDetail::Standard,
+            "http-scan",
+            guard,
+            std::sync::Arc::new(|_| {}),
+        );
+        match res {
+            Ok(_stats) => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                broadcast_ws_message(
+                    &ws_root,
+                    "GRAPH_PATCH_EVENT",
+                    "http-scan",
+                    json!({
+                        "timestamp": now_ms,
+                        "reason": "scan_completed",
+                        "addedNodes": [],
+                        "updatedNodes": [],
+                        "removedNodeIds": [],
+                        "addedEdges": [],
+                        "removedEdgeIds": []
+                    }),
+                );
+            }
+            Err(e) => {
+                broadcast_ws_message(
+                    &ws_root,
+                    "SCAN_PROGRESS_EVENT",
+                    "http-scan",
+                    json!({
+                        "phase": "Failed",
+                        "percentage": 0,
+                        "currentFile": e
+                    }),
+                );
+            }
+        }
+    });
+    true
 }
 
 /// Runs a workspace scan via `ce-indexing` while capturing phase progress messages in order.

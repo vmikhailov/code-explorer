@@ -108,6 +108,10 @@ pub fn spawn_http_server(config: HttpServerConfig) -> Result<RunningHttpServer, 
         parsers: Arc::clone(&config.parsers),
     });
 
+    // If an older graph.db exists (v1..v8 < v9), start in-place migration immediately
+    // on a background thread while publishing live progress to /api/status and /ws.
+    crate::mutations::spawn_startup_migration_if_needed(&ctx);
+
     let handshake_json = serde_json::json!({
         "status": "ready",
         "port": actual_port,

@@ -183,7 +183,7 @@ fn dispatch_get(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpRespo
         };
     }
     if path == "/api/database/upgrade" {
-        return upgrade_ok_response();
+        return handle_database_upgrade(ctx);
     }
     if path == "/api/gates" {
         return if req.query_bool("evaluate") == Some(true) || req.query_param("gateId").is_some() {
@@ -213,7 +213,10 @@ fn dispatch_get(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpRespo
 
 fn dispatch_post(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpResponse {
     if path == "/api/database/upgrade" {
-        return upgrade_ok_response();
+        return handle_database_upgrade(ctx);
+    }
+    if path == "/api/scan" {
+        return handle_scan_trigger(req, ctx);
     }
     if path == "/api/gates/check" {
         return handle_gates_check(req, ctx);
@@ -228,16 +231,55 @@ fn dispatch_post(req: &HttpRequest, ctx: &ServerContext, path: &str) -> HttpResp
     HttpResponse::not_found(format!("Unknown endpoint: {} {}", req.method, req.path))
 }
 
-fn upgrade_ok_response() -> HttpResponse {
+fn handle_database_upgrade(ctx: &ServerContext) -> HttpResponse {
+    match ctx.open_store() {
+        Ok(store) => {
+            let ver = store.schema_version();
+            HttpResponse::ok_json(&json!({
+                "upgraded": true,
+                "fromVersion": ver,
+                "currentVersion": ce_storage::CURRENT_SCHEMA_VERSION,
+                "message": format!("Database schema is up to date (v{ver}).")
+            }))
+        }
+        Err(e) => HttpResponse::server_error(e),
+    }
+}
+
+fn handle_scan_trigger(req: &HttpRequest, ctx: &ServerContext) -> HttpResponse {
+    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+    let clear = body
+        .get("clear")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let started = crate::mutations::start_workspace_scan_background(Arc::new(ctx.clone()), clear);
+    let progress = crate::mutations::current_workspace_scan_progress(&ctx.workspace_root);
     HttpResponse::ok_json(&json!({
-        "upgraded": true,
-        "fromVersion": 7,
-        "currentVersion": 7,
-        "message": "Database schema is already up to date (v7)."
+        "success": true,
+        "started": started,
+        "isScanning": true,
+        "scanProgress": progress
     }))
 }
 
 fn handle_status(ctx: &ServerContext) -> HttpResponse {
+    if let Some(progress) = crate::mutations::current_workspace_scan_progress(&ctx.workspace_root) {
+        let is_migrating = progress
+            .get("isMigrating")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return HttpResponse::ok_json(&json!({
+            "status": if is_migrating { "migrating" } else { "scanning" },
+            "version": ctx.version,
+            "workspace": ctx.workspace_root_str(),
+            "nodes": "[{\"cnt\":0}]",
+            "edges": "[{\"cnt\":0}]",
+            "isScanning": true,
+            "isMigrating": is_migrating,
+            "scanProgress": progress
+        }));
+    }
+
     match ctx
         .open_store()
         .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
@@ -248,7 +290,8 @@ fn handle_status(ctx: &ServerContext) -> HttpResponse {
             "workspace": ctx.workspace_root_str(),
             "nodes": format!("[{{\"cnt\":{nodes}}}]"),
             "edges": format!("[{{\"cnt\":{edges}}}]"),
-            "isScanning": crate::mutations::current_workspace_scan_progress(&ctx.workspace_root).is_some()
+            "isScanning": false,
+            "isMigrating": false
         })),
         Err(e) => HttpResponse::server_error(e),
     }
@@ -317,9 +360,9 @@ fn handle_metadata(ctx: &ServerContext) -> HttpResponse {
         },
         "totalNodes": l1 + l2 + l3 + l4,
         "totalEdges": edges,
-        "isSchemaOutdated": false,
-        "schemaVersion": 7,
-        "currentSchemaVersion": 7
+        "isSchemaOutdated": store.schema_version() < ce_storage::CURRENT_SCHEMA_VERSION,
+        "schemaVersion": store.schema_version(),
+        "currentSchemaVersion": ce_storage::CURRENT_SCHEMA_VERSION
     }))
 }
 

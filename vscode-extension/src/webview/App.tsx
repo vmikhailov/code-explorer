@@ -31,6 +31,7 @@ import { CicdPipelineView } from './components/CicdPipelineView';
 import { DeploymentMapView } from './components/DeploymentMapView';
 import { OntologyExplorerView } from './components/OntologyExplorerView';
 import { IconLegendView } from './components/IconLegendView';
+import { DomainIdentifierView } from './components/DomainIdentifierView';
 import {
   CommandManager,
   CommandProvider,
@@ -61,6 +62,7 @@ const SELF_LOADING_VIEW_MODES = new Set<ViewMode>([
   'gate-editor',
   'ontology',
   'icon-legend',
+  'domain-identifier',
 ]);
 
 declare global {
@@ -560,6 +562,7 @@ export const App: React.FC = () => {
 
   const viewModeRef = useRef<ViewMode>(viewMode);
   viewModeRef.current = viewMode;
+  const settingsReturnViewRef = useRef<ViewMode>('contexts');
 
   const selectedProjectRef = useRef<string>(selectedProject);
   selectedProjectRef.current = selectedProject;
@@ -591,6 +594,9 @@ export const App: React.FC = () => {
       if (viewModeRef.current === targetMode) return;
       if (targetMode === 'semantic' || targetMode === 'contexts') {
         setSelectedDrawerNode(null);
+      }
+      if (targetMode === 'settings' && viewModeRef.current !== 'settings') {
+        settingsReturnViewRef.current = viewModeRef.current;
       }
       setViewMode(targetMode);
       viewModeRef.current = targetMode;
@@ -646,7 +652,10 @@ export const App: React.FC = () => {
       const prevProject = selectedProjectRef.current;
       if (prevProject === targetProject && viewModeRef.current === targetMode) return;
       if (viewModeRef.current !== targetMode) {
-        setViewMode(targetMode);
+        if (targetMode === 'settings' && viewModeRef.current !== 'settings') {
+        settingsReturnViewRef.current = viewModeRef.current;
+      }
+      setViewMode(targetMode);
         viewModeRef.current = targetMode;
         commandManager.setScope(targetMode);
       }
@@ -1100,8 +1109,16 @@ export const App: React.FC = () => {
               setIsScanning(true);
               if (resp.scanProgress) {
                 setScanProgress(resp.scanProgress);
+              } else if (resp.isMigrating) {
+                setScanProgress({
+                  phase: 'Indexing',
+                  stage: 'migration',
+                  isMigrating: true,
+                  percentage: 2,
+                  currentFile: 'Migrating graph database schema...',
+                  message: 'Migrating graph database schema...',
+                });
               }
-              setScanNotification({ type: 'info', text: 'Workspace indexing is currently in progress...' });
             } else if (resp.isSchemaOutdated) {
               logToExtension(
                 'WARN',
@@ -1126,19 +1143,21 @@ export const App: React.FC = () => {
             if (scanEv.phase === 'Starting' || scanEv.phase === 'Indexing') {
               setIsScanning(true);
               const stagePrefix =
-                scanEv.stage === 'discovery'
-                  ? 'Discovering'
-                  : scanEv.stage === 'layer1'
-                    ? 'Topology'
-                    : scanEv.stage === 'layer2'
-                      ? 'Projects'
-                      : scanEv.stage === 'layer3_4'
-                        ? 'Parsing'
-                        : scanEv.stage === 'layer5'
-                          ? 'Linking'
-                          : scanEv.stage === 'persist'
-                            ? 'Saving'
-                            : 'Scanning';
+                scanEv.isMigrating || scanEv.stage === 'migration'
+                  ? 'Migrating DB'
+                  : scanEv.stage === 'discovery'
+                    ? 'Discovering'
+                    : scanEv.stage === 'layer1'
+                      ? 'Topology'
+                      : scanEv.stage === 'layer2'
+                        ? 'Projects'
+                        : scanEv.stage === 'layer3_4'
+                          ? 'Parsing'
+                          : scanEv.stage === 'layer5'
+                            ? 'Linking'
+                            : scanEv.stage === 'persist'
+                              ? 'Saving'
+                              : 'Scanning';
               vscodeApi?.postMessage({
                 type: 'SCAN_STATUS_UPDATE',
                 isScanning: true,
@@ -1563,7 +1582,7 @@ export const App: React.FC = () => {
   return (
     <CommandProvider manager={commandManager}>
       <div id="app">
-        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && (
+        {viewMode !== 'grid' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'icon-legend' && viewMode !== 'domain-identifier' && (
           <Toolbar
             viewMode={viewMode}
             onSwitchViewMode={(m) => handleViewModeChange(m)}
@@ -1689,81 +1708,118 @@ export const App: React.FC = () => {
         )}
 
         <main className="main-viewport">
-          {isScanning && (
-            <div className="floating-scan-progress">
-              <div className="scan-progress-content">
-                <span className="scan-spinner">⚡</span>
-                <span className="scan-phase-label">
-                  {scanProgress?.stage === 'discovery'
-                    ? 'Discovering files...'
-                    : scanProgress?.stage === 'layer1'
-                      ? 'Building topology...'
-                      : scanProgress?.stage === 'layer2'
-                        ? 'Detecting projects...'
-                        : scanProgress?.stage === 'layer3_4'
-                          ? 'Parsing files...'
-                          : scanProgress?.stage === 'layer5'
-                            ? 'Resolving links...'
-                            : scanProgress?.stage === 'persist'
-                              ? 'Saving graph...'
-                              : scanProgress?.phase === 'Indexing'
-                                ? 'Indexing Workspace...'
-                                : 'Scanning...'}
-                </span>
-                {scanProgress?.currentFile && (
-                  <span className="scan-file-label" title={scanProgress.currentFile}>
-                    {scanProgress.currentFile}
-                  </span>
-                )}
-                <span className="scan-percent-badge">
-                  {Math.round(scanProgress?.percentage || 0)}%
-                </span>
-              </div>
-              <div className="scan-progress-track">
-                <div
-                  className="scan-progress-bar"
-                  style={{ width: `${Math.min(100, Math.max(0, scanProgress?.percentage || 0))}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Global Loading Overlay when fetching initial graph data */}
-          {((viewMode === 'flow' && !flowGraph) ||
-            (viewMode === 'contexts' && !contextsGraph) ||
-            (viewMode === 'layers' && !layersGraph && !fullGraph) ||
-            ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
-            (viewMode === 'c1' && !c1Graph && !fullGraph) ||
-            (viewMode !== 'flow' && viewMode !== 'contexts' && viewMode !== 'layers' && viewMode !== 'semantic' && viewMode !== 'matrix' && viewMode !== 'project' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'c1' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && !fullGraph)) &&
+        {(() => {
+          const needsInitialGraph =
+            ((viewMode === 'flow' && !flowGraph) ||
+              (viewMode === 'contexts' && !contextsGraph) ||
+              (viewMode === 'layers' && !layersGraph && !fullGraph) ||
+              ((viewMode === 'semantic' || viewMode === 'matrix') && !domainGraph && !fullGraph) ||
+              (viewMode === 'c1' && !c1Graph && !fullGraph) ||
+              (viewMode !== 'flow' &&
+                viewMode !== 'contexts' &&
+                viewMode !== 'layers' &&
+                viewMode !== 'semantic' &&
+                viewMode !== 'matrix' &&
+                viewMode !== 'project' &&
+                viewMode !== 'project-dependencies' &&
+                viewMode !== 'cicd' &&
+                viewMode !== 'infrastructure' &&
+                viewMode !== 'c1' &&
+                viewMode !== 'settings' &&
+                viewMode !== 'gate-editor' &&
+                viewMode !== 'ontology' &&
+                viewMode !== 'icon-legend' &&
+                viewMode !== 'domain-identifier' &&
+                !fullGraph)) &&
             connectionStatus !== 'error' &&
             connectionStatus !== 'disconnected' &&
-            activeError?.code !== 'SCHEMA_OUTDATED' && (
-              <div className="view-loading-overlay">
-                <div className="view-loading-card">
-                  <div className="view-loading-spinner" />
-                  <div className="view-loading-content">
-                    <span className="view-loading-title">
-                      {viewMode === 'flow'
-                        ? `Loading dependencies for ${selectedProject || 'project'}...`
-                        : viewMode === 'contexts'
-                        ? 'Loading Bounded Context Map...'
-                        : viewMode === 'layers'
-                        ? 'Loading Architecture Tiers...'
-                        : viewMode === 'semantic'
-                        ? 'Loading Domain Architecture...'
-                        : viewMode === 'matrix'
-                        ? 'Loading Architecture Matrix...'
-                        : viewMode === 'c1'
-                        ? 'Loading System Context...'
-                        : 'Loading architecture graph...'}
-                    </span>
-                    <span className="view-loading-subtitle">
-                      Querying CodeExplorer server
-                    </span>
+            activeError?.code !== 'SCHEMA_OUTDATED';
+
+          const isMigratingStage = Boolean(
+            scanProgress?.isMigrating || scanProgress?.stage === 'migration'
+          );
+          const scanPhaseLabel = isMigratingStage
+            ? scanProgress?.fromVersion && scanProgress?.toVersion
+              ? `Migrating graph database (v${scanProgress.fromVersion} → v${scanProgress.toVersion})...`
+              : 'Migrating graph database schema...'
+            : scanProgress?.stage === 'discovery'
+              ? 'Discovering files...'
+              : scanProgress?.stage === 'layer1'
+                ? 'Building topology...'
+                : scanProgress?.stage === 'layer2'
+                  ? 'Detecting projects...'
+                  : scanProgress?.stage === 'layer3_4'
+                    ? 'Parsing files...'
+                    : scanProgress?.stage === 'layer5'
+                      ? 'Resolving links...'
+                      : scanProgress?.stage === 'persist'
+                        ? 'Saving graph...'
+                        : scanProgress?.phase === 'Indexing'
+                          ? 'Indexing Workspace...'
+                          : 'Scanning...';
+          const clampedPct = Math.min(100, Math.max(0, Math.round(scanProgress?.percentage || 0)));
+
+          return (
+            <>
+              {/* Show compact floating pill ONLY when a diagram is already loaded; otherwise show the central progress card */}
+              {isScanning && !needsInitialGraph && (
+                <div className="floating-scan-progress">
+                  <div className="scan-progress-content">
+                    <span className="scan-spinner">⚡</span>
+                    <span className="scan-phase-label">{scanPhaseLabel}</span>
+                    {scanProgress?.currentFile && (
+                      <span className="scan-file-label" title={scanProgress.currentFile}>
+                        {scanProgress.currentFile}
+                      </span>
+                    )}
+                    <span className="scan-percent-badge">{clampedPct}%</span>
+                  </div>
+                  <div className="scan-progress-track">
+                    <div className="scan-progress-bar" style={{ width: `${clampedPct}%` }} />
                   </div>
                 </div>
-              </div>
-            )}
+              )}
+
+              {/* Unified central loading / migration / initial-scan card (never stacked with floating-scan-progress) */}
+              {needsInitialGraph && (
+                <div className="view-loading-overlay">
+                  <div className="view-loading-card">
+                    <div className="view-loading-spinner" />
+                    <div className="view-loading-content" style={{ minWidth: isScanning ? 280 : undefined }}>
+                      <span className="view-loading-title">
+                        {isScanning
+                          ? `${scanPhaseLabel} (${clampedPct}%)`
+                          : viewMode === 'flow'
+                            ? `Loading dependencies for ${selectedProject || 'project'}...`
+                            : viewMode === 'contexts'
+                              ? 'Loading Bounded Context Map...'
+                              : viewMode === 'layers'
+                                ? 'Loading Architecture Tiers...'
+                                : viewMode === 'semantic'
+                                  ? 'Loading Domain Architecture...'
+                                  : viewMode === 'matrix'
+                                    ? 'Loading Architecture Matrix...'
+                                    : viewMode === 'c1'
+                                      ? 'Loading System Context...'
+                                      : 'Loading architecture graph...'}
+                      </span>
+                      <span className="view-loading-subtitle">
+                        {isScanning
+                          ? scanProgress?.currentFile || scanProgress?.message || 'Updating graph database...'
+                          : 'Querying CodeExplorer server'}
+                      </span>
+                      {isScanning && (
+                        <div className="scan-progress-track" style={{ marginTop: 8 }}>
+                          <div className="scan-progress-bar" style={{ width: `${clampedPct}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
           <ErrorBoundary onLogError={(err) => logToExtension('ERROR', `View crash: ${err.message}\n${err.stack}`)}>
             {viewMode === 'c1' && (
@@ -1985,7 +2041,7 @@ export const App: React.FC = () => {
                 onSaveSettings={handleSaveAiSettings}
                 onTestConnection={handleTestAiConnection}
                 onDownloadGguf={handleDownloadGguf}
-                onClose={() => handleViewModeChange('contexts')}
+                onClose={() => handleViewModeChange(settingsReturnViewRef.current || 'contexts')}
                 testResult={testAiResult}
                 isTesting={isTestingAi}
               />
@@ -2002,11 +2058,21 @@ export const App: React.FC = () => {
             {viewMode === 'icon-legend' && (
               <IconLegendView onOpenOntologyMap={() => handleViewModeChange('ontology')} />
             )}
+
+            {viewMode === 'domain-identifier' && (
+              <DomainIdentifierView
+                onOpenSettings={() => {
+                  vscodeApi?.postMessage({ type: 'GET_AI_SETTINGS' });
+                  handleViewModeChange('settings');
+                }}
+                onOpenArchitectureMap={() => handleViewModeChange('semantic')}
+              />
+            )}
           </ErrorBoundary>
         </main>
 
         {/* Slide-out drawer for node inspection across all views (suppressed in semantic domain view, settings, gate editor, ontology map, and project-dependencies) */}
-        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && (
+        {selectedDrawerNode && viewMode !== 'semantic' && viewMode !== 'project-dependencies' && viewMode !== 'cicd' && viewMode !== 'infrastructure' && viewMode !== 'settings' && viewMode !== 'gate-editor' && viewMode !== 'ontology' && viewMode !== 'icon-legend' && viewMode !== 'domain-identifier' && (
           <aside className="drawer" role="complementary" aria-label="Node Inspector">
             <div className="drawer-header">
               <span className={`badge badge-${(selectedDrawerNode.kind || '').toLowerCase()}`}>

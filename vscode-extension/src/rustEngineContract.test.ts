@@ -116,6 +116,13 @@ const { GateStateManager } = require('./gateStateManager') as typeof import('./g
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { CodeExplorerTreeDataProvider } = require('./codeExplorerTreeProvider') as typeof import('./codeExplorerTreeProvider');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
+const {
+  clearDomainsFile,
+  collectDomainSkeleton,
+  parseAndNormalizeDomainsResponse,
+  saveDomainsFile,
+} = require('./services/domainIdentifierService') as typeof import('./services/domainIdentifierService');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { buildMcpEntryPayload } = require('./mcpRegistration') as typeof import('./mcpRegistration');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const {
@@ -537,10 +544,41 @@ async function runRustEngineContractTests(): Promise<void> {
       're-evaluating single gate after ratchet must keep all other gates Pending'
     );
 
-    // 9. Real CodeExplorerTreeDataProvider recursive sidebar expansion (4 root sections -> children -> grandchildren)
+    // 9. Real CodeExplorerTreeDataProvider recursive sidebar expansion (5 root sections including Domains empty + populated states)
+    clearDomainsFile(tempWs);
+    treeProvider.refresh();
+    const emptyDomRoots = await treeProvider.getChildren();
+    assert.strictEqual(emptyDomRoots.length, 5, `Expected 5 sidebar root sections, got ${emptyDomRoots.length}`);
+    assert.strictEqual(emptyDomRoots[0].itemType, 'root-domains');
+    assert.strictEqual(emptyDomRoots[0].description, 'Not identified');
+    const emptyDomChildren = await treeProvider.getChildren(emptyDomRoots[0]);
+    assert.strictEqual(emptyDomChildren.length, 1);
+    assert.strictEqual(emptyDomChildren[0].itemType, 'domain-identify-action');
+    assert.strictEqual(emptyDomChildren[0].command?.command, 'codeExplorer.identifyDomains');
+
+    // Verify full E2E Domain Identifier skeleton collection + normalization + tree drill-down against live Rust engine
+    const liveSkeleton = await collectDomainSkeleton(transport, tempWs);
+    const normalizedDomains = parseAndNormalizeDomainsResponse(
+      JSON.stringify({
+        domains: [
+          {
+            name: 'OrderCommerce',
+            displayName: 'Order & Billing Commerce',
+            description: 'Order creation and payment validation.',
+            codicon: 'credit-card',
+            projects: ['Orders.Api', 'Billing.Core'],
+          },
+        ],
+      }),
+      liveSkeleton,
+      'test/e2e-model'
+    );
+    saveDomainsFile(tempWs, normalizedDomains);
+
     treeProvider.refresh();
     const rootSections = await treeProvider.getChildren();
-    assert.strictEqual(rootSections.length, 4, `Expected 4 sidebar root sections, got ${rootSections.length}`);
+    assert.strictEqual(rootSections.length, 5, `Expected 5 sidebar root sections, got ${rootSections.length}`);
+    assert.strictEqual(rootSections[0].description, '1 domain');
     for (const section of rootSections) {
       const children = await treeProvider.getChildren(section);
       assert.ok(children.length >= 1, `Expected children under sidebar section ${section.label}`);

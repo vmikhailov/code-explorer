@@ -34,10 +34,16 @@ import {
   buildDatabaseEvidenceItems,
   formatGraphUpdateTime,
   buildManagementItems,
+  buildIdentifyDomainsActionItem,
+  buildConfiguredDomainRootItems,
+  buildIdentifiedDomainChildItems,
+  buildServiceTreeItemForDomain,
   TREE_ITEM_TYPES,
   TREE_ICONS,
   TREE_LABELS,
 } from './codeExplorerTreeHelpers';
+import { loadDomainsFile } from './services/domainIdentifierService';
+import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
 
 const DATABASE_NODES_ENDPOINT = '/api/nodes?kind=Database&limit=500';
 const DATABASE_PROP_ENGINE = 'engine';
@@ -102,6 +108,9 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
 
   private _ontologyCache: OntologyLayersResponseDto | null = null;
   private _servicesCache: ServiceSummaryDto[] | null = null;
+  private _servicesInFlight: Promise<ServiceSummaryDto[]> | null = null;
+  private _projectsCache: string[] | null = null;
+  private _projectsInFlight: Promise<string[] | null> | null = null;
   private _serviceDetailsCache = new Map<string, ServiceOntologyDetailsDto>();
   private _boundedContextsCache: BoundedContextMapDto | null = null;
   private _metadataCache: MetadataDto | null = null;
@@ -109,9 +118,16 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
   refresh(): void {
     this._ontologyCache = null;
     this._servicesCache = null;
+    this._servicesInFlight = null;
+    this._projectsCache = null;
+    this._projectsInFlight = null;
     this._serviceDetailsCache.clear();
     this._boundedContextsCache = null;
     this._metadataCache = null;
+    this._onDidChangeTreeData.fire();
+  }
+
+  refreshViewOnly(): void {
     this._onDidChangeTreeData.fire();
   }
 
@@ -179,22 +195,30 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
   }
 
   private async getOntologyServices(): Promise<ServiceSummaryDto[]> {
-    if (this._servicesCache && this._servicesCache.length > 0) {
+    if (this._servicesCache !== null) {
       return this._servicesCache;
     }
-    const serverInfo = await this.getServerInfo();
-    if (serverInfo) {
-      try {
-        const res = await this.transport.get<ServiceSummaryDto[]>('/api/ontology/services', { autoStart: false });
-        if (Array.isArray(res)) {
-          this._servicesCache = res;
-          return res;
-        }
-      } catch (e: any) {
-        this.outputChannel.appendLine(`[TreeProvider] getOntologyServices error: ${e.message}`);
-      }
+    if (this._servicesInFlight) {
+      return this._servicesInFlight;
     }
-    return [];
+    this._servicesInFlight = (async () => {
+      const serverInfo = await this.getServerInfo();
+      if (serverInfo) {
+        try {
+          const res = await this.transport.get<ServiceSummaryDto[]>('/api/ontology/services', { autoStart: false });
+          if (Array.isArray(res)) {
+            this._servicesCache = res;
+            return res;
+          }
+        } catch (e: any) {
+          this.outputChannel.appendLine(`[TreeProvider] getOntologyServices error: ${e.message}`);
+        }
+      }
+      return [];
+    })().finally(() => {
+      this._servicesInFlight = null;
+    });
+    return this._servicesInFlight;
   }
 
   private async getServiceCapabilities(serviceName: string): Promise<ServiceOntologyDetailsDto | null> {
@@ -278,7 +302,41 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
         return [initItem, ontologyPreviewItem, noticeItem];
       }
 
+      const activity = WorkspaceProgressCoordinator.getInstance()?.getSnapshot();
+      let activeProgressItem: CodeExplorerTreeItem | null = null;
+      if (activity?.active) {
+        activeProgressItem = new CodeExplorerTreeItem(
+          'active-progress',
+          activity.treeLabel,
+          vscode.TreeItemCollapsibleState.None
+        );
+        activeProgressItem.id = 'codeExplorer.activeProgress';
+        activeProgressItem.description = activity.treeDescription;
+        activeProgressItem.iconPath = new vscode.ThemeIcon('sync~spin');
+        activeProgressItem.tooltip = `${activity.title}\n${activity.detailMessage}`;
+      }
+
       // Root level sections:
+      const domainsCfg = loadDomainsFile(root);
+      const domainCount = domainsCfg.domains.length;
+      const domainsRoot = new CodeExplorerTreeItem(
+        TREE_ITEM_TYPES.ROOT_DOMAINS,
+        TREE_LABELS.ROOT_DOMAINS,
+        domainCount === 0
+          ? vscode.TreeItemCollapsibleState.Expanded
+          : vscode.TreeItemCollapsibleState.Collapsed
+      );
+      domainsRoot.id = TREE_ITEM_TYPES.ROOT_DOMAINS;
+      domainsRoot.iconPath = new vscode.ThemeIcon(TREE_ICONS.GLOBE);
+      domainsRoot.description =
+        domainCount === 0
+          ? 'Not identified'
+          : `${domainCount} ${domainCount === 1 ? 'domain' : 'domains'}`;
+      domainsRoot.tooltip =
+        domainCount === 0
+          ? 'Business domains have not been identified yet. Click "Identify Domains (AI)" inside to classify workspace modules into .ce/domains.json.'
+          : `Business domains loaded from .ce/domains.json (${domainCount} configured). Use inline actions to re-identify via AI or edit .ce/domains.json.`;
+
       const diagramsRoot = new CodeExplorerTreeItem(
         TREE_ITEM_TYPES.ROOT_DIAGRAMS,
         TREE_LABELS.ROOT_DIAGRAMS,
@@ -320,12 +378,14 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
         } else {
           gatesRoot.description = `${gatesCache.passedCount}/${gatesCache.totalGates} passed`;
         }
-      } else {
+      } else if (!activity?.active) {
         this.getServerInfo().then((info) => {
           if (info && !this.gateStateManager.isEvaluating() && !this.gateStateManager.getSuite()) {
             this.gateStateManager.loadSuite().catch(() => {});
           }
         });
+      } else {
+        gatesRoot.description = activity.kind === 'migration' ? 'Waiting for DB migration…' : 'Waiting for scan…';
       }
       gatesRoot.tooltip = 'Semantic Invariant Gates (SIG): Architectural fitness functions, OpenCypher checks, and ratchet baselines';
 
@@ -339,12 +399,16 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
         vscode.TreeItemCollapsibleState.Collapsed
       );
       managementRoot.iconPath = new vscode.ThemeIcon(TREE_ICONS.TOOLS);
-      managementRoot.description = serverInfo
-        ? (metaCache ? `Online :${serverInfo.port} · ${metaCache.totalNodes.toLocaleString()} nodes` : `Online :${serverInfo.port}`)
-        : isStarting ? 'Starting...' : 'Offline';
+      managementRoot.description = activity?.active && serverInfo
+        ? `Online :${serverInfo.port} · ${activity.statusBarLabel}`
+        : serverInfo
+          ? (metaCache ? `Online :${serverInfo.port} · ${metaCache.totalNodes.toLocaleString()} nodes` : `Online :${serverInfo.port}`)
+          : isStarting ? 'Starting...' : 'Offline';
       managementRoot.tooltip = 'Graph server, SQLite WAL storage, AI models, and workspace lifecycle';
 
-      return [diagramsRoot, layersRoot, gatesRoot, managementRoot];
+      return activeProgressItem
+        ? [activeProgressItem, domainsRoot, diagramsRoot, layersRoot, gatesRoot, managementRoot]
+        : [domainsRoot, diagramsRoot, layersRoot, gatesRoot, managementRoot];
     }
 
     if (element.itemType === 'root-gates') {
@@ -361,7 +425,32 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     }
 
     if (element.itemType === 'domain-item') {
+      if (element.data?.identifiedDomain) {
+        const [services, projects] = await Promise.all([
+          this.getOntologyServices(),
+          this.getWorkspaceProjects(),
+        ]);
+        const nonTestCount = (projects || []).filter(
+          (p) => p && !p.toLowerCase().startsWith('environment.') && !/(?:^|[._-])(tests?|specs?)$/i.test(p)
+        ).length;
+        return buildIdentifiedDomainChildItems(
+          element.data.identifiedDomain,
+          services,
+          nonTestCount <= 2
+        );
+      }
       return buildBoundedContextItemsForDomain(element.data?.domain, element.data?.map);
+    }
+
+    if (element.itemType === 'domain-unassigned-item') {
+      const unassigned: string[] = element.data?.unassignedProjects || [];
+      const services = await this.getOntologyServices();
+      const serviceMap = new Map<string, ServiceSummaryDto>();
+      for (const s of services || []) {
+        serviceMap.set(s.serviceName.toLowerCase(), s);
+        serviceMap.set(s.serviceId.toLowerCase(), s);
+      }
+      return unassigned.map((projName) => buildServiceTreeItemForDomain(projName, serviceMap));
     }
 
     if (element.itemType === 'bounded-context-item') {
@@ -416,41 +505,45 @@ export class CodeExplorerTreeDataProvider implements vscode.TreeDataProvider<Cod
     return [];
   }
 
+  private async getWorkspaceProjects(): Promise<string[] | null> {
+    if (this._projectsCache !== null) {
+      return this._projectsCache;
+    }
+    if (this._projectsInFlight) {
+      return this._projectsInFlight;
+    }
+    this._projectsInFlight = (async () => {
+      const serverInfo = await this.getServerInfo();
+      if (serverInfo) {
+        try {
+          const res = await this.transport.get<string[]>('/api/projects', { autoStart: false });
+          if (Array.isArray(res)) {
+            this._projectsCache = res;
+            return res;
+          }
+        } catch (e: any) {
+          this.outputChannel.appendLine(`[TreeProvider] getWorkspaceProjects error: ${e.message}`);
+        }
+      }
+      return null;
+    })().finally(() => {
+      this._projectsInFlight = null;
+    });
+    return this._projectsInFlight;
+  }
+
   private async getDomainRootItems(): Promise<CodeExplorerTreeItem[]> {
-    const bcMap = await this.getBoundedContextMap();
-    if (!bcMap || !bcMap.contexts || bcMap.contexts.length === 0) {
-      const emptyItem = new CodeExplorerTreeItem(
-        TREE_ITEM_TYPES.EMPTY_NOTICE,
-        TREE_LABELS.NO_CONTEXTS,
-        vscode.TreeItemCollapsibleState.None
-      );
-      emptyItem.description = 'Run ce scan or ce intent';
-      emptyItem.iconPath = new vscode.ThemeIcon(TREE_ICONS.INFO);
-      return [emptyItem];
+    const root = this.getWorkspaceRoot();
+    const domainsCfg = loadDomainsFile(root);
+    if (!domainsCfg || domainsCfg.domains.length === 0) {
+      return [buildIdentifyDomainsActionItem()];
     }
 
-    const items: CodeExplorerTreeItem[] = [];
-
-    if (bcMap.domains && bcMap.domains.length > 0) {
-      for (const dom of bcMap.domains) {
-        const domainTitle = `${dom.icon || '🎯'} ${dom.displayName}`;
-        const item = new CodeExplorerTreeItem(
-          TREE_ITEM_TYPES.DOMAIN_ITEM,
-          domainTitle,
-          vscode.TreeItemCollapsibleState.Collapsed,
-          { domain: dom, map: bcMap }
-        );
-        item.description = `${dom.boundedContextIds.length} ctx · ${dom.totalFiles} files`;
-        item.tooltip = `${dom.displayName} Domain\n${dom.description || ''}\nBounded Contexts: ${dom.boundedContextIds.length}\nFiles: ${dom.totalFiles}\nEntities: ${dom.totalEntities}`;
-        items.push(item);
-      }
-    } else {
-      for (const ctx of bcMap.contexts) {
-        items.push(buildBoundedContextTreeItem(ctx));
-      }
-    }
-
-    return items;
+    const [services, projects] = await Promise.all([
+      this.getOntologyServices(),
+      this.getWorkspaceProjects(),
+    ]);
+    return buildConfiguredDomainRootItems(domainsCfg, services, projects);
   }
 
   private async getDatabaseListItems(): Promise<CodeExplorerTreeItem[]> {

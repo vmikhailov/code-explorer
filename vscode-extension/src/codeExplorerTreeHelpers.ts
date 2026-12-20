@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { ServerInfo } from './processManager';
+import type { IdentifiedDomainEntry, WorkspaceDomainsFile } from './services/domainIdentifierService';
 import {
   GateSuiteSummaryDto,
   GateItemDto,
@@ -153,6 +154,7 @@ export interface BoundedContextMapDto {
 }
 
 export type TreeItemType =
+  | 'active-progress'
   | 'root-domains'
   | 'root-diagrams'
   | 'root-layers'
@@ -188,10 +190,14 @@ export type TreeItemType =
   | 'gate-item'
   | 'gate-violation-item'
   | 'gate-init-action'
+  | 'domain-identify-action'
+  | 'domain-path-item'
+  | 'domain-unassigned-item'
   | 'empty-notice'
   | 'init-action';
 
 export const TREE_ITEM_TYPES = {
+  ROOT_DOMAINS: 'root-domains' as TreeItemType,
   ROOT_DIAGRAMS: 'root-diagrams' as TreeItemType,
   ROOT_LAYERS: 'root-layers' as TreeItemType,
   ROOT_GATES: 'root-gates' as TreeItemType,
@@ -201,6 +207,9 @@ export const TREE_ITEM_TYPES = {
   ONTOLOGY_SERVICE: 'ontology-service' as TreeItemType,
   SERVICE_GROUP: 'service-group' as TreeItemType,
   DOMAIN_ITEM: 'domain-item' as TreeItemType,
+  DOMAIN_IDENTIFY_ACTION: 'domain-identify-action' as TreeItemType,
+  DOMAIN_PATH_ITEM: 'domain-path-item' as TreeItemType,
+  DOMAIN_UNASSIGNED_ITEM: 'domain-unassigned-item' as TreeItemType,
   DATABASE_NODE_ITEM: 'database-node-item' as TreeItemType,
   DATABASE_EVIDENCE_ITEM: 'database-evidence-item' as TreeItemType,
   MANAGEMENT_SERVER: 'management-server' as TreeItemType,
@@ -211,6 +220,8 @@ export const TREE_ITEM_TYPES = {
 } as const;
 
 export const TREE_ICONS = {
+  GLOBE: 'globe',
+  SPARKLE: 'sparkle',
   LAYOUT: 'layout',
   LAYERS: 'layers',
   SHIELD: 'shield',
@@ -226,6 +237,7 @@ export const TREE_ICONS = {
 } as const;
 
 export const TREE_LABELS = {
+  ROOT_DOMAINS: 'Domains',
   ROOT_DIAGRAMS: 'Architecture Diagrams',
   ROOT_LAYERS: 'Graph Layers (Ontology 1 - 5)',
   ROOT_GATES: 'Semantic Invariant Gates',
@@ -385,6 +397,209 @@ export function buildGateViolationItems(gate?: GateItemDto): CodeExplorerTreeIte
 
     return item;
   });
+}
+
+export function buildIdentifyDomainsActionItem(): CodeExplorerTreeItem {
+  const item = new CodeExplorerTreeItem(
+    TREE_ITEM_TYPES.DOMAIN_IDENTIFY_ACTION,
+    'Identify Domains (AI)',
+    vscode.TreeItemCollapsibleState.None
+  );
+  item.description = 'via IDE AI · .ce/domains.json';
+  item.iconPath = new vscode.ThemeIcon(TREE_ICONS.SPARKLE);
+  item.tooltip =
+    'Identify business domains across this workspace using your IDE AI model (0 lines of source code sent) and save them to .ce/domains.json';
+  item.command = {
+    command: 'codeExplorer.identifyDomains',
+    title: 'Identify Domains (AI)',
+  };
+  return item;
+}
+
+export function buildServiceTreeItemForDomain(
+  projName: string,
+  serviceMap: Map<string, ServiceSummaryDto>,
+  domainLabel?: string
+): CodeExplorerTreeItem {
+  const s = serviceMap.get(projName.toLowerCase());
+  const secondarySuffix =
+    s?.secondaryRoles && s.secondaryRoles.length > 0
+      ? ` [+${s.secondaryRoles.map((r) => r.slice(0, 3).toUpperCase()).join(', +')}]`
+      : '';
+  const item = new CodeExplorerTreeItem(
+    TREE_ITEM_TYPES.ONTOLOGY_SERVICE,
+    `${projName}${secondarySuffix}`,
+    vscode.TreeItemCollapsibleState.Collapsed,
+    { serviceName: projName, serviceId: s?.serviceId || projName }
+  );
+  const icon =
+    s?.kind === 'Worker'
+      ? 'gear'
+      : s?.kind === 'App' || s?.kind === 'FrontendApp'
+        ? 'browser'
+        : s?.kind === 'TestSuite'
+          ? 'beaker'
+          : s?.kind === 'CliTool'
+            ? 'terminal'
+            : 'server-process';
+  item.iconPath = new vscode.ThemeIcon(icon);
+
+  if (s) {
+    const parts: string[] = [];
+    if (s.endpointCount > 0) parts.push(`${s.endpointCount} eps`);
+    if (s.databaseCount > 0) parts.push(`${s.databaseCount} dbs`);
+    if (s.topicCount > 0) parts.push(`${s.topicCount} topics`);
+    if (s.serviceCount && s.serviceCount > 0) parts.push(`${s.serviceCount} svcs`);
+    item.description = parts.length > 0 ? parts.join(' • ') : `Service (${s.kind})`;
+  } else {
+    item.description = 'Project';
+  }
+
+  item.tooltip = domainLabel
+    ? `Service/Project: ${projName}\nDomain: ${domainLabel}`
+    : `Service/Project: ${projName}`;
+  return item;
+}
+
+export function buildConfiguredDomainRootItems(
+  domainsCfg: WorkspaceDomainsFile,
+  services?: ServiceSummaryDto[] | null,
+  allProjects?: string[] | null
+): CodeExplorerTreeItem[] {
+  if (!domainsCfg || !domainsCfg.domains || domainsCfg.domains.length === 0) {
+    return [buildIdentifyDomainsActionItem()];
+  }
+
+  const assignedLow = new Set<string>();
+  for (const d of domainsCfg.domains) {
+    for (const p of d.projects || []) {
+      assignedLow.add(p.toLowerCase());
+    }
+  }
+
+  const candidateProjects = new Set<string>();
+  for (const p of allProjects || []) {
+    if (p && !p.toLowerCase().startsWith('environment.') && !/(?:^|[._-])(tests?|specs?)$/i.test(p)) {
+      candidateProjects.add(p);
+    }
+  }
+  for (const s of services || []) {
+    if (
+      s?.serviceName &&
+      s.kind !== 'TestSuite' &&
+      !s.serviceName.toLowerCase().startsWith('environment.') &&
+      !/(?:^|[._-])(tests?|specs?)$/i.test(s.serviceName)
+    ) {
+      candidateProjects.add(s.serviceName);
+    }
+  }
+
+  const isMonolith = candidateProjects.size <= 2;
+  const items: CodeExplorerTreeItem[] = [];
+
+  for (const dom of domainsCfg.domains) {
+    const projCount = dom.projects?.length || 0;
+    const pathCount = dom.paths?.length || 0;
+    const hasChildren = (isMonolith && pathCount > 0) || projCount > 0 || pathCount > 0;
+
+    const label = dom.icon ? `${dom.icon} ${dom.displayName}` : dom.displayName;
+    const item = new CodeExplorerTreeItem(
+      TREE_ITEM_TYPES.DOMAIN_ITEM,
+      label,
+      hasChildren ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+      { identifiedDomain: dom }
+    );
+    item.id = `domain-cfg:${dom.id}`;
+    if (!dom.icon) {
+      item.iconPath = new vscode.ThemeIcon(dom.codicon || 'symbol-namespace');
+    }
+
+    if (isMonolith && pathCount > 0) {
+      item.description = `${pathCount} ${pathCount === 1 ? 'folder' : 'folders'}`;
+    } else if (projCount > 0 && pathCount > 0) {
+      item.description = `${projCount} proj · ${pathCount} paths`;
+    } else if (projCount > 0) {
+      item.description = `${projCount} ${projCount === 1 ? 'project' : 'projects'}`;
+    } else if (pathCount > 0) {
+      item.description = `${pathCount} ${pathCount === 1 ? 'folder' : 'folders'}`;
+    } else {
+      item.description = 'Empty';
+    }
+
+    const tip: string[] = [dom.displayName];
+    if (dom.description) tip.push(dom.description);
+    if (projCount > 0) tip.push(`Projects (${projCount}): ${dom.projects.join(', ')}`);
+    if (pathCount > 0) tip.push(`Paths (${pathCount}): ${(dom.paths || []).join(', ')}`);
+    item.tooltip = tip.join('\n');
+
+    items.push(item);
+  }
+
+  if (!isMonolith && candidateProjects.size > 0) {
+    const unassigned = Array.from(candidateProjects)
+      .filter((p) => !assignedLow.has(p.toLowerCase()))
+      .sort((a, b) => a.localeCompare(b));
+    if (unassigned.length > 0) {
+      const unassignedItem = new CodeExplorerTreeItem(
+        TREE_ITEM_TYPES.DOMAIN_UNASSIGNED_ITEM,
+        `Unassigned (${unassigned.length})`,
+        vscode.TreeItemCollapsibleState.Collapsed,
+        { unassignedProjects: unassigned }
+      );
+      unassignedItem.iconPath = new vscode.ThemeIcon('question');
+      unassignedItem.description = 'Re-run Identify Domains';
+      unassignedItem.tooltip = `Projects not yet assigned in .ce/domains.json:\n${unassigned.join(', ')}`;
+      items.push(unassignedItem);
+    }
+  }
+
+  return items;
+}
+
+export function buildIdentifiedDomainChildItems(
+  dom?: IdentifiedDomainEntry,
+  services?: ServiceSummaryDto[] | null,
+  isMonolith = false
+): CodeExplorerTreeItem[] {
+  if (!dom) return [];
+
+  const serviceMap = new Map<string, ServiceSummaryDto>();
+  for (const s of services || []) {
+    serviceMap.set(s.serviceName.toLowerCase(), s);
+    serviceMap.set(s.serviceId.toLowerCase(), s);
+  }
+
+  const items: CodeExplorerTreeItem[] = [];
+  const hasPaths = Array.isArray(dom.paths) && dom.paths.length > 0;
+  const showProjects = !(isMonolith && hasPaths);
+
+  if (showProjects && Array.isArray(dom.projects)) {
+    for (const projName of dom.projects) {
+      items.push(buildServiceTreeItemForDomain(projName, serviceMap, dom.displayName));
+    }
+  }
+
+  if (hasPaths) {
+    for (const relPath of dom.paths || []) {
+      const pathItem = new CodeExplorerTreeItem(
+        TREE_ITEM_TYPES.DOMAIN_PATH_ITEM,
+        relPath,
+        vscode.TreeItemCollapsibleState.None,
+        { relativePath: relPath, domainName: dom.displayName }
+      );
+      pathItem.iconPath = new vscode.ThemeIcon('folder-library');
+      pathItem.description = 'Module path';
+      pathItem.tooltip = `Folder / module prefix: ${relPath}\nDomain: ${dom.displayName}\nClick to reveal in Explorer`;
+      pathItem.command = {
+        command: 'codeExplorer.revealDomainPath',
+        title: 'Reveal Domain Folder',
+        arguments: [relPath],
+      };
+      items.push(pathItem);
+    }
+  }
+
+  return items;
 }
 
 export function buildBoundedContextTreeItem(c: BoundedContextItemDto): CodeExplorerTreeItem {

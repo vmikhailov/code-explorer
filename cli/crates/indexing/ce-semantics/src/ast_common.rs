@@ -85,6 +85,9 @@ fn is_query_builder_callee(
     if is_non_sql_where {
         return false;
     }
+    if short_callee == "query" && matches!(recv_head, "request" | "req" | "url" | "uri") {
+        return false;
+    }
     QUERY_BUILDER_WORDS
         .iter()
         .any(|w| has_word_token(short_callee, w))

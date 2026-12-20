@@ -47,23 +47,33 @@ pub fn handle_websocket_connection(
     stream.write_all(upgrade.as_bytes())?;
     stream.flush()?;
 
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    let _ws_client_guard =
+        crate::mutations::register_ws_client(&ctx.workspace_root, Arc::clone(&writer));
+
     while let Some((opcode, payload)) = read_ws_frame(&mut stream)? {
         match opcode {
             0x1 => {
                 let text = String::from_utf8_lossy(&payload);
-                if try_handle_streaming_ws_message(&text, ctx, &mut stream)? {
+                if try_handle_streaming_ws_message(&text, ctx, &writer)? {
                     continue;
                 }
                 for reply in dispatch_ws_messages(&text, ctx) {
-                    write_ws_frame(&mut stream, 0x1, reply.as_bytes())?;
+                    if let Ok(mut w) = writer.lock() {
+                        write_ws_frame(&mut w, 0x1, reply.as_bytes())?;
+                    }
                 }
             }
             0x8 => {
-                let _ = write_ws_frame(&mut stream, 0x8, &[]);
+                if let Ok(mut w) = writer.lock() {
+                    let _ = write_ws_frame(&mut w, 0x8, &[]);
+                }
                 break;
             }
             0x9 => {
-                write_ws_frame(&mut stream, 0xA, &payload)?;
+                if let Ok(mut w) = writer.lock() {
+                    write_ws_frame(&mut w, 0xA, &payload)?;
+                }
             }
             _ => {}
         }
@@ -87,7 +97,7 @@ fn parse_ws_progress_detail(payload: &Value) -> ProgressDetail {
 fn try_handle_streaming_ws_message(
     raw_json: &str,
     ctx: &ServerContext,
-    stream: &mut TcpStream,
+    writer: &Arc<Mutex<TcpStream>>,
 ) -> std::io::Result<bool> {
     let Ok(env) = serde_json::from_str::<Value>(raw_json) else {
         return Ok(false);
@@ -113,14 +123,34 @@ fn try_handle_streaming_ws_message(
         .unwrap_or(false);
     let detail = parse_ws_progress_detail(&payload);
 
+    // Coalesce if a scan or DB migration is already active on this workspace.
+    if let Some(active_prog) =
+        crate::mutations::current_workspace_scan_progress(&ctx.workspace_root)
+    {
+        let ack = envelope(
+            "QUERY_RESPONSE",
+            &req_id,
+            json!({ "success": true, "rawJson": "{\"status\":\"already_scanning\"}" }),
+        );
+        let snap = envelope("SCAN_PROGRESS_EVENT", &req_id, active_prog);
+        if let Ok(mut sock) = writer.lock() {
+            write_ws_frame(&mut sock, 0x1, ack.as_bytes())?;
+            write_ws_frame(&mut sock, 0x1, snap.as_bytes())?;
+        }
+        return Ok(true);
+    }
+
     // Immediately acknowledge scan start and emit initial 0% frame before indexing begins.
     let ack = envelope(
         "QUERY_RESPONSE",
         &req_id,
         json!({ "success": true, "rawJson": "{\"status\":\"scanning_started\"}" }),
     );
-    write_ws_frame(stream, 0x1, ack.as_bytes())?;
-    let start_frame = envelope(
+    if let Ok(mut sock) = writer.lock() {
+        write_ws_frame(&mut sock, 0x1, ack.as_bytes())?;
+    }
+    crate::mutations::broadcast_ws_message(
+        &ctx.workspace_root,
         "SCAN_PROGRESS_EVENT",
         &req_id,
         json!({
@@ -131,28 +161,15 @@ fn try_handle_streaming_ws_message(
             "processedFiles": 0
         }),
     );
-    write_ws_frame(stream, 0x1, start_frame.as_bytes())?;
 
-    let writer = stream.try_clone().map(|s| Arc::new(Mutex::new(s))).ok();
-    let req_id_cb = req_id.clone();
-    let writer_cb = writer.clone();
-
-    let scan_res = crate::mutations::run_workspace_scan_streaming(
+    // `run_workspace_scan_streaming_with_req_id` broadcasts every SCAN_PROGRESS_EVENT to all
+    // registered WebSocket clients (including `writer`) carrying `req_id`.
+    let scan_res = crate::mutations::run_workspace_scan_streaming_with_req_id(
         ctx,
         clear,
         detail,
-        Arc::new(move |ev| {
-            if let Some(ref w) = writer_cb {
-                let frame = envelope(
-                    "SCAN_PROGRESS_EVENT",
-                    &req_id_cb,
-                    crate::mutations::progress_event_to_ws_payload(ev),
-                );
-                if let Ok(mut sock) = w.lock() {
-                    let _ = write_ws_frame(&mut sock, 0x1, frame.as_bytes());
-                }
-            }
-        }),
+        &req_id,
+        Arc::new(|_| {}),
     );
 
     match scan_res {
@@ -161,7 +178,8 @@ fn try_handle_streaming_ws_message(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
-            let patch = envelope(
+            crate::mutations::broadcast_ws_message(
+                &ctx.workspace_root,
                 "GRAPH_PATCH_EVENT",
                 &req_id,
                 json!({
@@ -174,10 +192,10 @@ fn try_handle_streaming_ws_message(
                     "removedEdgeIds": []
                 }),
             );
-            write_ws_frame(stream, 0x1, patch.as_bytes())?;
         }
         Err(e) => {
-            let fail = envelope(
+            crate::mutations::broadcast_ws_message(
+                &ctx.workspace_root,
                 "SCAN_PROGRESS_EVENT",
                 &req_id,
                 json!({
@@ -186,7 +204,6 @@ fn try_handle_streaming_ws_message(
                     "currentFile": e
                 }),
             );
-            write_ws_frame(stream, 0x1, fail.as_bytes())?;
         }
     }
 
@@ -444,12 +461,24 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
 
     match parse_ws_command(&msg_type) {
         Some(WsCommandKind::Handshake) => {
-            let (nodes, edges) = ctx
-                .open_store()
-                .and_then(|s| s.get_graph_counts().map_err(|e| e.to_string()))
-                .unwrap_or((0, 0));
+            // Avoid blocking on SQLite exclusive lock while a background DB migration or scan is active.
             let active_scan =
                 crate::mutations::current_workspace_scan_progress(&ctx.workspace_root);
+            let ((nodes, edges), schema_ver) = if active_scan.is_some() {
+                ((0, 0), ce_storage::CURRENT_SCHEMA_VERSION)
+            } else {
+                ctx.open_store()
+                    .and_then(|s| {
+                        let counts = s.get_graph_counts().map_err(|e| e.to_string())?;
+                        Ok((counts, s.schema_version()))
+                    })
+                    .unwrap_or(((0, 0), ce_storage::CURRENT_SCHEMA_VERSION))
+            };
+            let is_migrating = active_scan
+                .as_ref()
+                .and_then(|p| p.get("isMigrating"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut body = json!({
                 "serverVersion": ctx.version,
                 "workspaceRoot": ctx.workspace_root_native_str(),
@@ -466,10 +495,11 @@ fn dispatch_ws_message(raw_json: &str, ctx: &ServerContext) -> String {
                     "graph_patch",
                     "gates"
                 ],
-                "isSchemaOutdated": false,
-                "schemaVersion": 7,
-                "currentSchemaVersion": 7,
-                "isScanning": active_scan.is_some()
+                "isSchemaOutdated": schema_ver < ce_storage::CURRENT_SCHEMA_VERSION,
+                "schemaVersion": schema_ver,
+                "currentSchemaVersion": ce_storage::CURRENT_SCHEMA_VERSION,
+                "isScanning": active_scan.is_some(),
+                "isMigrating": is_migrating
             });
             if let Some(progress) = active_scan
                 && let Some(map) = body.as_object_mut()
@@ -838,7 +868,11 @@ fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)
     }
 }
 
-fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_ws_frame(
+    stream: &mut TcpStream,
+    opcode: u8,
+    payload: &[u8],
+) -> std::io::Result<()> {
     let mut header = Vec::with_capacity(10);
     header.push(0x80 | (opcode & 0x0F));
     let len = payload.len();

@@ -49,11 +49,12 @@ pub use project_taxonomy::{
 pub use codec::{
     build_kind_predicate_sql, build_labels_filter_sql, build_single_label_filter_sql,
     decode_node_kind, decode_node_kind_prop, decode_ontology_enum, decode_rel_kind,
-    edge_kind_enum_props, encode_node_kind, encode_node_kind_label, encode_rel_kind,
-    encode_rel_kind_label, expand_concrete_node_kinds, is_abstract_node_kind, node_kind_enum_props,
-    node_kinds_in_sql, rel_kinds_in_sql, ARCHITECTURAL_NODE_KINDS, CHANGED_SYMBOL_KINDS,
-    DATABASE_USAGE_RELS, FILE_AND_SYMBOL_KINDS, GLOBAL_ENUM_PROPS, MODULE_ONLY_ROLE_KINDS,
-    PROJECT_AND_WORKLOAD_KINDS, PROJECT_ROLE_KINDS, SINK_KINDS, SYMBOL_KINDS,
+    edge_kind_enum_props, encode_node_kind, encode_node_kind_label, encode_ontology_enum,
+    encode_rel_kind, encode_rel_kind_label, expand_concrete_node_kinds, is_abstract_node_kind,
+    node_kind_enum_props, node_kinds_in_sql, rel_kinds_in_sql, ARCHITECTURAL_NODE_KINDS,
+    CHANGED_SYMBOL_KINDS, DATABASE_USAGE_RELS, FILE_AND_SYMBOL_KINDS, GLOBAL_ENUM_PROPS,
+    MODULE_ONLY_ROLE_KINDS, PROJECT_AND_WORKLOAD_KINDS, PROJECT_ROLE_KINDS, SINK_KINDS,
+    SYMBOL_KINDS,
 };
 pub use error::OntologyError;
 pub use node_kind::{NodeKind, MODULE_CONCRETE_KINDS, WORKLOAD_CONCRETE_KINDS};

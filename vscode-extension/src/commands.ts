@@ -7,9 +7,17 @@ import { GraphPanel } from './graphPanel';
 import { CodeExplorerTreeDataProvider } from './codeExplorerTreeProvider';
 import { getModelStatus } from './modelManager';
 import { LlmBridgeService } from './services/llmBridgeService';
+import {
+  clearDomainsFile,
+  getDomainsFilePath,
+  hasIdentifiedDomains,
+  runInteractiveDomainIdentification,
+  saveDomainsFile,
+} from './services/domainIdentifierService';
 import { isProjectKind } from '../../proto/types';
 import { GateStateManager } from './gateStateManager';
 import { EngineSupervisor } from './engine/engineSupervisor';
+import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
 
 const EMPTY_WS_URL = '';
 const VIEW_MODE_ONTOLOGY = 'ontology' as const;
@@ -430,19 +438,19 @@ export function registerWorkspaceLifecycleCommands(
       return;
     }
 
-    if (GraphPanel.panels.size === 0) {
-      await vscode.commands.executeCommand('codeExplorer.showGraph');
-      setTimeout(() => {
-        for (const p of GraphPanel.panels.values()) {
-          p.postMessage({ type: 'TRIGGER_SCAN', clear });
-        }
-      }, 1000);
-    } else {
-      for (const p of GraphPanel.panels.values()) {
-        p.postMessage({ type: 'TRIGGER_SCAN', clear });
+    try {
+      const coordinator = WorkspaceProgressCoordinator.getInstance();
+      if (coordinator) {
+        await coordinator.triggerScan(workspaceRoot, clear);
+      } else {
+        await transport.ensureConnected(workspaceRoot);
+        await transport.post('/api/scan', { clear }, { autoStart: false });
+        treeDataProvider.refresh();
       }
+    } catch (err: any) {
+      outputChannel.appendLine(`[Scan Error] ${err?.message || err}`);
+      vscode.window.showErrorMessage(`CodeExplorer scan failed: ${err?.message || err}`);
     }
-    setTimeout(() => treeDataProvider.refresh(), 1500);
   };
 
   // Command: Rescan Workspace (Incremental)
@@ -605,6 +613,12 @@ export function registerWorkspaceLifecycleCommands(
       const workspaceRoot = getWorkspaceRoot();
       if (!workspaceRoot) {
         vscode.window.showWarningMessage(openWorkspaceWarning);
+        return;
+      }
+
+      const coordinator = WorkspaceProgressCoordinator.getInstance();
+      if (coordinator?.getSnapshot().active) {
+        await coordinator.probeAndAttach();
         return;
       }
 
@@ -1190,98 +1204,134 @@ export function registerIntentCommands(
   processManager: ProcessManager,
   treeDataProvider: CodeExplorerTreeDataProvider,
   outputChannel: vscode.OutputChannel,
-  getWorkspaceRoot: () => string | undefined
+  getWorkspaceRoot: () => string | undefined,
+  transport: ServerTransport = ServerTransport.getInstance()
 ) {
-  // Command: Distill Architectural Intents
-  const distillIntentsCommand = vscode.commands.registerCommand(
-    'codeExplorer.distillIntents',
+  const notifyDomainsChanged = () => {
+    treeDataProvider.refresh();
+    GraphPanel.broadcast({ type: 'RELOAD_CONTEXTS' });
+  };
+
+  // Command: Identify Business Domains -> opens dedicated Domain Identification Studio view
+  const identifyDomainsCommand = vscode.commands.registerCommand(
+    'codeExplorer.identifyDomains',
     async () => {
       const workspaceRoot = getWorkspaceRoot();
       if (!workspaceRoot) {
-        vscode.window.showWarningMessage('Please open a workspace folder to run architectural intent distillation.');
+        vscode.window.showWarningMessage('Please open a workspace folder to identify business domains.');
         return;
       }
 
-      const aiSettings = LlmBridgeService.getInstance().getSettings();
-      if (aiSettings.provider === 'gguf') {
-        const modelStatus = getModelStatus(workspaceRoot);
-        if (!modelStatus.exists) {
-          const choice = await vscode.window.showInformationMessage(
-            'CodeExplorer AI model (~940 MB) is required for local GGUF intent distillation. Would you like to download it now or switch to Built-in IDE model (0 MB)?',
-            'Download Model',
-            'AI Settings',
-            'Cancel'
-          );
-          if (choice === 'Download Model') {
-            await vscode.commands.executeCommand('codeExplorer.downloadModel', false);
-          } else if (choice === 'AI Settings') {
-            await vscode.commands.executeCommand('codeExplorer.openSettings');
-            return;
-          } else {
-            return;
-          }
+      if (!processManager.hasWorkspace(workspaceRoot)) {
+        const choice = await vscode.window.showInformationMessage(
+          'Workspace has not been scanned yet. Initialize & scan workspace first?',
+          'Initialize & Scan',
+          'Cancel'
+        );
+        if (choice === 'Initialize & Scan') {
+          await vscode.commands.executeCommand('codeExplorer.initAndScan');
         }
+        return;
       }
 
-      const cliArgs = ['intent'];
-      if (aiSettings.provider === 'openai' && aiSettings.endpoint) {
-        cliArgs.push('--endpoint', aiSettings.endpoint);
-        if (aiSettings.model) {
-          cliArgs.push('--model', aiSettings.model);
-        }
-        if (aiSettings.apiKey) {
-          cliArgs.push('--api-key', aiSettings.apiKey);
-        }
-      } else if (aiSettings.provider === 'builtin') {
-        cliArgs.push('--domains-only');
+      await vscode.commands.executeCommand('codeExplorer.openView', 'domain-identifier');
+    }
+  );
+
+  // Command: Open .ce/domains.json directly in VS Code editor
+  const openDomainsConfigCommand = vscode.commands.registerCommand(
+    'codeExplorer.openDomainsConfig',
+    async () => {
+      const workspaceRoot = getWorkspaceRoot();
+      if (!workspaceRoot) {
+        vscode.window.showWarningMessage('Please open a workspace folder first.');
+        return;
       }
-
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: 'CodeExplorer: Distilling Architectural Intents...',
-          cancellable: true,
-        },
-        async (progress, token) => {
-          token.onCancellationRequested(async () => {
-            outputChannel.appendLine('[DistillIntents] Stop requested by user. Terminating process...');
-            try {
-              await processManager.runCliCommand(workspaceRoot, ['intent', '--stop'], (l) => outputChannel.appendLine(`[StopIntent] ${l}`));
-            } catch (stopErr: any) {
-              outputChannel.appendLine(`[DistillIntents Stop Error] ${stopErr.message}`);
-            }
-          });
-
-          try {
-            progress.report({ message: `Running intent distillation (${aiSettings.provider})...` });
-            await processManager.runCliCommand(workspaceRoot, cliArgs, (line) => {
-              if (line.includes('[CE]') || line.includes('Enriched') || line.includes('candidate') || line.includes('Compute Device')) {
-                progress.report({ message: line.replace(/^\[.*?\]\s*/, '') });
-              }
-            });
-            treeDataProvider.refresh();
-            GraphPanel.broadcast({ type: 'RELOAD_CONTEXTS' });
-            if (!token.isCancellationRequested) {
-              vscode.window
-                .showInformationMessage('CodeExplorer: Intent distillation completed! Knowledge graph enriched.', 'Show Bounded Contexts')
-                .then((choice) => {
-                  if (choice === 'Show Bounded Contexts') {
-                    vscode.commands.executeCommand('codeExplorer.openView', 'contexts');
-                  }
-                });
-            }
-          } catch (err: any) {
-            outputChannel.appendLine(`[DistillIntents Error] ${err.message}`);
-            if (!token.isCancellationRequested) {
-              vscode.window
-                .showErrorMessage(`Intent distillation failed: ${err.message}`, 'Show Logs')
-                .then((c) => {
-                  if (c === 'Show Logs') outputChannel.show(true);
-                });
-            }
-          }
+      const domainsPath = getDomainsFilePath(workspaceRoot);
+      if (!fs.existsSync(domainsPath)) {
+        const choice = await vscode.window.showInformationMessage(
+          'No .ce/domains.json found yet. Identify domains with AI or create an empty domains.json file?',
+          'Identify Domains (AI)',
+          'Create Empty File',
+          'Cancel'
+        );
+        if (choice === 'Identify Domains (AI)') {
+          await vscode.commands.executeCommand('codeExplorer.identifyDomains');
+          return;
         }
+        if (choice !== 'Create Empty File') {
+          return;
+        }
+        saveDomainsFile(workspaceRoot, { version: 1, domains: [], overrides: {} });
+        notifyDomainsChanged();
+      }
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(domainsPath));
+      await vscode.window.showTextDocument(doc);
+    }
+  );
+
+  // Command: Clear Identified Domains (.ce/domains.json)
+  const clearDomainsCommand = vscode.commands.registerCommand(
+    'codeExplorer.clearDomains',
+    async () => {
+      const workspaceRoot = getWorkspaceRoot();
+      if (!workspaceRoot) {
+        vscode.window.showWarningMessage('Please open a workspace folder first.');
+        return;
+      }
+      if (!hasIdentifiedDomains(workspaceRoot) && !fs.existsSync(getDomainsFilePath(workspaceRoot))) {
+        vscode.window.showInformationMessage('No identified domains to clear.');
+        return;
+      }
+      const confirm = await vscode.window.showWarningMessage(
+        'Clear identified business domains (.ce/domains.json)?',
+        { modal: true },
+        'Clear Domains'
       );
+      if (confirm === 'Clear Domains') {
+        clearDomainsFile(workspaceRoot);
+        notifyDomainsChanged();
+        vscode.window.showInformationMessage('CodeExplorer: Cleared .ce/domains.json.');
+      }
+    }
+  );
+
+  // Command: Reveal a domain folder/path in Explorer or Editor
+  const revealDomainPathCommand = vscode.commands.registerCommand(
+    'codeExplorer.revealDomainPath',
+    async (relOrItem?: any) => {
+      const workspaceRoot = getWorkspaceRoot();
+      if (!workspaceRoot) return;
+      const relPath: string | undefined =
+        typeof relOrItem === 'string' ? relOrItem : relOrItem?.data?.relativePath;
+      if (!relPath) return;
+
+      const fullPath = path.resolve(workspaceRoot, relPath);
+      if (!fs.existsSync(fullPath)) {
+        vscode.window.showWarningMessage(`Path not found in workspace: ${relPath}`);
+        return;
+      }
+      const uri = vscode.Uri.file(fullPath);
+      if (fs.statSync(fullPath).isDirectory()) {
+        await vscode.commands.executeCommand('revealInExplorer', uri);
+      } else {
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc);
+      }
+    }
+  );
+
+  // Refresh Domains tree node automatically whenever .ce/domains.json changes on disk
+  const domainsWatcher = vscode.workspace.createFileSystemWatcher('**/.ce/domains.json');
+  domainsWatcher.onDidCreate(notifyDomainsChanged);
+  domainsWatcher.onDidChange(notifyDomainsChanged);
+  domainsWatcher.onDidDelete(notifyDomainsChanged);
+
+  // Legacy alias: Distill Architectural Intents delegates to Identify Domains
+  const distillIntentsCommand = vscode.commands.registerCommand(
+    'codeExplorer.distillIntents',
+    async () => {
+      await vscode.commands.executeCommand('codeExplorer.identifyDomains');
     }
   );
 
@@ -1497,6 +1547,11 @@ export function registerIntentCommands(
   );
 
   context.subscriptions.push(
+    identifyDomainsCommand,
+    openDomainsConfigCommand,
+    clearDomainsCommand,
+    revealDomainPathCommand,
+    domainsWatcher,
     distillIntentsCommand,
     stopIntentCommand,
     downloadModelCommand,

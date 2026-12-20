@@ -1,0 +1,197 @@
+{
+  "version": 1,
+  "generatedAtUtc": "2026-12-19T23:14:50.715Z",
+  "model": "Antigravity/agy:gemini-helium-medium",
+  "domains": [
+    {
+      "id": "domain:core-graph-storage-foundation",
+      "name": "CoreFoundation",
+      "displayName": "Core Graph & Storage Foundation",
+      "description": "Shared ontology schema, unified AST model, parser SDK contracts, and SQLite graph persistence layer used across the workspace.",
+      "codicon": "database",
+      "color": "#4f46e5",
+      "projects": [
+        "ce-ontology",
+        "ce-storage",
+        "ce-uast",
+        "ce-parser-sdk"
+      ],
+      "paths": [
+        "cli/crates/core"
+      ]
+    },
+    {
+      "id": "domain:multi-language-parsers",
+      "name": "LanguageParsers",
+      "displayName": "Multi-Language Parsers",
+      "description": "Shared parsing helpers and 25 language-specific AST extractor crates producing unified syntax trees for indexing.",
+      "codicon": "symbol-namespace",
+      "color": "#0284c7",
+      "projects": [
+        "ce-parser-common",
+        "ce-parser-abap",
+        "ce-parser-apple",
+        "ce-parser-beam",
+        "ce-parser-cobol",
+        "ce-parser-coldfusion",
+        "ce-parser-cpp",
+        "ce-parser-dart",
+        "ce-parser-dotnet",
+        "ce-parser-enterprise",
+        "ce-parser-go",
+        "ce-parser-haskell",
+        "ce-parser-hdl",
+        "ce-parser-infra",
+        "ce-parser-js",
+        "ce-parser-jvm",
+        "ce-parser-lua",
+        "ce-parser-ocaml",
+        "ce-parser-perl",
+        "ce-parser-php",
+        "ce-parser-python",
+        "ce-parser-ruby",
+        "ce-parser-rust",
+        "ce-parser-scientific",
+        "ce-parser-web3",
+        "ce-parser-zig"
+      ],
+      "paths": [
+        "cli/crates/parsers"
+      ]
+    },
+    {
+      "id": "domain:indexing-semantics-pipeline",
+      "name": "IndexingPipeline",
+      "displayName": "Indexing & Semantics Pipeline",
+      "description": "Transforms parsed syntax trees into ontology graph nodes and resolves semantic relationships into SQLite storage.",
+      "codicon": "layers",
+      "color": "#059669",
+      "projects": [
+        "ce-indexing",
+        "ce-semantics"
+      ],
+      "paths": [
+        "cli/crates/indexing"
+      ]
+    },
+    {
+      "id": "domain:architecture-analysis-governance",
+      "name": "ArchitectureAnalysis",
+      "displayName": "Architecture Analysis & Governance",
+      "description": "Provides code graph analysis, architectural blueprints, intent tracking, and quality gate evaluation over the indexed graph.",
+      "codicon": "pulse",
+      "color": "#d97706",
+      "projects": [
+        "ce-analysis",
+        "ce-blueprint",
+        "ce-gates",
+        "ce-intent"
+      ],
+      "paths": [
+        "cli/crates/analysis"
+      ]
+    },
+    {
+      "id": "domain:cli-server-api-contracts",
+      "name": "RuntimeAppsAndApi",
+      "displayName": "CLI, Server & API Contracts",
+      "description": "Runnable CLI, MCP/backend server, HTTP API server, and shared Protocol Buffers interface definitions.",
+      "codicon": "server-process",
+      "color": "#7c3aed",
+      "projects": [
+        "ce-cli",
+        "ce-server",
+        "ce-http-server",
+        "proto"
+      ],
+      "paths": [
+        "cli/crates/apps",
+        "proto"
+      ]
+    },
+    {
+      "id": "domain:ide-extension-plugins",
+      "name": "EditorAndPlugins",
+      "displayName": "IDE Extension & Plugins",
+      "description": "VS Code extension UI, webviews, diagram/LLM bridge integrations, and MCP launcher plugins for external clients.",
+      "codicon": "plug",
+      "color": "#db2777",
+      "projects": [
+        "code-explorer-vscode",
+        "plugins"
+      ],
+      "paths": [
+        "vscode-extension",
+        "plugins"
+      ]
+    },
+    {
+      "id": "domain:ci-cd-build-automation",
+      "name": "DevOpsAndAutomation",
+      "displayName": "CI/CD & Build Automation",
+      "description": "GitHub Actions workflows, release-note and Homebrew generators, and local build/update automation scripts.",
+      "codicon": "tools",
+      "color": "#2563eb",
+      "projects": [
+        ".github",
+        "scripts"
+      ],
+      "paths": [
+        ".github",
+        "scripts"
+      ]
+    }
+  ],
+  "overrides": {
+    "ce-ontology": "Core Graph & Storage Foundation",
+    "ce-storage": "Core Graph & Storage Foundation",
+    "ce-uast": "Core Graph & Storage Foundation",
+    "ce-parser-sdk": "Core Graph & Storage Foundation",
+    "cli/crates/core": "Core Graph & Storage Foundation",
+    "ce-parser-common": "Multi-Language Parsers",
+    "ce-parser-abap": "Multi-Language Parsers",
+    "ce-parser-apple": "Multi-Language Parsers",
+    "ce-parser-beam": "Multi-Language Parsers",
+    "ce-parser-cobol": "Multi-Language Parsers",
+    "ce-parser-coldfusion": "Multi-Language Parsers",
+    "ce-parser-cpp": "Multi-Language Parsers",
+    "ce-parser-dart": "Multi-Language Parsers",
+    "ce-parser-dotnet": "Multi-Language Parsers",
+    "ce-parser-enterprise": "Multi-Language Parsers",
+    "ce-parser-go": "Multi-Language Parsers",
+    "ce-parser-haskell": "Multi-Language Parsers",
+    "ce-parser-hdl": "Multi-Language Parsers",
+    "ce-parser-infra": "Multi-Language Parsers",
+    "ce-parser-js": "Multi-Language Parsers",
+    "ce-parser-jvm": "Multi-Language Parsers",
+    "ce-parser-lua": "Multi-Language Parsers",
+    "ce-parser-ocaml": "Multi-Language Parsers",
+    "ce-parser-perl": "Multi-Language Parsers",
+    "ce-parser-php": "Multi-Language Parsers",
+    "ce-parser-python": "Multi-Language Parsers",
+    "ce-parser-ruby": "Multi-Language Parsers",
+    "ce-parser-rust": "Multi-Language Parsers",
+    "ce-parser-scientific": "Multi-Language Parsers",
+    "ce-parser-web3": "Multi-Language Parsers",
+    "ce-parser-zig": "Multi-Language Parsers",
+    "cli/crates/parsers": "Multi-Language Parsers",
+    "ce-indexing": "Indexing & Semantics Pipeline",
+    "ce-semantics": "Indexing & Semantics Pipeline",
+    "cli/crates/indexing": "Indexing & Semantics Pipeline",
+    "ce-analysis": "Architecture Analysis & Governance",
+    "ce-blueprint": "Architecture Analysis & Governance",
+    "ce-gates": "Architecture Analysis & Governance",
+    "ce-intent": "Architecture Analysis & Governance",
+    "cli/crates/analysis": "Architecture Analysis & Governance",
+    "ce-cli": "CLI, Server & API Contracts",
+    "ce-server": "CLI, Server & API Contracts",
+    "ce-http-server": "CLI, Server & API Contracts",
+    "proto": "CLI, Server & API Contracts",
+    "cli/crates/apps": "CLI, Server & API Contracts",
+    "code-explorer-vscode": "IDE Extension & Plugins",
+    "plugins": "IDE Extension & Plugins",
+    "vscode-extension": "IDE Extension & Plugins",
+    ".github": "CI/CD & Build Automation",
+    "scripts": "CI/CD & Build Automation"
+  }
+}

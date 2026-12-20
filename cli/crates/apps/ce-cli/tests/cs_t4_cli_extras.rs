@@ -19,7 +19,6 @@ use ce_parser_jvm::JvmPlatform;
 use ce_parser_sdk::ParserRegistry;
 use ce_storage::{
     CURRENT_SCHEMA_VERSION, GraphStore, IndexedEdgeRecord, IndexedGraphWriter, IndexedNodeRecord,
-    StorageError,
 };
 use serde_json::Value;
 
@@ -384,13 +383,13 @@ fn status_outputs_schema_version_in_yaml() {
 }
 
 #[test]
-fn status_outdated_schema_reports_outdated_version_error() {
+fn status_outdated_schema_auto_migrates_under_lock() {
     let ws = TempWorkspace::new("status_outdated");
     let dir = ws.root.to_string_lossy().into_owned();
     let (init_c, _, _) = run_ce(&["init", "StatusOutdatedApp", "-d", &dir]);
     assert_eq!(init_c, 0);
 
-    // Downgrade PRAGMA user_version to 2 on graph.db
+    // Downgrade PRAGMA user_version to 2 (and drop edges) on graph.db to simulate a legacy schema
     {
         let store = GraphStore::open(&ws.db).expect("open rw");
         store
@@ -398,27 +397,13 @@ fn status_outdated_schema_reports_outdated_version_error() {
             .expect("downgrade user_version");
     }
 
-    let err = GraphStore::open_read_only(&ws.db)
-        .err()
-        .expect("must reject outdated v2 schema");
-    assert!(
-        matches!(
-            err,
-            StorageError::OutdatedSchema {
-                expected: CURRENT_SCHEMA_VERSION,
-                found: 2
-            }
-        ),
-        "unexpected error: {err}"
-    );
+    let upgraded = GraphStore::open_read_only(&ws.db)
+        .expect("must transparently lock and migrate outdated v2 schema");
+    assert_eq!(upgraded.schema_version(), CURRENT_SCHEMA_VERSION);
+    drop(upgraded);
 
-    let (st_c, st_out, st_err) = run_ce(&["status", "-d", &dir]);
-    assert_ne!(st_c, 0, "expected non-zero exit for outdated schema");
-    let combined = format!("{st_out}{st_err}");
-    assert!(
-        combined.contains("schema") || combined.contains("version") || combined.contains("2"),
-        "combined={combined}"
-    );
+    let (st_c, _st_out, st_err) = run_ce(&["status", "-d", &dir]);
+    assert_eq!(st_c, 0, "expected status to succeed after auto-migration: {st_err}");
 }
 
 // =========================================================================

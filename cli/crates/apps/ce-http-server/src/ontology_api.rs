@@ -1301,6 +1301,12 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
             NodeKind::Topic,
             NodeKind::ExternalService,
             NodeKind::CloudService,
+            NodeKind::Service,
+            NodeKind::Project,
+            NodeKind::App,
+            NodeKind::Worker,
+            NodeKind::CliTool,
+            NodeKind::Library,
         ]);
         let target_rows = store
             .execute_sql(
@@ -1309,7 +1315,7 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
                             json_extract(properties, '$.is_internal'), \
                             json_extract(properties, '$.broker_type') \
                      FROM nodes \
-                     WHERE kind IN ({target_kinds_sql}) OR lower(coalesce(name, '')) LIKE 'environment.%';"
+                     WHERE kind IN ({target_kinds_sql});"
                 ),
                 &empty,
             )
@@ -1379,46 +1385,48 @@ pub fn build_ontology_services_list(ctx: &ServerContext) -> Result<Value, String
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
+            // Split `from_id IN` and `to_id IN` via `UNION ALL` so SQLite strictly uses
+            // `idx_edges_from_kind_to` and `idx_edges_to_kind_from` instead of scanning `edges`.
             if let Ok(res) = store.execute_sql(
                 &format!(
-                    "SELECT e.from_id, e.to_id, coalesce(nf.file_path, nf.path, ''), \
-                            coalesce(nt.file_path, nt.path, '') \
+                    "SELECT e.from_id, e.to_id, coalesce(nt.file_path, nt.path, '') \
+                     FROM edges e \
+                     JOIN nodes nt ON nt.nid = e.to_id \
+                     WHERE e.from_id IN ({in_sql}) \
+                     UNION ALL \
+                     SELECT e.to_id, e.from_id, coalesce(nf.file_path, nf.path, '') \
                      FROM edges e \
                      JOIN nodes nf ON nf.nid = e.from_id \
-                     JOIN nodes nt ON nt.nid = e.to_id \
-                     WHERE e.from_id IN ({in_sql}) OR e.to_id IN ({in_sql});"
+                     WHERE e.to_id IN ({in_sql});"
                 ),
                 &empty,
             ) {
                 for r in res.rows {
-                    let fid = r.first().and_then(Value::as_i64).unwrap_or(0);
-                    let tid = r.get(1).and_then(Value::as_i64).unwrap_or(0);
-                    let f_fp = r.get(2).and_then(Value::as_str).unwrap_or("");
-                    let t_fp = r.get(3).and_then(Value::as_str).unwrap_or("");
-                    for (other_nid, other_fp, cand_target) in [(fid, f_fp, tid), (tid, t_fp, fid)] {
-                        if let Some(&bucket) = target_bucket.get(&cand_target) {
-                            match_services_by_path(other_fp, &mut matched_idxs);
-                            if let Some(&sidx) = svc_nid_to_idx.get(&other_nid)
-                                && !matched_idxs.contains(&sidx)
-                            {
-                                matched_idxs.push(sidx);
-                            }
-                            for &sidx in &matched_idxs {
-                                match bucket {
-                                    1 => {
-                                        ep_sets[sidx].insert(cand_target);
-                                    }
-                                    2 => {
-                                        db_sets[sidx].insert(cand_target);
-                                    }
-                                    3 => {
-                                        top_sets[sidx].insert(cand_target);
-                                    }
-                                    4 => {
-                                        ext_sets[sidx].insert(cand_target);
-                                    }
-                                    _ => {}
+                    let cand_target = r.first().and_then(Value::as_i64).unwrap_or(0);
+                    let other_nid = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                    let other_fp = r.get(2).and_then(Value::as_str).unwrap_or("");
+                    if let Some(&bucket) = target_bucket.get(&cand_target) {
+                        match_services_by_path(other_fp, &mut matched_idxs);
+                        if let Some(&sidx) = svc_nid_to_idx.get(&other_nid)
+                            && !matched_idxs.contains(&sidx)
+                        {
+                            matched_idxs.push(sidx);
+                        }
+                        for &sidx in &matched_idxs {
+                            match bucket {
+                                1 => {
+                                    ep_sets[sidx].insert(cand_target);
                                 }
+                                2 => {
+                                    db_sets[sidx].insert(cand_target);
+                                }
+                                3 => {
+                                    top_sets[sidx].insert(cand_target);
+                                }
+                                4 => {
+                                    ext_sets[sidx].insert(cand_target);
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -1566,16 +1574,8 @@ pub fn build_service_capabilities_dto(
             )
         };
 
-    let eps = query_service_group_items(&store, nid, &svc_path, &[NodeKind::Endpoint]);
-    let svcs = query_service_peer_workloads(&store, nid, &svc_path);
-    let dbs = query_service_group_items(&store, nid, &svc_path, &[NodeKind::Database]);
-    let topics = query_service_group_items(&store, nid, &svc_path, &[NodeKind::Topic]);
-    let exts = query_service_group_items(
-        &store,
-        nid,
-        &svc_path,
-        &[NodeKind::ExternalService, NodeKind::CloudService],
-    );
+    let (eps, svcs, dbs, topics, exts) =
+        query_all_service_capabilities_indexed(&store, nid, &svc_path);
 
     Ok(json!({
         "serviceName": clean_name,
@@ -1788,309 +1788,446 @@ fn path_matches_dir_prefix(path_low: &str, dir_low: &str) -> bool {
                 && path_low.as_bytes().get(dir_low.len()) == Some(&b'/')))
 }
 
-fn query_topic_directions(
+type ServiceCapabilityBuckets = (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>);
+
+/// Single-pass index-driven capability extractor for `GET /api/ontology/services/{service}`.
+///
+/// Queries only L2/L4 architectural `nodes` via `idx_nodes_kind` and traverses incident edges
+/// strictly via `idx_edges_to_kind_from` / `idx_edges_from_kind_to`, avoiding any full table scans
+/// over L1/L3 AST nodes (`CallLiteral`, `Scope`, `Member`, `Function`, etc.).
+fn query_all_service_capabilities_indexed(
     store: &ce_storage::GraphStore,
     nid: i64,
-    pref: &str,
-) -> HashMap<i64, (bool, bool)> {
-    let mut dirs: HashMap<i64, (bool, bool)> = HashMap::new();
-    let rel_sql = rel_kinds_in_sql(&[
-        RelationshipKind::PublishesTo,
-        RelationshipKind::PublishedBy,
-        RelationshipKind::SubscribesTo,
-        RelationshipKind::SubscribedBy,
-    ]);
-    let mut params = BTreeMap::new();
-    params.insert("nid".into(), json!(nid));
-    params.insert("pref".into(), json!(pref));
-    let sql = format!(
-        "SELECT e.kind, e.from_id, e.to_id \
-         FROM edges e \
-         LEFT JOIN nodes nf ON nf.nid = e.from_id \
-         LEFT JOIN nodes nt ON nt.nid = e.to_id \
-         WHERE e.kind IN ({rel_sql}) \
-           AND (e.from_id = @nid OR e.to_id = @nid \
-                OR lower(coalesce(nf.file_path, nf.path, '')) LIKE @pref \
-                OR lower(coalesce(nt.file_path, nt.path, '')) LIKE @pref);"
-    );
-    if let Ok(res) = store.execute_sql(&sql, &params) {
-        for r in res.rows {
-            let ek = r.first().and_then(Value::as_i64).unwrap_or(0) as i32;
-            let from_id = r.get(1).and_then(Value::as_i64).unwrap_or(0);
-            let to_id = r.get(2).and_then(Value::as_i64).unwrap_or(0);
-            if ek == RelationshipKind::PublishesTo.id() {
-                dirs.entry(to_id).or_insert((false, false)).0 = true;
-            } else if ek == RelationshipKind::PublishedBy.id() {
-                dirs.entry(from_id).or_insert((false, false)).0 = true;
-            } else if ek == RelationshipKind::SubscribesTo.id() {
-                dirs.entry(to_id).or_insert((false, false)).1 = true;
-            } else if ek == RelationshipKind::SubscribedBy.id() {
-                dirs.entry(from_id).or_insert((false, false)).1 = true;
-            }
+    svc_path: &str,
+) -> ServiceCapabilityBuckets {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum CapBucket {
+        Endpoint,
+        Database,
+        Topic,
+        External,
+        PeerWorkload,
+    }
+
+    struct CandNode {
+        nid: i64,
+        id: String,
+        kind_id: i32,
+        name: String,
+        fp: String,
+        props: Value,
+        bucket: CapBucket,
+        is_env: bool,
+        parsed_role: Option<NodeKind>,
+    }
+
+    let dir_prefix = service_dir_prefix(svc_path);
+    let dir_slash_low = if dir_prefix.is_empty() {
+        None
+    } else {
+        Some(format!("{}/", dir_prefix.to_ascii_lowercase()))
+    };
+    let matches_svc_dir = |raw_fp: &str| -> bool {
+        let Some(ref pref) = dir_slash_low else {
+            return false;
+        };
+        if raw_fp.is_empty() {
+            return false;
         }
-    }
-    dirs
-}
-
-fn query_service_group_items(
-    store: &ce_storage::GraphStore,
-    nid: i64,
-    svc_path: &str,
-    kinds: &[NodeKind],
-) -> Vec<Value> {
-    let is_external_group = kinds.contains(&NodeKind::ExternalService);
-    let is_topic_group = kinds.contains(&NodeKind::Topic);
-    let k_sql = node_kinds_in_sql(kinds);
-    let dir_prefix = service_dir_prefix(svc_path);
-    let pref = if dir_prefix.is_empty() {
-        "\u{ffff}".to_owned()
-    } else {
-        format!("{}/%", dir_prefix.to_ascii_lowercase())
-    };
-    let topic_dirs = if is_topic_group {
-        query_topic_directions(store, nid, &pref)
-    } else {
-        HashMap::new()
+        let norm = raw_fp.replace('\\', "/");
+        let trimmed = norm.trim_start_matches('/').to_ascii_lowercase();
+        trimmed.starts_with(pref.as_str())
     };
 
-    let mut params = BTreeMap::new();
-    params.insert("nid".into(), json!(nid));
-    params.insert("pref".into(), json!(&pref));
-    let kind_filter = if is_external_group {
-        format!("(n.kind IN ({k_sql}) OR lower(coalesce(n.name, '')) LIKE 'environment.%')")
-    } else {
-        format!("(n.kind IN ({k_sql}) AND lower(coalesce(n.name, '')) NOT LIKE 'environment.%')")
-    };
-    let sql = format!(
-        "SELECT DISTINCT n.nid, n.id, n.kind, coalesce(n.name, n.id), coalesce(n.file_path, n.path, ''), json(n.properties) \
-         FROM nodes n \
-         WHERE {kind_filter} \
-           AND (n.nid IN ( \
-                 SELECT to_id FROM edges WHERE from_id = @nid \
-                 UNION SELECT from_id FROM edges WHERE to_id = @nid \
-                 UNION SELECT e.to_id FROM edges e JOIN nodes s ON s.nid = e.from_id WHERE lower(coalesce(s.file_path, s.path, '')) LIKE @pref \
-                 UNION SELECT e.from_id FROM edges e JOIN nodes s ON s.nid = e.to_id WHERE lower(coalesce(s.file_path, s.path, '')) LIKE @pref \
-               ) \
-               OR lower(coalesce(n.file_path, n.path, '')) LIKE @pref) \
-         LIMIT 200;"
-    );
-    let mut items: Vec<Value> = store
-        .execute_sql(&sql, &params)
-        .map(|r| {
-            r.rows
-                .into_iter()
-                .filter_map(|row| {
-                    let item_nid = row.first().and_then(Value::as_i64).unwrap_or(0);
-                    let raw_id = row.get(1).and_then(Value::as_str).unwrap_or("");
-                    let kid = row.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
-                    let kstr = decode_node_kind(kid).unwrap_or("Node");
-                    let id = raw_id.to_owned();
-                    let name = row.get(3).and_then(Value::as_str).unwrap_or("");
-                    let fp = row.get(4).and_then(Value::as_str).unwrap_or("");
-                    let props: Value = row
-                        .get(5)
-                        .and_then(Value::as_str)
-                        .and_then(|s| serde_json::from_str(s).ok())
-                        .unwrap_or_else(|| json!({}));
-                    let is_internal = props
-                        .get("is_internal")
-                        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
-                        .unwrap_or(false)
-                        || props
-                            .get("broker_type")
-                            .and_then(Value::as_str)
-                            .and_then(ce_ontology::BrokerKind::from_label)
-                            .is_some_and(ce_ontology::BrokerKind::is_in_process);
-                    if is_topic_group && is_internal {
-                        return None;
-                    }
-                    let protocol = props
-                        .get("protocol")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let method = props
-                        .get("http_method")
-                        .or_else(|| props.get("method"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let route = props
-                        .get("route_template")
-                        .or_else(|| props.get("route"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty());
-                    let line = props
-                        .get("start_line")
-                        .or_else(|| props.get("line"))
-                        .and_then(|v| {
-                            v.as_i64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-                        })
-                        .filter(|&n| n > 0);
-                    let details = if kstr == "Endpoint" {
-                        let proto = protocol.unwrap_or("REST");
-                        match (method, route) {
-                            (Some(m), Some(r)) => format!("[{proto}] {m} {r}"),
-                            (Some(m), None) => format!("[{proto}] {m}"),
-                            (None, Some(r)) => format!("[{proto}] {r}"),
-                            (None, None) => format!("[{proto}]"),
-                        }
-                    } else if is_topic_group {
-                        match topic_dirs.get(&item_nid).copied() {
-                            Some((true, false)) => "Published topic".to_owned(),
-                            Some((false, true)) => "Subscribed topic".to_owned(),
-                            Some((true, true)) => "Published / Subscribed topic".to_owned(),
-                            _ => "Topic".to_owned(),
-                        }
-                    } else {
-                        props
-                            .get("engine")
-                            .or_else(|| props.get("db_type"))
-                            .or_else(|| props.get("route"))
-                            .and_then(Value::as_str)
-                            .unwrap_or(kstr)
-                            .to_owned()
-                    };
-                    let mut item = json!({
-                        "id": id,
-                        "name": name,
-                        "kind": if name.to_ascii_lowercase().starts_with("environment.") { "ExternalService" } else { kstr },
-                        "filePath": fp,
-                        "details": details
-                    });
-                    if let Some(p) = protocol {
-                        item["protocol"] = json!(p);
-                    }
-                    if let Some(m) = method {
-                        item["method"] = json!(m);
-                    }
-                    if let Some(r) = route {
-                        item["route"] = json!(r);
-                    }
-                    if let Some(l) = line {
-                        item["line"] = json!(l);
-                    }
-                    Some(item)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    items.sort_by(|a, b| {
-        let na = a.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-        let nb = b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-        na.cmp(&nb).then_with(|| {
-            let ia = a.get("id").and_then(Value::as_str).unwrap_or("");
-            let ib = b.get("id").and_then(Value::as_str).unwrap_or("");
-            ia.cmp(ib)
-        })
-    });
-    items
-}
-
-fn query_service_peer_workloads(
-    store: &ce_storage::GraphStore,
-    nid: i64,
-    svc_path: &str,
-) -> Vec<Value> {
-    let dir_prefix = service_dir_prefix(svc_path);
-    let pref = if dir_prefix.is_empty() {
-        "\u{ffff}".to_owned()
-    } else {
-        format!("{}/%", dir_prefix.to_ascii_lowercase())
-    };
-    if nid <= 0 && dir_prefix.is_empty() {
-        return Vec::new();
-    }
-    let wk_sql = node_kinds_in_sql(&[
+    let cand_kinds_sql = node_kinds_in_sql(&[
+        NodeKind::Endpoint,
+        NodeKind::Database,
+        NodeKind::Topic,
+        NodeKind::ExternalService,
+        NodeKind::CloudService,
         NodeKind::Service,
         NodeKind::App,
         NodeKind::Worker,
         NodeKind::CliTool,
         NodeKind::Project,
+        NodeKind::Library,
     ]);
-    let rel_sql = rel_kinds_in_sql(&[
-        RelationshipKind::ServiceCall,
-        RelationshipKind::DependsOn,
-        RelationshipKind::Calls,
-    ]);
-    let mut params = BTreeMap::new();
-    params.insert("nid".into(), json!(nid));
-    params.insert("pref".into(), json!(pref));
-    let sql = format!(
-        "SELECT DISTINCT n.id, n.kind, coalesce(n.name, n.id), coalesce(n.path, n.file_path, ''), json(n.properties) \
-         FROM edges e \
-         JOIN nodes n ON n.nid = e.to_id \
-         LEFT JOIN nodes src ON src.nid = e.from_id \
-         WHERE (e.from_id = @nid OR lower(coalesce(src.file_path, src.path, '')) LIKE @pref) \
-           AND e.kind IN ({rel_sql}) AND n.kind IN ({wk_sql}) AND n.nid != @nid \
-           AND lower(coalesce(n.name, '')) NOT LIKE 'environment.%' \
-         LIMIT 100;"
-    );
-    let mut seen_names = std::collections::HashSet::new();
-    let mut items: Vec<Value> = store
-        .execute_sql(&sql, &params)
-        .map(|r| {
-            r.rows
-                .into_iter()
-                .filter_map(|row| {
-                    let kid = row.get(1).and_then(Value::as_i64).unwrap_or(0) as i32;
-                    let name = row.get(2).and_then(Value::as_str).unwrap_or("");
-                    let fp = row.get(3).and_then(Value::as_str).unwrap_or("");
-                    let props = Value::Object(crate::evidence::parse_props_obj(row.get(4)));
-                    let role = props
-                        .get("role")
-                        .or_else(|| props.get("primary_role"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let parsed_role = NodeKind::from_label(role);
-                    let is_excluded = props
-                        .get("is_library")
-                        .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
-                        .unwrap_or(false)
-                        || json_val_is_true(props.get("is_test"))
-                        || matches!(
-                            parsed_role,
-                            Some(
-                                NodeKind::Library
-                                    | NodeKind::SharedLibrary
-                                    | NodeKind::Test
-                                    | NodeKind::TestSuite
-                                    | NodeKind::Document
-                            )
-                        )
-                        || matches!(role, "ScriptProject" | "Docs");
-                    if is_excluded {
-                        return None;
-                    }
-                    if !seen_names.insert(name.to_ascii_lowercase()) {
-                        return None;
-                    }
-                    let kstr = if kid == NodeKind::Project.id() {
-                        match parsed_role {
-                            Some(NodeKind::App) => "App",
-                            Some(NodeKind::Worker) => "Worker",
-                            Some(NodeKind::CliTool) => "CliTool",
-                            _ => "Service",
-                        }
-                    } else {
-                        decode_node_kind(kid).unwrap_or("Service")
-                    };
-                    Some(json!({
-                        "id": row.first().and_then(Value::as_str).unwrap_or(""),
-                        "name": name,
-                        "kind": kstr,
-                        "filePath": fp,
-                        "details": kstr
-                    }))
-                })
-                .collect()
-        })
+    let empty = BTreeMap::new();
+    let cand_rows = store
+        .execute_sql(
+            &format!(
+                "SELECT nid, id, kind, coalesce(name, id), coalesce(file_path, path, ''), json(properties) \
+                 FROM nodes \
+                 WHERE kind IN ({cand_kinds_sql});"
+            ),
+            &empty,
+        )
+        .map(|r| r.rows)
         .unwrap_or_default();
-    items.sort_by(|a, b| {
+
+    let mut cands_by_nid: HashMap<i64, CandNode> = HashMap::with_capacity(cand_rows.len());
+    let mut all_cand_nids: Vec<i64> = Vec::with_capacity(cand_rows.len());
+    let mut non_peer_nids: Vec<i64> = Vec::with_capacity(cand_rows.len());
+    let mut matched_non_peers: HashSet<i64> = HashSet::new();
+    let mut dir_owned_non_peers: HashSet<i64> = HashSet::new();
+    let mut matched_peers: HashSet<i64> = HashSet::new();
+    let mut topic_dirs: HashMap<i64, (bool, bool)> = HashMap::new();
+
+    for row in cand_rows {
+        let item_nid = row.first().and_then(Value::as_i64).unwrap_or(0);
+        let id = row.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
+        let kid = row.get(2).and_then(Value::as_i64).unwrap_or(0) as i32;
+        let name = row.get(3).and_then(Value::as_str).unwrap_or("").to_owned();
+        let fp = row.get(4).and_then(Value::as_str).unwrap_or("").to_owned();
+        let props: Value = row
+            .get(5)
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| json!({}));
+
+        let is_env = name.to_ascii_lowercase().starts_with("environment.");
+        let role = props
+            .get("role")
+            .or_else(|| props.get("primary_role"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let parsed_role = NodeKind::from_label(role);
+
+        let bucket = if is_env
+            || kid == NodeKind::ExternalService.id()
+            || kid == NodeKind::CloudService.id()
+        {
+            CapBucket::External
+        } else if kid == NodeKind::Endpoint.id() {
+            CapBucket::Endpoint
+        } else if kid == NodeKind::Database.id() {
+            CapBucket::Database
+        } else if kid == NodeKind::Topic.id() {
+            let is_internal = props
+                .get("is_internal")
+                .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
+                .unwrap_or(false)
+                || props
+                    .get("broker_type")
+                    .and_then(Value::as_str)
+                    .and_then(ce_ontology::BrokerKind::from_label)
+                    .is_some_and(ce_ontology::BrokerKind::is_in_process);
+            if is_internal {
+                continue;
+            }
+            CapBucket::Topic
+        } else if matches!(
+            NodeKind::from_id(kid),
+            Some(
+                NodeKind::Service
+                    | NodeKind::App
+                    | NodeKind::Worker
+                    | NodeKind::CliTool
+                    | NodeKind::Project
+            )
+        ) {
+            if item_nid == nid {
+                continue;
+            }
+            let is_excluded = props
+                .get("is_library")
+                .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s == "true")))
+                .unwrap_or(false)
+                || json_val_is_true(props.get("is_test"))
+                || matches!(
+                    parsed_role,
+                    Some(
+                        NodeKind::Library
+                            | NodeKind::SharedLibrary
+                            | NodeKind::Test
+                            | NodeKind::TestSuite
+                            | NodeKind::Document
+                    )
+                )
+                || matches!(role, "ScriptProject" | "Docs");
+            if is_excluded {
+                continue;
+            }
+            CapBucket::PeerWorkload
+        } else {
+            continue;
+        };
+
+        all_cand_nids.push(item_nid);
+        if bucket != CapBucket::PeerWorkload {
+            non_peer_nids.push(item_nid);
+            if matches_svc_dir(&fp) {
+                matched_non_peers.insert(item_nid);
+                dir_owned_non_peers.insert(item_nid);
+            }
+        }
+
+        cands_by_nid.insert(
+            item_nid,
+            CandNode {
+                nid: item_nid,
+                id,
+                kind_id: kid,
+                name,
+                fp,
+                props,
+                bucket,
+                is_env,
+                parsed_role,
+            },
+        );
+    }
+
+    let is_peer_rel = |ek: i32| -> bool {
+        ek == RelationshipKind::ServiceCall.id()
+            || ek == RelationshipKind::DependsOn.id()
+            || ek == RelationshipKind::Calls.id()
+    };
+
+    // 1. Inbound edges `e.to_id IN (all_cand_nids)` via `idx_edges_to_kind_from`.
+    all_cand_nids.sort_unstable();
+    for chunk in all_cand_nids.chunks(400) {
+        let in_sql = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        if let Ok(res) = store.execute_sql(
+            &format!(
+                "SELECT e.kind, e.from_id, e.to_id, coalesce(src.file_path, src.path, '') \
+                 FROM edges e \
+                 JOIN nodes src ON src.nid = e.from_id \
+                 WHERE e.to_id IN ({in_sql});"
+            ),
+            &empty,
+        ) {
+            for r in res.rows {
+                let ek = r.first().and_then(Value::as_i64).unwrap_or(0) as i32;
+                let from_id = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                let to_id = r.get(2).and_then(Value::as_i64).unwrap_or(0);
+                let src_fp = r.get(3).and_then(Value::as_str).unwrap_or("");
+                let Some(cand) = cands_by_nid.get(&to_id) else {
+                    continue;
+                };
+                let from_belongs = (nid > 0 && from_id == nid) || matches_svc_dir(src_fp);
+                if cand.bucket == CapBucket::PeerWorkload {
+                    if from_belongs && is_peer_rel(ek) {
+                        matched_peers.insert(to_id);
+                    }
+                } else {
+                    if from_belongs {
+                        matched_non_peers.insert(to_id);
+                    }
+                    if cand.bucket == CapBucket::Topic {
+                        let to_belongs =
+                            (nid > 0 && to_id == nid) || dir_owned_non_peers.contains(&to_id);
+                        if from_belongs || to_belongs {
+                            if ek == RelationshipKind::PublishesTo.id() {
+                                topic_dirs.entry(to_id).or_insert((false, false)).0 = true;
+                            } else if ek == RelationshipKind::SubscribesTo.id() {
+                                topic_dirs.entry(to_id).or_insert((false, false)).1 = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Outbound edges `e.from_id IN (non_peer_nids)` via `idx_edges_from_kind_to`.
+    non_peer_nids.sort_unstable();
+    for chunk in non_peer_nids.chunks(400) {
+        let in_sql = chunk
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        if let Ok(res) = store.execute_sql(
+            &format!(
+                "SELECT e.kind, e.from_id, e.to_id, coalesce(dst.file_path, dst.path, '') \
+                 FROM edges e \
+                 JOIN nodes dst ON dst.nid = e.to_id \
+                 WHERE e.from_id IN ({in_sql});"
+            ),
+            &empty,
+        ) {
+            for r in res.rows {
+                let ek = r.first().and_then(Value::as_i64).unwrap_or(0) as i32;
+                let from_id = r.get(1).and_then(Value::as_i64).unwrap_or(0);
+                let to_id = r.get(2).and_then(Value::as_i64).unwrap_or(0);
+                let dst_fp = r.get(3).and_then(Value::as_str).unwrap_or("");
+                let Some(cand) = cands_by_nid.get(&from_id) else {
+                    continue;
+                };
+                let to_belongs = (nid > 0 && to_id == nid) || matches_svc_dir(dst_fp);
+                if to_belongs {
+                    matched_non_peers.insert(from_id);
+                }
+                if cand.bucket == CapBucket::Topic {
+                    let from_belongs =
+                        (nid > 0 && from_id == nid) || dir_owned_non_peers.contains(&from_id);
+                    if to_belongs || from_belongs {
+                        if ek == RelationshipKind::PublishedBy.id() {
+                            topic_dirs.entry(from_id).or_insert((false, false)).0 = true;
+                        } else if ek == RelationshipKind::SubscribedBy.id() {
+                            topic_dirs.entry(from_id).or_insert((false, false)).1 = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut eps = Vec::new();
+    let mut dbs = Vec::new();
+    let mut topics = Vec::new();
+    let mut exts = Vec::new();
+    let mut svcs = Vec::new();
+    let mut seen_peer_names: HashSet<String> = HashSet::new();
+
+    for cand in cands_by_nid.into_values() {
+        if cand.bucket == CapBucket::PeerWorkload {
+            if !matched_peers.contains(&cand.nid) {
+                continue;
+            }
+            if !seen_peer_names.insert(cand.name.to_ascii_lowercase()) {
+                continue;
+            }
+            let kstr = if cand.kind_id == NodeKind::Project.id() {
+                match cand.parsed_role {
+                    Some(NodeKind::App) => "App",
+                    Some(NodeKind::Worker) => "Worker",
+                    Some(NodeKind::CliTool) => "CliTool",
+                    _ => "Service",
+                }
+            } else {
+                decode_node_kind(cand.kind_id).unwrap_or("Service")
+            };
+            svcs.push(json!({
+                "id": cand.id,
+                "name": cand.name,
+                "kind": kstr,
+                "filePath": cand.fp,
+                "details": kstr
+            }));
+            continue;
+        }
+
+        if !matched_non_peers.contains(&cand.nid) {
+            continue;
+        }
+
+        let kstr = decode_node_kind(cand.kind_id).unwrap_or("Node");
+        let protocol = cand
+            .props
+            .get("protocol")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let method = cand
+            .props
+            .get("http_method")
+            .or_else(|| cand.props.get("method"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let route = cand
+            .props
+            .get("route_template")
+            .or_else(|| cand.props.get("route"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let line = cand
+            .props
+            .get("start_line")
+            .or_else(|| cand.props.get("line"))
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .filter(|&n| n > 0);
+
+        let details = if kstr == "Endpoint" {
+            let proto = protocol.unwrap_or("REST");
+            match (method, route) {
+                (Some(m), Some(r)) => format!("[{proto}] {m} {r}"),
+                (Some(m), None) => format!("[{proto}] {m}"),
+                (None, Some(r)) => format!("[{proto}] {r}"),
+                (None, None) => format!("[{proto}]"),
+            }
+        } else if cand.bucket == CapBucket::Topic {
+            match topic_dirs.get(&cand.nid).copied() {
+                Some((true, false)) => "Published topic".to_owned(),
+                Some((false, true)) => "Subscribed topic".to_owned(),
+                Some((true, true)) => "Published / Subscribed topic".to_owned(),
+                _ => "Topic".to_owned(),
+            }
+        } else {
+            cand.props
+                .get("engine")
+                .or_else(|| cand.props.get("db_type"))
+                .or_else(|| cand.props.get("route"))
+                .and_then(Value::as_str)
+                .unwrap_or(kstr)
+                .to_owned()
+        };
+
+        let mut item = json!({
+            "id": cand.id,
+            "name": cand.name,
+            "kind": if cand.is_env { "ExternalService" } else { kstr },
+            "filePath": cand.fp,
+            "details": details
+        });
+        if let Some(p) = protocol {
+            item["protocol"] = json!(p);
+        }
+        if let Some(m) = method {
+            item["method"] = json!(m);
+        }
+        if let Some(r) = route {
+            item["route"] = json!(r);
+        }
+        if let Some(l) = line {
+            item["line"] = json!(l);
+        }
+
+        match cand.bucket {
+            CapBucket::Endpoint => eps.push(item),
+            CapBucket::Database => dbs.push(item),
+            CapBucket::Topic => topics.push(item),
+            CapBucket::External => exts.push(item),
+            CapBucket::PeerWorkload => {}
+        }
+    }
+
+    let sort_items = |list: &mut Vec<Value>| {
+        list.sort_by(|a, b| {
+            let na = a.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let nb = b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            na.cmp(&nb).then_with(|| {
+                let ia = a.get("id").and_then(Value::as_str).unwrap_or("");
+                let ib = b.get("id").and_then(Value::as_str).unwrap_or("");
+                ia.cmp(ib)
+            })
+        });
+        if list.len() > 200 {
+            list.truncate(200);
+        }
+    };
+    sort_items(&mut eps);
+    sort_items(&mut dbs);
+    sort_items(&mut topics);
+    sort_items(&mut exts);
+
+    svcs.sort_by(|a, b| {
         let na = a.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
         let nb = b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
         na.cmp(&nb)
     });
-    items
+    if svcs.len() > 100 {
+        svcs.truncate(100);
+    }
+
+    (eps, svcs, dbs, topics, exts)
 }
 
 pub(crate) fn humanize_title(raw: &str) -> String {

@@ -358,7 +358,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
         }),
     );
     assert_eq!(hs0["type"], "HANDSHAKE_RESPONSE");
-    assert_eq!(hs0["payload"]["schemaVersion"], 7);
+    assert_eq!(hs0["payload"]["schemaVersion"], ce_storage::CURRENT_SCHEMA_VERSION);
     assert!(hs0["payload"]["workspaceRoot"].as_str().is_some());
     assert!(hs0["payload"]["capabilities"].as_array().is_some());
 
@@ -824,7 +824,7 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
     // POST mutations (`/api/database/upgrade`, `/api/gates/check`, `/api/gates/test`, `/api/gates/save`, `/api/gates/ratchet`, `/api/gates/init`).
     let (st_upg, upg_json) = http_json(port, "POST", "/api/database/upgrade", Some(&json!({})));
     assert_eq!(st_upg, 200);
-    assert_eq!(upg_json["currentVersion"], 7);
+    assert_eq!(upg_json["currentVersion"], ce_storage::CURRENT_SCHEMA_VERSION);
 
     let (st_chk, chk_json) = http_json(
         port,
@@ -853,6 +853,108 @@ fn vscode_extension_full_websocket_and_rest_simulation() {
 
     let (st_404, _) = http_call(port, "GET", "/api/does-not-exist", None);
     assert_eq!(st_404, 404);
+
+    server.stop();
+}
+
+#[test]
+fn server_startup_auto_migrates_outdated_v7_db_in_background_and_supports_http_scan() {
+    let ws = TempWorkspace::create_sample_solution();
+    let db_path = ws.path().join(".ce").join("graph.db");
+
+    // Seed a valid SQLite graph DB, then backdate SQLite header `user_version` (bytes 60..64) to v7.
+    let n_recs = vec![ce_storage::IndexedNodeRecord {
+        nid: 1,
+        id: "Project:Billing.Core",
+        kind: ce_ontology::NodeKind::Project,
+        name: "Billing.Core",
+        path: Some("src/Billing.Core"),
+        file_path: Some("src/Billing.Core/Billing.Core.csproj"),
+        properties_json: serde_json::to_string(&json!({
+            "name": "Billing.Core",
+            "project_type": "library",
+            "language": "csharp"
+        }))
+        .expect("props json"),
+    }];
+    ce_storage::IndexedGraphWriter::write_atomic(&db_path, ws.path(), &n_recs, &[], &[], &[], false)
+        .expect("seed initial graph.db");
+    let _ = std::fs::remove_file(ws.path().join(".ce").join("graph.db-wal"));
+    let _ = std::fs::remove_file(ws.path().join(".ce").join("graph.db-shm"));
+    let mut raw_bytes = std::fs::read(&db_path).expect("read seeded graph.db");
+    assert!(raw_bytes.len() > 100);
+    raw_bytes[60..64].copy_from_slice(&7i32.to_be_bytes());
+    std::fs::write(&db_path, &raw_bytes).expect("write v7 user_version header");
+    assert_eq!(
+        ce_storage::migration::peek_needs_migration(&db_path).expect("peek v7"),
+        Some(7)
+    );
+
+    let mut cfg = HttpServerConfig::new(ws.path().to_path_buf());
+    let mut reg = ce_parser_sdk::ParserRegistry::new();
+    reg.register_platform(&ce_parser_common::CommonPlatform);
+    reg.register_platform(&ce_parser_dotnet::DotnetPlatform);
+    cfg.parsers = std::sync::Arc::new(reg);
+    cfg.quiet = true;
+
+    let mut server = spawn_http_server(cfg).expect("spawn server on outdated v7 db");
+    let port = server.port;
+
+    // `/api/status` must respond immediately without 500 or lock failure while migrating or after completion.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (st, status_json) = http_json(port, "GET", "/api/status", None);
+        assert_eq!(st, 200);
+        let is_scanning = status_json["isScanning"].as_bool().unwrap_or(false);
+        if !is_scanning {
+            assert_eq!(
+                ce_storage::migration::peek_needs_migration(&db_path).expect("peek after migration"),
+                None,
+                "Expected startup background migration to upgrade v7 DB to CURRENT_SCHEMA_VERSION"
+            );
+            assert!(
+                status_json["nodes"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("\"cnt\":1"),
+                "Expected migrated node count == 1, got {status_json}"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for startup migration to finish: {status_json}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Also verify `POST /api/scan` triggers an async background scan and broadcasts progress to WebSocket listeners.
+    let mut ws_client = WsTestClient::connect(port);
+    let _ = ws_client.request(
+        "HANDSHAKE_REQUEST",
+        "req_hs_mig",
+        json!({ "clientVersion": "0.1.0" }),
+    );
+    let (scan_st, scan_ack) = http_json(port, "POST", "/api/scan", Some(&json!({ "clear": false })));
+    assert_eq!(scan_st, 200);
+    assert_eq!(scan_ack["success"], true);
+
+    let mut saw_broadcast_progress = false;
+    let mut saw_broadcast_patch = false;
+    while !saw_broadcast_patch {
+        let frame = ws_client.recv_json();
+        match frame["type"].as_str().unwrap_or("") {
+            "SCAN_PROGRESS_EVENT" => {
+                saw_broadcast_progress = true;
+            }
+            "GRAPH_PATCH_EVENT" => {
+                assert_eq!(frame["payload"]["reason"], "scan_completed");
+                saw_broadcast_patch = true;
+            }
+            other => panic!("Unexpected frame during HTTP-triggered scan broadcast: {other}: {frame}"),
+        }
+    }
+    assert!(saw_broadcast_progress, "Expected WebSocket client to receive broadcast SCAN_PROGRESS_EVENT from POST /api/scan");
 
     server.stop();
 }

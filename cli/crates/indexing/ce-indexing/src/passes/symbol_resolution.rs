@@ -2994,6 +2994,75 @@ impl SymbolIndex {
             return Some(hit);
         }
 
+        // 3b. Multi-segment backslash namespace imports (e.g. PHP PSR-4 `use Illuminate\Database\Eloquent\Model;`)
+        // map deterministically to workspace file path stems (`.../illuminate/database/eloquent/model.php`),
+        // including undeclared cross-package imports across sibling monorepo manifests.
+        if trimmed_raw.contains('\\') && clean_low.contains('/') {
+            let tail = clean.rsplit('/').next().unwrap_or(clean);
+            if !tail.is_empty()
+                && let Some(cands) = self.files_by_stem.get(tail)
+                    .or_else(|| self.files_by_stem.get(&clean_low))
+            {
+                let suffix_slash = format!("/{clean_low}");
+                let src_is_test = node_is_test(graph, source);
+                let src_path_low = src_path.replace('\\', "/").to_ascii_lowercase();
+                let reach = src_proj.and_then(|sp| self.reachable_projects.get(&sp));
+                let mut best: Option<((u8, usize), NodeIdx)> = None;
+                let mut match_count = 0usize;
+                for &cand in cands {
+                    if !graph.is_alive(cand) || (!src_is_test && node_is_test(graph, cand)) {
+                        continue;
+                    }
+                    let cf = graph.runtime_family(cand);
+                    if src_family != 0 && cf != 0 && cf != src_family {
+                        continue;
+                    }
+                    let cpath = graph
+                        .node(cand)
+                        .path
+                        .as_deref()
+                        .unwrap_or("")
+                        .replace('\\', "/")
+                        .to_ascii_lowercase();
+                    let cstem = cpath.rsplit_once('.').map(|(s, _)| s).unwrap_or(&cpath);
+                    if cstem == clean_low || cstem.ends_with(&suffix_slash) {
+                        match_count += 1;
+                        let cand_proj = graph.owner_project(cand);
+                        let proj_tier = if src_proj.is_some() && cand_proj == src_proj {
+                            2u8
+                        } else if reach
+                            .zip(cand_proj)
+                            .is_some_and(|(r, cp)| r.contains(&cp))
+                        {
+                            1u8
+                        } else {
+                            0u8
+                        };
+                        let prefix_len = common_path_prefix_len(&src_path_low, &cpath);
+                        let key = (proj_tier, prefix_len);
+                        if best.is_none_or(|(bk, bi)| {
+                            key > bk
+                                || (key == bk
+                                    && (
+                                        graph.node(cand).path.as_deref().unwrap_or(""),
+                                        graph.node(cand).id.as_str(),
+                                    ) < (
+                                        graph.node(bi).path.as_deref().unwrap_or(""),
+                                        graph.node(bi).id.as_str(),
+                                    ))
+                        }) {
+                            best = Some((key, cand));
+                        }
+                    }
+                }
+                if let Some(((proj_tier, prefix_len), hit)) = best
+                    && (proj_tier > 0 || prefix_len > 0 || match_count == 1)
+                {
+                    return Some(hit);
+                }
+            }
+        }
+
         // Go non-relative imports are either local module packages (resolved in Pass 1 via
         // `go_module_roots`), external `go.mod` modules (resolved above), or Go stdlib — never
         // fuzzy-match Go stdlib names like `"context"` or `"sync"` to unrelated local files.
@@ -4705,5 +4774,89 @@ mod tests {
         assert!(!deps.contains(&f_path), "Node builtin 'path' must not match src/vs/base/common/path.ts");
         assert!(!deps.contains(&f_vscode_tsx), "ambient 'vscode' must not match copilot vscode.tsx");
         assert!(!deps.contains(&f_inspector), "Node builtin 'inspector' must not match copilot inspector.ts");
+    }
+
+    #[test]
+    fn test_php_psr4_cross_package_namespace_imports() {
+        let mut g = WorkGraph::new();
+        let mut scratch = AnalysisScratch::default();
+
+        let (p_contracts, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:contracts",
+                "contracts",
+                NodeData::Project(ProjectProps {
+                    language: Some("php".into()),
+                    ecosystem: "composer".into(),
+                    package_name: Some("illuminate/contracts".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("src/Illuminate/Contracts"),
+        );
+        let (p_database, _) = g.add_node_or_get(
+            GraphNode::new(
+                "proj:database",
+                "database",
+                NodeData::Project(ProjectProps {
+                    language: Some("php".into()),
+                    ecosystem: "composer".into(),
+                    package_name: Some("illuminate/database".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("src/Illuminate/Database"),
+        );
+        // `database` depends on `contracts` (making `composer` a strict ecosystem), while `contracts`
+        // declares zero dependency on `database`.
+        g.add_edge(p_database, p_contracts, RelationshipKind::DependsOn, EdgeData::None);
+
+        let (f_contract, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:contract",
+                "ModelIdentifier.php",
+                NodeData::File(FileProps {
+                    language: Some("php".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("src/Illuminate/Contracts/Database/ModelIdentifier.php"),
+        );
+        g.set_owner(f_contract, Some(f_contract), Some(p_contracts), 5);
+
+        let (f_relation, _) = g.add_node_or_get(
+            GraphNode::new(
+                "file:relation",
+                "Relation.php",
+                NodeData::File(FileProps {
+                    language: Some("php".into()),
+                    ..Default::default()
+                }),
+            )
+            .with_path("src/Illuminate/Database/Eloquent/Relations/Relation.php"),
+        );
+        g.set_owner(f_relation, Some(f_relation), Some(p_database), 5);
+
+        scratch.unresolved_refs.push(ScratchUnresolvedRef {
+            source: f_contract,
+            target_name: r"Illuminate\Database\Eloquent\Relations\Relation".into(),
+            receiver: None,
+            kind: RelationshipKind::DependsOn,
+            line: Some(5),
+            col: None,
+            runtime_family: 5,
+        });
+
+        run_pass(&mut g, &mut scratch);
+
+        let deps: Vec<NodeIdx> = g
+            .out_edges(f_contract)
+            .filter(|e| e.kind == RelationshipKind::DependsOn)
+            .map(|e| e.to)
+            .collect();
+        assert!(
+            deps.contains(&f_relation),
+            "expected PSR-4 backslash import to resolve across undeclared sibling composer manifest"
+        );
     }
 }

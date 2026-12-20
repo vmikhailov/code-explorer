@@ -2,7 +2,7 @@ import { ICommand } from './types';
 import { GraphNode } from '../../../../proto/types';
 import { EdgeCategory } from '../components/ProjectFlowView';
 
-export type ViewMode = 'c1' | 'semantic' | 'matrix' | 'project' | 'project-dependencies' | 'cicd' | 'infrastructure' | 'layers' | 'flow' | 'full' | 'grid' | 'mermaid' | 'contexts' | 'settings' | 'gate-editor' | 'ontology' | 'icon-legend';
+export type ViewMode = 'c1' | 'semantic' | 'matrix' | 'project' | 'project-dependencies' | 'cicd' | 'infrastructure' | 'layers' | 'flow' | 'full' | 'grid' | 'mermaid' | 'contexts' | 'settings' | 'gate-editor' | 'ontology' | 'icon-legend' | 'domain-identifier';
 
 function getViewModeLabel(mode: ViewMode): string {
   switch (mode) {
@@ -36,6 +36,8 @@ function getViewModeLabel(mode: ViewMode): string {
       return 'Ontology Map';
     case 'icon-legend':
       return 'Icon & Shape Legend';
+    case 'domain-identifier':
+      return 'Identify Business Domains';
     default:
       return mode;
   }

@@ -1552,6 +1552,7 @@ pub fn extract_sql_called_procedures(sql: &str) -> Vec<String> {
             )
         {
             let is_execute = tokens[i].kind == SqlTokenKind::Execute;
+            let is_call = tokens[i].kind == SqlTokenKind::Call;
             i += 1;
             if is_execute
                 && i < len
@@ -1563,8 +1564,12 @@ pub fn extract_sql_called_procedures(sql: &str) -> Vec<String> {
                 i += 1;
             }
             if let Some((_db, _sch, proc_name, next)) = read_table_name(&tokens, i, false) {
-                // Reject plain-English hyphenated phrases like "Execute Read-Only ..."
-                if next < len && tokens[next].text == "-" {
+                // Reject plain-English hyphenated phrases ("Execute Read-Only ...") and
+                // non-SQL prose starting with "Call ..." ("Call to undefined method ..."):
+                // ANSI SQL `CALL` syntax requires `(` or `;` (or end-of-statement) after the target.
+                if (next < len && tokens[next].text == "-")
+                    || (is_call && next < len && !matches!(tokens[next].text, "(" | ";"))
+                {
                     i = next;
                     continue;
                 }

@@ -8,6 +8,9 @@ use serde_json::Value;
 
 use crate::error::{Result, StorageError};
 use crate::functions::register_cypher_functions;
+use crate::migration::{
+    check_needs_migration, migrate_database_file, migrate_open_connection, MIGRATION_BUSY_TIMEOUT,
+};
 use crate::schema::{
     apply_read_only_pragmas, apply_read_write_pragmas, verify_or_init_schema,
     CURRENT_SCHEMA_VERSION, META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
@@ -46,12 +49,23 @@ pub type NodeKindCounts = (u64, Vec<(String, i32, u64)>);
 impl GraphStore {
     /// Opens an existing `graph.db` in strict read-only mode (`PRAGMA query_only = ON`).
     ///
-    /// Applies mmap, cache, and `busy_timeout` pragmas, registers all Cypher scalar functions,
-    /// and verifies `PRAGMA user_version >= 7`.
+    /// If the database uses an older schema version (`< CURRENT_SCHEMA_VERSION`), transparently
+    /// acquires an exclusive write lock (`BEGIN EXCLUSIVE`), upgrades the schema and JSONB enum
+    /// encodings in-place, and reopens the connection in strict read-only mode.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
+        let mut conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(MIGRATION_BUSY_TIMEOUT)?;
+
+        if let Some(found_ver) = check_needs_migration(&conn)? {
+            // Release read handle before acquiring BEGIN EXCLUSIVE on Windows / WAL.
+            drop(conn);
+            migrate_database_file(path, found_ver)?;
+            conn = Connection::open_with_flags(path, flags)?;
+            conn.busy_timeout(MIGRATION_BUSY_TIMEOUT)?;
+        }
+
         apply_read_only_pragmas(&conn)?;
         register_cypher_functions(&conn)?;
         let schema_version = verify_or_init_schema(&conn, true)?;
@@ -67,8 +81,8 @@ impl GraphStore {
 
     /// Opens or creates a `graph.db` in read-write WAL mode.
     ///
-    /// Applies WAL, synchronous, mmap, cache, and `busy_timeout` pragmas, registers all
-    /// Cypher scalar functions, and initializes or verifies `PRAGMA user_version >= 7`.
+    /// Automatically initializes empty databases or upgrades older schema versions in-place
+    /// under an exclusive SQLite lock (`BEGIN EXCLUSIVE`).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent()
@@ -83,10 +97,15 @@ impl GraphStore {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
+        let mut conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(MIGRATION_BUSY_TIMEOUT)?;
         apply_read_write_pragmas(&conn)?;
         register_cypher_functions(&conn)?;
-        let schema_version = verify_or_init_schema(&conn, false)?;
+        let schema_version = if check_needs_migration(&conn)?.is_some() {
+            migrate_open_connection(&mut conn)?
+        } else {
+            verify_or_init_schema(&conn, false)?
+        };
         let has_nid_fts = detect_nid_fts(&conn);
         Ok(Self {
             conn: Mutex::new(conn),

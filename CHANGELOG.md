@@ -5,6 +5,22 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - 2026-12-20
+
+### Added
+- **Business Domain Identification & Live Domain Governance (`vscode-extension`, `ce-http-server`, `ce-ontology`)**:
+  - Added AI-assisted business domain discovery (`CodeExplorer: Identify Business Domains (AI)` / `DomainIdentifierView`), multi-provider LLM model effort grouping (`LlmBridgeService`), `.ce/domains.json` team persistence, and interactive domain/bounded-context mutations over REST & WebSocket.
+  - Added `WorkspaceProgressCoordinator` unifying indexing, migration, and domain-analysis progress across the VS Code status bar, tree view, and graph panels.
+- **Zero-Config Graph Architecture X-Ray Engine (`ce xray` / `ce-analysis`, `ce-storage`, `ce-cli`)**:
+  - Added `ce xray` (alias `discover`) over a flat CSR snapshot (`GraphStore::load_xray_snapshot`), automatically uncovering 97.5%+ asymmetric layer laws with ready-to-save `SIG-XRAY-*` gates, iterative Tarjan SCC tangles with greedy Minimum Feedback Arc Set & single-edge surgical cuts, Leiden topological folder impostors & pass-through facade tunnels, multi-hop (`2..=6`) loop/lock I/O hazards, SQL co-mutation split-brain anomalies, deviant empty-catch call sites, and 2-round Weisfeiler-Leman structural AST clones.
+- **Automatic In-Place SQLite `graph.db` Schema Migration (`ce-storage`)**:
+  - Added exclusive-locked in-place schema and JSONB enum upgrades (`v1..v8` -> `v9`) on `GraphStore::open`, `open_read_only`, and incremental `IndexedGraphWriter` loads so existing workspace databases upgrade transparently without rescanning from scratch.
+
+### Fixed
+- **Cross-Package PSR-4 Namespace Resolution, SQL & Windows Debug Stack Hygiene (`ce-indexing`, `ce-semantics`, `ce-cli`, `ce-http-server`)**:
+  - Resolved multi-segment backslash PSR-4 namespace imports (`use Foo\Bar\Baz;`) deterministically across sibling monorepo manifests so undeclared cross-package dependencies and calls surface in `File -[:DEPENDS_ON]-> File` and Pass 2 symbol resolution.
+  - Excluded L2 workspace aggregators from architecture projections, prevented HTTP `request.query(...)` getters from classifying bare parameter keys as SQL tables, required ANSI `(` / `;` boundaries after SQL `CALL` so English prose (`"Call to undefined method..."`) never emits phantom `Procedure` nodes, and boxed large `clap` subcommand structs inside the 32 MB `ce-main` thread to prevent 1 MB Windows debug-build stack overflows.
+
 ## [2.4.4] - 2026-12-19
 
 ### Fixed

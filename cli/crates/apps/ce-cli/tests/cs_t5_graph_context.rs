@@ -13,7 +13,7 @@ use ce_parser_common::CommonPlatform;
 use ce_parser_dotnet::DotnetPlatform;
 use ce_parser_js::JsPlatform;
 use ce_parser_sdk::ParserRegistry;
-use ce_storage::{CURRENT_SCHEMA_VERSION, GraphStore, StorageError};
+use ce_storage::{CURRENT_SCHEMA_VERSION, GraphStore};
 
 struct SharedEnv {
     parsers: ParserRegistry,
@@ -214,29 +214,18 @@ fn graph_context_exclude_libraries() {
 }
 
 #[test]
-fn schema_version_tracks_current_version_and_rejects_outdated() {
+fn schema_version_tracks_current_version_and_auto_migrates_outdated() {
     let ws = TempWorkspace::new("schema_ver");
     {
-        let store = GraphStore::open(&ws.db).expect("create v7 db");
+        let store = GraphStore::open(&ws.db).expect("create db");
         assert_eq!(store.schema_version(), CURRENT_SCHEMA_VERSION);
         store
             .seed_test_sql("PRAGMA user_version = 6;")
             .expect("downgrade user_version for test");
     }
-    let err = match GraphStore::open_read_only(&ws.db) {
-        Ok(_) => panic!("opening v6 DB must return OutdatedSchema error"),
-        Err(e) => e,
-    };
-    assert!(
-        matches!(
-            err,
-            StorageError::OutdatedSchema {
-                found: 6,
-                expected: CURRENT_SCHEMA_VERSION
-            }
-        ),
-        "expected OutdatedSchema(6, 7), got: {err:?}"
-    );
+    let upgraded = GraphStore::open_read_only(&ws.db)
+        .expect("opening v6 DB must transparently lock and migrate to current schema");
+    assert_eq!(upgraded.schema_version(), CURRENT_SCHEMA_VERSION);
 }
 
 #[test]

@@ -311,7 +311,7 @@ fn get_api_metadata_returns_layer_counts_and_excludes_system_nodes() {
     assert_eq!(st, 200);
     let counts = val["nodeCounts"].as_object().expect("nodeCounts");
     assert!(!counts.contains_key("Counter"), "System Counter must be excluded");
-    assert_eq!(val["schemaVersion"], 7);
+    assert_eq!(val["schemaVersion"], ce_storage::CURRENT_SCHEMA_VERSION);
 }
 
 #[test]

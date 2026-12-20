@@ -249,6 +249,7 @@ export interface HandshakeResponse {
   schemaVersion?: number;
   currentSchemaVersion?: number;
   isScanning?: boolean;
+  isMigrating?: boolean;
   scanProgress?: ScanProgressEvent;
 }
 
@@ -283,6 +284,9 @@ export interface ScanProgressEvent {
   phase: string;
   stage?: string;
   tag?: string;
+  isMigrating?: boolean;
+  fromVersion?: number;
+  toVersion?: number;
   percentage: number;
   currentFile?: string;
   message?: string;

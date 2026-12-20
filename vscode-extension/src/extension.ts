@@ -16,11 +16,13 @@ import { EngineSupervisor } from './engine/engineSupervisor';
 import { HostRpcBroker } from './rpc/hostRpcBroker';
 import { StatusBarController } from './ui/statusBarController';
 import { initializeMcpAutoRegistration } from './mcpRegistration';
+import { WorkspaceProgressCoordinator } from './services/workspaceProgressCoordinator';
 
 let processManager: ProcessManager | null = null;
 let serverTransport: ServerTransport | null = null;
 let engineSupervisor: EngineSupervisor | null = null;
 let hostRpcBroker: HostRpcBroker | null = null;
+let workspaceProgressCoordinator: WorkspaceProgressCoordinator | null = null;
 
 const VIEW_ID_CODE_EXPLORER = 'codeExplorerView';
 const CMD_FOCUS_INSPECTOR = 'codeExplorer.focusInspector';
@@ -104,6 +106,26 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.window.registerTreeDataProvider(VIEW_ID_CODE_EXPLORER, treeDataProvider),
     serverTransport.onDidServerStart(() => {
       treeDataProvider.refresh();
+    })
+  );
+
+  // Unified host progress coordinator for background DB schema migrations and workspace scans
+  workspaceProgressCoordinator = WorkspaceProgressCoordinator.initialize(
+    engineSupervisor,
+    serverTransport,
+    getWorkspaceRoot,
+    outputChannel,
+    {
+      onCompleted: async () => {
+        treeDataProvider.refresh();
+        await gateStateManager.loadSuite(false).catch(() => {});
+      },
+    }
+  );
+  context.subscriptions.push(
+    workspaceProgressCoordinator,
+    workspaceProgressCoordinator.onDidChangeActivity(() => {
+      treeDataProvider.refreshViewOnly();
     })
   );
 
@@ -212,34 +234,7 @@ export function activate(context: vscode.ExtensionContext) {
         .ensureReady(workspaceRoot)
         .then(async (info) => {
           outputChannel.appendLine(`[CodeExplorer] Server ready at ${info.wsUrl}`);
-          try {
-            const metadataEndpoint = '/api/metadata';
-            const convertSchemaOption = 'Convert Schema';
-            const rebuildGraphOption = 'Rebuild Graph';
-            const laterOption = 'Later';
-            const upgradeSchemaCommandId = 'codeExplorer.upgradeSchema';
-            const reindexFullCommandId = 'codeExplorer.reindexFull';
-            const meta = await serverTransport?.get<{
-              isSchemaOutdated?: boolean;
-              schemaVersion?: number;
-              currentSchemaVersion?: number;
-            }>(metadataEndpoint, { autoStart: false });
-            if (meta?.isSchemaOutdated) {
-              const choice = await vscode.window.showWarningMessage(
-                `CodeExplorer: Database schema version is outdated (v${meta.schemaVersion ?? 1} < v${meta.currentSchemaVersion ?? 6}). Convert database schema now?`,
-                convertSchemaOption,
-                rebuildGraphOption,
-                laterOption
-              );
-              if (choice === convertSchemaOption) {
-                vscode.commands.executeCommand(upgradeSchemaCommandId);
-              } else if (choice === rebuildGraphOption) {
-                vscode.commands.executeCommand(reindexFullCommandId);
-              }
-            }
-          } catch {
-            // Ignore metadata check errors on initial startup
-          }
+          await workspaceProgressCoordinator?.probeAndAttach();
         })
         .catch((err) => {
           outputChannel.appendLine(`[CodeExplorer] Auto-start notice: ${err.message}`);
@@ -302,6 +297,9 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
+  if (workspaceProgressCoordinator) {
+    workspaceProgressCoordinator.dispose();
+  }
   if (hostRpcBroker) {
     hostRpcBroker.dispose();
   }

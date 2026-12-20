@@ -188,7 +188,9 @@ export class StatusBarController implements vscode.Disposable {
     if (status.isScanning) {
       this._statusBarItem.backgroundColor = undefined;
       this._statusBarItem.text = `$(sync~spin) CodeExplorer: ${status.scanLabel || 'Scanning…'}`;
-      this._statusBarItem.tooltip = 'CodeExplorer is scanning workspace files…';
+      this._statusBarItem.tooltip = status.scanLabel?.startsWith('Migrating')
+        ? 'CodeExplorer is migrating the SQLite graph database schema in the background…'
+        : 'CodeExplorer is indexing workspace files in the background…';
       return;
     }
 

@@ -7,6 +7,7 @@ pub mod error;
 pub mod functions;
 pub mod hybrid_search;
 pub mod incremental;
+pub mod migration;
 pub mod queries;
 pub mod schema;
 pub mod security;

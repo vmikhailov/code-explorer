@@ -14,6 +14,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::error::{Result, StorageError};
+use crate::migration::{check_needs_migration, migrate_database_file, MIGRATION_BUSY_TIMEOUT};
 use crate::schema::{
     create_compact_fts, create_v7_indices_with_progress, create_v7_tables, CURRENT_SCHEMA_VERSION,
     META_FTS_MODE_CONTENTLESS_NID, META_FTS_MODE_KEY,
@@ -107,10 +108,22 @@ impl IndexedGraphWriter {
             return Ok(None);
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = match Connection::open_with_flags(db_path, flags) {
+        let mut conn = match Connection::open_with_flags(db_path, flags) {
             Ok(c) => c,
             Err(_) => return Ok(None),
         };
+        let _ = conn.busy_timeout(MIGRATION_BUSY_TIMEOUT);
+        if let Ok(Some(found_ver)) = check_needs_migration(&conn) {
+            drop(conn);
+            if migrate_database_file(db_path, found_ver).is_err() {
+                return Ok(None);
+            }
+            conn = match Connection::open_with_flags(db_path, flags) {
+                Ok(c) => c,
+                Err(_) => return Ok(None),
+            };
+            let _ = conn.busy_timeout(MIGRATION_BUSY_TIMEOUT);
+        }
         let ver: i32 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap_or(0);

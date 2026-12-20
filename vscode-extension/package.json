@@ -2,7 +2,7 @@
   "name": "code-explorer-vscode",
   "displayName": "CodeExplorer",
   "description": "See your architecture and control it deterministically. Live cross-service maps of APIs, queues & databases in VS Code, accurate MCP context for AI coding agents, and CI architecture gates.",
-  "version": "2.4.4",
+  "version": "2.5.0",
   "publisher": "vmikhailov",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -81,6 +81,7 @@
     "onWebviewPanel:codeExplorerGraph.gate-editor",
     "onWebviewPanel:codeExplorerGraph.ontology",
     "onWebviewPanel:codeExplorerGraph.icon-legend",
+    "onWebviewPanel:codeExplorerGraph.domain-identifier",
     "onCommand:codeExplorer.showGraph",
     "onCommand:codeExplorer.openOntologyMap",
     "onCommand:codeExplorer.openIconLegend",
@@ -90,7 +91,8 @@
     "onCommand:codeExplorer.initAndScan",
     "onCommand:codeExplorer.openWorkspaceSettings",
     "onCommand:codeExplorer.excludeFromScan",
-    "onCommand:codeExplorer.registerMcp"
+    "onCommand:codeExplorer.registerMcp",
+    "onCommand:codeExplorer.identifyDomains"
   ],
   "contributes": {
     "mcpServerDefinitionProviders": [
@@ -202,6 +204,21 @@
         "command": "codeExplorer.openNodeGrid",
         "title": "CodeExplorer: Open Node Grid",
         "icon": "$(table)"
+      },
+      {
+        "command": "codeExplorer.identifyDomains",
+        "title": "CodeExplorer: Identify Business Domains (AI)",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "codeExplorer.openDomainsConfig",
+        "title": "CodeExplorer: Edit Domains Config (.ce/domains.json)",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "codeExplorer.clearDomains",
+        "title": "CodeExplorer: Clear Identified Domains",
+        "icon": "$(trash)"
       },
       {
         "command": "codeExplorer.distillIntents",
@@ -319,9 +336,34 @@
       ],
       "view/item/context": [
         {
+          "command": "codeExplorer.identifyDomains",
+          "when": "viewItem == root-domains",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeExplorer.openDomainsConfig",
+          "when": "viewItem == root-domains",
+          "group": "inline@2"
+        },
+        {
           "command": "codeExplorer.createGate",
           "when": "viewItem == root-gates",
           "group": "inline@0"
+        },
+        {
+          "command": "codeExplorer.identifyDomains",
+          "when": "viewItem == root-domains || viewItem == domain-identify-action || viewItem == domain-unassigned-item",
+          "group": "2_actions@1"
+        },
+        {
+          "command": "codeExplorer.openDomainsConfig",
+          "when": "viewItem == root-domains || viewItem == domain-item",
+          "group": "2_actions@2"
+        },
+        {
+          "command": "codeExplorer.clearDomains",
+          "when": "viewItem == root-domains",
+          "group": "2_actions@3"
         },
         {
           "command": "codeExplorer.evaluateGates",
@@ -407,6 +449,21 @@
           "command": "codeExplorer.openSource",
           "when": "viewItem == ontology-service || viewItem == service-item || viewItem == node-with-source || viewItem == gate-violation-item",
           "group": "1_open@5"
+        },
+        {
+          "command": "codeExplorer.identifyDomains",
+          "when": "viewItem == root-domains || viewItem == domain-identify-action || viewItem == domain-unassigned-item",
+          "group": "2_actions@1"
+        },
+        {
+          "command": "codeExplorer.openDomainsConfig",
+          "when": "viewItem == root-domains || viewItem == domain-item",
+          "group": "2_actions@2"
+        },
+        {
+          "command": "codeExplorer.clearDomains",
+          "when": "viewItem == root-domains",
+          "group": "2_actions@3"
         },
         {
           "command": "codeExplorer.evaluateGates",
@@ -549,7 +606,7 @@
     "build:dev": "node build.mjs",
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
-    "test": "esbuild src/webview/commands/CommandManager.test.ts src/webview/layout/concentricLayout.test.ts src/webview/layout/orbitConfig.test.ts src/webview/layout/domainLayouts.test.ts src/webview/layout/projectMapLayout.test.ts src/binaryManager.test.ts src/mcpRegistration.test.ts src/serverTransport.test.ts src/engine/engineLifecycleFsm.test.ts src/rpc/hostRpcBroker.test.ts src/rustEngineContract.test.ts src/webview/core/graphSessionStore.test.ts src/webview/utils/wheelZoom.test.ts src/webview/utils/graphLimits.test.ts src/webview/components/FloatingPanel.test.ts src/webview/components/UniversalGraphMap.test.ts src/webview/components/ProjectMapView.test.ts src/webview/components/projectDependenciesModel.test.ts src/webview/components/OntologyExplorerView.test.ts src/webview/components/IconLegendView.test.ts src/webview/domain/searchUtils.test.ts src/webview/domain/hiddenState.test.ts src/webview/domain/unifiedSidebar.test.ts src/webview/domain/gateState.test.ts src/webview/domain/gateEditor.test.ts src/webview/domain/entityBadges.test.ts src/webview/domain/nodeGrouping.test.ts src/webview/domain/inspectorSchema.test.ts src/webview/domain/ontologyModel.test.ts src/webview/services/webviewTransport.test.ts src/webview/nodePresentation.test.ts --bundle --platform=node --external:vscode --outdir=dist/test --outbase=src && node dist/test/webview/commands/CommandManager.test.js && node dist/test/webview/layout/concentricLayout.test.js && node dist/test/webview/layout/orbitConfig.test.js && node dist/test/webview/layout/domainLayouts.test.js && node dist/test/webview/layout/projectMapLayout.test.js && node dist/test/binaryManager.test.js && node dist/test/mcpRegistration.test.js && node dist/test/serverTransport.test.js && node dist/test/engine/engineLifecycleFsm.test.js && node dist/test/rpc/hostRpcBroker.test.js && node dist/test/rustEngineContract.test.js && node dist/test/webview/core/graphSessionStore.test.js && node dist/test/webview/utils/wheelZoom.test.js && node dist/test/webview/utils/graphLimits.test.js && node dist/test/webview/components/FloatingPanel.test.js && node dist/test/webview/components/UniversalGraphMap.test.js && node dist/test/webview/components/ProjectMapView.test.js && node dist/test/webview/components/projectDependenciesModel.test.js && node dist/test/webview/components/OntologyExplorerView.test.js && node dist/test/webview/components/IconLegendView.test.js && node dist/test/webview/domain/searchUtils.test.js && node dist/test/webview/domain/hiddenState.test.js && node dist/test/webview/domain/unifiedSidebar.test.js && node dist/test/webview/domain/gateState.test.js && node dist/test/webview/domain/gateEditor.test.js && node dist/test/webview/domain/entityBadges.test.js && node dist/test/webview/domain/nodeGrouping.test.js && node dist/test/webview/domain/inspectorSchema.test.js && node dist/test/webview/domain/ontologyModel.test.js && node dist/test/webview/services/webviewTransport.test.js && node dist/test/webview/nodePresentation.test.js",
+    "test": "esbuild src/services/domainIdentifierService.test.ts src/services/workspaceProgressCoordinator.test.ts src/webview/commands/CommandManager.test.ts src/webview/layout/concentricLayout.test.ts src/webview/layout/orbitConfig.test.ts src/webview/layout/domainLayouts.test.ts src/webview/layout/projectMapLayout.test.ts src/binaryManager.test.ts src/mcpRegistration.test.ts src/serverTransport.test.ts src/engine/engineLifecycleFsm.test.ts src/rpc/hostRpcBroker.test.ts src/rustEngineContract.test.ts src/webview/core/graphSessionStore.test.ts src/webview/utils/wheelZoom.test.ts src/webview/utils/graphLimits.test.ts src/webview/components/FloatingPanel.test.ts src/webview/components/UniversalGraphMap.test.ts src/webview/components/ProjectMapView.test.ts src/webview/components/projectDependenciesModel.test.ts src/webview/components/OntologyExplorerView.test.ts src/webview/components/IconLegendView.test.ts src/webview/domain/searchUtils.test.ts src/webview/domain/hiddenState.test.ts src/webview/domain/unifiedSidebar.test.ts src/webview/domain/gateState.test.ts src/webview/domain/gateEditor.test.ts src/webview/domain/entityBadges.test.ts src/webview/domain/nodeGrouping.test.ts src/webview/domain/inspectorSchema.test.ts src/webview/domain/ontologyModel.test.ts src/webview/services/webviewTransport.test.ts src/webview/nodePresentation.test.ts --bundle --platform=node --external:vscode --outdir=dist/test --outbase=src && node dist/test/webview/commands/CommandManager.test.js && node dist/test/webview/layout/concentricLayout.test.js && node dist/test/webview/layout/orbitConfig.test.js && node dist/test/webview/layout/domainLayouts.test.js && node dist/test/webview/layout/projectMapLayout.test.js && node dist/test/binaryManager.test.js && node dist/test/mcpRegistration.test.js && node dist/test/serverTransport.test.js && node dist/test/engine/engineLifecycleFsm.test.js && node dist/test/rpc/hostRpcBroker.test.js && node dist/test/rustEngineContract.test.js && node dist/test/webview/core/graphSessionStore.test.js && node dist/test/webview/utils/wheelZoom.test.js && node dist/test/webview/utils/graphLimits.test.js && node dist/test/webview/components/FloatingPanel.test.js && node dist/test/webview/components/UniversalGraphMap.test.js && node dist/test/webview/components/ProjectMapView.test.js && node dist/test/webview/components/projectDependenciesModel.test.js && node dist/test/webview/components/OntologyExplorerView.test.js && node dist/test/webview/components/IconLegendView.test.js && node dist/test/webview/domain/searchUtils.test.js && node dist/test/webview/domain/hiddenState.test.js && node dist/test/webview/domain/unifiedSidebar.test.js && node dist/test/webview/domain/gateState.test.js && node dist/test/webview/domain/gateEditor.test.js && node dist/test/webview/domain/entityBadges.test.js && node dist/test/webview/domain/nodeGrouping.test.js && node dist/test/webview/domain/inspectorSchema.test.js && node dist/test/webview/domain/ontologyModel.test.js && node dist/test/webview/services/webviewTransport.test.js && node dist/test/webview/nodePresentation.test.js && node dist/test/services/domainIdentifierService.test.js && node dist/test/services/workspaceProgressCoordinator.test.js",
     "build:binaries": "node scripts/build-extension-binaries.mjs --current",
     "package": "node scripts/package-extension.mjs",
     "package:all": "node scripts/package-extension.mjs --all",

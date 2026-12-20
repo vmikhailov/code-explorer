@@ -229,7 +229,7 @@ fn ws_handshake_returns_version_workspace_counts_and_capabilities() {
     assert_eq!(res["payload"]["serverVersion"], "2.0.0-test");
     assert_eq!(res["payload"]["totalNodes"], 5);
     assert_eq!(res["payload"]["totalEdges"], 3);
-    assert_eq!(res["payload"]["schemaVersion"], 7);
+    assert_eq!(res["payload"]["schemaVersion"], ce_storage::CURRENT_SCHEMA_VERSION);
 }
 
 #[test]

@@ -1,4 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  groupModelsByReasoningEffort,
+  resolveBestEffortVariant,
+} from '../domain/modelEffortGrouping';
 
 export type AiProvider = 'builtin' | 'openai' | 'gguf';
 
@@ -62,6 +66,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (initialSettings?.endpoint !== undefined) setEndpoint(initialSettings.endpoint);
     if (initialSettings?.apiKey !== undefined) setApiKey(initialSettings.apiKey);
   }, [initialSettings]);
+
+  const builtinFamilies = useMemo(
+    () =>
+      groupModelsByReasoningEffort(
+        availableBuiltinModels.map((m) => ({
+          key: m.id,
+          modelId: m.id,
+          rawName: m.name,
+          vendor: m.vendor,
+          provider: m.provider,
+        }))
+      ),
+    [availableBuiltinModels]
+  );
+
+  const activeBuiltinSelection = useMemo(() => {
+    if (!model) return null;
+    for (const fam of builtinFamilies) {
+      const hit = fam.variants.find((v) => v.key === model);
+      if (hit) return { family: fam, variant: hit };
+    }
+    return null;
+  }, [builtinFamilies, model]);
 
   const handleSave = () => {
     onSaveSettings({
@@ -168,7 +195,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>
             </div>
             <p style={{ margin: 0, fontSize: '0.82rem', opacity: 0.85, lineHeight: 1.4 }}>
-              Uses VS Code Copilot or Antigravity Gemini via <code>vscode.lm</code>. 0 MB download, 0 GPU load, zero configuration.
+              Uses Antigravity (<code>agy</code>), VS Code Copilot (<code>vscode.lm</code>), Claude Code, or Codex CLI. 0 MB download, 0 GPU load, zero configuration.
             </p>
           </div>
 
@@ -231,37 +258,93 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '14px', color: '#38bdf8' }}>
               Built-in IDE Model Configuration
             </h3>
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontSize: '0.85rem', marginBottom: '6px' }}>
-                Select Active Language Model:
-              </label>
-              <select
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                style={{
-                  width: '100%',
-                  maxWidth: '480px',
-                  padding: '8px 10px',
-                  backgroundColor: 'var(--vscode-input-background, #3c3c3c)',
-                  color: 'var(--vscode-input-foreground, #fff)',
-                  border: '1px solid var(--vscode-input-border, #555)',
-                  borderRadius: '4px',
-                  fontSize: '0.9rem',
-                }}
-              >
-                <option value="">-- Automatic (Default Active IDE Model) --</option>
-                {availableBuiltinModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.vendor} - {m.family})
-                  </option>
-                ))}
-              </select>
-              <p style={{ margin: '6px 0 0', fontSize: '0.8rem', opacity: 0.75 }}>
-                {availableBuiltinModels.length > 0
-                  ? `Discovered ${availableBuiltinModels.length} models registered in your IDE.`
-                  : 'Automatic fallback will use the currently active chat assistant (GitHub Copilot or Antigravity Gemini).'}
-              </p>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(220px, 320px) minmax(150px, 190px)',
+                gap: '12px',
+                marginBottom: '12px',
+                maxWidth: '530px',
+              }}
+            >
+              <div>
+                <label style={{ display: 'block', fontSize: '0.85rem', marginBottom: '6px' }}>
+                  AI Model:
+                </label>
+                <select
+                  value={activeBuiltinSelection ? activeBuiltinSelection.family.familyKey : ''}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    if (!nextKey) {
+                      setModel('');
+                      return;
+                    }
+                    const fam = builtinFamilies.find((f) => f.familyKey === nextKey);
+                    if (fam) {
+                      const chosen = resolveBestEffortVariant(
+                        fam,
+                        activeBuiltinSelection?.variant.effort
+                      );
+                      setModel(chosen.key);
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    backgroundColor: 'var(--vscode-input-background, #3c3c3c)',
+                    color: 'var(--vscode-input-foreground, #fff)',
+                    border: '1px solid var(--vscode-input-border, #555)',
+                    borderRadius: '4px',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  <option value="">-- Automatic (Default Active IDE Model) --</option>
+                  {builtinFamilies.map((fam) => (
+                    <option key={fam.familyKey} value={fam.familyKey}>
+                      {fam.displayLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.85rem', marginBottom: '6px' }}>
+                  Thinking Level:
+                </label>
+                <select
+                  value={activeBuiltinSelection ? activeBuiltinSelection.variant.key : ''}
+                  onChange={(e) => setModel(e.target.value)}
+                  disabled={!activeBuiltinSelection || !activeBuiltinSelection.family.hasMultipleEfforts}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    backgroundColor: 'var(--vscode-input-background, #3c3c3c)',
+                    color: 'var(--vscode-input-foreground, #fff)',
+                    border: '1px solid var(--vscode-input-border, #555)',
+                    borderRadius: '4px',
+                    fontSize: '0.9rem',
+                    opacity:
+                      activeBuiltinSelection && activeBuiltinSelection.family.hasMultipleEfforts
+                        ? 1
+                        : 0.65,
+                  }}
+                >
+                  {activeBuiltinSelection ? (
+                    activeBuiltinSelection.family.variants.map((v) => (
+                      <option key={v.key} value={v.key}>
+                        {v.effortLabel}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="">Auto</option>
+                  )}
+                </select>
+              </div>
             </div>
+            <p style={{ margin: '0 0 12px', fontSize: '0.8rem', opacity: 0.75 }}>
+              {builtinFamilies.length > 0
+                ? `Discovered ${builtinFamilies.length} model families (${availableBuiltinModels.length} reasoning variants).`
+                : 'Automatic fallback will use the currently active chat assistant (GitHub Copilot or Antigravity Gemini).'}
+            </p>
           </div>
         )}
 

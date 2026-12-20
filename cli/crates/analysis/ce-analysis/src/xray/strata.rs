@@ -58,9 +58,17 @@ fn collect_coarse_prefixes(
         .filter(|(_, child)| child.prod_files >= min_bucket)
         .collect();
 
-    // Descend through single-child wrapper roots (e.g. `src` -> `src/vs`) or subdivide
-    // dominant mega-subtrees (> 30% of all production files) up to depth 4.
-    let is_wrapper = prefix.is_empty() || (significant_children.len() == 1 && depth < 4);
+    // Descend through pure single-child wrapper roots (e.g. `src` -> `src/vs`, `src` -> `src/Illuminate`)
+    // where the wrapper directory holds virtually no direct files of its own, or subdivide dominant
+    // mega-subtrees (> 30% of all production files) up to depth 4.
+    let child_sum: usize = node.children.values().map(|c| c.prod_files).sum();
+    let direct_files = node.prod_files.saturating_sub(child_sum);
+    let only_child_files = significant_children.first().map(|(_, c)| c.prod_files).unwrap_or(0);
+    let is_wrapper = prefix.is_empty()
+        || (significant_children.len() == 1
+            && direct_files * 10 <= node.prod_files
+            && only_child_files * 10 >= node.prod_files * 9
+            && depth < 4);
     let is_dominant = node.prod_files * 10 > total_prod * 3 && significant_children.len() >= 2 && depth < 4;
 
     if is_wrapper || is_dominant {

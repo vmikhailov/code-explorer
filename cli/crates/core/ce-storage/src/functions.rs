@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 
 use ce_ontology::{
-    decode_node_kind_prop, decode_ontology_enum, edge_kind_enum_props, node_kind_enum_props,
-    NodeKind, RelationshipKind,
+    decode_node_kind_prop, decode_ontology_enum, edge_kind_enum_props, encode_ontology_enum,
+    node_kind_enum_props, NodeKind, RelationshipKind,
 };
 use regex::Regex;
 use rusqlite::functions::FunctionFlags;
@@ -102,7 +102,25 @@ pub fn register_cypher_functions(conn: &Connection) -> Result<()> {
         Ok(out)
     })?;
 
-    // --- v8 numeric enum property decode functions ---
+    // --- v8 numeric enum property encode/decode functions ---
+    conn.create_scalar_function("ce_enum_encode", 2, det, |ctx| {
+        let enum_name: Option<String> = ctx.get(0)?;
+        let Some(enum_name) = enum_name else {
+            return Ok(None::<i64>);
+        };
+        let out: Option<i64> = match ctx.get_raw(1) {
+            ValueRef::Null => None,
+            ValueRef::Integer(i) => Some(i),
+            ValueRef::Real(f) => Some(f as i64),
+            ValueRef::Text(bytes) => {
+                let s = std::str::from_utf8(bytes).unwrap_or("");
+                encode_ontology_enum(&enum_name, s).map(i64::from)
+            }
+            ValueRef::Blob(_) => None,
+        };
+        Ok(out)
+    })?;
+
     conn.create_scalar_function("ce_enum_decode", 2, det, |ctx| {
         let enum_name: Option<String> = ctx.get(0)?;
         let Some(enum_name) = enum_name else {
