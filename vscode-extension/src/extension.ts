@@ -94,7 +94,7 @@ export function activate(context: vscode.ExtensionContext) {
     });
   });
 
-  // Register TreeDataProvider for Sidebar
+  // Register TreeView for Sidebar with dynamic workspace/folder title
   const treeDataProvider = new CodeExplorerTreeDataProvider(
     processManager,
     getWorkspaceRoot,
@@ -102,8 +102,24 @@ export function activate(context: vscode.ExtensionContext) {
     gateStateManager,
     serverTransport
   );
+  const treeView = vscode.window.createTreeView(VIEW_ID_CODE_EXPLORER, {
+    treeDataProvider,
+    showCollapseAll: true,
+  });
+  const updateTreeViewTitle = () => {
+    const wsName = vscode.workspace.name?.trim();
+    const cleanWsName = wsName?.replace(/\s*\(Workspace\)\s*$/i, '').trim();
+    const folderName = vscode.workspace.workspaceFolders?.[0]?.name?.trim();
+    const root = getWorkspaceRoot();
+    treeView.title = cleanWsName || folderName || (root ? path.basename(root) : 'Workspace');
+  };
+  updateTreeViewTitle();
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider(VIEW_ID_CODE_EXPLORER, treeDataProvider),
+    treeView,
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      updateTreeViewTitle();
+      treeDataProvider.refresh();
+    }),
     serverTransport.onDidServerStart(() => {
       treeDataProvider.refresh();
     })

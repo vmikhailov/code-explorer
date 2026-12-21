@@ -1082,7 +1082,21 @@ fn project_domain_clustered_graph(
         }
     }
 
-    type RolledEdgeMap = BTreeMap<(String, String, String), (String, usize, bool, bool)>;
+    let flat_node_name: HashMap<&str, &str> = flat
+        .nodes
+        .iter()
+        .map(|n| {
+            let disp = n
+                .display_name
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(n.name.as_str());
+            (n.id.as_str(), disp)
+        })
+        .collect();
+
+    type RolledEdgeVal = (String, usize, bool, bool, Vec<String>);
+    type RolledEdgeMap = BTreeMap<(String, String, String), RolledEdgeVal>;
     let mut rolled_edges: RolledEdgeMap = BTreeMap::new();
     for e in &flat.edges {
         let Some(src) = old_to_new.get(&e.source) else {
@@ -1096,22 +1110,67 @@ fn project_domain_clustered_graph(
         }
         let weight = e
             .props
-            .get("callCount")
+            .get("call_count")
+            .or_else(|| e.props.get("count"))
+            .or_else(|| e.props.get("callCount"))
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(1)
             .max(1);
         let entry = rolled_edges
             .entry((src.clone(), tgt.clone(), e.kind.clone()))
-            .or_insert_with(|| (e.category.clone(), 0, e.is_transitive, e.is_inferred));
+            .or_insert_with(|| {
+                (
+                    e.category.clone(),
+                    0,
+                    e.is_transitive,
+                    e.is_inferred,
+                    Vec::new(),
+                )
+            });
         entry.1 += weight;
         // Only stay transitive if all contributing edges for this key are transitive
         entry.2 = entry.2 && e.is_transitive;
         entry.3 = entry.3 && e.is_inferred;
+        if entry.4.len() < MAX_SAMPLE_BUNDLED_ITEMS {
+            let s_name = flat_node_name
+                .get(e.source.as_str())
+                .copied()
+                .unwrap_or(e.source.as_str());
+            let t_name = flat_node_name
+                .get(e.target.as_str())
+                .copied()
+                .unwrap_or(e.target.as_str());
+            let lbl = e
+                .props
+                .get("label")
+                .filter(|s| !s.trim().is_empty())
+                .map(String::as_str)
+                .unwrap_or(e.kind.as_str());
+            entry.4.push(format_bundled_item_json(
+                &e.source,
+                s_name,
+                &e.target,
+                t_name,
+                lbl,
+                &e.category,
+                weight,
+            ));
+        }
     }
 
-    for ((src, tgt, kind), (cat, count, is_transitive, is_inferred)) in rolled_edges {
+    for ((src, tgt, kind), (cat, count, is_transitive, is_inferred, sample_items)) in rolled_edges {
         let mut props = BTreeMap::new();
+        props.insert("count".into(), count.to_string());
+        props.insert("call_count".into(), count.to_string());
         props.insert("callCount".into(), count.to_string());
+        props.insert("label".into(), kind.clone());
+        props.insert("category".into(), cat.clone());
+        if !sample_items.is_empty() {
+            props.insert(
+                "bundled_items_json".into(),
+                format!("[{}]", sample_items.join(",")),
+            );
+        }
         out.edges.push(TopoEdge {
             id: format!("dom:{src}->{tgt}:{kind}"),
             source: src,

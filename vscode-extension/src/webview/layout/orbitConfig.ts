@@ -147,3 +147,84 @@ export function moveKindToOrbit(cfg: OrbitConfig, kind: string, tier: number | n
   }
   return next;
 }
+
+export const DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD = 10;
+
+export interface CompactOrbitNodeInput {
+  kind?: string;
+  echelonTier: number;
+}
+
+/**
+ * Automatically merges adjacent populated orbits whose combined node count is `<= maxCombinedNodes`
+ * (default 10), preserving radial order and always merging the sparsest adjacent pair first
+ * (tie-breaking toward outer orbits so core/entrypoint inner rings stay distinct when possible).
+ *
+ * Empty (unpopulated) tiers between merged orbits are NOT folded into the merged orbit array,
+ * so merged orbit titles and legend rows only reflect actually populated tiers.
+ */
+export function compactSparseOrbits(
+  baseConfig: OrbitConfig,
+  nodes: ReadonlyArray<CompactOrbitNodeInput>,
+  maxCombinedNodes = DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD
+): OrbitConfig {
+  if (maxCombinedNodes <= 1 || nodes.length === 0) {
+    return baseConfig;
+  }
+
+  const working = cloneOrbitConfig(baseConfig);
+  const knownTiers = new Set(working.orbits.flat());
+  const nodeTiers: number[] = [];
+
+  for (const n of nodes) {
+    const rawTier =
+      n.kind && n.kind in working.kindTiers ? working.kindTiers[n.kind] : Math.floor(n.echelonTier);
+    const clamped = Math.max(0, Math.min(9, Number.isFinite(rawTier) ? rawTier : 0));
+    nodeTiers.push(clamped);
+    if (!knownTiers.has(clamped)) {
+      knownTiers.add(clamped);
+      working.orbits.push([clamped]);
+    }
+  }
+
+  // Keep any dynamically appended high tiers (>5) ordered ascending at the outer edge
+  const countByTier = new Map<number, number>();
+  for (const t of nodeTiers) {
+    countByTier.set(t, (countByTier.get(t) ?? 0) + 1);
+  }
+
+  const countOrbit = (tiers: number[]): number => {
+    let total = 0;
+    for (const t of tiers) total += countByTier.get(t) ?? 0;
+    return total;
+  };
+
+  while (true) {
+    const populated: Array<{ orbitIdx: number; count: number }> = [];
+    for (let i = 0; i < working.orbits.length; i++) {
+      const c = countOrbit(working.orbits[i]);
+      if (c > 0) populated.push({ orbitIdx: i, count: c });
+    }
+    if (populated.length <= 1) break;
+
+    let bestPairIdx = -1;
+    let bestCombined = Infinity;
+    for (let p = 0; p < populated.length - 1; p++) {
+      const combined = populated[p].count + populated[p + 1].count;
+      // Tie-break `<=` prefers outer pairs so inner entrypoint orbit stays intact when sums tie
+      if (combined <= maxCombinedNodes && combined <= bestCombined) {
+        bestCombined = combined;
+        bestPairIdx = p;
+      }
+    }
+
+    if (bestPairIdx < 0) break;
+
+    const fromIdx = populated[bestPairIdx].orbitIdx;
+    const toIdx = populated[bestPairIdx + 1].orbitIdx;
+    working.orbits[fromIdx] = [...working.orbits[fromIdx], ...working.orbits[toIdx]];
+    working.orbits.splice(toIdx, 1);
+  }
+
+  return working;
+}

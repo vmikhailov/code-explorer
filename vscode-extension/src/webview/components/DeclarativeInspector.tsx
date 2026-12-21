@@ -874,9 +874,53 @@ export function DeclarativeInspector<
                       {conn.count} {conn.count === 1 ? 'call' : 'calls'}
                     </span>
                   </div>
-                  <div style={{ fontSize: '12px', fontWeight: 500, color: '#f1f5f9' }}>{conn.label}</div>
+                  {(() => {
+                    const isOverflowRow = conn.label.startsWith('+');
+                    const edgeEndpoints = edge as { sourceName?: string; targetName?: string };
+                    const hasConcreteEndpoints =
+                      !isOverflowRow &&
+                      Boolean(conn.sourceName || conn.targetName) &&
+                      (conn.sourceName !== edgeEndpoints.sourceName || conn.targetName !== edgeEndpoints.targetName);
+                    if (hasConcreteEndpoints) {
+                      return (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              color: '#f1f5f9',
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            <span>{conn.sourceName}</span>
+                            <span style={{ color: '#64748b', margin: '0 5px' }}>→</span>
+                            <span style={{ color: tagColor }}>{conn.targetName}</span>
+                          </div>
+                          {conn.label && (
+                            <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>
+                              {conn.label}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    return (
+                      <div style={{ fontSize: '12px', fontWeight: 500, color: '#f1f5f9' }}>{conn.label}</div>
+                    );
+                  })()}
                   {conn.viaNames && conn.viaNames.length > 0 && (
                     <div style={{ fontSize: '10px', color: '#64748b' }}>Via: {conn.viaNames.join(' ➔ ')}</div>
+                  )}
+                  {!conn.label.startsWith('+') && conn.sourceId && conn.targetId && (
+                    <EdgeEvidenceSection
+                      sourceIds={[conn.sourceId]}
+                      targetIds={[conn.targetId]}
+                      edgeKind={conn.category}
+                      onOpenFile={onOpenFile}
+                      defaultExpanded={items.length === 1}
+                      lazy={items.length > 1}
+                      compact
+                    />
                   )}
                 </div>
               );

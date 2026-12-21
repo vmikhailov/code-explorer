@@ -11,6 +11,8 @@ import {
   orbitTitle,
   sanitizeOrbitConfig,
   splitOrbit,
+  compactSparseOrbits,
+  DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
 } from './orbitConfig';
 import { computeConcentricLayout } from './concentricLayout';
 
@@ -99,4 +101,75 @@ test('without a custom order the layout keeps the fixed default order', () => {
     result.populatedOrbits.map((o) => o.levelIndex),
     [0, 1, 2, 3, 4]
   );
+});
+
+test('compactSparseOrbits: merges sparse outer infra rings without swallowing dense domain ring or empty tiers', () => {
+  // Mirrors ATS domain overview: 8 domains on tier 0, 1 shared topic on tier 2, 1 external group on tier 4, 1 shared DB group on tier 5
+  const nodes = [
+    ...Array.from({ length: 8 }, () => ({ kind: 'Group', echelonTier: 0 })),
+    { kind: 'Topic', echelonTier: 2 },
+    { kind: 'ExternalService', echelonTier: 4 },
+    { kind: 'Database', echelonTier: 5 },
+  ];
+
+  const compacted = compactSparseOrbits(DEFAULT_ORBIT_CONFIG, nodes, DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD);
+  const populatedGroups = compacted.orbits
+    .map((tiers) => ({
+      tiers,
+      count: nodes.filter((n) => tiers.includes(n.echelonTier)).length,
+    }))
+    .filter((g) => g.count > 0);
+
+  assert.deepEqual(populatedGroups, [
+    { tiers: [0], count: 8 },
+    { tiers: [2, 4, 5], count: 3 },
+  ]);
+  assert.equal(
+    orbitTitle(populatedGroups[1].tiers),
+    'Message Topics & Queues (Pub/Sub & RabbitMQ) + External Services & Libraries + Databases & Storage'
+  );
+});
+
+test('compactSparseOrbits: greedily merges sparsest adjacent pairs until all pairs exceed threshold', () => {
+  const nodes = [
+    { echelonTier: 0 },
+    { echelonTier: 1 },
+    { echelonTier: 1 },
+    { echelonTier: 2 },
+    { echelonTier: 2 },
+    { echelonTier: 2 },
+    { echelonTier: 3 },
+    { echelonTier: 3 },
+    { echelonTier: 4 },
+    { echelonTier: 4 },
+    { echelonTier: 4 },
+    { echelonTier: 4 },
+  ];
+
+  const compacted = compactSparseOrbits(DEFAULT_ORBIT_CONFIG, nodes, 10);
+  const populatedGroups = compacted.orbits
+    .map((tiers) => ({
+      tiers,
+      count: nodes.filter((n) => tiers.includes(n.echelonTier)).length,
+    }))
+    .filter((g) => g.count > 0);
+
+  assert.deepEqual(populatedGroups, [
+    { tiers: [0, 1, 2, 3], count: 8 },
+    { tiers: [4], count: 4 },
+  ]);
+});
+
+test('compactSparseOrbits: leaves dense orbits untouched when every adjacent pair exceeds 10 nodes', () => {
+  const nodes = [
+    ...Array.from({ length: 6 }, () => ({ echelonTier: 0 })),
+    ...Array.from({ length: 6 }, () => ({ echelonTier: 1 })),
+    ...Array.from({ length: 6 }, () => ({ echelonTier: 2 })),
+  ];
+
+  const compacted = compactSparseOrbits(DEFAULT_ORBIT_CONFIG, nodes, 10);
+  const populatedTiers = compacted.orbits.filter((tiers) =>
+    nodes.some((n) => tiers.includes(n.echelonTier))
+  );
+  assert.deepEqual(populatedTiers, [[0], [1], [2]]);
 });

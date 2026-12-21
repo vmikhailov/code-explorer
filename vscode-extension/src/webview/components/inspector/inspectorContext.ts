@@ -71,6 +71,8 @@ export interface InspectorSyncedState {
   // Settings & Geometry
   layoutName: DomainLayoutName;
   spacingFactor: number;
+  airFactor?: number;
+  orbitGapFactor?: number;
   orbitDistance: number;
   minOrbitNodeDistance: number;
   autoSizing?: boolean;

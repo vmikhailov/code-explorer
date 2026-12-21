@@ -772,16 +772,11 @@ export function createArchitectureInspectorSchema(
         id: 'edge-code-evidence',
         title: 'Evidence',
         defaultExpanded: true,
+        when: (item) => 'items' in item && item.items.length === 0,
         endpoint: 'edge-evidence',
         getParams: (e: SelectedEdgeDetail) => ({
-          sourceIds:
-            e.items.length > 0
-              ? Array.from(new Set(e.items.map((it: ConnectionDetailItem) => it.sourceId)))
-              : [e.sourceId],
-          targetIds:
-            e.items.length > 0
-              ? Array.from(new Set(e.items.map((it: ConnectionDetailItem) => it.targetId)))
-              : [e.targetId],
+          sourceIds: [e.sourceId],
+          targetIds: [e.targetId],
           edgeKind: e.primaryCategory,
         }),
       },

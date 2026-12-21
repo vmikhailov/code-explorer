@@ -5,6 +5,8 @@ import { GraphData, GraphNode } from '../../../../proto/types';
 import { attachNormalizedCytoscapeWheel } from '../utils/wheelZoom';
 import {
   computeConcentricLayout,
+  computeConcentricOrbitFit,
+  computeAutoLayoutSizing,
   ConcentricOrbitGuide,
   ConcentricLayoutResult,
 } from '../layout/concentricLayout';
@@ -14,6 +16,8 @@ import {
   effectiveOrbitTier,
   orbitOrder,
   orbitTitle,
+  compactSparseOrbits,
+  DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
 } from '../layout/orbitConfig';
 import { computeConcentricEquispacedLayout } from '../layout/concentricEquispacedLayout';
 import { computeConcentricBarycentricLayout } from '../layout/projectMapLayout';
@@ -1562,6 +1566,16 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
+  const [airFactor, setAirFactor] = useState<number>(() => {
+    const v = parseFloat(readStored('air_v2', '1.0'));
+    return Number.isFinite(v) && v >= 0.55 && v <= 1.8 ? v : 1.0;
+  });
+
+  const [orbitGapFactor, setOrbitGapFactor] = useState<number>(() => {
+    const v = parseFloat(readStored('orbitGap_v2', '1.0'));
+    return Number.isFinite(v) && v >= 0.6 && v <= 2.0 ? v : 1.0;
+  });
+
   const [spacingFactor, setSpacingFactor] = useState<number>(() => {
     const v = parseFloat(readStored('spacing', '1.0'));
     return Number.isFinite(v) && v >= 0.4 && v <= 3.5 ? v : 1.0;
@@ -2120,6 +2134,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       availableDomains: [],
       layoutName,
       spacingFactor,
+      airFactor,
+      orbitGapFactor,
       orbitDistance,
       minOrbitNodeDistance,
       autoRelayoutOnFilter,
@@ -2162,6 +2178,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     isEdgeInspectorCollapsed,
     layoutName,
     spacingFactor,
+    airFactor,
+    orbitGapFactor,
     orbitDistance,
     minOrbitNodeDistance,
     autoRelayoutOnFilter,
@@ -2441,7 +2459,25 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           if (act.layoutName) ctx.handleLayoutChange(act.layoutName);
           break;
         case 'SET_SPACING':
-          if (typeof act.spacingFactor === 'number') ctx.handleSpacingChange(act.spacingFactor);
+          if (typeof act.spacingFactor === 'number') {
+            const cAir = Math.max(0.55, Math.min(1.8, Math.round(act.spacingFactor * 20) / 20));
+            setAirFactor(cAir);
+            ctx.writeStored('air_v2', cAir.toFixed(2));
+            ctx.handleSpacingChange(cAir);
+          }
+          break;
+        case 'SET_DENSITY_PRESET':
+          if (typeof act.air === 'number' && typeof act.orbitGap === 'number') {
+            const cAir = Math.max(0.55, Math.min(1.8, Math.round(act.air * 20) / 20));
+            const cGap = Math.max(0.6, Math.min(2.0, Math.round(act.orbitGap * 20) / 20));
+            setAirFactor(cAir);
+            setOrbitGapFactor(cGap);
+            ctx.writeStored('air_v2', cAir.toFixed(2));
+            ctx.writeStored('orbitGap_v2', cGap.toFixed(2));
+            if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
+              ctx.handleSpacingChange(cAir);
+            }
+          }
           break;
         case 'SET_ORBIT_DISTANCE':
           if (typeof act.orbitDistance === 'number') ctx.handleOrbitDistanceChange(act.orbitDistance);
@@ -2684,13 +2720,27 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       return;
     }
 
-    const visibleNodesInput = visibleNodes.map((n) => ({
+    const isUnmodifiedOrbitConfig =
+      JSON.stringify(orbitConfig) === JSON.stringify(defaultOrbitConfig);
+    const rawVisibleNodesInput = visibleNodes.map((n) => ({
       id: n.data.id,
       echelonTier: Number(n.data.echelonTier ?? 2),
       kind: String(n.data.kind),
       name: String(n.data.name ?? n.data.id),
       displayName: String(n.data.displayLabel ?? n.data.name ?? n.data.id),
     }));
+    const activeOrbitConfig =
+      isUnmodifiedOrbitConfig &&
+      (layoutName.startsWith('concentric') || layoutName === 'orbital-3d')
+        ? compactSparseOrbits(orbitConfig, rawVisibleNodesInput, DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD)
+        : orbitConfig;
+    const visibleNodesInput =
+      activeOrbitConfig === orbitConfig
+        ? rawVisibleNodesInput
+        : rawVisibleNodesInput.map((n) => ({
+            ...n,
+            echelonTier: effectiveOrbitTier(activeOrbitConfig, n.kind, n.echelonTier),
+          }));
 
     const visibleEdgesInput = visibleEdges.map((e) => ({
       source: e.data.source,
@@ -2699,7 +2749,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       count: Number(e.data.count ?? 1),
     }));
 
-    const effectiveOrder = orbitOrder(orbitConfig);
+    const effectiveOrder = orbitOrder(activeOrbitConfig);
     const useFastLargeLayout = visibleNodesInput.length > DEFAULT_GRAPH_MAX_NODES;
 
     if (
@@ -2708,51 +2758,94 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       (useFastLargeLayout && layoutName !== 'swimlanes')
     ) {
       setSwimlaneGuides([]);
+      const tierCountsMap = new Map<number, number>();
+      const nodeTierMap = new Map<string, number>();
+      let hasGroupNodes = false;
+      for (const n of visibleNodesInput) {
+        tierCountsMap.set(n.echelonTier, (tierCountsMap.get(n.echelonTier) ?? 0) + 1);
+        nodeTierMap.set(n.id, n.echelonTier);
+        if (n.kind === 'Group' || n.kind === 'Cluster') hasGroupNodes = true;
+      }
+      const sortedTiers = Array.from(tierCountsMap.keys()).sort((a, b) => a - b);
+      const orbitCounts = sortedTiers.map((t) => tierCountsMap.get(t) ?? 1);
+      const firstTier = sortedTiers[0] ?? 0;
+      let o0Chords = 0;
+      let crossCount = 0;
+      for (const e of visibleEdgesInput) {
+        const ts = nodeTierMap.get(e.source);
+        const tt = nodeTierMap.get(e.target);
+        if (ts === undefined || tt === undefined) continue;
+        if (ts === firstTier && tt === firstTier && e.source !== e.target) o0Chords++;
+        else if (ts !== tt) crossCount++;
+      }
+      const autoConcentric = computeAutoLayoutSizing(
+        visibleNodesInput.length,
+        Math.max(1, sortedTiers.length),
+        Math.max(1, ...orbitCounts),
+        hasGroupNodes,
+        orbitCounts,
+        { width: cy.width() || 960, height: cy.height() || 820 },
+        {
+          air: airFactor,
+          orbitGap: orbitGapFactor,
+          avgCrossEdges: sortedTiers.length > 1 ? crossCount / (sortedTiers.length - 1) : 0,
+          orbit0HasChords: o0Chords > 0,
+        }
+      );
+      if (autoConcentric.baseIconSize !== baseIconSize) {
+        setBaseIconSize(autoConcentric.baseIconSize);
+      }
+      if (autoConcentric.fontSize !== fontSize) {
+        setFontSize(autoConcentric.fontSize);
+      }
+      const effOrbitDist = autoConcentric.orbitDistance;
+      const effMinArc = autoConcentric.minOrbitNodeDistance;
+
       let layoutResult: ConcentricLayoutResult;
       if (useFastLargeLayout || layoutName === 'concentric-barycentric' || layoutName === 'orbital-3d') {
         layoutResult = computeConcentricBarycentricLayout(
           visibleNodesInput,
           visibleEdgesInput,
-          spacingFactor,
+          1.0,
           effectiveOrder,
-          orbitDistance,
-          minOrbitNodeDistance,
+          effOrbitDist,
+          effMinArc,
           customTitlesByTier
         );
       } else if (layoutName === 'concentric-equispaced') {
         layoutResult = computeConcentricEquispacedLayout(
           visibleNodesInput,
           visibleEdgesInput,
-          spacingFactor,
+          1.0,
           effectiveOrder,
-          orbitDistance,
-          minOrbitNodeDistance,
+          effOrbitDist,
+          effMinArc,
           customTitlesByTier
         );
       } else if (layoutName === 'concentric-polar-force') {
         layoutResult = computeConcentricPolarForceLayout(
           visibleNodesInput,
           visibleEdgesInput,
-          spacingFactor,
+          1.0,
           effectiveOrder,
-          orbitDistance,
-          minOrbitNodeDistance,
+          effOrbitDist,
+          effMinArc,
           customTitlesByTier
         );
       } else {
         layoutResult = computeConcentricLayout(
           visibleNodesInput,
           visibleEdgesInput,
-          spacingFactor,
+          1.0,
           effectiveOrder,
-          orbitDistance,
-          minOrbitNodeDistance,
+          effOrbitDist,
+          effMinArc,
           customTitlesByTier
         );
       }
 
       // Relabel merged orbits
-      const orbitByFirstLevel = new Map(orbitConfig.orbits.map((o) => [o[0], o]));
+      const orbitByFirstLevel = new Map(activeOrbitConfig.orbits.map((o) => [o[0], o]));
       for (const orbit of layoutResult.populatedOrbits) {
         const entry = orbitByFirstLevel.get(orbit.levelIndex);
         if (entry && entry.length > 1) {
@@ -2777,7 +2870,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         ...parsedGraph.allCyNodes.filter((n) => {
           const nid = n.data.id as string;
           const kind = String(n.data.kind ?? '');
-          const ech = effectiveOrbitTier(orbitConfig, kind, n.data.echelonTier ?? parsedGraph.echelonMap.get(nid) ?? 2);
+          const ech = effectiveOrbitTier(activeOrbitConfig, kind, n.data.echelonTier ?? parsedGraph.echelonMap.get(nid) ?? 2);
           return hiddenOrbitTiers.has(ech);
         }),
       ];
@@ -2786,7 +2879,7 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
           legendNodes,
           parsedGraph.echelonMap,
           layoutResult.populatedOrbits,
-          orbitConfig,
+          activeOrbitConfig,
           customTitlesByTier,
           'Orbit',
           customTitlesByTier
@@ -2797,11 +2890,35 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
         const presetLayout: cytoscape.PresetLayoutOptions = {
           name: 'preset',
           positions: Object.fromEntries(layoutResult.positions),
-          fit: true,
+          fit: false,
           padding: 60,
           animate: false,
         };
         cy.layout(presetLayout).run();
+        cy.resize();
+        const nodeMargin = Math.max(88, Math.round(baseIconSize * 1.55));
+        let maxNodeCoord = 0;
+        cy.nodes().forEach((node) => {
+          const p = node.position();
+          const extent = Math.max(Math.abs(p.x), Math.abs(p.y)) + nodeMargin;
+          if (extent > maxNodeCoord) maxNodeCoord = extent;
+        });
+        const fit = computeConcentricOrbitFit(
+          layoutResult.guides,
+          { width: cy.width(), height: cy.height() },
+          {
+            padding: 48,
+            nodeMargin,
+            extraHalfExtent: maxNodeCoord,
+            minZoom: cy.minZoom(),
+            maxZoom: Math.min(cy.maxZoom(), 1.4),
+          }
+        );
+        if (fit) {
+          cy.viewport(fit);
+        } else {
+          cy.fit(undefined, 50);
+        }
       }
     } else if (layoutName === 'swimlanes') {
       setConcentricGuides([]);
@@ -2892,6 +3009,8 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
     visibleEdges,
     layoutName,
     spacingFactor,
+    airFactor,
+    orbitGapFactor,
     orbitDistance,
     minOrbitNodeDistance,
     orbitConfig,
@@ -3100,7 +3219,34 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
       mermaidRef.current.fitView();
       return;
     }
-    cyRef.current?.fit(undefined, 50);
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.resize();
+    if (layoutName.startsWith('concentric') || concentricGuides.length > 0) {
+      const nodeMargin = Math.max(88, Math.round(baseIconSize * 1.55));
+      let maxNodeCoord = 0;
+      cy.nodes().forEach((node) => {
+        const p = node.position();
+        const extent = Math.max(Math.abs(p.x), Math.abs(p.y)) + nodeMargin;
+        if (extent > maxNodeCoord) maxNodeCoord = extent;
+      });
+      const fit = computeConcentricOrbitFit(
+        concentricGuides,
+        { width: cy.width(), height: cy.height() },
+        {
+          padding: 48,
+          nodeMargin,
+          extraHalfExtent: maxNodeCoord,
+          minZoom: cy.minZoom(),
+          maxZoom: Math.min(cy.maxZoom(), 1.4),
+        }
+      );
+      if (fit) {
+        cy.viewport(fit);
+        return;
+      }
+    }
+    cy.fit(undefined, 50);
   };
 
   return (
@@ -3166,6 +3312,72 @@ export const UniversalGraphMap: React.FC<UniversalGraphMapProps> = ({
                 <button type="button" className="domain-hud-btn fit-btn" onClick={handleFitView} title="Fit to Screen">
                   {'⛶\u00A0Fit'}
                 </button>
+                {layoutName !== 'mermaid' && (
+                  <div className="domain-hud-air-group">
+                    <div className="domain-hud-slider-pill is-air" title="Adjust overall node & label breathing room (click value to reset)">
+                      <label htmlFor={`ce-ugm-air-${storagePrefix}`}>Air</label>
+                      <input
+                        id={`ce-ugm-air-${storagePrefix}`}
+                        type="range"
+                        min="0.55"
+                        max="1.80"
+                        step="0.05"
+                        value={airFactor}
+                        onChange={(e) => {
+                          const v = Math.max(0.55, Math.min(1.8, Math.round(parseFloat(e.target.value) * 20) / 20));
+                          setAirFactor(v);
+                          writeStored('air_v2', v.toFixed(2));
+                          if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
+                            handleSpacingChange(v);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="pill-val"
+                        onClick={() => {
+                          setAirFactor(1.0);
+                          writeStored('air_v2', '1.00');
+                          if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
+                            handleSpacingChange(1.0);
+                          }
+                        }}
+                        title="Reset Air to 1.00×"
+                      >
+                        {airFactor.toFixed(2)}×
+                      </button>
+                    </div>
+                    {(layoutName.startsWith('concentric') || layoutName === 'orbital-3d') && (
+                      <div className="domain-hud-slider-pill is-gap" title="Adjust radial distance between concentric orbits (click value to reset)">
+                        <label htmlFor={`ce-ugm-gap-${storagePrefix}`}>Gap</label>
+                        <input
+                          id={`ce-ugm-gap-${storagePrefix}`}
+                          type="range"
+                          min="0.60"
+                          max="2.00"
+                          step="0.05"
+                          value={orbitGapFactor}
+                          onChange={(e) => {
+                            const v = Math.max(0.6, Math.min(2.0, Math.round(parseFloat(e.target.value) * 20) / 20));
+                            setOrbitGapFactor(v);
+                            writeStored('orbitGap_v2', v.toFixed(2));
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="pill-val"
+                          onClick={() => {
+                            setOrbitGapFactor(1.0);
+                            writeStored('orbitGap_v2', '1.00');
+                          }}
+                          title="Reset Orbit Gap to 1.00×"
+                        >
+                          {orbitGapFactor.toFixed(2)}×
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {layoutName === 'mermaid' && (
                   <>
                     <button

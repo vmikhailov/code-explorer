@@ -8,6 +8,7 @@ import {
   computeEchelonTiers,
   computeEchelonTierReasons,
   computeConcentricLayout,
+  computeConcentricOrbitFit,
   computeAutoLayoutSizing,
   ConcentricNodeInput,
   ConcentricEdgeInput,
@@ -29,6 +30,8 @@ import {
   splitOrbit,
   moveOrbit,
   moveKindToOrbit,
+  compactSparseOrbits,
+  DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD,
 } from '../layout/orbitConfig';
 import { computeConcentricEquispacedLayout } from '../layout/concentricEquispacedLayout';
 import { computeConcentricBarycentricLayout } from '../layout/projectMapLayout';
@@ -1240,12 +1243,19 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   customOrbitTitlesRef.current = customOrbitTitles;
 
   const [concentricGuides, setConcentricGuides] = useState<ConcentricOrbitGuide[]>([]);
+  const concentricGuidesRef = useRef<ConcentricOrbitGuide[]>(concentricGuides);
+  concentricGuidesRef.current = concentricGuides;
+  const pendingNavFitRef = useRef<boolean>(false);
   const [concentricPositions, setConcentricPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [orbitLegendItems, setOrbitLegendItems] = useState<OrbitLegendItem[]>([]);
   const [isOrbitLegendOpen, setIsOrbitLegendOpen] = useState(true);
   const [orbitConfig, setOrbitConfigState] = useState<OrbitConfig>(() => DEFAULT_ORBIT_CONFIG);
   const orbitConfigRef = useRef<OrbitConfig>(orbitConfig);
   orbitConfigRef.current = orbitConfig;
+  const [autoMergeOrbits, setAutoMergeOrbits] = useState<boolean>(true);
+  const autoMergeOrbitsRef = useRef<boolean>(autoMergeOrbits);
+  autoMergeOrbitsRef.current = autoMergeOrbits;
+  const effectiveOrbitConfigRef = useRef<OrbitConfig>(orbitConfig);
   const [selectedOrbitRows, setSelectedOrbitRows] = useState<number[]>([]);
   const lastSelectedOrbitRowRef = useRef<number | null>(null);
 
@@ -1283,6 +1293,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const focusNode = useCallback((node: SelectedNodeDetail) => {
     const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
+    pendingNavFitRef.current = true;
     setNavStack((prev) =>
       pushEgoBreadcrumb(prev, {
         mode: 'ego',
@@ -1295,6 +1306,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   }, []);
 
   const expandFocusNeighbors = useCallback((node: SelectedNodeDetail) => {
+    pendingNavFitRef.current = true;
     setNavStack((prev) => {
       if (prev.length === 0) {
         const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
@@ -1328,6 +1340,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       if (!wasAlreadyExpanded) {
         onExpandClusterRef.current?.(cid);
       }
+      pendingNavFitRef.current = true;
       setNavStack(transition.nextStack);
       setSelectedNode(null);
     },
@@ -1337,6 +1350,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const navigateToBreadcrumb = useCallback(
     (targetIndex: number) => {
       const transition = jumpToBreadcrumb(navStackRef.current, targetIndex);
+      pendingNavFitRef.current = true;
       setNavStack(transition.nextStack);
       collapsePoppedClusters(transition.poppedClustersToCollapse);
       setSelectedNode(null);
@@ -1346,6 +1360,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const stepBackBreadcrumb = useCallback(() => {
     const transition = popBreadcrumb(navStackRef.current);
+    pendingNavFitRef.current = true;
     setNavStack(transition.nextStack);
     collapsePoppedClusters(transition.poppedClustersToCollapse);
     setSelectedNode(null);
@@ -1954,14 +1969,89 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const spacingFactorRef = useRef<number>(1.0);
   spacingFactorRef.current = spacingFactor;
 
-  // Automatic icon & orbit sizing mode (defaults to true; flips to false on manual slider adjustment)
-  const [autoSizing, setAutoSizing] = useState<boolean>(() => {
+  const [airFactor, setAirFactor] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem(`${storagePrefix}auto_sizing_v1`);
-      return saved !== null ? saved === 'true' : true;
+      const saved = localStorage.getItem(`${storagePrefix}air_v2`);
+      if (saved) {
+        const v = parseFloat(saved);
+        if (Number.isFinite(v) && v >= 0.55 && v <= 1.8) return v;
+      }
     } catch { }
-    return true;
+    return 1.0;
   });
+  const airFactorRef = useRef<number>(airFactor);
+  airFactorRef.current = airFactor;
+
+  const [orbitGapFactor, setOrbitGapFactor] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(`${storagePrefix}orbit_gap_v2`);
+      if (saved) {
+        const v = parseFloat(saved);
+        if (Number.isFinite(v) && v >= 0.6 && v <= 2.0) return v;
+      }
+    } catch { }
+    return 1.0;
+  });
+  const orbitGapFactorRef = useRef<number>(orbitGapFactor);
+  orbitGapFactorRef.current = orbitGapFactor;
+
+  const handleAirChange = useCallback((nextAir: number) => {
+    const clamped = Math.max(0.55, Math.min(1.8, Math.round(nextAir * 20) / 20));
+    airFactorRef.current = clamped;
+    setAirFactor(clamped);
+    setAutoSizing(true);
+    autoSizingRef.current = true;
+    try {
+      localStorage.setItem(`${storagePrefix}air_v2`, clamped.toFixed(2));
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'true');
+    } catch { }
+    if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
+      spacingFactorRef.current = clamped;
+      setSpacingFactor(clamped);
+      forceRelayoutRef.current = true;
+      setRelayoutTrigger((prev) => prev + 1);
+    }
+    pendingNavFitRef.current = true;
+  }, [storagePrefix, layoutName]);
+
+  const handleOrbitGapChange = useCallback((nextGap: number) => {
+    const clamped = Math.max(0.6, Math.min(2.0, Math.round(nextGap * 20) / 20));
+    orbitGapFactorRef.current = clamped;
+    setOrbitGapFactor(clamped);
+    setAutoSizing(true);
+    autoSizingRef.current = true;
+    try {
+      localStorage.setItem(`${storagePrefix}orbit_gap_v2`, clamped.toFixed(2));
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'true');
+    } catch { }
+    pendingNavFitRef.current = true;
+  }, [storagePrefix]);
+
+  const handleApplyDensityPreset = useCallback((air: number, orbitGap: number) => {
+    const clampedAir = Math.max(0.55, Math.min(1.8, Math.round(air * 20) / 20));
+    const clampedGap = Math.max(0.6, Math.min(2.0, Math.round(orbitGap * 20) / 20));
+    airFactorRef.current = clampedAir;
+    orbitGapFactorRef.current = clampedGap;
+    setAirFactor(clampedAir);
+    setOrbitGapFactor(clampedGap);
+    setAutoSizing(true);
+    autoSizingRef.current = true;
+    try {
+      localStorage.setItem(`${storagePrefix}air_v2`, clampedAir.toFixed(2));
+      localStorage.setItem(`${storagePrefix}orbit_gap_v2`, clampedGap.toFixed(2));
+      localStorage.setItem(`${storagePrefix}auto_sizing_v1`, 'true');
+    } catch { }
+    if (!layoutName.startsWith('concentric') && layoutName !== 'orbital-3d') {
+      spacingFactorRef.current = clampedAir;
+      setSpacingFactor(clampedAir);
+      forceRelayoutRef.current = true;
+      setRelayoutTrigger((prev) => prev + 1);
+    }
+    pendingNavFitRef.current = true;
+  }, [storagePrefix, layoutName]);
+
+  // Automatic icon & orbit sizing mode (always active, driven by Air + Orbit Gap)
+  const [autoSizing, setAutoSizing] = useState<boolean>(true);
   const autoSizingRef = useRef<boolean>(autoSizing);
   autoSizingRef.current = autoSizing;
 
@@ -2130,7 +2220,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         const node = raw?.detailMap.get(id);
         const base = raw?.echelonMap.get(id);
         if (base === undefined) continue;
-        if (effectiveOrbitTier(orbitConfigRef.current, node?.kind, base) === levelIndex) {
+        if (effectiveOrbitTier(effectiveOrbitConfigRef.current, node?.kind, base) === levelIndex) {
           next.delete(id);
         }
       }
@@ -2605,9 +2695,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
       let cat: 'service_call' | 'database' | 'messaging' | 'external' | 'library' | 'test' | null = null;
       let label = 'CALLS';
-      const edgeWeight = edge.properties?.call_count
-        ? Math.max(1, parseInt(edge.properties.call_count, 10) || 1)
-        : 1;
+      const rawEdgeWeight =
+        edge.properties?.call_count ?? edge.properties?.count ?? edge.properties?.callCount;
+      const edgeWeight = rawEdgeWeight ? Math.max(1, parseInt(rawEdgeWeight, 10) || 1) : 1;
 
       const isDb =
         tgtDetail.kind === 'Database' ||
@@ -3895,20 +3985,43 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const nodeDetailMap = effectiveDetailMap;
 
-  // Automatically adapt Node Air, Orbit Distance, Min Distance on Orbit, Base Icon Size, and Font Size
-  // to visible graph density and viewport geometry
+  // Automatically compute cohesive icon size, label-safe arc spacing, edge-density radial gap,
+  // and viewport-legible fontSize from Air + Orbit Gap + visible graph topology.
   useEffect(() => {
     if (!autoSizing || visibleNodes.length === 0) return;
+    const baseOrbitCfg = orbitConfigRef.current;
+    const rawAutoInputs = visibleNodes.map((n) => ({
+      kind: typeof n.data?.kind === 'string' ? n.data.kind : undefined,
+      echelonTier: typeof n.data?.echelonTier === 'number' ? n.data.echelonTier : 0,
+    }));
+    const sizingOrbitCfg =
+      autoMergeOrbitsRef.current && isDefaultOrbitConfig(baseOrbitCfg)
+        ? compactSparseOrbits(baseOrbitCfg, rawAutoInputs, DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD)
+        : baseOrbitCfg;
     const countsByTier = new Map<number, number>();
+    const nodeTierById = new Map<string, number>();
     let hasGroups = false;
     for (const n of visibleNodes) {
-      const t = typeof n.data?.echelonTier === 'number' ? n.data.echelonTier : 0;
+      const baseT = typeof n.data?.echelonTier === 'number' ? n.data.echelonTier : 0;
+      const t = effectiveOrbitTier(sizingOrbitCfg, typeof n.data?.kind === 'string' ? n.data.kind : undefined, baseT);
       countsByTier.set(t, (countsByTier.get(t) ?? 0) + 1);
+      nodeTierById.set(n.data.id, t);
       if (n.data?.isGroup === 'true' || n.data?.kind === 'Cluster' || n.data?.kind === 'Group') {
         hasGroups = true;
       }
     }
     const sortedTiers = Array.from(countsByTier.keys()).sort((a, b) => a - b);
+    const firstTier = sortedTiers[0] ?? 0;
+    let orbit0Chords = 0;
+    let totalCrossEdges = 0;
+    for (const e of visibleEdges) {
+      const ts = nodeTierById.get(e.data.source);
+      const tt = nodeTierById.get(e.data.target);
+      if (ts === undefined || tt === undefined) continue;
+      if (ts === firstTier && tt === firstTier && e.data.source !== e.data.target) orbit0Chords++;
+      else if (ts !== tt) totalCrossEdges++;
+    }
+    const avgCrossEdges = sortedTiers.length > 1 ? totalCrossEdges / (sortedTiers.length - 1) : 0;
     const orbitCounts = sortedTiers.map((t) => countsByTier.get(t) ?? 1);
     let maxPerOrbit = 1;
     for (const c of orbitCounts) {
@@ -3923,10 +4036,17 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       maxPerOrbit,
       hasGroups,
       orbitCounts,
-      vp
+      vp,
+      {
+        air: airFactor,
+        orbitGap: orbitGapFactor,
+        avgCrossEdges,
+        orbit0HasChords: orbit0Chords > 0,
+      }
     );
+    const isConcentric = layoutName.startsWith('concentric') || layoutName === 'orbital-3d';
     let layoutChanged = false;
-    if (Math.abs(auto.spacingFactor - spacingFactorRef.current) > 0.01) {
+    if (isConcentric && Math.abs(auto.spacingFactor - spacingFactorRef.current) > 0.01) {
       spacingFactorRef.current = auto.spacingFactor;
       setSpacingFactor(auto.spacingFactor);
       layoutChanged = true;
@@ -3952,9 +4072,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     }
     if (layoutChanged) {
       forceRelayoutRef.current = true;
+      pendingNavFitRef.current = true;
       setRelayoutTrigger((prev) => prev + 1);
     }
-  }, [autoSizing, visibleNodes]);
+  }, [autoSizing, visibleNodes, visibleEdges, airFactor, orbitGapFactor, layoutName]);
 
   const sizeGuard = useMemo(
     () =>
@@ -4425,10 +4546,22 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       }
 
       let layoutConfig: any;
+      let shouldFitConcentric = false;
+      let activeConcentricGuides: ConcentricOrbitGuide[] = [];
       const spacing = spacingFactorRef.current || 1.0;
 
-      const orbitCfg = orbitConfigRef.current;
-      const visibleNodesInput = cy.nodes().map((n) => {
+      const baseOrbitCfg = orbitConfigRef.current;
+      const cyNodeList = cy.nodes().toArray();
+      const rawOrbitInputs = cyNodeList.map((n) => ({
+        kind: n.data('kind') as string,
+        echelonTier: (n.data('echelonTier') as number) ?? rawGraph.echelonMap.get(n.id()) ?? 2,
+      }));
+      const orbitCfg =
+        autoMergeOrbitsRef.current && isDefaultOrbitConfig(baseOrbitCfg)
+          ? compactSparseOrbits(baseOrbitCfg, rawOrbitInputs, DEFAULT_SPARSE_ORBIT_MERGE_THRESHOLD)
+          : baseOrbitCfg;
+      effectiveOrbitConfigRef.current = orbitCfg;
+      const visibleNodesInput = cyNodeList.map((n) => {
         const id = n.id();
         const kind = n.data('kind') as string;
         const ech = effectiveOrbitTier(
@@ -4533,11 +4666,28 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           }
         }
 
-        const shouldFit = isInitial || layoutChanged || isForced;
+        const curFocus = focusStateRef.current;
+        const isAwaitingClusterExpansion =
+          curFocus?.mode === 'cluster' &&
+          !visibleNodesInput.some((n) => {
+            const det = effectiveDetailMapRef.current.get(n.id) ?? rawGraph.detailMap.get(n.id);
+            const pCid = (
+              det?.properties?.parent_cluster_id ||
+              det?.properties?.clusterId ||
+              det?.domain ||
+              ''
+            ).toLowerCase();
+            return pCid === curFocus.clusterId.toLowerCase();
+          });
+        const navFitRequested = pendingNavFitRef.current;
+        if (navFitRequested && !isAwaitingClusterExpansion) {
+          pendingNavFitRef.current = false;
+        }
+        shouldFitConcentric = isInitial || layoutChanged || isForced || navFitRequested;
         layoutConfig = {
           name: 'preset',
           positions: (node: any) => layoutResult.positions.get(node.id()) || { x: 0, y: 0 },
-          fit: shouldFit,
+          fit: false,
           padding: 60,
           animate: false,
         };
@@ -4547,6 +4697,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           radius: g.radius / effSpacing,
         }));
         relabelMergedOrbits(layoutResult, orbitCfg, customOrbitTitlesRef.current);
+        activeConcentricGuides = layoutResult.guides;
+        concentricGuidesRef.current = layoutResult.guides;
         setConcentricGuides(layoutResult.guides);
         setConcentricPositions(new Map(layoutResult.positions));
         const legendNodes: GraphCyNodeDefinition[] = [
@@ -4568,6 +4720,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           )
         );
       } else if (layoutName === 'swimlanes') {
+        concentricGuidesRef.current = [];
         setConcentricGuides([]);
         setIslandGuides([]);
         setHiveGuides([]);
@@ -4772,6 +4925,31 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                     }
                   });
                 });
+              }
+              if (shouldFitConcentric) {
+                const nodeMargin = Math.max(88, Math.round(baseIconSizeRef.current * 1.55));
+                let maxNodeCoord = 0;
+                cy.nodes().forEach((node) => {
+                  const p = node.position();
+                  const extent = Math.max(Math.abs(p.x), Math.abs(p.y)) + nodeMargin;
+                  if (extent > maxNodeCoord) maxNodeCoord = extent;
+                });
+                const fit = computeConcentricOrbitFit(
+                  activeConcentricGuides,
+                  { width: cy.width(), height: cy.height() },
+                  {
+                    padding: 48,
+                    nodeMargin,
+                    extraHalfExtent: maxNodeCoord,
+                    minZoom: cy.minZoom(),
+                    maxZoom: Math.min(cy.maxZoom(), 1.4),
+                  }
+                );
+                if (fit) {
+                  cy.viewport(fit);
+                } else {
+                  cy.fit(undefined, 50);
+                }
               }
               setCurrentZoom(cy.zoom());
               applyEdgeCurveMode(cy, edgeCurveModeRef.current, { x: 0, y: 0 }, curveFactorRef.current);
@@ -5004,17 +5182,19 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   );
 
   const orbitEntryTiers = useCallback(
-    (orbitIndex: number) => orbitConfigRef.current.orbits[orbitIndex] ?? [],
+    (orbitIndex: number) => effectiveOrbitConfigRef.current.orbits[orbitIndex] ?? [],
     []
   );
 
   const handleMoveOrbit = useCallback(
     (item: OrbitLegendItem, direction: -1 | 1) => {
-      const cfg = orbitConfigRef.current;
+      const cfg = effectiveOrbitConfigRef.current;
       const populated = Array.from(new Set(orbitLegendItems.map((it) => it.orbitIndex)));
       const pos = populated.indexOf(item.orbitIndex);
       const target = populated[pos + direction];
       if (pos < 0 || target === undefined) return;
+      autoMergeOrbitsRef.current = false;
+      setAutoMergeOrbits(false);
       applyOrbitConfig(moveOrbit(cfg, item.orbitIndex, target));
     },
     [orbitLegendItems, applyOrbitConfig]
@@ -5043,12 +5223,16 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       const target = orbitLegendItems[targetIdx];
       if (!target) return;
       if (kind) {
-        applyOrbitConfig(moveKindToOrbit(orbitConfigRef.current, kind, target.levelIndex), [target.levelIndex]);
+        autoMergeOrbitsRef.current = false;
+        setAutoMergeOrbits(false);
+        applyOrbitConfig(moveKindToOrbit(effectiveOrbitConfigRef.current, kind, target.levelIndex), [target.levelIndex]);
         return;
       }
       const source = dragged === null ? undefined : orbitLegendItems[dragged];
       if (!source || source.orbitIndex === target.orbitIndex) return;
-      applyOrbitConfig(moveOrbit(orbitConfigRef.current, source.orbitIndex, target.orbitIndex));
+      autoMergeOrbitsRef.current = false;
+      setAutoMergeOrbits(false);
+      applyOrbitConfig(moveOrbit(effectiveOrbitConfigRef.current, source.orbitIndex, target.orbitIndex));
     },
     [draggedOrbitIndex, orbitLegendItems, applyOrbitConfig]
   );
@@ -5109,16 +5293,20 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
 
   const handleMergeSelected = useCallback(() => {
     if (!mergeSelection) return;
-    const cfg = orbitConfigRef.current;
+    const cfg = effectiveOrbitConfigRef.current;
     const first = mergeSelection[0];
     const last = mergeSelection[mergeSelection.length - 1];
     const affected = cfg.orbits.slice(first, last + 1).flat();
+    autoMergeOrbitsRef.current = false;
+    setAutoMergeOrbits(false);
     applyOrbitConfig(mergeOrbits(cfg, first, last), affected);
   }, [mergeSelection, applyOrbitConfig]);
 
   const handleSplitOrbit = useCallback(
     (orbitIndex: number) => {
-      const cfg = orbitConfigRef.current;
+      const cfg = effectiveOrbitConfigRef.current;
+      autoMergeOrbitsRef.current = false;
+      setAutoMergeOrbits(false);
       applyOrbitConfig(splitOrbit(cfg, orbitIndex), cfg.orbits[orbitIndex] ?? []);
     },
     [applyOrbitConfig]
@@ -5127,6 +5315,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const handleResetOrbitOrder = useCallback(() => {
     setHiddenOrbitTiers(new Set());
     setForcedVisibleNodeIds(new Set());
+    autoMergeOrbitsRef.current = true;
+    setAutoMergeOrbits(true);
     applyOrbitConfig(DEFAULT_ORBIT_CONFIG);
   }, [applyOrbitConfig]);
 
@@ -5192,6 +5382,34 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     }
     const cy = cyRef.current;
     if (!cy) return;
+    cy.resize();
+    const isConcentricMode =
+      layoutName.startsWith('concentric') || concentricGuidesRef.current.length > 0;
+    if (isConcentricMode) {
+      const nodeMargin = Math.max(88, Math.round(baseIconSizeRef.current * 1.55));
+      let maxNodeCoord = 0;
+      cy.nodes().forEach((node) => {
+        const p = node.position();
+        const extent = Math.max(Math.abs(p.x), Math.abs(p.y)) + nodeMargin;
+        if (extent > maxNodeCoord) maxNodeCoord = extent;
+      });
+      const fit = computeConcentricOrbitFit(
+        concentricGuidesRef.current,
+        { width: cy.width(), height: cy.height() },
+        {
+          padding: 48,
+          nodeMargin,
+          extraHalfExtent: maxNodeCoord,
+          minZoom: cy.minZoom(),
+          maxZoom: Math.min(cy.maxZoom(), 1.4),
+        }
+      );
+      if (fit) {
+        cy.viewport(fit);
+        setCurrentZoom(cy.zoom());
+        return;
+      }
+    }
     cy.fit(undefined, 50);
     setCurrentZoom(cy.zoom());
   }, [layoutName]);
@@ -5305,7 +5523,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
               <span>Merge {mergeSelection.length}</span>
             </button>
           ) : null}
-          {!isDefaultOrbitConfig(orbitConfig) || hiddenOrbitTiers.size > 0 ? (
+          {!isDefaultOrbitConfig(orbitConfig) || !autoMergeOrbits || hiddenOrbitTiers.size > 0 ? (
             <button
               type="button"
               className="floating-dock-btn action-btn"
@@ -5717,6 +5935,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       availableDomains,
       layoutName,
       spacingFactor,
+      airFactor,
+      orbitGapFactor,
       orbitDistance,
       minOrbitNodeDistance,
       autoSizing,
@@ -5763,6 +5983,8 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     availableDomains,
     layoutName,
     spacingFactor,
+    airFactor,
+    orbitGapFactor,
     orbitDistance,
     minOrbitNodeDistance,
     autoRelayoutOnFilter,
@@ -5818,6 +6040,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     onSetDomainOverride,
     handleLayoutChange,
     handleSpacingChange,
+    handleAirChange,
+    handleOrbitGapChange,
+    handleApplyDensityPreset,
     handleOrbitDistanceChange,
     handleMinOrbitNodeDistanceChange,
     handleAutoSizingChange,
@@ -5863,6 +6088,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
     onSetDomainOverride,
     handleLayoutChange,
     handleSpacingChange,
+    handleAirChange,
+    handleOrbitGapChange,
+    handleApplyDensityPreset,
     handleOrbitDistanceChange,
     handleMinOrbitNodeDistanceChange,
     handleAutoSizingChange,
@@ -5982,7 +6210,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
             h.handleLayoutChange(act.layoutName);
             break;
           case 'SET_SPACING':
-            h.handleSpacingChange(act.spacingFactor);
+            h.handleAirChange(act.spacingFactor);
+            break;
+          case 'SET_DENSITY_PRESET':
+            h.handleApplyDensityPreset(act.air, act.orbitGap);
             break;
           case 'SET_ORBIT_DISTANCE':
             h.handleOrbitDistanceChange(act.orbitDistance);
@@ -6162,6 +6393,52 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   >
                     {'⛶\u00A0Fit'}
                   </button>
+                  {layoutName !== 'mermaid' && (
+                    <div className="domain-hud-air-group">
+                      <div className="domain-hud-slider-pill is-air" title="Adjust overall node & label breathing room (click value to reset)">
+                        <label htmlFor="ce-arch-air">Air</label>
+                        <input
+                          id="ce-arch-air"
+                          type="range"
+                          min="0.55"
+                          max="1.80"
+                          step="0.05"
+                          value={airFactor}
+                          onChange={(e) => handleAirChange(parseFloat(e.target.value))}
+                        />
+                        <button
+                          type="button"
+                          className="pill-val"
+                          onClick={() => handleAirChange(1.0)}
+                          title="Reset Air to 1.00×"
+                        >
+                          {airFactor.toFixed(2)}×
+                        </button>
+                      </div>
+                      {(layoutName.startsWith('concentric') || layoutName === 'orbital-3d') && (
+                        <div className="domain-hud-slider-pill is-gap" title="Adjust radial distance between concentric orbits (click value to reset)">
+                          <label htmlFor="ce-arch-gap">Gap</label>
+                          <input
+                            id="ce-arch-gap"
+                            type="range"
+                            min="0.60"
+                            max="2.00"
+                            step="0.05"
+                            value={orbitGapFactor}
+                            onChange={(e) => handleOrbitGapChange(parseFloat(e.target.value))}
+                          />
+                          <button
+                            type="button"
+                            className="pill-val"
+                            onClick={() => handleOrbitGapChange(1.0)}
+                            title="Reset Orbit Gap to 1.00×"
+                          >
+                            {orbitGapFactor.toFixed(2)}×
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
               {layoutName === 'mermaid' && (
@@ -6430,7 +6707,10 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                 <input
                   type="checkbox"
                   checked={showExternals}
-                  onChange={(e) => setShowExternals(e.target.checked)}
+                  onChange={(e) => {
+                    pendingNavFitRef.current = true;
+                    setShowExternals(e.target.checked);
+                  }}
                 />
                 <span>Show Externals</span>
                 <span className={`domain-crumb-ext-badge${externalPortalCount === 0 ? ' is-zero' : ''}`}>

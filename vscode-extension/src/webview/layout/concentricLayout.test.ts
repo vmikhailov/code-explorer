@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   computeEchelonTiers,
   computeConcentricLayout,
+  computeConcentricOrbitFit,
+  optimizeOrbit0Order,
   optimizeOrbitPermutation,
   relaxOrbitWithBadgeExclusion,
   normalizeAngle,
@@ -296,7 +298,7 @@ test('computeConcentricLayout: staggers consecutive single-node orbits to avoid 
   assert.ok(distinctRays.size >= 3, `expected staggered angles, got: ${angles.join(', ')}`);
 });
 
-test('computeAutoLayoutSizing: computes all 5 layout & typography parameters cohesively', async () => {
+test('computeAutoLayoutSizing: computes cohesive layout & typography parameters from air and orbitGap', async () => {
   const { computeAutoLayoutSizing } = await import('./concentricLayout');
   const domainMap = computeAutoLayoutSizing(13, 3, 7, true, [7, 2, 4], { width: 960, height: 820 });
   const medium = computeAutoLayoutSizing(35, 5, 10, false, [4, 10, 8, 7, 6], { width: 960, height: 820 });
@@ -308,18 +310,45 @@ test('computeAutoLayoutSizing: computes all 5 layout & typography parameters coh
 
   const clusterRenderedSize = Math.round(domainMap.baseIconSize * (68 / 52));
   assert.ok(
-    domainMap.minOrbitNodeDistance >= clusterRenderedSize * 2.1,
-    `expected >= 2.1x cluster size center-to-center (${clusterRenderedSize * 2.1}), got ${domainMap.minOrbitNodeDistance}`
+    domainMap.minOrbitNodeDistance >= clusterRenderedSize * 2.0,
+    `expected >= 2.0x cluster size center-to-center (${clusterRenderedSize * 2.0}), got ${domainMap.minOrbitNodeDistance}`
   );
   assert.ok(
-    domainMap.orbitDistance >= 140 && domainMap.orbitDistance <= 210,
+    domainMap.orbitDistance >= 120 && domainMap.orbitDistance <= 260,
     `expected compact orbitDistance for sparse outer orbits [7, 2, 4], got ${domainMap.orbitDistance}`
   );
   assert.ok(
-    domainMap.fontSize >= 15 && domainMap.fontSize <= 24,
+    domainMap.fontSize >= 12 && domainMap.fontSize <= 24,
     `expected crisp readable fontSize for 13-node domain map, got ${domainMap.fontSize}`
   );
   assert.ok(domainMap.minOrbitNodeDistance > large.minOrbitNodeDistance);
+
+  // Increasing orbitGap independently widens radial separation without altering arc spacing
+  const wideGap = computeAutoLayoutSizing(13, 3, 7, true, [7, 2, 4], { width: 960, height: 820 }, { air: 1.0, orbitGap: 1.5 });
+  assert.equal(wideGap.minOrbitNodeDistance, domainMap.minOrbitNodeDistance);
+  assert.ok(wideGap.orbitDistance > domainMap.orbitDistance, 'orbitGap scales radial distance independently');
+});
+
+test('optimizeOrbit0Order: uncrosses scrambled cycle chords on Orbit 0 via 2-opt', () => {
+  // 6-node cycle 0-1-2-3-4-5 scrambled as [0, 3, 1, 4, 2, 5] (many crossings)
+  const scrambled = ['n0', 'n3', 'n1', 'n4', 'n2', 'n5'];
+  const edges: ConcentricEdgeInput[] = [
+    { source: 'n0', target: 'n1', count: 5 },
+    { source: 'n1', target: 'n2', count: 5 },
+    { source: 'n2', target: 'n3', count: 5 },
+    { source: 'n3', target: 'n4', count: 5 },
+    { source: 'n4', target: 'n5', count: 5 },
+    { source: 'n5', target: 'n0', count: 5 },
+  ];
+  const ordered = optimizeOrbit0Order(scrambled, edges);
+  assert.equal(ordered.length, 6);
+  // Every cycle edge must now connect adjacent indices around the circle (zero crossings!)
+  for (const e of edges) {
+    const i = ordered.indexOf(e.source);
+    const j = ordered.indexOf(e.target);
+    const d = Math.min(Math.abs(i - j), 6 - Math.abs(i - j));
+    assert.equal(d, 1, `expected cycle edge ${e.source}-${e.target} to be adjacent, got distance ${d} in [${ordered.join(',')}]`);
+  }
 });
 
 test('computeConcentricEquispacedLayout: guarantees strictly equal spacing and valid positions', async () => {
@@ -542,6 +571,24 @@ test('computeTopologicalOrbitLayers: longest-path avoids BFS shortcut inversion 
     layout.populatedOrbits.map((o) => o.levelIndex),
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
   );
+});
+
+test('computeConcentricOrbitFit: centers origin (0,0) and fits outermost orbit ring regardless of node asymmetry', () => {
+  const fit = computeConcentricOrbitFit(
+    [{ radius: 160 }, { radius: 420 }],
+    { width: 1200, height: 800 },
+    { padding: 48, nodeMargin: 80 }
+  );
+  assert.ok(fit, 'expected valid viewport fit');
+  // Geometric center of all orbits (0, 0) must map strictly to viewport center (W/2, H/2)
+  assert.deepEqual(fit.pan, { x: 600, y: 400 });
+  // Outermost orbit (420) + margin (80) = 500 half-extent -> 1000 diameter inside availH = 704 -> zoom = 0.704
+  assert.ok(Math.abs(fit.zoom - 704 / 1000) < 1e-6, `unexpected zoom: ${fit.zoom}`);
+  // Verify top and bottom of outermost orbit stay inside viewport with padding
+  const topY = -420 * fit.zoom + fit.pan.y;
+  const bottomY = 420 * fit.zoom + fit.pan.y;
+  assert.ok(topY >= 48, `top of outer orbit clipped: ${topY}`);
+  assert.ok(bottomY <= 800 - 48, `bottom of outer orbit clipped: ${bottomY}`);
 });
 
 

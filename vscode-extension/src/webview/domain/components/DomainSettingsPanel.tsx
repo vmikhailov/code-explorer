@@ -4,8 +4,8 @@ import {
   EdgeCurveMode,
 } from '../../components/DomainArchitectureView';
 import { NodeContentMode, NodeSizingMode } from '../types';
+import { LAYOUT_DENSITY_PRESETS } from '../../layout/concentricLayout';
 import {
-  SettingsIcon,
   ChevronDownIcon,
   ChevronRightIcon,
 } from '../../components/Icons';
@@ -13,15 +13,10 @@ import {
 export interface DomainSettingsPanelProps {
   layoutName: DomainLayoutName;
   onSetLayout?: (layoutName: DomainLayoutName) => void;
-  spacingFactor: number;
-  orbitDistance: number;
-  minOrbitNodeDistance: number;
-  autoSizing?: boolean;
-  onSetAutoSizing?: (enabled: boolean) => void;
+  airFactor?: number;
+  orbitGapFactor?: number;
+  onApplyDensityPreset?: (air: number, orbitGap: number) => void;
   autoRelayoutOnFilter: boolean;
-  onSetSpacing: (factor: number) => void;
-  onSetOrbitDistance: (dist: number) => void;
-  onSetMinOrbitNodeDistance: (dist: number) => void;
   onSetAutoRelayout: (enabled: boolean) => void;
   onForceRelayout: () => void;
 
@@ -29,8 +24,6 @@ export interface DomainSettingsPanelProps {
   nodeSizingMode: NodeSizingMode;
   edgeCurveMode: EdgeCurveMode;
   edgeLabelsOnHover: boolean;
-  baseIconSize: number;
-  fontSize: number;
   curveFactor: number;
   wheelSensitivity: number;
 
@@ -38,8 +31,6 @@ export interface DomainSettingsPanelProps {
   onSetNodeSizingMode: (mode: NodeSizingMode) => void;
   onSetEdgeCurveMode: (mode: EdgeCurveMode) => void;
   onSetEdgeLabelsOnHover: (onHover: boolean) => void;
-  onSetBaseIconSize: (size: number) => void;
-  onSetFontSize: (size: number) => void;
   onSetCurveFactor: (factor: number) => void;
   onSetWheelSensitivity: (sens: number) => void;
 
@@ -49,31 +40,22 @@ export interface DomainSettingsPanelProps {
 export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
   layoutName,
   onSetLayout,
-  spacingFactor,
-  orbitDistance,
-  minOrbitNodeDistance,
-  autoSizing = true,
-  onSetAutoSizing,
+  airFactor = 1.0,
+  orbitGapFactor = 1.0,
+  onApplyDensityPreset,
   autoRelayoutOnFilter,
-  onSetSpacing,
-  onSetOrbitDistance,
-  onSetMinOrbitNodeDistance,
   onSetAutoRelayout,
   onForceRelayout,
   nodeContentMode,
   nodeSizingMode,
   edgeCurveMode,
   edgeLabelsOnHover,
-  baseIconSize,
-  fontSize,
   curveFactor,
   wheelSensitivity,
   onSetNodeContentMode,
   onSetNodeSizingMode,
   onSetEdgeCurveMode,
   onSetEdgeLabelsOnHover,
-  onSetBaseIconSize,
-  onSetFontSize,
   onSetCurveFactor,
   onSetWheelSensitivity,
   isMatrixMode = false,
@@ -83,8 +65,6 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
   const toggleSection = (id: string) => {
     setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }));
   };
-
-  const isConcentric = !layoutName || layoutName.startsWith('concentric') || layoutName === 'orbital-3d';
 
   if (isMatrixMode) {
     return (
@@ -119,7 +99,7 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
             {collapsedSections['geometry'] ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
             <span className="visibility-section-title">Layout &amp; Spacing</span>
           </div>
-          <span className="visibility-section-hint">Air, orbit distance, auto-recalc</span>
+          <span className="visibility-section-hint">Layout, density, auto-recalc</span>
         </div>
 
         {!collapsedSections['geometry'] && (
@@ -152,160 +132,36 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
               </div>
             )}
 
-            {/* Node Spacing / Air Control */}
-            <div className="display-setting-row" title="Adjust node spacing / distance between orbits">
-              <div className="setting-label-row">
-                <span className="setting-icon">💨</span>
-                <span className="setting-name">Node Air (Spacing)</span>
-                <span
-                  className="domain-hud-value-badge"
-                  onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetSpacing(1.0))}
-                  title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset air to 1.0x'}
-                >
-                  {spacingFactor.toFixed(1)}x
-                </span>
-              </div>
-              <div className="setting-slider-row">
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetSpacing(Math.max(0.4, +(spacingFactor - 0.2).toFixed(1)))}
-                  title="Decrease spacing"
-                >
-                  −
-                </button>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="3.0"
-                  step="0.1"
-                  value={spacingFactor}
-                  onChange={(e) => onSetSpacing(parseFloat(e.target.value))}
-                  className="domain-hud-slider"
-                />
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetSpacing(Math.min(3.5, +(spacingFactor + 0.2).toFixed(1)))}
-                  title="Increase spacing"
-                >
-                  +
-                </button>
-              </div>
-            </div>
-
-            {/* Orbit Distance Control (Concentric only) */}
-            {isConcentric && (
-              <div className="display-setting-row" title="Adjust distance between concentric orbits (100px - 900px)">
-                <div className="setting-label-row">
-                  <span className="setting-icon">🪐</span>
-                  <span className="setting-name">Orbit Distance</span>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    {onSetAutoSizing && (
-                      <button
-                        type="button"
-                        onClick={() => onSetAutoSizing(!autoSizing)}
-                        title={
-                          autoSizing
-                            ? 'Auto-sizing active (adapts icon size & orbit spacing to graph density)'
-                            : 'Manual override active — click to restore Auto sizing'
-                        }
-                        style={{
-                          padding: '1px 5px',
-                          borderRadius: 4,
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          border: `1px solid ${autoSizing ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.14)'}`,
-                          background: autoSizing ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.05)',
-                          color: autoSizing ? '#7dd3fc' : '#94a3b8',
-                        }}
-                      >
-                        {autoSizing ? 'Auto' : 'Manual'}
-                      </button>
-                    )}
-                    <span
-                      className="domain-hud-value-badge"
-                      onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetOrbitDistance(280))}
-                      title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset orbit distance to 280px'}
-                    >
-                      {orbitDistance}px
-                    </span>
-                  </div>
-                </div>
-                <div className="setting-slider-row">
-                  <button
-                    type="button"
-                    className="domain-hud-step-btn"
-                    onClick={() => onSetOrbitDistance(orbitDistance - 20)}
-                    title="Decrease orbit distance (-20px)"
-                  >
-                    −
-                  </button>
-                  <input
-                    type="range"
-                    min="100"
-                    max="900"
-                    step="10"
-                    value={orbitDistance}
-                    onChange={(e) => onSetOrbitDistance(parseInt(e.target.value, 10))}
-                    className="domain-hud-slider"
-                  />
-                  <button
-                    type="button"
-                    className="domain-hud-step-btn"
-                    onClick={() => onSetOrbitDistance(orbitDistance + 20)}
-                    title="Increase orbit distance (+20px)"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Min Distance on Orbit Control (Concentric only) */}
-            {isConcentric && (
+            {/* Display Density Presets (Compact / Balanced / Airy) */}
+            {onApplyDensityPreset && (
               <div
                 className="display-setting-row"
-                title="Adjust minimum distance between nodes on the same orbit (50px - 400px)"
+                title="Display density preset — fine-tune Air & Gap directly on the top toolbar"
               >
                 <div className="setting-label-row">
-                  <span className="setting-icon">↔️</span>
-                  <span className="setting-name">Min Distance on Orbit</span>
-                  <span
-                    className="domain-hud-value-badge"
-                    onClick={() => onSetMinOrbitNodeDistance(125)}
-                    title="Click to reset min orbit node distance to 125px"
-                  >
-                    {minOrbitNodeDistance}px
+                  <span className="setting-icon">✨</span>
+                  <span className="setting-name">Display Density</span>
+                  <span className="visibility-section-hint" style={{ fontSize: 10 }}>
+                    {`Air ${airFactor.toFixed(2)}× · Gap ${orbitGapFactor.toFixed(2)}×`}
                   </span>
                 </div>
-                <div className="setting-slider-row">
-                  <button
-                    type="button"
-                    className="domain-hud-step-btn"
-                    onClick={() => onSetMinOrbitNodeDistance(minOrbitNodeDistance - 15)}
-                    title="Decrease min distance on orbit (-15px)"
-                  >
-                    −
-                  </button>
-                  <input
-                    type="range"
-                    min="50"
-                    max="400"
-                    step="5"
-                    value={minOrbitNodeDistance}
-                    onChange={(e) => onSetMinOrbitNodeDistance(parseInt(e.target.value, 10))}
-                    className="domain-hud-slider"
-                  />
-                  <button
-                    type="button"
-                    className="domain-hud-step-btn"
-                    onClick={() => onSetMinOrbitNodeDistance(minOrbitNodeDistance + 15)}
-                    title="Increase min distance on orbit (+15px)"
-                  >
-                    +
-                  </button>
+                <div className="settings-density-group" role="group" aria-label="Display density presets">
+                  {LAYOUT_DENSITY_PRESETS.map((preset) => {
+                    const isActive =
+                      Math.abs(airFactor - preset.air) < 0.02 &&
+                      Math.abs(orbitGapFactor - preset.orbitGap) < 0.02;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`settings-density-btn${isActive ? ' active' : ''}`}
+                        onClick={() => onApplyDensityPreset(preset.air, preset.orbitGap)}
+                        title={`${preset.label} (Air ${preset.air.toFixed(2)}×, Orbit Gap ${preset.orbitGap.toFixed(2)}×)`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -442,115 +298,6 @@ export const DomainSettingsPanel: React.FC<DomainSettingsPanelProps> = ({
                   <option value="always">Always Show</option>
                   <option value="hover">On Hover Only</option>
                 </select>
-              </div>
-            </div>
-
-            {/* Base Icon Size Control */}
-            <div className="display-setting-row" title="Adjust baseline node icon size (28px - 84px; Auto adapts to graph density)">
-              <div className="setting-label-row">
-                <span className="setting-icon">🎨</span>
-                <span className="setting-name">Base Icon Size</span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  {onSetAutoSizing && (
-                    <button
-                      type="button"
-                      onClick={() => onSetAutoSizing(!autoSizing)}
-                      title={
-                        autoSizing
-                          ? 'Auto-sizing active (adapts icon size & orbit spacing to graph density)'
-                          : 'Manual override active — click to restore Auto sizing'
-                      }
-                      style={{
-                        padding: '1px 5px',
-                        borderRadius: 4,
-                        fontSize: 9.5,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        border: `1px solid ${autoSizing ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.14)'}`,
-                        background: autoSizing ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.05)',
-                        color: autoSizing ? '#7dd3fc' : '#94a3b8',
-                      }}
-                    >
-                      {autoSizing ? 'Auto' : 'Manual'}
-                    </button>
-                  )}
-                  <span
-                    className="domain-hud-value-badge"
-                    onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetBaseIconSize(52))}
-                    title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset base icon size to 52px'}
-                  >
-                    {baseIconSize}px
-                  </span>
-                </div>
-              </div>
-              <div className="setting-slider-row">
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetBaseIconSize(Math.max(28, baseIconSize - 2))}
-                  title="Decrease icon size (-2px)"
-                >
-                  −
-                </button>
-                <input
-                  type="range"
-                  min="28"
-                  max="84"
-                  step="2"
-                  value={baseIconSize}
-                  onChange={(e) => onSetBaseIconSize(parseInt(e.target.value, 10))}
-                  className="domain-hud-slider"
-                />
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetBaseIconSize(Math.min(84, baseIconSize + 2))}
-                  title="Increase icon size (+2px)"
-                >
-                  +
-                </button>
-              </div>
-            </div>
-
-            {/* Font Size Control */}
-            <div className="display-setting-row" title="Adjust graph label font size (7px - 24px; Auto adapts to fit zoom)">
-              <div className="setting-label-row">
-                <span className="setting-icon">🔤</span>
-                <span className="setting-name">Font Size</span>
-                <span
-                  className="domain-hud-value-badge"
-                  onClick={() => (onSetAutoSizing ? onSetAutoSizing(true) : onSetFontSize(10))}
-                  title={onSetAutoSizing ? 'Click to restore Auto sizing' : 'Click to reset font size to 10px'}
-                >
-                  {fontSize}px
-                </span>
-              </div>
-              <div className="setting-slider-row">
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetFontSize(Math.max(7, fontSize - 1))}
-                  title="Decrease font size"
-                >
-                  −
-                </button>
-                <input
-                  type="range"
-                  min="7"
-                  max="24"
-                  step="1"
-                  value={fontSize}
-                  onChange={(e) => onSetFontSize(parseInt(e.target.value, 10))}
-                  className="domain-hud-slider"
-                />
-                <button
-                  type="button"
-                  className="domain-hud-step-btn"
-                  onClick={() => onSetFontSize(Math.min(24, fontSize + 1))}
-                  title="Increase font size"
-                >
-                  +
-                </button>
               </div>
             </div>
 

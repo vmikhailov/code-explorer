@@ -2838,4 +2838,111 @@ body.ce-inspector-webview-body {
   color: #94a3b8;
 }
 
+/* ==========================================================================
+   Toolbar Compact Air & Gap Controls + Settings Density Presets
+   ========================================================================== */
+
+.domain-hud-air-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.domain-hud-slider-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.62);
+  font-size: 10.5px;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.domain-hud-slider-pill.is-gap {
+  border-color: rgba(129, 140, 248, 0.28);
+}
+
+.domain-hud-slider-pill label {
+  font-weight: 600;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+.domain-hud-slider-pill.is-air label {
+  color: #7dd3fc;
+}
+
+.domain-hud-slider-pill.is-gap label {
+  color: #c7d2fe;
+}
+
+.domain-hud-slider-pill input[type="range"] {
+  width: 64px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: #38bdf8;
+}
+
+.domain-hud-slider-pill.is-gap input[type="range"] {
+  accent-color: #818cf8;
+}
+
+.domain-hud-slider-pill .pill-val {
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  color: #e2e8f0;
+  min-width: 32px;
+  text-align: right;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+.domain-hud-slider-pill .pill-val:hover {
+  color: #7dd3fc;
+}
+
+.settings-density-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.55);
+  overflow: hidden;
+}
+
+.settings-density-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 6px;
+  cursor: pointer;
+  border-right: 1px solid rgba(148, 163, 184, 0.14);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.settings-density-btn:last-child {
+  border-right: none;
+}
+
+.settings-density-btn:hover {
+  background: rgba(148, 163, 184, 0.12);
+  color: #f1f5f9;
+}
+
+.settings-density-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
 

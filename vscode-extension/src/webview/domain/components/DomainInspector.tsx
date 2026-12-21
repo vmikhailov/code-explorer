@@ -19,6 +19,10 @@ interface EvidenceSectionProps {
   loadingHint: string;
   onOpenFile?: (path: string, line?: number) => void;
   defaultExpanded?: boolean;
+  /** When true, defer the HTTP fetch until the user expands the section. */
+  lazy?: boolean;
+  /** Compact inline style for embedding inside Connection Details cards. */
+  compact?: boolean;
 }
 
 const EvidenceSection: React.FC<EvidenceSectionProps> = ({
@@ -28,14 +32,26 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
   loadingHint,
   onOpenFile,
   defaultExpanded = true,
+  lazy = false,
+  compact = false,
 }) => {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [evidence, setEvidence] = useState<ArchitectureEvidenceItemDto[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setHasLoaded(false);
+    setEvidence([]);
+    setWarnings([]);
+    setError(null);
+  }, [url]);
+
+  useEffect(() => {
+    if (lazy && !isExpanded && !hasLoaded) return;
+    if (hasLoaded) return;
     let cancelled = false;
     const fetchEvidence = async () => {
       setLoading(true);
@@ -45,6 +61,7 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
         if (!cancelled) {
           setEvidence(data?.items || []);
           setWarnings(data?.warnings || []);
+          setHasLoaded(true);
         }
       } catch (err: any) {
         if (!cancelled) {
@@ -60,7 +77,7 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [url]);
+  }, [url, lazy, isExpanded, hasLoaded]);
   const getOpBadgeStyle = (op: string) => {
     const upper = (op || '').toUpperCase();
     switch (upper) {
@@ -92,14 +109,27 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
   };
 
   return (
-    <div className={`inspector-section ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}>
+    <div
+      className={`inspector-section ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}
+      style={
+        compact
+          ? {
+              marginTop: 4,
+              borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+              paddingTop: 4,
+              background: 'transparent',
+            }
+          : undefined
+      }
+    >
       <div
         className="inspector-section-header"
         onClick={() => setIsExpanded((prev) => !prev)}
         title={isExpanded ? `Collapse ${title.toLowerCase()}` : `Expand ${title.toLowerCase()}`}
+        style={compact ? { padding: '2px 0', minHeight: 'unset' } : undefined}
       >
-        <span className="inspector-section-title">
-          {title} {loading ? '(loading...)' : `(${evidence.length})`}
+        <span className="inspector-section-title" style={compact ? { fontSize: '10px', color: '#94a3b8' } : undefined}>
+          {title} {loading ? '(loading...)' : hasLoaded ? `(${evidence.length})` : ''}
         </span>
         <span className="inspector-section-toggle">
           {isExpanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
@@ -107,7 +137,10 @@ const EvidenceSection: React.FC<EvidenceSectionProps> = ({
       </div>
 
       {isExpanded && (
-        <div className="inspector-evidence-list" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '6px 8px' }}>
+        <div
+          className="inspector-evidence-list"
+          style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: compact ? '6px 0 2px' : '6px 8px' }}
+        >
           {loading && (
             <div className="inspector-empty-hint" style={{ color: '#94a3b8' }}>
               {loadingHint}
@@ -291,6 +324,8 @@ export interface EdgeEvidenceSectionProps {
   edgeKind?: string;
   onOpenFile?: (path: string, line?: number) => void;
   defaultExpanded?: boolean;
+  lazy?: boolean;
+  compact?: boolean;
 }
 
 /** Source-code evidence for any selected edge; group edges pass every member id per side. */
@@ -300,6 +335,8 @@ export const EdgeEvidenceSection: React.FC<EdgeEvidenceSectionProps> = ({
   edgeKind,
   onOpenFile,
   defaultExpanded,
+  lazy,
+  compact,
 }) => {
   const sourceKey = sourceIds.join('\u0000');
   const targetKey = targetIds.join('\u0000');
@@ -320,6 +357,8 @@ export const EdgeEvidenceSection: React.FC<EdgeEvidenceSectionProps> = ({
       emptyHint="No source-level evidence was recorded for this connection."
       onOpenFile={onOpenFile}
       defaultExpanded={defaultExpanded}
+      lazy={lazy}
+      compact={compact}
     />
   );
 };

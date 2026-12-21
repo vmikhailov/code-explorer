@@ -57,6 +57,7 @@ export type InspectorAction =
   | { type: 'SET_DOMAIN_OVERRIDE'; serviceName: string; domain: string; context?: string; reset?: boolean }
   | { type: 'SET_LAYOUT'; layoutName: DomainLayoutName }
   | { type: 'SET_SPACING'; spacingFactor: number }
+  | { type: 'SET_DENSITY_PRESET'; air: number; orbitGap: number }
   | { type: 'SET_ORBIT_DISTANCE'; orbitDistance: number }
   | { type: 'SET_MIN_ORBIT_NODE_DISTANCE'; minOrbitNodeDistance: number }
   | { type: 'SET_AUTO_SIZING'; enabled: boolean }
@@ -99,7 +100,9 @@ function applyOptimisticArchitectureAction(
     case 'SET_LAYOUT':
       return { ...prev, layoutName: action.layoutName };
     case 'SET_SPACING':
-      return { ...prev, spacingFactor: action.spacingFactor };
+      return { ...prev, spacingFactor: action.spacingFactor, airFactor: action.spacingFactor };
+    case 'SET_DENSITY_PRESET':
+      return { ...prev, airFactor: action.air, orbitGapFactor: action.orbitGap, autoSizing: true };
     case 'SET_ORBIT_DISTANCE':
       return { ...prev, orbitDistance: action.orbitDistance, autoSizing: false };
     case 'SET_MIN_ORBIT_NODE_DISTANCE':

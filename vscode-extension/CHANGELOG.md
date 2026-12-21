@@ -5,6 +5,21 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.3] - 2026-12-21
+
+### Added
+- **Streamlined Concentric Auto-Layout with `Air` & `Gap` Toolbar Controls (`vscode-extension`)**:
+  - Replaced five competing manual geometry/typography sliders (`Node Air`, `Orbit Distance`, `Min Distance on Orbit`, `Base Icon Size`, `Font Size`) in Settings with two compact toolbar sliders (**`Air`** and **`Gap`**) plus **Display Density** presets (`Compact`, `Balanced`, `Airy`) inside Settings (`DomainSettingsPanel.tsx`).
+  - Added deterministic **Orbit 0 2-opt circular ordering** (`optimizeOrbit0Order`), **edge-density-aware radial corridors**, **label-safe arc clearance**, **automatic sparse orbit merging** (`compactSparseOrbits`, merging adjacent orbits with `<= 10` combined nodes), and viewport-solved on-screen legibility (`computeAutoLayoutSizing`).
+  - Added **geometric orbit-centered Fit** (`computeConcentricOrbitFit`) centering `(0, 0)` and framing every concentric orbit ring rather than node center-of-mass, triggered automatically after drilling into clusters, navigating breadcrumbs, or toggling `Show Externals`.
+- **Domain Edge Breakdown & Inline Lazy Evidence (`ce-http-server`, `vscode-extension`)**:
+  - Emitted `bundled_items_json` and canonical `count` / `call_count` / `label` / `category` properties on rolled-up domain edges in `cluster_projector.rs`, and rendered concrete `source → target` service connections with inline lazy-loaded code evidence inside `Connection Details` (`DeclarativeInspector.tsx`, `DomainInspector.tsx`).
+
+### Fixed
+- **Ontology Map Layout & Sidebar Workspace Title (`vscode-extension`)**:
+  - Removed the leftover `390px` right-hand grid column from `.ontology-body-split` so Ontology Map fills 100% of the canvas width, and updated tree-view descriptions from `4-layer` to `5-layer`.
+  - Updated the CodeExplorer sidebar view to display the active workspace/folder name (`CodeExplorer: <Workspace>`) dynamically instead of repeating `CodeExplorer: CodeExplorer Graph`.
+
 ## [2.5.2] - 2026-12-21
 
 ### Added

@@ -310,27 +310,18 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
           <DomainSettingsPanel
             layoutName={layoutName}
             onSetLayout={(name) => dispatch({ type: 'SET_LAYOUT', layoutName: name })}
-            spacingFactor={spacingFactor}
-            orbitDistance={orbitDistance}
-            minOrbitNodeDistance={minOrbitNodeDistance}
-            autoSizing={state.autoSizing !== false}
-            onSetAutoSizing={(enabled) => dispatch({ type: 'SET_AUTO_SIZING', enabled })}
+            airFactor={state.airFactor ?? spacingFactor}
+            orbitGapFactor={state.orbitGapFactor ?? 1.0}
+            onApplyDensityPreset={(air, orbitGap) =>
+              dispatch({ type: 'SET_DENSITY_PRESET', air, orbitGap })
+            }
             autoRelayoutOnFilter={autoRelayoutOnFilter}
-            onSetSpacing={(factor) => dispatch({ type: 'SET_SPACING', spacingFactor: factor })}
-            onSetOrbitDistance={(dist) =>
-              dispatch({ type: 'SET_ORBIT_DISTANCE', orbitDistance: dist })
-            }
-            onSetMinOrbitNodeDistance={(dist) =>
-              dispatch({ type: 'SET_MIN_ORBIT_NODE_DISTANCE', minOrbitNodeDistance: dist })
-            }
             onSetAutoRelayout={(enabled) => dispatch({ type: 'SET_AUTO_RELAYOUT', enabled })}
             onForceRelayout={() => dispatch({ type: 'FORCE_RELAYOUT' })}
             nodeContentMode={nodeContentMode}
             nodeSizingMode={nodeSizingMode}
             edgeCurveMode={edgeCurveMode}
             edgeLabelsOnHover={edgeLabelsOnHover}
-            baseIconSize={baseIconSize}
-            fontSize={fontSize}
             curveFactor={curveFactor}
             wheelSensitivity={wheelSensitivity}
             onSetNodeContentMode={(mode) => dispatch({ type: 'SET_NODE_CONTENT_MODE', mode })}
@@ -339,8 +330,6 @@ export const ArchitectureInspectorContext: React.FC<ArchitectureInspectorContext
             onSetEdgeLabelsOnHover={(onHover) =>
               dispatch({ type: 'SET_EDGE_LABELS_ON_HOVER', onHover })
             }
-            onSetBaseIconSize={(size) => dispatch({ type: 'SET_BASE_ICON_SIZE', size })}
-            onSetFontSize={(size) => dispatch({ type: 'SET_FONT_SIZE', fontSize: size })}
             onSetCurveFactor={(factor) =>
               dispatch({ type: 'SET_CURVE_FACTOR', curveFactor: factor })
             }

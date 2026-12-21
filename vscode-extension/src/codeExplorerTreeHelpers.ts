@@ -783,9 +783,9 @@ export function buildDiagramItems(): CodeExplorerTreeItem[] {
     {
       mode: 'ontology',
       label: 'Ontology Map',
-      desc: '4-layer schema, properties & edges',
+      desc: '5-layer schema, properties & edges',
       icon: 'symbol-structure',
-      tooltip: 'Ontology Map — Interactive 4-layer visualization of all entity kinds, properties, and relationships collected by CodeExplorer',
+      tooltip: 'Ontology Map — Interactive 5-layer visualization of all entity kinds, properties, and relationships collected by CodeExplorer',
     },
   ];
 
