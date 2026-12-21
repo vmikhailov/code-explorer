@@ -237,18 +237,12 @@ Run `ce detector schema --template` to scaffold a detector, `ce detector validat
 
 ## Benchmarks
 
-Reproducible benchmarks across brownfield feature tasks, multi-hop architectural audits, and deterministic ground-truth recall (`371` verified items). Full methodology, raw agent transcripts, and scripts: [code-explorer.app/benchmarks](https://code-explorer.app/benchmarks) and [`benchmarks/README.md`](./benchmarks/README.md).
+- **Up to `68.8×` faster indexing & `216×` faster incremental updates** vs `code-review-graph` (`laravel`: `3.88 s` / `63 MB` vs `4m 27s` / `858 MB`; `fastapi`: `0.72 s` vs `40.44 s`) — [Case 11](./benchmarks/11-code-explorer-vs-code-review-graph/README.md).
+- **`25×` fewer tokens & `7×` faster** on a 324-service enterprise audit vs `ripgrep` (`100%` vs `82%` recall, `0` missed services) — [Case 02](./benchmarks/02-enterprise-microservices-deep-audit/README.md).
+- **`2.24×` fewer tokens & `1.43×` faster** on zero-spoiler feature coding in `twentyhq/twenty` (`36.5k` files), passing `15/15` specs & `21/21` architectural gates — [Case 09](./benchmarks/09-zero-spoiler-context-pack-vs-bare-agent/README.md).
+- **`100%` code recall & `97.5%` DB/queue recall** across `371` ground-truth items (`19×` faster than `Graphify`, `2.5–3.3×` faster than `codebase-memory-mcp`) — [Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md).
 
-<!-- BEGIN:md.root_summary_table -->
-| Case Study | Codebase | Baseline | Speed & Tokens | Recall & Governance |
-| :--- | :--- | :--- | :--- | :--- |
-| **[Case 09: Zero-Spoiler Coding Suite](./benchmarks/09-zero-spoiler-context-pack-vs-bare-agent/README.md)** | `twentyhq/twenty` (`36.5k` files, TS/NestJS) | `ripgrep` + `read_file` | **`1.43×` faster** (`19m 38s` vs `28m 02s`) · **`2.24×` fewer tokens** (`3.08M` vs `6.90M`) | **`15/15` Jest specs & `21/21` SIG gates** (`55` vs `104` file reads; `20` vs `41` cmds) |
-| **[Case 08: 4-Task Feature Suite](./benchmarks/08-multi-task-architecture-suite-on-twenty/README.md)** | `twentyhq/twenty` (`24.5k` files, TS/NestJS) | `CBM` | **`1.29×` faster** (`34m 14s` vs `44m 6s`) · `9.75M` vs `10.03M` tokens | **`0/4` vs `4/4` violated tasks** (`14/14` unit tests pass; gates caught & fixed `4/4` copied legacy leaks) |
-| **[Case 01: Monorepo Deep Audit](./benchmarks/01-agent-audit-ce-vs-cbm-on-twenty/README.md)** | `twentyhq/twenty` (`24.5k` files, TS/NestJS) | `CBM` | **`6.0×` faster** (`1m 33s` vs `9m 15s`) · **`7.0×` fewer tokens** (`242K` vs `1.68M`) | **`100%` vs `3.4%` native graph recall** (`381/381` from `graph.db`, `0` file reads) |
-| **[Case 02: 324-Service Audit](./benchmarks/02-enterprise-microservices-deep-audit/README.md)** | Multi-Repo (`324` services, `13.8k` files) | `ripgrep` + Python | **`7.00×` faster** (`4m 16s` vs `29m 52s`) · **`25.07×` fewer tokens** (`686K` vs `17.19M`) | **`100%` vs `82%` recall** (`18` vs `285` turns; `rg` missed `9` services) |
-| **[Case 05: .NET Monolith Audit](./benchmarks/05-polyglot-architecture-and-blast-radius/README.md)** | `OrchardCore` (`334` projects, `7.8k` files) | `ripgrep` | **`2.51×` faster** (`4m 25s` vs `11m 04s`) · **`4.12×` fewer tokens** (`3.91M` vs `16.10M`) | **`100%` vs `92.7%` recall** (`331/331` vs `307/331`; `3.25×` fewer file reads) |
-| **[Cases 03](./benchmarks/03-code-explorer-vs-codebase-memory-mcp/README.md) & [04](./benchmarks/04-code-explorer-vs-graphify/README.md): Graph Engine Recall** | `immich` & `twenty` (`371` ground-truth items) | `CBM` & `graphify` | `4.8s` (`immich`) / `36.4s` (`twenty`) cold index · `1.9–2.1 ms` Cypher | **Code (`L1–L3`): `100%`** vs `50%` (`CBM`) / `37%` (`graphify`) · **DB & Queues (`L4–L5`): `97.5%`** |
-<!-- END:md.root_summary_table -->
+Full methodology, raw transcripts, and all 11 reproducible case studies: **[`benchmarks/README.md`](./benchmarks/README.md)** · **[code-explorer.app/benchmarks](https://code-explorer.app/benchmarks)**.
 
 ---
 
