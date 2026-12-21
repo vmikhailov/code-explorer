@@ -2615,3 +2615,227 @@ body.ce-inspector-webview-body {
   font-weight: 600;
 }
 
+/* ==========================================================================
+   Multi-Level Architecture Breadcrumb Bar
+   ========================================================================== */
+
+.domain-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 14px;
+  min-height: 30px;
+  background: rgba(11, 17, 32, 0.94);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  flex-shrink: 0;
+  z-index: 25;
+  box-sizing: border-box;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.domain-breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.domain-breadcrumb-trail::-webkit-scrollbar {
+  display: none;
+}
+
+.domain-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.domain-crumb-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f1f5f9;
+}
+
+.domain-crumb-root {
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.domain-crumb-sep {
+  color: #475569;
+  font-size: 13px;
+  line-height: 1;
+  user-select: none;
+}
+
+.domain-crumb-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 5px;
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(129, 140, 248, 0.36);
+  color: #e0e7ff;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.domain-crumb-current.is-shared {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(192, 132, 252, 0.38);
+  color: #f3e8ff;
+}
+
+.domain-crumb-current.is-ego {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #e0f2fe;
+}
+
+.domain-crumb-glyph {
+  font-size: 11px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.domain-crumb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.domain-breadcrumb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.domain-crumb-externals {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.55);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.domain-crumb-externals:hover {
+  background: rgba(51, 65, 85, 0.65);
+  border-color: rgba(148, 163, 184, 0.38);
+}
+
+.domain-crumb-externals.is-checked {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #e0f2fe;
+}
+
+.domain-crumb-externals input[type="checkbox"] {
+  margin: 0;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.domain-crumb-ext-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.domain-crumb-ext-badge.is-zero {
+  background: rgba(148, 163, 184, 0.12);
+  color: #64748b;
+}
+
+.domain-crumb-hops {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.6);
+  overflow: hidden;
+}
+
+.domain-crumb-hop-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.domain-crumb-hop-btn:hover {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.domain-crumb-hop-btn.active {
+  background: rgba(56, 189, 248, 0.24);
+  color: #7dd3fc;
+}
+
+.domain-crumb-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.6);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.domain-crumb-back-btn:hover {
+  background: rgba(51, 65, 85, 0.8);
+  border-color: rgba(148, 163, 184, 0.42);
+  color: #f8fafc;
+}
+
+.domain-crumb-back-btn kbd {
+  font-family: inherit;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
+}
+
+

@@ -86,7 +86,8 @@ query: |
 ## 3. Interactive Architecture Cockpit in VS Code
 
 * **Multiple Topology & Infrastructure Projections**:
-  * **Architecture Map**: 2D interactive graph with Concentric Orbits, Swimlanes, Dependency Matrix, and **Mermaid** (Dagre / ELK Layered / ELK Force) layouts.
+  * **Architecture Map (`Off | By Role | By Domain`)**: 2D interactive graph with Concentric Orbits (with automatic icon, orbit, and font sizing), Swimlanes, Dependency Matrix, and **Mermaid** (Dagre / ELK Layered / ELK Force) layouts. Switch seamlessly between flat projects, deterministic role clusters, and your team's business domains (encapsulating private databases/topics while surfacing cross-domain calls and shared infrastructure).
+  * **Business Domain Identification Studio**: Connect your own IDE model (Copilot, Antigravity, Claude Code, Codex CLI, or OpenAI-compatible / Ollama endpoint) to CodeExplorer's local read-only MCP server (`0` source lines uploaded) to propose business domains. Refine them in List or folder-Tree views with sorting, `Ctrl`/`Shift` multi-select, and drag-and-drop, then commit to `.ce/domains.json`.
   * **Project Flow & C1 Context**: Focused upstream/downstream dependency columns for any selected service or library, surfacing HTTP/gRPC endpoints, databases, external APIs, and message topics.
   * **Deployment & Infrastructure Map**: Nested cloud zones for AWS, Google Cloud (GCP), Azure, Cloudflare, Kubernetes/Helm, Pulumi, Serverless, Reverse Proxies, and Docker Compose organized into Edge & Ingress, Workloads & Compute, Data & Messaging, and Storage & Secrets layers with click-to-trace highlighting.
   * **CI/CD Pipeline Map**: Execution DAGs across GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, Google Cloud Build, Jenkins, Bitbucket Pipelines, Argo Workflows, and ArgoCD.

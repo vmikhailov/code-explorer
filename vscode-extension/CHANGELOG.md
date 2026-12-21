@@ -5,6 +5,17 @@ All notable changes to the CodeExplorer project (CLI, MCP Server, and VS Code Ex
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.2] - 2026-12-21
+
+### Added
+- **Homogeneous Infrastructure Grouping & Private Domain Encapsulation (`ce-http-server`)**:
+  - Automatically encapsulated single-domain (or `.ce/domains.json`-pinned via `databases`/`topics`/`caches`/`externals`) infrastructure inside its owning domain on the overview (`private_db_count`, `private_topic_count`, `private_external_count`), revealing it as first-class internal domain members (`is_private_infra = "true"`) upon drill-down.
+  - Grouped multi-domain shared infrastructure (`>= 2` items of the same kind, leaving singletons unwrapped) into homogeneous top-level clusters (`Shared Databases`, `Shared Topics`, `Shared Caches`, `External Services`, `Shared Libraries`) while emitting touched shared resources concretely whenever a domain is expanded.
+- **Multi-Level Breadcrumb Navigation & `Show Externals` Boundary Toggle (`vscode-extension`)**:
+  - Added a dedicated compact breadcrumb bar below the Architecture Map header (`All › Domain / Shared * › Sub-cluster › Service`) with one-click ancestor jump, `← Back` / `Esc` step-back, automatic collapse of temporarily expanded groups, and `1-hop` / `2-hop` depth controls in service focus mode (`navBreadcrumbs.ts`).
+  - Added a **`Show Externals`** checkbox (default `OFF`, persisted across navigation in-session) with live `(+N ext)` neighbor badge that toggles 1-hop external portals (concrete shared databases, topics, external APIs, and neighboring domains) rendered with dimmed dashed boundary styling (`.external-portal` / `.external-portal-edge`).
+  - Preserved semantic icons and colors (`Database`, `Topic`, `Cache`, `ExternalService`, `Library`) on collapsed `SharedInfra` hexagon cluster nodes.
+
 ## [2.5.1] - 2026-12-21
 
 ### Added

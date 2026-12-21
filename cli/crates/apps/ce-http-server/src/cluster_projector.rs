@@ -376,6 +376,126 @@ struct DomainsJsonEntry {
     projects: Vec<String>,
     #[serde(default)]
     paths: Vec<String>,
+    #[serde(default)]
+    databases: Vec<String>,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    caches: Vec<String>,
+    #[serde(default)]
+    externals: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum SharedInfraKind {
+    Databases,
+    Topics,
+    Caches,
+    Externals,
+    Libraries,
+}
+
+impl SharedInfraKind {
+    fn from_node(node: &TopoNode) -> Option<Self> {
+        match NodeKind::from_label(&node.kind) {
+            Some(NodeKind::Database | NodeKind::DbSchema) => {
+                let is_cache = node
+                    .props
+                    .get("db_type")
+                    .and_then(|v| DatabaseCategoryKind::from_label(v))
+                    == Some(DatabaseCategoryKind::Cache);
+                Some(if is_cache { Self::Caches } else { Self::Databases })
+            }
+            Some(NodeKind::Topic) => Some(Self::Topics),
+            Some(NodeKind::Cache) => Some(Self::Caches),
+            Some(
+                NodeKind::ExternalService
+                | NodeKind::Cloud
+                | NodeKind::CloudResource
+                | NodeKind::CloudService,
+            ) => Some(Self::Externals),
+            Some(NodeKind::Library | NodeKind::SharedLibrary) => Some(Self::Libraries),
+            _ => None,
+        }
+    }
+
+    fn cluster_id(self) -> &'static str {
+        match self {
+            Self::Databases => "shared:databases",
+            Self::Topics => "shared:topics",
+            Self::Caches => "shared:caches",
+            Self::Externals => "shared:externals",
+            Self::Libraries => "shared:libraries",
+        }
+    }
+
+    fn node_id(self) -> &'static str {
+        match self {
+            Self::Databases => "cluster:shared:databases",
+            Self::Topics => "cluster:shared:topics",
+            Self::Caches => "cluster:shared:caches",
+            Self::Externals => "cluster:shared:externals",
+            Self::Libraries => "cluster:shared:libraries",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Databases => "Shared Databases",
+            Self::Topics => "Shared Topics",
+            Self::Caches => "Shared Caches",
+            Self::Externals => "External Services",
+            Self::Libraries => "Shared Libraries",
+        }
+    }
+
+    fn visual_kind(self) -> &'static str {
+        match self {
+            Self::Databases => "Database",
+            Self::Topics => "Topic",
+            Self::Caches => "Cache",
+            Self::Externals => "ExternalService",
+            Self::Libraries => "Library",
+        }
+    }
+
+    fn is_expanded(self, expanded_set: &HashSet<String>) -> bool {
+        expanded_set.contains(self.node_id())
+            || expanded_set.contains(self.cluster_id())
+            || expanded_set.contains(&self.display_name().to_ascii_lowercase())
+    }
+}
+
+fn build_members_preview_json(items: &[&TopoNode]) -> String {
+    let preview: Vec<Value> = items
+        .iter()
+        .take(30)
+        .map(|m| serde_json::json!({ "id": m.id, "name": m.name, "kind": m.kind }))
+        .collect();
+    serde_json::to_string(&preview).unwrap_or_else(|_| "[]".into())
+}
+
+fn build_shared_infra_cluster_node(kind: SharedInfraKind, items: &[&TopoNode]) -> TopoNode {
+    let cid = kind.cluster_id();
+    let disp = kind.display_name();
+    let mut props = BTreeMap::new();
+    props.insert("is_cluster".into(), "true".into());
+    props.insert("cluster_id".into(), cid.into());
+    props.insert("clusterKind".into(), "SharedInfra".into());
+    props.insert("member_count".into(), items.len().to_string());
+    props.insert("domain".into(), disp.into());
+    props.insert("members_preview_json".into(), build_members_preview_json(items));
+    TopoNode {
+        id: kind.node_id().into(),
+        kind: kind.visual_kind().into(),
+        name: disp.into(),
+        display_name: Some(disp.into()),
+        file_path: items.first().and_then(|m| m.file_path.clone()),
+        line_start: None,
+        line_end: None,
+        parent_id: None,
+        props,
+    }
 }
 
 fn load_domains_json_file(workspace_root: &Path) -> Option<DomainsJsonFile> {
@@ -530,7 +650,16 @@ fn query_domain_clustered_graph(
 
     let raw_domain = build_domain_architecture(store, workspace_root, include_libraries)?;
     let flat = build_flat_domain_graph_from_arch(&raw_domain, include_libraries, shared_databases_only);
+    let out = project_domain_clustered_graph(&flat, doc, shared_databases_only, expanded_clusters);
+    Ok(crate::views::apply_graph_size_guard(out.to_json(), limits))
+}
 
+fn project_domain_clustered_graph(
+    flat: &TopoGraph,
+    doc: &DomainsJsonFile,
+    shared_databases_only: bool,
+    expanded_clusters: &[String],
+) -> TopoGraph {
     let expanded_set: HashSet<String> = expanded_clusters
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -538,11 +667,14 @@ fn query_domain_clustered_graph(
 
     struct DomainBucket<'a> {
         id: String,
-        slug: String,
+        disp: String,
+        cid_val: String,
         entry: &'a DomainsJsonEntry,
         proj_set: HashSet<String>,
         path_prefixes: Vec<String>,
+        infra_set: HashSet<String>,
         members: Vec<&'a TopoNode>,
+        is_expanded: bool,
     }
 
     let mut buckets: Vec<DomainBucket<'_>> = Vec::with_capacity(doc.domains.len());
@@ -554,6 +686,18 @@ fn query_domain_clustered_graph(
             .collect();
         let slug = slug.trim_matches('-').to_owned();
         let slug = if slug.is_empty() { "domain".to_owned() } else { slug };
+        let disp = entry
+            .display_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| entry.name.clone());
+        let id = format!("cluster:domain:{slug}");
+        let cid_val = format!("domain:{slug}");
+        let is_expanded = expanded_set.contains(&id.to_ascii_lowercase())
+            || expanded_set.contains(&cid_val)
+            || expanded_set.contains(&slug)
+            || expanded_set.contains(&entry.name.to_ascii_lowercase())
+            || expanded_set.contains(&disp.to_ascii_lowercase());
         let proj_set: HashSet<String> = entry
             .projects
             .iter()
@@ -566,40 +710,32 @@ fn query_domain_clustered_graph(
             .map(|p| p.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
             .filter(|p| !p.is_empty())
             .collect();
+        let infra_set: HashSet<String> = entry
+            .databases
+            .iter()
+            .chain(entry.topics.iter())
+            .chain(entry.caches.iter())
+            .chain(entry.externals.iter())
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect();
         buckets.push(DomainBucket {
-            id: format!("cluster:domain:{slug}"),
-            slug,
+            id,
+            disp,
+            cid_val,
             entry,
             proj_set,
             path_prefixes,
+            infra_set,
             members: Vec::new(),
+            is_expanded,
         });
     }
 
-    let is_outer_resource = |kind: &str| {
-        matches!(
-            NodeKind::from_label(kind),
-            Some(
-                NodeKind::Database
-                    | NodeKind::DbSchema
-                    | NodeKind::Cache
-                    | NodeKind::Topic
-                    | NodeKind::ExternalService
-                    | NodeKind::Cloud
-                    | NodeKind::CloudResource
-            )
-        ) || kind.eq_ignore_ascii_case("CloudService")
-    };
-
     let mut outer_resources: Vec<&TopoNode> = Vec::new();
-    let mut keep_direct: Vec<&TopoNode> = Vec::new();
     let mut unassigned: Vec<&TopoNode> = Vec::new();
 
     for node in &flat.nodes {
-        if is_outer_resource(&node.kind) {
-            outer_resources.push(node);
-            continue;
-        }
         let name_low = node.name.trim().to_ascii_lowercase();
         let id_clean = node
             .id
@@ -615,6 +751,14 @@ fn query_domain_clustered_graph(
             .replace('\\', "/")
             .trim_matches('/')
             .to_ascii_lowercase();
+
+        let shared_kind = SharedInfraKind::from_node(node);
+        // Non-library infra always flows into ownership/shared classification; Libraries
+        // flow there unless explicitly assigned to a domain via `projects` / `paths`.
+        if shared_kind.is_some() && shared_kind != Some(SharedInfraKind::Libraries) {
+            outer_resources.push(node);
+            continue;
+        }
 
         let mut matched_idx: Option<usize> = None;
         for (idx, b) in buckets.iter().enumerate() {
@@ -634,8 +778,8 @@ fn query_domain_clustered_graph(
 
         if let Some(idx) = matched_idx {
             buckets[idx].members.push(node);
-        } else if node.kind == "SharedLibrary" {
-            keep_direct.push(node);
+        } else if shared_kind == Some(SharedInfraKind::Libraries) {
+            outer_resources.push(node);
         } else {
             unassigned.push(node);
         }
@@ -648,46 +792,40 @@ fn query_domain_clustered_graph(
     };
     let mut old_to_new: HashMap<String, String> = HashMap::new();
     let mut expanded_visible_ids: HashSet<String> = HashSet::new();
+    // Maps every non-infra member node ID to its owning domain bucket index (`Some(idx)`) or
+    // `None` for unassigned/standalone nodes, independent of expansion state.
+    let mut member_to_bucket: HashMap<&str, Option<usize>> = HashMap::new();
     let mut domain_cluster_count = 0usize;
 
-    for b in &buckets {
+    for (b_idx, b) in buckets.iter().enumerate() {
         if b.members.is_empty() {
             continue;
         }
         domain_cluster_count += 1;
-        let disp = b
-            .entry
-            .display_name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| b.entry.name.clone());
-        let cid_val = format!("domain:{}", b.slug);
-        let is_exp = expanded_set.contains(&b.id.to_ascii_lowercase())
-            || expanded_set.contains(&cid_val)
-            || expanded_set.contains(&b.slug)
-            || expanded_set.contains(&b.entry.name.to_ascii_lowercase())
-            || expanded_set.contains(&disp.to_ascii_lowercase());
-        if is_exp {
+        for m in &b.members {
+            member_to_bucket.insert(m.id.as_str(), Some(b_idx));
+        }
+        if b.is_expanded {
             for m in &b.members {
                 old_to_new.insert(m.id.clone(), m.id.clone());
                 expanded_visible_ids.insert(m.id.clone());
                 let mut cloned = (*m).clone();
-                cloned.props.insert("parent_cluster_id".into(), cid_val.clone());
-                cloned.props.insert("clusterId".into(), cid_val.clone());
-                cloned.props.insert("domain".into(), disp.clone());
+                cloned.props.insert("parent_cluster_id".into(), b.cid_val.clone());
+                cloned.props.insert("clusterId".into(), b.cid_val.clone());
+                cloned.props.insert("domain".into(), b.disp.clone());
                 out.nodes.push(cloned);
             }
         } else {
             let mut props = BTreeMap::new();
             props.insert("is_cluster".into(), "true".into());
-            props.insert("cluster_id".into(), cid_val.clone());
-            props.insert("clusterId".into(), cid_val);
+            props.insert("cluster_id".into(), b.cid_val.clone());
+            props.insert("clusterId".into(), b.cid_val.clone());
             props.insert("clusterKind".into(), "DomainCluster".into());
-            props.insert("displayName".into(), disp.clone());
+            props.insert("displayName".into(), b.disp.clone());
             props.insert("member_count".into(), b.members.len().to_string());
             props.insert("memberCount".into(), b.members.len().to_string());
             props.insert("projectCount".into(), b.members.len().to_string());
-            props.insert("domain".into(), disp.clone());
+            props.insert("domain".into(), b.disp.clone());
             if let Some(ref desc) = b.entry.description {
                 props.insert("description".into(), desc.clone());
             }
@@ -710,8 +848,8 @@ fn query_domain_clustered_graph(
             out.nodes.push(TopoNode {
                 id: b.id.clone(),
                 kind: "Cluster".into(),
-                name: disp.clone(),
-                display_name: Some(disp),
+                name: b.disp.clone(),
+                display_name: Some(b.disp.clone()),
                 file_path: fp,
                 line_start: None,
                 line_end: None,
@@ -721,17 +859,20 @@ fn query_domain_clustered_graph(
         }
     }
 
+    let unassigned_is_exp = expanded_set.contains("cluster:domain:unassigned")
+        || expanded_set.contains("domain:unassigned")
+        || expanded_set.contains("unassigned");
+    for m in &unassigned {
+        member_to_bucket.insert(m.id.as_str(), None);
+    }
     if unassigned.len() == 1 {
         let u = unassigned[0];
         old_to_new.insert(u.id.clone(), u.id.clone());
         out.nodes.push(u.clone());
     } else if unassigned.len() >= 2 {
         let uid = "cluster:domain:unassigned".to_owned();
-        let is_exp = expanded_set.contains(&uid)
-            || expanded_set.contains("domain:unassigned")
-            || expanded_set.contains("unassigned");
         domain_cluster_count += 1;
-        if is_exp {
+        if unassigned_is_exp {
             for m in &unassigned {
                 old_to_new.insert(m.id.clone(), m.id.clone());
                 expanded_visible_ids.insert(m.id.clone());
@@ -780,62 +921,143 @@ fn query_domain_clustered_graph(
         }
     }
 
-    for r in keep_direct {
-        old_to_new.insert(r.id.clone(), r.id.clone());
-        out.nodes.push(r.clone());
-    }
-
-    // Filter outer infrastructure resources (Topics, Databases, External/Cloud Services) just like
-    // Role clustering (`cluster_l5_query.rs`): keep only resources shared across >= 2 domains
-    // or touched by an expanded domain member. Private infra stays encapsulated inside its domain
-    // and is summarized via `privateDbCount` / `privateTopicCount` / `privateExternalCount`.
+    // Classify outer infrastructure & shared libraries by domain ownership:
+    // - Explicitly pinned in `.ce/domains.json` OR touched by exactly 1 domain -> private to that
+    //   domain (encapsulated in `private_*_count` while collapsed; materialized inside the domain
+    //   with `parent_cluster_id = domain:<slug>` when that domain is expanded).
+    // - Touched by >= 2 domains (or unassigned) -> grouped into homogeneous `Shared *` clusters
+    //   when >= 2 items of the same kind exist (singleton stays direct). When a domain is expanded
+    //   and touches a shared resource, emit that shared resource concretely so `Show Externals`
+    //   displays the exact DB/topic/cache/API rather than an opaque shared wrapper.
     let outer_resource_ids: HashSet<&str> = outer_resources.iter().map(|r| r.id.as_str()).collect();
-    let mut resource_owners: HashMap<&str, HashSet<String>> = HashMap::new();
+    let mut resource_bucket_owners: HashMap<&str, HashSet<Option<usize>>> = HashMap::new();
+    let mut resource_touches_expanded: HashSet<&str> = HashSet::new();
     for e in &flat.edges {
-        if outer_resource_ids.contains(e.target.as_str())
-            && let Some(owner) = old_to_new.get(&e.source)
-        {
-            resource_owners
-                .entry(e.target.as_str())
-                .or_default()
-                .insert(owner.clone());
+        if outer_resource_ids.contains(e.target.as_str()) {
+            if let Some(&b_opt) = member_to_bucket.get(e.source.as_str()) {
+                resource_bucket_owners
+                    .entry(e.target.as_str())
+                    .or_default()
+                    .insert(b_opt);
+            }
+            if expanded_visible_ids.contains(&e.source) {
+                resource_touches_expanded.insert(e.target.as_str());
+            }
         }
-        if outer_resource_ids.contains(e.source.as_str())
-            && let Some(owner) = old_to_new.get(&e.target)
-        {
-            resource_owners
-                .entry(e.source.as_str())
-                .or_default()
-                .insert(owner.clone());
+        if outer_resource_ids.contains(e.source.as_str()) {
+            if let Some(&b_opt) = member_to_bucket.get(e.target.as_str()) {
+                resource_bucket_owners
+                    .entry(e.source.as_str())
+                    .or_default()
+                    .insert(b_opt);
+            }
+            if expanded_visible_ids.contains(&e.target) {
+                resource_touches_expanded.insert(e.source.as_str());
+            }
         }
     }
 
     let mut private_infra_counts: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut shared_buckets: BTreeMap<SharedInfraKind, Vec<&TopoNode>> = BTreeMap::new();
     for r in outer_resources {
-        let owners = resource_owners.get(r.id.as_str());
-        let owner_count = owners.map_or(0, HashSet::len);
-        let touches_expanded = owners.is_some_and(|set| {
-            set.iter().any(|o| expanded_visible_ids.contains(o))
+        let name_low = r.name.trim().to_ascii_lowercase();
+        let id_clean = r
+            .id
+            .split(':')
+            .next_back()
+            .unwrap_or(&r.id)
+            .trim()
+            .to_ascii_lowercase();
+        let pinned_domain = buckets
+            .iter()
+            .position(|b| b.infra_set.contains(&name_low) || b.infra_set.contains(&id_clean));
+
+        let owners = resource_bucket_owners.get(r.id.as_str());
+        let sole_domain = pinned_domain.or_else(|| {
+            let set = owners?;
+            if set.len() == 1 {
+                *set.iter().next()?
+            } else {
+                None
+            }
         });
-        let keep = if shared_databases_only {
-            r.kind == "Database" && owner_count >= 2
+
+        let shared_kind =
+            SharedInfraKind::from_node(r).unwrap_or(SharedInfraKind::Externals);
+        if shared_databases_only && shared_kind != SharedInfraKind::Databases {
+            continue;
+        }
+
+        if let Some(b_idx) = sole_domain {
+            let b = &buckets[b_idx];
+            if b.is_expanded {
+                old_to_new.insert(r.id.clone(), r.id.clone());
+                let mut cloned = r.clone();
+                cloned
+                    .props
+                    .insert("parent_cluster_id".into(), b.cid_val.clone());
+                cloned.props.insert("clusterId".into(), b.cid_val.clone());
+                cloned.props.insert("domain".into(), b.disp.clone());
+                cloned.props.insert("is_private_infra".into(), "true".into());
+                out.nodes.push(cloned);
+            } else if !shared_databases_only {
+                let entry = private_infra_counts
+                    .entry(b.id.clone())
+                    .or_insert((0, 0, 0));
+                match shared_kind {
+                    SharedInfraKind::Databases | SharedInfraKind::Caches => entry.0 += 1,
+                    SharedInfraKind::Topics => entry.1 += 1,
+                    SharedInfraKind::Externals | SharedInfraKind::Libraries => entry.2 += 1,
+                }
+            }
+            continue;
+        }
+
+        let owner_count = owners.map_or(0, HashSet::len);
+        let touches_exp = resource_touches_expanded.contains(r.id.as_str());
+        if shared_databases_only && owner_count < 2 {
+            continue;
+        }
+        if owner_count == 0 && !touches_exp && !shared_kind.is_expanded(&expanded_set) {
+            continue;
+        }
+
+        if shared_kind.is_expanded(&expanded_set) {
+            old_to_new.insert(r.id.clone(), r.id.clone());
+            let mut cloned = r.clone();
+            cloned
+                .props
+                .insert("parent_cluster_id".into(), shared_kind.cluster_id().into());
+            cloned
+                .props
+                .insert("clusterId".into(), shared_kind.cluster_id().into());
+            cloned
+                .props
+                .insert("domain".into(), shared_kind.display_name().into());
+            out.nodes.push(cloned);
+        } else if touches_exp {
+            old_to_new.insert(r.id.clone(), r.id.clone());
+            let mut cloned = r.clone();
+            cloned
+                .props
+                .insert("shared_infra_cluster".into(), shared_kind.cluster_id().into());
+            out.nodes.push(cloned);
         } else {
-            owner_count >= 2 || touches_expanded
-        };
-        if keep {
+            shared_buckets.entry(shared_kind).or_default().push(r);
+        }
+    }
+
+    for (shared_kind, items) in shared_buckets {
+        if items.len() == 1 {
+            let r = items[0];
             old_to_new.insert(r.id.clone(), r.id.clone());
             out.nodes.push(r.clone());
-        } else if owner_count == 1
-            && let Some(owner_id) = owners.and_then(|set| set.iter().next())
-        {
-            let entry = private_infra_counts
-                .entry(owner_id.clone())
-                .or_insert((0, 0, 0));
-            match NodeKind::from_label(&r.kind) {
-                Some(NodeKind::Database | NodeKind::DbSchema | NodeKind::Cache) => entry.0 += 1,
-                Some(NodeKind::Topic) => entry.1 += 1,
-                _ => entry.2 += 1,
+        } else if items.len() >= 2 {
+            let group_id = shared_kind.node_id().to_owned();
+            for r in &items {
+                old_to_new.insert(r.id.clone(), group_id.clone());
             }
+            out.nodes.push(build_shared_infra_cluster_node(shared_kind, &items));
         }
     }
 
@@ -915,7 +1137,7 @@ fn query_domain_clustered_graph(
     }
     out.metadata
         .insert("rawEntityCount".into(), flat.nodes.len().to_string());
-    Ok(crate::views::apply_graph_size_guard(out.to_json(), limits))
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4465,5 +4687,132 @@ mod tests {
             part.standalone_units.iter().any(|u| u.name == "web-portal"),
             "App entrypoint must remain unwrapped in standalone_units"
         );
+    }
+
+    fn make_topo_node(id: &str, kind: &str, name: &str, db_type: Option<&str>) -> TopoNode {
+        let mut props = BTreeMap::new();
+        if let Some(dt) = db_type {
+            props.insert("db_type".into(), dt.into());
+        }
+        TopoNode {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            display_name: Some(name.into()),
+            file_path: None,
+            line_start: None,
+            line_end: None,
+            parent_id: None,
+            props,
+        }
+    }
+
+    fn make_topo_edge(src: &str, tgt: &str, kind: &str) -> TopoEdge {
+        TopoEdge {
+            id: format!("{src}->{tgt}"),
+            source: src.into(),
+            target: tgt.into(),
+            kind: kind.into(),
+            category: "dependency".into(),
+            is_transitive: false,
+            is_inferred: false,
+            props: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn domain_mode_encapsulates_private_infra_and_groups_shared_infra() {
+        let flat = TopoGraph {
+            nodes: vec![
+                make_topo_node("svc:bill-api", "Service", "bill-api", None),
+                make_topo_node("svc:bill-worker", "Service", "bill-worker", None),
+                make_topo_node("svc:ad-edge", "Service", "ad-edge", None),
+                make_topo_node("db:pg-private", "Database", "billing-db", Some("relational")),
+                make_topo_node("db:pg-shared", "Database", "PostgreSQL", Some("relational")),
+                make_topo_node("db:bq-shared", "Database", "BigQuery", Some("analytics")),
+                make_topo_node("db:redis", "Database", "Redis", Some("cache")),
+                make_topo_node("topic:events-a", "Topic", "events-a", None),
+                make_topo_node("topic:events-b", "Topic", "events-b", None),
+                make_topo_node("topic:billing-pinned", "Topic", "billing-pinned", None),
+            ],
+            edges: vec![
+                make_topo_edge("svc:bill-api", "db:pg-private", "USES_DB"),
+                make_topo_edge("svc:bill-api", "db:pg-shared", "USES_DB"),
+                make_topo_edge("svc:ad-edge", "db:pg-shared", "USES_DB"),
+                make_topo_edge("svc:bill-worker", "db:bq-shared", "USES_DB"),
+                make_topo_edge("svc:ad-edge", "db:bq-shared", "USES_DB"),
+                make_topo_edge("svc:bill-api", "db:redis", "USES_DB"),
+                make_topo_edge("svc:ad-edge", "db:redis", "USES_DB"),
+                make_topo_edge("svc:bill-api", "topic:events-a", "PUBLISHES_TO"),
+                make_topo_edge("svc:ad-edge", "topic:events-a", "SUBSCRIBES_TO"),
+                make_topo_edge("svc:bill-worker", "topic:events-b", "PUBLISHES_TO"),
+                make_topo_edge("svc:ad-edge", "topic:events-b", "SUBSCRIBES_TO"),
+                make_topo_edge("svc:bill-api", "topic:billing-pinned", "PUBLISHES_TO"),
+                make_topo_edge("svc:ad-edge", "topic:billing-pinned", "SUBSCRIBES_TO"),
+            ],
+            metadata: BTreeMap::new(),
+        };
+
+        let doc = DomainsJsonFile {
+            domains: vec![
+                DomainsJsonEntry {
+                    name: "billing".into(),
+                    display_name: Some("Billing".into()),
+                    description: None,
+                    codicon: None,
+                    projects: vec!["bill-api".into(), "bill-worker".into()],
+                    paths: vec![],
+                    databases: vec![],
+                    topics: vec!["billing-pinned".into()],
+                    caches: vec![],
+                    externals: vec![],
+                },
+                DomainsJsonEntry {
+                    name: "ad-hub".into(),
+                    display_name: Some("Ad Hub".into()),
+                    description: None,
+                    codicon: None,
+                    projects: vec!["ad-edge".into()],
+                    paths: vec![],
+                    databases: vec![],
+                    topics: vec![],
+                    caches: vec![],
+                    externals: vec![],
+                },
+            ],
+        };
+
+        // 1. Collapsed overview: private infra hidden in Billing, >=2 shared grouped, singleton cache unwrapped.
+        let root = project_domain_clustered_graph(&flat, &doc, false, &[]);
+        let root_ids: HashSet<&str> = root.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert!(root_ids.contains("cluster:domain:billing"));
+        assert!(root_ids.contains("cluster:domain:ad-hub"));
+        assert!(root_ids.contains("cluster:shared:databases"));
+        assert!(root_ids.contains("cluster:shared:topics"));
+        assert!(root_ids.contains("db:redis"), "singleton shared cache must stay unwrapped");
+        assert!(!root_ids.contains("cluster:shared:caches"));
+        assert!(!root_ids.contains("db:pg-private"), "private DB must be hidden when collapsed");
+        assert!(!root_ids.contains("topic:billing-pinned"), "pinned topic must be hidden when collapsed");
+        let billing = root.nodes.iter().find(|n| n.id == "cluster:domain:billing").unwrap();
+        assert_eq!(billing.props.get("private_db_count").map(String::as_str), Some("1"));
+        assert_eq!(billing.props.get("private_topic_count").map(String::as_str), Some("1"));
+
+        // 2. Expanded Billing domain: reveals private infra inside domain & concrete touched shared infra.
+        let exp_bill = project_domain_clustered_graph(&flat, &doc, false, &["domain:billing".into()]);
+        let priv_db = exp_bill.nodes.iter().find(|n| n.id == "db:pg-private").expect("private DB revealed");
+        assert_eq!(priv_db.props.get("parent_cluster_id").map(String::as_str), Some("domain:billing"));
+        assert_eq!(priv_db.props.get("is_private_infra").map(String::as_str), Some("true"));
+        let pinned_t = exp_bill.nodes.iter().find(|n| n.id == "topic:billing-pinned").expect("pinned topic revealed");
+        assert_eq!(pinned_t.props.get("parent_cluster_id").map(String::as_str), Some("domain:billing"));
+        let pg_shared = exp_bill.nodes.iter().find(|n| n.id == "db:pg-shared").expect("touched shared DB concrete");
+        assert_eq!(pg_shared.props.get("shared_infra_cluster").map(String::as_str), Some("shared:databases"));
+
+        // 3. Expanded Shared Databases: reveals shared DBs with parent_cluster_id = shared:databases, keeps private hidden.
+        let exp_dbs = project_domain_clustered_graph(&flat, &doc, false, &["shared:databases".into()]);
+        let pg = exp_dbs.nodes.iter().find(|n| n.id == "db:pg-shared").unwrap();
+        assert_eq!(pg.props.get("parent_cluster_id").map(String::as_str), Some("shared:databases"));
+        let bq = exp_dbs.nodes.iter().find(|n| n.id == "db:bq-shared").unwrap();
+        assert_eq!(bq.props.get("parent_cluster_id").map(String::as_str), Some("shared:databases"));
+        assert!(exp_dbs.nodes.iter().all(|n| n.id != "db:pg-private"));
     }
 }

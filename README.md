@@ -109,7 +109,7 @@ CodeExplorer exposes the same 19 tools across the terminal CLI (`ce <command> [-
 | `ce context "<task>"` | `get_task_context` | One-shot task subgraph with focal symbols, call chains, SQL table owners, active gates, and file read plan. |
 | `ce taxonomy` | `get_taxonomy` | Active graph ontology schema, node/edge specs (`--kind`), or index status (`--status`). |
 | `ce map [project]` | `get_architecture_map` | Workspace overview, zoomed C1 to C3 / tier topologies, and Mermaid or C4 export. |
-| `ce clusters` | `get_workspace_clusters` | Leiden topological domain clustering and coarsened workspace subgraphs (`ce slice`). |
+| `ce clusters` | `get_workspace_clusters` | Deterministic role & business-domain clustering and coarsened workspace subgraphs (`ce slice`). |
 | `ce deps [project]` | `get_project_dependencies` | Directed project-to-project and package dependencies (`all`, `runtime`, `build`). |
 | `ce contracts <service>` | `get_service_contracts` | Service ingress/egress contracts, handler coordinates, and cross-service flows. |
 | `ce symbol <name>` / `ce search` | `find_symbol` | Substring AST lookup and hybrid trigram + vector search across symbols, routes, and tables. |
@@ -172,7 +172,15 @@ When legacy violations are removed, re-running `ce gate ratchet --update` tighte
   <img src="https://raw.githubusercontent.com/vmikhailov/code-explorer/main/media/selected_services.png" alt="Focused Sub-Graph and Inspector in VS Code" width="100%" />
 </p>
 
-The VS Code webview renders concentric service orbits, architectural tiers, upstream/downstream **Project Flow** graphs, **Cloud Deployment & Infrastructure Maps** (nested AWS, Google Cloud, Azure, Cloudflare, Kubernetes, Pulumi, Serverless, Reverse Proxies, and Docker Compose zones), **CI/CD Pipeline Maps** (GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, Google Cloud Build, Jenkins, Bitbucket Pipelines, Argo Workflows & ArgoCD), **Mermaid** diagrams (with Dagre and ELK layouts), dependency matrices, and an interactive **Ontology Explorer**. Intermediate pass-through services or message brokers (Kafka, RabbitMQ, SQS, Pub/Sub) can be collapsed while keeping dashed producer-to-consumer links intact. A shared **Contextual Inspector** sidebar adapts automatically to the active view (Architecture, CI/CD & Deployment flows, or Ontology) with direct jumps to source lines, and the gate runner separates `[NEW]` violations from `[TOL]` baselined items.
+The VS Code webview renders concentric service orbits with automatic viewport-aware icon, orbit, and font sizing, architectural tiers, upstream/downstream **Project Flow** graphs, **Cloud Deployment & Infrastructure Maps** (nested AWS, Google Cloud, Azure, Cloudflare, Kubernetes, Pulumi, Serverless, Reverse Proxies, and Docker Compose zones), **CI/CD Pipeline Maps** (GitHub Actions, GitLab CI, Azure Pipelines, CircleCI, Google Cloud Build, Jenkins, Bitbucket Pipelines, Argo Workflows & ArgoCD), **Mermaid** diagrams (with Dagre and ELK layouts), dependency matrices, and an interactive **Ontology Explorer**. Intermediate pass-through services or message brokers (Kafka, RabbitMQ, SQS, Pub/Sub) can be collapsed while keeping dashed producer-to-consumer links intact. A shared **Contextual Inspector** sidebar adapts automatically to the active view (Architecture, CI/CD & Deployment flows, or Ontology) with direct jumps to source lines, and the gate runner separates `[NEW]` violations from `[TOL]` baselined items.
+
+### Business Domain Identification & 3-Mode Clustering
+
+Static heuristics can group projects by technical role, but business boundaries require domain context. CodeExplorer includes an interactive **Identify Domains** studio right inside VS Code:
+
+- **Zero-upload AI domain discovery**: Runs through the AI model you already use in your IDE (Copilot, Antigravity, Claude Code, Codex CLI, or your own OpenAI-compatible / Ollama endpoint) connected to CodeExplorer's local read-only MCP server (`ce mcp`). The model explores the architecture graph without reading source code and proposes a domain breakdown.
+- **Interactive Domain Studio**: Review and refine domains before saving to `.ce/domains.json` — switch between flat **List** and folder **Tree** views, sort by name, path, language, or role, and reorganize modules or entire folders with `Ctrl`/`Shift` multi-select and drag-and-drop.
+- **`Off | By Role | By Domain` clustering**: Switch cleanly on the Architecture Map between flat projects, deterministic role grouping (no naming heuristics), and your committed business domains. In domain view, private databases and topics stay encapsulated inside their owning domain while cross-domain calls, messaging flows, and shared infrastructure remain visible.
 
 ---
 

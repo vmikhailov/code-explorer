@@ -286,6 +286,17 @@ export type DomainNodeDetail = SelectedNodeDetail;
  */
 import { getNodeBadgeSvgDataUri, getEntityBadgeMeta, resolveEntityKind } from '../domain/entityBadges';
 import { parseServerClusterPreviewMembers, parseServerBundledEdgeItems, BundledEdgeSampleItem } from '../domain/clusterNodeHelpers';
+import {
+  NavBreadcrumbEntry,
+  appendExtraIdToTop,
+  classifyClusterCrumbKind,
+  computeNavVisibility,
+  jumpToBreadcrumb,
+  popBreadcrumb,
+  pushClusterBreadcrumb,
+  pushEgoBreadcrumb,
+  setTopEgoHops,
+} from '../domain/navBreadcrumbs';
 export { getNodeBadgeSvgDataUri };
 
 export const GROUP_NODE_SIZE = 68;
@@ -682,6 +693,34 @@ const CYTOSCAPE_STYLES: cytoscape.StylesheetStyle[] = [
     selector: '.dimmed',
     style: {
       'opacity': 0.12,
+    },
+  },
+  // External Boundary Portals (shown when Show Externals is enabled inside a drilled-down group)
+  {
+    selector: 'node.external-portal',
+    style: {
+      'opacity': 0.72,
+      'border-style': 'dashed',
+      'border-width': 2.5,
+      'border-color': '#94a3b8',
+      'border-opacity': 0.88,
+      'text-opacity': 0.85,
+    },
+  },
+  {
+    selector: 'node.external-portal:selected, node.external-portal.hovered',
+    style: {
+      'opacity': 1,
+      'border-color': '#38bdf8',
+      'text-opacity': 1,
+    },
+  },
+  {
+    selector: 'edge.external-portal-edge',
+    style: {
+      'opacity': 0.56,
+      'line-style': 'dashed',
+      'line-dash-pattern': [5, 4],
     },
   },
   // Search Matches
@@ -1210,68 +1249,109 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   const [selectedOrbitRows, setSelectedOrbitRows] = useState<number[]>([]);
   const lastSelectedOrbitRowRef = useRef<number | null>(null);
 
-  type GraphFocusState =
-    | { mode: 'ego'; anchorId: string; label: string; hops: 1 | 2; extraIds: string[] }
-    | { mode: 'cluster'; clusterId: string; label: string; wasAlreadyExpanded: boolean; extraIds: string[] };
+  const [navStack, setNavStack] = useState<NavBreadcrumbEntry[]>([]);
+  const navStackRef = useRef<NavBreadcrumbEntry[]>(navStack);
+  navStackRef.current = navStack;
+  const [showExternals, setShowExternals] = useState<boolean>(false);
 
-  const [focusState, setFocusState] = useState<GraphFocusState | null>(null);
-  const focusStateRef = useRef<GraphFocusState | null>(focusState);
+  const focusState: NavBreadcrumbEntry | null =
+    navStack.length > 0 ? navStack[navStack.length - 1] : null;
+  const focusStateRef = useRef<NavBreadcrumbEntry | null>(focusState);
   focusStateRef.current = focusState;
   const expandedClustersRef = useRef<string[]>(expandedClusters);
   expandedClustersRef.current = expandedClusters;
 
+  const effectiveClusterMode =
+    clusterMode ||
+    (graph?.metadata?.clusterMode as 'off' | 'role' | 'domain' | undefined) ||
+    (isClustered ? 'role' : 'off');
+  const prevClusterModeRef = useRef<string>(effectiveClusterMode);
+  useEffect(() => {
+    if (prevClusterModeRef.current !== effectiveClusterMode) {
+      prevClusterModeRef.current = effectiveClusterMode;
+      if (navStackRef.current.length > 0) {
+        setNavStack([]);
+      }
+    }
+  }, [effectiveClusterMode]);
+
+  const collapsePoppedClusters = useCallback((clusterIds: string[]) => {
+    for (const cid of clusterIds) {
+      onCollapseClusterRef.current?.(cid);
+    }
+  }, []);
+
   const focusNode = useCallback((node: SelectedNodeDetail) => {
     const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
-    setFocusState({
-      mode: 'ego',
-      anchorId: node.id,
-      label: rawLabel,
-      hops: 1,
-      extraIds: [],
-    });
+    setNavStack((prev) =>
+      pushEgoBreadcrumb(prev, {
+        mode: 'ego',
+        anchorId: node.id,
+        label: rawLabel,
+        hops: 1,
+        extraIds: [],
+      })
+    );
   }, []);
 
   const expandFocusNeighbors = useCallback((node: SelectedNodeDetail) => {
-    setFocusState((prev) => {
-      if (!prev) {
+    setNavStack((prev) => {
+      if (prev.length === 0) {
         const rawLabel = (node.displayName || node.name || node.id).replace(/\s*\(\d+\)\s*$/, '');
-        return { mode: 'ego', anchorId: node.id, label: rawLabel, hops: 1, extraIds: [] };
+        return [{ mode: 'ego', anchorId: node.id, label: rawLabel, hops: 1, extraIds: [] }];
       }
-      if (prev.extraIds.includes(node.id)) return prev;
-      return { ...prev, extraIds: [...prev.extraIds, node.id] };
+      return appendExtraIdToTop(prev, node.id);
     });
   }, []);
 
-  const openClusterDrillDown = useCallback((node: SelectedNodeDetail) => {
-    const cid =
-      node.properties?.cluster_id ||
-      node.properties?.clusterId ||
-      node.id.replace(/^(cluster|subcluster):/i, '') ||
-      node.name;
-    const rawLabel = (node.displayName || node.name || cid).replace(/\s*\(\d+\)\s*$/, '');
-    const wasAlreadyExpanded = expandedClustersRef.current.some(
-      (x) => x.toLowerCase() === cid.toLowerCase()
-    );
-    if (!wasAlreadyExpanded) {
-      onExpandClusterRef.current?.(cid);
-    }
-    setFocusState({
-      mode: 'cluster',
-      clusterId: cid,
-      label: rawLabel,
-      wasAlreadyExpanded,
-      extraIds: [],
-    });
+  const openClusterDrillDown = useCallback(
+    (node: SelectedNodeDetail) => {
+      const cid =
+        node.properties?.cluster_id ||
+        node.properties?.clusterId ||
+        node.id.replace(/^(cluster|subcluster):/i, '') ||
+        node.name;
+      const rawLabel = (node.displayName || node.name || cid).replace(/\s*\(\d+\)\s*$/, '');
+      const kind = classifyClusterCrumbKind(cid, node.properties?.clusterKind);
+      const wasAlreadyExpanded = expandedClustersRef.current.some(
+        (x) => x.toLowerCase() === cid.toLowerCase()
+      );
+      const transition = pushClusterBreadcrumb(navStackRef.current, {
+        mode: 'cluster',
+        clusterId: cid,
+        label: rawLabel,
+        kind,
+        wasAlreadyExpanded,
+        extraIds: [],
+      });
+      collapsePoppedClusters(transition.poppedClustersToCollapse);
+      if (!wasAlreadyExpanded) {
+        onExpandClusterRef.current?.(cid);
+      }
+      setNavStack(transition.nextStack);
+      setSelectedNode(null);
+    },
+    [collapsePoppedClusters]
+  );
+
+  const navigateToBreadcrumb = useCallback(
+    (targetIndex: number) => {
+      const transition = jumpToBreadcrumb(navStackRef.current, targetIndex);
+      setNavStack(transition.nextStack);
+      collapsePoppedClusters(transition.poppedClustersToCollapse);
+      setSelectedNode(null);
+    },
+    [collapsePoppedClusters]
+  );
+
+  const stepBackBreadcrumb = useCallback(() => {
+    const transition = popBreadcrumb(navStackRef.current);
+    setNavStack(transition.nextStack);
+    collapsePoppedClusters(transition.poppedClustersToCollapse);
     setSelectedNode(null);
-  }, []);
+  }, [collapsePoppedClusters]);
 
-  const exitFocusMode = useCallback(() => {
-    const cur = focusStateRef.current;
-    setFocusState(null);
-    if (cur?.mode === 'cluster' && !cur.wasAlreadyExpanded) {
-      onCollapseClusterRef.current?.(cur.clusterId);
-    }
-  }, []);
+  const exitFocusMode = stepBackBreadcrumb;
 
   const openClusterDrillDownRef = useRef(openClusterDrillDown);
   openClusterDrillDownRef.current = openClusterDrillDown;
@@ -2277,8 +2357,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       if (node.kind === 'Package') continue;
 
       const isServerCluster = node.properties?.is_cluster === 'true' || node.kind === 'Cluster';
+      const isSharedInfraCluster = isServerCluster && node.properties?.clusterKind === 'SharedInfra';
       const nodeKind: EntityKind =
-        isServerCluster && node.kind !== 'Library' && node.kind !== 'App'
+        isServerCluster && !isSharedInfraCluster && node.kind !== 'Library' && node.kind !== 'App'
           ? 'Group'
           : resolveEntityKind(node.kind, node.properties);
       const badgeMeta = getEntityBadgeMeta(nodeKind);
@@ -2904,7 +2985,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
   rawGraphRef.current = rawGraph;
 
   // 2. Visible Graph Memo with Directional Transitive Contraction
-  const { elements, visibleNodes, visibleEdges, hiddenNodeIdSet, stats, hiddenCount, effectiveDetailMap, effectiveRawEdges } = useMemo(() => {
+  const { elements, visibleNodes, visibleEdges, hiddenNodeIdSet, stats, hiddenCount, effectiveDetailMap, effectiveRawEdges, externalPortalCount } = useMemo(() => {
     const hiddenNodeIdSet = new Set<string>();
     for (const node of rawGraph.allNodes) {
       const id = node.data.id as string;
@@ -3613,6 +3694,9 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       finalVisibleNodes = initialVisibleNodes.filter((n) => !hiddenNodeIdSet.has(n.data.id));
     }
 
+    let externalPortalIdSet = new Set<string>();
+    let externalPortalCount = 0;
+
     if (focusState) {
       const adj = new Map<string, Set<string>>();
       for (const e of visibleEdges) {
@@ -3625,92 +3709,61 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         adj.get(t)!.add(s);
       }
 
-      const allowedIds = new Set<string>();
-      const addOneHop = (seedId: string) => {
-        allowedIds.add(seedId);
-        const neigh = adj.get(seedId);
-        if (neigh) {
-          for (const nb of neigh) allowedIds.add(nb);
-        }
-      };
-
-      if (focusState.mode === 'ego') {
-        let frontier = new Set<string>([focusState.anchorId]);
-        allowedIds.add(focusState.anchorId);
-        for (let step = 0; step < focusState.hops; step++) {
-          const next = new Set<string>();
-          for (const id of frontier) {
-            const neigh = adj.get(id);
-            if (!neigh) continue;
-            for (const nb of neigh) {
-              if (!allowedIds.has(nb)) {
-                allowedIds.add(nb);
-                next.add(nb);
-              }
-            }
-          }
-          frontier = next;
-        }
-        for (const extra of focusState.extraIds) {
-          addOneHop(extra);
-        }
-      } else {
-        const targetCid = focusState.clusterId.toLowerCase();
-        const clusterMemberIds = new Set<string>();
-        for (const n of finalVisibleNodes) {
-          const nid = n.data.id as string;
-          const detail = effectiveDetailMap.get(nid);
-          const pCid = (
-            detail?.properties?.parent_cluster_id ||
-            detail?.properties?.clusterId ||
-            detail?.domain ||
-            ''
-          ).toLowerCase();
-          if (pCid && pCid === targetCid) {
-            clusterMemberIds.add(nid);
-            allowedIds.add(nid);
-          }
-        }
-        // Keep 1-hop external "portals" (neighboring clusters, DBs, topics, services)
-        for (const mid of clusterMemberIds) {
-          const neigh = adj.get(mid);
-          if (neigh) {
-            for (const nb of neigh) allowedIds.add(nb);
-          }
-        }
-        for (const extra of focusState.extraIds) {
-          addOneHop(extra);
-        }
-        // If server is still loading expanded cluster, keep the cluster node itself visible instead of blanking canvas
-        if (clusterMemberIds.size === 0) {
-          for (const n of finalVisibleNodes) {
-            const nid = n.data.id as string;
-            const detail = effectiveDetailMap.get(nid);
-            const cid = (
-              detail?.properties?.cluster_id ||
-              detail?.properties?.clusterId ||
-              nid.replace(/^(cluster|subcluster):/i, '') ||
-              detail?.name ||
-              ''
-            ).toLowerCase();
-            if (cid === targetCid || nid.toLowerCase() === `cluster:${targetCid}`) {
-              addOneHop(nid);
-            }
-          }
-        }
+      const nodeParentClusterMap = new Map<string, string>();
+      const nodeSelfClusterMap = new Map<string, string>();
+      const candidateNodeIds: string[] = [];
+      for (const n of finalVisibleNodes) {
+        const nid = n.data.id as string;
+        candidateNodeIds.push(nid);
+        const detail = effectiveDetailMap.get(nid);
+        const pCid =
+          detail?.properties?.parent_cluster_id ||
+          detail?.properties?.clusterId ||
+          detail?.domain ||
+          '';
+        if (pCid) nodeParentClusterMap.set(nid, pCid);
+        const selfCid =
+          detail?.properties?.cluster_id ||
+          detail?.properties?.clusterId ||
+          nid.replace(/^(cluster|subcluster):/i, '') ||
+          detail?.name ||
+          '';
+        if (selfCid) nodeSelfClusterMap.set(nid, selfCid);
       }
 
-      if (allowedIds.size > 0) {
-        finalVisibleNodes = finalVisibleNodes.filter((n) => allowedIds.has(n.data.id as string));
+      const vis = computeNavVisibility({
+        entry: focusState,
+        nodeIds: candidateNodeIds,
+        nodeParentClusterMap,
+        nodeSelfClusterMap,
+        adjacency: adj,
+        showExternals,
+      });
+      externalPortalIdSet = vis.externalPortalIds;
+      externalPortalCount = vis.externalPortalCount;
+
+      if (vis.allowedIds.size > 0) {
+        finalVisibleNodes = finalVisibleNodes.filter((n) => vis.allowedIds.has(n.data.id as string));
       }
     }
 
     const visibleNodeIdSet = new Set(finalVisibleNodes.map((n) => n.data.id));
-    const safeVisibleEdges = visibleEdges.filter((e) => {
-      const s = e.data.source;
-      const t = e.data.target;
-      return Boolean(s && t && visibleNodeIdSet.has(s) && visibleNodeIdSet.has(t));
-    });
+    const safeVisibleEdges = visibleEdges
+      .filter((e) => {
+        const s = e.data.source;
+        const t = e.data.target;
+        return Boolean(s && t && visibleNodeIdSet.has(s) && visibleNodeIdSet.has(t));
+      })
+      .map((e) => {
+        const s = e.data.source as string;
+        const t = e.data.target as string;
+        if (!externalPortalIdSet.has(s) && !externalPortalIdSet.has(t)) return e;
+        const mergedClasses = [e.classes, 'external-portal-edge'].filter(Boolean).join(' ');
+        return {
+          ...e,
+          classes: mergedClasses,
+        };
+      });
 
     // Apply semantic shape, dynamic sizing (uniform | sqrt-weight | degree), and badge content mode (icon | icon-code | metric)
     const styledVisibleNodes: GraphCyNodeDefinition[] = finalVisibleNodes.map((n) => {
@@ -3781,14 +3834,21 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
           ? rawDisplayLabel.replace(/\s*\(\d+\)\s*$/, '').trim() || rawDisplayLabel
           : rawDisplayLabel;
 
+      const isExternalPortal = externalPortalIdSet.has(nid);
+      const mergedNodeClasses = [n.classes, isExternalPortal ? 'external-portal' : '']
+        .filter(Boolean)
+        .join(' ');
+
       return {
         ...n,
+        ...(mergedNodeClasses ? { classes: mergedNodeClasses } : {}),
         data: {
           ...n.data,
           displayLabel: cleanDisplayLabel,
           shape: isGroup ? 'round-hexagon' : badgeMeta.shape,
           size: computedSize,
           badgeSvg,
+          isExternalPortal: isExternalPortal ? 'true' : 'false',
         },
       };
     });
@@ -3818,6 +3878,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
       hiddenCount: hiddenNodeIdSet.size,
       effectiveDetailMap,
       effectiveRawEdges,
+      externalPortalCount,
       stats: {
         total: styledVisibleNodes.length,
         ingress: rawGraph.counts.ingress,
@@ -3830,7 +3891,7 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         transitiveCalls,
       },
     };
-  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState]);
+  }, [rawGraph, hiddenTypes, hiddenNodeIds, hiddenOrbitTiers, orbitConfig, forcedVisibleNodeIds, hideSingleConnectionDbs, hideIsolatedNodes, showTransitiveEdges, groupedTypes, customGroups, nodeContentMode, nodeSizingMode, baseIconSize, focusState, showExternals]);
 
   const nodeDetailMap = effectiveDetailMap;
 
@@ -6225,94 +6286,6 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
                   {`⊟\u00A0Collapse\u00A0(${expandedClusters.length})`}
                 </button>
               )}
-              {focusState?.mode === 'ego' && (
-                <div
-                  className="domain-hud-focus-pill"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '2px 6px',
-                    borderRadius: 5,
-                    background: 'rgba(56, 189, 248, 0.14)',
-                    border: '1px solid rgba(56, 189, 248, 0.35)',
-                    fontSize: 11,
-                    color: '#e2e8f0',
-                  }}
-                >
-                  <CrosshairIcon size={12} style={{ color: '#38bdf8' }} />
-                  <span style={{ fontWeight: 600, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {focusState.label}
-                  </span>
-                  <button
-                    type="button"
-                    className={`domain-hud-btn${focusState.hops === 1 ? ' active' : ''}`}
-                    style={{ padding: '1px 5px', fontSize: 10.5 }}
-                    onClick={() => setFocusState((prev) => (prev?.mode === 'ego' ? { ...prev, hops: 1 } : prev))}
-                    title="Show direct (1-hop) neighbors"
-                  >
-                    1-hop
-                  </button>
-                  <button
-                    type="button"
-                    className={`domain-hud-btn${focusState.hops === 2 ? ' active' : ''}`}
-                    style={{ padding: '1px 5px', fontSize: 10.5 }}
-                    onClick={() => setFocusState((prev) => (prev?.mode === 'ego' ? { ...prev, hops: 2 } : prev))}
-                    title="Show 2-hop neighborhood"
-                  >
-                    2-hop
-                  </button>
-                  <button
-                    type="button"
-                    className="domain-hud-btn"
-                    style={{ padding: '1px 5px', fontSize: 10.5 }}
-                    onClick={exitFocusMode}
-                    title="Exit Focus mode [Esc]"
-                  >
-                    <XIcon size={11} />
-                  </button>
-                </div>
-              )}
-              {focusState?.mode === 'cluster' && (
-                <div
-                  className="domain-hud-focus-pill"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    padding: '2px 8px',
-                    borderRadius: 5,
-                    background: 'rgba(99, 102, 241, 0.16)',
-                    border: '1px solid rgba(129, 140, 248, 0.38)',
-                    fontSize: 11,
-                    color: '#e2e8f0',
-                  }}
-                >
-                  <FolderOpenIcon size={12} style={{ color: '#a5b4fc' }} />
-                  <button
-                    type="button"
-                    className="domain-hud-btn"
-                    style={{ padding: '0 4px', fontSize: 11, background: 'transparent', border: 'none', color: '#94a3b8' }}
-                    onClick={exitFocusMode}
-                    title="Return to full architecture overview [Esc]"
-                  >
-                    All
-                  </button>
-                  <span style={{ color: '#64748b' }}>›</span>
-                  <span style={{ fontWeight: 600, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {focusState.label}
-                  </span>
-                  <button
-                    type="button"
-                    className="domain-hud-btn"
-                    style={{ padding: '1px 5px', fontSize: 10.5 }}
-                    onClick={exitFocusMode}
-                    title="Exit cluster view [Esc]"
-                  >
-                    <XIcon size={11} />
-                  </button>
-                </div>
-              )}
               {onRefresh && (
                 <button
                   type="button"
@@ -6397,6 +6370,106 @@ export const DomainArchitectureView: React.FC<DomainArchitectureViewProps> = ({
         </div>
       </div>
     </header>
+
+      {navStack.length > 0 && (
+        <nav className="domain-breadcrumb-bar" aria-label="Architecture navigation breadcrumb">
+          <div className="domain-breadcrumb-trail">
+            <button
+              type="button"
+              className="domain-crumb-btn domain-crumb-root"
+              onClick={() => navigateToBreadcrumb(-1)}
+              title="Return to full architecture overview"
+            >
+              <span className="domain-crumb-glyph" aria-hidden="true">◎</span>
+              <span>All</span>
+            </button>
+            {navStack.map((entry, idx) => {
+              const isCurrent = idx === navStack.length - 1;
+              const key = entry.mode === 'cluster' ? `c:${entry.clusterId}:${idx}` : `e:${entry.anchorId}:${idx}`;
+              const glyph =
+                entry.mode === 'ego'
+                  ? '●'
+                  : entry.kind === 'shared'
+                  ? '❖'
+                  : entry.kind === 'subcluster'
+                  ? '↳'
+                  : '⬡';
+              return (
+                <React.Fragment key={key}>
+                  <span className="domain-crumb-sep" aria-hidden="true">›</span>
+                  {isCurrent ? (
+                    <span
+                      className={`domain-crumb-current${entry.mode === 'ego' ? ' is-ego' : entry.kind === 'shared' ? ' is-shared' : ''}`}
+                      title={entry.label}
+                    >
+                      <span className="domain-crumb-glyph" aria-hidden="true">{glyph}</span>
+                      <span className="domain-crumb-label">{entry.label}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="domain-crumb-btn"
+                      onClick={() => navigateToBreadcrumb(idx)}
+                      title={`Jump back to ${entry.label}`}
+                    >
+                      <span className="domain-crumb-glyph" aria-hidden="true">{glyph}</span>
+                      <span className="domain-crumb-label">{entry.label}</span>
+                    </button>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+
+          <div className="domain-breadcrumb-actions">
+            {focusState?.mode === 'cluster' && (
+              <label
+                className={`domain-crumb-externals${showExternals ? ' is-checked' : ''}`}
+                title="Show 1-hop external neighbors (shared databases, topics, APIs, and neighboring domains) as boundary portals"
+              >
+                <input
+                  type="checkbox"
+                  checked={showExternals}
+                  onChange={(e) => setShowExternals(e.target.checked)}
+                />
+                <span>Show Externals</span>
+                <span className={`domain-crumb-ext-badge${externalPortalCount === 0 ? ' is-zero' : ''}`}>
+                  {externalPortalCount > 0 ? `+${externalPortalCount} ext` : '0 ext'}
+                </span>
+              </label>
+            )}
+            {focusState?.mode === 'ego' && (
+              <div className="domain-crumb-hops" role="group" aria-label="Focus neighborhood depth">
+                <button
+                  type="button"
+                  className={`domain-crumb-hop-btn${focusState.hops === 1 ? ' active' : ''}`}
+                  onClick={() => setNavStack((prev) => setTopEgoHops(prev, 1))}
+                  title="Show direct (1-hop) neighbors"
+                >
+                  1-hop
+                </button>
+                <button
+                  type="button"
+                  className={`domain-crumb-hop-btn${focusState.hops === 2 ? ' active' : ''}`}
+                  onClick={() => setNavStack((prev) => setTopEgoHops(prev, 2))}
+                  title="Show 2-hop neighborhood"
+                >
+                  2-hop
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className="domain-crumb-back-btn"
+              onClick={stepBackBreadcrumb}
+              title="Go back one level [Esc]"
+            >
+              <span>← Back</span>
+              <kbd>Esc</kbd>
+            </button>
+          </div>
+        </nav>
+      )}
 
       {/* Main Content Area: Resizable Horizontal Panel Layout */}
       <Group orientation="horizontal" className="domain-panel-group">
